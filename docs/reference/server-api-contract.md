@@ -1,4 +1,4 @@
-<!-- Last reviewed: 2026-07-24 -->
+<!-- Last reviewed: 2026-12-26 -->
 # Server API Contract
 
 `moneybin-sync` brokers connections to upstream aggregators. This page covers
@@ -13,23 +13,41 @@ pre-launch posture.
 
 ## Design philosophy
 
-Three properties drive the shape of this contract:
+Three properties drive the shape of this contract.
 
-- **The client is offline-first.** The encrypted DuckDB profile holds your data. The server is invoked only when you connect a new bank or pull a sync. It is a broker, not a system of record.
-- **Raw credentials never touch the server.** The Plaid Link flow runs in your browser against Plaid's hosted UI. The server sees the short-lived `public_token` that Plaid returns *after* the user authorizes — not the bank password. The client never sees the long-lived `access_token` either; the server holds it encrypted on the user's behalf.
-- **The server is replaceable.** A self-hoster can run `moneybin-sync` with their own Plaid credentials. The client validates broker responses. The planned encrypted protocol adds binary ciphertext reads to the JSON routes.
+**The client is offline-first.** The encrypted DuckDB profile holds your data.
+The server is invoked only when you connect a new bank or pull a sync. It is a
+broker, not a system of record.
+
+**Raw credentials never touch the server.** The Plaid Link flow runs in your
+browser against Plaid's hosted UI.
+
+- The server sees the short-lived `public_token` that Plaid returns *after* the user authorizes. It does not see the bank password.
+- The client never sees the long-lived `access_token` either. The server holds it encrypted on the user's behalf.
+
+**The server is replaceable.** A self-hoster can run `moneybin-sync` with their
+own Plaid credentials. The client validates broker responses. The planned
+encrypted protocol adds binary ciphertext reads to the JSON routes.
 
 ## Local-only mode
 
-This entire surface is optional. MoneyBin runs end-to-end without ever contacting `moneybin-sync` when you use file-based imports — OFX, QFX, QBO, CSV, and PDF paths never touch the network and never read `sync.server_url`.
+This entire surface is optional. MoneyBin runs end-to-end without ever
+contacting `moneybin-sync` when you use file-based imports. OFX, QFX, QBO, CSV,
+and PDF paths never touch the network and never read `sync.server_url`.
 
-When `sync.server_url` is unset (the default), every `moneybin sync ...` command fails fast with a configuration error pointing at `MONEYBIN_SYNC__SERVER_URL`. Nothing else in the client probes the sync surface — startup, transforms, imports, and reports all proceed normally.
+When `sync.server_url` is unset (the default), every `moneybin sync ...` command
+fails fast with a configuration error pointing at `MONEYBIN_SYNC__SERVER_URL`.
+Nothing else in the client probes the sync surface. Startup, transforms,
+imports, and reports all proceed normally.
 
-Bank-direct sync via `moneybin-sync` is an additive capability for users who want automated pulls. Skip it entirely and you skip every concern on this page.
+Bank-direct sync via `moneybin-sync` is an additive capability for users who
+want automated pulls. Skip it entirely and you skip every concern on this page.
 
 ## Identity and auth
 
-The client authenticates to `moneybin-sync` with a per-user OAuth2 access token. The token is acquired through the **Device Authorization Grant** (RFC 8628) so that headless CLI environments work without a callback URL.
+The client authenticates to `moneybin-sync` with a per-user OAuth2 access token.
+The token is acquired through the **Device Authorization Grant** (RFC 8628) so
+that headless CLI environments work without a callback URL.
 
 | Concern | Behavior |
 |---|---|
@@ -50,59 +68,105 @@ below applies to Plaid. Existing SimpleFIN batches keep their own contract.
 ### Delivery version negotiation
 
 Encrypted trigger, status, descriptor, raw manifest/fragment reads and ACK send
-exactly one `MoneyBin-Delivery-Version: 1` header. Authentication precedes safe
-`upgrade_required` (`426`) refusal for unsupported, empty, malformed or duplicate
-values. Raw paths always require the header. Missing headers use legacy delivery
-only for never-enrolled owners; retained enrollment requires v1 even after
-revocation or capability rollback. Staged-only owners retain legacy admission.
-Headerless malformed JSON retains native legacy `422` parsing precedence,
-without provider/store work or data delivery; otherwise processable headerless
-requests from enrolled owners receive `426`.
-Explicit v1 without a usable active recipient, or with capability disabled,
-returns `encryption_not_ready` (`409`); compromise blocks remain effective.
+exactly one `MoneyBin-Delivery-Version: 1` header. Raw paths always require the
+header.
 
-Client encrypted methods require independently trusted `expected: Subject`,
-verify the authenticated owner using the same captured bearer as the operation,
-and repeat that check after their single refresh attempt. Remote HTTPS and the
-selected API prefix are preserved. Fixed manifest/fragment paths accept only
-canonical job UUIDs and bounded integer sequences. Redirects, content encoding,
-arbitrary descriptor URLs, ambiguous JSON/lengths and oversized streamed
-responses refuse with safe errors. Ciphertext is octet-stream with exact
-Content-Length and no-store, under separate manifest/fragment limits.
+Authentication precedes safe `upgrade_required` (`426`) refusal for unsupported,
+empty, malformed or duplicate values.
+
+Handling of a missing header depends on the owner and the request:
+
+- **Never-enrolled owners.** Missing headers use legacy delivery only for these owners.
+- **Staged-only owners.** These owners retain legacy admission.
+- **Retained enrollment.** This requires v1 even after revocation or capability rollback.
+- **Headerless malformed JSON.** This retains native legacy `422` parsing precedence, without provider/store work or data delivery.
+- **Otherwise processable headerless requests.** Those from enrolled owners receive `426`.
+
+Explicit v1 without a usable active recipient, or with capability disabled,
+returns `encryption_not_ready` (`409`). Compromise blocks remain effective.
+
+#### Client transport checks
+
+Client encrypted methods require independently trusted `expected: Subject`. They
+verify the authenticated owner using the same captured bearer as the operation.
+They repeat that check after their single refresh attempt.
+
+Remote HTTPS and the selected API prefix are preserved. Fixed manifest/fragment
+paths accept only canonical job UUIDs and bounded integer sequences.
+
+The client refuses each of these with safe errors:
+
+- redirects
+- content encoding
+- arbitrary descriptor URLs
+- ambiguous JSON/lengths
+- oversized streamed responses
+
+Ciphertext is octet-stream with exact Content-Length and no-store, under
+separate manifest/fragment limits.
+
+#### Encrypted and legacy ACK
 
 Encrypted ACK requires `{job_id,manifest_digest}` and returns the existing
-`{job_id,status:acked}` shape after commit. An exact unexpired owner-bound receipt
-may replay read-only after revocation, compromise blocking or capability
-rollback. Changed/expired receipts refuse with `delivery_invalid` (`422`),
-without live-operation fallthrough. Legacy ACK explicitly omits both digest and
-expected owner; half-specified encrypted arguments fail before HTTP. No upgraded
-client method falls back to readable parsing.
+`{job_id,status:acked}` shape after commit.
+
+An exact unexpired owner-bound receipt may replay read-only after revocation,
+compromise blocking or capability rollback. Changed/expired receipts refuse with
+`delivery_invalid` (`422`), without live-operation fallthrough.
+
+Legacy ACK explicitly omits both digest and expected owner. Half-specified
+encrypted arguments fail before HTTP. No upgraded client method falls back to
+readable parsing.
 
 ### Enrollment and activation
 
 The client enrolls an age X25519 recipient (`version:1`, `suite:age-x25519-v1`)
-with an encrypted recovery backup. `GET /sync/keys/readiness` reports readiness,
-the durable `current_generation`, and the active generation, public recipient
-and backup digest. The head survives revocation. Null means no prior enrollment.
+with an encrypted recovery backup.
+
+#### Read readiness
+
+`GET /sync/keys/readiness` reports readiness, the durable `current_generation`,
+and the active generation, public recipient and backup digest. The head survives
+revocation. Null means no prior enrollment.
+
+#### Stage a registration
 
 `POST /sync/keys/registrations` stages
 `{version,suite,expected_generation,generation,recipient,backup_ciphertext,backup_digest,operation}`.
 The protocol reserves `enroll`, `rotate` and `replace_compromised`. Rotation has a
 separate delivery schedule. The response carries an encrypted single-use
-challenge, `challenge_expires_at` and `registration_expires_at`. Stages expire
-15 minutes after acceptance. Challenges last at most five minutes and expire
-with the stage. Immutable retries never extend either lifetime. Expired stages
-refuse readback and activation. Cleanup follows within five minutes and excludes
-promoted backups. Restart conflicted or superseded stages against the current head.
+challenge, `challenge_expires_at` and `registration_expires_at`.
+
+Lifetimes are bounded:
+
+- Stages expire 15 minutes after acceptance.
+- Challenges last at most five minutes and expire with the stage.
+- Immutable retries never extend either lifetime.
+- Expired stages refuse readback and activation.
+- Cleanup follows within five minutes and excludes promoted backups.
+
+Restart conflicted or superseded stages against the current head.
+
+#### Activate the registration
 
 The authenticated owner reads raw MBKR-v1 ciphertext at
 `GET /sync/keys/backup?registration_id={id}`. Verify the digest and local
 recovery before `POST /sync/keys/activate` with
-`{challenge_id,challenge_response,reauth_proof}`. Activation compares the
-expected head, consumes a confirmed action and installs the recipient and
-backup in one transaction. The action binds owner, broker, operation,
-registration, generations, recipient fingerprint, backup digest, revocation
-epoch, nonce and expiry. Recheck generation and revocation at commit.
+`{challenge_id,challenge_response,reauth_proof}`.
+
+Activation compares the expected head, consumes a confirmed action and installs
+the recipient and backup in one transaction. The action binds:
+
+- owner and broker
+- operation and registration
+- generations
+- recipient fingerprint and backup digest
+- revocation epoch
+- nonce and expiry
+
+Recheck generation and revocation at commit.
+
+#### Authorize key changes
 
 Self-hosted enrollment and sensitive key changes require explicit local
 server administrator authorization without Cloud. Hosted actions require
@@ -110,52 +174,97 @@ authenticated Cloud confirmation. An ordinary bearer, token refresh or login
 callback alone cannot authorize an action. See the
 [authorization requirements](../specs/sync-client-encryption.md#enrollment-and-recovery).
 
+#### Replay an activation receipt
+
 Activation and exact committed retries return
 `{version,suite,subject,registration_id,expected_generation,generation,recipient,backup_digest,committed_at,receipt_expires_at}`.
+
 Retain a metadata-only receipt for at least 24 hours. Replay requires current
 ordinary authentication and an exact original request digest. It returns the
 historical result, even if readiness changed. Refresh current readiness
 separately. Never persist raw proofs, challenge responses or secrets in receipts.
 
-`GET /sync/keys/backup` retrieves the active encrypted backup. `POST /sync/keys/revoke` takes `{action_id}` without a replacement registration. Revocation durably fences old-generation publication and ack before cleanup. All routes use existing broker authorization; backups and deliveries set `Cache-Control:no-store`. Recovery secret and private key never enter HTTP requests, logs, process arguments, URLs, chat, or MCP. Backup plaintext binds version/suite, configured broker origin, validated issuer+subject, generation, recipient and private key. Recovery takes independent expected origin/identity/generation/recipient/digest, verifies the exact binary digest and every recovered binding, and derives the age public recipient for equality with both plaintext and trusted recipient before `SecretStore` storage. It cannot infer expected context from the backup or discover registration offline.
+#### Retrieve or revoke the active backup
+
+`GET /sync/keys/backup` retrieves the active encrypted backup.
+
+`POST /sync/keys/revoke` takes `{action_id}` without a replacement registration.
+Revocation durably fences old-generation publication and ack before cleanup.
+
+All routes use existing broker authorization. Backups and deliveries set
+`Cache-Control:no-store`. Recovery secret and private key never enter HTTP
+requests, logs, process arguments, URLs, chat, or MCP.
+
+Backup plaintext binds version/suite, configured broker origin, validated
+issuer+subject, generation, recipient and private key.
+
+Recovery takes independent expected origin/identity/generation/recipient/digest.
+Before `SecretStore` storage, recovery:
+
+- verifies the exact binary digest and every recovered binding
+- derives the age public recipient for equality with both plaintext and trusted recipient
+
+It cannot infer expected context from the backup or discover registration
+offline.
 
 ### Native age delivery acceptance
 
 Delivery and possession-challenge encryption remains binary age v1 with one
-native X25519 recipient (`age-x25519-v1`); recovery uses the separate wrapper
-below. Before invoking the age binding, bound the entire ciphertext by its
-existing message limit and structurally preflight the header. Require the
-exact `age-encryption.org/v1\n` magic and a complete HMAC footer line within
-4,096 bytes, counting the whole header through that footer including its
-line terminator. Require at most 32 total recipient stanzas, exactly one
-`X25519` stanza, and allow other stanza tags only when ending `-grease`.
-Native upstream encryption emits GREASE, so that output remains accepted.
+native X25519 recipient (`age-x25519-v1`). Recovery uses the separate wrapper
+below.
+
+Before invoking the age binding, bound the entire ciphertext by its existing
+message limit and structurally preflight the header:
+
+- Require the exact `age-encryption.org/v1\n` magic.
+- Require a complete HMAC footer line within 4,096 bytes. Count the whole header through that footer, including its line terminator.
+- Require at most 32 total recipient stanzas.
+- Require exactly one `X25519` stanza.
+- Allow other stanza tags only when ending `-grease`. Native upstream encryption emits GREASE, so that output remains accepted.
+
 Refuse armor, scrypt, SSH, plugins, unknown tags, missing/oversized headers,
 and malformed structural delimiters before calling the binding.
 
 This is bounded structural preflight for the application profile, not a
 replacement crypto parser. The maintained library owns stanza/key validity,
-checksums, header HMAC and whole-payload authentication. Construct only concrete
-native X25519 recipient/identity objects and fresh built-in Python lists
-internally; callers cannot supply arbitrary objects, sequences, file/stream
-APIs, generic identity files or other recipient classes. Never invoke
-passphrase, SSH or plugin APIs. Recheck plaintext/schema limits after complete
-authenticated decryption. These limits and fixtures do not pin a dependency,
-clear bundled advisories, establish a hard interruption/memory bound, or prove
-runtime enforcement; independent native-path/platform review remains a gate.
+checksums, header HMAC and whole-payload authentication.
+
+Construct only concrete native X25519 recipient/identity objects and fresh
+built-in Python lists internally. Callers cannot supply arbitrary objects,
+sequences, file/stream APIs, generic identity files or other recipient classes.
+Never invoke passphrase, SSH or plugin APIs. Recheck plaintext/schema limits
+after complete authenticated decryption.
+
+These limits and fixtures do not:
+
+- pin a dependency
+- clear bundled advisories
+- establish a hard interruption/memory bound
+- prove runtime enforcement
+
+Independent native-path/platform review remains a gate.
 
 ### Client key ownership and action routes
 
-The client explicitly trusts the configured broker's authenticated readiness
-issuer and subject on first local setup or recovery over HTTPS (supported
-loopback development HTTP is permitted). It pins that exact tuple and selected
-normalized server URL including the API prefix in profile-scoped secure storage.
-Tokens are opaque; local pinning is not independent IdP verification and cannot
-protect against a compromised broker's initial assertion. Status does not create
-a first pin. Changed owners or selected URLs, denied storage, redirects and
-compressed responses refuse before private-key use or key mutation. Each checked request captures one bearer for both authenticated owner
-verification and its subsequent operation, including after a bounded refresh. The bare scheme/host/effective-port AAD origin is
-derived explicitly without changing the selected API base path.
+#### Pin the broker identity
+
+On first local setup or recovery, the client explicitly trusts the configured
+broker's authenticated readiness issuer and subject over HTTPS. Supported
+loopback development HTTP is permitted. The client pins that exact tuple and
+selected normalized server URL, including the API prefix, in profile-scoped
+secure storage. Status does not create a first pin.
+
+Tokens are opaque. Local pinning is not independent IdP verification and cannot
+protect against a compromised broker's initial assertion.
+
+Changed owners or selected URLs, denied storage, redirects and compressed
+responses refuse before private-key use or key mutation. Each checked request
+captures one bearer for both authenticated owner verification and its subsequent
+operation, including after a bounded refresh. The bare
+scheme/host/effective-port AAD origin is derived explicitly without changing the
+selected API base path.
+
+#### Hosted action routes
 
 Hosted action routes use the following browser-based flow. Local approval
 does not depend on a hosted authorization URL.
@@ -169,64 +278,102 @@ does not depend on a hosted authorization URL.
 | `POST /sync/keys/actions/{id}/session_revocations` | Explicit reconciliation; `{version,action_id,session_revocation:{state,final_cutoff},ordinary_access_blocked}` |
 
 Only the broker-confirmed action UUID is `reauth_proof`. Authentication alone,
-a browser callback or client JSON cannot authorize a mutation. Hosted browser URLs
-must be canonical HTTPS with exactly `/auth/key_actions/{action_id}` and no
-userinfo, query or fragment. No bearer or recovery material goes to that URL.
-An expired/canceled action requires explicit restart; ordinary retries cannot
+a browser callback or client JSON cannot authorize a mutation.
+
+Hosted browser URLs must be canonical HTTPS with exactly
+`/auth/key_actions/{action_id}` and no userinfo, query or fragment. No bearer or
+recovery material goes to that URL.
+
+An expired/canceled action requires explicit restart. Ordinary retries cannot
 extend authority or replace its stage. Exact committed activation receipt replay
 precedes authority freshness and is followed by fresh readiness reconciliation.
-Compromise activation remains distinct from session revocation and never claims
+
+Compromise activation remains distinct from session revocation. It never claims
 ordinary access has reopened when revocation is pending, unavailable or failed.
 
 ### Recovery wrapper: MBKR-v1
 
 Recovery uses direct AES-256-GCM (`aes-256-gcm-v1`), independently of the
-`age-x25519-v1` recipient/delivery suite. Each newly created immutable backup
-uses exactly 32 fresh independent random bytes directly as its AES key and a
-fresh 12-byte cryptographically random nonce. A new generation or recreated
-registration attempt creates a new backup and recovery secret. Save and verify
-that new secret before activation; an old secret cannot unlock the new backup.
+`age-x25519-v1` recipient/delivery suite.
+
+#### Key and nonce
+
+Each newly created immutable backup uses exactly 32 fresh independent random
+bytes directly as its AES key and a fresh 12-byte cryptographically random nonce.
+
+A new generation or recreated registration attempt creates a new backup and
+recovery secret. Save and verify that new secret before activation; an old secret
+cannot unlock the new backup.
+
 An HTTP retry resends the exact original ciphertext and digest with the same
 secret. Multiple devices recover the same immutable backup with that secret.
 Never reuse the key for another backup, database, delivery, or authentication.
+
 No password, KDF, salt, subprocess, passphrase-age fallback, or algorithm
 auto-detection belongs to this format.
 
-Export the key as exactly 43 ASCII base64url characters without padding.
-Require length 43 and alphabet `[A-Za-z0-9_-]` before decoding, supply exactly
-one internal `=`, require 32 decoded bytes, then re-encode without padding and
-compare exactly to reject alternate encodings/nonzero padding bits. Do not
-trim, case-fold, normalize, or accept the standard base64 alphabet. This local
-secret never appears in an API or MCP argument/result.
+#### Recovery secret encoding
+
+Export the key as exactly 43 ASCII base64url characters without padding. To
+decode it:
+
+1. Require length 43 and alphabet `[A-Za-z0-9_-]` before decoding.
+2. Supply exactly one internal `=`.
+3. Require 32 decoded bytes.
+4. Re-encode without padding and compare exactly to reject alternate encodings/nonzero padding bits.
+
+Do not trim, case-fold, normalize, or accept the standard base64 alphabet. This
+local secret never appears in an API or MCP argument/result.
+
+#### Envelope bytes
 
 Binary bytes are exactly `b"MBKR\x01" || nonce[12] || ciphertext_and_tag`, using
 high-level `AESGCM.encrypt`/`AESGCM.decrypt` and the complete 16-byte tag.
-The structural minimum is 33 bytes; the inclusive total envelope maximum is
-65,536 bytes, checked before crypto. The plaintext maximum is 65,503 bytes,
-checked before encryption. Empty/invalid recovered JSON still fails. Reject
-unknown headers/versions, truncation, oversize input, and trailing modification.
-The registration carrier remains canonical standard **padded** base64, limited
-to 87,384 encoded ASCII characters before allocation/decoding and independently
-to 65,536 decoded bytes. Raw download routes return the exact binary envelope.
-The secret and HTTP carrier deliberately use different alphabets/padding.
+
+- **Envelope size.** The structural minimum is 33 bytes. The inclusive total envelope maximum is 65,536 bytes, checked before crypto.
+- **Plaintext size.** The maximum is 65,503 bytes, checked before encryption. Empty/invalid recovered JSON still fails.
+- **Refusals.** Reject unknown headers/versions, truncation, oversize input, and trailing modification.
+
+The registration carrier remains canonical standard **padded** base64. It is
+limited to 87,384 encoded ASCII characters before allocation/decoding and
+independently to 65,536 decoded bytes. Raw download routes return the exact
+binary envelope. The secret and HTTP carrier deliberately use different
+alphabets/padding.
+
+#### Expected recovery context
 
 Expected recovery context is an explicit caller input obtained independently
-of backup bytes: trusted configured broker origin; the authenticated broker's
-issuer and subject, checked against the local pin; and the active registration's generation,
-recipient and backup digest. A replacement device authenticates and reads this
-metadata before recovery; no offline discovery is provided. Enrollment instead
-uses the locally proposed tuple and immutable staged readback. Verify SHA-256
-of the exact binary backup against that trusted expected digest. Never build
-expected context from decrypted backup fields.
+of backup bytes. It contains:
+
+- the trusted configured broker origin
+- the authenticated broker's issuer and subject, checked against the local pin
+- the active registration's generation, recipient and backup digest
+
+A replacement device authenticates and reads this metadata before recovery; no
+offline discovery is provided. Enrollment instead uses the locally proposed
+tuple and immutable staged readback.
+
+Verify SHA-256 of the exact binary backup against that trusted expected digest.
+Never build expected context from decrypted backup fields.
+
+#### Broker origin and binding strings
 
 Define broker origin once from trusted configured scheme, host and effective
-port: lowercase `http`/`https` scheme and ASCII host, bracket an IPv6 host,
-omit a default port (80/443), otherwise append `:port`; include no userinfo,
-path, query, fragment or trailing slash. Use that same origin representation
-throughout enrollment and recovery. Changed origins refuse recovery. Issuer
-and subject compare exactly, with no normalization/case-folding; an issuer's
-trailing slash remains significant. Existing binding strings are bounded to
-1–2,048 characters and must contain only valid Unicode scalar values.
+port:
+
+- Use a lowercase `http`/`https` scheme and ASCII host.
+- Bracket an IPv6 host.
+- Omit a default port (80/443), otherwise append `:port`.
+- Include no userinfo, path, query, fragment or trailing slash.
+
+Use that same origin representation throughout enrollment and recovery. Changed
+origins refuse recovery.
+
+Issuer and subject compare exactly, with no normalization/case-folding. An
+issuer's trailing slash remains significant. Existing binding strings are
+bounded to 1–2,048 characters and must contain only valid Unicode scalar values.
+
+#### Additional authenticated data
 
 AAD is exactly `b"moneybin-sync-recovery\x00" + b"MBKR\x01" + J`. `J` is the
 ASCII encoding of this exact flat object, using Python JSON serialization
@@ -236,71 +383,188 @@ ASCII encoding of this exact flat object, using Python JSON serialization
 {"broker_origin":"<expected origin>","generation":"<expected UUID>","issuer":"<verified issuer>","recovery_suite":"aes-256-gcm-v1","recipient_suite":"age-x25519-v1","subject":"<verified subject>","version":1}
 ```
 
-This restricted serialization contract accepts only those keys and exact
-types, with integer version 1 (never boolean), strings for every other field,
-and the existing UUID/binding limits. It rejects extensions, floats, nulls,
-nonstandard constants and invalid Unicode scalar values; it is not a general
-JSON canonicalization standard. `recovery-byte-vectors.json` freezes complete
-AAD and envelope bytes, including quotes, backslashes, controls, non-ASCII,
-a supplementary character and distinct composed/decomposed Unicode. Its
-public deterministic test keys and intentionally invalid age private-key
-checksum are synthetic interoperability inputs, never operational credentials.
+This restricted serialization contract accepts only those keys and exact types:
+
+- integer version 1 (never boolean)
+- strings for every other field
+- the existing UUID/binding limits
+
+It rejects extensions, floats, nulls, nonstandard constants and invalid Unicode
+scalar values. It is not a general JSON canonicalization standard.
+
+`recovery-byte-vectors.json` freezes complete AAD and envelope bytes, including
+quotes, backslashes, controls, non-ASCII, a supplementary character and distinct
+composed/decomposed Unicode. Its public deterministic test keys and
+intentionally invalid age private-key checksum are synthetic interoperability
+inputs, never operational credentials.
+
 `recovery.schema.json` freezes local expected-context/AAD/secret shapes and
 adds no broker request/response fields.
 
-After authenticated decryption, parse strict UTF-8 JSON, reject duplicate
-keys, unknown fields and nonstandard constants, and validate the exact backup
-plaintext `{version,suite,broker_origin,subject,generation,recipient,private_key}`.
-Its `suite:age-x25519-v1` describes the recovered recipient, separately from
-the wrapper suite. Compare every binding with independent expected context.
-Parse the private key with the maintained age library, derive its recipient,
-and require equality to both the plaintext recipient and trusted expected
-recipient. Regex matching does not prove age checksums or correspondence.
-Release usable key material only after every check, then store and read it
-back through the existing identity-scoped `SecretStore`. Failure never replaces
-a working key or falls back to a plaintext file.
+#### Checks after decryption
+
+After authenticated decryption:
+
+1. Parse strict UTF-8 JSON. Reject duplicate keys, unknown fields and nonstandard constants.
+2. Validate the exact backup plaintext `{version,suite,broker_origin,subject,generation,recipient,private_key}`. Its `suite:age-x25519-v1` describes the recovered recipient, separately from the wrapper suite.
+3. Compare every binding with independent expected context.
+4. Parse the private key with the maintained age library and derive its recipient. Require equality to both the plaintext recipient and trusted expected recipient. Regex matching does not prove age checksums or correspondence.
+5. Release usable key material only after every check.
+6. Store and read it back through the existing identity-scoped `SecretStore`.
+
+Failure never replaces a working key or falls back to a plaintext file.
+
+#### Recovery failure and its limits
 
 Wrong secret, altered ciphertext, wrong context/digest, invalid recovered JSON,
 invalid key and recipient mismatch share one sanitized recovery-failed result.
 Never include supplied values, crypto exception messages, validation details
-or chained traceback in logs/results. This does not claim identical timing,
-constant-time parsing, memory zeroization, absence of swap/core dumps, or
-runtime enforcement. An authenticated broker tuple is the broker's currently
-reported state; AEAD/digests do not prove freshness against a malicious or
-rolled-back broker. Existing durable generation/revocation/restore gates remain.
+or chained traceback in logs/results.
+
+This does not claim identical timing, constant-time parsing, memory zeroization,
+absence of swap/core dumps, or runtime enforcement.
+
+An authenticated broker tuple is the broker's currently reported state.
+AEAD/digests do not prove freshness against a malicious or rolled-back broker.
+Existing durable generation/revocation/restore gates remain.
 
 ### Delivery and acknowledgment
 
-`POST /sync/trigger` selects only the active generation, returns `202` with `{version,suite,job_id,generation,status:queued,expires_at}`, and accepts no recipient override. Existing optional provider-item/reset inputs remain. `GET /sync/status?job_id=...` returns `{version,suite,job_id,generation,status,expires_at,error}` with queued/running/complete/failed status. Provider progress and connection outcomes stay encrypted. A second active job for the owner refuses with `busy`; terminal unacknowledged deliveries remain re-readable until superseded or expired.
+#### Trigger a job and read its status
 
-`GET /sync/data?job_id=...` returns exactly `{version,suite,job_id,generation,manifest_digest,manifest_bytes,expires_at}`. Owner-scoped `GET /sync/data/{job_id}/manifest` and `GET /sync/data/{job_id}/fragments/{sequence}` return raw age bytes (`application/octet-stream`, no HTTP transformation). Digests are lowercase SHA-256 hex of exact ciphertext bytes. UUIDs identify jobs/generations/connections; expiry is UTC with terminal `Z`; contiguous sequence starts at zero.
+`POST /sync/trigger` selects only the active generation and accepts no recipient
+override. It returns `202` with
+`{version,suite,job_id,generation,status:queued,expires_at}`. Existing optional
+provider-item/reset inputs remain.
+
+`GET /sync/status?job_id=...` returns
+`{version,suite,job_id,generation,status,expires_at,error}` with
+queued/running/complete/failed status. Provider progress and connection outcomes
+stay encrypted.
+
+A second active job for the owner refuses with `busy`. Terminal unacknowledged
+deliveries remain re-readable until superseded or expired.
+
+#### Read the delivery
+
+`GET /sync/data?job_id=...` returns exactly
+`{version,suite,job_id,generation,manifest_digest,manifest_bytes,expires_at}`.
+
+Two owner-scoped routes return raw age bytes (`application/octet-stream`, no HTTP
+transformation):
+
+- `GET /sync/data/{job_id}/manifest`
+- `GET /sync/data/{job_id}/fragments/{sequence}`
+
+Digests are lowercase SHA-256 hex of exact ciphertext bytes. UUIDs identify
+jobs/generations/connections. Expiry is UTC with terminal `Z`. Contiguous
+sequence starts at zero.
+
+#### Manifest
 
 The encrypted manifest contains exactly
 `{version,suite,schema_version,subject,job_id,generation,fetched_at,connections,fragments,outcomes}`.
+
 Each item in `connections` contains exactly
-`{connection_id,provider,provider_item_id,institution_name}`. Each connection UUID
-maps to one distinct Plaid item. Preserve its exact, nonblank item ID (1–255
-characters). The institution name is required and may be null or a string of
-at most 255 characters. Every connection must have outcomes, including when
-there are no records. Reject duplicate, missing and surplus mappings. Keep
-the map inside the encrypted manifest, off the status and descriptor routes.
+`{connection_id,provider,provider_item_id,institution_name}`:
+
+- Each connection UUID maps to one distinct Plaid item. Preserve its exact, nonblank item ID (1–255 characters).
+- The institution name is required and may be null or a string of at most 255 characters.
+- Every connection must have outcomes, including when there are no records.
+- Reject duplicate, missing and surplus mappings.
+
+Keep the map inside the encrypted manifest, off the status and descriptor routes.
+
+#### Fragments
 
 Each ordered entry contains
 `{sequence,connection_id,provider,domain,kind,ciphertext_digest,ciphertext_bytes}`.
 Each decrypted fragment contains
 `{version,suite,subject,job_id,generation,sequence,connection_id,provider,domain,kind,records}`.
+
 The validated `{issuer,subject}` identifies the owner. Compare every binding
 before import. Reject unknown envelope fields. Preserve native fields, decimal
 strings, signs, currencies, nulls, identifiers and deletions. Keep cursors on
 the server.
 
-Each selected connection has cash and investments outcomes, with complete/partial_resumable/failed/not_requested states. Only cash supports partial_resumable (a complete delivered prefix at the provider-page cap). Investments require a complete holdings/transactions snapshot; complete with zero holdings explicitly clears only that connection's old snapshot. Failed/unrequested domains have no importable fragments or checkpoint advancement. Complete cash outcomes retain provider progress; complete investment outcomes retain their per-connection transactions window. Connections and domains are bound on every fragment to prevent cross-connection reconstruction.
+#### Cash and investments outcomes
 
-`POST /sync/ack` accepts only `{job_id,manifest_digest}`, after every manifest-listed successful/resumable domain is durably imported. Same-owner committed exact replay is idempotent for at least 24 hours from ack commit, including after delivery expiry/deletion or revocation; wrong digest never succeeds. The receipt contains owner/job/manifest digest and commit/expiry metadata only, never payloads or checkpoints. The server atomically checks the generation fence, advances eligible held checkpoints, and deletes ciphertext recoverably. A revoked job cannot earn new checkpoints.
+Each selected connection has cash and investments outcomes, with
+complete/partial_resumable/failed/not_requested states.
 
-Inclusive limits are 1 MiB fragment plaintext, 2 MiB fragment ciphertext, 16 MiB provider response before parsing, 256 fragments/job, 128 MiB total fragment plaintext/job, 1 MiB manifest ciphertext, and 64 KiB total recovery envelope (minimum 33 bytes), with 65,503-byte recovery plaintext. Jobs have a 15-minute deadline; deliveries expire 60 minutes from admission and sweep at most every five minutes. Admission permits one active job/owner and four active workers/deployment. Limit failure never silently truncates or advances an affected checkpoint. Schema validation covers shapes and declared sizes; runtime must check actual bytes, digests, ownership, sequence completeness, expiry, recipient validity, and cross-envelope correspondence before load or ack.
+- **Cash.** Only cash supports partial_resumable (a complete delivered prefix at the provider-page cap). Complete cash outcomes retain provider progress.
+- **Investments.** These require a complete holdings/transactions snapshot. Complete with zero holdings explicitly clears only that connection's old snapshot. Complete investment outcomes retain their per-connection transactions window.
+- **Failed/unrequested domains.** These have no importable fragments or checkpoint advancement.
 
-Safe protocol errors reuse `{error:"Sync request refused",details:{code}}`: upgrade_required (426), encryption_not_ready (409), step_up_required (403), step_up_unavailable (503), generation_conflict (409), delivery_expired (410), delivery_invalid (422), payload_limit_exceeded (413), busy (409). No provider-response excerpts or input-bearing validation details are returned. Missing keys, recovery failure, corruption, unsupported versions, and expired deliveries refuse before import or acknowledgment. Dependency suitability, identity authorization, host custody/deletion, provider regression and independent deployment acceptance remain implementation gates.
+Connections and domains are bound on every fragment to prevent cross-connection
+reconstruction.
+
+#### Acknowledge the delivery
+
+`POST /sync/ack` accepts only `{job_id,manifest_digest}`, after every
+manifest-listed successful/resumable domain is durably imported.
+
+Same-owner committed exact replay is idempotent for at least 24 hours from ack
+commit, including after delivery expiry/deletion or revocation. Wrong digest
+never succeeds. The receipt contains owner/job/manifest digest and commit/expiry
+metadata only, never payloads or checkpoints.
+
+The server atomically checks the generation fence, advances eligible held
+checkpoints, and deletes ciphertext recoverably. A revoked job cannot earn new
+checkpoints.
+
+#### Size and time limits
+
+All limits are inclusive.
+
+| Unit | Limit |
+|---|---|
+| Fragment plaintext | 1 MiB |
+| Fragment ciphertext | 2 MiB |
+| Provider response before parsing | 16 MiB |
+| Fragments/job | 256 |
+| Total fragment plaintext/job | 128 MiB |
+| Manifest ciphertext | 1 MiB |
+| Total recovery envelope | 64 KiB (minimum 33 bytes) |
+| Recovery plaintext | 65,503 bytes |
+
+Jobs have a 15-minute deadline. Deliveries expire 60 minutes from admission and
+sweep at most every five minutes. Admission permits one active job/owner and four
+active workers/deployment. Limit failure never silently truncates or advances an
+affected checkpoint.
+
+Schema validation covers shapes and declared sizes. Before load or ack, runtime
+must check:
+
+- actual bytes and digests
+- ownership
+- sequence completeness
+- expiry
+- recipient validity
+- cross-envelope correspondence
+
+#### Protocol errors
+
+Safe protocol errors reuse `{error:"Sync request refused",details:{code}}`:
+
+| Code | Status |
+|---|---|
+| upgrade_required | 426 |
+| encryption_not_ready | 409 |
+| step_up_required | 403 |
+| step_up_unavailable | 503 |
+| generation_conflict | 409 |
+| delivery_expired | 410 |
+| delivery_invalid | 422 |
+| payload_limit_exceeded | 413 |
+| busy | 409 |
+
+No provider-response excerpts or input-bearing validation details are returned.
+Missing keys, recovery failure, corruption, unsupported versions, and expired
+deliveries refuse before import or acknowledgment.
+
+Dependency suitability, identity authorization, host custody/deletion, provider
+regression and independent deployment acceptance remain implementation gates.
 
 ## Endpoint catalog
 
@@ -319,7 +583,12 @@ Every endpoint below is exercised by `SyncClient`. Paths and methods are taken d
 | `GET` | `/sync/data` | bearer | Re-readable fetch of the most recent sync payload by `job_id`. The server holds the payload until the client acks or its TTL lapses. |
 | `POST` | `/sync/ack` | bearer | Confirm a durable local load of `job_id`'s payload. The server advances its per-institution cursors and frees the held payload. Idempotent. |
 
-Properties across the catalog: bearer-token auth everywhere except the device-flow bootstrap (no cookies, no sessions); JSON request and response bodies (errors included); synchronous semantics — `POST /sync/trigger` blocks until the server-side pull completes, then `GET /sync/data` returns the payload. No webhooks; polling exists only for the link flow, where the user takes the wheel.
+These properties hold across the catalog:
+
+- **Auth.** Bearer-token auth everywhere except the device-flow bootstrap. No cookies, no sessions.
+- **Bodies.** JSON request and response bodies (errors included).
+- **Synchronous semantics.** `POST /sync/trigger` blocks until the server-side pull completes, then `GET /sync/data` returns the payload.
+- **No webhooks.** Polling exists only for the link flow, where the user takes the wheel.
 
 ### Sync sequence (canonical)
 
@@ -330,7 +599,12 @@ Properties across the catalog: bearer-token auth everywhere except the device-fl
 5. Client calls `GET /sync/data?job_id=<id>` and loads the payload into its local DuckDB profile. This read does not advance cursors — a repeated `GET /sync/data` with the same `job_id` re-serves the same payload.
 6. Once the load is durable, client calls `POST /sync/ack` with `job_id`. The server advances its per-institution cursors and frees the held payload.
 
-If the client crashes or the ack call fails after step 5 but before step 6, the next `POST /sync/trigger` re-pulls the same unacked window — the loader's dedup on `transaction_id` makes the re-load loss-free. The trigger blocks because the contract avoids a job-queue/webhook protocol — the client has no inbound port, and the CLI/MCP host is already waiting on the call.
+The client can crash, or the ack call can fail, after step 5 but before step 6.
+The next `POST /sync/trigger` then re-pulls the same unacked window. The loader's
+dedup on `transaction_id` makes the re-load loss-free.
+
+The trigger blocks because the contract avoids a job-queue/webhook protocol. The
+client has no inbound port, and the CLI/MCP host is already waiting on the call.
 
 ## Request and response shapes
 
@@ -351,7 +625,13 @@ The Pydantic models the client validates against — names match `src/moneybin/c
 }
 ```
 
-The client reads `user_code` (display), `verification_uri_complete` (open in browser), `device_code` (pass to the poll endpoint), and `interval` (polling cadence in seconds, default 5). Additional fields the server may return are ignored.
+The client reads these fields and ignores any additional fields the server may
+return:
+
+- `user_code`: display.
+- `verification_uri_complete`: open in browser.
+- `device_code`: pass to the poll endpoint.
+- `interval`: polling cadence in seconds, default 5.
 
 ### `POST /auth/device/token`
 
@@ -389,7 +669,12 @@ legacy single-identity behavior. When present it must match
 { "status": "slow_down" }
 ```
 
-Per RFC 8628 §3.5, on `slow_down` the client increases its polling interval by 5 seconds and continues polling. On `200` the client persists both tokens and returns. On `403` the client surfaces "user denied device authorization"; on `400` it surfaces "device code expired or invalid; restart login."
+The client acts on each result:
+
+- **`slow_down`.** Per RFC 8628 §3.5, the client increases its polling interval by 5 seconds and continues polling.
+- **`200`.** The client persists both tokens and returns.
+- **`403`.** The client surfaces "user denied device authorization".
+- **`400`.** The client surfaces "device code expired or invalid; restart login."
 
 ### `POST /auth/refresh`
 
@@ -433,7 +718,10 @@ Any non-200 response clears both tokens on the client and requires re-login.
 | `created_at` | ISO 8601 | When the connection was established. |
 | `error_code` | string \| null | Provider error code (e.g., `ITEM_LOGIN_REQUIRED`). Advisory only; treat absence as `null`. |
 
-**Why two IDs?** `id` is the server's UUID for the connection (the disconnect handle). `provider_item_id` is the upstream provider's identifier (what shows up in sync payloads and per-institution results). They are not interchangeable. The client uses `provider_item_id` when targeting a sync at a specific connection and `id` when disconnecting.
+**Why two IDs?** They are not interchangeable.
+
+- `id` is the server's UUID for the connection (the disconnect handle). The client uses it when disconnecting.
+- `provider_item_id` is the upstream provider's identifier (what shows up in sync payloads and per-institution results). The client uses it when targeting a sync at a specific connection.
 
 ### `DELETE /institutions/{id}`
 
@@ -533,7 +821,17 @@ Begin a link session. The response includes a hosted URL the user opens in a bro
 }
 ```
 
-`status` is expected to be `"completed"` — the server completes the pull synchronously before responding. The client's model also accepts `"pending"`, `"running"`, and `"failed"` for forward-compatible parsing, but treats any value other than `"completed"` as a contract violation: it raises before calling `GET /sync/data` rather than proceeding against a job that may not have produced a payload. `transaction_count` is the total across all institutions in the job. A client-side timeout does not mean the server-side job failed; cursor-based sync makes retry safe.
+`status` is expected to be `"completed"`: the server completes the pull
+synchronously before responding. The client's model also accepts `"pending"`,
+`"running"`, and `"failed"` for forward-compatible parsing. It treats any value
+other than `"completed"` as a contract violation. It raises before calling
+`GET /sync/data` rather than proceeding against a job that may not have produced
+a payload.
+
+`transaction_count` is the total across all institutions in the job.
+
+A client-side timeout does not mean the server-side job failed. Cursor-based sync
+makes retry safe.
 
 ### `GET /sync/data`
 
@@ -630,7 +928,14 @@ Begin a link session. The response includes a hosted URL the user opens in a bro
 }
 ```
 
-`accounts[]`, `transactions[]`, `balances[]`, and `removed_transactions[]` are guaranteed to be present (possibly empty). `securities[]`, `investment_transactions[]`, and `investment_holdings[]` default to an empty list when the field is absent from the response — a broker predating investments support still validates. `metadata` is always present. This endpoint is re-readable — see [Failure semantics](#failure-semantics) for retry and ack behavior.
+Presence guarantees differ by field:
+
+- `accounts[]`, `transactions[]`, `balances[]`, and `removed_transactions[]` are guaranteed to be present (possibly empty).
+- `securities[]`, `investment_transactions[]`, and `investment_holdings[]` default to an empty list when the field is absent from the response. A broker predating investments support still validates.
+- `metadata` is always present.
+
+This endpoint is re-readable. See [Failure semantics](#failure-semantics) for
+retry and ack behavior.
 
 #### `accounts[]`
 
@@ -650,7 +955,7 @@ Begin a link session. The response includes a hosted URL the user opens in a bro
 | `transaction_id` | string | Provider transaction ID. Unique and stable across syncs. |
 | `account_id` | string | Provider account ID. |
 | `transaction_date` | `YYYY-MM-DD` | Date the transaction posted (or the pending date). |
-| `amount` | decimal | **Provider sign convention** — Plaid emits positive for expense, negative for income. The MoneyBin staging layer flips this before data reaches `core`. See [Sign convention](#sign-convention) below. |
+| `amount` | decimal | **Provider sign convention.** Plaid emits positive for expense, negative for income. The MoneyBin staging layer flips this before data reaches `core`. See [Sign convention](#sign-convention). |
 | `description` | string \| null | Raw description from the institution. |
 | `merchant_name` | string \| null | Provider's normalized merchant name (`null` when unknown). |
 | `category` | string \| null | Provider's primary category. For Plaid this is `personal_finance_category.primary`. |
@@ -689,7 +994,10 @@ Transactions the provider has retracted (reversal, dedup, error correction). The
 | `transaction_id` | string | Provider transaction ID to delete. |
 | `account_id` | string \| null | Optional provider account ID. When supplied, only a transaction belonging to this account can be removed. |
 
-A bare `transaction_id` string is accepted in place of a record, so a server predating the record shape still validates. A record missing `transaction_id` fails validation for the entire response rather than skipping that element — a retraction the client cannot identify is never silently dropped.
+A bare `transaction_id` string is accepted in place of a record, so a server
+predating the record shape still validates. A record missing `transaction_id`
+fails validation for the entire response rather than skipping that element. A
+retraction the client cannot identify is never silently dropped.
 
 Every removal is constrained to the batch's reported Plaid items. Records without an account ID retain transaction-and-item matching. Counts reflect rows actually deleted; unmatched and repeated removals count as zero.
 
@@ -727,12 +1035,16 @@ One entry per investment ledger event (buy, sell, dividend, transfer, fee).
 | `transaction_datetime` | ISO 8601 \| null | Timestamped variant of `date`, when the provider reports intraday timing. Unlike `date`/`name`/`type`/`subtype`, this field has no separate wire alias. |
 | `name` | string \| null | Provider's description of the event (e.g., `"BUY AAPL"`). |
 | `quantity` | decimal \| null | Signed unit quantity, when the event moves units. |
-| `amount` | decimal | **Provider sign convention** — Plaid emits positive for cash leaving the account (buys, fees) and negative for cash entering it (sells, dividends). The staging flip mirrors `transactions[]`; see [Sign convention](#sign-convention). |
+| `amount` | decimal | **Provider sign convention.** Positive for cash leaving the account, negative for cash entering it. See the note below. |
 | `price` | decimal \| null | Per-unit price at execution. |
 | `fees` | decimal \| null | Fees charged on the transaction. |
 | `iso_currency_code`, `unofficial_currency_code` | string \| null | Same normalization as `balances[]`. |
 | `type` | string \| null | Provider's transaction type (e.g., `buy`, `sell`, `cash`, `fee`). |
 | `subtype` | string \| null | Provider's transaction subtype (e.g., `dividend`, `transfer`). |
+
+For `amount`, Plaid emits positive for cash leaving the account (buys, fees) and
+negative for cash entering it (sells, dividends). The staging flip mirrors
+`transactions[]`; see [Sign convention](#sign-convention).
 
 #### `investment_holdings[]`
 
@@ -782,11 +1094,36 @@ Each entry of `metadata.institutions[]`:
 | `transaction_count` | int \| null | Transactions in this batch from this institution. |
 | `error` | string \| null | Error message when `status == "failed"`. |
 | `error_code` | string \| null | Provider error code (e.g., `ITEM_LOGIN_REQUIRED`). |
-| `transactions_window_start` | `YYYY-MM-DD` \| null | The start boundary the server used for this item's investment-transaction pull. Non-null whenever the item's investments flow completed — **including when it returned zero holdings**; `null` only for a cash-only item or `status == "failed"`. See the note below. |
+| `transactions_window_start` | `YYYY-MM-DD` \| null | The start boundary the server used for this item's investment-transaction pull. See [below](#when-transactions_window_start-is-required) for when it is null. |
 
-**`transactions_window_start` is the only wire signal that an item's investments flow ran**, so its presence is load-bearing rather than informational. The client treats an item as having reported iff `status == "completed"` and this field is non-null, and writes a holdings-snapshot receipt for it — `holdings_count` of zero included. A server that omits the field for an item that legitimately returned no holdings makes the client skip that receipt, and the previous non-empty snapshot keeps reading as current: a fully-liquidated brokerage account then reports its old positions indefinitely, the largest overstatement the sync path can produce. Omitting it for an item that *did* return holdings is a hard contract violation — the client rejects the pull with a `ValueError` rather than guessing a window.
+##### When `transactions_window_start` is required
 
-The client carries `institutions[]` into its pull result (per-institution status, counts, and error codes) and increments a failed-institution metric keyed by `error_code`. It keeps no local connection-state table: `sync status` calls `GET /institutions` on every invocation and attaches re-auth guidance to that live response, so the server stays the system of record.
+`transactions_window_start` is non-null whenever the item's investments flow
+completed, **including when it returned zero holdings**. It is `null` only for a
+cash-only item or `status == "failed"`.
+
+**It is the only wire signal that an item's investments flow ran**, so its
+presence is load-bearing rather than informational. The client treats an item as
+having reported iff `status == "completed"` and this field is non-null. It writes
+a holdings-snapshot receipt for that item, `holdings_count` of zero included.
+
+Omitting the field has two effects, depending on what the item returned:
+
+- **The item legitimately returned no holdings.** The client skips that receipt, and the previous non-empty snapshot keeps reading as current.
+- **The item *did* return holdings.** Omission is a hard contract violation. The client rejects the pull with a `ValueError` rather than guessing a window.
+
+In the first case, a fully-liquidated brokerage account reports its old positions
+indefinitely. That is the largest overstatement the sync path can produce.
+
+##### How the client uses `institutions[]`
+
+The client carries `institutions[]` into its pull result (per-institution status,
+counts, and error codes). It increments a failed-institution metric keyed by
+`error_code`.
+
+It keeps no local connection-state table. `sync status` calls
+`GET /institutions` on every invocation and attaches re-auth guidance to that
+live response, so the server stays the system of record.
 
 ### `POST /sync/ack`
 
@@ -804,7 +1141,13 @@ Confirms a durable local load so the broker advances its per-institution cursors
 { "job_id": "550e8400-e29b-41d4-a716-446655440000", "status": "acked" }
 ```
 
-Idempotent — re-acking an already-acked `job_id` is a no-op `200`. The client treats an ack failure (network error, server 5xx) as best-effort: the load is already durable locally, so a failed ack does not fail the pull. The broker's cursor for that job stays un-advanced, and the next `POST /sync/trigger` re-pulls the same window; the loader's `transaction_id` dedup makes the re-load loss-free.
+Idempotent: re-acking an already-acked `job_id` is a no-op `200`.
+
+The client treats an ack failure (network error, server 5xx) as best-effort. The
+load is already durable locally, so a failed ack does not fail the pull. The
+broker's cursor for that job stays un-advanced, and the next `POST /sync/trigger`
+re-pulls the same window. The loader's `transaction_id` dedup makes the re-load
+loss-free.
 
 ## Sign convention
 
@@ -816,7 +1159,14 @@ Plaid and MoneyBin use opposite sign conventions. This contract preserves the **
 | `raw.plaid_transactions` | Positive (faithful to source) | Negative |
 | `prep.stg_plaid__transactions` and downstream `core.*` | Negative | Positive |
 
-`investment_transactions[].amount` carries the same provider convention, read as cash flow rather than expense/income: positive for cash leaving the account (buys, fees), negative for cash entering it (sells, dividends). The flip happens once, in `prep.stg_plaid__investment_transactions` — same rule, same layer boundary.
+`investment_transactions[].amount` carries the same provider convention, read as
+cash flow rather than expense/income:
+
+- Positive for cash leaving the account (buys, fees).
+- Negative for cash entering it (sells, dividends).
+
+The flip happens once, in `prep.stg_plaid__investment_transactions`: same rule,
+same layer boundary.
 
 If a future provider arrives with a different native convention, the same rule holds: raw preserves the source; staging flips to MoneyBin convention.
 
@@ -834,17 +1184,36 @@ What the server returns and how the client classifies it:
 | Connection refused / DNS failure / TLS error | Surfaces "sync server unreachable at &lt;url&gt;". |
 | Client deadline elapsed (connect poll, trigger long timeout) | Surfaces a timeout message; the server-side job may still complete. |
 
-The client wraps each of these into one of `SyncAuthError`, `SyncLinkError`, `SyncTimeoutError`, or `SyncAPIError` — the precise subclass hierarchy is a client implementation detail, defined in `src/moneybin/connectors/sync_errors.py`.
+The client wraps each of these into one of `SyncAuthError`, `SyncLinkError`,
+`SyncTimeoutError`, or `SyncAPIError`. The precise subclass hierarchy is a client
+implementation detail, defined in `src/moneybin/connectors/sync_errors.py`.
 
-The contract does **not** mandate a uniform error envelope. The client treats any `>= 400` status with an unstructured body as a generic API error. A future revision may tighten this to a structured `{ "error": { "code": "...", "message": "..." } }` shape; until then, the client relies on Pydantic validation to catch malformed success responses and on HTTP status to gate refresh-and-retry behavior.
+The contract does **not** mandate a uniform error envelope. The client treats any
+`>= 400` status with an unstructured body as a generic API error.
+
+A future revision may tighten this to a structured
+`{ "error": { "code": "...", "message": "..." } }` shape. Until then, the client
+relies on Pydantic validation to catch malformed success responses. It relies on
+HTTP status to gate refresh-and-retry behavior.
 
 ### Provider error codes inside `metadata.institutions[]`
 
-Per-institution failures inside an otherwise-successful sync do **not** raise — they appear in `metadata.institutions[].error_code` (Plaid error codes, passed through verbatim) and the client maps them to user-facing guidance. The mapping (which codes prompt re-auth, which trigger automatic retry, which suggest "try again later") is a client-side policy detail; see `src/moneybin/connectors/sync_errors.py` for the current set.
+Per-institution failures inside an otherwise-successful sync do **not** raise.
+They appear in `metadata.institutions[].error_code` (Plaid error codes, passed
+through verbatim), and the client maps them to user-facing guidance.
+
+The mapping is a client-side policy detail. It decides which codes prompt
+re-auth, which trigger automatic retry, and which suggest "try again later". See
+`src/moneybin/connectors/sync_errors.py` for the current set.
 
 ## Webhooks
 
-**None.** The contract is strictly request/response. The server does not push events to the client; the client never opens an inbound port. Provider webhooks are a server-side concern; if a future revision adds push semantics, it will be a server-sent stream over the same authed channel, not an inbound listener on the client.
+**None.** The contract is strictly request/response. The server does not push
+events to the client; the client never opens an inbound port. Provider webhooks
+are a server-side concern.
+
+If a future revision adds push semantics, it will be a server-sent stream over
+the same authed channel, not an inbound listener on the client.
 
 ## Privacy boundary
 
@@ -871,7 +1240,7 @@ A self-hosted deployment needs, at a high level:
 
 - A reachable HTTPS endpoint.
 - Plaid (or future-provider) credentials, scoped to your own account.
-- An OAuth2 IdP that issues the bearer JWTs the client expects (Auth0 is the reference IdP; any IdP speaking the Device Authorization Grant + JWT bearer pattern will do).
+- An OAuth2 IdP that issues the bearer JWTs the client expects. Auth0 is the reference IdP; any IdP speaking the Device Authorization Grant + JWT bearer pattern will do.
 - A database for the server's own state — connected institutions, encrypted upstream access tokens, sync cursors.
 
 The client points at it via `MoneyBinSettings.sync.server_url` (env var `MONEYBIN_SYNC__SERVER_URL`) and cares only that the deployment honors the contract on this page.
@@ -884,20 +1253,55 @@ What the client assumes about the transport.
 |---|---|
 | TLS | HTTPS required. Client uses `httpx` defaults — system CA bundle via `certifi`; no certificate pinning; `SSL_CERT_FILE` / `SSL_CERT_DIR` env vars honored. |
 | Connection reuse | One persistent `httpx.Client` per `SyncClient`. Connect timeout 10 s; read timeout 15 s for most calls, 120 s for `/sync/trigger` and connect polling. |
-| Server-side rate limits | No specified `429` / `Retry-After` shape. The client does not handle `429` specially — it surfaces as a generic `SyncAPIError`. A future revision should pin this down. |
-| Server retention | `access_token`s persist until `DELETE /institutions/{id}`. Cursors advance only on acknowledgment, which removes the held delivery. The legacy Postgres store checks its one-hour expiry on reads. Audit-log and metrics retention depend on server policy. |
+| Server-side rate limits | No specified `429` / `Retry-After` shape. With no special handling, `429` surfaces as a generic `SyncAPIError`. A future revision should pin this down. |
+| Server retention | See [Server retention](#server-retention). |
 | Telemetry / egress | The contract requires nothing of the server beyond these endpoints. Any phone-home behavior is documented by the deployment, not by this contract. |
 | SLO / latency | None. The 120-second client timeout on `/sync/trigger` is client-side defense, not a server guarantee. |
 | Correlation IDs | Not implemented today — no request-ID header sent or parsed. A future revision may add `X-Request-Id` or similar. |
+
+### Server retention
+
+- **Access tokens.** `access_token`s persist until `DELETE /institutions/{id}`.
+- **Cursors.** Cursors advance only on acknowledgment, which removes the held delivery.
+- **Held payloads.** The legacy Postgres store checks its one-hour expiry on reads.
+- **Audit-log and metrics.** Retention depends on server policy.
 
 ## Failure semantics
 
 What the contract guarantees when things partially fail.
 
-- **Loss-free recovery around `/sync/data` and `/sync/ack`.** `GET /sync/data` is re-readable and does not advance cursors on its own — a client that crashes mid-load, or whose `POST /sync/ack` call fails, simply has an unacked job. **The safe recovery is to call `POST /sync/trigger` again** — the broker's cursor for that item never advanced, so the retrigger re-pulls the same window, and the loader's `transaction_id` dedup makes the re-load idempotent. Acking is unconditional and best-effort on the client's side (see `POST /sync/ack` above); a failed ack degrades to a redundant re-pull next sync, never data loss.
-- **Concurrent `/sync/trigger` calls.** No `Idempotency-Key` header, no specified lock or queue model. The client never issues concurrent triggers; treat concurrent triggers as undefined behavior in any other client until the contract pins this down.
-- **Link session reuse.** Opening `link_url` twice is provider-side behavior (Plaid Link manages its own session). The client treats whatever terminal state `/sync/link/status` reports as authoritative.
-- **Payload size for `/sync/data`.** Single JSON body, no chunking, no documented maximum. Initial syncs with multi-year history can be large; the client validates the whole payload in memory. Servers emitting payloads above a few hundred MB will cause client-side memory pressure — a known sharp edge.
+### Loss-free recovery around `/sync/data` and `/sync/ack`
+
+**The safe recovery is to call `POST /sync/trigger` again.** The broker's cursor
+for that item never advanced, so the retrigger re-pulls the same window. The
+loader's `transaction_id` dedup makes the re-load idempotent.
+
+`GET /sync/data` is re-readable and does not advance cursors on its own. A client
+that crashes mid-load, or whose `POST /sync/ack` call fails, simply has an
+unacked job.
+
+Acking is unconditional and best-effort on the client's side (see
+[`POST /sync/ack`](#post-syncack)). A failed ack degrades to a redundant re-pull
+next sync, never data loss.
+
+### Concurrent `/sync/trigger` calls
+
+No `Idempotency-Key` header, no specified lock or queue model. The client never
+issues concurrent triggers. Treat concurrent triggers as undefined behavior in
+any other client until the contract pins this down.
+
+### Link session reuse
+
+Opening `link_url` twice is provider-side behavior (Plaid Link manages its own
+session). The client treats whatever terminal state `/sync/link/status` reports
+as authoritative.
+
+### Payload size for `/sync/data`
+
+Single JSON body, no chunking, no documented maximum. Initial syncs with
+multi-year history can be large; the client validates the whole payload in
+memory. Servers emitting payloads above a few hundred MB will cause client-side
+memory pressure, a known sharp edge.
 
 ## Versioning
 
@@ -905,6 +1309,13 @@ Pre-launch. There is no `/v1/` URL prefix or general `MoneyBin-API-Version` head
 Planned encrypted delivery negotiates `MoneyBin-Delivery-Version: 1` separately
 from provider batch versions. The remaining contract evolves with the client.
 
-The post-launch versioning mechanism (header? path prefix? content-type?) is genuinely TBD. The intent stated in `docs/architecture.md` is additive changes preferred, deprecate-then-remove across two releases for anything breaking — but the wire-level handle for signalling a break hasn't been picked.
+The post-launch versioning mechanism (header? path prefix? content-type?) is
+genuinely TBD. The intent stated in `docs/architecture.md` is additive changes
+preferred, with deprecate-then-remove across two releases for anything breaking.
+The wire-level handle for signalling a break hasn't been picked.
 
-Pydantic validation at the boundary is the only contract-drift signal the client offers today: extra fields pass silently; missing or renamed required fields surface as `SyncAPIError` on the next call.
+Pydantic validation at the boundary is the only contract-drift signal the client
+offers today:
+
+- Extra fields pass silently.
+- Missing or renamed required fields surface as `SyncAPIError` on the next call.
