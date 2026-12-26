@@ -44,6 +44,10 @@ from moneybin.investments.identity import manual_identity_sql
 from moneybin.investments.identity_preflight import validate_selection_quantities
 from moneybin.metrics.registry import SECURITY_LINK_DECISION_OUTCOMES_TOTAL
 from moneybin.price_sources import FEED_KEY_REF_KINDS
+from moneybin.privacy.payloads.investments import (
+    SecurityLinkCandidateRow,
+    SecurityLinkPendingGroup,
+)
 from moneybin.repositories.lot_selections_repo import LotSelectionsRepo
 from moneybin.repositories.manual_investment_transactions_repo import (
     ManualInvestmentTransactionsRepo,
@@ -97,30 +101,6 @@ def restate_after_accept(db: Database) -> None:
 
 
 @dataclass(frozen=True)
-class PendingSecurityLinkCandidate:
-    """One candidate merge-survivor proposal within a pending-review group."""
-
-    decision_id: str
-    candidate_security_id: str
-    candidate_ticker: str | None
-    candidate_name: str | None
-    confidence: float | None
-    match_reason: str | None
-
-
-@dataclass(frozen=True)
-class PendingSecurityLinkGroup:
-    """One provider ref awaiting review + its candidate merge-survivor proposals."""
-
-    ref_kind: str
-    ref_value: str
-    source_type: str
-    provider_ticker: str | None
-    provider_name: str | None
-    candidates: tuple[PendingSecurityLinkCandidate, ...]
-
-
-@dataclass(frozen=True)
 class SecurityLinkAcceptImpact:
     """Stable identities and physical rows touched by a security merge."""
 
@@ -157,7 +137,7 @@ class SecurityLinksService:
 
     def pending(
         self, *, limit: int | None = None, decision_id: str | None = None
-    ) -> list[PendingSecurityLinkGroup]:
+    ) -> list[SecurityLinkPendingGroup]:
         """Pending decisions grouped by provider ref, candidates enriched with ticker/name.
 
         ``limit`` selects complete groups; ``decision_id`` selects its full group.
@@ -188,14 +168,14 @@ class SecurityLinksService:
             key = (row["ref_kind"], row["ref_value"])
             groups.setdefault(key, []).append(row)
 
-        result: list[PendingSecurityLinkGroup] = []
+        result: list[SecurityLinkPendingGroup] = []
         for (ref_kind, ref_value), decisions in groups.items():
             first = decisions[0]
-            candidates: list[PendingSecurityLinkCandidate] = []
+            candidates: list[SecurityLinkCandidateRow] = []
             for d in decisions:
                 ticker, name = self._security_display(d["candidate_security_id"])
                 candidates.append(
-                    PendingSecurityLinkCandidate(
+                    SecurityLinkCandidateRow(
                         decision_id=d["decision_id"],
                         candidate_security_id=d["candidate_security_id"],
                         candidate_ticker=ticker,
@@ -205,13 +185,13 @@ class SecurityLinksService:
                     )
                 )
             result.append(
-                PendingSecurityLinkGroup(
+                SecurityLinkPendingGroup(
                     ref_kind=ref_kind,
                     ref_value=ref_value,
                     source_type=first["source_type"],
                     provider_ticker=first.get("provider_ticker"),
                     provider_name=first.get("provider_name"),
-                    candidates=tuple(candidates),
+                    candidates=candidates,
                 )
             )
         return result
