@@ -114,6 +114,20 @@ def test_selected_profile_and_terminal_recovery(
     launch.assert_awaited_once()
 
 
+@pytest.mark.parametrize("outcome", ["blocked", "expired"])
+def test_recovery_explains_home_placement_without_disclosing_path(
+    tmp_path: Path, launch: AsyncMock, outcome: str
+) -> None:
+    home = tmp_path / "private home"
+    generate_profile_config(home / "profiles" / "example", "example")
+    launch.return_value = outcome
+    result = CliRunner().invoke(app, ["--home", str(home), *SETUP, "-p", "example"])
+    assert result.exit_code == 1
+    assert outcome in result.stderr and str(home) not in result.output
+    assert "--home PATH" in result.stderr
+    assert "immediately after moneybin" in result.stderr
+
+
 def test_opener_keeps_authority_out_of_argv_and_output(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -92,8 +92,9 @@ def remote_setup(
     outcome = asyncio.run(launch_setup(routes, open_browser=open_browser))
     if outcome in ("blocked", "expired"):
         render_note(
-            f"Browser setup {outcome}. Rerun setup or review in this terminal "
-            "with the same --home if supplied.\n"
+            f"Browser setup {outcome}. Rerun setup or review in this terminal.\n"
+            "If you used --home PATH, put the same option immediately after "
+            "moneybin in the commands below.\n"
             f"moneybin --profile {selected} mcp install --print --client claude-desktop\n"
             f"moneybin --profile {selected} mcp install --print --client chatgpt-desktop\n"
             f"moneybin --profile {selected} export report --help",
