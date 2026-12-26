@@ -222,6 +222,11 @@ _SNAPSHOT = snapshot_from_columns((
             "SELECT concat((SELECT u.x FROM UNNEST([]) AS u(x)), $acct) AS x",
             [True],
         ),
+        # Typed text beside a projection this cannot read is not cleared.
+        (
+            "SELECT COUNT(COLUMNS('account_id')) || $acct AS x FROM core.dim_accounts",
+            [True],
+        ),
         # A window or filter chooses rows; it is not what the function returns.
         (
             "SELECT MAX($acct) OVER (PARTITION BY account_id) AS x "
@@ -266,6 +271,12 @@ _SNAPSHOT = snapshot_from_columns((
             [False],
         ),
         ("SELECT 1000.5 AS rate", [False]),
+        ("WITH t AS (SELECT $acct AS x) SELECT x IS NOT NULL AS y FROM t", [False]),
+        (
+            "SELECT v.x IS NOT NULL AS y FROM (VALUES ($acct)) AS v(x)",
+            [False],
+        ),
+        ("SELECT COLUMNS('account_id') FROM core.dim_accounts", [False]),
         ("SELECT UNNEST([routing_number]) AS x FROM core.dim_accounts", [False]),
         (
             "SELECT CASE WHEN $acct = 'x' THEN account_id END AS x "

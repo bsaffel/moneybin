@@ -1717,7 +1717,15 @@ def _typed_and_stored(
     """
     inner = proj.unalias() if isinstance(proj, exp.Alias) else proj
     if _has_uncounted_opaque(inner):
-        return False, True
+        # What the opaque part returns is unknown, so typed text beside it
+        # cannot be cleared. Its own pattern argument is not that text.
+        beside = inner.copy()
+        for opaque in list(beside.find_all(exp.Columns)):
+            if opaque is beside:
+                return False, True
+            opaque.replace(exp.null())
+        typed = _states_typed_text(beside, numbers=numbers)
+        return typed, not typed
     typed = _states_typed_text(inner, numbers=numbers)
     stored = False
     subscopes: dict[int, Scope] = (
@@ -1745,6 +1753,9 @@ def _typed_and_stored(
         stored = stored or nested_stored
     # The same walk the typed text takes, so a nested query's filter is no output.
     for col in (n for n in _value_nodes(inner) if isinstance(n, exp.Column)):
+        if _under_predicate(col, inner):
+            # A test answers yes or no, whatever the column holds.
+            continue
         # A scalar subquery's column reads that subquery's own sources.
         col_scope = _scope_of_column(col, inner, scope, subscopes)
         # `scale * n` consumes a number `scale` names, as it does one written inline.

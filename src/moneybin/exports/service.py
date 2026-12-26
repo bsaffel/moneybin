@@ -44,6 +44,7 @@ from moneybin.metrics.registry import (
     EXPORT_RUNS_TOTAL,
 )
 from moneybin.privacy.sql_lineage import (
+    SqlParseError,
     SqlSchemaError,
     expand_star,
     get_current_schema_snapshot,
@@ -804,7 +805,11 @@ def _typed_only_positions(
 ) -> frozenset[int]:
     """Positions of the result columns that hold nothing but typed text."""
     snapshot = get_current_schema_snapshot(db)
-    tree = parse_cached(sql)
+    try:
+        tree = parse_cached(sql)
+    except SqlParseError:
+        # A query this cannot read is one it cannot clear.
+        return frozenset(range(len(columns)))
     try:
         outputs = typed_only_outputs(
             expand_star(tree, snapshot), snapshot, written=tree
