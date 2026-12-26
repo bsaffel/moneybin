@@ -809,6 +809,9 @@ def _typed_only_positions(
         outputs = typed_only_outputs(expand_star(tree, snapshot), snapshot)
     except SqlSchemaError:
         outputs = typed_only_outputs(tree, snapshot)
+    if not outputs:
+        # A query this cannot read is one it cannot clear.
+        return frozenset(range(len(columns)))
     if len(outputs) == len(columns):
         return frozenset(i for i, (_, typed) in enumerate(outputs) if typed)
     # A projection DuckDB expands at run time: match the ones the author named.

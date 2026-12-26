@@ -81,6 +81,32 @@ _SNAPSHOT = snapshot_from_columns((
             "SELECT 'label' AS b, account_id AS a FROM core.dim_accounts) AS s",
             [False, True],
         ),
+        # A name only a later branch carries is still an output.
+        (
+            "SELECT account_id AS a FROM core.dim_accounts "
+            "UNION ALL BY NAME SELECT 'label' AS b",
+            [False, True],
+        ),
+        (
+            "SELECT s.b FROM (SELECT account_id AS a FROM core.dim_accounts "
+            "UNION ALL BY NAME SELECT 'label' AS b) AS s",
+            [True],
+        ),
+        # A parenthesised left operand is still the first branch.
+        (
+            "(SELECT account_id AS x FROM core.dim_accounts "
+            "UNION ALL SELECT 'a') UNION ALL SELECT 'b'",
+            [True],
+        ),
+        (
+            "(SELECT 'a' AS a, account_id AS b FROM core.dim_accounts "
+            "UNION ALL BY NAME SELECT account_id AS b, 'c' AS a "
+            "FROM core.dim_accounts) UNION ALL BY NAME SELECT 'd' AS a",
+            [True, False],
+        ),
+        # A whole number is one by value, however it is written.
+        ("SELECT 123456789012.0 AS x", [True]),
+        ("SELECT 1e12 AS x", [True]),
         # A count's result joined to typed text still returns the text.
         ("SELECT COUNT(*) OVER () || $acct AS x FROM core.dim_accounts", [True]),
         # Stored, counted, or computed: left alone.
@@ -99,6 +125,7 @@ _SNAPSHOT = snapshot_from_columns((
             [False],
         ),
         ("SELECT 1000.5 AS rate", [False]),
+        ("SELECT 100.0 AS scale", [False]),
         (
             "SELECT account_id AS x FROM core.dim_accounts EXCEPT SELECT 'private'",
             [False],

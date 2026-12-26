@@ -33,6 +33,7 @@ import functools
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from decimal import Decimal, InvalidOperation
 from typing import cast
 
 import duckdb
@@ -1508,11 +1509,18 @@ def _under_arithmetic(node: exp.Expr, inner: exp.Expr) -> bool:
 
 
 def _is_typed_number(literal: exp.Literal, inner: exp.Expr) -> bool:
-    """True if ``literal`` is a whole number long enough to identify, returned whole."""
-    return (
-        literal.name.isdigit()
-        and len(literal.name) >= _IDENTIFIER_DIGITS
-        and not _under_arithmetic(literal, inner)
+    """True if ``literal`` is a whole number long enough to identify, returned whole.
+
+    Judged by value, so ``1234.0`` and ``1e12`` count and ``1000.5`` does not.
+    """
+    try:
+        value = Decimal(literal.name)
+    except InvalidOperation:
+        return False
+    if not value.is_finite() or value != value.to_integral_value():
+        return False
+    return len(str(abs(int(value)))) >= _IDENTIFIER_DIGITS and not _under_arithmetic(
+        literal, inner
     )
 
 
@@ -1644,6 +1652,14 @@ def _typed_and_stored(
             typed = True
             continue
         source = _source_scope_of(col, scope)
+        if source is not None and _is_by_name(source.expression):
+            # A later branch can add a name the first does not carry.
+            source_typed, source_stored = _typed_and_stored_at(
+                source, 0, ctx, numbers=col_numbers, name=col.name
+            )
+            typed = typed or source_typed
+            stored = stored or source_stored
+            continue
         indexes = _output_indexes(source, col.name) if source is not None else []
         if source is None or not indexes:
             stored = True
@@ -1663,6 +1679,43 @@ def _merged(branches: Sequence[tuple[bool, bool]]) -> tuple[bool, bool]:
     if any(typed and not stored for typed, stored in branches):
         return True, False
     return any(typed for typed, _ in branches), True
+
+
+def _set_operands(node: exp.Expr) -> list[exp.Expr]:
+    """The operands a set operation at the top of ``node`` draws values from."""
+    while isinstance(node, (exp.Subquery, exp.Paren)):
+        node = node.this
+    if not isinstance(node, exp.SetOperation):
+        return [node]
+    # EXCEPT returns its left side's values alone.
+    right = [] if isinstance(node, exp.Except) else _set_operands(node.right)
+    return _set_operands(node.left) + right
+
+
+def _operand_names(operand: exp.Expr) -> list[str] | None:
+    """Output names of one set-operation operand, or None if this cannot read it."""
+    if isinstance(operand, exp.Values):
+        return _values_names(operand)
+    if isinstance(operand, exp.Select):
+        return [
+            proj.alias_or_name or f"?_{position}"
+            for position, proj in enumerate(operand.selects)
+        ]
+    return None
+
+
+def _output_names(node: exp.Expr) -> list[str] | None:
+    """Output names of ``node``: the first operand's, or every operand's BY NAME."""
+    operands = _set_operands(node)
+    if not _is_by_name(node):
+        return _operand_names(operands[0])
+    names: list[str] = []
+    for operand in operands:
+        found = _operand_names(operand)
+        if found is None:
+            return None
+        names += [n for n in found if n.lower() not in {m.lower() for m in names}]
+    return names
 
 
 def _is_by_name(node: exp.Expr) -> bool:
@@ -1697,12 +1750,10 @@ def _typed_and_stored_at(
     expression = source.expression
     if source.union_scopes:
         if name is None and _is_by_name(expression):
-            first = expression
-            while isinstance(first, exp.SetOperation):
-                first = first.left
-            if not isinstance(first, exp.Select) or index >= len(first.selects):
+            names = _output_names(expression)
+            if names is None or index >= len(names):
                 return False, True
-            name = first.selects[index].alias_or_name
+            name = names[index]
         # EXCEPT returns its left side's values alone.
         branches = (
             source.union_scopes[:1]
@@ -1782,23 +1833,15 @@ def typed_only_outputs(
             )
             for position, proj in enumerate(selects[0].selects)
         ]
-    first = root.expression
-    while isinstance(first, exp.SetOperation):
-        first = first.left
-    while isinstance(first, (exp.Subquery, exp.Paren)):
-        first = first.this
-    if isinstance(first, exp.Values):
-        names = _values_names(first) or []
-    elif isinstance(first, exp.Select):
-        names = [
-            proj.alias_or_name or f"?_{position}"
-            for position, proj in enumerate(first.selects)
-        ]
-    else:
+    names = _output_names(root.expression)
+    if names is None:
         return []
+    by_name = _is_by_name(root.expression)
     outputs: list[tuple[str, bool]] = []
     for position, name in enumerate(names):
-        typed, stored = _typed_and_stored_at(root, position, ctx)
+        typed, stored = _typed_and_stored_at(
+            root, position, ctx, name=name if by_name else None
+        )
         outputs.append((name, typed and not stored))
     return outputs
 
