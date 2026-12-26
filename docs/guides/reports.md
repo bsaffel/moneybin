@@ -376,7 +376,7 @@ moneybin accounts balance assert '<account>' '<YYYY-MM-DD>' '<amount>'
 No rows on the demo, because drift needs an assertion: a statement balance recorded with `accounts balance assert`. Once you have recorded one:
 
 - **Rows.** Each assertion becomes one row comparing the asserted figure to the balance the transactions imply on that date.
-- **Status.** Each row is bucketed `clean`, `warning`, `drift`, `no-data`, or `currency-mismatch`.
+- **Status.** Each row has one of six: `clean`, `warning`, `drift`, `no-data`, `currency-mismatch`, or `investment-ledger`.
 - **Freshness.** An assertion shows up on the next run. The computed balance it is compared against comes from the last rebuild, so run `moneybin refresh` or `moneybin transform apply` after an import.
 
 ### Realized FX

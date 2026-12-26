@@ -1,4 +1,4 @@
-<!-- Last reviewed: 2026-11-07 -->
+<!-- Last reviewed: 2026-12-26 -->
 # What the AI Provider Sees
 
 When you drive MoneyBin with an AI agent, some of your financial data reaches
@@ -84,8 +84,8 @@ explicit per-run choice and bypasses that masking.
 
 ## Always masked (enforced today)
 
-MoneyBin masks account and routing numbers before a result leaves the process, on
-the MCP tools and the CLI `--output json` surface alike:
+MoneyBin masks account and routing numbers in every MCP result before it leaves
+the process:
 
 - **Account identifiers** → `****1234` (last four kept).
 - **Routing numbers** → `*****` (fully masked).
@@ -93,6 +93,10 @@ the MCP tools and the CLI `--output json` surface alike:
 In `sql_query` each hidden value also carries a short code, `****1234~a3b54a21`,
 so two accounts that share a last four stay apart. The code comes from a random
 key that is never sent, so it can't be turned back into the number.
+
+The CLI is local output. `moneybin sql query` hides the same columns, but
+`--output json` on a command such as `moneybin accounts get` prints them as
+stored, and an agent with a shell can read that.
 
 Read the accounts table on the demo profile and the masking is in the payload,
 not in the renderer:
@@ -134,24 +138,26 @@ Three real cases, disclosed rather than hidden:
 - **Import samples and PDF bridge payloads** — `import_preview` / `import_files`
   return a `sample_values` preview of the file being imported, classified as
   description text; a raw account-number column in that file shows up in the
-  sample. When a PDF's layout defeats the deterministic extractor, the
-  escalation payload goes further: the statement's full text and its sample
-  table rows travel verbatim, with no redacted preview. Every hand-off writes
+  sample. When a PDF's layout defeats the deterministic extractor, MoneyBin asks
+  for your consent before it sends anything from the document. The payload is
+  then the statement's full text and the first rows of each table. Account
+  numbers, routing numbers, and SSNs MoneyBin identified are redacted to their
+  last four digits; one it did not identify goes as written. Every hand-off writes
   an `app.audit_log` row (`action: smart_import_parse`) — replay them with
   `moneybin system audit list`.
 - **Audit snapshots** — `system_audit` list and detail views return the before/after
-  row of a change; if that change set an account's `last_four`, the snapshot
-  carries the raw digits.
+  row of a change with its account and routing keys masked. A number inside any
+  other key, such as a note's text, passes as stored.
 
 Masking protects the typed account/routing *fields*. It does not scrub account
-numbers out of free text, file samples, or audit snapshots — there the field's own
+numbers out of free text, file samples, or other audit keys — there the field's own
 class governs, and it isn't `critical`.
 
 > The operator commands `moneybin db query`, `db shell`, and `db ui` are the
 > deliberate exception — they are raw, unmasked, local operator access and print
-> a banner saying so. They involve no AI. On the agent path every CRITICAL-classed
-> column is masked, and `raw`/`prep` values are scanned for account and SSN shapes
-> — which is weaker, and the gap is named
+> a banner saying so. They involve no AI. Over MCP every CRITICAL-classed column
+> is masked. In `raw` and `prep` that covers only the declared columns; no value is
+> scanned for an account or SSN shape. The gap is named
 > [below](#what-the-agent-gets-is-scoped-to-what-it-asked-for).
 
 ---
@@ -290,20 +296,24 @@ stays masked regardless of backend.)*
 ## Consent: what the ledger does, and doesn't
 
 MoneyBin has a consent ledger (`privacy_consent_set` and
-`privacy(view="status")`). Today it is a **record**, not a **gate**:
+`privacy(view="status")`). Today it **gates** PDF content and network
+connections, and is only a **record** for an app on your own computer:
 
 - Grants and revocations are stored and audited.
-- **Nothing is currently gated on them.** Granting or revoking `mcp-data-sharing`
-  does not change what any tool returns. Every tool executes and returns its full
-  (CRITICAL-masked) result regardless of consent state.
+- **PDF content is gated.** Statement text, and rows stored from a PDF, reach an
+  AI app only after you consent (`smart-import-parsing`).
+- **Network connections are gated.** An app connected over a network gets Low data
+  only. No grant lifts that yet, because MoneyBin cannot verify the app.
+- **Nothing else is gated for a local app.** Granting or revoking `mcp-data-sharing`
+  does not change what any tool returns to it: the full (CRITICAL-masked) result.
 - A "one-time" grant currently persists until you revoke it — one-time expiry is
   not yet enforced.
 
 The planned model degrades `medium`/`high` tools to aggregate-only responses when
 consent is absent (never failing outright). It is designed and specified, not
-shipped. Until it lands, **treat the consent ledger as a log of your intentions,
-not an enforcement layer** — and treat anything you ask the agent as sent to your
-provider, because it was.
+shipped. Until it lands, **treat `mcp-data-sharing` for a local app as a log of
+your intentions, not an enforcement layer** — and treat anything you ask the agent
+as sent to your provider, because it was.
 
 ---
 

@@ -1,4 +1,4 @@
-<!-- Last reviewed: 2026-09-13 -->
+<!-- Last reviewed: 2026-12-26 -->
 # What Works Today
 
 What MoneyBin can do today. Everything above [What's planned](#whats-planned) is shipped and exercised end-to-end, except where an entry names what is still open. The [roadmap](roadmap.md) covers direction, and the [CHANGELOG](../CHANGELOG.md) carries the dated record.
@@ -314,7 +314,8 @@ Reference: [CLI](guides/cli-reference.md).
     - It only ever touches the dedicated `demo` profile, so it can never write into a real one. Re-running rebuilds that profile from scratch.
     - `--persona basic|family|freelancer|international` picks the data shape. The `international` profile holds five currencies, so `demo` reports net worth per currency rather than one total.
 - **Predictable command names** — Entity groups (`accounts`, `transactions`), reference-data groups (`categories`, `merchants`), `reports` for cross-domain rollups, and `system` for orientation.
-- **`--output json` parity with MCP** — Read commands return the same envelope as the corresponding MCP tool, redacted by the same middleware. Runtime errors return one too.
+- **`--output json` parity with MCP** — Read commands return the same envelope as the corresponding MCP tool. Runtime errors return one too.
+    - Commands such as `accounts get` print account and routing numbers as stored; `moneybin sql query` hides them.
     - [Six commands are deliberate exceptions](guides/cli-reference.md#output-envelopes): `db query`, `db info`, `db ps`, `stats`, `logs`, and `migrate status`.
 - **Field projection** — `--json-fields` narrows `--output json` to a named subset of fields on `moneybin sql query` and `moneybin sync status`. No other command declares it yet.
 - **Shell completion** — `moneybin --install-completion` / `--show-completion`.

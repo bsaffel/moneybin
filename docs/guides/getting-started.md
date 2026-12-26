@@ -1,4 +1,4 @@
-<!-- Last reviewed: 2026-10-07 -->
+<!-- Last reviewed: 2026-12-26 -->
 # Getting started
 
 Go from a clean machine to a first report and a first question to your AI assistant, in eight steps. Budget about an hour, most of it on your bank's download page.
@@ -208,7 +208,9 @@ The name is the institution and account type; `ending` holds the last four digit
 
 Every command and MCP tool that takes an account accepts its name, its handle, or its `account_id`. `--wide` shows the `account_id`.
 
-Every MCP response and every `--output json` result masks the account-number field to its last four digits (`****7890`) and a routing number to `*****`. That covers fields declared as identifiers. It does not cover a number inside a description, a note, or an import sample, or the raw operator commands `moneybin db query`, `db shell`, and `db ui`. [What the AI provider sees](what-the-ai-sees.md#always-masked-enforced-today) states each case, including `sql_query` reads of `raw` and `prep`.
+Every MCP response masks the account-number field to its last four digits (`****7890`) and a routing number to `*****`. The CLI is local output: `--output json` on a command such as `accounts get` prints both fields as stored. `moneybin sql query` hides them.
+
+Masking covers fields declared as identifiers. It does not cover a number inside a description, a note, or an import sample. It does not cover the raw operator commands `moneybin db query`, `db shell`, and `db ui`. [What the AI provider sees](what-the-ai-sees.md#always-masked-enforced-today) states each case, including `sql_query` reads of `raw` and `prep`.
 
 ### Run the integrity checks
 
