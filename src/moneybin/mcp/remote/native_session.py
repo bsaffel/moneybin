@@ -16,6 +16,7 @@ from pathlib import Path
 from pydantic import SecretStr
 
 from moneybin.config import MoneyBinSettings, get_base_dir
+from moneybin.mcp.remote import release_pins
 from moneybin.mcp.remote.auth import CLAUDE_CALLBACK
 from moneybin.mcp.remote.guardian_job import (
     GuardianRequest,
@@ -49,10 +50,10 @@ STARTUP_TIMEOUT_SECONDS = 30
 _NATIVE_CALLBACKS = (CLAUDE_CALLBACK,)
 
 
-# Filled only by the verified platform release. Missing entries disable startup.
+# Missing entries disable startup.
 COMPANION_NAMES = ("tailscale", "tailscaled", "pocket-id", "caddy")
-COMPANION_SHA256: dict[str, str] = {}
-POCKET_ASSETS: tuple[str, ...] = ()
+COMPANION_SHA256 = release_pins.COMPANION_SHA256
+POCKET_ASSETS = release_pins.POCKET_ASSETS
 
 
 def verified_executable(directory: Path, name: str, digest: str | None) -> Path:
