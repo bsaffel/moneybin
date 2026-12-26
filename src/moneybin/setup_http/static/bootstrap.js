@@ -95,7 +95,7 @@
       const name = byId("recipient").textContent;
       byId("handoff").textContent = local ? `Set up ${name} desktop` : `Review an export for ${name}`;
       byId("command").textContent = local
-        ? `moneybin mcp install --print --client ${revision.handoff} --profile ${profile}`
+        ? `moneybin --profile ${profile} mcp install --print --client ${revision.handoff}`
         : `moneybin --profile ${profile} export report --help`;
       show("review", "Finish", "handoff");
     }

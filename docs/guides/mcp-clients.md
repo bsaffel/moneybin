@@ -35,13 +35,13 @@ successful workflow change, or 30 minutes total.
 ### Continue without a browser
 
 If the page cannot open or you use another platform, preview either
-desktop configuration in the terminal. `--print` leaves your files unchanged.
+desktop configuration in the terminal. `--print` leaves the client configuration unchanged.
 The Claude Desktop installer always targets the macOS configuration path.
 On other platforms, keep `--print` and configure Claude Desktop manually.
 
 ```bash
-moneybin mcp install --client claude-desktop --profile example --print
-moneybin mcp install --client chatgpt-desktop --profile example --print
+moneybin --profile example mcp install --print --client claude-desktop
+moneybin --profile example mcp install --print --client chatgpt-desktop
 ```
 
 For a snapshot, review [one report and its parameters](reports.md#export-a-report).
@@ -95,7 +95,7 @@ moneybin mcp config path --client <name> [--profile <name>]
 
 ### Preview the snippet
 
-`--print` emits the exact bytes the command would write, without touching any file — review it before merging into a shared config. Claude Desktop, Cursor, Windsurf, Gemini CLI, and Claude Code all take JSON under an `mcpServers` key:
+`--print` emits the exact bytes the command would write, leaving the client configuration unchanged. Review the snippet before merging it into a shared config. Claude Desktop, Cursor, Windsurf, Gemini CLI, and Claude Code all take JSON under an `mcpServers` key:
 
 ```console
 $ uv run moneybin mcp install --client cursor --print

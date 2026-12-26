@@ -94,8 +94,8 @@ def remote_setup(
         render_note(
             f"Browser setup {outcome}. Rerun setup or review in this terminal "
             "with the same --home if supplied.\n"
-            f"moneybin mcp install --profile {selected} --client claude-desktop --print\n"
-            f"moneybin mcp install --profile {selected} --client chatgpt-desktop --print\n"
+            f"moneybin --profile {selected} mcp install --print --client claude-desktop\n"
+            f"moneybin --profile {selected} mcp install --print --client chatgpt-desktop\n"
             f"moneybin --profile {selected} export report --help",
             warn=True,
         )

@@ -68,6 +68,25 @@ def test_refuse_conflicting_profiles(launch: AsyncMock) -> None:
     launch.assert_not_awaited()
 
 
+@pytest.mark.parametrize("client", ["chatgpt-desktop", "claude-desktop"])
+def test_fallback_preview_uses_selected_profile_over_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, launch: AsyncMock, client: str
+) -> None:
+    monkeypatch.setenv("MONEYBIN_PROFILE", "other")
+    generate_profile_config(tmp_path / "profiles" / "example", "example")
+    launch.return_value = "blocked"
+    runner = CliRunner()
+    setup = runner.invoke(app, [*SETUP, "--profile", "example"])
+    (command,) = (line for line in setup.stderr.splitlines() if client in line)
+    args = command.split()
+    assert args[0] == "moneybin" and "--print" in args
+    preview = runner.invoke(app, args[1:])
+    assert preview.exit_code == 0, preview.stderr
+    assert "example" in preview.stdout
+    assert args[1:3] == ["--profile", "example"]
+    assert not (tmp_path / "profiles" / "other").exists()
+
+
 @pytest.mark.parametrize(
     ("outcome", "exit_code"),
     [("completed", 0), ("cancelled", 0), ("expired", 1), ("blocked", 1)],

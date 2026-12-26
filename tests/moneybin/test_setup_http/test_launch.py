@@ -368,7 +368,9 @@ async def test_review_requires_current_ready_session(browser: Browser) -> None:
           await elements.next.click();
           assert.equal(elements.next.textContent, 'Review next steps');
           await elements.next.click();
-          if (outcome === 'ready') assert.match(elements.command.textContent, /claude-desktop/);
+          if (outcome === 'ready') assert.match(
+            elements.command.textContent, /^moneybin --profile example mcp install .*--client claude-desktop/
+          );
           else {
             assert.equal(elements.wizard.hidden, true);
             assert.match(elements.status.textContent, /start setup again/);
