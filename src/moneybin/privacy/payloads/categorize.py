@@ -23,12 +23,12 @@ Tier derivation summary:
   - ``AutoStatsPayload``           → Tier.LOW  (AGGREGATE only — counts)
   - ``AutoRuleRow``                → Tier.MEDIUM (merchant_pattern = MERCHANT_NAME)
   - ``AutoRulesPayload``           → Tier.MEDIUM (via AutoRuleRow)
-  - ``AssistRow``                  → Tier.MEDIUM (description_scrubbed = DESCRIPTION)
-  - ``CatAssistPayload``           → Tier.MEDIUM (via AssistRow)
+  - ``RedactedTransaction``        → Tier.MEDIUM (description_scrubbed = DESCRIPTION)
+  - ``CatAssistPayload``           → Tier.MEDIUM (via RedactedTransaction)
 
 ``transactions_categorize_assist`` deliberately redacts amounts and dates.
 ``account_id`` is RECORD_ID (spec D6) so it passes through without masking.
-``AssistRow`` mirrors that shape — no TXN_AMOUNT or TXN_DATE field. The
+``RedactedTransaction`` holds that line: no TXN_AMOUNT or TXN_DATE field. The
 middleware must not mask further.
 """
 
@@ -426,14 +426,13 @@ class ImproveAiPayload:
 
 
 @dataclass(frozen=True, slots=True)
-class AssistRow:
-    """One LLM-safe redacted transaction row.
+class RedactedTransaction:
+    """LLM-safe view of an uncategorized transaction.
 
-    Deliberately mirrors ``RedactedTransaction``'s privacy contract:
-    no full amount (``amount_sign`` only), no date, no account_id.
-    The Phase 6 middleware must not mask further — this shape is already
-    the redacted projection.  Adding any ACCOUNT_IDENTIFIER, TXN_AMOUNT,
-    or TXN_DATE field here would regress that guarantee.
+    No full amount (``amount_sign`` only), no date, no account_id. "Redacted"
+    means PII-scrubbed, not withheld: merchant text is the categorization signal
+    and IS sent in the clear; ``redact_for_llm`` masks only embedded PII. Adding
+    an ACCOUNT_IDENTIFIER, TXN_AMOUNT, or TXN_DATE field would break that.
     """
 
     transaction_id: Annotated[str, DataClass.RECORD_ID]
@@ -444,6 +443,8 @@ class AssistRow:
     transaction_type: Annotated[str | None, DataClass.TXN_TYPE]
     check_number: Annotated[str | None, DataClass.DESCRIPTION]
     is_transfer: Annotated[bool, DataClass.TXN_TYPE]
+    # The source typed this row a transfer, but no matching leg is confirmed.
+    # Categorizing it as spending or income would count money that only moved.
     possible_transfer: Annotated[bool, DataClass.TXN_TYPE]
     transfer_pair_id: Annotated[str | None, DataClass.RECORD_ID]
     payment_channel: Annotated[str | None, DataClass.TXN_TYPE]
@@ -456,4 +457,4 @@ class AssistRow:
 class CatAssistPayload:
     """Payload for transactions_categorize_assist."""
 
-    transactions: list[AssistRow]
+    transactions: list[RedactedTransaction]

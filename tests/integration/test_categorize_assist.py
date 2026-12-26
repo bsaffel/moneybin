@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -108,7 +109,7 @@ def test_assist_row_names_the_scrub_honestly() -> None:
         payment_channel=None,
         amount_sign="-",
     )
-    wire = row.to_dict()
+    wire = asdict(row)
     assert wire["description_scrubbed"] == "AMAZON"
     assert wire["memo_scrubbed"] == "ON-LINE xxxxxxxxx5648 ON 02-04"
     assert "description_redacted" not in wire
@@ -129,13 +130,13 @@ class TestCategorizeAssistMCPTool:
         response = await transactions_categorize_assist(limit=10)
 
         assert response.summary.sensitivity == "medium"
-        # CatAssistPayload wraps AssistRow list under `transactions`.
+        # CatAssistPayload wraps RedactedTransaction list under `transactions`.
         items = response.data.transactions
         for item in items:
             assert item.transaction_id
             assert hasattr(item, "description_scrubbed")
             assert hasattr(item, "source_type")
-            # Confirm no amount/date/account fields exist on AssistRow
+            # Confirm no amount/date/account fields exist on RedactedTransaction
             assert not hasattr(item, "amount")
             assert not hasattr(item, "transaction_date")
             assert not hasattr(item, "account_id")

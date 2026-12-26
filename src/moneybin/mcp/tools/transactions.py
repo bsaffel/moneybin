@@ -29,7 +29,6 @@ from moneybin.privacy.payloads.transactions import (
     TransactionAnnotationBatchPayload,
     TransactionAnnotationOutcome,
     TransactionGetPayload,
-    TransactionRow,
 )
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope, render_period
 from moneybin.protocol.pagination import (
@@ -88,24 +87,7 @@ def _transaction_payload(
 ) -> TransactionGetPayload:
     """Map either shared service result into the canonical transaction payload."""
     return TransactionGetPayload(
-        transactions=[
-            TransactionRow(
-                transaction_id=t.transaction_id,
-                account_id=t.account_id,
-                transaction_date=t.transaction_date,
-                amount=t.amount,
-                currency_code=t.currency_code,
-                description=t.description,
-                memo=t.memo,
-                source_type=t.source_type,
-                category=t.category,
-                subcategory=t.subcategory,
-                notes=t.notes,
-                tags=t.tags,
-                splits=t.splits,
-            )
-            for t in result.transactions
-        ],
+        transactions=result.transactions,
         next_cursor=next_cursor,
     )
 
