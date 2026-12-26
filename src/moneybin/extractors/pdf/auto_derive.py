@@ -1098,14 +1098,15 @@ def transaction_headers(doc: PdfDocument) -> list[str] | None:
 
 
 def prints_transaction_headers(doc: PdfDocument) -> bool:
-    """True when the document names its columns, not headers synthesized from row shape."""
-    # Judge the table ``transaction_headers`` uses; a side box must not vouch for it.
-    table = _select_transaction_table(doc)
-    if table is not None:
-        return table in _named_transaction_tables(doc)
-    return (
-        _select_loose_transaction_table(doc) is not None
-        or _text_transaction_candidate(doc) is not None
+    """True when the headers the fingerprint uses are printed in the document."""
+    headers = transaction_headers(doc)
+    if headers is None:
+        return False
+    # Not row counts: stray lines can leave a shape table bigger than the named one.
+    return any(t.header == headers for t in doc.tables) or any(
+        _re.split(_ROW_SPLIT, line.strip()) == headers
+        for line in doc.text_lines
+        if line.strip()
     )
 
 

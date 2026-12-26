@@ -494,10 +494,20 @@ def test_pdf_first_contact_routes_to_transactions_and_saves_format(
 
 @pytest.mark.integration
 @pytest.mark.parametrize(
-    ("headers_visible", "side_box"), [(True, False), (False, False), (False, True)]
+    ("headers_visible", "side_box", "sub_header"),
+    [
+        (True, False, False),
+        (False, False, False),
+        (False, True, False),
+        (True, False, True),
+    ],
 )
 def test_pdf_first_contact_saves_unknown_issuer_only_with_headers(
-    db: Database, tmp_path: Path, headers_visible: bool, side_box: bool
+    db: Database,
+    tmp_path: Path,
+    headers_visible: bool,
+    side_box: bool,
+    sub_header: bool,
 ) -> None:
     """Direct path: an unknown issuer with no headers loads but saves nothing."""
     text_lines = [
@@ -520,6 +530,11 @@ def test_pdf_first_contact_saves_unknown_issuer_only_with_headers(
                 rows=[["01/25/2024", "Autopay scheduled", "25.00"]],
             )
         ]
+    if sub_header:
+        # Unruled statement: a stray line splits the text-named run in two.
+        at = text_lines.index(_ROW_REGION_START)
+        text_lines.insert(at + 2, "DEPOSITS")
+        tables = []
     doc = _make_doc(text_lines=text_lines, tables=tables)
     svc, fake_pdf = _service_with_fake_pdf(db, doc, tmp_path)
 

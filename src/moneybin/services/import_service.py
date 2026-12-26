@@ -504,8 +504,9 @@ class ImportResult:
     name an account the user can never find."""
     pdf_format_name: str | None = None
     """Name a PDF recipe was actually persisted under, or None if not saved
-    (save_format off, unsaveable layout, or save_new skipped/failed). Set only on a confirmed
-    save_new so apply_pdf_bridge_response never claims a save that didn't land."""
+    (save_format off, unsaveable layout, or save_new skipped/failed). Set only on a
+    confirmed save_new so apply_pdf_bridge_response never claims a save that didn't
+    land."""
     field_mapping: dict[str, str] | None = None
     """Authoritative destination → source column mapping the load used.
 
