@@ -1724,7 +1724,7 @@ def _seed_internal_schemas(db: Database) -> None:
     """
     db.execute(
         "INSERT INTO raw.ofx_accounts "
-        "(account_id, routing_number, source_file, extracted_at) "
+        "(source_account_key, routing_number, source_file, extracted_at) "
         "VALUES (?, ?, ?, TIMESTAMP '2026-01-01 00:00:00')",
         ["55550000111", _ROUTING_NUMBER, "statement.ofx"],
     )
@@ -1733,7 +1733,7 @@ def _seed_internal_schemas(db: Database) -> None:
         "CREATE VIEW prep.int_transactions__merged AS SELECT "  # noqa: S608  # test fixture DDL over an invented literal, not user input
         "'txn_0001' AS transaction_id, "
         f"'MEMO {_MEMO_DIGIT_RUN}' AS description, "
-        "account_id FROM raw.ofx_accounts"
+        "source_account_key AS account_id FROM raw.ofx_accounts"
     )
 
 
@@ -1855,9 +1855,9 @@ def test_mixed_schema_columns_report_every_class_read(
 @pytest.mark.parametrize(
     "sql",
     [
-        "SELECT x FROM (SELECT account_id AS x FROM raw.ofx_accounts)",
-        "WITH c AS (SELECT account_id AS x FROM raw.ofx_accounts) SELECT x FROM c",
-        "SELECT account_id AS x FROM raw.ofx_accounts "
+        "SELECT x FROM (SELECT source_account_key AS x FROM raw.ofx_accounts)",
+        "WITH c AS (SELECT source_account_key AS x FROM raw.ofx_accounts) SELECT x FROM c",
+        "SELECT source_account_key AS x FROM raw.ofx_accounts "
         "UNION ALL SELECT description FROM prep.int_transactions__merged",
     ],
 )

@@ -5,7 +5,7 @@ MODEL (
 
 SELECT
   links.account_id,
-  b.account_id AS source_account_key,
+  b.source_account_key,
   b.balance_date,
   b.current_balance,
   b.available_balance,
@@ -21,4 +21,4 @@ SELECT
   b.loaded_at
 FROM raw.plaid_balances AS b
 JOIN app.account_links AS links
-  ON @accepted_account_link(links, b.source_type, b.source_origin, b.account_id)
+  ON @accepted_account_link(links, b.source_type, b.source_origin, b.source_account_key)

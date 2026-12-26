@@ -35,7 +35,7 @@ _INSERT_IMPORT = (
 # `extracted_at` is supplied only because it is part of the primary key.
 _INSERT_RAW_ACCOUNT = (
     "INSERT INTO raw.ofx_accounts "
-    "(account_id, source_file, extracted_at, loaded_at, import_id) "
+    "(source_account_key, source_file, extracted_at, loaded_at, import_id) "
     "VALUES (?, '/tmp/f.ofx', ?, ?, ?)"
 )
 

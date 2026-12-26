@@ -19,10 +19,11 @@ value depends on the channel and on what the caller pinned:
 | Tabular pinned with `--account` | The key this account is already accepted under for this `source_type`/`source_origin`, oldest decision first — the same rule as PDF. Tabular derives `transaction_id` FROM this key, so every row in the overlap would double-count. When it has none there, the key `--new-account` gave it on a file with no saved format (`AccountResolver.key_from_new_account_name`), so next month's export with `--account` continues the same rows. A first import with nothing to reuse takes `bare_account_key(file_path, source_bytes)`. Refuses rather than guess when the account holds several keys for one source (`_pinned_native_key`) |
 | Other supported channel with `--account` pinned | The key that channel derives unpinned. `source_account_key` is ALWAYS a source-native key — a pin may substitute the one this account already answers to *in the same source*, never a canonical `account_id`; that is pre-fix residue. Whenever a pin does substitute, the key the file yields on its own is still recorded as a link (`AccountResolver._teach_unpinned_key`), so an unpinned re-import of that file still recognises the account |
 
-**`account_id` in `prep` and `core` is always MoneyBin's.** Staging inner-joins
+**`account_id` is always MoneyBin's, in every schema.** Staging inner-joins
 the accepted `app.account_links` row, so an account with no link has no staging
-row rather than one carrying its source-native key. `raw.*.account_id` is still
-the source-native key. `services/withheld_accounts.py` reports what is left out
+row rather than one carrying its source-native key. The imported `raw` tables
+hold only that key, as `source_account_key`; `raw.manual_transactions` and
+`raw.manual_investment_transactions` hold the canonical id, as `account_id`. `services/withheld_accounts.py` reports what is left out
 and the command that links it; `accounts links run` does not, because it only
 proposes merges between linked accounts. Contract:
 `docs/specs/account-identity-resolution.md` → "Withheld accounts".

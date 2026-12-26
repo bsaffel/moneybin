@@ -11,13 +11,13 @@ WITH latest AS (
   FROM raw.simplefin_accounts
   QUALIFY
     ROW_NUMBER() OVER (
-      PARTITION BY source_origin, account_id
+      PARTITION BY source_origin, source_account_key
       ORDER BY fetched_at DESC, batch_id DESC, observation_version DESC
     ) = 1
 )
 SELECT
   links.account_id,
-  a.account_id AS source_account_key,
+  a.source_account_key,
   a.batch_id,
   a.source_origin,
   a.observation_version,
@@ -36,4 +36,4 @@ SELECT
   a.loaded_at
 FROM latest AS a
 LEFT JOIN app.account_links AS links
-  ON @accepted_account_link(links, a.source_type, a.source_origin, a.account_id)
+  ON @accepted_account_link(links, a.source_type, a.source_origin, a.source_account_key)

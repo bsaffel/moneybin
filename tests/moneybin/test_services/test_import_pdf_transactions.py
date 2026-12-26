@@ -1305,7 +1305,7 @@ def test_reimport_retires_pre_document_identity_pdf_transaction_hashes(
         transaction_id = f"pdf_{hashlib.sha256(content_key.encode()).hexdigest()[:16]}"
         db.execute(
             "INSERT INTO raw.tabular_transactions "
-            "(transaction_id, account_id, transaction_date, amount, description, "
+            "(transaction_id, source_account_key, transaction_date, amount, description, "
             "source_file, source_type, source_origin, import_id, row_number) "
             "VALUES (?, 'unknown_1234', ?, ?, ?, ?, 'pdf', 'unknown', "
             "'legacy_import', ?)",
@@ -1375,7 +1375,7 @@ def test_reimport_keeps_new_rows_beside_superseded_legacy_pdf_rows(
     transaction_id = f"pdf_{hashlib.sha256(content_key.encode()).hexdigest()[:16]}"
     db.execute(
         "INSERT INTO raw.tabular_transactions "
-        "(transaction_id, account_id, transaction_date, amount, description, "
+        "(transaction_id, source_account_key, transaction_date, amount, description, "
         "source_file, source_type, source_origin, import_id, row_number) "
         "VALUES (?, 'unknown_1234', '2024-01-15', -50, 'Coffee Shop', ?, "
         "'pdf', 'unknown', 'legacy_import', 1)",
@@ -1444,7 +1444,7 @@ def test_filename_alias_collision_cannot_retire_account_identifier_rows(
     transaction_id = f"pdf_{hashlib.sha256(content_key.encode()).hexdigest()[:16]}"
     db.execute(
         "INSERT INTO raw.tabular_transactions "
-        "(transaction_id, account_id, transaction_date, amount, description, "
+        "(transaction_id, source_account_key, transaction_date, amount, description, "
         "source_file, source_type, source_origin, import_id, row_number) "
         "VALUES (?, 'chase_2024', '2024-01-15', -50, 'Coffee Shop', "
         "'/unrelated/chase_2024.pdf', 'pdf', 'chase', 'legacy_import', 1)",
@@ -1698,7 +1698,7 @@ def test_account_id_override_pins_identity_through_the_resolver(
     raw_ids = [
         str(r[0])
         for r in db.execute(
-            "SELECT DISTINCT account_id FROM raw.tabular_transactions "
+            "SELECT DISTINCT source_account_key FROM raw.tabular_transactions "
             "WHERE source_type = 'pdf'"
         ).fetchall()
     ]
@@ -3024,7 +3024,7 @@ def test_anchorless_pdf_surfaces_pre_document_identity_binding(
     svc, fake_pdf = _service_with_fake_pdf(db, doc, tmp_path)
     db.execute(
         "INSERT INTO raw.tabular_accounts "
-        "(account_id, account_name, account_number_masked, institution_name, "
+        "(source_account_key, account_name, account_number_masked, institution_name, "
         "source_file, source_type, source_origin, import_id) VALUES "
         "('statement', 'Legacy statement', NULL, 'Chase', "
         "'/legacy/location/statement.pdf', 'pdf', 'chase', 'legacy_import')"
@@ -3038,7 +3038,7 @@ def test_anchorless_pdf_surfaces_pre_document_identity_binding(
         transaction_id = f"pdf_{hashlib.sha256(content_key.encode()).hexdigest()[:16]}"
         db.execute(
             "INSERT INTO raw.tabular_transactions "
-            "(transaction_id, account_id, transaction_date, amount, description, "
+            "(transaction_id, source_account_key, transaction_date, amount, description, "
             "source_file, source_type, source_origin, import_id, row_number) "
             "VALUES (?, 'statement', ?, ?, ?, '/legacy/location/statement.pdf', "
             "'pdf', 'chase', 'legacy_import', ?)",
@@ -3234,7 +3234,7 @@ def test_account_id_pin_keeps_the_statements_own_key(
 
     The pin belongs in ``explicit_account_id`` alone. ``source_account_key``
     stays the document's own opaque key, so one accepted link points that key at
-    the pinned account and ``raw.tabular_accounts.account_id`` carries the key
+    the pinned account and ``raw.tabular_accounts.source_account_key`` carries the key
     rather than the canonical id.
 
     There is no self-map (``<id> -> <id>``) any more: that row only ever existed
@@ -3275,7 +3275,7 @@ def test_account_id_pin_keeps_the_statements_own_key(
 
     # The raw row is keyed by the document, not by the account it was pinned to.
     raw_keys = db.execute(
-        "SELECT account_id FROM raw.tabular_accounts WHERE source_type = 'pdf'"
+        "SELECT source_account_key FROM raw.tabular_accounts WHERE source_type = 'pdf'"
     ).fetchall()
     assert [r[0] for r in raw_keys] == [document_key], raw_keys
 
@@ -3412,9 +3412,9 @@ def test_a_regenerated_pinned_statement_does_not_double_count(
     # the pair FORKING: a second source key for the same transaction_id clears
     # that dedup, and core.fct_transactions counts the statement twice.
     forked = db.execute(
-        "SELECT transaction_id, COUNT(DISTINCT account_id) AS keys "
+        "SELECT transaction_id, COUNT(DISTINCT source_account_key) AS keys "
         "FROM raw.tabular_transactions WHERE source_type = 'pdf' "
-        "GROUP BY transaction_id HAVING COUNT(DISTINCT account_id) > 1 "
+        "GROUP BY transaction_id HAVING COUNT(DISTINCT source_account_key) > 1 "
         "ORDER BY transaction_id"
     ).fetchall()
     assert not forked, (
@@ -3489,9 +3489,9 @@ def test_a_regenerated_pinned_statement_dedups_when_the_account_holds_many_keys(
             )
 
     forked = db.execute(
-        "SELECT transaction_id, COUNT(DISTINCT account_id) AS keys "
+        "SELECT transaction_id, COUNT(DISTINCT source_account_key) AS keys "
         "FROM raw.tabular_transactions WHERE source_type = 'pdf' "
-        "GROUP BY transaction_id HAVING COUNT(DISTINCT account_id) > 1 "
+        "GROUP BY transaction_id HAVING COUNT(DISTINCT source_account_key) > 1 "
         "ORDER BY transaction_id"
     ).fetchall()
     assert not forked, f"the pin minted a fresh key instead of reusing one: {forked}"
@@ -3623,7 +3623,7 @@ def test_the_pinned_key_pick_does_not_move_when_a_newer_key_is_added(
     keys = [
         r[0]
         for r in db.execute(
-            "SELECT DISTINCT account_id FROM raw.tabular_accounts "
+            "SELECT DISTINCT source_account_key FROM raw.tabular_accounts "
             "WHERE source_type = 'pdf' AND source_file = ?",
             [str(pdf)],
         ).fetchall()
@@ -3688,7 +3688,7 @@ def test_a_pinned_import_still_records_the_documents_own_digest(
     assert owner[0] == "acct_pinned01", owner
     # The raw row still carries the borrowed key, or the statement stops dedupping.
     raw = db.execute(
-        "SELECT DISTINCT account_id FROM raw.tabular_accounts WHERE source_file = ?",
+        "SELECT DISTINCT source_account_key FROM raw.tabular_accounts WHERE source_file = ?",
         [str(pdf)],
     ).fetchall()
     assert [r[0] for r in raw] == [f"pdf_doc_{'z' * 16}"], raw
@@ -3739,9 +3739,9 @@ def test_a_borrowed_pin_key_survives_reimporting_the_same_regenerated_statement(
             )
 
     forked = db.execute(
-        "SELECT transaction_id, COUNT(DISTINCT account_id) AS keys "
+        "SELECT transaction_id, COUNT(DISTINCT source_account_key) AS keys "
         "FROM raw.tabular_transactions WHERE source_type = 'pdf' "
-        "GROUP BY transaction_id HAVING COUNT(DISTINCT account_id) > 1 "
+        "GROUP BY transaction_id HAVING COUNT(DISTINCT source_account_key) > 1 "
         "ORDER BY transaction_id"
     ).fetchall()
     assert not forked, f"the statement landed under two source keys: {forked}"

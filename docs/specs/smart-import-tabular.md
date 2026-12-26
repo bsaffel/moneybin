@@ -653,8 +653,8 @@ CREATE TABLE raw.tabular_transactions (
        Parquet, Feather). Each row represents a single transaction as extracted from the
        source file with minimal transformation — amounts are sign-normalized but all
        original values are preserved for audit. */
-    transaction_id VARCHAR NOT NULL,            -- Deterministic identifier: source_transaction_id when available, else SHA-256 hash of date|amount|description|account_id|row_number
-    account_id VARCHAR NOT NULL,                -- Source-system account identifier; for multi-account files extracted from per-row account column, for single-account files provided or generated <!-- NOTE: should not be a slug of account_name. See testing-synthetic-data.md for corrected semantics. -->
+    transaction_id VARCHAR NOT NULL,            -- Deterministic identifier: source_transaction_id when available, else SHA-256 hash of date|amount|description|source_account_key|row_number
+    source_account_key VARCHAR NOT NULL,                -- Source-system account identifier; for multi-account files extracted from per-row account column, for single-account files provided or generated <!-- NOTE: should not be a slug of account_name. See testing-synthetic-data.md for corrected semantics. -->
     transaction_date DATE NOT NULL,             -- Primary transaction date parsed from source using detected or specified date format
     post_date DATE,                             -- Settlement or posting date when distinct from transaction date; NULL if source provides only one date
     amount DECIMAL(18, 2) NOT NULL,             -- Normalized amount: negative = expense, positive = income regardless of source sign convention
@@ -679,7 +679,7 @@ CREATE TABLE raw.tabular_transactions (
     row_number INTEGER,                         -- 1-based row/line number in the source file; invaluable for debugging import issues and deterministic hash generation
     extracted_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, -- Timestamp when the extraction pipeline processed this record
     loaded_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,    -- Timestamp when this record was written to the raw table
-    PRIMARY KEY (transaction_id, account_id, source_file)
+    PRIMARY KEY (transaction_id, source_account_key, source_file)
 );
 
 CREATE TABLE raw.tabular_accounts (
@@ -687,7 +687,7 @@ CREATE TABLE raw.tabular_accounts (
        record is created from the --new-account flag. For multi-account files (Tiller,
        Mint), one record per unique account found in the data. Account numbers are stored
        here (not per-transaction) and masked at the application layer for display. */
-    account_id VARCHAR NOT NULL,                -- Source-system account identifier; not derived from account_name <!-- NOTE: should not be a slug. See testing-synthetic-data.md for corrected semantics. -->
+    source_account_key VARCHAR NOT NULL,                -- Source-system account identifier; not derived from account_name <!-- NOTE: should not be a slug. See testing-synthetic-data.md for corrected semantics. -->
     account_name VARCHAR NOT NULL,              -- Human-readable account label provided by user or extracted from multi-account file
     account_label VARCHAR,                      -- Display-safe form of account_name for core.dim_accounts.account_name: trailing last-four token dropped, embedded account numbers masked. NULL when no human authored a name and the importer synthesized one from the filename
     account_number VARCHAR,                     -- Full account number if available in source; stored encrypted at rest, masked at application layer for all output
@@ -701,7 +701,7 @@ CREATE TABLE raw.tabular_accounts (
     import_id VARCHAR NOT NULL,                 -- UUID linking this row to its import batch in app.import_log; enables import reverting and history
     extracted_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, -- Timestamp when the extraction pipeline processed this record
     loaded_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,    -- Timestamp when this record was written to the raw table
-    PRIMARY KEY (account_id, source_file)
+    PRIMARY KEY (source_account_key, source_file)
 );
 ```
 

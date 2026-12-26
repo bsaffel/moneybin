@@ -109,10 +109,10 @@ def test_classification_after_identity_reconciles_overlap_and_undo_redo(
 def seed_other_source(db: Database, kind: str) -> None:
     if kind == "ofx":
         db.execute("""INSERT INTO raw.ofx_accounts
-            (account_id, account_type, source_type, source_origin, source_file, extracted_at)
+            (source_account_key, account_type, source_type, source_origin, source_file, extracted_at)
             VALUES ('other', 'CHECKING', 'ofx', 'bank', 'statement.qfx', CURRENT_TIMESTAMP)""")
         db.execute("""INSERT INTO raw.ofx_transactions
-            (source_transaction_id, account_id, date_posted, date_posted_source_date,
+            (source_transaction_id, source_account_key, date_posted, date_posted_source_date,
              amount, payee,
              source_type, source_origin, source_file, currency_code)
             VALUES ('statement', 'other', '2026-09-20', '2026-09-20',
@@ -120,21 +120,21 @@ def seed_other_source(db: Database, kind: str) -> None:
                     'ofx', 'bank', 'statement.qfx', 'USD')""")
     elif kind == "plaid":
         db.execute("""INSERT INTO raw.plaid_accounts
-            (account_id, account_type, account_subtype, source_origin, source_file, extracted_at)
+            (source_account_key, account_type, account_subtype, source_origin, source_file, extracted_at)
             VALUES ('other', 'depository', 'checking', 'bank', 'sync-other', CURRENT_TIMESTAMP)""")
         db.execute("""INSERT INTO raw.plaid_transactions
-            (transaction_id, account_id, transaction_date, amount, description,
+            (transaction_id, source_account_key, transaction_date, amount, description,
              source_origin, source_file, iso_currency_code)
             VALUES ('statement', 'other', '2026-09-20', 12.30, 'Synthetic purchase',
                     'bank', 'sync-other', 'USD')""")
     else:
         db.execute("""INSERT INTO raw.tabular_accounts
-            (account_id, account_name, account_type, source_type, source_origin,
+            (source_account_key, account_name, account_type, source_type, source_origin,
              source_file, import_id, extracted_at)
             VALUES ('other', 'Synthetic', 'CHECKING', 'csv', 'bank',
                     'statement.csv', 'import-other', CURRENT_TIMESTAMP)""")
         db.execute("""INSERT INTO raw.tabular_transactions
-            (transaction_id, account_id, transaction_date, amount, description,
+            (transaction_id, source_account_key, transaction_date, amount, description,
              source_type, source_origin, source_file, import_id, currency)
             VALUES ('statement', 'other', '2026-09-20', -12.30, 'Synthetic purchase',
                     'csv', 'bank', 'statement.csv', 'import-other', 'USD')""")

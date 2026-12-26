@@ -33,7 +33,7 @@ def _insert_tabular_transaction(
     db.execute(
         """
         INSERT INTO raw.tabular_transactions
-            (transaction_id, account_id, transaction_date, amount, description,
+            (transaction_id, source_account_key, transaction_date, amount, description,
              source_file, source_type, source_origin, import_id, category,
              subcategory)
         VALUES (?, 'acct_blank_cat', '2026-07-01'::DATE, -10.00, 'Test Payee',

@@ -170,21 +170,21 @@ class SimpleFINExtractor:
         if not source.batches:
             return []
         rows = self.db.execute(
-            f"""SELECT a.source_origin, a.account_id, a.name, a.native_scope,
+            f"""SELECT a.source_origin, a.source_account_key, a.name, a.native_scope,
                        r.original_payload, a.source_file
                 FROM {SIMPLEFIN_ACCOUNTS.full_name} AS a
                 JOIN {SIMPLEFIN_RESPONSES.full_name} AS r USING (batch_id)
-                WHERE (a.source_origin, a.account_id) IN (
-                    SELECT source_origin, account_id
+                WHERE (a.source_origin, a.source_account_key) IN (
+                    SELECT source_origin, source_account_key
                     FROM {SIMPLEFIN_ACCOUNTS.full_name}
                     WHERE batch_id IN (SELECT UNNEST(?::UUID[]))
                 )
                 QUALIFY ROW_NUMBER() OVER (
-                    PARTITION BY a.source_origin, a.account_id
+                    PARTITION BY a.source_origin, a.source_account_key
                     ORDER BY a.fetched_at DESC, a.batch_id DESC,
                              a.observation_version DESC
                 ) = 1
-                ORDER BY a.source_origin, a.account_id""",  # noqa: S608  # trusted TableRef constants, bound batch IDs
+                ORDER BY a.source_origin, a.source_account_key""",  # noqa: S608  # trusted TableRef constants, bound batch IDs
             [[str(batch.batch_id) for batch in source.batches]],
         ).fetchall()
         accounts: list[SourceAccount] = []
@@ -311,7 +311,7 @@ class SimpleFINExtractor:
                 common = {
                     "batch_id": str(batch.batch_id),
                     "source_origin": origin,
-                    "account_id": account_id,
+                    "source_account_key": account_id,
                     "native_scope": _json(native_scope),
                     "identity_strength": scope_identity_strength(
                         source.protocol_version, native_scope

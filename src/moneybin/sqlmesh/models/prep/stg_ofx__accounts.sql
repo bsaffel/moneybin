@@ -23,7 +23,7 @@ MODEL (
    permanently. Observed on real Chase card rows. */
 SELECT
   links.account_id,
-  a.account_id AS source_account_key,
+  a.source_account_key,
   NULLIF(TRIM(a.routing_number), '') AS routing_number,
   m.account_type,
   CASE
@@ -41,6 +41,6 @@ SELECT
   a.import_id
 FROM raw.ofx_accounts AS a
 JOIN app.account_links AS links
-  ON @accepted_account_link(links, a.source_type, a.source_origin, a.account_id)
+  ON @accepted_account_link(links, a.source_type, a.source_origin, a.source_account_key)
 LEFT JOIN seeds.account_type_map AS m
   ON m.alias = UPPER(NULLIF(TRIM(a.account_type), ''))

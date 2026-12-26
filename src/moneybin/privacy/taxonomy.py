@@ -1388,12 +1388,11 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
 # reaches the caller as stored, so a column that can carry an account or routing
 # number MUST be listed: nothing downstream looks at the value.
 #
-# `account_id` is NOT one class across these tables — it holds each source's
-# NATIVE key, and what that is differs per source. `core`/`app` declare
-# `account_id` RECORD_ID because there it is an opaque minted surrogate
-# (account-identity-resolution.md Decisions 1 and 6). In `prep` that same id is
-# `account_id`, joined from `app.account_links`, so it is not declared here; the
-# source's own key is `source_account_key`. In `raw`, `account_id` IS that key.
+# `account_id` is MoneyBin's own minted id in every schema
+# (account-identity-resolution.md Decisions 1 and 6), so it is never declared
+# here. (Hand-entered raw rows from before those decisions can still hold a
+# source number; `account_id_reissue.py` leaves them.) The source's own key is `source_account_key`, and what that holds
+# differs per source, so its class does too.
 #
 # Two classes appear for account keys, following the live core/app precedent:
 # INSTITUTION_ACCOUNT_NUMBER where the value provably IS the institution's
@@ -1421,17 +1420,17 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
     ("raw", "simplefin_accounts"): {
         "native_scope": DataClass.COMPOSITE_IDENTIFIER,
         "original_record": DataClass.COMPOSITE_IDENTIFIER,
-        "account_id": DataClass.ACCOUNT_IDENTIFIER,
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
     },
     ("raw", "simplefin_transactions"): {
         "native_scope": DataClass.COMPOSITE_IDENTIFIER,
         "original_record": DataClass.COMPOSITE_IDENTIFIER,
-        "account_id": DataClass.ACCOUNT_IDENTIFIER,
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
     },
     ("raw", "simplefin_balances"): {
         "native_scope": DataClass.COMPOSITE_IDENTIFIER,
         "original_record": DataClass.COMPOSITE_IDENTIFIER,
-        "account_id": DataClass.ACCOUNT_IDENTIFIER,
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
     },
     ("raw", "simplefin_responses"): {
         "original_payload": DataClass.COMPOSITE_IDENTIFIER,
@@ -1441,18 +1440,17 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
         "source_metadata": DataClass.COMPOSITE_IDENTIFIER,
         "local_outcomes": DataClass.COMPOSITE_IDENTIFIER,
     },
-    # --- OFX: `account_id` is the `<ACCTID>` element, i.e. the institution's
-    # own account number (raw_ofx_accounts.sql). `source_account_key` is that
-    # same column re-aliased by every stg_ofx__* model.
+    # --- OFX: `source_account_key` is the `<ACCTID>` element, i.e. the
+    # institution's own account number (raw_ofx_accounts.sql).
     ("raw", "ofx_accounts"): {
-        "account_id": DataClass.INSTITUTION_ACCOUNT_NUMBER,
+        "source_account_key": DataClass.INSTITUTION_ACCOUNT_NUMBER,
         "routing_number": DataClass.ROUTING_NUMBER,
     },
     ("raw", "ofx_balances"): {
-        "account_id": DataClass.INSTITUTION_ACCOUNT_NUMBER,
+        "source_account_key": DataClass.INSTITUTION_ACCOUNT_NUMBER,
     },
     ("raw", "ofx_transactions"): {
-        "account_id": DataClass.INSTITUTION_ACCOUNT_NUMBER,
+        "source_account_key": DataClass.INSTITUTION_ACCOUNT_NUMBER,
     },
     ("prep", "stg_ofx__accounts"): {
         "source_account_key": DataClass.INSTITUTION_ACCOUNT_NUMBER,
@@ -1464,11 +1462,12 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
     ("prep", "stg_ofx__transactions"): {
         "source_account_key": DataClass.INSTITUTION_ACCOUNT_NUMBER,
     },
-    # --- Plaid: `account_id` is the provider's own surrogate, globally unique
+    # --- Plaid: the source key is the provider's own surrogate, globally unique
     # per Plaid and therefore not an institution account number; the
     # account-number material rides `mask` (last four digits) instead. The
     # surrogate stays readable so an agent can correlate a Plaid import across
-    # tables while debugging it.
+    # tables while debugging it: the six raw Plaid tables are the only place a
+    # `source_account_key` is deliberately left undeclared.
     ("raw", "plaid_accounts"): {
         "mask": DataClass.INSTITUTION_ACCOUNT_NUMBER,
     },
@@ -1485,7 +1484,7 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
     # account number itself, so the column cannot be told apart from one.
     #
     # `account_name` is that same file value UNSLUGIFIED, and it must carry the
-    # same class as the `account_id` slug derived from it — one value, one
+    # same class as the `source_account_key` slug derived from it — one value, one
     # class. A multi-account import keeps both halves: `account_ids =
     # [slugify(name) for name in raw_names]` while `acct_id_to_name` retains the
     # original, which is written straight to this column (import_service.py).
@@ -1493,7 +1492,7 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
     # `core` is no precedent for passing it through — `dim_accounts.account_name`
     # is CONSTRUCTED from institution + subtype + last4, never the raw file value.
     ("raw", "tabular_accounts"): {
-        "account_id": DataClass.ACCOUNT_IDENTIFIER,
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
         "account_name": DataClass.ACCOUNT_IDENTIFIER,
         # The same file value again, with only a trailing last-four token removed,
         # so an Account column of bare numbers lands here whole. The name core
@@ -1503,8 +1502,8 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
         "account_number_masked": DataClass.INSTITUTION_ACCOUNT_NUMBER,
     },
     ("raw", "tabular_transactions"): {
-        "account_id": DataClass.ACCOUNT_IDENTIFIER,
-        # `<account_id>:<source transaction id>` when the file has its own ids
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+        # `<source_account_key>:<source transaction id>` when the file has its own ids
         # (transforms.py::_generate_transaction_ids), so it packs the key above.
         # The file's bare id stays readable in `source_transaction_id`.
         "transaction_id": DataClass.ACCOUNT_IDENTIFIER,
@@ -1543,8 +1542,7 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
     ("prep", "int_transactions__merged"): {
         "conversion_source_transaction_id": DataClass.ACCOUNT_IDENTIFIER,
     },
-    # --- Every other prep model that carries `source_account_key` (the
-    # source-native key re-aliased from each provider's `account_id`). The name
+    # --- Every other prep model that carries `source_account_key`. The name
     # means the same thing in all of them, so the class is the same: it may be
     # an institution's number or an opaque token and the column cannot say which
     # (see the cross-source note below). `tests/moneybin/test_privacy/

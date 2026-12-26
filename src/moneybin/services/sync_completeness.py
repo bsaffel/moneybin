@@ -126,12 +126,12 @@ class SyncCompletenessService:
                 FROM {SIMPLEFIN_SYNC_RECEIPTS.full_name}"""  # trusted TableRef
         ).fetchall()
         observations = self.db.execute(
-            f"""SELECT r.connection_id, a.source_origin, a.account_id,
+            f"""SELECT r.connection_id, a.source_origin, a.source_account_key,
                     a.currency, a.validation_error
                 FROM {SIMPLEFIN_ACCOUNTS.full_name} AS a
                 JOIN {SIMPLEFIN_RESPONSES.full_name} AS r USING (batch_id)
                 QUALIFY ROW_NUMBER() OVER (
-                    PARTITION BY a.source_origin, a.account_id
+                    PARTITION BY a.source_origin, a.source_account_key
                     ORDER BY a.fetched_at DESC, a.batch_id DESC,
                         a.observation_version DESC
                 ) = 1"""  # trusted TableRef
@@ -236,7 +236,7 @@ class SyncCompletenessService:
         # A different balance instant cannot repair that correction; NULL
         # instants stay conservative rather than acquiring an inferred identity.
         for table, partition in (
-            (SIMPLEFIN_BALANCES, "source_origin, account_id, balance_at"),
+            (SIMPLEFIN_BALANCES, "source_origin, source_account_key, balance_at"),
             (SIMPLEFIN_TRANSACTIONS, "transaction_reference"),
         ):
             if self.transaction_scope and table == SIMPLEFIN_BALANCES:
@@ -248,7 +248,7 @@ class SyncCompletenessService:
                 "transaction_reference" if table == SIMPLEFIN_TRANSACTIONS else "NULL"
             )
             latest = self.db.execute(
-                f"""SELECT source_origin, account_id, validation_error, currency, {observation_date}, {reference}
+                f"""SELECT source_origin, source_account_key, validation_error, currency, {observation_date}, {reference}
                     FROM {table.full_name}
                     QUALIFY ROW_NUMBER() OVER (PARTITION BY {partition}
                         ORDER BY fetched_at DESC, batch_id DESC,

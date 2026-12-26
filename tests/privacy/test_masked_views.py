@@ -57,14 +57,14 @@ def test_accounts_that_share_a_last_four_stay_apart(links_db: Database) -> None:
 
 def test_hidden_columns_join_to_each_other(links_db: Database) -> None:
     links_db.execute(
-        "INSERT INTO raw.ofx_accounts (account_id, source_file, extracted_at) "
+        "INSERT INTO raw.ofx_accounts (source_account_key, source_file, extracted_at) "
         "VALUES (?, 'a.ofx', now())",
         [_TWO],
     )
     result = _run(
         links_db,
         "SELECT l.account_id FROM raw.ofx_accounts a "
-        "JOIN app.account_links l ON l.ref_value = a.account_id",
+        "JOIN app.account_links l ON l.ref_value = a.source_account_key",
     )
     assert result.records == [{"account_id": "acct_b"}]
 
@@ -210,7 +210,7 @@ def test_a_whole_masked_column_still_groups_by_value(links_db: Database) -> None
     for account_id, routing in (("a", "021000021"), ("b", "011000015")):
         links_db.execute(
             "INSERT INTO raw.ofx_accounts "
-            "(account_id, routing_number, source_file, extracted_at) "
+            "(source_account_key, routing_number, source_file, extracted_at) "
             "VALUES (?, ?, 'a.ofx', now())",
             [account_id, routing],
         )

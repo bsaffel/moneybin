@@ -65,7 +65,7 @@ def _ofx_account(
     db.execute(
         """
         INSERT INTO raw.ofx_accounts
-            (account_id, routing_number, account_type, institution_org,
+            (source_account_key, routing_number, account_type, institution_org,
              institution_fid, source_file, source_type, source_origin,
              extracted_at, loaded_at)
         VALUES (?, ?, ?, ?, ?, '/tmp/v.ofx', 'ofx',
@@ -92,7 +92,7 @@ def _tabular_account(
     db.execute(
         """
         INSERT INTO raw.tabular_accounts
-            (account_id, account_name, account_type, institution_name,
+            (source_account_key, account_name, account_type, institution_name,
              source_file, source_type, source_origin, import_id,
              extracted_at, loaded_at)
         VALUES (?, 'Vocab Acct', ?, 'Vocab Bank', '/tmp/v.csv', 'csv',
@@ -134,7 +134,7 @@ def _plaid_account(
     db.execute(
         """
         INSERT INTO raw.plaid_accounts
-            (account_id, account_type, account_subtype, institution_name, mask,
+            (source_account_key, account_type, account_subtype, institution_name, mask,
              official_name, source_file, source_type, source_origin,
              extracted_at, loaded_at)
         VALUES (?, ?, ?, ?, ?, ?, 'plaid://mb21-account-type', 'plaid', ?,
@@ -599,7 +599,7 @@ def test_type_override_projects_provenance_clear_and_undo(
     UndoService(db).undo(override_op, actor="cli")
     assert _dim_type(db, account_id) == ("depository", "checking")
     assert db.execute(
-        "SELECT DISTINCT account_type FROM raw.ofx_accounts WHERE account_id = ?",
+        "SELECT DISTINCT account_type FROM raw.ofx_accounts WHERE source_account_key = ?",
         [_case_id("ofx_checking_native")],
     ).fetchall() == [("CHECKING",)]
 

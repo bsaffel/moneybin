@@ -24,7 +24,7 @@ def bind_account(
         (link_id, account_id, ref_kind, ref_value, source_type, source_origin,
          status, decided_by, decided_at)
         SELECT DISTINCT 'link-' || source_origin, 'canonical', 'source_native',
-            account_id, 'simplefin', source_origin, 'accepted', 'user', CURRENT_TIMESTAMP
+            source_account_key, 'simplefin', source_origin, 'accepted', 'user', CURRENT_TIMESTAMP
         FROM raw.simplefin_accounts""")
     db.execute(
         """INSERT INTO app.account_settings
@@ -294,9 +294,9 @@ def test_supported_type_requires_corresponding_subtype(db: Database) -> None:
             """INSERT INTO app.account_links
             (link_id, account_id, ref_kind, ref_value, source_type, source_origin,
              status, decided_by, decided_at)
-            SELECT ?, ?, 'source_native', account_id, 'simplefin', source_origin,
+            SELECT ?, ?, 'source_native', source_account_key, 'simplefin', source_origin,
                 'accepted', 'user', CURRENT_TIMESTAMP
-            FROM raw.simplefin_accounts WHERE account_id=?""",
+            FROM raw.simplefin_accounts WHERE source_account_key=?""",
             [f"link-{number}", canonical, native],
         )
         db.execute(
@@ -481,7 +481,7 @@ def test_legacy_v1_missing_safe_institution_label_does_not_fall_back_to_raw(
     db: Database,
 ) -> None:
     db.execute("""INSERT INTO raw.simplefin_accounts
-        (batch_id, source_origin, account_id, native_scope, identity_strength,
+        (batch_id, source_origin, source_account_key, native_scope, identity_strength,
          observation_version, original_record, fetched_at, source_file, name, currency)
         VALUES ('00000000-0000-0000-0000-000000000001', 'legacy-origin', 'acct',
             '{"id":"synthetic-org","name":"Bank 123456789012","sfin-url":"https://example.invalid/simplefin"}',
@@ -661,14 +661,14 @@ def test_classification_refresh_advances_mixed_source_transaction_freshness(
     for account_id in ("canonical", "ofx-only"):
         db.execute(
             """INSERT INTO raw.ofx_accounts
-                (account_id, account_type, source_file, source_origin, extracted_at)
+                (source_account_key, account_type, source_file, source_origin, extracted_at)
                 VALUES (?, 'CHECKING', 'synthetic.ofx', 'synthetic-bank',
                     TIMESTAMPTZ '2026-09-21 00:00:00+00')""",
             [account_id],
         )
         db.execute(
             """INSERT INTO raw.ofx_transactions
-                (source_transaction_id, account_id, transaction_type, date_posted,
+                (source_transaction_id, source_account_key, transaction_type, date_posted,
                  date_posted_source_date, amount, payee, source_file, source_origin,
                  currency_code, loaded_at, extracted_at)
                 VALUES (?, ?, 'DEBIT', TIMESTAMPTZ '2026-09-20 00:00:00+00',

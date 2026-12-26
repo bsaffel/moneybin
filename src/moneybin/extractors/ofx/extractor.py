@@ -158,8 +158,8 @@ def _disambiguate_colliding_fitids(transactions: list[dict[str, Any]]) -> int:
     """Repair non-unique OFX FITIDs within a file so distinct rows aren't lost.
 
     The OFX spec promises FITID is unique per account. MoneyBin's raw primary key
-    is ``(source_transaction_id, account_id, source_file)`` and the staging dedup
-    window keys on ``(source_transaction_id, account_id)``; two colliding rows
+    is ``(source_transaction_id, source_account_key, source_file)`` and the staging dedup
+    window keys on ``(source_transaction_id, source_account_key)``; two colliding rows
     always share ``source_file`` within one import, so both layers collapse them.
     Some institutions violate this — Chase stamps a foreign purchase and its
     foreign-transaction fee (two distinct transactions posted the same day) with
@@ -167,7 +167,7 @@ def _disambiguate_colliding_fitids(transactions: list[dict[str, Any]]) -> int:
     → ``INSERT OR REPLACE``, keyed on that primary key) and the
     ``stg_ofx__transactions`` dedup window each keep only one of the two.
 
-    For each ``(account_id, source_transaction_id)`` group whose members differ
+    For each ``(source_account_key, source_transaction_id)`` group whose members differ
     in content, append a deterministic content-hash suffix to *every* member's
     ``source_transaction_id``. Members with identical content hash to the same
     suffix (so genuine in-file duplicates still collapse); members with differing
@@ -196,7 +196,7 @@ def _disambiguate_colliding_fitids(transactions: list[dict[str, Any]]) -> int:
     """
     by_key: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for row in transactions:
-        by_key[(row["account_id"], row["source_transaction_id"])].append(row)
+        by_key[(row["source_account_key"], row["source_transaction_id"])].append(row)
 
     rewritten = 0
     for rows in by_key.values():
@@ -731,7 +731,7 @@ class OFXExtractor:
         for account in ofx.accounts:
             inst_org = account.institution.organization if account.institution else None
             account_info = {
-                "account_id": account.account_id,
+                "source_account_key": account.account_id,
                 "routing_number": none_if_blank(account.routing_number),
                 "account_type": ofx_account_type(account),
                 "institution_org": inst_org or source_origin,
@@ -753,7 +753,7 @@ class OFXExtractor:
             return pl.DataFrame(accounts_data)
         return pl.DataFrame(
             schema={
-                "account_id": pl.String,
+                "source_account_key": pl.String,
                 "routing_number": pl.String,
                 "account_type": pl.String,
                 "institution_org": pl.String,
@@ -793,7 +793,7 @@ class OFXExtractor:
 
                 tx_data = {
                     "source_transaction_id": tx_schema.id,
-                    "account_id": account.account_id,
+                    "source_account_key": account.account_id,
                     "transaction_type": tx_schema.type,
                     "currency_code": account.curdef
                     if hasattr(account, "curdef")
@@ -845,7 +845,7 @@ class OFXExtractor:
         return pl.DataFrame(
             schema={
                 "source_transaction_id": pl.String,
-                "account_id": pl.String,
+                "source_account_key": pl.String,
                 "transaction_type": pl.String,
                 "currency_code": pl.String,
                 "date_posted": pl.Datetime("us", time_zone="UTC"),
@@ -878,7 +878,7 @@ class OFXExtractor:
             statement = account.statement
             if statement:
                 balance_info = {
-                    "account_id": account.account_id,
+                    "source_account_key": account.account_id,
                     "statement_start_date": statement.start_date
                     if statement.start_date
                     else None,
@@ -918,7 +918,7 @@ class OFXExtractor:
             )
         return pl.DataFrame(
             schema={
-                "account_id": pl.String,
+                "source_account_key": pl.String,
                 "statement_start_date": pl.Datetime("us", time_zone="UTC"),
                 "statement_end_date": pl.Datetime("us", time_zone="UTC"),
                 "statement_start_source_date": pl.Date,

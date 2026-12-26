@@ -1,6 +1,6 @@
 {
  "extractors/ofx/schema/raw_ofx_accounts.sql": {
-  "sha256": "a7d25c0c0c152d155f81a3176b27e6d3777dc7b0fc347d2629ed112c65dc0f6d",
+  "sha256": "1580d95e9ed60383647e80effc55e7482c61a5b83b88961d857f790f37f66967",
   "plan": [
    {
     "schema_name": "raw",
@@ -9,7 +9,7 @@
     "table_comment": "Account details extracted from OFX/QFX files; one record per account per source file per extraction timestamp",
     "column_comments": [
      [
-      "account_id",
+      "source_account_key",
       "Unique account identifier from OFX <ACCTID> element; part of primary key"
      ],
      [
@@ -57,7 +57,7 @@
   ]
  },
  "extractors/ofx/schema/raw_ofx_balances.sql": {
-  "sha256": "459b1b47cae7577356752ba7373a26564ccaca58675a242c1b0ab83452fcb9b5",
+  "sha256": "99faaec926d19a5a5ea14fc30205ea4e8106119d2fef433c6d6b36ed2432a7a0",
   "plan": [
    {
     "schema_name": "raw",
@@ -66,7 +66,7 @@
     "table_comment": "Account balance snapshots from OFX/QFX files; one record per account per statement period per source file",
     "column_comments": [
      [
-      "account_id",
+      "source_account_key",
       "Account this balance snapshot belongs to; foreign key to raw.ofx_accounts; part of primary key"
      ],
      [
@@ -134,7 +134,7 @@
   ]
  },
  "extractors/ofx/schema/raw_ofx_transactions.sql": {
-  "sha256": "47a7cdb95fdbb672931699dcbdc7d7d3181b2f37f5c6bf3dda5c47581f842efa",
+  "sha256": "98f77724ac0d27a44cb131a5cb9701ad6113e5fa513a6d860108d1f8ffd622ac",
   "plan": [
    {
     "schema_name": "raw",
@@ -147,7 +147,7 @@
       "OFX FITID element; institution-assigned unique transaction identifier"
      ],
      [
-      "account_id",
+      "source_account_key",
       "Account this transaction belongs to; foreign key to raw.ofx_accounts; part of primary key"
      ],
      [
@@ -223,7 +223,7 @@
   ]
  },
  "extractors/plaid/schema/raw_plaid_accounts.sql": {
-  "sha256": "03876f449c7a141928c55ee06cb8d6a4755556c65b3bfc4193c040712a329dc1",
+  "sha256": "f140b6ffe721b92f82385a6eb5c706038693e7fcee0c79492fda606979bc4af8",
   "plan": [
    {
     "schema_name": "raw",
@@ -232,7 +232,7 @@
     "table_comment": "Bank accounts connected via Plaid; one record per account per institution",
     "column_comments": [
      [
-      "account_id",
+      "source_account_key",
       "Plaid account_id; globally unique per Plaid, but reissued when the item is relinked"
      ],
      [
@@ -280,7 +280,7 @@
   ]
  },
  "extractors/plaid/schema/raw_plaid_balances.sql": {
-  "sha256": "c41ae6ba322cf290136fa3cb855075e865959dd133a7e06a00aa845ee5a2f383",
+  "sha256": "2c22e23518c5fb39a5e624e9b4079857a7a0985eeb1304340af26ea755792738",
   "plan": [
    {
     "schema_name": "raw",
@@ -289,7 +289,7 @@
     "table_comment": "Account balance snapshots from Plaid; one record per account per balance date per institution",
     "column_comments": [
      [
-      "account_id",
+      "source_account_key",
       "Plaid account_id"
      ],
      [
@@ -329,7 +329,7 @@
   ]
  },
  "extractors/plaid/schema/raw_plaid_investment_holding_lots.sql": {
-  "sha256": "556c35f2401387c281067a5a7a80cebd71f96917561f9b7028b3270ce7808322",
+  "sha256": "5c7b1497a76b526904457b55b1ad6e61383361ac27f821b9b09e2ff7b6640b1c",
   "plan": [
    {
     "schema_name": "raw",
@@ -338,7 +338,7 @@
     "table_comment": "Per-lot detail within a Plaid holdings snapshot (Holding.tax_lots[], HoldingTaxLot); basis/acquisition-date source for opening-lot bootstrap. One row per broker lot per snapshot.",
     "column_comments": [
      [
-      "account_id",
+      "source_account_key",
       "Plaid account_id"
      ],
      [
@@ -390,7 +390,7 @@
   ]
  },
  "extractors/plaid/schema/raw_plaid_investment_holdings.sql": {
-  "sha256": "41449cea5855349383295fea92040b0cd6ddb7c31b142c80d2521c87ec3f5eaa",
+  "sha256": "1e9976dd2829e9310357408136e0147b3fdd38f794c615e22cc91b26c6934c7e",
   "plan": [
    {
     "schema_name": "raw",
@@ -399,7 +399,7 @@
     "table_comment": "Broker-reported holdings, one row per (position, snapshot) — store-don't-trust reconciliation reference, never authoritative.\n   Each pull is a full snapshot keyed by source_file (the snapshot identity), NOT by date: two pulls on the same UTC day\n   are distinct snapshots, so a position dropped from the newer full snapshot is correctly absent from it (not masked by a\n   same-day survivor). Idempotent — re-loading the same job replaces its own rows.",
     "column_comments": [
      [
-      "account_id",
+      "source_account_key",
       "Plaid account_id"
      ],
      [
@@ -541,7 +541,7 @@
   ]
  },
  "extractors/plaid/schema/raw_plaid_investment_transactions.sql": {
-  "sha256": "71d5d85d368e706a0aaf4c7e44b42b8085f61dd234cba81f9042afea595b908f",
+  "sha256": "e376516a1630df94b955f2f0e58dea3b8dda31835f288c0d36103c92b5e4b7f5",
   "plan": [
    {
     "schema_name": "raw",
@@ -554,7 +554,7 @@
       "Plaid investment_transaction_id; stable unique identifier"
      ],
      [
-      "account_id",
+      "source_account_key",
       "Plaid account_id; foreign key to raw.plaid_accounts"
      ],
      [
@@ -695,7 +695,7 @@
   ]
  },
  "extractors/plaid/schema/raw_plaid_transactions.sql": {
-  "sha256": "e9cdb12001f1a28187db57d1aaa6fdc790c40bcca0f7403b2a36808643d93039",
+  "sha256": "5a18de0f9036ada584d17ac777c0fce47c74f9f689bb37d285ff04d5846162c4",
   "plan": [
    {
     "schema_name": "raw",
@@ -708,7 +708,7 @@
       "Plaid transaction_id; globally unique per Plaid"
      ],
      [
-      "account_id",
+      "source_account_key",
       "Plaid account_id; foreign key to raw.plaid_accounts"
      ],
      [
@@ -816,7 +816,7 @@
   ]
  },
  "extractors/simplefin/schema/raw_simplefin_accounts.sql": {
-  "sha256": "73d479c0185aac604d20ea6a93298716793b5da3834cc6793740c36565f2022f",
+  "sha256": "c573c954ca961ec3a0477a1dec9a5899309c8033a68c6276a39dbc1ccd176113",
   "plan": [
    {
     "schema_name": "raw",
@@ -833,7 +833,7 @@
       "Scoped source identity"
      ],
      [
-      "account_id",
+      "source_account_key",
       "Original native account identity"
      ],
      [
@@ -893,7 +893,7 @@
   ]
  },
  "extractors/simplefin/schema/raw_simplefin_balances.sql": {
-  "sha256": "f2a582cc6cb42b084219bd9118742cec295bd3b1ee8925b6879f9c0b6f270d14",
+  "sha256": "9676c2246b215e65eb65ca2e193efe9726701fe09dbfa0d9fb80cde5803b3469",
   "plan": [
    {
     "schema_name": "raw",
@@ -910,7 +910,7 @@
       "Scoped source identity"
      ],
      [
-      "account_id",
+      "source_account_key",
       "Original native account identity"
      ],
      [
@@ -1104,7 +1104,7 @@
   ]
  },
  "extractors/simplefin/schema/raw_simplefin_transactions.sql": {
-  "sha256": "2aa849722063a5bae5de2d96ac2171ddf16b2db0be50ade627b548efa65c545b",
+  "sha256": "17d3efb1e716a87bd9e368a6e5ab157744921638690dfe4c002947ea5742fadf",
   "plan": [
    {
     "schema_name": "raw",
@@ -1121,7 +1121,7 @@
       "Scoped source identity"
      ],
      [
-      "account_id",
+      "source_account_key",
       "Original native account identity"
      ],
      [
@@ -1201,7 +1201,7 @@
   ]
  },
  "extractors/tabular/schema/raw_tabular_accounts.sql": {
-  "sha256": "7c3266bdea812edb01072b38b9dfe7ce78247bf8113748a42148063eca0c7ac3",
+  "sha256": "7918977e045e0858b87b5a77ea77a1fc5cdb47d84a32233a2819cc46a07efff9",
   "plan": [
    {
     "schema_name": "raw",
@@ -1210,7 +1210,7 @@
     "table_comment": "Accounts discovered during tabular file imports. For single-account files, one\n   record is created from the --new-account flag. For multi-account files (Tiller,\n   Mint), one record per unique account found in the data. Account numbers are stored\n   here (not per-transaction) and masked at the application layer for display.",
     "column_comments": [
      [
-      "account_id",
+      "source_account_key",
       "Source-native account key, NEVER a canonical MoneyBin account id; app.account_links maps it to the canonical id"
      ],
      [
@@ -1270,7 +1270,7 @@
   ]
  },
  "extractors/tabular/schema/raw_tabular_transactions.sql": {
-  "sha256": "8b71724aa84fa99ca8a23aab9e8a0a469f9801f453540650db5ac64c8c9b4645",
+  "sha256": "31de67d057137fac404ddc4c165bcd143ed41fbe67b7aad996568768cd2c2f03",
   "plan": [
    {
     "schema_name": "raw",
@@ -1280,10 +1280,10 @@
     "column_comments": [
      [
       "transaction_id",
-      "Deterministic identifier: account_id:source_transaction_id when available, else source-prefixed SHA-256 of date|amount|description|account_id; only repeated identical content adds an occurrence suffix"
+      "Deterministic identifier: source_account_key:source_transaction_id when available, else source-prefixed SHA-256 of date|amount|description|source_account_key; only repeated identical content adds an occurrence suffix"
      ],
      [
-      "account_id",
+      "source_account_key",
       "Source-system account identifier; for multi-account files extracted from per-row account column, for single-account files provided or generated"
      ],
      [

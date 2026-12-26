@@ -3,8 +3,8 @@
    source file with minimal transformation — amounts are sign-normalized but all
    original values are preserved for audit. */
 CREATE TABLE IF NOT EXISTS raw.tabular_transactions (
-    transaction_id VARCHAR NOT NULL,            -- Deterministic identifier: account_id:source_transaction_id when available, else source-prefixed SHA-256 of date|amount|description|account_id; only repeated identical content adds an occurrence suffix
-    account_id VARCHAR NOT NULL,                -- Source-system account identifier; for multi-account files extracted from per-row account column, for single-account files provided or generated
+    transaction_id VARCHAR NOT NULL,            -- Deterministic identifier: source_account_key:source_transaction_id when available, else source-prefixed SHA-256 of date|amount|description|source_account_key; only repeated identical content adds an occurrence suffix
+    source_account_key VARCHAR NOT NULL,                -- Source-system account identifier; for multi-account files extracted from per-row account column, for single-account files provided or generated
     transaction_date DATE NOT NULL,             -- Primary transaction date parsed from source using detected or specified date format
     post_date DATE,                             -- Settlement or posting date when distinct from transaction date; NULL if source provides only one date
     amount DECIMAL(18, 2) NOT NULL,             -- Normalized amount: negative = expense, positive = income regardless of source sign convention
@@ -32,5 +32,5 @@ CREATE TABLE IF NOT EXISTS raw.tabular_transactions (
     deleted_from_source_at TIMESTAMPTZ,                  -- For live tabular sources (gsheet): timestamp when this row was observed absent from the source on the most recent pull. NULL means the row is currently present in source (or the source is non-live like a one-shot CSV import).
     to_amount DECIMAL(18, 2),                   -- Received-leg amount for a source-provided single-row currency conversion; NULL when absent
     to_currency VARCHAR,                        -- Received-leg currency for a source-provided single-row currency conversion; NULL when absent
-    PRIMARY KEY (transaction_id, account_id, source_file)
+    PRIMARY KEY (transaction_id, source_account_key, source_file)
 );

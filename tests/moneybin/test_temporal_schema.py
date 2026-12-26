@@ -190,13 +190,13 @@ def test_ofx_business_dates_preserve_source_date_in_non_utc_session(
     instant = datetime(2025, 1, 2, tzinfo=UTC)
     db.execute(
         "INSERT INTO raw.ofx_transactions "
-        "(source_transaction_id, account_id, source_origin, source_file, date_posted, date_posted_source_date, amount) "
+        "(source_transaction_id, source_account_key, source_origin, source_file, date_posted, date_posted_source_date, amount) "
         "VALUES ('synthetic-date', 'synthetic-account', 'synthetic-bank', 'synthetic.ofx', ?, ?, -12.34)",
         [instant, date(2025, 1, 2)],
     )
     db.execute(
         "INSERT INTO raw.ofx_balances "
-        "(account_id, source_origin, source_file, statement_start_date, statement_end_date, ledger_balance_date, "
+        "(source_account_key, source_origin, source_file, statement_start_date, statement_end_date, ledger_balance_date, "
         "statement_start_source_date, statement_end_source_date, ledger_balance_source_date) "
         "VALUES ('synthetic-account', 'synthetic-bank', 'synthetic.ofx', ?, ?, ?, ?, ?, ?)",
         [

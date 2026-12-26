@@ -1395,7 +1395,9 @@ def test_column_reference_through_alias_is_not_flagged(tmp_path: Path) -> None:
     gate to exclude this case; the AST distinguishes Column from Table by
     grammar position, so there is nothing to gate here.
     """
-    source = 'db.execute("SELECT raw.account_id FROM raw.tabular_accounts AS raw")\n'
+    source = (
+        'db.execute("SELECT raw.source_account_key FROM raw.tabular_accounts AS raw")\n'
+    )
     assert _scan_source(tmp_path, source) == [(1, "FROM", "raw.tabular_accounts")]
 
 

@@ -227,8 +227,9 @@ the command arguments.
 
 ### What CAN appear
 - Record counts ("Loaded 142 transactions")
-- Entity IDs (transaction_id), but never `account_id` in a log line: in `raw` it
-  can hold the institution's own account number
+- Entity IDs (transaction_id), but never `source_account_key` or `account_id` in
+  a log line: the first can hold the institution's own account number, and so can
+  `account_id` on older hand-entered rows in `raw.manual_*`
 - Masked identifiers ("account ...1234")
 - Category labels, institution names (low sensitivity)
 - Status codes, error types, operation names

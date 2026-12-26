@@ -1,6 +1,6 @@
 /* Account balance snapshots from OFX/QFX files; one record per account per statement period per source file */
 CREATE TABLE IF NOT EXISTS raw.ofx_balances (
-    account_id VARCHAR, -- Account this balance snapshot belongs to; foreign key to raw.ofx_accounts; part of primary key
+    source_account_key VARCHAR, -- Account this balance snapshot belongs to; foreign key to raw.ofx_accounts; part of primary key
     statement_start_date TIMESTAMPTZ, -- Start of the statement period covered by this OFX file
     statement_end_date TIMESTAMPTZ, -- End of the statement period covered by this OFX file; part of primary key
     statement_start_source_date DATE, -- Calendar date stated by DTSTART before UTC normalization
@@ -16,5 +16,5 @@ CREATE TABLE IF NOT EXISTS raw.ofx_balances (
     source_type VARCHAR DEFAULT 'ofx', -- Format taxonomy marker; always 'ofx' for OFX/QFX/QBO files
     source_origin VARCHAR, -- Institution slug resolved at import time; scopes source_native against slug collisions (matches app.account_links.source_origin for the staging JOIN)
     currency_code VARCHAR, -- OFX CURDEF, verbatim (e.g. USD); NULL if the source statement lacked one
-    PRIMARY KEY (account_id, statement_end_date, source_file)
+    PRIMARY KEY (source_account_key, statement_end_date, source_file)
 );

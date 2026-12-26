@@ -32,7 +32,7 @@ MODEL (
    Determinism. investment_transaction_id is a content hash over
    (source_origin, account, security, lot_key, acquisition_date, basis) with a
    plaid_opening_ prefix (identifiers.md). source_origin is in the hash because
-   (account_id, security_id) is only unique WITHIN a Plaid item — it is part of the
+   (source_account_key, security_id) is only unique WITHIN a Plaid item — it is part of the
    raw PK for exactly that reason — and security is in it because two securities in
    one account would otherwise collide onto one id, and from there onto one engine
    lot_id the moment a security merge unifies them. lot_key ALWAYS carries lot_index
@@ -87,7 +87,7 @@ WITH bootstrappable AS (
     ) AS cumulative_qty
   FROM bootstrappable AS b
   JOIN raw.plaid_investment_holding_lots AS l
-    ON l.account_id = b.source_account_key
+    ON l.source_account_key = b.source_account_key
     AND l.security_id = b.source_security_key
     AND l.source_origin = b.source_origin
     AND l.source_file = b.source_file
@@ -217,7 +217,7 @@ WITH bootstrappable AS (
         1
       FROM raw.plaid_investment_holding_lots AS el
       WHERE
-        el.account_id = b.source_account_key
+        el.source_account_key = b.source_account_key
         AND el.security_id = b.source_security_key
         AND el.source_origin = b.source_origin
         AND el.source_file = b.source_file
@@ -251,7 +251,7 @@ WITH bootstrappable AS (
         1
       FROM raw.plaid_investment_holding_lots AS el
       WHERE
-        el.account_id = b.source_account_key
+        el.source_account_key = b.source_account_key
         AND el.security_id = b.source_security_key
         AND el.source_origin = b.source_origin
         AND el.source_file = b.source_file

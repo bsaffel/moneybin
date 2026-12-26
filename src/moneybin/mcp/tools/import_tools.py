@@ -42,6 +42,7 @@ if TYPE_CHECKING:
         DisclosureConsent,
     )
     from moneybin.services.import_service import (
+        BridgeApplyResult,
         CreatedAccount,
         ImportResult,
         ImportRevertPlan,
@@ -2090,6 +2091,14 @@ def _import_sign_confirmation_binding(
     )
 
 
+class _InvalidBridgeResponseError(Exception):
+    """Roll a confirm attempt back after a bridge response failed its checks."""
+
+    def __init__(self, result: BridgeApplyResult) -> None:
+        super().__init__("bridge response rejected")
+        self.result = result
+
+
 def _run_import_confirm_attempt(
     *,
     preview_id: str,
@@ -2130,41 +2139,71 @@ def _run_import_confirm_attempt(
         repo = ImportPreviewsRepo(db)
         service = ImportService(db)
         live_identity = _file_identity(path)
-        db.begin()
         try:
-            consumed = repo.consume(
-                preview_id,
-                file_sha256=live_identity[0],
-                file_size_bytes=live_identity[1],
-                now=datetime.now(UTC),
-                actor="mcp",
-                in_outer_txn=True,
-            )
-            reviewed_plan: Any | None = None
-            if channel != "pdf":
-                from moneybin.services.import_service import ReviewedTabularPlan
-
-                plan_value = consumed["snapshot_json"].get("plan")
-                if not isinstance(plan_value, dict):
-                    raise UserError(
-                        "The persisted preview lacks its normalized import plan.",
-                        code=error_codes.IMPORT_PREVIEW_PLAN_MISSING,
-                    )
-                reviewed_plan = ReviewedTabularPlan.from_dict(
-                    cast(dict[str, Any], plan_value)
+            with db.transaction():
+                consumed = repo.consume(
+                    preview_id,
+                    file_sha256=live_identity[0],
+                    file_size_bytes=live_identity[1],
+                    now=datetime.now(UTC),
+                    actor="mcp",
+                    in_outer_txn=True,
                 )
+                reviewed_plan: Any | None = None
+                if channel != "pdf":
+                    from moneybin.services.import_service import ReviewedTabularPlan
 
-            def run_channel(
-                *,
-                confirm_sign: bool,
-                channel_observations: MetricObservations,
-            ) -> tuple[Any | None, Any | None, str | None]:
-                """Run the selected channel without crossing the transaction boundary."""
-                if channel == "pdf" and pdf_sign:
+                    plan_value = consumed["snapshot_json"].get("plan")
+                    if not isinstance(plan_value, dict):
+                        raise UserError(
+                            "The persisted preview lacks its normalized import plan.",
+                            code=error_codes.IMPORT_PREVIEW_PLAN_MISSING,
+                        )
+                    reviewed_plan = ReviewedTabularPlan.from_dict(
+                        cast(dict[str, Any], plan_value)
+                    )
+
+                tabular_read: Any | None = None
+
+                def run_channel(
+                    *,
+                    confirm_sign: bool,
+                    channel_observations: MetricObservations,
+                ) -> tuple[Any | None, Any | None, str | None]:
+                    """Run the selected channel without crossing the transaction boundary."""
+                    if channel == "pdf" and pdf_sign:
+                        channel_result = service.import_file(
+                            path,
+                            replace(request, confirm=confirm_sign),
+                            source_bytes=source_bytes,
+                            actor_kind="agent",
+                            refresh=False,
+                            in_outer_txn=True,
+                            emit_metrics=False,
+                            observations=channel_observations,
+                        )
+                        return None, channel_result, channel_result.import_id
+                    if channel == "pdf":
+                        channel_bridge_result = service.apply_pdf_bridge_response(
+                            path,
+                            cast(dict[str, Any], bridge_response),
+                            replace(request, confirm=confirm_sign),
+                            source_bytes=source_bytes,
+                            in_outer_txn=True,
+                            emit_metrics=False,
+                            observations=channel_observations,
+                        )
+                        return (
+                            channel_bridge_result,
+                            None,
+                            channel_bridge_result.import_id,
+                        )
                     channel_result = service.import_file(
                         path,
-                        replace(request, confirm=confirm_sign),
+                        replace(request, human_sign_confirmation=confirm_sign),
                         source_bytes=source_bytes,
+                        reviewed_plan=reviewed_plan,
+                        held_read=tabular_read,
                         actor_kind="agent",
                         refresh=False,
                         in_outer_txn=True,
@@ -2172,145 +2211,134 @@ def _run_import_confirm_attempt(
                         observations=channel_observations,
                     )
                     return None, channel_result, channel_result.import_id
-                if channel == "pdf":
-                    channel_bridge_result = service.apply_pdf_bridge_response(
-                        path,
-                        cast(dict[str, Any], bridge_response),
-                        replace(request, confirm=confirm_sign),
-                        source_bytes=source_bytes,
-                        in_outer_txn=True,
-                        emit_metrics=False,
-                        observations=channel_observations,
-                    )
-                    return (
-                        channel_bridge_result,
-                        None,
-                        channel_bridge_result.import_id,
-                    )
-                channel_result = service.import_file(
-                    path,
-                    replace(request, human_sign_confirmation=confirm_sign),
-                    source_bytes=source_bytes,
-                    reviewed_plan=reviewed_plan,
-                    actor_kind="agent",
-                    refresh=False,
-                    in_outer_txn=True,
-                    emit_metrics=False,
-                    observations=channel_observations,
-                )
-                return None, channel_result, channel_result.import_id
 
-            if approved_sign_proposal is not None:
-                if confirmation_grant is None:
-                    raise RuntimeError("approved sign proposal lacks a grant")
-                try:
-                    run_channel(
-                        confirm_sign=False,
-                        channel_observations=MetricObservations(),
-                    )
-                except ImportConfirmationRequiredError as current_confirmation:
-                    current = current_confirmation.outcome
-                    if (
-                        current.reason == "sign_convention"
-                        and confirmation_payload_dict(current) == approved_sign_proposal
-                    ):
-                        pass
+                if approved_sign_proposal is not None:
+                    if confirmation_grant is None:
+                        raise RuntimeError("approved sign proposal lacks a grant")
+                    current: ConfirmationRequired | None = None
+                    if channel == "pdf":
+                        try:
+                            run_channel(
+                                confirm_sign=False,
+                                channel_observations=MetricObservations(),
+                            )
+                        except ImportConfirmationRequiredError as pending:
+                            current = pending.outcome
                     else:
+                        prepared = service.prepare_tabular_import(
+                            path,
+                            request,
+                            source_bytes=source_bytes,
+                            reviewed_plan=reviewed_plan,
+                            actor_kind="agent",
+                        )
+                        current = prepared.confirmation
+                        tabular_read = prepared.read
+                    if current is None:
+                        raise UserError(
+                            "The approved sign proposal is no longer pending; re-run the "
+                            "preview before importing.",
+                            code=error_codes.IMPORT_SIGN_PROPOSAL_CHANGED,
+                        )
+                    if (
+                        current.reason != "sign_convention"
+                        or confirmation_payload_dict(current) != approved_sign_proposal
+                    ):
                         raise UserError(
                             "The sign proposal changed after approval; re-run the "
                             "preview and review the current proposal.",
                             code=error_codes.IMPORT_SIGN_PROPOSAL_CHANGED,
-                        ) from current_confirmation
-                else:
-                    raise UserError(
-                        "The approved sign proposal is no longer pending; re-run the "
-                        "preview before importing.",
-                        code=error_codes.IMPORT_SIGN_PROPOSAL_CHANGED,
-                    )
-                confirmation_grant.verify(
-                    _import_sign_confirmation_binding(
-                        preview_id=preview_id,
-                        path=path,
-                        source_bytes=source_bytes,
-                        channel=channel,
-                        proposal=approved_sign_proposal,
-                        bridge_response=bridge_response,
-                        request=request,
-                    )
-                )
-
-            channel_observations = (
-                MetricObservations()
-                if pending_input_since() is not None
-                or (confirmation_grant is not None and approved_sign_proposal is None)
-                else observations
-            )
-            bridge_result, result, import_id = run_channel(
-                confirm_sign=approved_sign_proposal is not None,
-                channel_observations=channel_observations,
-            )
-            # A disappeared sign gate must roll back the speculative attempt,
-            # including preview consumption and all writes made by the channel.
-            require_no_pending_input()
-            if confirmation_grant is not None and approved_sign_proposal is None:
-                raise UserError(
-                    "The confirmation token does not match a pending sign proposal.",
-                    code=error_codes.MUTATION_CONFIRMATION_MISMATCH,
-                )
-            if bridge_result is not None and bridge_result.outcome == "invalid":
-                db.rollback()
-                observations.flush("rollback")
-                return cast(
-                    ResponseEnvelope[ImportConfirmCoarsePayload],
-                    build_envelope(
-                        data=ImportPdfBridgeInvalidPayload(
-                            kind="pdf_bridge_invalid",
+                        )
+                    confirmation_grant.verify(
+                        _import_sign_confirmation_binding(
                             preview_id=preview_id,
-                            **outcome_fields("needs_help"),
-                            status="invalid",
-                            reject_reason=bridge_result.reject_reason,
-                            expected_row_count=bridge_result.expected_row_count,
-                            actual_row_count=bridge_result.actual_row_count,
-                            rows_diverged=bridge_result.rows_diverged,
-                        ),
-                        actions=[
-                            "Revise the bridge recipe or extracted rows and retry "
-                            "this same preview before it expires.",
-                        ],
-                    ),
+                            path=path,
+                            source_bytes=source_bytes,
+                            channel=channel,
+                            proposal=approved_sign_proposal,
+                            bridge_response=bridge_response,
+                            request=request,
+                        )
+                    )
+
+                channel_observations = (
+                    MetricObservations()
+                    if pending_input_since() is not None
+                    or (
+                        confirmation_grant is not None
+                        and approved_sign_proposal is None
+                    )
+                    else observations
                 )
-            if import_id is None:
-                raise RuntimeError("confirmed import completed without an import ID")
-            repo.record_result(
-                preview_id,
-                import_id=import_id,
-                actor="mcp",
-                in_outer_txn=True,
+                bridge_result, result, import_id = run_channel(
+                    confirm_sign=approved_sign_proposal is not None,
+                    channel_observations=channel_observations,
+                )
+                # A disappeared sign gate must roll back the speculative attempt,
+                # including preview consumption and all writes made by the channel.
+                require_no_pending_input()
+                if confirmation_grant is not None and approved_sign_proposal is None:
+                    raise UserError(
+                        "The confirmation token does not match a pending sign proposal.",
+                        code=error_codes.MUTATION_CONFIRMATION_MISMATCH,
+                    )
+                if bridge_result is not None and bridge_result.outcome == "invalid":
+                    raise _InvalidBridgeResponseError(bridge_result)
+                if import_id is None:
+                    raise RuntimeError(
+                        "confirmed import completed without an import ID"
+                    )
+                repo.record_result(
+                    preview_id,
+                    import_id=import_id,
+                    actor="mcp",
+                    in_outer_txn=True,
+                )
+        except _InvalidBridgeResponseError as invalid:
+            # The rollback also gives back the preview, so the caller can retry it.
+            observations.flush("rollback")
+            rejected = invalid.result
+            return cast(
+                ResponseEnvelope[ImportConfirmCoarsePayload],
+                build_envelope(
+                    data=ImportPdfBridgeInvalidPayload(
+                        kind="pdf_bridge_invalid",
+                        preview_id=preview_id,
+                        **outcome_fields("needs_help"),
+                        status="invalid",
+                        reject_reason=rejected.reject_reason,
+                        expected_row_count=rejected.expected_row_count,
+                        actual_row_count=rejected.actual_row_count,
+                        rows_diverged=rejected.rows_diverged,
+                    ),
+                    actions=[
+                        "Revise the bridge recipe or extracted rows and retry "
+                        "this same preview before it expires.",
+                    ],
+                ),
             )
-            db.commit()
-            source_type = "pdf" if channel == "pdf" else "tabular"
-            if bridge_result is not None:
-                committed_rows = bridge_result.rows_loaded
-            elif result is not None:
-                committed_rows = result.transactions
-            else:
-                raise RuntimeError("confirmed import produced no channel result")
-            observations.counter(
-                IMPORT_RECORDS_TOTAL,
-                labels={"source_type": source_type},
-                amount=committed_rows,
-            )
-            observations.observe(
-                IMPORT_DURATION_SECONDS,
-                time.monotonic() - started,
-                labels={"source_type": source_type},
-            )
-            observations.flush("commit")
         except BaseException:
-            db.rollback()
             observations.flush("rollback")
             service.log_rolled_back_failure()
             raise
+        source_type = "pdf" if channel == "pdf" else "tabular"
+        if bridge_result is not None:
+            committed_rows = bridge_result.rows_loaded
+        elif result is not None:
+            committed_rows = result.transactions
+        else:
+            raise RuntimeError("confirmed import produced no channel result")
+        observations.counter(
+            IMPORT_RECORDS_TOTAL,
+            labels={"source_type": source_type},
+            amount=committed_rows,
+        )
+        observations.observe(
+            IMPORT_DURATION_SECONDS,
+            time.monotonic() - started,
+            labels={"source_type": source_type},
+        )
+        observations.flush("commit")
 
     from moneybin.services.inbox_service import InboxService
 

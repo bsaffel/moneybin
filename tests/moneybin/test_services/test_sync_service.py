@@ -1381,7 +1381,7 @@ class TestPullAutoRefreshes:
         service = SyncService(client=client, db=db, loader=loader)
         service.pull(refresh=False)
         before = db.execute(
-            "SELECT source_file FROM raw.plaid_accounts ORDER BY account_id"
+            "SELECT source_file FROM raw.plaid_accounts ORDER BY source_account_key"
         ).fetchall()
         observed_sources: list[str] = []
 
@@ -1391,7 +1391,7 @@ class TestPullAutoRefreshes:
             observed_sources.extend(
                 row[0]
                 for row in database.execute(
-                    "SELECT source_file FROM raw.plaid_accounts ORDER BY account_id"
+                    "SELECT source_file FROM raw.plaid_accounts ORDER BY source_account_key"
                 ).fetchall()
             )
             return RefreshResult(applied=True, duration_seconds=0.0)
@@ -1400,7 +1400,7 @@ class TestPullAutoRefreshes:
         _set_v2_job(client, snapshots, job_label="unchanged-second")
         result = service.pull()
         after = db.execute(
-            "SELECT source_file FROM raw.plaid_accounts ORDER BY account_id"
+            "SELECT source_file FROM raw.plaid_accounts ORDER BY source_account_key"
         ).fetchall()
 
         assert result.accounts_loaded == result.balances_loaded == 0
