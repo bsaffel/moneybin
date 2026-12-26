@@ -515,8 +515,7 @@ class TestImportFilesConfirmFlow:
         result = runner.invoke(app, ["files", str(path), "--no-refresh"])
         assert result.exit_code == 1, result.output
         assert isinstance(result.exception, SystemExit), repr(result.exception)
-        assert isinstance(prepared.spy_exception, ImportConfirmationRequiredError)
-        assert prepared.spy_exception.outcome.reason == "unreadable_date"
+        assert prepared.spy_return.confirmation.reason == "unreadable_date"
         assert "--date-format" in result.output
         assert "moneybin import preview" in result.output
         assert "Traceback" not in result.output
@@ -611,6 +610,9 @@ class TestImportFilesConfirmFlow:
             "moneybin.services.inbox_service.InboxService.for_active_profile_no_db",
             return_value=MagicMock(),
         )
+        from moneybin.extractors.tabular import readers
+
+        read = mocker.spy(readers, "read_file")
         observed: list[str] = []
 
         def choose(*args: Any, **kwargs: Any) -> str:
@@ -643,6 +645,8 @@ class TestImportFilesConfirmFlow:
         assert observed == (
             [] if saved_excel_format else ["mapping review", "import confirmation"]
         )
+        # Once to detect the layout, once to replay the reviewed plan.
+        assert read.call_count <= 2
         assert db.conn.execute(
             "SELECT description FROM raw.tabular_transactions"
         ).fetchall() == [("Selected row",)]

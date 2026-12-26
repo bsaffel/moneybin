@@ -79,6 +79,7 @@ if TYPE_CHECKING:
         BridgeApplyResult,
         CreatedAccount,
         ImportResult,
+        TabularRead,
     )
 
 
@@ -873,6 +874,7 @@ def import_files_command(
                             ),
                             reviewed=True,
                             reviewed_source=review_source,
+                            held_read=_exc.held_read,
                             output=output,
                             quiet=quiet,
                             refresh=refresh,
@@ -2422,12 +2424,14 @@ def _complete_import_confirmation(
     confirm_bridge: bool = False,
     reviewed: bool = False,
     reviewed_source: bytes | None = None,
+    held_read: TabularRead | None = None,
 ) -> None:
     """Complete one reviewed import through the existing account and inbox lifecycle.
 
     ``mapping``, ``account_binding`` and ``account_meta`` are flags still to be
     parsed; they join the request once the flag combination and file check out.
-    ``reviewed`` means a person already reviewed ``request.overrides``.
+    ``reviewed`` means a person already reviewed ``request.overrides``, and
+    ``held_read`` is the parse they reviewed.
     """
     from moneybin.cli.output import render_or_json
     from moneybin.database import get_database
@@ -2589,6 +2593,7 @@ def _complete_import_confirmation(
 
     prepared_plan = None
     prepared_source = None
+    prepared_read = held_read
 
     def run_confirmation(
         request: ImportRequest,
@@ -2646,6 +2651,7 @@ def _complete_import_confirmation(
                             request,
                             source_bytes=prepared_source,
                             reviewed_plan=prepared_plan,
+                            held_read=prepared_read,
                             refresh=refresh,
                             actor_kind="human",
                         ),
@@ -2685,8 +2691,10 @@ def _complete_import_confirmation(
                         ),
                         source_bytes=prepared_source,
                         reviewed_plan=prepared_plan,
+                        held_read=prepared_read,
                     )
                 prepared_plan = prepared.plan
+                prepared_read = prepared.read
                 pending = prepared.confirmation
                 if pending is None:
                     break
@@ -2735,6 +2743,10 @@ def _complete_import_confirmation(
                 else:
                     raise ImportConfirmationRequiredError(pending)
 
+            if prepared_plan is None:
+                raise RuntimeError(
+                    "a prepared import has neither a plan nor a question"
+                )
             review_facts = [
                 (f"Mapping: {destination}", source)
                 for destination, source in prepared_plan.field_mapping.items()

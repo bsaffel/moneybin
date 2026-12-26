@@ -77,6 +77,7 @@ from moneybin.extractors.tabular.account_label import (
     parse_account_label,
 )
 from moneybin.extractors.tabular.formats import (
+    EffectiveReadSettings,
     NumberFormatType,
     SignConventionType,
     TabularFormat,
@@ -996,9 +997,7 @@ class BridgeApplyResult:
 class ResolvedMapping:
     """Final per-import mapping from the matched format or auto-detection.
 
-    Both the matched-format branch and the auto-detect branch in
-    ``_import_tabular`` produce one of these. Downstream code reads from
-    the instance instead of six unpacked local variables.
+    Each ``_*_tabular_layout`` method produces one of these.
     """
 
     field_mapping: dict[str, str]
@@ -1097,11 +1096,136 @@ class ReviewedTabularPlan:
 
 
 @dataclass(frozen=True)
-class PreparedTabularImport:
-    """Read-only interpretation and the next unresolved authorization gate."""
+class TabularSource:
+    """One file, what was asked of it, and how it will be read. Not parsed yet."""
 
-    plan: ReviewedTabularPlan
+    file_path: Path
+    request: ImportRequest
+    source_bytes: bytes | None
+    digest: str
+    reviewed_plan: ReviewedTabularPlan | None
+    all_formats: dict[str, TabularFormat]
+    builtin_names: frozenset[str]
+    named_format: TabularFormat | None
+    settings: EffectiveReadSettings
+
+    @property
+    def sheet(self) -> str | None:
+        """The worksheet asked for, by the reviewed plan if there is one."""
+        return (self.reviewed_plan or self.settings).sheet
+
+    @property
+    def read_key(self) -> tuple[object, ...]:
+        """Everything that decides what a parse of this file returns."""
+        plan = self.reviewed_plan
+        how = (
+            (self.settings, self.request.no_size_limit)
+            if plan is None
+            else (
+                plan.file_type,
+                plan.delimiter,
+                plan.encoding,
+                plan.file_size,
+                plan.sheet,
+                plan.skip_rows,
+                plan.has_header,
+            )
+        )
+        return (self.file_path, self.digest, self.request.no_row_limit, how)
+
+    @property
+    def retry_read_options(self) -> TabularReadOptions:
+        """What a ``header_row_consumed`` retry has to repeat.
+
+        This read, minus the format that caused the refusal. Drawn from the
+        settings rather than the caller's flags: a sheet, delimiter, encoding or
+        number_format the FORMAT supplied appears in no flag, and dropping
+        --format drops it along with the skip_rows being escaped. An invalid
+        number_format flag is never echoed; ``resolve_read_settings`` drops it.
+        """
+        return TabularReadOptions(
+            format_name=None,
+            date_format=self.settings.date_format,
+            number_format=self.settings.number_format,
+            sheet=self.settings.sheet,
+            delimiter=self.settings.delimiter,
+            encoding=self.settings.encoding,
+            no_row_limit=self.request.no_row_limit,
+            no_size_limit=self.request.no_size_limit,
+            force=self.request.force,
+        )
+
+
+@dataclass(frozen=True)
+class TabularRead:
+    """One parse of a file, reusable while ``key`` still describes the read wanted."""
+
+    key: tuple[object, ...]
+    format_info: "FormatInfo"
+    result: "ReadResult"
+
+
+@dataclass(frozen=True)
+class TabularLayout:
+    """Which column is which, and the frame with its date columns rendered."""
+
+    df: "pl.DataFrame"
+    mapping: ResolvedMapping
+    detected_sign: SignConventionType
+    """The sign before an explicit ``--sign`` replaced it."""
+    format_source: str
+    matched_format: TabularFormat | None = None
+    sign_evidence_header: str | None = None
+    flagged_fields: Sequence[str] = ()
+    sign_assumed: SignConventionType | None = None
+
+
+@dataclass(frozen=True)
+class TabularAccounts:
+    """The accounts one file presents. Every mapping is keyed by native key."""
+
+    source_type: str
+    source_origin: str
+    institution: str | None
+    sources: list[SourceAccount]
+    fallback_keys: set[str]
+    """Sources whose gate offers a pick-list of existing accounts."""
+    row_keys: str | list[str]
+    """The native key of every row, or one key per row."""
+    names: dict[str, str]
+    labels: dict[str, str]
+    parsed_labels: dict[str, tuple[str, str | None]]
+    number_last4: dict[str, str | None]
+    institution_names: dict[str, str | None]
+    """What each raw account row stores as its institution. Without the file's
+    institution as a fallback an unregistered import stores NULL, and a later
+    cross-source twin can't match it on (institution, last4)."""
+
+
+@dataclass(frozen=True)
+class TabularLoadPlan:
+    """Everything a load writes, with no question left open.
+
+    Never stored. It is stale once the file or the accounts change, so a caller
+    that lets go of its connection prepares again.
+    """
+
+    source: TabularSource
+    read: TabularRead
+    layout: TabularLayout
+    accounts: TabularAccounts
+    metadata: dict[str, dict[str, str]]
+
+
+@dataclass(frozen=True)
+class PreparedTabularImport:
+    """What an import would do (``load``), or what it must ask first (``confirmation``)."""
+
+    read: TabularRead
+    plan: ReviewedTabularPlan | None = None
+    """The settled parse and columns. None while the columns are in question."""
     confirmation: ConfirmationRequired | None = None
+    load: TabularLoadPlan | None = None
     importable_rows: int = 0  # rows the transform accepts
 
 
@@ -3319,7 +3443,7 @@ class ImportService:
         )
         return outcome
 
-    def _load_tabular(
+    def _write_tabular_rows(
         self,
         extractor: "TabularExtractor",
         transactions: "pl.DataFrame",
@@ -3328,17 +3452,9 @@ class ImportService:
         in_outer_txn: bool,
     ) -> int:
         """Write both raw tables in one transaction, so a failure leaves neither."""
-        if not in_outer_txn:
-            self._db.begin()
-        try:
+        with self._db.transaction(join=in_outer_txn):
             rows_imported = extractor.load_transactions(transactions)
             extractor.load_accounts(accounts)
-            if not in_outer_txn:
-                self._db.commit()
-        except BaseException:
-            if not in_outer_txn:
-                self._db.rollback()
-            raise
         return rows_imported
 
     def prepare_tabular_import(
@@ -3348,27 +3464,61 @@ class ImportService:
         *,
         source_bytes: bytes,
         reviewed_plan: ReviewedTabularPlan | None = None,
+        held_read: TabularRead | None = None,
         actor_kind: ActorKind = "human",
     ) -> PreparedTabularImport:
-        """Prepare and propose accounts without any repository mutation."""
+        """Work out what an import would do, or what it must ask first.
+
+        Writes nothing. Pass an earlier result's ``read`` as ``held_read`` to
+        prepare again with an answer without parsing the file again.
+        """
         if _detect_file_type(file_path) != "tabular":
             raise ValueError("Preparation requires a tabular file.")
         account_id, account_name = self._select_account(
             request.account, request.new_account
         )
-        prepared = self._import_tabular(
-            file_path,
-            request,
-            source_bytes=source_bytes,
-            reviewed_plan=reviewed_plan,
-            _prepare_only=True,
-            emit_metrics=False,
-            actor_kind=actor_kind,
+        source = self._open_tabular(
+            file_path, request, source_bytes=source_bytes, reviewed_plan=reviewed_plan
+        )
+        prepared = self._plan_tabular(
+            source,
+            self._read_tabular(source, held_read),
+            self._tabular_resolver(emit_metrics=False, observations=None),
             account_id=account_id,
             account_name=account_name,
             name_given=account_name is not None,
+            actor_kind=actor_kind,
+            emit_metrics=False,
+            observations=None,
         )
-        return cast(PreparedTabularImport, prepared)
+        if prepared.load is None:
+            return prepared
+        return replace(
+            prepared, importable_rows=self._count_importable_rows(prepared.load)
+        )
+
+    def _count_importable_rows(self, plan: TabularLoadPlan) -> int:
+        """Count what the load would accept; rejection ignores the account."""
+        from moneybin.extractors.tabular.transforms import transform_dataframe
+
+        mapping = plan.layout.mapping
+        try:
+            accepted = transform_dataframe(
+                df=plan.layout.df,
+                field_mapping=mapping.field_mapping,
+                date_format=mapping.date_format,
+                sign_convention=mapping.sign_convention,
+                number_format=mapping.number_format,
+                account_id="preview",
+                source_file=str(plan.source.file_path),
+                source_type=plan.accounts.source_type,
+                source_origin=plan.accounts.source_origin,
+                import_id="preview",
+            )
+        except Exception as e:  # classified like the load path's failure
+            # Type name only: Polars errors quote the offending cell.
+            raise ValueError(f"Transform failed: {type(e).__name__}") from e
+        return len(accepted.transactions)
 
     def predict_tabular_outcome(
         self,
@@ -3383,8 +3533,6 @@ class ImportService:
             prepared = self.prepare_tabular_import(
                 file_path, request, source_bytes=source_bytes, actor_kind=actor_kind
             )
-        except ImportConfirmationRequiredError as exc:  # raised before the plan
-            return stop_outcome(exc.outcome), 0
         except Exception as exc:
             code = failure_code(exc)
             if code is None:
@@ -3395,6 +3543,16 @@ class ImportService:
         rows = prepared.importable_rows
         return ("imported" if rows else "needs_help"), rows
 
+    def _tabular_resolver(
+        self, *, emit_metrics: bool, observations: MetricObservations | None
+    ) -> AccountResolver:
+        return AccountResolver(
+            self._db,
+            actor="system",
+            emit_metrics=emit_metrics,
+            observations=observations,
+        )
+
     def _import_tabular(
         self,
         file_path: Path,
@@ -3402,6 +3560,7 @@ class ImportService:
         *,
         source_bytes: bytes | None = None,
         reviewed_plan: ReviewedTabularPlan | None = None,
+        held_read: TabularRead | None = None,
         account_name: str | None = None,
         name_given: bool = False,
         account_id: str | None = None,
@@ -3409,9 +3568,8 @@ class ImportService:
         in_outer_txn: bool = False,
         emit_metrics: bool = True,
         observations: MetricObservations | None = None,
-        _prepare_only: bool = False,
-    ) -> ImportResult | PreparedTabularImport:
-        """Import a tabular file through the five-stage pipeline.
+    ) -> ImportResult:
+        """Import a tabular file: read it, plan the import, then load the plan.
 
         Args:
             file_path: Path to the file.
@@ -3420,6 +3578,7 @@ class ImportService:
                 caller.
             source_bytes: Immutable source object to parse instead of reopening path.
             reviewed_plan: Persisted parse and mapping decisions to replay exactly.
+            held_read: An earlier parse of this file, reused when it still fits.
             account_name: Account name for single-account files.
             name_given: Whether a person gave ``account_name`` as the new
                 account's name, so it is stored as typed. An inbox folder's
@@ -3433,35 +3592,97 @@ class ImportService:
         Returns:
             ImportResult with summary.
         """
-        from moneybin.extractors.tabular import TabularExtractor
-        from moneybin.extractors.tabular.extractor import build_account_dataframe
-        from moneybin.extractors.tabular.format_detector import (
-            TabularLimitError,
-            detect_format,
+        from moneybin.extractors.tabular.format_detector import TabularLimitError
+        from moneybin.extractors.tabular.readers import default_excel_sheet
+
+        started = time.monotonic()
+        source = self._open_tabular(
+            file_path, request, source_bytes=source_bytes, reviewed_plan=reviewed_plan
         )
+        # Ahead of the read and every confirmation: a file already imported needs
+        # no parse options, mapping, sign or account.
+        if repeat := self._already_imported(
+            file_path,
+            "tabular",
+            digest=source.digest,
+            force=request.force,
+            sheet=(
+                lambda: (
+                    source.sheet
+                    or default_excel_sheet(file_path, source_bytes=source_bytes)
+                )
+            )
+            if file_path.suffix.lower() in (".xlsx", ".xls")
+            else None,
+        ):
+            return repeat
+
+        try:
+            read = self._read_tabular(source, held_read)
+        except TabularLimitError:  # refused for its size
+            raise
+        except Exception:
+            read_options = (
+                request.format_name,
+                request.sheet,
+                request.delimiter,
+                request.encoding,
+                request.date_format,
+            )
+            self._log_failed_tabular_read(
+                file_path,
+                source_bytes,
+                caller_options=reviewed_plan is None
+                and any(option is not None for option in read_options),
+                no_row_limit=request.no_row_limit,
+                no_size_limit=request.no_size_limit,
+            )
+            raise
+
+        resolver = self._tabular_resolver(
+            emit_metrics=emit_metrics, observations=observations
+        )
+        prepared = self._plan_tabular(
+            source,
+            read,
+            resolver,
+            account_id=account_id,
+            account_name=account_name,
+            name_given=name_given,
+            actor_kind=actor_kind,
+            emit_metrics=emit_metrics,
+            observations=observations,
+        )
+        if prepared.confirmation is not None:
+            raise ImportConfirmationRequiredError(
+                prepared.confirmation, held_read=prepared.read
+            )
+        if prepared.load is None:
+            raise RuntimeError("a prepared import has neither a plan nor a question")
+        # Loaded on the connection that planned it, so the plan cannot be stale.
+        return self._load_tabular_plan(
+            prepared.load,
+            resolver,
+            started=started,
+            in_outer_txn=in_outer_txn,
+            emit_metrics=emit_metrics,
+            observations=observations,
+        )
+
+    def _open_tabular(
+        self,
+        file_path: Path,
+        request: ImportRequest,
+        *,
+        source_bytes: bytes | None,
+        reviewed_plan: ReviewedTabularPlan | None,
+    ) -> TabularSource:
+        """Check the request and settle how to read the file, before parsing it."""
         from moneybin.extractors.tabular.formats import (
-            TabularFormat,
             load_builtin_formats,
             load_formats_from_db,
             merge_formats,
-            save_format_to_db,
         )
-        from moneybin.extractors.tabular.readers import (
-            default_excel_sheet,
-            normalize_excel_date_columns_after_mapping,
-            read_file,
-        )
-        from moneybin.extractors.tabular.sign_convention import (
-            validate_explicit_sign_shape,
-        )
-        from moneybin.extractors.tabular.transforms import (
-            incoming_tabular_transactions,
-            transform_dataframe,
-        )
-        from moneybin.utils import slugify
-
-        result = ImportResult(file_path=str(file_path), file_type="tabular")
-        _t0 = time.monotonic()
 
         # Fail fast on bad account_metadata before any DB writes — a later raise
         # mid-resolve would orphan account_links rows with no import batch.
@@ -3476,13 +3697,12 @@ class ImportService:
                     "Optional omissions require a fresh tabular mapping, not a saved format or reviewed plan."
                 )
 
-        # Load formats for ordinary imports and optional post-load format saving.
         builtin_formats = load_builtin_formats()
         all_formats = merge_formats(builtin_formats, load_formats_from_db(self._db))
 
-        matched_format: TabularFormat | None = None
+        named_format: TabularFormat | None = None
         if reviewed_plan is None and request.format_name:
-            matched_format = _selected_tabular_format(all_formats, request.format_name)
+            named_format = _selected_tabular_format(all_formats, request.format_name)
 
         # Stage 1: Format detection — apply matched format's properties as
         # defaults. `import preview` resolves the same eight values from the
@@ -3491,7 +3711,7 @@ class ImportService:
         #
         # `date_format` here is the earliest declared-format signal available
         # before the read: an explicit --date-format, or an explicit --format's
-        # own saved date_format. The header-signature match (below, once
+        # own saved date_format. The header-signature match (_tabular_layout, once
         # df.columns is known) can name matched_format later than this, so it
         # isn't available yet — a headerless file matched only by signature
         # still relies on the built-in _DATE_FORMATS scan for THIS read.
@@ -3500,7 +3720,7 @@ class ImportService:
         # would otherwise never be recognized as data, so a genuinely
         # headerless file loses its first row to the (0, True) fallback.
         read_settings = resolve_read_settings(
-            matched_format,
+            named_format,
             delimiter=request.delimiter,
             encoding=request.encoding,
             sheet=request.sheet,
@@ -3508,124 +3728,195 @@ class ImportService:
             number_format=request.number_format,
         )
 
-        # What a `header_row_consumed` retry has to repeat: this read, minus
-        # the format that caused the refusal. Built once, here, because that
-        # reason has four raise sites below — one explicit and three through
-        # classify_unconfirmable_plan — and a retry built at only some of them
-        # is the same silent-wrong-worksheet bug on the paths that were missed.
-        # Drawn from read_settings rather than the caller's flags: a sheet,
-        # delimiter, encoding or number_format the FORMAT supplied appears in
-        # no flag, and dropping --format drops it along with the skip_rows
-        # being escaped. This runs BEFORE the number-format validation further
-        # down, but read_settings.number_format is already safe here: an
-        # invalid raw override was dropped by resolve_read_settings itself
-        # (falling back to the format's own validated value), so nothing
-        # unvalidated is ever echoed onto the printed retry.
-        retry_read_options = TabularReadOptions(
-            format_name=None,
-            date_format=read_settings.date_format,
-            number_format=read_settings.number_format,
-            sheet=read_settings.sheet,
-            delimiter=read_settings.delimiter,
-            encoding=read_settings.encoding,
-            no_row_limit=request.no_row_limit,
-            no_size_limit=request.no_size_limit,
-            force=request.force,
+        return TabularSource(
+            file_path=file_path,
+            request=request,
+            source_bytes=source_bytes,
+            digest=source_sha256(file_path, source_bytes),
+            reviewed_plan=reviewed_plan,
+            all_formats=all_formats,
+            builtin_names=frozenset(builtin_formats),
+            named_format=named_format,
+            settings=read_settings,
         )
 
-        # Digest before Phase 3 below, which commits account mappings and pending
-        # decisions: a hash that raised after it would strand those writes with
-        # no batch to belong to.
-        digest = source_sha256(file_path, source_bytes)
-        # Ahead of the read and every confirmation: a file already imported needs
-        # no parse options, mapping, sign or account. A preview writes nothing,
-        # so it may show any file.
-        chosen_sheet = reviewed_plan.sheet if reviewed_plan else read_settings.sheet
-        if not _prepare_only and (
-            repeat := self._already_imported(
-                file_path,
-                "tabular",
-                digest=digest,
-                force=request.force,
-                sheet=(
-                    lambda: (
-                        chosen_sheet
-                        or default_excel_sheet(file_path, source_bytes=source_bytes)
-                    )
-                )
-                if file_path.suffix.lower() in (".xlsx", ".xls")
-                else None,
+    def _read_tabular(
+        self, source: TabularSource, held_read: TabularRead | None
+    ) -> TabularRead:
+        """Parse the file, or reuse a held parse made the same way from it."""
+        from moneybin.extractors.tabular.format_detector import (
+            FormatInfo,
+            detect_format,
+        )
+        from moneybin.extractors.tabular.readers import read_file
+
+        if held_read is not None and held_read.key == source.read_key:
+            return held_read
+        request = source.request
+        settings = source.settings
+        plan = source.reviewed_plan
+        if plan is None:
+            format_info = detect_format(
+                source.file_path,
+                source_bytes=source.source_bytes,
+                format_override=settings.format_override,
+                delimiter_override=settings.delimiter,
+                encoding_override=settings.encoding,
+                no_size_limit=request.no_size_limit,
             )
-        ):
-            return repeat
+            result = read_file(
+                source.file_path,
+                format_info,
+                sheet=settings.sheet,
+                skip_rows=settings.skip_rows,
+                skip_trailing_patterns=settings.skip_trailing_patterns,
+                no_row_limit=request.no_row_limit,
+                source_bytes=source.source_bytes,
+                declared_date_format=settings.date_format,
+            )
+        else:
+            format_info = FormatInfo(
+                file_type=plan.file_type,
+                delimiter=plan.delimiter,
+                encoding=plan.encoding,
+                file_size=plan.file_size,
+            )
+            result = read_file(
+                source.file_path,
+                format_info,
+                sheet=plan.sheet,
+                skip_rows=plan.skip_rows,
+                no_row_limit=request.no_row_limit,
+                source_bytes=source.source_bytes,
+                has_header=plan.has_header,
+            )
+        if len(result.df) == 0:
+            raise ValueError(f"No data rows found in {source.file_path.name}")
+        return TabularRead(key=source.read_key, format_info=format_info, result=result)
 
+    def _plan_tabular(
+        self,
+        source: TabularSource,
+        read: TabularRead,
+        resolver: AccountResolver,
+        *,
+        account_id: str | None,
+        account_name: str | None,
+        name_given: bool,
+        actor_kind: ActorKind,
+        emit_metrics: bool,
+        observations: MetricObservations | None,
+    ) -> PreparedTabularImport:
+        """Settle columns, signs and accounts, or stop at the first open question."""
+        from moneybin.extractors.tabular.transforms import (
+            incoming_tabular_transactions,
+        )
+
+        request = source.request
+        reviewed: ReviewedTabularPlan | None = None
         try:
-            if reviewed_plan is None:
-                format_info = detect_format(
-                    file_path,
-                    source_bytes=source_bytes,
-                    format_override=read_settings.format_override,
-                    delimiter_override=read_settings.delimiter,
-                    encoding_override=read_settings.encoding,
-                    no_size_limit=request.no_size_limit,
-                )
-                read_result = read_file(
-                    file_path,
-                    format_info,
-                    sheet=read_settings.sheet,
-                    skip_rows=read_settings.skip_rows,
-                    skip_trailing_patterns=read_settings.skip_trailing_patterns,
-                    no_row_limit=request.no_row_limit,
-                    source_bytes=source_bytes,
-                    declared_date_format=read_settings.date_format,
-                )
-            else:
-                from moneybin.extractors.tabular.format_detector import FormatInfo
+            layout = self._tabular_layout(
+                source,
+                read,
+                actor_kind=actor_kind,
+                emit_metrics=emit_metrics,
+                observations=observations,
+            )
+            mapping = layout.mapping
+            reviewed = ReviewedTabularPlan.from_read(
+                read.format_info,
+                read.result,
+                field_mapping=dict(mapping.field_mapping),
+                date_format=mapping.date_format,
+                sign_convention=mapping.sign_convention,
+                number_format=mapping.number_format,
+                is_multi_account=mapping.is_multi_account,
+                confidence=mapping.confidence,
+                flagged_fields=list(layout.flagged_fields),
+            )
+            self._gate_tabular_sign_convention(
+                detected_sign=layout.detected_sign,
+                sign=request.sign,
+                human_sign_confirmation=request.human_sign_confirmation,
+                is_first_contact=layout.matched_format is None,
+                evidence=layout.sign_evidence_header
+                or mapping.field_mapping.get("amount", ""),
+                emit_metrics=emit_metrics,
+                observations=observations,
+            )
+            accounts = self._tabular_accounts(
+                source,
+                read,
+                layout,
+                resolver,
+                account_id=account_id,
+                account_name=account_name,
+                name_given=name_given,
+            )
+            # Refs first: the confirmation masks source_account_key, so a caller on
+            # a multi-account file can only key metadata by the ref it showed them.
+            metadata = _resolve_metadata_keys(
+                accounts.sources, request.account_metadata or {}
+            )
+            # Gate on any account identity the caller hasn't ratified. Ledger
+            # evidence comes from the raw mapped frame, before transform_dataframe
+            # normalizes it further: the gate needs date/amount now, not after a
+            # confirm it might never reach.
+            sources = self._gate_account_proposals(
+                resolver,
+                accounts.sources,
+                request.account_bindings or {},
+                channel="tabular",
+                resolved_mapping=dict(mapping.field_mapping),
+                fallback_keys=accounts.fallback_keys,
+                incoming_transactions=incoming_tabular_transactions(
+                    df=layout.df,
+                    field_mapping=mapping.field_mapping,
+                    date_format=mapping.date_format,
+                    sign_convention=mapping.sign_convention,
+                    number_format=mapping.number_format,
+                    account_ids=accounts.row_keys,
+                ),
+                emit_metrics=emit_metrics,
+                observations=observations,
+            )
+        except ImportConfirmationRequiredError as exc:
+            return PreparedTabularImport(
+                read=read, plan=reviewed, confirmation=exc.outcome
+            )
+        return PreparedTabularImport(
+            read=read,
+            plan=reviewed,
+            load=TabularLoadPlan(
+                source=source,
+                read=read,
+                layout=layout,
+                accounts=replace(accounts, sources=sources),
+                metadata=metadata,
+            ),
+        )
 
-                format_info = FormatInfo(
-                    file_type=reviewed_plan.file_type,
-                    delimiter=reviewed_plan.delimiter,
-                    encoding=reviewed_plan.encoding,
-                    file_size=reviewed_plan.file_size,
-                )
-                read_result = read_file(
-                    file_path,
-                    format_info,
-                    sheet=reviewed_plan.sheet,
-                    skip_rows=reviewed_plan.skip_rows,
-                    no_row_limit=request.no_row_limit,
-                    source_bytes=source_bytes,
-                    has_header=reviewed_plan.has_header,
-                )
-            df = read_result.df
+    def _tabular_layout(
+        self,
+        source: TabularSource,
+        read: TabularRead,
+        *,
+        actor_kind: ActorKind,
+        emit_metrics: bool,
+        observations: MetricObservations | None,
+    ) -> TabularLayout:
+        """Settle which column is which: a reviewed plan, a saved format, or detection."""
+        from moneybin.extractors.tabular.sign_convention import (
+            validate_explicit_sign_shape,
+        )
 
-            if len(df) == 0:
-                raise ValueError(f"No data rows found in {file_path.name}")
-        except TabularLimitError:  # refused for its size
-            raise
-        except Exception:
-            if not _prepare_only:  # a preview writes nothing
-                read_options = (
-                    request.format_name,
-                    request.sheet,
-                    request.delimiter,
-                    request.encoding,
-                    request.date_format,
-                )
-                self._log_failed_tabular_read(
-                    file_path,
-                    source_bytes,
-                    caller_options=reviewed_plan is None
-                    and any(option is not None for option in read_options),
-                    no_row_limit=request.no_row_limit,
-                    no_size_limit=request.no_size_limit,
-                )
-            raise
-
-        # Stage 3: Column mapping — match by headers if not already matched by name
-        if reviewed_plan is None and not matched_format:
-            headers = list(df.columns)
-            for fmt in all_formats.values():
+        request = source.request
+        read_result = read.result
+        # Match by headers if not already matched by name
+        matched_format = source.named_format
+        if source.reviewed_plan is None and not matched_format:
+            headers = list(read_result.df.columns)
+            for fmt in source.all_formats.values():
                 if fmt.matches_headers(headers):
                     matched_format = fmt
                     break
@@ -3636,676 +3927,44 @@ class ImportService:
             )
 
         # Excel's native-date columns still read as "<date> 00:00:00" text
-        # here — df is untouched until normalize_excel_date_columns_after_
-        # mapping renders it, exactly once, against the FINAL mapping and
-        # format each branch below resolves. declared_date_format is
-        # whichever format governs this column BEFORE that render: a
-        # replayed preview's persisted format, a saved TabularFormat's
-        # persisted format (matched by name OR by the implicit
-        # header-signature match just above), or a fresh
-        # --date-format/mapping override in the auto-detect case.
-        # matched_format's branch gives date_format_override precedence over
-        # the saved format's own date_format for THIS decision only — a
-        # caller can match a saved/built-in format by header signature and
-        # still pass a fresh --date-format (e.g. a time-bearing one for an
-        # xlsx re-save the saved format's date-only string was never meant to
-        # read). reviewed_plan intentionally does NOT get this: it replays a
-        # persisted plan exactly, and reviewed imports don't accept a fresh
-        # date_format_override (see import_confirm's contract).
-        if reviewed_plan is not None:
-            declared_date_format = reviewed_plan.date_format
-        elif matched_format:
-            declared_date_format = request.date_format or matched_format.date_format
-        else:
-            declared_date_format = request.date_format
-
-        sign_evidence_header: str | None = None
-        detected_flagged_fields: list[str] = []
-        if reviewed_plan is not None:
-            if sorted(df.columns) != reviewed_plan.header_signature:
-                raise UserError(
-                    "The stored import snapshot no longer matches its reviewed "
-                    "header signature.",
-                    code=error_codes.IMPORT_PREVIEW_PLAN_MISMATCH,
-                )
-            if read_result.rows_in_file != reviewed_plan.rows_in_file:
-                raise UserError(
-                    "The stored import snapshot no longer matches its reviewed "
-                    "row accounting.",
-                    code=error_codes.IMPORT_PREVIEW_PLAN_MISMATCH,
-                )
-            missing_columns = sorted(
-                set(reviewed_plan.field_mapping.values()).difference(df.columns)
-            )
-            if missing_columns:
-                raise UserError(
-                    "The reviewed import mapping references unavailable columns.",
-                    code=error_codes.IMPORT_PREVIEW_PLAN_MISMATCH,
-                )
-            # The mapping and format are already final for a replay — render
-            # before anything below reads df's date-column text (the
-            # low-tier refusal's plan_samples, immediately below).
-            df = normalize_excel_date_columns_after_mapping(
-                df,
-                file_type=format_info.file_type,
-                field_mapping=reviewed_plan.field_mapping,
-                date_format=reviewed_plan.date_format,
-            )
-            if reviewed_plan.confidence == "low" or reviewed_plan.date_format is None:
-                # Req 4: low is never auto-acceptable, even replayed from a
-                # staged preview — and a plan whose date format was never
-                # detected parses to zero rows whatever tier it carries.
-                # Without this gate the transform stage silently drops every
-                # row it can't parse and the confirm "succeeds" with
-                # rows_loaded=0 and no error. A corrected mapping requires a
-                # fresh preview (Req 8) — mapping=... on import_preview, not a
-                # mutated confirm call.
-                from moneybin.config import get_settings
-                from moneybin.extractors.confidence import Confidence, resolve_tier
-                from moneybin.extractors.tabular.column_mapper import (
-                    collect_field_samples,
-                    score_mapping,
-                )
-                from moneybin.metrics.registry import IMPORT_CONFIRMATIONS_TOTAL
-                from moneybin.services.import_confirmation import (
-                    ConfirmationRequired,
-                    ProposedMapping,
-                    classify_unconfirmable_plan,
-                )
-
-                # The plan persists the tier, not the score, so re-score from
-                # the mapping rather than inventing a number: score_mapping is
-                # the canonical emitter, and it names the *missing half* of a
-                # partial debit/credit pair instead of the contradictory
-                # "amount". Feed it the preview's own flagged set — dropping it
-                # re-scores a flagged 0.85 plan as a clean 1.0, so the refusal
-                # would report score=1.0 beside tier="low" and name none of the
-                # fields that earned the tier.
-                score, missing_required = score_mapping(
-                    reviewed_plan.field_mapping,
-                    list(reviewed_plan.flagged_fields),
-                    reviewed_plan.date_format,
-                )
-                # Report the tier the preview already showed rather than a flat
-                # "low": an undetected date format alone scores 0.75 (medium),
-                # and filing that under low contradicts the agent's own preview
-                # and skews the buckets the confidence bands are tuned from. A
-                # persisted "low" is kept as-is — a structural red flag pins the
-                # tier regardless of score, and re-scoring cannot recover it.
-                bands = get_settings().import_.confidence
-                declined_tier = (
-                    "low"
-                    if reviewed_plan.confidence == "low"
-                    else resolve_tier(score, t_high=bands.t_high, t_med=bands.t_med)
-                )
-                mapped_columns = set(reviewed_plan.field_mapping.values())
-                plan_samples = collect_field_samples(df, reviewed_plan.field_mapping)
-                record_counter(
-                    IMPORT_CONFIRMATIONS_TOTAL,
-                    labels={
-                        "channel": "tabular",
-                        "tier": declined_tier,
-                        "outcome": "declined",
-                    },
-                    emit_metrics=emit_metrics,
-                    observations=observations,
-                    disposition="rollback",
-                )
-                raise ImportConfirmationRequiredError(
-                    ConfirmationRequired(
-                        channel="tabular",
-                        confidence=Confidence(
-                            score=score,
-                            tier=declined_tier,
-                            flagged=tuple(reviewed_plan.flagged_fields),
-                            missing_required=missing_required,
-                        ),
-                        # Name the file's own columns: the recovery hint tells
-                        # the agent to send mapping={dest: source_column}, so an
-                        # envelope with no column names forces it to guess.
-                        proposed=ProposedMapping(
-                            field_mapping=dict(reviewed_plan.field_mapping),
-                            sample_values=plan_samples,
-                            unmapped_columns=tuple(
-                                column
-                                for column in df.columns
-                                if column not in mapped_columns
-                            ),
-                        ),
-                        samples=plan_samples,
-                        # Narrow the reason to the cause, so a surface can name
-                        # the recovery that actually applies. Structural first:
-                        # a consumed header row outranks any mapping question,
-                        # since no caller input touches it. Then an unreadable
-                        # date, but only when the column IS mapped and its
-                        # *values* are the problem — with no date column at all,
-                        # --date-format is useless and a mapping override is
-                        # the real recovery.
-                        #
-                        # Deliberately NOT passing header_position_ambiguous
-                        # here (default False): unlike the first-contact
-                        # branch below, a reviewed_plan replay's preview
-                        # already surfaced reviewed_plan.header_position_
-                        # ambiguous as its own visible field before the
-                        # caller ever chose to call import_confirm — calling
-                        # confirm on a plan that showed it IS the
-                        # ratification (see ConfirmationRequired's
-                        # docstring). This refusal's real, still-open cause
-                        # is the mapping confidence gate above (Req 4: low
-                        # is never auto-acceptable, even replayed); naming
-                        # the header question again here would misdirect the
-                        # caller back to something already answered.
-                        reason=classify_unconfirmable_plan(
-                            header_row_looks_like_data=(
-                                reviewed_plan.header_row_looks_like_data
-                            ),
-                            date_format=reviewed_plan.date_format,
-                            field_mapping=reviewed_plan.field_mapping,
-                            flagged_fields=list(reviewed_plan.flagged_fields),
-                        ),
-                        # Inert unless the classifier above returns
-                        # header_row_consumed; carried on every site that can.
-                        retry_read_options=retry_read_options,
-                    )
-                )
-            # The gate above already refused reviewed_plan.date_format is
-            # None.
-            assert reviewed_plan.date_format is not None  # noqa: S101  # invariant, not user input
-            resolved = ResolvedMapping(
-                field_mapping=dict(reviewed_plan.field_mapping),
-                date_format=reviewed_plan.date_format,
-                sign_convention=reviewed_plan.sign_convention,
-                number_format=reviewed_plan.number_format,
-                is_multi_account=reviewed_plan.is_multi_account,
-                confidence=reviewed_plan.confidence,
-            )
-            # Ahead of format_source/metrics below, per
-            # _gate_header_position_ambiguous's own contract: a refusal
-            # must not first record a resolution outcome for this branch.
-            _gate_header_position_ambiguous(
-                read_result=read_result,
-                reviewed_plan=reviewed_plan,
-                field_mapping=resolved.field_mapping,
-                confidence_tier=resolved.confidence,
-                df=df,
-                confirm=request.confirm,
+        # until normalize_excel_date_columns_after_mapping renders them. Each
+        # layout below does that exactly once, against its FINAL mapping and
+        # format, before anything reads their text.
+        if source.reviewed_plan is not None:
+            layout = self._replayed_tabular_layout(
+                source,
+                read,
+                source.reviewed_plan,
                 emit_metrics=emit_metrics,
                 observations=observations,
             )
-            format_source = "reviewed"
         elif matched_format:
-            # matched_format.date_format is a required (non-Optional) field.
-            # The mapping and format are already final — render before
-            # anything below reads df's date-column text (the
-            # header-ambiguity gate's samples, immediately below).
-            df = normalize_excel_date_columns_after_mapping(
-                df,
-                file_type=format_info.file_type,
-                field_mapping=matched_format.field_mapping,
-                date_format=declared_date_format,
-            )
-            # matched_format.date_format is a required (non-Optional) field,
-            # so date_format_override or matched_format.date_format is
-            # never None — but pyright doesn't narrow declared_date_format
-            # (assigned once per branch above) this far down the function.
-            assert declared_date_format is not None  # noqa: S101  # invariant, not user input
-            resolved = ResolvedMapping(
-                field_mapping=matched_format.field_mapping,
-                date_format=declared_date_format,
-                sign_convention=matched_format.sign_convention,
-                number_format=matched_format.number_format,
-                is_multi_account=matched_format.multi_account,
-                confidence="high",
-            )
-            _gate_header_position_ambiguous(
-                read_result=read_result,
-                reviewed_plan=None,
-                field_mapping=resolved.field_mapping,
-                confidence_tier=resolved.confidence,
-                df=df,
-                confirm=request.confirm,
+            layout = self._saved_tabular_layout(
+                source,
+                read,
+                matched_format,
                 emit_metrics=emit_metrics,
                 observations=observations,
             )
-            format_source = (
-                "built-in" if matched_format.name in builtin_formats else "saved"
-            )
         else:
-            from moneybin.config import get_settings
-            from moneybin.extractors.tabular.column_mapper import (
-                collect_field_samples,
-            )
-            from moneybin.metrics.registry import (
-                IMPORT_CONFIRMATIONS_TOTAL,
-                IMPORT_DETECTION_SCORE,
-                IMPORT_OVERRIDE_TOTAL,
-                IMPORT_SELF_ACCEPT_TOTAL,
-            )
-            from moneybin.services.import_confirmation import (
-                Accept,
-                ConfirmationRequired,
-                Override,
-                ProposedMapping,
-                classify_unconfirmable_plan,
-                coerce_number_format,
-                coerce_sign_convention,
-                resolve_or_confirm,
-            )
-
-            settings = get_settings()
-            bands = settings.import_.confidence
-            # detection_df is a throwaway copy — never imported, never shown
-            # as a sample — that only exists so map_columns / detect_date_
-            # format can recognize a native-typed date column's content; df
-            # itself stays untouched until the real mapping is final, below.
-            from moneybin.services.tabular_preparation import detect_tabular_mapping
-
-            mapping_result = detect_tabular_mapping(
-                df,
-                file_type=format_info.file_type,
-                date_format=request.date_format,
-                overrides=request.overrides,
-                omitted_fields=request.omitted_fields,
-                structural_red_flag=read_result.header_row_looks_like_data,
-            )
-            sign_evidence_header = mapping_result.sign_evidence_header
-            detected_flagged_fields = [
-                field
-                for field in mapping_result.flagged_fields
-                if field not in (request.overrides or {})
-            ]
-            confidence = mapping_result.to_confidence(
-                t_high=bands.t_high, t_med=bands.t_med
-            )
-            # Caller-visible samples come from a render under THIS proposed
-            # mapping, not detection_df: detection_df renders every string
-            # column for format detection, so an unrelated native column
-            # (mapped to a non-date field) would otherwise show a rendering
-            # the real import never reproduces for it. Thrown away either
-            # way — resolve_or_confirm below may never reach the real
-            # render at all.
-            proposed_samples_df = normalize_excel_date_columns_after_mapping(
-                df,
-                file_type=format_info.file_type,
-                field_mapping=mapping_result.field_mapping,
-                date_format=request.date_format or mapping_result.date_format,
-            )
-            proposed = ProposedMapping(
-                field_mapping=mapping_result.field_mapping,
-                sample_values=collect_field_samples(
-                    proposed_samples_df, mapping_result.field_mapping
-                ),
-                unmapped_columns=tuple(mapping_result.unmapped_columns),
-            )
-
-            signal: Accept | Override | None
-            if request.overrides:
-                signal = Override(mapping=request.overrides)
-            elif request.confirm:
-                signal = Accept()
-            else:
-                signal = None
-
-            # Required fields depend on the EFFECTIVE amount shape after the
-            # override resolves the single/split contention, so this
-            # pre-compute and validate_partial_mapping's merge logic must
-            # agree — both route through resolve_amount_shape.
-            from moneybin.extractors.tabular.field_aliases import FIELD_ALIASES
-            from moneybin.services.import_confirmation import (
-                tabular_required_fields,
-            )
-
-            required_fields = tabular_required_fields(
-                proposed_keys=set(proposed.field_mapping.keys()),
-                override_keys=set(request.overrides.keys())
-                if request.overrides
-                else set(),
-            )
-            # Every detection belongs in the histogram — the ones that never
-            # reach resolve_or_confirm below *and* the ones that import
-            # cleanly. The bands are tuned from this distribution, so dropping
-            # either end biases it. This sits before the gates, so it is the
-            # one metric here on a path that can end both ways: a buffered
-            # caller flushes "commit" on success and "rollback" on the refusal
-            # those gates raise, and flush() discards whatever does not match.
-            # Queue both, and exactly one lands. The unbuffered path emits
-            # directly, so it records once or it would double-count.
-            if observations is not None:
-                for disposition in ("commit", "rollback"):
-                    record_observation(
-                        IMPORT_DETECTION_SCORE,
-                        confidence.score,
-                        labels={},
-                        emit_metrics=emit_metrics,
-                        observations=observations,
-                        disposition=disposition,
-                    )
-            else:
-                record_observation(
-                    IMPORT_DETECTION_SCORE,
-                    confidence.score,
-                    labels={},
-                    emit_metrics=emit_metrics,
-                    observations=None,
-                )
-
-            # An explicit --date-format is the documented way in for a real
-            # format the detector carries no candidate for (%Y%m%d), so its
-            # presence — not the detector's silence — decides whether this plan
-            # has a date format at all. Override first, matching the precedence
-            # the replace below applies. Whether it can actually *read* the
-            # column is checked once down there, where every branch honours it;
-            # a second check here would be a second gate to keep in step.
-            # Ahead of resolve_or_confirm, which records an accepted or
-            # overridden confirmation below — a counter the CLI path applies
-            # immediately, so a later refusal cannot take it back.
-            #
-            # Validated against proposed_samples_df, never detection_df:
-            # whenever an override is present, that render is already built
-            # from this same df/field_mapping/date_format_override (the
-            # `or` above resolves to date_format_override either way), so
-            # this reads the identical rendered text instead of rebuilding
-            # it. Skipped entirely when there's nothing to validate,
-            # matching this validation's own no-op guard.
-            if request.date_format is not None:
-                _validate_date_format_override(
-                    proposed_samples_df,
-                    mapping_result.field_mapping,
-                    request.date_format,
-                )
-            date_format_effective = request.date_format or mapping_result.date_format
-            if date_format_effective is None:
-                # A date column nothing could parse makes the plan unloadable at
-                # any tier: the transform drops every row and the import reports
-                # success. This gates *ahead* of resolve_or_confirm because an
-                # Override short-circuits there at every tier, including low.
-                # map_columns already applied `overrides`, so a correction that
-                # names a parseable date column clears this on its own re-run.
-                record_counter(
-                    IMPORT_CONFIRMATIONS_TOTAL,
-                    labels={
-                        "channel": "tabular",
-                        "tier": confidence.tier,
-                        "outcome": "declined",
-                    },
-                    emit_metrics=emit_metrics,
-                    observations=observations,
-                    disposition="rollback",
-                )
-                _unreadable_date_ambiguous_header = (
-                    read_result.header_position_ambiguous and not request.confirm
-                )
-                raise ImportConfirmationRequiredError(
-                    ConfirmationRequired(
-                        channel="tabular",
-                        confidence=confidence,
-                        proposed=proposed,
-                        # See the reviewed-plan branch: a file with no date
-                        # column mapped is a mapping problem, not a format one.
-                        # header_position_ambiguous is gated to "not confirm"
-                        # here (see classify_unconfirmable_plan's own
-                        # docstring on why it cannot self-gate): if the
-                        # caller already passed confirm=True, this reason
-                        # would misdirect them back to a question they
-                        # already answered instead of the real remaining
-                        # blocker (no readable date column).
-                        reason=classify_unconfirmable_plan(
-                            header_row_looks_like_data=False,
-                            date_format=None,
-                            field_mapping=proposed.field_mapping,
-                            flagged_fields=list(mapping_result.flagged_fields),
-                            header_position_ambiguous=_unreadable_date_ambiguous_header,
-                        ),
-                        # Inert unless the classifier above returns
-                        # header_row_consumed; carried on every site that can.
-                        retry_read_options=retry_read_options,
-                        samples=dict(proposed.sample_values),
-                        # header_position_ambiguous outranks unreadable_date
-                        # in classify_unconfirmable_plan's precedence, so this
-                        # reason can resolve to header_position_ambiguous —
-                        # carry the same evidence the preview would show.
-                        header_position_ambiguous_rows=(
-                            read_result.header_position_ambiguous_rows
-                            if _unreadable_date_ambiguous_header
-                            else ()
-                        ),
-                        header_position_ambiguous_header_cells=(
-                            read_result.header_position_ambiguous_header_cells
-                            if _unreadable_date_ambiguous_header
-                            else ()
-                        ),
-                    )
-                )
-            outcome = resolve_or_confirm(
-                channel="tabular",
-                confidence=confidence,
-                proposed=proposed,
-                available_columns=tuple(df.columns),
-                required_fields=required_fields,
-                valid_destinations=tuple(FIELD_ALIASES.keys()),
-                signal=signal,
-                self_accept_enabled=settings.import_.self_accept_high,
+            layout = self._detected_tabular_layout(
+                source,
+                read,
                 actor_kind=actor_kind,
-            )
-
-            if isinstance(outcome, ConfirmationRequired):
-                record_counter(
-                    IMPORT_CONFIRMATIONS_TOTAL,
-                    labels={
-                        "channel": "tabular",
-                        "tier": confidence.tier,
-                        "outcome": "declined",
-                    },
-                    emit_metrics=emit_metrics,
-                    observations=observations,
-                )
-                # resolve_or_confirm returns "unknown_layout" generically —
-                # both for its own low-tier refusal AND for its ordinary
-                # "first contact always confirms" fallback (no signal, not
-                # self-accepted) — so re-classify before raising, or every
-                # surface prescribes a mapping retry for a cause a mapping
-                # retry cannot answer. In THIS `else:` branch (matched_format
-                # is None, reviewed_plan is None), read_result.header_row_
-                # looks_like_data is always False: it was computed from the
-                # read_file() call above using the pre-header-matching
-                # matched_format, which is None here, so skip_rows was None
-                # and both readers' auto-detection path never flags a
-                # data-looking row AS THE HEADER ITSELF. The header_row_
-                # looks_like_data arm of classify_unconfirmable_plan is
-                # therefore unreachable from this exact call site — it stays
-                # wired here as defense-in-depth for the shared classifier,
-                # which the `reviewed_plan is not None` and `elif
-                # matched_format:` branches above DO reach with True for a
-                # saved/matched format whose explicit skip_rows lands on a
-                # row that itself parses as a transaction.
-                #
-                # read_result.header_position_ambiguous, by contrast, IS
-                # reachable here — auto-detection's own red flag, unrelated
-                # to an explicit skip_rows — so this branch's ordinary
-                # first-contact confirmation request must name it before
-                # this classify_unconfirmable_plan call could see it.
-                _first_contact_ambiguous_header = (
-                    read_result.header_position_ambiguous and not request.confirm
-                )
-                raise ImportConfirmationRequiredError(
-                    dataclasses.replace(
-                        outcome,
-                        reason=classify_unconfirmable_plan(
-                            header_row_looks_like_data=(
-                                read_result.header_row_looks_like_data
-                            ),
-                            date_format=mapping_result.date_format,
-                            field_mapping=outcome.proposed.field_mapping
-                            if isinstance(outcome.proposed, ProposedMapping)
-                            else dict(mapping_result.field_mapping),
-                            flagged_fields=list(mapping_result.flagged_fields),
-                            # Gated to "not confirm" — see
-                            # classify_unconfirmable_plan's docstring. A
-                            # first-contact file with leading transaction-
-                            # like rows and no signal always reaches here
-                            # with outcome.reason == "unknown_layout" (rule
-                            # 5's ordinary "first contact always confirms"
-                            # fallback). Reclassifying here means the
-                            # caller's first message names the header
-                            # inference instead of a generic "unknown
-                            # layout, pass --confirm" that never mentions it.
-                            header_position_ambiguous=_first_contact_ambiguous_header,
-                        ),
-                        # Carry the evidence whenever the reclassified reason
-                        # can resolve to header_position_ambiguous — same
-                        # precedence rule as the unreadable-date raise above.
-                        header_position_ambiguous_rows=(
-                            read_result.header_position_ambiguous_rows
-                            if _first_contact_ambiguous_header
-                            else ()
-                        ),
-                        header_position_ambiguous_header_cells=(
-                            read_result.header_position_ambiguous_header_cells
-                            if _first_contact_ambiguous_header
-                            else ()
-                        ),
-                        # Inert unless the classifier above returns
-                        # header_row_consumed; carried on every site that can.
-                        retry_read_options=retry_read_options,
-                    )
-                    if outcome.reason == "unknown_layout"
-                    else outcome
-                )
-
-            # outcome.field_mapping is final now (Override/Accept already
-            # resolved) — render the real df, exactly once, before anything
-            # below reads its date-column text (the header-ambiguity gate's
-            # samples, immediately below). A column map_columns only
-            # aliased in here (never named by the caller's own override) is
-            # still untouched native/text at this point, so this one call
-            # is sufficient regardless of how it entered the mapping.
-            df = normalize_excel_date_columns_after_mapping(
-                df,
-                file_type=format_info.file_type,
-                field_mapping=outcome.field_mapping,
-                date_format=date_format_effective,
-            )
-            # Ahead of the self-accept/override/accepted counters below, per
-            # _gate_header_position_ambiguous's own contract: an unrelated
-            # --mapping correction (which just cleared resolve_or_confirm's
-            # OWN gate above, recording nothing yet) must not let this
-            # different gate's refusal get counted as an accepted or
-            # overridden resolution too — the ordering this function
-            # replaces recorded both "overridden" and "declined" for one
-            # refused import, poisoning the confirmation counters used to
-            # calibrate self-accept policy.
-            _gate_header_position_ambiguous(
-                read_result=read_result,
-                reviewed_plan=None,
-                field_mapping=outcome.field_mapping,
-                confidence_tier=confidence.tier,
-                df=df,
-                confirm=request.confirm,
                 emit_metrics=emit_metrics,
                 observations=observations,
             )
+        df = layout.df
+        resolved = layout.mapping
 
-            # A NEW gate that can still refuse a `Resolved` outcome (as
-            # header_position_ambiguous does above) belongs ABOVE this
-            # point, not below — this exact ordering mistake has now
-            # shipped twice on two different reasons (unreadable_date via
-            # its own date_format_effective-is-None check earlier in this
-            # branch, then header_position_ambiguous here), each time
-            # letting a refused import double-count as both resolved and
-            # declined on this CLI/service path, where `observations` is
-            # `None` and a later rollback cannot undo it.
-            if outcome.self_accepted:
-                record_counter(
-                    IMPORT_SELF_ACCEPT_TOTAL,
-                    labels={"channel": "tabular"},
-                    emit_metrics=emit_metrics,
-                    observations=observations,
-                )
-            if isinstance(signal, Override):
-                record_counter(
-                    IMPORT_OVERRIDE_TOTAL,
-                    labels={"channel": "tabular"},
-                    emit_metrics=emit_metrics,
-                    observations=observations,
-                )
-                record_counter(
-                    IMPORT_CONFIRMATIONS_TOTAL,
-                    labels={
-                        "channel": "tabular",
-                        "tier": confidence.tier,
-                        "outcome": "overridden",
-                    },
-                    emit_metrics=emit_metrics,
-                    observations=observations,
-                )
-            else:
-                record_counter(
-                    IMPORT_CONFIRMATIONS_TOTAL,
-                    labels={
-                        "channel": "tabular",
-                        "tier": confidence.tier,
-                        "outcome": "accepted",
-                    },
-                    emit_metrics=emit_metrics,
-                    observations=observations,
-                )
-
-            resolved_sign = coerce_sign_convention(
-                field_mapping=outcome.field_mapping,
-                detected=mapping_result.sign_convention,
-            )
-            # Same trigger as the sign coercion above: an override can retire
-            # the very column map_columns derived the number format from.
-            resolved_number_format = coerce_number_format(
-                field_mapping=outcome.field_mapping,
-                sample_values=mapping_result.sample_values,
-                detected=mapping_result.number_format,
-            )
-            resolved = ResolvedMapping(
-                field_mapping=outcome.field_mapping,
-                date_format=date_format_effective,
-                sign_convention=resolved_sign,
-                number_format=resolved_number_format,
-                is_multi_account=mapping_result.is_multi_account,
-                confidence=confidence.tier,
-            )
-            format_source = "detected"
-
-            if (
-                mapping_result.sign_needs_confirmation
-                and not request.sign
-                and resolved.sign_convention != "negative_is_income"
-            ):
-                # Presentation lives on the result, not the console: the CLI's
-                # own attention line (import_cmd.py) is the one the user sees,
-                # so this stays a file-log record rather than a second WARNING
-                # `_ConsoleNoiseFilter` would also print (rule 33).
-                result.sign_assumed = resolved.sign_convention
-                logger.info(
-                    "Sign convention is ambiguous (all amounts appear positive). "
-                    f"Proceeding with '{resolved.sign_convention}' — "
-                    "use --sign to override if expense amounts look wrong."
-                )
-
-        # Covers the branches that reach here without one — the first-contact
-        # branch validates earlier, before it records a confirmation outcome.
-        #
-        # Validates final_date_format, not resolved.date_format alone: the
-        # "Apply CLI overrides" block below replaces resolved.date_format
-        # with date_format_override (when the caller supplies a fresh one)
-        # via the identical `date_format_override or resolved.date_format`
-        # expression — so final_date_format IS what actually reaches
-        # transform_dataframe. Reusing this one variable for both the
-        # validation and the later assignment is the structural fix that
-        # keeps them from computing different values.
-        # Each branch above already rendered df's date columns, exactly
-        # once, against this same value (resolved.date_format), before
-        # doing anything that reads their text — so this validates the
-        # ALREADY-RENDERED frame, not stale native/mixed text.
+        # The detected layout validated its date format earlier, before it
+        # recorded a confirmation outcome; the others are checked here. One
+        # variable serves this check and the override below, so the validated
+        # format is always the one the transform applies.
         final_date_format = request.date_format or resolved.date_format
         _validate_date_format_override(df, resolved.field_mapping, final_date_format)
 
-        # All three branches converge here, and it sits ABOVE the success
+        # Every layout converges here, and it sits ABOVE the success
         # metrics below, because a refusal must not first record a silent
         # format reuse.
         #
@@ -4313,9 +3972,9 @@ class ImportService:
         # (CSV and Excel alike — both share _classify_header_rows, and
         # auto-detection never picks a data-looking row as the header
         # ITSELF), so it can only be true when a saved or built-in format
-        # supplied the skip — the `elif matched_format:` branch, which
-        # asserts confidence="high" and would otherwise commit. The
-        # reviewed-plan branch refuses earlier with the same reason.
+        # supplied the skip: _saved_tabular_layout asserts
+        # confidence="high" and would otherwise commit. A replayed layout
+        # already refused earlier with the same reason.
         # header_position_ambiguous (checked separately below) is
         # auto-detection's own red flag, and unlike this one it IS
         # confirmable — folding the two together here previously blocked a
@@ -4326,9 +3985,6 @@ class ImportService:
         # un-consume a header row, and resolve_or_confirm honours an
         # Override at every tier by design.
         if read_result.header_row_looks_like_data:
-            # Confidence is imported at module scope, but a sibling branch
-            # imports it locally, which makes the name function-local here.
-            from moneybin.extractors.confidence import Confidence
             from moneybin.extractors.tabular.column_mapper import (
                 collect_field_samples,
             )
@@ -4336,16 +3992,12 @@ class ImportService:
                 IMPORT_CONFIRMATIONS_TOTAL,
                 IMPORT_REVALIDATION_FAILURE_TOTAL,
             )
-            from moneybin.services.import_confirmation import (
-                ConfirmationRequired,
-                ProposedMapping,
-            )
 
             gate_samples = collect_field_samples(df, resolved.field_mapping)
             # This IS the replay guard the registry says the counter waits on:
             # a saved layout that no longer reads its own file. Record it as
             # such, and label the decline with the tier the envelope carries —
-            # the matched_format branch hardcodes resolved.confidence="high",
+            # _saved_tabular_layout hardcodes resolved.confidence="high",
             # so using it here would file a low-tier refusal under high.
             record_counter(
                 IMPORT_REVALIDATION_FAILURE_TOTAL,
@@ -4385,14 +4037,9 @@ class ImportService:
                     ),
                     reason="header_row_consumed",
                     samples=gate_samples,
-                    retry_read_options=retry_read_options,
+                    retry_read_options=source.retry_read_options,
                 )
             )
-
-        # header_position_ambiguous is now gated per-branch, above, at each
-        # branch's own earliest point with a field_mapping to show — see
-        # _gate_header_position_ambiguous's docstring for why it must run
-        # before that branch's own resolution-outcome counters.
 
         # Record format match and detection confidence metrics
         if matched_format:
@@ -4408,7 +4055,7 @@ class ImportService:
                 TABULAR_FORMAT_MATCHES,
                 labels={
                     "format_name": matched_format.name,
-                    "format_source": format_source,
+                    "format_source": layout.format_source,
                 },
                 emit_metrics=emit_metrics,
                 observations=observations,
@@ -4426,10 +4073,7 @@ class ImportService:
         # into the transform pipeline and surface deep inside SQLMesh,
         # leaving a dangling app.import_log row in ``importing`` state.
         # Guard explicitly via get_args so the failure is a clean UserError
-        # at the import boundary. Imported at module scope rather than here:
-        # a function-local import binds the name for the WHOLE function, so
-        # the header_row_consumed gate above — which reads it earlier — would
-        # raise UnboundLocalError instead of reaching its confirmation.
+        # at the import boundary.
         if request.sign and request.sign not in get_args(SignConventionType):
             raise UserError(
                 f"Invalid sign convention: {request.sign!r}. "
@@ -4449,7 +4093,6 @@ class ImportService:
                 resolved.field_mapping,
                 cast(SignConventionType, request.sign),
             )
-        detected_sign = resolved.sign_convention
         if request.sign or request.date_format or request.number_format:
             resolved = dataclasses.replace(
                 resolved,
@@ -4469,40 +4112,712 @@ class ImportService:
                 else resolved.number_format,
             )
 
-        prepared_plan = ReviewedTabularPlan.from_read(
-            format_info,
-            read_result,
-            field_mapping=dict(resolved.field_mapping),
-            date_format=resolved.date_format,
-            sign_convention=resolved.sign_convention,
-            number_format=resolved.number_format,
-            is_multi_account=resolved.is_multi_account,
-            confidence=resolved.confidence,
-            flagged_fields=(
-                list(reviewed_plan.flagged_fields)
-                if reviewed_plan
-                else detected_flagged_fields
-            ),
+        return replace(layout, mapping=resolved)
+
+    def _replayed_tabular_layout(
+        self,
+        source: TabularSource,
+        read: TabularRead,
+        reviewed_plan: ReviewedTabularPlan,
+        *,
+        emit_metrics: bool,
+        observations: MetricObservations | None,
+    ) -> TabularLayout:
+        """The layout of a reviewed plan, replayed exactly.
+
+        A reviewed import doesn't accept a fresh date format (see
+        ``import_confirm``'s contract).
+        """
+        from moneybin.extractors.tabular.readers import (
+            normalize_excel_date_columns_after_mapping,
         )
 
-        try:
-            self._gate_tabular_sign_convention(
-                detected_sign=detected_sign,
-                sign=request.sign,
-                human_sign_confirmation=request.human_sign_confirmation,
-                is_first_contact=matched_format is None,
-                evidence=sign_evidence_header
-                or resolved.field_mapping.get("amount", ""),
+        read_result = read.result
+        format_info = read.format_info
+        df = read_result.df
+        if sorted(df.columns) != reviewed_plan.header_signature:
+            raise UserError(
+                "The stored import snapshot no longer matches its reviewed "
+                "header signature.",
+                code=error_codes.IMPORT_PREVIEW_PLAN_MISMATCH,
+            )
+        if read_result.rows_in_file != reviewed_plan.rows_in_file:
+            raise UserError(
+                "The stored import snapshot no longer matches its reviewed "
+                "row accounting.",
+                code=error_codes.IMPORT_PREVIEW_PLAN_MISMATCH,
+            )
+        missing_columns = sorted(
+            set(reviewed_plan.field_mapping.values()).difference(df.columns)
+        )
+        if missing_columns:
+            raise UserError(
+                "The reviewed import mapping references unavailable columns.",
+                code=error_codes.IMPORT_PREVIEW_PLAN_MISMATCH,
+            )
+        # The mapping and format are already final for a replay — render
+        # before anything below reads df's date-column text (the
+        # low-tier refusal's plan_samples, immediately below).
+        df = normalize_excel_date_columns_after_mapping(
+            df,
+            file_type=format_info.file_type,
+            field_mapping=reviewed_plan.field_mapping,
+            date_format=reviewed_plan.date_format,
+        )
+        if reviewed_plan.confidence == "low" or reviewed_plan.date_format is None:
+            # Req 4: low is never auto-acceptable, even replayed from a
+            # staged preview — and a plan whose date format was never
+            # detected parses to zero rows whatever tier it carries.
+            # Without this gate the transform stage silently drops every
+            # row it can't parse and the confirm "succeeds" with
+            # rows_loaded=0 and no error. A corrected mapping requires a
+            # fresh preview (Req 8) — mapping=... on import_preview, not a
+            # mutated confirm call.
+            from moneybin.config import get_settings
+            from moneybin.extractors.confidence import Confidence, resolve_tier
+            from moneybin.extractors.tabular.column_mapper import (
+                collect_field_samples,
+                score_mapping,
+            )
+            from moneybin.metrics.registry import IMPORT_CONFIRMATIONS_TOTAL
+            from moneybin.services.import_confirmation import (
+                ConfirmationRequired,
+                ProposedMapping,
+                classify_unconfirmable_plan,
+            )
+
+            # The plan persists the tier, not the score, so re-score from
+            # the mapping rather than inventing a number: score_mapping is
+            # the canonical emitter, and it names the *missing half* of a
+            # partial debit/credit pair instead of the contradictory
+            # "amount". Feed it the preview's own flagged set — dropping it
+            # re-scores a flagged 0.85 plan as a clean 1.0, so the refusal
+            # would report score=1.0 beside tier="low" and name none of the
+            # fields that earned the tier.
+            score, missing_required = score_mapping(
+                reviewed_plan.field_mapping,
+                list(reviewed_plan.flagged_fields),
+                reviewed_plan.date_format,
+            )
+            # Report the tier the preview already showed rather than a flat
+            # "low": an undetected date format alone scores 0.75 (medium),
+            # and filing that under low contradicts the agent's own preview
+            # and skews the buckets the confidence bands are tuned from. A
+            # persisted "low" is kept as-is — a structural red flag pins the
+            # tier regardless of score, and re-scoring cannot recover it.
+            bands = get_settings().import_.confidence
+            declined_tier = (
+                "low"
+                if reviewed_plan.confidence == "low"
+                else resolve_tier(score, t_high=bands.t_high, t_med=bands.t_med)
+            )
+            mapped_columns = set(reviewed_plan.field_mapping.values())
+            plan_samples = collect_field_samples(df, reviewed_plan.field_mapping)
+            record_counter(
+                IMPORT_CONFIRMATIONS_TOTAL,
+                labels={
+                    "channel": "tabular",
+                    "tier": declined_tier,
+                    "outcome": "declined",
+                },
+                emit_metrics=emit_metrics,
+                observations=observations,
+                disposition="rollback",
+            )
+            raise ImportConfirmationRequiredError(
+                ConfirmationRequired(
+                    channel="tabular",
+                    confidence=Confidence(
+                        score=score,
+                        tier=declined_tier,
+                        flagged=tuple(reviewed_plan.flagged_fields),
+                        missing_required=missing_required,
+                    ),
+                    # Name the file's own columns: the recovery hint tells
+                    # the agent to send mapping={dest: source_column}, so an
+                    # envelope with no column names forces it to guess.
+                    proposed=ProposedMapping(
+                        field_mapping=dict(reviewed_plan.field_mapping),
+                        sample_values=plan_samples,
+                        unmapped_columns=tuple(
+                            column
+                            for column in df.columns
+                            if column not in mapped_columns
+                        ),
+                    ),
+                    samples=plan_samples,
+                    # Narrow the reason to the cause, so a surface can name
+                    # the recovery that actually applies. Structural first:
+                    # a consumed header row outranks any mapping question,
+                    # since no caller input touches it. Then an unreadable
+                    # date, but only when the column IS mapped and its
+                    # *values* are the problem — with no date column at all,
+                    # --date-format is useless and a mapping override is
+                    # the real recovery.
+                    #
+                    # Deliberately NOT passing header_position_ambiguous
+                    # here (default False): unlike
+                    # _detected_tabular_layout, a reviewed_plan replay's preview
+                    # already surfaced reviewed_plan.header_position_
+                    # ambiguous as its own visible field before the
+                    # caller ever chose to call import_confirm — calling
+                    # confirm on a plan that showed it IS the
+                    # ratification (see ConfirmationRequired's
+                    # docstring). This refusal's real, still-open cause
+                    # is the mapping confidence gate above (Req 4: low
+                    # is never auto-acceptable, even replayed); naming
+                    # the header question again here would misdirect the
+                    # caller back to something already answered.
+                    reason=classify_unconfirmable_plan(
+                        header_row_looks_like_data=(
+                            reviewed_plan.header_row_looks_like_data
+                        ),
+                        date_format=reviewed_plan.date_format,
+                        field_mapping=reviewed_plan.field_mapping,
+                        flagged_fields=list(reviewed_plan.flagged_fields),
+                    ),
+                    # Inert unless the classifier above returns
+                    # header_row_consumed; carried on every site that can.
+                    retry_read_options=source.retry_read_options,
+                )
+            )
+        # The gate above already refused reviewed_plan.date_format is
+        # None.
+        assert reviewed_plan.date_format is not None  # noqa: S101  # invariant, not user input
+        resolved = ResolvedMapping(
+            field_mapping=dict(reviewed_plan.field_mapping),
+            date_format=reviewed_plan.date_format,
+            sign_convention=reviewed_plan.sign_convention,
+            number_format=reviewed_plan.number_format,
+            is_multi_account=reviewed_plan.is_multi_account,
+            confidence=reviewed_plan.confidence,
+        )
+        # Ahead of format_source/metrics below, per
+        # _gate_header_position_ambiguous's own contract: a refusal
+        # must not first record a resolution outcome for this branch.
+        _gate_header_position_ambiguous(
+            read_result=read_result,
+            reviewed_plan=reviewed_plan,
+            field_mapping=resolved.field_mapping,
+            confidence_tier=resolved.confidence,
+            df=df,
+            confirm=source.request.confirm,
+            emit_metrics=emit_metrics,
+            observations=observations,
+        )
+        return TabularLayout(
+            df=df,
+            mapping=resolved,
+            detected_sign=resolved.sign_convention,
+            format_source="reviewed",
+            flagged_fields=reviewed_plan.flagged_fields,
+        )
+
+    def _saved_tabular_layout(
+        self,
+        source: TabularSource,
+        read: TabularRead,
+        matched_format: TabularFormat,
+        *,
+        emit_metrics: bool,
+        observations: MetricObservations | None,
+    ) -> TabularLayout:
+        """The layout of a saved or built-in format."""
+        from moneybin.extractors.tabular.readers import (
+            normalize_excel_date_columns_after_mapping,
+        )
+
+        # A fresh --date-format outranks the saved one: an xlsx re-save can hold
+        # times that the saved date-only format was never meant to read.
+        date_format = source.request.date_format or matched_format.date_format
+        df = normalize_excel_date_columns_after_mapping(
+            read.result.df,
+            file_type=read.format_info.file_type,
+            field_mapping=matched_format.field_mapping,
+            date_format=date_format,
+        )
+        resolved = ResolvedMapping(
+            field_mapping=matched_format.field_mapping,
+            date_format=date_format,
+            sign_convention=matched_format.sign_convention,
+            number_format=matched_format.number_format,
+            is_multi_account=matched_format.multi_account,
+            confidence="high",
+        )
+        _gate_header_position_ambiguous(
+            read_result=read.result,
+            reviewed_plan=None,
+            field_mapping=resolved.field_mapping,
+            confidence_tier=resolved.confidence,
+            df=df,
+            confirm=source.request.confirm,
+            emit_metrics=emit_metrics,
+            observations=observations,
+        )
+        return TabularLayout(
+            df=df,
+            mapping=resolved,
+            detected_sign=resolved.sign_convention,
+            format_source=(
+                "built-in" if matched_format.name in source.builtin_names else "saved"
+            ),
+            matched_format=matched_format,
+        )
+
+    def _detected_tabular_layout(
+        self,
+        source: TabularSource,
+        read: TabularRead,
+        *,
+        actor_kind: ActorKind,
+        emit_metrics: bool,
+        observations: MetricObservations | None,
+    ) -> TabularLayout:
+        """The layout detection proposes, once the caller or confidence settles it."""
+        from moneybin.config import get_settings
+        from moneybin.extractors.tabular.column_mapper import (
+            collect_field_samples,
+        )
+        from moneybin.extractors.tabular.field_aliases import FIELD_ALIASES
+        from moneybin.extractors.tabular.readers import (
+            normalize_excel_date_columns_after_mapping,
+        )
+        from moneybin.metrics.registry import (
+            IMPORT_CONFIRMATIONS_TOTAL,
+            IMPORT_DETECTION_SCORE,
+            IMPORT_OVERRIDE_TOTAL,
+            IMPORT_SELF_ACCEPT_TOTAL,
+        )
+        from moneybin.services.import_confirmation import (
+            Accept,
+            ConfirmationRequired,
+            Override,
+            ProposedMapping,
+            classify_unconfirmable_plan,
+            coerce_number_format,
+            coerce_sign_convention,
+            resolve_or_confirm,
+            tabular_required_fields,
+        )
+        from moneybin.services.tabular_preparation import detect_tabular_mapping
+
+        request = source.request
+        read_result = read.result
+        format_info = read.format_info
+        df = read_result.df
+        settings = get_settings()
+        bands = settings.import_.confidence
+        # detection_df is a throwaway copy — never imported, never shown
+        # as a sample — that only exists so map_columns / detect_date_
+        # format can recognize a native-typed date column's content; df
+        # itself stays untouched until the real mapping is final, below.
+        mapping_result = detect_tabular_mapping(
+            df,
+            file_type=format_info.file_type,
+            date_format=request.date_format,
+            overrides=request.overrides,
+            omitted_fields=request.omitted_fields,
+            structural_red_flag=read_result.header_row_looks_like_data,
+        )
+        detected_flagged_fields = [
+            field
+            for field in mapping_result.flagged_fields
+            if field not in (request.overrides or {})
+        ]
+        confidence = mapping_result.to_confidence(
+            t_high=bands.t_high, t_med=bands.t_med
+        )
+        # Caller-visible samples come from a render under THIS proposed
+        # mapping, not detection_df: detection_df renders every string
+        # column for format detection, so an unrelated native column
+        # (mapped to a non-date field) would otherwise show a rendering
+        # the real import never reproduces for it. Thrown away either
+        # way — resolve_or_confirm below may never reach the real
+        # render at all.
+        proposed_samples_df = normalize_excel_date_columns_after_mapping(
+            df,
+            file_type=format_info.file_type,
+            field_mapping=mapping_result.field_mapping,
+            date_format=request.date_format or mapping_result.date_format,
+        )
+        proposed = ProposedMapping(
+            field_mapping=mapping_result.field_mapping,
+            sample_values=collect_field_samples(
+                proposed_samples_df, mapping_result.field_mapping
+            ),
+            unmapped_columns=tuple(mapping_result.unmapped_columns),
+        )
+
+        signal: Accept | Override | None
+        if request.overrides:
+            signal = Override(mapping=request.overrides)
+        elif request.confirm:
+            signal = Accept()
+        else:
+            signal = None
+
+        # Required fields depend on the EFFECTIVE amount shape after the
+        # override resolves the single/split contention, so this
+        # pre-compute and validate_partial_mapping's merge logic must
+        # agree — both route through resolve_amount_shape.
+        required_fields = tabular_required_fields(
+            proposed_keys=set(proposed.field_mapping.keys()),
+            override_keys=set(request.overrides.keys()) if request.overrides else set(),
+        )
+        # Every detection belongs in the histogram — the ones that never
+        # reach resolve_or_confirm below *and* the ones that import
+        # cleanly. The bands are tuned from this distribution, so dropping
+        # either end biases it. This sits before the gates, so it is the
+        # one metric here on a path that can end both ways: a buffered
+        # caller flushes "commit" on success and "rollback" on the refusal
+        # those gates raise, and flush() discards whatever does not match.
+        # Queue both, and exactly one lands. The unbuffered path emits
+        # directly, so it records once or it would double-count.
+        if observations is not None:
+            for disposition in ("commit", "rollback"):
+                record_observation(
+                    IMPORT_DETECTION_SCORE,
+                    confidence.score,
+                    labels={},
+                    emit_metrics=emit_metrics,
+                    observations=observations,
+                    disposition=disposition,
+                )
+        else:
+            record_observation(
+                IMPORT_DETECTION_SCORE,
+                confidence.score,
+                labels={},
+                emit_metrics=emit_metrics,
+                observations=None,
+            )
+
+        # An explicit --date-format is the documented way in for a real
+        # format the detector carries no candidate for (%Y%m%d), so its
+        # presence — not the detector's silence — decides whether this plan
+        # has a date format at all. Override first, matching the precedence
+        # the replace below applies. Whether it can actually *read* the
+        # column is checked once down there, where every branch honours it;
+        # a second check here would be a second gate to keep in step.
+        # Ahead of resolve_or_confirm, which records an accepted or
+        # overridden confirmation below — a counter the CLI path applies
+        # immediately, so a later refusal cannot take it back.
+        #
+        # Validated against proposed_samples_df, never detection_df:
+        # whenever an override is present, that render is already built
+        # from this same df/field_mapping/date_format_override (the
+        # `or` above resolves to date_format_override either way), so
+        # this reads the identical rendered text instead of rebuilding
+        # it. Skipped entirely when there's nothing to validate,
+        # matching this validation's own no-op guard.
+        if request.date_format is not None:
+            _validate_date_format_override(
+                proposed_samples_df,
+                mapping_result.field_mapping,
+                request.date_format,
+            )
+        date_format_effective = request.date_format or mapping_result.date_format
+        if date_format_effective is None:
+            # A date column nothing could parse makes the plan unloadable at
+            # any tier: the transform drops every row and the import reports
+            # success. This gates *ahead* of resolve_or_confirm because an
+            # Override short-circuits there at every tier, including low.
+            # map_columns already applied `overrides`, so a correction that
+            # names a parseable date column clears this on its own re-run.
+            record_counter(
+                IMPORT_CONFIRMATIONS_TOTAL,
+                labels={
+                    "channel": "tabular",
+                    "tier": confidence.tier,
+                    "outcome": "declined",
+                },
+                emit_metrics=emit_metrics,
+                observations=observations,
+                disposition="rollback",
+            )
+            _unreadable_date_ambiguous_header = (
+                read_result.header_position_ambiguous and not request.confirm
+            )
+            raise ImportConfirmationRequiredError(
+                ConfirmationRequired(
+                    channel="tabular",
+                    confidence=confidence,
+                    proposed=proposed,
+                    # See the reviewed-plan branch: a file with no date
+                    # column mapped is a mapping problem, not a format one.
+                    # header_position_ambiguous is gated to "not confirm"
+                    # here (see classify_unconfirmable_plan's own
+                    # docstring on why it cannot self-gate): if the
+                    # caller already passed confirm=True, this reason
+                    # would misdirect them back to a question they
+                    # already answered instead of the real remaining
+                    # blocker (no readable date column).
+                    reason=classify_unconfirmable_plan(
+                        header_row_looks_like_data=False,
+                        date_format=None,
+                        field_mapping=proposed.field_mapping,
+                        flagged_fields=list(mapping_result.flagged_fields),
+                        header_position_ambiguous=_unreadable_date_ambiguous_header,
+                    ),
+                    # Inert unless the classifier above returns
+                    # header_row_consumed; carried on every site that can.
+                    retry_read_options=source.retry_read_options,
+                    samples=dict(proposed.sample_values),
+                    # header_position_ambiguous outranks unreadable_date
+                    # in classify_unconfirmable_plan's precedence, so this
+                    # reason can resolve to header_position_ambiguous —
+                    # carry the same evidence the preview would show.
+                    header_position_ambiguous_rows=(
+                        read_result.header_position_ambiguous_rows
+                        if _unreadable_date_ambiguous_header
+                        else ()
+                    ),
+                    header_position_ambiguous_header_cells=(
+                        read_result.header_position_ambiguous_header_cells
+                        if _unreadable_date_ambiguous_header
+                        else ()
+                    ),
+                )
+            )
+        outcome = resolve_or_confirm(
+            channel="tabular",
+            confidence=confidence,
+            proposed=proposed,
+            available_columns=tuple(df.columns),
+            required_fields=required_fields,
+            valid_destinations=tuple(FIELD_ALIASES.keys()),
+            signal=signal,
+            self_accept_enabled=settings.import_.self_accept_high,
+            actor_kind=actor_kind,
+        )
+
+        if isinstance(outcome, ConfirmationRequired):
+            record_counter(
+                IMPORT_CONFIRMATIONS_TOTAL,
+                labels={
+                    "channel": "tabular",
+                    "tier": confidence.tier,
+                    "outcome": "declined",
+                },
                 emit_metrics=emit_metrics,
                 observations=observations,
             )
-        except ImportConfirmationRequiredError as exc:
-            if _prepare_only:
-                return PreparedTabularImport(prepared_plan, exc.outcome)
-            raise
+            # resolve_or_confirm returns "unknown_layout" generically —
+            # both for its own low-tier refusal AND for its ordinary
+            # "first contact always confirms" fallback (no signal, not
+            # self-accepted) — so re-classify before raising, or every
+            # surface prescribes a mapping retry for a cause a mapping
+            # retry cannot answer. In THIS `else:` branch (matched_format
+            # is None, reviewed_plan is None), read_result.header_row_
+            # looks_like_data is always False: it was computed from the
+            # read_file() call above using the pre-header-matching
+            # matched_format, which is None here, so skip_rows was None
+            # and both readers' auto-detection path never flags a
+            # data-looking row AS THE HEADER ITSELF. The header_row_
+            # looks_like_data arm of classify_unconfirmable_plan is
+            # therefore unreachable from this exact call site — it stays
+            # wired here as defense-in-depth for the shared classifier,
+            # which the replayed and saved layouts DO reach with True for a
+            # saved/matched format whose explicit skip_rows lands on a
+            # row that itself parses as a transaction.
+            #
+            # read_result.header_position_ambiguous, by contrast, IS
+            # reachable here — auto-detection's own red flag, unrelated
+            # to an explicit skip_rows — so this branch's ordinary
+            # first-contact confirmation request must name it before
+            # this classify_unconfirmable_plan call could see it.
+            _first_contact_ambiguous_header = (
+                read_result.header_position_ambiguous and not request.confirm
+            )
+            raise ImportConfirmationRequiredError(
+                dataclasses.replace(
+                    outcome,
+                    reason=classify_unconfirmable_plan(
+                        header_row_looks_like_data=(
+                            read_result.header_row_looks_like_data
+                        ),
+                        date_format=mapping_result.date_format,
+                        field_mapping=outcome.proposed.field_mapping
+                        if isinstance(outcome.proposed, ProposedMapping)
+                        else dict(mapping_result.field_mapping),
+                        flagged_fields=list(mapping_result.flagged_fields),
+                        # Gated to "not confirm" — see
+                        # classify_unconfirmable_plan's docstring. A
+                        # first-contact file with leading transaction-
+                        # like rows and no signal always reaches here
+                        # with outcome.reason == "unknown_layout" (rule
+                        # 5's ordinary "first contact always confirms"
+                        # fallback). Reclassifying here means the
+                        # caller's first message names the header
+                        # inference instead of a generic "unknown
+                        # layout, pass --confirm" that never mentions it.
+                        header_position_ambiguous=_first_contact_ambiguous_header,
+                    ),
+                    # Carry the evidence whenever the reclassified reason
+                    # can resolve to header_position_ambiguous — same
+                    # precedence rule as the unreadable-date raise above.
+                    header_position_ambiguous_rows=(
+                        read_result.header_position_ambiguous_rows
+                        if _first_contact_ambiguous_header
+                        else ()
+                    ),
+                    header_position_ambiguous_header_cells=(
+                        read_result.header_position_ambiguous_header_cells
+                        if _first_contact_ambiguous_header
+                        else ()
+                    ),
+                    # Inert unless the classifier above returns
+                    # header_row_consumed; carried on every site that can.
+                    retry_read_options=source.retry_read_options,
+                )
+                if outcome.reason == "unknown_layout"
+                else outcome
+            )
 
+        # outcome.field_mapping is final now (Override/Accept already
+        # resolved) — render the real df, exactly once, before anything
+        # below reads its date-column text (the header-ambiguity gate's
+        # samples, immediately below). A column map_columns only
+        # aliased in here (never named by the caller's own override) is
+        # still untouched native/text at this point, so this one call
+        # is sufficient regardless of how it entered the mapping.
+        df = normalize_excel_date_columns_after_mapping(
+            df,
+            file_type=format_info.file_type,
+            field_mapping=outcome.field_mapping,
+            date_format=date_format_effective,
+        )
+        # Ahead of the self-accept/override/accepted counters below, per
+        # _gate_header_position_ambiguous's own contract: an unrelated
+        # --mapping correction (which just cleared resolve_or_confirm's
+        # OWN gate above, recording nothing yet) must not let this
+        # different gate's refusal get counted as an accepted or
+        # overridden resolution too — the ordering this function
+        # replaces recorded both "overridden" and "declined" for one
+        # refused import, poisoning the confirmation counters used to
+        # calibrate self-accept policy.
+        _gate_header_position_ambiguous(
+            read_result=read_result,
+            reviewed_plan=None,
+            field_mapping=outcome.field_mapping,
+            confidence_tier=confidence.tier,
+            df=df,
+            confirm=request.confirm,
+            emit_metrics=emit_metrics,
+            observations=observations,
+        )
+
+        # A NEW gate that can still refuse a `Resolved` outcome (as
+        # header_position_ambiguous does above) belongs ABOVE this
+        # point, not below — this exact ordering mistake has now
+        # shipped twice on two different reasons (unreadable_date via
+        # its own date_format_effective-is-None check earlier in this
+        # branch, then header_position_ambiguous here), each time
+        # letting a refused import double-count as both resolved and
+        # declined on this CLI/service path, where `observations` is
+        # `None` and a later rollback cannot undo it.
+        if outcome.self_accepted:
+            record_counter(
+                IMPORT_SELF_ACCEPT_TOTAL,
+                labels={"channel": "tabular"},
+                emit_metrics=emit_metrics,
+                observations=observations,
+            )
+        if isinstance(signal, Override):
+            record_counter(
+                IMPORT_OVERRIDE_TOTAL,
+                labels={"channel": "tabular"},
+                emit_metrics=emit_metrics,
+                observations=observations,
+            )
+            record_counter(
+                IMPORT_CONFIRMATIONS_TOTAL,
+                labels={
+                    "channel": "tabular",
+                    "tier": confidence.tier,
+                    "outcome": "overridden",
+                },
+                emit_metrics=emit_metrics,
+                observations=observations,
+            )
+        else:
+            record_counter(
+                IMPORT_CONFIRMATIONS_TOTAL,
+                labels={
+                    "channel": "tabular",
+                    "tier": confidence.tier,
+                    "outcome": "accepted",
+                },
+                emit_metrics=emit_metrics,
+                observations=observations,
+            )
+
+        resolved_sign = coerce_sign_convention(
+            field_mapping=outcome.field_mapping,
+            detected=mapping_result.sign_convention,
+        )
+        # Same trigger as the sign coercion above: an override can retire
+        # the very column map_columns derived the number format from.
+        resolved_number_format = coerce_number_format(
+            field_mapping=outcome.field_mapping,
+            sample_values=mapping_result.sample_values,
+            detected=mapping_result.number_format,
+        )
+        resolved = ResolvedMapping(
+            field_mapping=outcome.field_mapping,
+            date_format=date_format_effective,
+            sign_convention=resolved_sign,
+            number_format=resolved_number_format,
+            is_multi_account=mapping_result.is_multi_account,
+            confidence=confidence.tier,
+        )
+        sign_assumed: SignConventionType | None = None
+        if (
+            mapping_result.sign_needs_confirmation
+            and not request.sign
+            and resolved.sign_convention != "negative_is_income"
+        ):
+            # Presentation lives on the result, not the console: the CLI's
+            # own attention line (import_cmd.py) is the one the user sees,
+            # so this stays a file-log record rather than a second WARNING
+            # `_ConsoleNoiseFilter` would also print (rule 33).
+            sign_assumed = resolved.sign_convention
+            logger.info(
+                "Sign convention is ambiguous (all amounts appear positive). "
+                f"Proceeding with '{resolved.sign_convention}' — "
+                "use --sign to override if expense amounts look wrong."
+            )
+
+        return TabularLayout(
+            df=df,
+            mapping=resolved,
+            detected_sign=resolved.sign_convention,
+            format_source="detected",
+            sign_evidence_header=mapping_result.sign_evidence_header,
+            flagged_fields=detected_flagged_fields,
+            sign_assumed=sign_assumed,
+        )
+
+    def _tabular_accounts(
+        self,
+        source: TabularSource,
+        read: TabularRead,
+        layout: TabularLayout,
+        resolver: AccountResolver,
+        *,
+        account_id: str | None,
+        account_name: str | None,
+        name_given: bool,
+    ) -> TabularAccounts:
+        """List the accounts the file presents, one per native key, unresolved."""
+        from moneybin.utils import slugify
+
+        df = layout.df
+        file_path = source.file_path
+        resolved = layout.mapping
+        matched_format = layout.matched_format
         # Determine account info
-        source_type = format_info.file_type
+        source_type = read.format_info.file_type
         if source_type in ("semicolon", "pipe"):
             source_type = "csv"
 
@@ -4527,13 +4842,6 @@ class ImportService:
             ),
             cli_override=None,  # no --institution flag on tabular yet
         )
-        resolver = AccountResolver(
-            self._db,
-            actor="system",
-            emit_metrics=emit_metrics,
-            observations=observations,
-        )
-        bindings = request.account_bindings or {}
 
         # account_ids stamped on raw are source-NATIVE keys (DP-1); the resolver
         # writes the native->canonical app.account_links mapping as a side effect.
@@ -4601,7 +4909,7 @@ class ImportService:
                 resolver=resolver,
                 account_id=account_id,
                 file_path=file_path,
-                source_bytes=source_bytes,
+                source_bytes=source.source_bytes,
                 source_type=source_type,
                 source_origin=source_origin,
             )
@@ -4738,7 +5046,7 @@ class ImportService:
             # is stable across the confirm round-trip, so an --account-binding
             # answer re-enumerates and applies in Phase 2; --new-account takes
             # the branch above instead.
-            native_key = bare_account_key(file_path, source_bytes=source_bytes)
+            native_key = bare_account_key(file_path, source_bytes=source.source_bytes)
             account_ids = native_key
             placeholder_name = file_path.stem or native_key
             acct_id_to_name[native_key] = placeholder_name
@@ -4768,67 +5076,58 @@ class ImportService:
             # step without re-prompting (idempotency, not a filename guess).
             fallback_keys.add(native_key)
 
-        # Refs first: the confirmation masks source_account_key, so a caller on
-        # a multi-account file can only key metadata by the ref it showed them.
-        metadata = _resolve_metadata_keys(
-            source_accounts, request.account_metadata or {}
+        return TabularAccounts(
+            source_type=source_type,
+            source_origin=source_origin,
+            institution=institution,
+            sources=source_accounts,
+            fallback_keys=fallback_keys,
+            row_keys=account_ids,
+            names=acct_id_to_name,
+            labels=source_label_by_key,
+            parsed_labels=label_parsed_by_key,
+            number_last4=number_last4_by_key,
+            institution_names={
+                key: raw_institution_name(key) for key in acct_id_to_name
+            },
         )
 
-        # Phase 2 — gate on any account identity the caller hasn't ratified.
-        # Raises ImportConfirmationRequiredError (no rows load) and returns the
-        # bound accounts for the resolve pass below. Ledger evidence comes from
-        # the raw mapped frame (Stage 3), one stage before transform_dataframe
-        # (Stage 4) below normalizes it further — the gate needs date/amount now,
-        # not after a confirm it might never reach.
-        try:
-            source_accounts = self._gate_account_proposals(
-                resolver,
-                source_accounts,
-                bindings,
-                channel="tabular",
-                resolved_mapping=dict(resolved.field_mapping),
-                fallback_keys=fallback_keys,
-                incoming_transactions=incoming_tabular_transactions(
-                    df=df,
-                    field_mapping=resolved.field_mapping,
-                    date_format=final_date_format,
-                    sign_convention=resolved.sign_convention,
-                    number_format=resolved.number_format,
-                    account_ids=account_ids,
-                ),
-                emit_metrics=emit_metrics,
-                observations=observations,
-            )
-        except ImportConfirmationRequiredError as exc:
-            if _prepare_only:
-                return PreparedTabularImport(prepared_plan, exc.outcome)
-            raise
+    def _load_tabular_plan(
+        self,
+        plan: TabularLoadPlan,
+        resolver: AccountResolver,
+        *,
+        started: float,
+        in_outer_txn: bool,
+        emit_metrics: bool,
+        observations: MetricObservations | None,
+    ) -> ImportResult:
+        """Write one complete plan: its accounts, import batch, rows and format."""
+        from moneybin.extractors.tabular import TabularExtractor
+        from moneybin.extractors.tabular.extractor import build_account_dataframe
+        from moneybin.extractors.tabular.formats import save_format_to_db
+        from moneybin.extractors.tabular.transforms import transform_dataframe
 
-        if _prepare_only:
-            # Count what the load would accept; rejection ignores the account.
-            try:
-                accepted = transform_dataframe(
-                    df=df,
-                    field_mapping=resolved.field_mapping,
-                    date_format=resolved.date_format,
-                    sign_convention=resolved.sign_convention,
-                    number_format=resolved.number_format,
-                    account_id="preview",
-                    source_file=str(file_path),
-                    source_type=source_type,
-                    source_origin=source_origin,
-                    import_id="preview",
-                )
-            except Exception as e:  # classified like the load path's failure
-                # Type name only: Polars errors quote the offending cell.
-                raise ValueError(f"Transform failed: {type(e).__name__}") from e
-            return PreparedTabularImport(
-                prepared_plan, importable_rows=len(accepted.transactions)
-            )
+        source = plan.source
+        request = source.request
+        file_path = source.file_path
+        read = plan.read
+        layout = plan.layout
+        accounts = plan.accounts
+        df = layout.df
+        resolved = layout.mapping
+        matched_format = layout.matched_format
+        result = ImportResult(
+            file_path=str(file_path),
+            file_type="tabular",
+            sign_assumed=layout.sign_assumed,
+        )
 
         # Phase 3 — resolve (writes native->canonical mapping + pending decisions),
         # then capture any caller-supplied metadata for accounts minted this import.
-        source_accounts = self._with_given_names(resolver, source_accounts, metadata)
+        source_accounts = self._with_given_names(
+            resolver, accounts.sources, plan.metadata
+        )
         created: list[CreatedAccount] = []
         for src in source_accounts:
             resolved_account = resolver.resolve(src, in_outer_txn=in_outer_txn)
@@ -4842,7 +5141,7 @@ class ImportService:
                 created.append(minted)
             self._capture_new_account_metadata(
                 resolved_account,
-                metadata.get(src.source_account_key, {}),
+                plan.metadata.get(src.source_account_key, {}),
                 in_outer_txn=in_outer_txn,
             )
         result.accounts_created = tuple(created)
@@ -4851,19 +5150,19 @@ class ImportService:
         extractor = TabularExtractor(self._db)
         import_id = self._import_log.begin_import(
             source_file=str(file_path),
-            source_type=source_type,  # type: ignore[arg-type]  # runtime-validated by begin_import
-            source_origin=source_origin,
-            account_names=sorted(acct_id_to_name.values()),
+            source_type=accounts.source_type,  # type: ignore[arg-type]  # runtime-validated by begin_import
+            source_origin=accounts.source_origin,
+            account_names=sorted(accounts.names.values()),
             format_name=matched_format.name if matched_format else None,
-            format_source=format_source,
-            file_sha256=digest,
-            source_sheet=read_result.sheet_used,
+            format_source=layout.format_source,
+            file_sha256=source.digest,
+            source_sheet=read.result.sheet_used,
         )
         result.import_id = import_id
         self._note_attempt(
             file_path,
-            source_type=source_type,  # type: ignore[arg-type]  # validated by begin_import above
-            file_sha256=digest,
+            source_type=accounts.source_type,  # type: ignore[arg-type]  # validated by begin_import above
+            file_sha256=source.digest,
         )
 
         # Stage 4: Transform
@@ -4877,10 +5176,10 @@ class ImportService:
                 date_format=resolved.date_format,
                 sign_convention=resolved.sign_convention,
                 number_format=resolved.number_format,
-                account_id=account_ids,
+                account_id=accounts.row_keys,
                 source_file=str(file_path),
-                source_type=source_type,
-                source_origin=source_origin,
+                source_type=accounts.source_type,
+                source_origin=accounts.source_origin,
                 import_id=import_id,
                 balance_pass_threshold=tabular_cfg.balance_pass_threshold,
                 balance_tolerance_cents=tabular_cfg.balance_tolerance_cents,
@@ -4899,7 +5198,7 @@ class ImportService:
             )
             record_counter(
                 IMPORT_ERRORS_TOTAL,
-                labels={"source_type": source_type, "error_type": "transform"},
+                labels={"source_type": accounts.source_type, "error_type": "transform"},
                 emit_metrics=emit_metrics,
                 observations=observations,
                 disposition="rollback",
@@ -4911,25 +5210,20 @@ class ImportService:
             # diagnostic detail on the operator's side of the boundary.
             raise ValueError(f"Transform failed: {type(e).__name__}") from e
 
-        # Stage 5: Load — one account record per unique account. institution_by_key
-        # falls back to `institution` (resolved from the format or the filename at
-        # Stage 1) because matched_format is None for an unregistered import —
-        # without that fallback the account's dim row stores institution_name=NULL,
-        # and a later cross-source twin can't match it on (institution, last4).
-        institution_by_key = {aid: raw_institution_name(aid) for aid in acct_id_to_name}
+        # Stage 5: Load — one account record per unique account.
         try:
             account_df = build_account_dataframe(
-                acct_id_to_name=acct_id_to_name,
-                source_label_by_key=source_label_by_key,
-                label_parsed_by_key=label_parsed_by_key,
-                number_last4_by_key=number_last4_by_key,
-                institution_by_key=institution_by_key,
+                acct_id_to_name=accounts.names,
+                source_label_by_key=accounts.labels,
+                label_parsed_by_key=accounts.parsed_labels,
+                number_last4_by_key=accounts.number_last4,
+                institution_by_key=accounts.institution_names,
                 file_path=file_path,
-                source_type=source_type,
-                source_origin=source_origin,
+                source_type=accounts.source_type,
+                source_origin=accounts.source_origin,
                 import_id=import_id,
             )
-            rows_imported = self._load_tabular(
+            rows_imported = self._write_tabular_rows(
                 extractor,
                 transform_result.transactions,
                 account_df,
@@ -4947,7 +5241,7 @@ class ImportService:
                 )
             record_counter(
                 IMPORT_ERRORS_TOTAL,
-                labels={"source_type": source_type, "error_type": "load"},
+                labels={"source_type": accounts.source_type, "error_type": "load"},
                 emit_metrics=emit_metrics,
                 observations=observations,
                 disposition="rollback",
@@ -4959,7 +5253,7 @@ class ImportService:
             rows_total=len(df),
             rows_imported=rows_imported,
             rows_rejected=transform_result.rows_rejected,
-            rows_skipped_trailing=read_result.rows_skipped_trailing,
+            rows_skipped_trailing=read.result.rows_skipped_trailing,
             rejection_details=[
                 {"row_number": str(r.row_number), "reason": r.reason}
                 for r in transform_result.rejection_details
@@ -4978,26 +5272,26 @@ class ImportService:
         if observations is None:
             record_counter(
                 IMPORT_RECORDS_TOTAL,
-                labels={"source_type": source_type},
+                labels={"source_type": accounts.source_type},
                 amount=rows_imported,
                 emit_metrics=emit_metrics,
                 observations=None,
             )
             record_observation(
                 IMPORT_DURATION_SECONDS,
-                time.monotonic() - _t0,
-                labels={"source_type": source_type},
+                time.monotonic() - started,
+                labels={"source_type": accounts.source_type},
                 emit_metrics=emit_metrics,
                 observations=None,
             )
 
-        result.accounts = len(acct_id_to_name)
+        result.accounts = len(accounts.names)
         result.transactions = rows_imported
         result.row_kind = "transactions"
         result.row_count = rows_imported
         result.details = {
             "transactions": rows_imported,
-            "accounts": len(acct_id_to_name),
+            "accounts": len(accounts.names),
         }
         result.sign_correction_suggested = transform_result.sign_correction_suggested
         result.field_mapping = dict(resolved.field_mapping)
@@ -5017,7 +5311,7 @@ class ImportService:
         # override on a low-tier file got their import to succeed but the
         # --save-format flag was silently ignored.
         user_ratified_via_override = (
-            bool(request.overrides) or reviewed_plan is not None
+            bool(request.overrides) or source.reviewed_plan is not None
         )
         if (
             request.save_format
@@ -5039,15 +5333,15 @@ class ImportService:
                 # lets detection run, so this is the behavior either way — do
                 # not "fix" this omission without deciding to change that.
                 detected_fmt = TabularFormat(
-                    name=source_origin,
+                    name=accounts.source_origin,
                     # Institution is best-effort metadata; the per-account label
                     # (account_name) must NEVER land here — a format describes a
                     # column layout, not an account (bug #5). "unknown" when no
                     # institution resolved; the exporter/format identity is `name`.
-                    institution_name=institution or "unknown",
-                    file_type=format_info.file_type,
-                    delimiter=format_info.delimiter,
-                    encoding=format_info.encoding,
+                    institution_name=accounts.institution or "unknown",
+                    file_type=read.format_info.file_type,
+                    delimiter=read.format_info.delimiter,
+                    encoding=read.format_info.encoding,
                     header_signature=list(df.columns),
                     field_mapping=resolved.field_mapping,
                     sign_convention=resolved.sign_convention,
@@ -5066,7 +5360,9 @@ class ImportService:
                     actor="system",
                     in_outer_txn=in_outer_txn,
                 )
-                logger.info(f"Auto-saved format {source_origin!r} for future imports")
+                logger.info(
+                    f"Auto-saved format {accounts.source_origin!r} for future imports"
+                )
             except Exception as e:  # format save is best-effort; import succeeded
                 # A misdetected header row puts cell values in header_signature.
                 logger.debug(
@@ -7314,6 +7610,7 @@ class ImportService:
         *,
         source_bytes: bytes | None = None,
         reviewed_plan: ReviewedTabularPlan | None = None,
+        held_read: TabularRead | None = None,
         refresh: bool = True,
         interactive: bool = False,
         actor_kind: ActorKind = "human",
@@ -7335,6 +7632,8 @@ class ImportService:
                 except account options, which are refused.
             source_bytes: Immutable source object to parse instead of reopening path.
             reviewed_plan: Persisted parse and mapping decisions to replay exactly.
+            held_read: A parse from ``prepare_tabular_import``, reused when it
+                still fits so the file is not parsed again.
             refresh: Whether to run the post-load refresh pipeline (matching +
                 SQLMesh apply + categorization) after loading. Defaults to
                 True. PDFs that routed to ``raw.tabular_transactions``
@@ -7367,6 +7666,7 @@ class ImportService:
             request or ImportRequest(),
             source_bytes=source_bytes,
             reviewed_plan=reviewed_plan,
+            held_read=held_read,
             interactive=interactive,
             actor_kind=actor_kind,
             unattended=unattended,
@@ -7416,6 +7716,7 @@ class ImportService:
         *,
         source_bytes: bytes | None = None,
         reviewed_plan: ReviewedTabularPlan | None = None,
+        held_read: TabularRead | None = None,
         interactive: bool = False,
         actor_kind: ActorKind = "human",
         unattended: bool = False,
@@ -7453,11 +7754,12 @@ class ImportService:
         if file_type == "ofx":
             return self._import_ofx(path, request, interactive=interactive)
         if file_type == "tabular":
-            tabular_result = self._import_tabular(
+            return self._import_tabular(
                 path,
                 request,
                 source_bytes=source_bytes,
                 reviewed_plan=reviewed_plan,
+                held_read=held_read,
                 account_name=given_name or request.account_label,
                 name_given=given_name is not None,
                 account_id=account_id,
@@ -7466,7 +7768,6 @@ class ImportService:
                 emit_metrics=emit_metrics,
                 observations=observations,
             )
-            return cast(ImportResult, tabular_result)
 
         if file_type == "pdf":
             return self._import_pdf(
