@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from moneybin.config import get_base_dir
+from moneybin.utils.user_config import normalize_profile_name
 from scripts import build_mcpb
 
 
@@ -41,6 +42,15 @@ def test_manifest_names_only_files_the_bundle_ships() -> None:
     named = {manifest["server"]["entry_point"], manifest["icon"]}
     named |= {icon["src"] for icon in manifest["icons"]}
     assert named <= set(build_mcpb.SOURCE_FILES)
+
+
+def test_install_screen_supplies_a_usable_profile_name() -> None:
+    manifest = build_mcpb.render_manifest("0.1.0")
+    name = manifest["user_config"]["profile_name"]["default"]
+    assert normalize_profile_name(name) == name
+    assert manifest["server"]["mcp_config"]["env"] == {
+        "MONEYBIN_FIRST_PROFILE": "${user_config.profile_name}"
+    }
 
 
 def test_pyproject_takes_moneybin_from_the_bundled_wheel() -> None:

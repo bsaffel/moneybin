@@ -32,20 +32,22 @@ from moneybin.mcp.tools.investments import (
     investments_securities_set,
     register_investments_tools,
 )
+from moneybin.privacy.payloads.investments import (
+    InvestmentEventRow,
+    InvestmentEventsPayload,
+    InvestmentGainRow,
+    InvestmentHoldingRow,
+    InvestmentLotRow,
+    InvestmentSecuritiesPayload,
+    InvestmentSecurityRow,
+)
 from moneybin.protocol.pagination import encode_keyset_cursor
 from moneybin.repositories.securities_repo import SecuritiesRepo
 from moneybin.services.investment_service import (
-    EventRow,
-    EventsResult,
     GainsResult,
-    HoldingRow,
     HoldingsResult,
     InvestmentService,
-    LotRow,
     LotsResult,
-    RealizedGainRow,
-    SecuritiesResult,
-    SecurityRow,
 )
 from tests.moneybin.db_helpers import create_core_dim_stub_views
 from tests.moneybin.test_investments.comparison_helpers import seed_account_metadata
@@ -126,12 +128,18 @@ InvestmentView = Literal["events", "holdings", "lots", "gains", "securities"]
 def _investment_result(
     view: InvestmentView,
     ids: list[str],
-) -> EventsResult | HoldingsResult | LotsResult | GainsResult | SecuritiesResult:
+) -> (
+    InvestmentEventsPayload
+    | HoldingsResult
+    | LotsResult
+    | GainsResult
+    | InvestmentSecuritiesPayload
+):
     """Build minimal service rows whose immutable pagination keys use ``ids``."""
     if view == "events":
-        return EventsResult(
+        return InvestmentEventsPayload(
             rows=[
-                EventRow(
+                InvestmentEventRow(
                     investment_transaction_id=row_id,
                     account_id=_ACCOUNT,
                     security_id=None,
@@ -159,7 +167,7 @@ def _investment_result(
     if view == "holdings":
         return HoldingsResult(
             rows=[
-                HoldingRow(
+                InvestmentHoldingRow(
                     account_id=row_id,
                     security_id="security",
                     ticker=None,
@@ -185,7 +193,7 @@ def _investment_result(
     if view == "lots":
         return LotsResult(
             rows=[
-                LotRow(
+                InvestmentLotRow(
                     lot_id=row_id,
                     account_id=_ACCOUNT,
                     security_id="security",
@@ -212,7 +220,7 @@ def _investment_result(
     if view == "gains":
         return GainsResult(
             rows=[
-                RealizedGainRow(
+                InvestmentGainRow(
                     realized_gain_id=row_id,
                     account_id=_ACCOUNT,
                     security_id="security",
@@ -238,9 +246,9 @@ def _investment_result(
             ],
             warnings=[],
         )
-    return SecuritiesResult(
+    return InvestmentSecuritiesPayload(
         rows=[
-            SecurityRow(
+            InvestmentSecurityRow(
                 security_id=row_id,
                 name=row_id,
                 security_type="equity",

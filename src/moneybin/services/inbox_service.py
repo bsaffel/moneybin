@@ -466,9 +466,9 @@ class InboxService:
 
         Per-file imports run with ``refresh=False`` so the refresh pipeline
         runs once at end-of-batch instead of N times. When at least one
-        OFX or tabular import returned, :func:`moneybin.orchestration.refresh.refresh`
-        is invoked once and the SQLMesh-step timing/error fields land in
-        the result.
+        import needs a refresh (``ImportResult.needs_refresh``),
+        :func:`moneybin.orchestration.refresh.refresh` is invoked once and the
+        SQLMesh-step timing/error fields land in the result.
         """
         from moneybin.orchestration.refresh import (
             refresh as run_refresh,
@@ -620,10 +620,7 @@ class InboxService:
                 logged=attempt.logged(),
             )
             return False
-        if import_result.already_imported:
-            transformable = import_result.needs_refresh
-        else:
-            transformable = import_result.file_type in ("ofx", "tabular")
+        transformable = import_result.needs_refresh
         # An outcome the importer did not set is never reported as success.
         outcome: ResultOutcome = import_result.outcome or "needs_help"
         if outcome not in SUCCESS_OUTCOMES:
