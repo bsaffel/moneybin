@@ -21,6 +21,7 @@ from typing import Annotated, Any, Literal, get_args
 
 import typer
 
+from moneybin.cli.commands.mcp_remote import app as remote_app
 from moneybin.cli.output import (
     OutputFormat,
     emit_human_result,
@@ -44,6 +45,7 @@ from moneybin.protocol.envelope import build_envelope
 from moneybin.utils.user_config import get_default_profile
 
 app = typer.Typer(help="MCP server for AI assistant integration", no_args_is_help=True)
+app.add_typer(remote_app, name="remote")
 logger = logging.getLogger(__name__)
 
 # Transport types supported by FastMCP.run()

@@ -15,6 +15,7 @@ Usage: `moneybin mcp [OPTIONS] COMMAND [ARGS]...`
 | [`moneybin mcp list-tools`](#moneybin-mcp-list-tools) | List all registered MCP tools. |
 | [`moneybin mcp list-prompts`](#moneybin-mcp-list-prompts) | List all registered MCP prompts. |
 | [`moneybin mcp serve`](#moneybin-mcp-serve) | Start the MoneyBin MCP server. |
+| [`moneybin mcp remote`](#moneybin-mcp-remote) | Guide assistant setup. |
 | [`moneybin mcp config`](#moneybin-mcp-config) | MCP server configuration |
 
 ## moneybin mcp install
@@ -152,6 +153,32 @@ Usage: `moneybin mcp serve [OPTIONS]`
 |---|---|---|---|
 | `--transport, -t` | text | `stdio` | MCP transport. Default: stdio (local stdin/stdout — the supported path for AI clients). The network transports (sse, streamable-http) are UNAUTHENTICATED and require --insecure. |
 | `--insecure` | flag |  | Allow an UNAUTHENTICATED network transport (sse/streamable-http). Opens a port with no authentication — anyone who can reach it can change your financial data; amounts, descriptions and dates are withheld. Localhost-only, trusted networks only. Ignored for stdio. |
+
+## moneybin mcp remote
+
+Guide assistant setup. Live access is disabled.
+
+Usage: `moneybin mcp remote [OPTIONS] COMMAND [ARGS]...`
+
+**Commands**
+
+| Command | Purpose |
+|---|---|
+| [`moneybin mcp remote setup`](#moneybin-mcp-remote-setup) | Review desktop setup or a redacted report export on this Mac. |
+
+## moneybin mcp remote setup
+
+Review desktop setup or a redacted report export on this Mac.
+
+Opens one temporary local page. No installation, export or live access.
+
+Usage: `moneybin mcp remote setup [OPTIONS]`
+
+**Options**
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `--profile, -p` | text |  | Existing MoneyBin profile. |
 
 ## moneybin mcp config
 

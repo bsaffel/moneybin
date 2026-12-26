@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Assistant setup · MoneyBin</title>
+  <link rel="stylesheet" href="/setup.css">
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <svg width="26" height="26" viewBox="0 0 48 48" aria-hidden="true">
+        <defs><mask id="slot"><rect width="48" height="48" fill="white"/><rect x="12" y="23.5" width="24" height="4.5" rx="2.25" fill="black"/></mask></defs>
+        <rect width="48" height="48" rx="11" fill="var(--mark-plate)" mask="url(#slot)"/>
+        <circle cx="24" cy="13" r="6.5" fill="var(--mark-coin)"/>
+      </svg>
+      <span>Money<span>Bin</span></span>
+    </div>
+    <div id="identity" hidden>Profile <strong id="profile"></strong></div>
+  </header>
+  <main>
+    <noscript>Enable JavaScript and restart setup, or use the terminal commands.</noscript>
+    <div id="wizard" hidden>
+      <div class="overline">Assistant setup &nbsp; / &nbsp; <span id="step"></span></div>
+      <section id="assistant" hidden>
+        <h1 id="choose" tabindex="-1">Choose an assistant</h1>
+        <p>Review the next steps for this profile. You decide what to run in your terminal.</p>
+        <fieldset aria-labelledby="choose">
+          <label><input type="radio" name="assistant" value="claude" checked><span>Claude</span></label>
+          <label><input type="radio" name="assistant" value="chatgpt"><span>ChatGPT</span></label>
+        </fieldset>
+      </section>
+      <section id="goal" hidden>
+        <h1 id="purpose" tabindex="-1">How will you use <span id="recipient"></span>?</h1>
+        <fieldset aria-labelledby="purpose">
+          <label><input type="radio" name="goal" value="local" checked><span>Local assistant<small>Review a desktop installation on this Mac.</small></span></label>
+          <label><input type="radio" name="goal" value="snapshot"><span>Snapshot export<small>Review one redacted report. No upload or live refresh.</small></span></label>
+          <label><input type="radio" name="goal" disabled><span>Live access<small>Unavailable. This wizard cannot publish a server or grant access.</small></span></label>
+        </fieldset>
+        <p>Checking fixes your choices for this launch. To change them afterward, cancel and restart.</p>
+      </section>
+      <section id="checks" hidden>
+        <h1 id="checked" tabindex="-1">Check this profile</h1>
+        <p id="selection"></p>
+        <p id="result"></p>
+        <details>
+          <summary>What this check covers</summary>
+          <p>MoneyBin checks local profile registration from the <span id="environment"></span>. It does not open your database or contact the assistant.</p>
+          <p>Account eligibility and compatibility with your assistant environment remain unverified.</p>
+        </details>
+      </section>
+      <section id="review" hidden>
+        <h1 id="handoff" tabindex="-1"></h1>
+        <div id="local" hidden>
+          <p>Preview the desktop configuration. To install it, run the same command without <code>--print</code> and review the confirmation.</p>
+          <p id="shared" hidden>ChatGPT desktop shares this configuration with Codex. Web access is unavailable.</p>
+          <p>Once installed, the assistant can send tool results to its provider. Verify the connection in the desktop app.</p>
+        </div>
+        <div id="snapshot" hidden>
+          <p>Review export options. Choose one report, narrow its parameters and keep the redacted default. Check the local file before sharing it.</p>
+          <p>Capture is unverified. An uploaded cloud copy survives disconnect and will not refresh. No tunnel or identity enrollment is needed.</p>
+        </div>
+        <p>Use the same terminal and <code>--home</code> option, if supplied.</p>
+        <pre id="command"></pre>
+        <p>Finish closes this review without running the command.</p>
+      </section>
+    </div>
+    <p id="status" role="status" aria-atomic="true"></p>
+    <nav id="actions" aria-label="Setup controls" hidden>
+      <button id="back" hidden>Back</button>
+      <button id="again" hidden>Check again</button>
+      <button id="next"></button>
+      <button id="cancel">Cancel setup</button>
+    </nav>
+  </main>
+  <footer><span>Vault · No data shared by setup</span><span>local only · no telemetry · AGPL</span></footer>
+  <script src="/bootstrap.js"></script>
+</body>
+</html>
