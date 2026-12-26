@@ -165,7 +165,6 @@ def test_masked_output_inspection_is_proven_without_revealing_the_source_value()
 ):
     spec = replace(
         spec_of(net_worth),
-        classes={"account_number": DataClass.ACCOUNT_IDENTIFIER},
         columns=(
             OutputColumn(
                 "account_number",
