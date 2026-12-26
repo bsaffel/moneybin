@@ -77,7 +77,7 @@ def links_pending(
             groups = svc.pending()
             n_pending = svc.count_pending()
 
-    payload = SecurityLinksPendingPayload.from_service(groups, n_pending)
+    payload = SecurityLinksPendingPayload(groups=groups, n_pending=n_pending)
 
     from moneybin.cli.output import render_or_json
 
