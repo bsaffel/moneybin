@@ -6,7 +6,6 @@ Tools:
     - import_preview — Stage a preview, optionally overriding the column mapping
     - import_status — List past import batches (low sensitivity)
     - import_revert — Undo an import batch by import_id (low sensitivity)
-    - import_formats — List available tabular import formats (low sensitivity)
     - import_confirm — Ratify one unchanged staged preview and load the file
 """
 
@@ -15,7 +14,6 @@ from __future__ import annotations
 import asyncio
 import functools
 import hashlib
-import inspect
 import json
 import logging
 import re
@@ -87,6 +85,10 @@ from moneybin.mcp.pdf_disclosure import (
     settle_after_error,
     settle_disclosure_consent,
 )
+from moneybin.mcp.tools.import_inbox import (
+    import_inbox_sync,
+    read_import_inbox_pending,
+)
 from moneybin.privacy.classification import classify
 from moneybin.privacy.payloads.imports import (
     ImportAIAssistanceRequiredPayload,
@@ -99,8 +101,6 @@ from moneybin.privacy.payloads.imports import (
     ImportFilesPayload,
     ImportFormatEntry,
     ImportFormatInfoPayload,
-    ImportFormatsPayload,
-    ImportInboxSyncPayload,
     ImportLabelsSetPayload,
     ImportPdfBridgeAppliedPayload,
     ImportPdfBridgeInvalidPayload,
@@ -437,7 +437,7 @@ def _route_account_bindings(
     return routed
 
 
-def import_files(
+def _import_batch(
     paths: list[str],
     refresh: bool = True,
     force: bool = False,
@@ -454,7 +454,7 @@ def import_files(
     Per-file failures do not abort the batch. The post-load refresh pipeline
     (matching + SQLMesh apply + categorization) runs once at end of batch by
     default; pass refresh=False to defer. A PDF needing AI help stops with an
-    ``ai_assistance`` confirmation and releases nothing; ``import_files_coarse``
+    ``ai_assistance`` confirmation and releases nothing; ``import_files``
     obtains consent and stages it separately.
 
     Args:
@@ -741,7 +741,7 @@ def import_files(
             continue
         # Every remaining channel resolves through the staged-preview workflow:
         # import_preview stages an immutable proposal, import_confirm(preview_id)
-        # ratifies it. import_files_coarse appends that hint per pending row, so
+        # ratifies it. import_files appends that hint per pending row, so
         # naming a correction here would only duplicate it.
         if err_msg:
             actions.append(f"Validation failed: {err_msg}")
@@ -804,18 +804,6 @@ def import_files(
             transfers_retired=batch.transfers_retired,
             outcome_counts=batch.outcome_counts,
             **refresh_steps_fields(batch.refresh_steps),
-        ),
-        # confirmation_required entries carry sample rows + proposed mapping
-        # (DataClass.DESCRIPTION, MEDIUM). Per moneybin-mcp.md the envelope's
-        # summary.sensitivity must reflect that — agents read summary.sensitivity
-        # to drive consent prompts, not the per-field annotations directly.
-        # A failed row's `error`/`hint` are DESCRIPTION-tier for the same reason
-        # (`ImportPerFileRow`), so they raise the tier too; deriving from
-        # `pending_files` alone under-declared every failed-file batch.
-        sensitivity=(
-            "medium"
-            if pending_files or any(r.error or r.hint for r in files)
-            else "low"
         ),
         actions=actions,
         # `or None` to omit the key when empty, matching `refresh_envelope`.
@@ -1193,7 +1181,7 @@ def _stage_pdf_bridge_preview(
     dynamic_classification=True,
     maximum_sensitivity=Sensitivity.CRITICAL,
 )
-async def import_preview_coarse(
+async def import_preview(
     file_path: str,
     mapping: dict[str, str] | None = None,
     omit_fields: list[str] | None = None,
@@ -1288,7 +1276,7 @@ async def import_preview_coarse(
             )
     require_no_pending_input()
     return await asyncio.to_thread(
-        _stage_preview_coarse,
+        _stage_preview,
         path,
         file_path=file_path,
         response=response,
@@ -1322,7 +1310,7 @@ def _prepare_tabular_preview_response(
     return source_bytes, response, prepared[0].to_dict()
 
 
-def _stage_preview_coarse(
+def _stage_preview(
     path: Path,
     *,
     file_path: str,
@@ -1539,10 +1527,10 @@ def _import_revert_binding(plan: ImportRevertPlan) -> ConfirmationBinding:
     )
 
 
-async def import_revert(
+async def _revert_import(
     import_id: str,
     *,
-    confirmation_token: str | None = None,
+    confirmation_token: str | None,
 ) -> ResponseEnvelope[ImportRevertPayload]:
     """Undo an import batch by deleting all rows it produced.
 
@@ -1597,6 +1585,8 @@ async def import_revert(
         ),
         actions=[
             "Use import_status to confirm the batch shows status='reverted'",
+            f"Use import_status(sections=['imports'], import_id='{import_id}') "
+            "to verify the reverted state.",
         ],
     )
 
@@ -1672,7 +1662,7 @@ async def _delete_saved_format(
     )
 
 
-def import_formats() -> ResponseEnvelope[ImportFormatsPayload]:
+def _import_formats() -> list[ImportFormatEntry]:
     """List all available import formats (tabular + PDF, built-in and user-saved).
 
     One ``formats`` list carries both kinds, told apart by each row's ``type``
@@ -1709,13 +1699,7 @@ def import_formats() -> ResponseEnvelope[ImportFormatsPayload]:
         for fmt in sorted(formats.values(), key=lambda f: f.name)
     ]
     rows.extend(pdf_format_rows)
-    return build_envelope(
-        data=ImportFormatsPayload(formats=rows),
-        actions=[
-            "Use import_preview to test a tabular format against a file",
-            "Use import_files to import a file once you have the format name available",
-        ],
-    )
+    return rows
 
 
 def _check_import_status_position(position: KeysetPosition) -> KeysetPosition:
@@ -1772,7 +1756,7 @@ def _import_status_position(
 
 
 @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.MEDIUM)
-def import_status_coarse(
+def import_status(
     sections: list[Literal["imports", "formats", "inbox"]] | None = None,
     import_id: str | None = None,
     limit: Annotated[int, Field(strict=True, ge=1, le=200)] = 100,
@@ -1895,19 +1879,15 @@ def import_status_coarse(
                     ),
                 )
         elif section == "formats":
-            body = inspect.unwrap(import_formats)
-            response = cast(ResponseEnvelope[ImportFormatsPayload], body())
-            if response.error is not None:
-                return cast(ResponseEnvelope[ImportStatusCoarsePayload], response)
-            formats = ImportStatusFormatsSection(formats=response.data.formats)
-            selected.append(formats)
-            count = len(formats.formats)
-            total_count += count
-            returned_count += count
-            actions.extend(response.actions)
+            formats = _import_formats()
+            selected.append(ImportStatusFormatsSection(formats=formats))
+            total_count += len(formats)
+            returned_count += len(formats)
+            actions.extend([
+                "Use import_preview to test a tabular format against a file",
+                "Use import_files to import a file once you have the format name available",
+            ])
         else:
-            from moneybin.mcp.tools.import_inbox import read_import_inbox_pending
-
             pending = read_import_inbox_pending()
             inbox = ImportStatusInboxSection(
                 would_process=pending.would_process,
@@ -2372,7 +2352,7 @@ def _refresh_confirmed_import(loaded: ImportResult) -> None:
         loaded.transforms_error = per_file_failure(exc)[0]
 
 
-def _import_confirm_coarse_confirmation_actions(
+def _import_confirmation_actions(
     preview_id: str,
     file_path: str,
     outcome: ConfirmationRequired,
@@ -2490,14 +2470,14 @@ def _naming_the_outcome[**P, R](
     idempotent=False,
     timeout_seconds=180.0,
     dynamic_classification=True,
-    # CRITICAL, matching import_preview_coarse: the account-confirmation branch
+    # CRITICAL, matching import_preview: the account-confirmation branch
     # returns account_proposals[].source_account_key (ACCOUNT_IDENTIFIER). It is
     # redacted before it ships, but the declared ceiling names what the tool can
     # classify, not what survives masking.
     maximum_sensitivity=Sensitivity.CRITICAL,
 )
 @_naming_the_outcome
-async def import_confirm_coarse(
+async def import_confirm(
     preview_id: str,
     *,
     bridge_response: dict[str, Any] | None = None,
@@ -2636,7 +2616,7 @@ async def import_confirm_coarse(
                             **outcome_fields(stop_outcome(outcome)),
                             **cast(Any, wire),
                         ),
-                        actions=_import_confirm_coarse_confirmation_actions(
+                        actions=_import_confirmation_actions(
                             preview_id,
                             str(path),
                             outcome,
@@ -2956,7 +2936,7 @@ async def _with_disclosure_consent(
 
 
 @mcp_tool(read_only=False, idempotent=False, timeout_seconds=180.0)
-async def import_files_coarse(
+async def import_files(
     paths: list[str],
     refresh: bool = True,
     force: bool = False,
@@ -2974,7 +2954,7 @@ async def import_files_coarse(
             hint="Use import_preview for each PDF without confirmation_token.",
         )
     response = await asyncio.to_thread(
-        import_files,
+        _import_batch,
         paths=paths,
         refresh=refresh,
         force=force,
@@ -3046,7 +3026,7 @@ async def import_files_coarse(
     idempotent=False,
     timeout_seconds=180.0,
 )
-async def import_revert_coarse(
+async def import_revert(
     import_id: str | None = None,
     operation: Literal["revert_import", "delete_saved_format"] = "revert_import",
     format_name: str | None = None,
@@ -3066,78 +3046,32 @@ async def import_revert_coarse(
             code=error_codes.IMPORT_REVERT_INVALID_TARGET,
         )
 
-    if operation == "delete_saved_format":
-        return cast(
-            ResponseEnvelope[ImportRevertPayload | ImportSavedFormatDeletePayload],
-            await _delete_saved_format(
-                cast(str, format_name),
-                confirmation_token=confirmation_token,
-            ),
+    response = (
+        await _delete_saved_format(
+            cast(str, format_name), confirmation_token=confirmation_token
         )
-
-    response = await import_revert(
-        import_id=cast(str, import_id),
-        confirmation_token=confirmation_token,
+        if operation == "delete_saved_format"
+        else await _revert_import(
+            cast(str, import_id), confirmation_token=confirmation_token
+        )
     )
-    if response.error is not None:
-        return cast(
-            ResponseEnvelope[ImportRevertPayload | ImportSavedFormatDeletePayload],
-            response,
-        )
     return cast(
-        ResponseEnvelope[ImportRevertPayload | ImportSavedFormatDeletePayload],
-        replace(
-            response,
-            actions=list(
-                dict.fromkeys([
-                    *response.actions,
-                    "Use import_status(sections=['imports'], "
-                    f"import_id='{import_id}') to verify the reverted state.",
-                ])
-            ),
-        ),
-    )
-
-
-@mcp_tool(read_only=False, idempotent=False, timeout_seconds=180.0)
-def import_inbox_sync_coarse(
-    refresh: bool = True,
-) -> ResponseEnvelope[ImportInboxSyncPayload]:
-    """Drain the inbox with staged-import-only next actions."""
-    from moneybin.mcp.tools.import_inbox import import_inbox_sync
-
-    response = inspect.unwrap(import_inbox_sync)(refresh=refresh)
-    # Appends rather than replaces, like every other *_coarse wrapper here.
-    # Replacing dropped whatever the drain had to say about what it just did,
-    # and it took two review rounds to enumerate the casualties: first the
-    # minted-account hint, then the pending-file recovery — the only way to
-    # answer an account gate, which `import_status` cannot substitute for
-    # because it enumerates inbox/ rather than pending/. Enumerating survivors
-    # was the wrong shape; anything the drain leaves behind needs its recovery
-    # to reach the caller, and the registered tool is the only one they call.
-    return replace(
-        response,
-        actions=list(
-            dict.fromkeys([
-                *response.actions,
-                "Use import_status(sections=['inbox', 'imports']) to inspect the "
-                "result and any remaining pending files.",
-            ])
-        ),
+        ResponseEnvelope[ImportRevertPayload | ImportSavedFormatDeletePayload], response
     )
 
 
 @mcp_tool(read_only=False)
-def import_labels_set_coarse(
+def import_labels_set(
     import_id: str,
     labels: list[str],
 ) -> ResponseEnvelope[ImportLabelsSetPayload]:
-    """Set labels with an isolated status follow-up."""
-    from moneybin.mcp.tools.curation import import_labels_set
+    """Replace an import's labels, auditing the full before and after."""
+    from moneybin.services.import_service import ImportService
 
-    response = inspect.unwrap(import_labels_set)(import_id=import_id, labels=labels)
-    return replace(
-        response,
+    with get_database(read_only=False) as db:
+        final = ImportService(db).set_labels(import_id, labels, actor="mcp")
+    return build_envelope(
+        data=ImportLabelsSetPayload(import_id=import_id, labels=final),
         actions=[
             "Use import_status(sections=['imports'], "
             f"import_id='{import_id}') to inspect the import."
@@ -3145,11 +3079,11 @@ def import_labels_set_coarse(
     )
 
 
-def register_import_workflow_tools(mcp: FastMCP) -> None:
+def register_import_tools(mcp: FastMCP) -> None:
     """Register the standard seven-boundary staged-import workflow."""
     for callback, name, description in (
         (
-            import_files_coarse,
+            import_files,
             "import_files",
             "Import files. Unresolved accounts pause that file. Retry pending "
             "files with account_bindings_by_path={path: {proposal_ref: name, "
@@ -3166,7 +3100,7 @@ def register_import_workflow_tools(mcp: FastMCP) -> None:
             "Consented PDFs return a preview_id for import_confirm.",
         ),
         (
-            import_preview_coarse,
+            import_preview,
             "import_preview",
             "Persist an exact, expiring staged-import preview. For a tabular "
             "file, mapping={destination_field: source_column} corrects the "
@@ -3184,7 +3118,7 @@ def register_import_workflow_tools(mcp: FastMCP) -> None:
             "import (in error.details on refusal).",
         ),
         (
-            import_confirm_coarse,
+            import_confirm,
             "import_confirm",
             "Atomically consume an unchanged preview and import its file, then "
             "refresh derived tables (refresh=False defers it). force=True "
@@ -3204,12 +3138,12 @@ def register_import_workflow_tools(mcp: FastMCP) -> None:
             "the person its suggested_name.",
         ),
         (
-            import_status_coarse,
+            import_status,
             "import_status",
             "Read import history, formats, and inbox state.",
         ),
         (
-            import_revert_coarse,
+            import_revert,
             "import_revert",
             "Revert one completed import or delete one user-saved format. Both "
             "branches require exact payload-bound confirmation. Import reversion "
@@ -3219,7 +3153,7 @@ def register_import_workflow_tools(mcp: FastMCP) -> None:
             "app.tabular_formats and is recoverable with system_audit_undo.",
         ),
         (
-            import_inbox_sync_coarse,
+            import_inbox_sync,
             "import_inbox_sync",
             "Synchronize the import inbox. Draining it imports every staged "
             "file and runs the refresh cascade, whose match step can reverse a "
@@ -3227,7 +3161,7 @@ def register_import_workflow_tools(mcp: FastMCP) -> None:
             "those, and system_audit_undo(operation_id=...) restores them.",
         ),
         (
-            import_labels_set_coarse,
+            import_labels_set,
             "import_labels_set",
             "Set labels on one import.",
         ),
@@ -3237,13 +3171,7 @@ def register_import_workflow_tools(mcp: FastMCP) -> None:
             callback,
             name,
             description,
-            privacy_actor=name,
             input_schema_extra=(
                 _IMPORT_REVERT_INPUT_SCHEMA_EXTRA if name == "import_revert" else None
             ),
         )
-
-
-def register_import_tools(mcp: FastMCP) -> None:
-    """Register the standard staged-import workflow."""
-    register_import_workflow_tools(mcp)

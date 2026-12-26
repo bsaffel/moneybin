@@ -1,7 +1,7 @@
-"""Manual transaction entry and import-label tools.
+"""Manual transaction entry.
 
-Thin MCP wrappers over ``TransactionService`` and ``ImportService``, which own
-transactional integrity and audit emission.
+A thin MCP wrapper over ``TransactionService``, which owns transactional
+integrity and audit emission.
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ from moneybin.database import get_database
 from moneybin.errors import UserError
 from moneybin.mcp._registration import register
 from moneybin.mcp.decorator import mcp_tool
-from moneybin.privacy.payloads.imports import ImportLabelsSetPayload
 from moneybin.privacy.payloads.transactions import (
     ManualBatchEntryResult as ManualBatchEntryResultPayload,
 )
@@ -25,7 +24,6 @@ from moneybin.privacy.payloads.transactions import (
     ManualBatchPayload,
 )
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
-from moneybin.services.import_service import ImportService
 from moneybin.services.transaction_service import TransactionService
 
 logger = logging.getLogger(__name__)
@@ -118,21 +116,6 @@ def transactions_create(
             ],
         ),
         actions=["Use transactions to confirm the rows landed"],
-    )
-
-
-def import_labels_set(
-    import_id: str, labels: list[str]
-) -> ResponseEnvelope[ImportLabelsSetPayload]:
-    """Declarative target-state for an import's labels.
-
-    Replaces the import's label set and emits one full-row ``import.set`` audit
-    row (Invariant 10) capturing the complete before/after labels.
-    """
-    with get_database(read_only=False) as db:
-        final = ImportService(db).set_labels(import_id, labels, actor="mcp")
-    return build_envelope(
-        data=ImportLabelsSetPayload(import_id=import_id, labels=final)
     )
 
 

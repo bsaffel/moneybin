@@ -100,11 +100,11 @@ def _prompt_texts() -> dict[str, str]:
     return {prompt.__name__: prompt() for prompt in prompts.PROMPT_FUNCTIONS}
 
 
-_ACTOR_KEYWORDS = frozenset({"cli_actor", "privacy_actor"})
+_ACTOR_KEYWORDS = frozenset({"cli_actor"})
 
 
 def _audit_actor_strings(tree: ast.AST) -> set[int]:
-    """Ids of literals passed as ``cli_actor=`` / ``privacy_actor=``.
+    """Ids of literals passed as ``cli_actor=``.
 
     These name the CLI command or MCP callback that performed the write — an
     audit-log identity, not an instruction to a caller. Several legitimately

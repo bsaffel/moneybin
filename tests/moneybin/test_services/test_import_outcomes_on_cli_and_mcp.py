@@ -29,9 +29,9 @@ from moneybin.config import (
 from moneybin.database import get_database
 from moneybin.errors import UserError
 from moneybin.mcp.tools.import_tools import (
-    import_confirm_coarse,
-    import_files_coarse,
-    import_preview_coarse,
+    import_confirm,
+    import_files,
+    import_preview,
 )
 from moneybin.orchestration.refresh import RefreshResult
 from moneybin.services.import_service import (
@@ -168,7 +168,7 @@ def import_paths(request: pytest.FixtureRequest) -> Import:
         return _cli(paths)[1]
 
     async def _run_mcp(paths: list[Path]) -> dict[str, Any]:
-        env = await import_files_coarse(paths=[str(p) for p in paths], refresh=False)
+        env = await import_files(paths=[str(p) for p in paths], refresh=False)
         return json.loads(env.to_json())
 
     return {"cli": _run_cli, "mcp": _run_mcp}[request.param]
@@ -314,7 +314,7 @@ def preview_path(request: pytest.FixtureRequest) -> Preview:
         return _cli_preview(path)[1]
 
     async def _run_mcp(path: Path) -> dict[str, Any]:
-        env = await import_preview_coarse(file_path=str(path))
+        env = await import_preview(file_path=str(path))
         return json.loads(env.to_json())
 
     return {"cli": _run_cli, "mcp": _run_mcp}[request.param]
@@ -333,7 +333,7 @@ async def test_preview_predicts_what_the_import_then_reports(
     assert (predicted["row_count"] > 0) == (outcome in ("imported", "kept_as_tables"))
     assert _log_row(source) is None  # a preview saves nothing
 
-    imported = await import_files_coarse(paths=[str(source)], refresh=False)
+    imported = await import_files(paths=[str(source)], refresh=False)
     [row] = json.loads(imported.to_json())["data"]["files"]
     assert _outcome(row) == _outcome(predicted)
 
@@ -360,7 +360,7 @@ async def test_mcp_preview_says_repeat_files_are_not_checked(
 ) -> None:
     outcome, _ = _PREVIEWS[name]
 
-    env = await import_preview_coarse(file_path=str(files / name))
+    env = await import_preview(file_path=str(files / name))
 
     assert (_REPEAT_CAVEAT in env.to_json()) == (
         outcome in ("imported", "kept_as_tables")
@@ -389,15 +389,13 @@ class Confirm:
             body = json.loads(result.stdout)
             assert result.exit_code == (body["status"] == "error"), result.output
             return body
-        preview = await import_preview_coarse(file_path=str(path))
+        preview = await import_preview(file_path=str(path))
         preview_id = json.loads(preview.to_json())["data"]["preview_id"]
-        env = await import_confirm_coarse(
-            preview_id, account=account, new_account=new_account
-        )
+        env = await import_confirm(preview_id, account=account, new_account=new_account)
         body = json.loads(env.to_json())
         details: dict[str, Any] = body.get("error", {}).get("details", {})
         if sign and "confirmation_token" in details:  # a person said yes
-            env = await import_confirm_coarse(
+            env = await import_confirm(
                 preview_id,
                 new_account=new_account,
                 confirmation_token=details["confirmation_token"],
@@ -586,7 +584,7 @@ async def test_an_unreadable_pdf_gets_a_row_when_the_client_answers_prompts(
     source = files / name
     expected = "needs_help" if name == "corrupt.pdf" else "unsupported"
 
-    env = await import_files_coarse(paths=[str(source)], refresh=False)
+    env = await import_files(paths=[str(source)], refresh=False)
 
     [row] = json.loads(env.to_json())["data"]["files"]
     assert (row["status"], *_outcome(row)) == ("failed", expected, 0, "transactions")
@@ -606,7 +604,7 @@ async def test_an_oversize_pdf_refusal_names_needs_help(
         return_value=settings.model_copy(update={"import_": limited}),
     )
 
-    env = await import_files_coarse(paths=[str(files / "plain-text.pdf")])
+    env = await import_files(paths=[str(files / "plain-text.pdf")])
 
     assert env.error is not None
     assert env.error.details == {
@@ -696,7 +694,7 @@ async def test_a_missing_pdf_gets_a_row_when_the_client_answers_prompts(
         "moneybin.mcp.tools.import_tools.supports_direct_input", return_value=True
     )
 
-    env = await import_files_coarse(paths=[str(files / "gone.pdf")], refresh=False)
+    env = await import_files(paths=[str(files / "gone.pdf")], refresh=False)
 
     [row] = json.loads(env.to_json())["data"]["files"]
     assert (row["status"], *_outcome(row)) == ("failed", *_MISSING)
@@ -743,7 +741,7 @@ async def test_preview_does_not_count_rows_the_import_rejects(
 
     predicted = _result_fields(await preview_path(source))
 
-    imported = await import_files_coarse(paths=[str(source)], refresh=False)
+    imported = await import_files(paths=[str(source)], refresh=False)
     [row] = json.loads(imported.to_json())["data"]["files"]
     assert (row["outcome"], row["row_count"]) == (outcome, 2 - bad_rows)
     assert _outcome(predicted) == _outcome(row)
@@ -759,7 +757,7 @@ async def test_ofx_preview_predicts_the_account_stop(
 
     predicted = _result_fields(await preview_path(source))
 
-    imported = await import_files_coarse(paths=[str(source)], refresh=False)
+    imported = await import_files(paths=[str(source)], refresh=False)
     [row] = json.loads(imported.to_json())["data"]["files"]
     assert row["outcome"] == "needs_decision"
     assert _outcome(predicted) == _outcome(row)
@@ -773,7 +771,7 @@ async def test_preview_of_an_unconvertible_amount_needs_help(
 
     predicted = _result_fields(await preview_path(source))
 
-    imported = await import_files_coarse(paths=[str(source)], refresh=False)
+    imported = await import_files(paths=[str(source)], refresh=False)
     [row] = json.loads(imported.to_json())["data"]["files"]
     assert row["outcome"] == "needs_help"
     assert _outcome(predicted) == _outcome(row)
@@ -794,10 +792,10 @@ async def test_mcp_preview_predicts_an_agent_self_accept(
         "01/14/2026,Paycheck,100.00,Everyday,1234\n"
     )
 
-    env = await import_preview_coarse(file_path=str(source))
+    env = await import_preview(file_path=str(source))
     predicted = _result_fields(json.loads(env.to_json()))
 
-    imported = await import_files_coarse(paths=[str(source)], refresh=False)
+    imported = await import_files(paths=[str(source)], refresh=False)
     [row] = json.loads(imported.to_json())["data"]["files"]
     assert row["outcome"] == "imported"
     assert _outcome(predicted) == _outcome(row)

@@ -54,14 +54,13 @@ def patch_service(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> MagicMock:
 class TestImportInboxSync:
     """import_inbox_sync envelope shape and actions."""
 
-    async def test_returns_low_sensitivity_envelope(
+    async def test_processed_entry_reaches_the_envelope(
         self, patch_service: MagicMock
     ) -> None:
         patch_service.sync.return_value = InboxSyncResult(
             processed=[{"filename": "a.csv", "transactions": 3}],
         )
-        envelope = import_inbox_sync()
-        assert envelope.summary.sensitivity == "low"
+        envelope = await import_inbox_sync()
         # .get, not []: every key on the entry is optional by design — omission
         # is the row's contract, not an oversight.
         assert envelope.data.processed[0].get("filename") == "a.csv"
@@ -81,7 +80,7 @@ class TestImportInboxSync:
                 }
             ],
         )
-        envelope = import_inbox_sync()
+        envelope = await import_inbox_sync()
         assert any("inbox/<account-slug>" in a for a in envelope.actions)
         # account_confirmation pairs --accept (ratifies the settled mapping) with
         # --account-binding; it never offers a standalone --mapping override.
@@ -110,12 +109,13 @@ class TestImportInboxSync:
                 }
             ],
         )
-        envelope = import_inbox_sync()
+        envelope = await import_inbox_sync()
         assert any(
             "account" in a.lower() and "created" in a.lower() for a in envelope.actions
         ), envelope.actions
-        created = envelope.data.processed[0].get("accounts_created") or []
-        assert created[0].get("account_id") == "9f8e7d6c5b4a"
+        assert envelope.data.processed[0]["accounts_created"][0]["account_id"] == (
+            "9f8e7d6c5b4a"
+        )
 
     async def test_no_mint_no_account_creation_hint(
         self, patch_service: MagicMock
@@ -128,7 +128,7 @@ class TestImportInboxSync:
         patch_service.sync.return_value = InboxSyncResult(
             processed=[{"filename": "march.ofx", "transactions": 47}],
         )
-        envelope = import_inbox_sync()
+        envelope = await import_inbox_sync()
         assert not any(
             "account" in a.lower() and "created" in a.lower() for a in envelope.actions
         ), envelope.actions
@@ -162,7 +162,7 @@ class TestImportInboxSync:
             ],
         )
 
-        envelope = import_inbox_sync()
+        envelope = await import_inbox_sync()
         masked = redact_typed(envelope.data, consent=None)
 
         blob = json.dumps(masked, default=str)
@@ -183,7 +183,7 @@ class TestImportInboxSync:
         patch_service.sync.return_value = InboxSyncResult(
             processed=[{"filename": "a.csv", "transactions": 1}],
         )
-        envelope = import_inbox_sync()
+        envelope = await import_inbox_sync()
         assert not any("inbox/<account-slug>" in a for a in envelope.actions)
 
     async def test_categorize_hint_appears_when_above_threshold(
@@ -197,7 +197,7 @@ class TestImportInboxSync:
             "moneybin.mcp.tools.import_inbox._uncategorized_count",
             lambda: 50,
         )
-        envelope = import_inbox_sync()
+        envelope = await import_inbox_sync()
         assert any("categorize_assist" in a for a in envelope.actions)
         assert any("50" in a for a in envelope.actions)
 
@@ -249,5 +249,5 @@ class TestImportInboxSync:
             "moneybin.mcp.tools.import_inbox._uncategorized_count",
             lambda: 0,
         )
-        envelope = import_inbox_sync()
+        envelope = await import_inbox_sync()
         assert not any("categorize_assist" in a for a in envelope.actions)

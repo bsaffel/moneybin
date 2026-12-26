@@ -25,7 +25,7 @@ from moneybin.cli.commands.import_cmd import app
 from moneybin.database import Database, get_database
 from moneybin.errors import UserError
 from moneybin.extractors.pdf.ir import PdfDocument
-from moneybin.mcp.tools.import_tools import import_files_coarse
+from moneybin.mcp.tools.import_tools import import_files
 from moneybin.metrics.registry import PDF_IMPORT_TOTAL
 from moneybin.services.import_confirmation import (
     AIAssistanceRequired,
@@ -98,7 +98,7 @@ def surface(
         return {"ok": row["status"] == "imported", **row}
 
     async def _mcp(path: Path) -> dict[str, Any]:
-        env = await import_files_coarse(paths=[str(path)], refresh=False)
+        env = await import_files(paths=[str(path)], refresh=False)
         body = json.loads(env.to_json())
         files = body["data"].get("files")
         if not files:  # the consent request replaces the per-file rows
@@ -277,7 +277,7 @@ async def test_ai_help_request_never_offers_a_seed_fallback(
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     use_mcp_host(monkeypatch, None)
 
-    env = await import_files_coarse(
+    env = await import_files(
         paths=[str(write_debit_credit_statement_pdf(tmp_path))], refresh=False
     )
     body = json.loads(env.to_json())
