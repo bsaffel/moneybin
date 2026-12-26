@@ -33,7 +33,7 @@ import functools
 import logging
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 from typing import cast
 
@@ -688,6 +688,10 @@ class _ResolveCtx:
     seen: frozenset[int]
     strict: bool
     shadowed: frozenset[str]
+    # Finished typed-text answers, so a column read many times resolves once.
+    typed_memo: dict[tuple[object, ...], tuple[bool, bool]] | None = field(
+        default=None, compare=False
+    )
 
 
 def _output_indexes(source: Scope, name: str) -> list[int]:
@@ -2126,6 +2130,25 @@ def _typed_and_stored_at(
     numbers: bool = True,
     name: str | None = None,
 ) -> tuple[bool, bool]:
+    """:func:`_resolve_at`, remembered: repeated reads would redo it at each level."""
+    if ctx.typed_memo is None:
+        return _resolve_at(source, index, ctx, numbers=numbers, name=name)
+    key = (id(source), index, name, numbers, ctx.depth, ctx.seen)
+    if key not in ctx.typed_memo:
+        ctx.typed_memo[key] = _resolve_at(
+            source, index, ctx, numbers=numbers, name=name
+        )
+    return ctx.typed_memo[key]
+
+
+def _resolve_at(
+    source: Scope,
+    index: int,
+    ctx: _ResolveCtx,
+    *,
+    numbers: bool = True,
+    name: str | None = None,
+) -> tuple[bool, bool]:
     """:func:`_typed_and_stored` for nested scope ``source``'s output column.
 
     The column is ``index``, or ``name`` when a ``BY NAME`` parent asks. Each set
@@ -2245,6 +2268,7 @@ def typed_only_outputs(
         seen=frozenset(),
         strict=False,
         shadowed=_scope_source_names(tree),
+        typed_memo={},
     )
     try:
         root = build_scope(tree)

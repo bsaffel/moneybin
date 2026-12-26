@@ -657,3 +657,13 @@ def test_by_name_over_names_it_cannot_predict_is_unreadable(sql: str) -> None:
     tree = parse_cached(sql)
 
     assert typed_only_outputs(tree, _SNAPSHOT, written=tree) == []
+
+
+def test_a_column_read_many_times_resolves_once() -> None:
+    """Twelve levels of four reads each is 4**12 walks without the memo."""
+    sql = (
+        "WITH t0 AS (SELECT 'private' AS x), t1 AS (SELECT COALESCE(x, x, x, x) AS x FROM t0), t2 AS (SELECT COALESCE(x, x, x, x) AS x FROM t1), t3 AS (SELECT COALESCE(x, x, x, x) AS x FROM t2), t4 AS (SELECT COALESCE(x, x, x, x) AS x FROM t3), t5 AS (SELECT COALESCE(x, x, x, x) AS x FROM t4), t6 AS (SELECT COALESCE(x, x, x, x) AS x FROM t5), t7 AS (SELECT COALESCE(x, x, x, x) AS x FROM t6), t8 AS (SELECT COALESCE(x, x, x, x) AS x FROM t7), t9 AS (SELECT COALESCE(x, x, x, x) AS x FROM t8), t10 AS (SELECT COALESCE(x, x, x, x) AS x FROM t9), t11 AS (SELECT COALESCE(x, x, x, x) AS x FROM t10), t12 AS (SELECT COALESCE(x, x, x, x) AS x FROM t11) "
+        "SELECT x FROM t12"
+    )
+
+    assert typed_only_outputs(parse_cached(sql), _SNAPSHOT) == [("x", True)]
