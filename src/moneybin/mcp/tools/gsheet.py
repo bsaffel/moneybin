@@ -2,7 +2,7 @@
 
 User-controlled-storage `connect-*` family per
 `.claude/rules/surface-design.md` verb vocabulary. Mirrors the CLI subgroup
-1:1: `gsheet_auth` runs the OAuth installed-app flow inside the local MCP
+1:1: `gsheet_connect` with no target runs the OAuth installed-app flow inside the local MCP
 server process (opens the browser, listens on a 127.0.0.1 callback) so
 agents can drive end-to-end onboarding without dropping the user to a
 terminal. The MCP server is local-only today (per mcp.md
@@ -20,6 +20,7 @@ import asyncio
 import json
 import logging
 import shlex
+from collections.abc import Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -28,8 +29,8 @@ from pydantic import JsonValue, StrictBool
 
 from moneybin import error_codes
 from moneybin.adapters.gsheet_adapters import (
+    gsheet_connect_payload,
     gsheet_connection_row,
-    gsheet_initial_pull,
     gsheet_pull_rows,
 )
 from moneybin.config import get_settings
@@ -51,16 +52,13 @@ from moneybin.mcp.confirmation import (
     ConfirmationGrant,
     grant_confirmation_or_raise,
 )
-from moneybin.mcp.decorator import internal_envelope_adapter, mcp_tool
+from moneybin.mcp.decorator import mcp_tool
 from moneybin.privacy.payloads.gsheet import (
-    GsheetAuthPayload,
     GsheetCoarsePayload,
     GsheetConnectAuthView,
     GsheetConnectBindingView,
     GsheetConnectCoarsePayload,
     GsheetConnectionsView,
-    GsheetConnectPayload,
-    GsheetDetection,
     GsheetDisconnectCoarsePayload,
     GsheetPullPayload,
     GsheetStatusView,
@@ -80,15 +78,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-_initial_pull = gsheet_initial_pull
-_connection_row = gsheet_connection_row
-
-
 def _reconnect_hint(connection_id: str) -> str:
     """Build the actions[] hint that points an agent at the reconnect path."""
     return (
-        f"Run gsheet_connect(connection_id='{connection_id}') to re-detect "
-        "the sheet structure and re-pin the column mapping."
+        f"Use gsheet_connect(connection_id='{connection_id}') to "
+        "re-detect and reconnect this binding."
     )
 
 
@@ -102,18 +96,16 @@ def _reconnect(
     connection_id: str,
     *,
     yes: bool,
-    human_sign_confirmation: bool = False,
+    human_sign_confirmation: bool,
 ) -> ConnectResult:
     """Run a blocking reconnect attempt with its service lifetime on one thread."""
     with _build_connection_service() as service:
-        if human_sign_confirmation:
-            return service.reconnect(
-                connection_id,
-                yes=yes,
-                human_sign_confirmation=True,
-                actor="mcp",
-            )
-        return service.reconnect(connection_id, yes=yes, actor="mcp")
+        return service.reconnect(
+            connection_id,
+            yes=yes,
+            human_sign_confirmation=human_sign_confirmation,
+            actor="mcp",
+        )
 
 
 def _sign_confirmation_message(
@@ -171,169 +163,60 @@ def _reconnect_cli_equivalent(
     return shlex.join(parts)
 
 
-@internal_envelope_adapter(sensitivity=Sensitivity.LOW)
-def gsheet_auth(force_reauth: bool = False) -> ResponseEnvelope[GsheetAuthPayload]:
-    """Authenticate with Google Sheets via OAuth 2.0 PKCE (installed-app flow).
-
-    Opens the Google consent screen in the user's browser and listens on a
-    127.0.0.1 loopback port for the callback. Tokens are persisted to the
-    system keychain via SecretStore — they never flow through the MCP wire
-    or the LLM context window. Read-only `spreadsheets.readonly` scope only;
-    Drive is not requested.
-
-    Returns immediately with ``status='already_authorized'`` when a refresh
-    token is already on file unless ``force_reauth=True`` is passed.
-
-    Mutation surface: writes the OAuth refresh + access tokens to
-    SecretStore. Reverse by visiting
-    https://myaccount.google.com/permissions and revoking access, then
-    re-running this tool.
-    """
+def _authorize(*, force_reauth: bool) -> str:
+    """Run the browser consent flow unless a refresh token is already stored."""
     oauth = _build_oauth_client()
     if oauth.is_authorized() and not force_reauth:
-        return build_envelope(
-            data=GsheetAuthPayload(status="already_authorized"),
-            actions=[
-                "Run gsheet_connect(url='https://docs.google.com/spreadsheets/...') "
-                "to bind a sheet."
-            ],
-        )
+        return "already_authorized"
     oauth.authorize()
-    return build_envelope(
-        data=GsheetAuthPayload(status="authorized"),
-        actions=[
-            "Run gsheet_connect(url='https://docs.google.com/spreadsheets/...') "
-            "to bind a sheet."
-        ],
-    )
+    return "authorized"
 
 
-@internal_envelope_adapter(sensitivity=Sensitivity.MEDIUM)
-async def gsheet_connect(
-    url: str,
-    adapter: str | None = None,
-    alias: str | None = None,
-    account: str | None = None,
-    new_account: str | None = None,
-    column_mapping: dict[str, str] | None = None,
-    yes: bool = False,
-    accept_seed_fallback: bool = False,
-    no_initial_pull: bool = False,
-) -> ResponseEnvelope[GsheetConnectPayload]:
-    """Bind a Google Sheet to MoneyBin via direct OAuth (user-controlled storage).
+async def _with_sign_confirmation(
+    attempt: Callable[[bool], ConnectResult],
+    *,
+    unchanged: str,
+    cli_equivalent: Callable[[GSheetSignConfirmationRequiredError], str],
+    details: dict[str, Any] | None = None,
+) -> ConnectResult:
+    """Run ``attempt``, asking the human before a whole-ledger sign inversion.
 
-    Detects sheet structure, persists the column mapping + header
-    signature in app.gsheet_connections, and (by default) runs the
-    initial pull. Use adapter='seed' with alias=<slug> to land arbitrary
-    tabular data into raw.gsheet_<alias>.
-
-    Amounts loaded via the transactions adapter follow MoneyBin's accounting
-    convention: negative = expense, positive = income. The URL must include
-    `#gid=N` so the tab is unambiguous.
-
-    Mutation surface: writes app.gsheet_connections (audited). Revert with
-    gsheet_disconnect(connection_id, purge=True). Requires prior gsheet_auth
-    (MCP) or `moneybin gsheet auth` (CLI) — both drive the same in-process
-    OAuth installed-app flow.
-
-    When detection infers a whole-ledger sign inversion, MCP asks the human
-    inline and retries internally only after explicit confirmation. The agent
-    cannot ratify that inference through this tool's parameters.
+    The agent cannot ratify that inference through a tool parameter: only an
+    accepted prompt retries, with ``True`` for the human's confirmation.
     """
-    from moneybin.connectors.gsheet.connection_service import (
-        ConnectionRequest,
-    )
-
-    req = ConnectionRequest(
-        url=url,
-        adapter=adapter,
-        alias=alias,
-        account=account,
-        new_account=new_account,
-        column_mapping=column_mapping,
-        yes=yes,
-        no_initial_pull=no_initial_pull,
-        accept_seed_fallback=accept_seed_fallback,
-    )
     try:
-        result = await asyncio.to_thread(_connect, req)
+        return await asyncio.to_thread(attempt, False)
     except GSheetSignConfirmationRequiredError as error:
         from moneybin.mcp.elicitation import confirm_or_raise
 
         await confirm_or_raise(
             _sign_confirmation_message(error),
             subject="This Google Sheets sign inversion",
-            unchanged="the connection was not created and no initial pull ran",
-            cli_equivalent=_connect_cli_equivalent(req, error),
+            unchanged=unchanged,
+            cli_equivalent=cli_equivalent(error),
             details={
+                **(details or {}),
                 "evidence_header": error.evidence_header,
                 "proposed_convention": error.proposed_convention,
             },
         )
-        result = await asyncio.to_thread(
-            _connect,
-            replace(req, human_sign_confirmation=True),
-        )
-
-    data = GsheetConnectPayload(
-        connection=_connection_row(result.connection),
-        detection=GsheetDetection(
-            confidence=result.detection.confidence,
-            column_mapping=result.detection.column_mapping,
-            detection_notes=result.detection.notes,
-        ),
-        initial_pull=_initial_pull(result),
-    )
-    actions = [
-        f"Run gsheet_pull(connection_id='{result.connection.connection_id}') to refresh.",
-        "Use gsheet(view='status') to check connection health going forward.",
-    ]
-    if result.initial_pull_status not in (None, "complete"):
-        actions.insert(
-            0,
-            f"Initial pull returned status={result.initial_pull_status!r}; "
-            "run gsheet(view='status') before assuming data is loaded.",
-        )
-    return build_envelope(data=data, actions=actions)
+        return await asyncio.to_thread(attempt, True)
 
 
-def gsheet_pull(
-    connection_id: str | None = None,
-) -> ResponseEnvelope[GsheetPullPayload]:
-    """Pull one Google Sheets connection by ID, or every healthy connection.
-
-    Amounts in loaded transactions data follow MoneyBin's accounting convention:
-    negative = expense, positive = income. Drift-detected connections surface in
-    the response with status='drift_detected' and a reconnect hint in actions[].
-
-    Mutation surface: writes raw.tabular_transactions / raw.gsheet_seeds and
-    updates app.gsheet_connections counters (audited). No paired undo — the
-    sheet is the source of truth and a subsequent pull reconciles.
-    """
-    with _build_pull_service() as service:
-        if connection_id is None:
-            results = service.pull_all_healthy()
-        else:
-            results = [service.pull_connection(connection_id)]
-
-    pulls = gsheet_pull_rows(results)
-    actions: list[str] = []
-    for r in results:
-        if r.status == "drift_detected":
-            actions.append(_reconnect_hint(r.connection_id))
-        elif r.status == "auth_expired":
-            actions.append(
-                "Re-authenticate with gsheet_connect(force_reauth=True), or run "
-                "`moneybin gsheet auth` (CLI). Both drive the same "
-                "in-process OAuth flow."
-            )
-    return build_envelope(
-        data=GsheetPullPayload(pulls=pulls),
-        actions=actions,
+def _binding_view(
+    kind: Literal["new", "reconnect"], result: ConnectResult
+) -> GsheetConnectBindingView:
+    """Project a connect or reconnect result."""
+    payload = gsheet_connect_payload(result)
+    return GsheetConnectBindingView(
+        kind=kind,
+        connection=payload.connection,
+        detection=payload.detection,
+        initial_pull=payload.initial_pull,
     )
 
 
-def _gsheet_coarse_envelope(
+def _connections_envelope(
     data: GsheetConnectionsView | GsheetStatusView,
 ) -> ResponseEnvelope[GsheetCoarsePayload]:
     """Build a Google Sheets view with its counts and drift hint."""
@@ -346,8 +229,7 @@ def _gsheet_coarse_envelope(
         total_count=len(data.connections),
         returned_count=len(data.connections),
         actions=[
-            f"Use gsheet_connect(connection_id='{row.connection_id}') to "
-            "re-detect and reconnect this binding."
+            _reconnect_hint(row.connection_id)
             for row in data.connections
             if row.status == "drift_detected"
         ],
@@ -355,7 +237,7 @@ def _gsheet_coarse_envelope(
 
 
 @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.MEDIUM)
-def gsheet_coarse(
+def gsheet(
     view: Literal["connections", "status"] = "connections",
     connection_id: str | None = None,
 ) -> ResponseEnvelope[GsheetCoarsePayload]:
@@ -378,82 +260,10 @@ def gsheet_coarse(
                     hint="Use gsheet(view='connections') to list known IDs.",
                 )
             connections = [single]
-    rows = [_connection_row(connection) for connection in connections]
+    rows = [gsheet_connection_row(connection) for connection in connections]
     if view == "connections":
-        return _gsheet_coarse_envelope(GsheetConnectionsView(connections=rows))
-    return _gsheet_coarse_envelope(GsheetStatusView(connections=rows))
-
-
-@internal_envelope_adapter(sensitivity=Sensitivity.MEDIUM)
-async def gsheet_reconnect(
-    connection_id: str, yes: bool = False
-) -> ResponseEnvelope[GsheetConnectPayload]:
-    """Re-detect the sheet structure, re-pin the mapping, and run a pull.
-
-    Use after the source sheet changes shape (column added, header reworded)
-    and a connection surfaces in drift_detected status. Amounts in loaded data
-    follow MoneyBin's accounting convention: negative = expense, positive = income.
-
-    Pass yes=True to accept a medium-confidence column-mapping remap. Without
-    it, an ambiguous remap raises AmbiguousDetectionError so the agent can
-    confirm with the user before silently re-pinning the wrong mapping.
-
-    When re-detection infers a whole-ledger sign inversion, MCP asks the human
-    inline and retries internally only after explicit confirmation. The agent
-    cannot ratify that inference through this tool's parameters.
-
-    Mutation surface: updates app.gsheet_connections.column_mapping +
-    header_signature (audited) and writes raw rows via the pull side-effect.
-    Revert: there is no revert — the connection re-binds to whatever the
-    sheet currently looks like. Run gsheet_status afterwards to verify.
-    """
-    try:
-        result = await asyncio.to_thread(
-            _reconnect,
-            connection_id,
-            yes=yes,
-        )
-    except GSheetSignConfirmationRequiredError as error:
-        from moneybin.mcp.elicitation import confirm_or_raise
-
-        await confirm_or_raise(
-            _sign_confirmation_message(error),
-            subject="This Google Sheets sign inversion",
-            unchanged=(f"connection '{connection_id}' was not re-pinned or pulled"),
-            cli_equivalent=_reconnect_cli_equivalent(
-                connection_id,
-                yes=yes,
-                error=error,
-            ),
-            details={
-                "connection_id": connection_id,
-                "evidence_header": error.evidence_header,
-                "proposed_convention": error.proposed_convention,
-            },
-        )
-        result = await asyncio.to_thread(
-            _reconnect,
-            connection_id,
-            yes=yes,
-            human_sign_confirmation=True,
-        )
-
-    data = GsheetConnectPayload(
-        connection=_connection_row(result.connection),
-        detection=GsheetDetection(
-            confidence=result.detection.confidence,
-            column_mapping=result.detection.column_mapping,
-            # Re-pinning is meant to be quiet, but a note here reports a cost
-            # the re-pin imposed — a renamed duplicate header whose column is
-            # not imported. Staying quiet about that is not quiet re-pinning.
-            detection_notes=result.detection.notes,
-        ),
-        initial_pull=_initial_pull(result),
-    )
-    return build_envelope(
-        data=data,
-        actions=["Run gsheet(view='status') to verify connection health."],
-    )
+        return _connections_envelope(GsheetConnectionsView(connections=rows))
+    return _connections_envelope(GsheetStatusView(connections=rows))
 
 
 @mcp_tool(
@@ -464,7 +274,7 @@ async def gsheet_reconnect(
     dynamic_classification=True,
     maximum_sensitivity=Sensitivity.MEDIUM,
 )
-async def gsheet_connect_coarse(
+async def gsheet_connect(
     url: str | None = None,
     connection_id: str | None = None,
     force_reauth: StrictBool = False,
@@ -506,11 +316,12 @@ async def gsheet_connect_coarse(
                 f"Authentication-only mode does not accept: {', '.join(supplied)}.",
                 code=error_codes.GSHEET_AUTH_ARGUMENT_CONFLICT,
             )
-        response = await gsheet_auth(force_reauth=bool(force_reauth))
-        if response.error is not None:
-            return cast(ResponseEnvelope[GsheetConnectCoarsePayload], response)
         return build_envelope(
-            data=GsheetConnectAuthView(status=response.data.status),
+            data=GsheetConnectAuthView(
+                status=await asyncio.to_thread(
+                    _authorize, force_reauth=bool(force_reauth)
+                )
+            ),
             actions=[
                 "Use gsheet_connect(url=...) to create a connection when ready.",
             ],
@@ -519,7 +330,9 @@ async def gsheet_connect_coarse(
         oauth = _build_oauth_client()
         await asyncio.to_thread(oauth.authorize)
     if url is not None:
-        response = await gsheet_connect(
+        from moneybin.connectors.gsheet.connection_service import ConnectionRequest
+
+        req = ConnectionRequest(
             url=url,
             adapter=adapter,
             alias=alias,
@@ -527,20 +340,25 @@ async def gsheet_connect_coarse(
             new_account=new_account,
             column_mapping=column_mapping,
             yes=bool(confirm_mapping),
-            accept_seed_fallback=bool(accept_seed_fallback),
             no_initial_pull=bool(no_initial_pull),
+            accept_seed_fallback=bool(accept_seed_fallback),
         )
-        if response.error is not None:
-            return cast(ResponseEnvelope[GsheetConnectCoarsePayload], response)
-        return build_envelope(
-            data=GsheetConnectBindingView(
-                kind="new",
-                connection=response.data.connection,
-                detection=response.data.detection,
-                initial_pull=response.data.initial_pull,
-            ),
-            actions=response.actions,
+        result = await _with_sign_confirmation(
+            lambda confirmed: _connect(replace(req, human_sign_confirmation=confirmed)),
+            unchanged="the connection was not created and no initial pull ran",
+            cli_equivalent=lambda error: _connect_cli_equivalent(req, error),
         )
+        actions = [
+            f"Run gsheet_pull(connection_id='{result.connection.connection_id}') to refresh.",
+            "Use gsheet(view='status') to check connection health going forward.",
+        ]
+        if result.initial_pull_status not in (None, "complete"):
+            actions.insert(
+                0,
+                f"Initial pull returned status={result.initial_pull_status!r}; "
+                "run gsheet(view='status') before assuming data is loaded.",
+            )
+        return build_envelope(data=_binding_view("new", result), actions=actions)
     unsupported = {
         "adapter": adapter,
         "alias": alias,
@@ -556,19 +374,21 @@ async def gsheet_connect_coarse(
             f"Reconnect mode does not accept: {', '.join(supplied)}.",
             code=error_codes.GSHEET_RECONNECT_ARGUMENT_CONFLICT,
         )
-    response = await gsheet_reconnect(
-        connection_id=cast(str, connection_id),
-        yes=bool(confirm_mapping),
-    )
-    if response.error is not None:
-        return cast(ResponseEnvelope[GsheetConnectCoarsePayload], response)
-    return build_envelope(
-        data=GsheetConnectBindingView(
-            kind="reconnect",
-            connection=response.data.connection,
-            detection=response.data.detection,
-            initial_pull=response.data.initial_pull,
+    # Validated above: without a url, connection_id selects this mode.
+    target = cast(str, connection_id)
+    yes = bool(confirm_mapping)
+    result = await _with_sign_confirmation(
+        lambda confirmed: _reconnect(
+            target, yes=yes, human_sign_confirmation=confirmed
         ),
+        unchanged=f"connection '{target}' was not re-pinned or pulled",
+        cli_equivalent=lambda error: _reconnect_cli_equivalent(
+            target, yes=yes, error=error
+        ),
+        details={"connection_id": target},
+    )
+    return build_envelope(
+        data=_binding_view("reconnect", result),
         actions=[
             "Use gsheet(view='status', connection_id=...) to verify the connection.",
         ],
@@ -635,7 +455,7 @@ def _purge_gsheet_confirmed(
     dynamic_classification=True,
     maximum_sensitivity=Sensitivity.MEDIUM,
 )
-async def gsheet_disconnect_coarse(
+async def gsheet_disconnect(
     connection_id: str,
     state: Literal["disconnected", "absent"] = "disconnected",
     confirmation_token: str | None = None,
@@ -695,29 +515,37 @@ async def gsheet_disconnect_coarse(
 
 
 @mcp_tool(read_only=False, idempotent=False, open_world=True)
-def gsheet_pull_coarse(
+def gsheet_pull(
     connection_id: str | None = None,
 ) -> ResponseEnvelope[GsheetPullPayload]:
-    """Pull through the isolated workflow vocabulary."""
-    response = gsheet_pull(connection_id=connection_id)
+    """Pull one Google Sheets connection by ID, or every healthy connection.
+
+    There is no undo: the sheet is the source of truth, and the next pull
+    reconciles with it.
+    """
+    with _build_pull_service() as service:
+        results = (
+            service.pull_all_healthy()
+            if connection_id is None
+            else [service.pull_connection(connection_id)]
+        )
     actions: list[str] = []
-    for row in response.data.pulls:
-        if row.status == "drift_detected":
-            actions.append(
-                f"Use gsheet_connect(connection_id='{row.connection_id}') to "
-                "re-detect and reconnect this binding."
-            )
-        elif row.status == "auth_expired":
+    for result in results:
+        if result.status == "drift_detected":
+            actions.append(_reconnect_hint(result.connection_id))
+        elif result.status == "auth_expired":
             actions.append("Use gsheet_connect(force_reauth=True) to authenticate.")
-    return replace(response, actions=actions)
+    return build_envelope(
+        data=GsheetPullPayload(pulls=gsheet_pull_rows(results)), actions=actions
+    )
 
 
-def register_gsheet_workflow_tools(mcp: FastMCP) -> None:
+def register_gsheet_tools(mcp: FastMCP) -> None:
     """Register the standard four-boundary Google Sheets workflow."""
     for callback, name, description in (
-        (gsheet_coarse, "gsheet", "Read connections or connection health."),
+        (gsheet, "gsheet", "Read connections or connection health."),
         (
-            gsheet_connect_coarse,
+            gsheet_connect,
             "gsheet_connect",
             "Connect a sheet with url, reconnect with connection_id, or omit "
             "both to authenticate only. Passing both is an error. "
@@ -726,22 +554,11 @@ def register_gsheet_workflow_tools(mcp: FastMCP) -> None:
             "new_account to name a new one. Omit both for a sheet that names "
             "its own accounts, and each row is filed under the account it names.",
         ),
-        (gsheet_pull_coarse, "gsheet_pull", "Pull one or all connections."),
+        (gsheet_pull, "gsheet_pull", "Pull one or all connections."),
         (
-            gsheet_disconnect_coarse,
+            gsheet_disconnect,
             "gsheet_disconnect",
             "Soft-disconnect or exactly confirm a permanent purge.",
         ),
     ):
-        register(
-            mcp,
-            callback,
-            name,
-            description,
-            privacy_actor=name,
-        )
-
-
-def register_gsheet_tools(mcp: FastMCP) -> None:
-    """Register the standard Google Sheets workflow."""
-    register_gsheet_workflow_tools(mcp)
+        register(mcp, callback, name, description)

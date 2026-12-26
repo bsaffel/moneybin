@@ -48,22 +48,9 @@ async def test_register_sync_tools_registers_expected_tools() -> None:
 
 
 @pytest.mark.unit
-async def test_register_sync_workflow_tools_excludes_live_aliases() -> None:
-    srv = FastMCP("test")
-    sync_module.register_sync_workflow_tools(srv)
-
-    names = {t.name for t in await srv._list_tools()}  # pyright: ignore[reportPrivateUsage]
-
-    assert names == {"sync_link", "sync_status", "sync_pull", "sync_disconnect"}
-    assert "sync_link_status" not in names
-    assert "sync_connect" not in names
-    assert "sync_connect_status" not in names
-
-
-@pytest.mark.unit
 async def test_sync_workflow_status_accepts_optional_session_id() -> None:
     srv = FastMCP("test")
-    sync_module.register_sync_workflow_tools(srv)
+    register_sync_tools(srv)
     tool = next(t for t in await srv._list_tools() if t.name == "sync_status")  # pyright: ignore[reportPrivateUsage]
 
     assert tool.parameters["properties"]["session_id"] == {
@@ -77,7 +64,7 @@ async def test_sync_workflow_status_accepts_optional_session_id() -> None:
 async def test_sync_workflow_renders_explicit_auth_variants() -> None:
     """Existing tools carry strict login/status/logout variants without new names."""
     srv = FastMCP("test")
-    sync_module.register_sync_workflow_tools(srv)
+    register_sync_tools(srv)
     tools = {tool.name: tool for tool in await srv._list_tools()}  # pyright: ignore[reportPrivateUsage]
 
     assert tools["sync_link"].parameters["properties"]["mode"] == {
@@ -121,7 +108,7 @@ async def test_sync_link_login_begins_nonblocking_safe_session(
         expiration=expiration,
     )
 
-    envelope = await sync_module.sync_link_coarse(mode="login")
+    envelope = await sync_module.sync_link(mode="login")
 
     assert envelope.data.kind == "auth"
     assert envelope.data.status == "pending"
@@ -151,7 +138,7 @@ async def test_sync_status_completes_auth_session_idempotently(
         replayed=True,
     )
 
-    envelope = await sync_module.sync_status_coarse(auth_session_id="syncauth_abc")
+    envelope = await sync_module.sync_status(auth_session_id="syncauth_abc")
 
     assert envelope.data.kind == "auth"
     assert envelope.data.status == "authenticated"
@@ -215,26 +202,6 @@ async def test_sync_disconnect_logout_rejects_absent_state(
     mock_build.return_value.logout.assert_not_called()
 
 
-def test_sync_workflow_registrar_uses_public_privacy_actor_names() -> None:
-    registered: list[tuple[str, str | None]] = []
-
-    def capture(
-        _mcp: object,
-        _callback: object,
-        name: str,
-        _description: str,
-        *,
-        privacy_actor: str | None = None,
-        **_kwargs: object,
-    ) -> None:
-        registered.append((name, privacy_actor))
-
-    with patch.object(sync_module, "register", capture):
-        sync_module.register_sync_workflow_tools(MagicMock())
-
-    assert registered == [(name, name) for name, _ in registered]
-
-
 @pytest.mark.unit
 @pytest.mark.parametrize(
     ("link_type", "warned"), [("token_paste", True), ("widget_flow", False)]
@@ -253,7 +220,7 @@ async def test_sync_link_warns_against_pasting_a_simplefin_token(
         expiration=datetime(2026, 7, 19, tzinfo=UTC),
     )
 
-    envelope = await sync_module.sync_link_coarse()
+    envelope = await sync_module.sync_link()
 
     assert any("never paste it into chat" in a for a in envelope.actions) is warned
     assert any("sync_status(session_id='sess_abc')" in a for a in envelope.actions)
@@ -310,7 +277,7 @@ def _prompt(answer: object) -> Generator[AsyncMock, None, None]:
 
 @pytest.mark.unit
 async def test_sync_link_server_url_is_login_only(address: MagicMock) -> None:
-    envelope = await sync_module.sync_link_coarse(server_url=_SERVER)
+    envelope = await sync_module.sync_link(server_url=_SERVER)
 
     assert envelope.error is not None
     assert envelope.error.code == "sync_link_mode_conflict"
@@ -330,7 +297,7 @@ async def test_sync_link_async_institution_forwards_provider_and_connection(
         expiration=datetime(2026, 7, 19, tzinfo=UTC),
     )
 
-    envelope = await sync_module.sync_link_coarse(
+    envelope = await sync_module.sync_link(
         institution="Example Bank", provider="simplefin", connection_id="connection-1"
     )
 
@@ -360,7 +327,7 @@ async def test_sync_link_login_refuses_institution_selectors_before_side_effects
     server_url: str | None,
 ) -> None:
     with patch.object(sync_module, "grant_confirmation_or_raise") as prompt:
-        envelope = await sync_module.sync_link_coarse(
+        envelope = await sync_module.sync_link(
             mode="login",
             institution=institution,
             provider=provider,
@@ -384,7 +351,7 @@ async def test_sync_link_new_server_url_is_saved_after_a_person_confirms(
     address.plan_server_address.return_value = _plan("first")
 
     with _prompt(AcceptedElicitation(data=True)) as elicit:
-        envelope = await sync_module.sync_link_coarse(mode="login", server_url=_SERVER)
+        envelope = await sync_module.sync_link(mode="login", server_url=_SERVER)
 
     assert envelope.error is None, envelope.error
     assert _SERVER in elicit.call_args.args[0]
@@ -405,7 +372,7 @@ async def test_sync_link_prompt_says_when_it_replaces_or_is_unencrypted(
     address.plan_server_address.return_value = _plan("replace", unencrypted=True)
 
     with _prompt(AcceptedElicitation(data=True)) as elicit:
-        await sync_module.sync_link_coarse(mode="login", server_url=_SERVER)
+        await sync_module.sync_link(mode="login", server_url=_SERVER)
 
     message = elicit.call_args.args[0]
     assert "replace" in message.lower()
@@ -420,7 +387,7 @@ async def test_sync_link_refuses_when_the_address_changed_during_the_prompt(
     address.plan_server_address.side_effect = [_plan("first"), _plan("replace")]
 
     with _prompt(AcceptedElicitation(data=True)):
-        envelope = await sync_module.sync_link_coarse(mode="login", server_url=_SERVER)
+        envelope = await sync_module.sync_link(mode="login", server_url=_SERVER)
 
     assert envelope.error is not None
     address.start_login.assert_not_called()
@@ -433,7 +400,7 @@ async def test_sync_link_declined_server_url_contacts_and_saves_nothing(
     address.plan_server_address.return_value = _plan("first")
 
     with _prompt(AcceptedElicitation(data=False)):
-        envelope = await sync_module.sync_link_coarse(mode="login", server_url=_SERVER)
+        envelope = await sync_module.sync_link(mode="login", server_url=_SERVER)
 
     assert envelope.error is not None
     address.start_login.assert_not_called()
@@ -446,7 +413,7 @@ async def test_sync_link_server_url_is_refused_when_the_client_cannot_prompt(
     """No token is issued: the calling agent could redeem it for its own choice."""
     address.plan_server_address.return_value = _plan("first")
 
-    envelope = await sync_module.sync_link_coarse(mode="login", server_url=_SERVER)
+    envelope = await sync_module.sync_link(mode="login", server_url=_SERVER)
 
     assert envelope.error is not None
     assert envelope.error.code == "mutation_confirmation_required"
@@ -464,7 +431,7 @@ async def test_sync_link_server_url_equal_to_the_current_one_needs_no_prompt(
         client=MagicMock(), challenge=None, outcome="unchanged"
     )
 
-    envelope = await sync_module.sync_link_coarse(mode="login", server_url=_SERVER)
+    envelope = await sync_module.sync_link(mode="login", server_url=_SERVER)
 
     assert envelope.error is None, envelope.error
     address.auth_service.return_value.begin.assert_called_once_with(challenge=None)
@@ -500,7 +467,7 @@ async def test_direct_login_cannot_skip_disappeared_prompt(
     address.SUGGESTED_SERVER_URL = SUGGESTED_SERVER_URL
     address.plan_server_address.side_effect = [_plan("first"), _plan("unchanged")]
     app = FastMCP("synthetic")
-    sync_module.register_sync_workflow_tools(app)
+    register_sync_tools(app)
     args = {"mode": "login"} if suggested else {"mode": "login", "server_url": _SERVER}
     with patch.object(
         sync_module, "_build_sync_auth_service", side_effect=_not_configured()
@@ -533,7 +500,7 @@ async def test_sync_link_unconfigured_login_offers_the_local_server(
     )
 
     with _prompt(AcceptedElicitation(data=True)) as elicit:
-        envelope = await sync_module.sync_link_coarse(mode="login")
+        envelope = await sync_module.sync_link(mode="login")
 
     assert envelope.error is None, envelope.error
     unconfigured.plan_server_address.assert_called_with(
@@ -552,7 +519,7 @@ async def test_sync_link_declined_local_server_tells_the_agent_to_ask_the_user(
     unconfigured.plan_server_address.return_value = _plan("first")
 
     with _prompt(AcceptedElicitation(data=False)):
-        envelope = await sync_module.sync_link_coarse(mode="login")
+        envelope = await sync_module.sync_link(mode="login")
 
     assert envelope.error is not None
     assert envelope.error.code == "mutation_confirmation_declined"
@@ -573,7 +540,7 @@ async def test_sync_link_unanswered_local_server_prompt_does_not_rule_it_out(
 
     monkeypatch.setattr("moneybin.mcp.elicitation.elicit_bounded", _nobody_answers)
     with _prompt(AcceptedElicitation(data=True)):
-        envelope = await sync_module.sync_link_coarse(mode="login")
+        envelope = await sync_module.sync_link(mode="login")
 
     assert envelope.error is not None
     assert envelope.error.code == "mutation_confirmation_declined"
@@ -589,7 +556,7 @@ async def test_sync_link_local_server_is_never_used_unconfirmed(
     """A client that cannot prompt is sent to the CLI, which shows the default."""
     unconfigured.plan_server_address.return_value = _plan("first")
 
-    envelope = await sync_module.sync_link_coarse(mode="login")
+    envelope = await sync_module.sync_link(mode="login")
 
     assert envelope.error is not None
     assert envelope.error.code == "mutation_confirmation_required"
@@ -610,7 +577,7 @@ async def test_unconfigured_sync_status_points_the_agent_at_sync_link() -> None:
         "build_sync_client",
         side_effect=not_configured,
     ):
-        envelope = await sync_module.sync_status_coarse()
+        envelope = await sync_module.sync_status()
 
     assert envelope.error is not None
     assert envelope.error.code == "sync_server_not_configured"

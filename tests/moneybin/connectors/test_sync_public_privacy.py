@@ -141,7 +141,7 @@ async def test_current_status_bounds_provider_codes_and_terminal_names(
         text = CliRunner().invoke(app, ["sync", "status"])
         assert "\x1b" not in text.stdout
     else:
-        public = json.dumps((await mcp_sync.sync_status_coarse()).to_dict())
+        public = json.dumps((await mcp_sync.sync_status()).to_dict())
     assert "private-987654" not in public and "credential.invalid" not in public
     assert "provider_error" in public
 
@@ -240,7 +240,7 @@ async def test_malformed_link_initiation_is_safe_on_public_surfaces_and_logs(
         assert response.exit_code != 0
         public = response.output
     else:
-        envelope = await mcp_sync.sync_link_coarse(provider="simplefin")
+        envelope = await mcp_sync.sync_link(provider="simplefin")
         assert envelope.error is not None
         public = json.dumps(envelope.to_dict())
     assert "private-987654" not in public and "credential.invalid" not in public

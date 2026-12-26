@@ -74,9 +74,7 @@ async def test_recovery_surface_preserves_phases_and_uses_exact_job(
         )
     else:
         body = (
-            await mcp_sync.sync_pull_coarse(
-                job_id=str(JOB), local_only=True, refresh=False
-            )
+            await mcp_sync.sync_pull(job_id=str(JOB), local_only=True, refresh=False)
         ).to_dict()
         assert body["data"]["ack_state"] == "unknown"
         assert body["data"]["setup_state"] == "failed"
@@ -125,9 +123,7 @@ async def test_local_only_public_repair_needs_no_broker_client(
         assert '"ack_state": "unknown"' in response.stdout
         assert '"refresh_state": "complete"' in response.stdout
     else:
-        body = (
-            await mcp_sync.sync_pull_coarse(job_id=str(JOB), local_only=True)
-        ).to_dict()
+        body = (await mcp_sync.sync_pull(job_id=str(JOB), local_only=True)).to_dict()
         assert body["data"]["ack_state"] == "unknown"
         assert body["data"]["refresh_state"] == "complete"
     builder.assert_not_called()
@@ -149,7 +145,7 @@ async def test_recovery_conflicts_fail_before_building_service(
     """A repair request cannot silently become a new upstream job."""
     builder = MagicMock(side_effect=AssertionError("invalid request opened service"))
     monkeypatch.setattr(mcp_sync, "_build_sync_service", builder)
-    response = await mcp_sync.sync_pull_coarse(**arguments)
+    response = await mcp_sync.sync_pull(**arguments)
     assert response.error is not None
     builder.assert_not_called()
 
@@ -196,7 +192,7 @@ async def test_empty_pull_surface_requires_new_retrieval(
         body = json.loads(response.stdout)
         assert response.exit_code == 1, response.output
     else:
-        body = (await mcp_sync.sync_pull_coarse()).to_dict()
+        body = (await mcp_sync.sync_pull()).to_dict()
 
     assert body["data"]["complete"] is False
     assert any("choose a new pull explicitly" in action for action in body["actions"])

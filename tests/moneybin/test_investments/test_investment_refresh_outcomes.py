@@ -1,5 +1,6 @@
 """CLI exit status and text counts honor the investment stage outcome."""
 
+import asyncio
 import json
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -214,7 +215,7 @@ def _embedded_envelopes(
     monkeypatch.setattr(import_inbox, "get_database", MagicMock())
     monkeypatch.setattr(import_inbox, "_uncategorized_count", lambda: 0)
     return [
-        sync.sync_pull(),
+        asyncio.run(sync.sync_pull()),
         import_tools.import_files(["a.csv", "b.csv"]),
         import_inbox.import_inbox_sync(),
     ]

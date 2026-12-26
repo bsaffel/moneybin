@@ -144,7 +144,7 @@ async def test_deferred_retry_deadline_survives_service_and_public_receipt(
         module, "_build_sync_service", MagicMock(return_value=nullcontext(service))
     )
     if surface == "mcp":
-        body = (await mcp_sync.sync_pull_coarse(refresh=False)).to_dict()
+        body = (await mcp_sync.sync_pull(refresh=False)).to_dict()
         rendered = json.dumps(body)
     else:
         arguments = ["sync", "pull", "--no-refresh"]
@@ -215,6 +215,6 @@ async def test_explicit_sync_pull_can_outlast_generic_mcp_timeout(
         mcp_sync, "_build_sync_service", MagicMock(return_value=nullcontext(service))
     )
     monkeypatch.setattr("moneybin.mcp.decorator._get_timeout_seconds", lambda: 0.01)
-    body = (await mcp_sync.sync_pull_coarse(refresh=False)).to_dict()
+    body = (await mcp_sync.sync_pull(refresh=False)).to_dict()
     assert body.get("error") is None
     assert body["data"]["job_id"] == "synthetic-job"
