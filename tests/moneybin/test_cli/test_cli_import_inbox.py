@@ -14,8 +14,8 @@ from pytest_mock import MockerFixture
 from typer.testing import CliRunner, Result
 
 from moneybin.cli.main import app
+from moneybin.privacy.payloads.imports import ImportInboxPendingPayload
 from moneybin.services.inbox_service import (
-    InboxListResult,
     InboxSyncResult,
 )
 
@@ -360,7 +360,8 @@ def test_inbox_drain_receipt_never_opens_a_pager(
         processed=[
             {"filename": f"file-{index}.csv", "transactions": index}
             for index in range(20)
-        ]
+        ],
+        ignored=[],
     )
     mocker.patch(
         "moneybin.cli.utils.get_terminal_policy",
@@ -656,10 +657,11 @@ def test_inbox_list_prints_would_process(
     runner: CliRunner, patch_inbox: MagicMock
 ) -> None:
     """`inbox list` shows each file that would be processed."""
-    patch_inbox.enumerate.return_value = InboxListResult(
+    patch_inbox.enumerate.return_value = ImportInboxPendingPayload(
         would_process=[
             {"filename": "chase-checking/march.csv", "account_hint": "chase-checking"}
         ],
+        ignored=[],
     )
 
     result = runner.invoke(app, ["import", "inbox", "list"])
@@ -672,7 +674,9 @@ def test_inbox_list_quiet_keeps_scope_and_empty_recovery(
     runner: CliRunner, patch_inbox: MagicMock
 ) -> None:
     """An empty finite preview remains an actionable answer under --quiet."""
-    patch_inbox.enumerate.return_value = InboxListResult()
+    patch_inbox.enumerate.return_value = ImportInboxPendingPayload(
+        would_process=[], ignored=[]
+    )
 
     result = runner.invoke(app, ["import", "inbox", "list", "--quiet"])
 
@@ -686,11 +690,12 @@ def test_inbox_list_pages_complete_answer_unless_no_pager_is_requested(
     runner: CliRunner, patch_inbox: MagicMock, mocker: MockerFixture
 ) -> None:
     """The finite preview uses the pager boundary; its escape prints every file."""
-    patch_inbox.enumerate.return_value = InboxListResult(
+    patch_inbox.enumerate.return_value = ImportInboxPendingPayload(
         would_process=[
             {"filename": f"account/file-{index}.csv", "account_hint": "account"}
             for index in range(20)
-        ]
+        ],
+        ignored=[],
     )
     mocker.patch(
         "moneybin.cli.utils.get_terminal_policy",

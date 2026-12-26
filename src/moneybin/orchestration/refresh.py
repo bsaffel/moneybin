@@ -822,7 +822,7 @@ def _run_identity_step(db: Database) -> tuple[StageOutcome, tuple[str, ...]]:
     errors: list[str] = []
     counts: dict[str, int] = {}
     # Unrolled rather than looped over (label, callable) pairs: each service
-    # reports a different shape — an int of accounts linked, a HarvestResult of
+    # reports a different shape — an int of accounts linked, a MerchantLinksRunPayload of
     # merchants — and the loop that ignored both return values is exactly what
     # left a clean identity pass with no observable outcome.
     try:

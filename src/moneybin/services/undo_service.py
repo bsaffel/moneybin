@@ -29,6 +29,7 @@ from moneybin.metrics.registry import (
     audit_undo_rows_reversed_total,
     audit_undo_total,
 )
+from moneybin.privacy.payloads.system import SystemAuditUndoPayload
 from moneybin.repositories.base import BaseRepo
 from moneybin.services.audit_service import AuditEvent, AuditService
 from moneybin.services.mutation_context import operation
@@ -59,20 +60,6 @@ from moneybin.temporal import format_utc
 from moneybin.temporal_contract import decode_audit_row, read_audit_temporal_policy
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class UndoResult:
-    """Outcome of reversing one operation."""
-
-    undo_operation_id: str
-    """The fresh operation id grouping the undo's own audit rows."""
-    undone_operation_id: str
-    """The original operation that was reversed."""
-    reversed_row_count: int
-    """How many rows were inverted (markers and no-ops are skipped)."""
-    tables: list[str]
-    """Distinct ``app.*`` tables the undo touched."""
 
 
 @dataclass(frozen=True)
@@ -212,7 +199,7 @@ class UndoService:
         *,
         actor: str,
         expected_audit_ids: tuple[str, ...] | None = None,
-    ) -> UndoResult:
+    ) -> SystemAuditUndoPayload:
         """Reverse every row of ``operation_id`` atomically under a new operation.
 
         Raises ``UserError`` with a recovery action for each refusal:
@@ -364,7 +351,7 @@ class UndoService:
             from moneybin.services.restate import restate_after_write
 
             restate_after_write(self._db, restated, committed_change="undo")
-        return UndoResult(
+        return SystemAuditUndoPayload(
             undo_operation_id=undo_op,
             undone_operation_id=operation_id,
             reversed_row_count=len(undone),

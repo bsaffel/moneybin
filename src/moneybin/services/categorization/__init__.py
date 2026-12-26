@@ -130,9 +130,6 @@ from moneybin.services.categorization.applier import (
 from moneybin.services.categorization.applier import RuleStateTarget as RuleStateTarget
 from moneybin.services.categorization.applier import RuleTargetPlan as RuleTargetPlan
 from moneybin.services.categorization.applier import (
-    RuleTargetResult as RuleTargetResult,
-)
-from moneybin.services.categorization.applier import (
     SourceCategoryStateTarget as SourceCategoryStateTarget,
 )
 from moneybin.services.categorization.applier import WriteOutcome as WriteOutcome
@@ -172,9 +169,6 @@ from moneybin.services.categorization.queries import (
 )
 from moneybin.services.categorization.queries import (
     SourceTermMappingRow as SourceTermMappingRow,
-)
-from moneybin.services.categorization.queries import (
-    UnmappedSourceTerm as UnmappedSourceTerm,
 )
 from moneybin.tables import (
     CATEGORIES as CATEGORIES,

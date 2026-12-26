@@ -48,6 +48,7 @@ from moneybin.metrics.registry import (
     RULE_CREATE_UNSELECTIVE_CONTAINS_BLOCKED_TOTAL,
 )
 from moneybin.privacy.payloads.categorize import (
+    CategorizationRuleStateResult,
     RuleConflictDetail,
     RulesCreatePayload,
 )
@@ -236,15 +237,6 @@ class RuleTargetPlan:
     def resolved_ids(self) -> tuple[str, ...]:
         """Stable rule IDs participating in the planned mutation."""
         return tuple(item.rule_id for item in self.changed if item.rule_id is not None)
-
-
-@dataclass(frozen=True, slots=True)
-class RuleTargetResult:
-    """One applied target-state result in request order."""
-
-    rule_id: str | None
-    state: Literal["present", "inactive", "absent"]
-    changed: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -1271,7 +1263,7 @@ class MatchApplier:
         *,
         actor: str,
         verify: Callable[[RuleTargetPlan], None] | None = None,
-    ) -> list[RuleTargetResult]:
+    ) -> list[CategorizationRuleStateResult]:
         """Re-plan, verify live state, and apply every changed target atomically."""
         with self._db.transaction():
             live_plan = self.plan_rule_targets([item.target for item in plan.items])
@@ -1293,7 +1285,7 @@ class MatchApplier:
                     "Every categorization rule already has its requested state.",
                     code=error_codes.MUTATION_NOTHING_TO_DO,
                 )
-            results: list[RuleTargetResult] = []
+            results: list[CategorizationRuleStateResult] = []
             for item in live_plan.items:
                 rule_id = item.rule_id
                 if item.action == "create":
@@ -1309,7 +1301,7 @@ class MatchApplier:
                         self._require_rule_id(rule_id), actor=actor, in_outer_txn=True
                     )
                 results.append(
-                    RuleTargetResult(
+                    CategorizationRuleStateResult(
                         rule_id=rule_id,
                         state=item.target.state,
                         changed=item.action != "noop",

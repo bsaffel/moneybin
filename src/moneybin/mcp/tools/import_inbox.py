@@ -221,9 +221,4 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
 
 def read_import_inbox_pending() -> ImportInboxPendingPayload:
     """Return the inbox preview payload without invoking a public tool wrapper."""
-    service = InboxService.for_active_profile_no_db()
-    list_result = service.enumerate()
-    return ImportInboxPendingPayload(
-        would_process=list_result.would_process,
-        ignored=list_result.ignored,
-    )
+    return InboxService.for_active_profile_no_db().enumerate()
