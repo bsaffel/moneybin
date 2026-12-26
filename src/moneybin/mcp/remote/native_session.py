@@ -50,6 +50,7 @@ _NATIVE_CALLBACKS = (CLAUDE_CALLBACK,)
 
 
 # Filled only by the verified platform release. Missing entries disable startup.
+COMPANION_NAMES = ("tailscale", "tailscaled", "pocket-id", "caddy")
 COMPANION_SHA256: dict[str, str] = {}
 POCKET_ASSETS: tuple[str, ...] = ()
 
@@ -58,7 +59,13 @@ def verified_executable(directory: Path, name: str, digest: str | None) -> Path:
     """Check a fixed release-local executable without consulting the environment."""
     binary = directory / name
     try:
-        if not digest or not stat.S_ISDIR(directory.lstat().st_mode):
+        mode = directory.lstat().st_mode
+        if (
+            not digest
+            or not stat.S_ISDIR(mode)
+            or mode & 0o022
+            or name not in (*COMPANION_NAMES, "moneybin-guardian")
+        ):
             raise ValueError
         with os.fdopen(
             os.open(binary, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
@@ -66,6 +73,7 @@ def verified_executable(directory: Path, name: str, digest: str | None) -> Path:
             info = os.fstat(stream.fileno())
             if (
                 not stat.S_ISREG(info.st_mode)
+                or not info.st_size
                 or info.st_mode & (stat.S_ISUID | stat.S_ISGID | 0o022)
                 or not os.access(binary, os.X_OK)
                 or hashlib.file_digest(stream, "sha256").hexdigest() != digest
@@ -142,16 +150,20 @@ class NativeRuntime:
         )
 
 
+def verified_companion(name: str) -> Path:
+    """Verify one expected binary using only the installed release pins."""
+    return verified_executable(
+        Path(__file__).resolve().parent / "native", name, COMPANION_SHA256.get(name)
+    )
+
+
 def resolve_runtime(owner: ProfileOwnership, spec: WorkerSpec) -> NativeRuntime:
     """Resolve pinned release assets and the admitted profile's enrollment."""
     owner.require_cleanup_ownership()
-    directory = Path(__file__).resolve().parent / "native"
-    binaries = {
-        name: verified_executable(directory, name, COMPANION_SHA256.get(name))
-        for name in ("tailscale", "tailscaled", "pocket-id", "caddy")
-    }
+    binaries = {name: verified_companion(name) for name in COMPANION_NAMES}
+    NativeIdentityRecipe.validate_assets(POCKET_ASSETS)
     client_id = spec.config.upstream_client_id
-    if not client_id or not POCKET_ASSETS:
+    if not client_id:
         raise HandoffError("Verified runtime inputs are unavailable.")
     ingress = TailscaleIngress(
         deployment=spec.deployment,

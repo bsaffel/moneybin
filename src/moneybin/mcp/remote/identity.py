@@ -92,13 +92,23 @@ class NativeIdentityRecipe:
                 raise ValueError("Explicit absolute identity binaries required.")
         if type(self.actor_port) is not int or not 1024 <= self.actor_port <= 65535:
             raise ValueError("An allocated private actor port is required.")
-        if not self.static_assets or len(self.static_assets) > 1500:
+        self.validate_assets(self.static_assets)
+
+    @staticmethod
+    def validate_assets(assets: tuple[str, ...]) -> None:
+        """Require a finite, unambiguous list of static release paths."""
+        if type(assets) is not tuple or not assets or len(assets) > 1500:
             raise ValueError("The admitted release asset inventory is required.")
-        for asset in self.static_assets:
-            if not _ASSET.fullmatch(asset) or any(
-                part in ("", ".", "..") for part in asset.split("/")[1:]
+        seen: set[str] = set()
+        for asset in assets:
+            if (
+                type(asset) is not str
+                or asset in seen
+                or not _ASSET.fullmatch(asset)
+                or any(part in ("", ".", "..") for part in asset.split("/")[1:])
             ):
                 raise ValueError("Only canonical release asset names are allowed.")
+            seen.add(asset)
 
     @property
     def cwd(self) -> Path:

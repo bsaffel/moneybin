@@ -520,6 +520,14 @@ supplies the allowed Pocket ID static assets. Pocket ID’s embedded actor needs
 a loopback UDP port. Verify the actual binding and concurrent profile isolation
 on each supported Mac runtime before release.
 
+Run `python -I scripts/check_remote_bundle.py` with the interpreter containing
+the candidate MoneyBin package and its remote dependencies. The check reads
+the installed package, compares all five binaries with the embedded digests
+and validates the static asset paths. It never launches a helper or reads a
+profile. A source build without the Mac payload should fail this check.
+Release provenance, code signing, asset completeness against the Pocket ID
+build and native lifecycle acceptance require separate evidence.
+
 Each profile retains stable, opaque public resource and identity URLs across
 restarts, with distinct HTTPS origins between profile deployments. The ingress
 recipe must establish supported hostnames or explicit ports; differing paths
