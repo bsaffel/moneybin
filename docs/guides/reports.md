@@ -1,4 +1,4 @@
-<!-- Last reviewed: 2026-10-07 -->
+<!-- Last reviewed: 2026-12-25 -->
 # Reports
 
 Ten built-in reports answer the standing questions: what am I worth, where does the money go, what recurs, and what is unusual. The last one answers what you gained or lost converting currency. All of them read the canonical tables, and you can save your own SQL beside them.
@@ -779,6 +779,9 @@ Masking applies on the way out; `--unredacted` is an explicit per-run choice. A 
 | Column names | Real names | `redacted_column_1`, `redacted_column_2`, and so on |
 | Parameter names | Real names | `redacted_parameter_*` |
 | SQL | Kept | Left out of the receipt |
+| Columns that hold only text you typed | Not applicable | `*****` in every row |
+
+A column counts as typed text when it returns only a parameter or a literal from the SQL, such as `$account AS echoed`. A label that a `CASE` picks, such as `'debit'` or `'credit'`, counts too. A literal date is kept. A column that also reads a table, or counts rows, is exported as usual.
 
 The [export section of the CLI reference](cli-reference.md#export) and the [Google Sheets guide](connect-gsheet.md) cover destinations.
 
