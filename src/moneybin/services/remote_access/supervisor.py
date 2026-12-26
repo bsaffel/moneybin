@@ -29,6 +29,10 @@ class ProfileOwnershipError(RuntimeError):
     """Profile ownership or its private runtime cannot be established safely."""
 
 
+class UnsafeDirectoryError(ProfileOwnershipError):
+    """Directory ownership or permissions cannot protect the profile lock."""
+
+
 def _identity(info: os.stat_result) -> tuple[int, int]:
     return info.st_dev, info.st_ino
 
@@ -71,9 +75,7 @@ def _open_owned_directory(path: Path, *, create: bool, private: bool) -> int:
                         not info.st_mode & 0o022 or sticky_root
                     )
                 if not safe:
-                    raise ProfileOwnershipError(
-                        "Remote state directory is not private."
-                    )
+                    raise UnsafeDirectoryError("Remote state directory is not private.")
             except BaseException:
                 os.close(child)
                 raise

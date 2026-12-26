@@ -687,3 +687,24 @@ def test_declined_rotation_leaves_remote_running(
             commands.db_key_rotate(yes=False)
     assert cancelled.value.exit_code == 0
     stop.assert_not_called()
+
+
+def test_unsafe_local_profile_permissions_do_not_retry_as_busy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parent = tmp_path / "unsafe-parent"
+    parent.mkdir()
+    parent.chmod(0o775)
+    settings = settings_for(tmp_path, RemoteMCPConfig())
+    monkeypatch.setattr(
+        MoneyBinSettings, "profile_dir", property(lambda _: parent / "alpha")
+    )
+    sleep = Mock(side_effect=AssertionError("unexpected retry"))
+    monkeypatch.setattr(quiescence.time, "sleep", sleep)
+    with pytest.raises(quiescence.RemoteQuiescenceError) as error:
+        with quiescence.quiesce_remote_mutation(
+            settings=settings, database_path=settings.database.path
+        ):
+            pytest.fail("unsafe profile reached mutation")
+    sleep.assert_not_called()
+    assert "permissions" in (error.value.hint or "")

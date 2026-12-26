@@ -162,12 +162,21 @@ def quiesce_remote_mutation(
                     from moneybin.services.remote_access.supervisor import (
                         ProfileLifetimeFence,
                         ProfileOwnershipError,
+                        UnsafeDirectoryError,
                     )
 
                     while True:
                         try:
                             fence = ProfileLifetimeFence(profile_dir)
                             break
+                        except UnsafeDirectoryError:
+                            raise RemoteQuiescenceError(
+                                hint=(
+                                    "Check ownership and permissions on the profiles "
+                                    "directory and its parents. Use a private location "
+                                    "without group or public write access."
+                                )
+                            ) from None
                         except ProfileOwnershipError:
                             remaining = deadline - time.monotonic()
                             if remaining <= 0:
