@@ -12,10 +12,11 @@ reverse them.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import Any, ClassVar
 
-from moneybin.database import Database
+from prometheus_client import Gauge
+
+from moneybin.metrics.registry import MERCHANT_LINK_REVIEW_PENDING
 from moneybin.repositories.base import LinkDecisionsRepoBase
 from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import MERCHANT_LINK_DECISIONS, TableRef
@@ -38,28 +39,19 @@ _MERCHANT_LINK_DECISIONS_COLUMNS = (
 )
 
 
-def _refresh_merchant_link_pending_gauge(db: Database) -> None:
-    """Avoid a repository-to-service import cycle until the gauge is needed."""
-    from moneybin.services.merchant_resolver import (
-        refresh_merchant_link_pending_gauge,
-    )
-
-    refresh_merchant_link_pending_gauge(db)
-
-
 class MerchantLinkDecisionsRepo(LinkDecisionsRepoBase):
     """Audited CRUD over ``app.merchant_link_decisions``."""
 
     repository: ClassVar[str] = "merchant_link_decisions"
     table_ref: ClassVar[TableRef] = MERCHANT_LINK_DECISIONS
     pk_columns: ClassVar[tuple[str, ...]] = ("decision_id",)
+    watermark_columns: ClassVar[tuple[str, ...]] = ("decided_at", "reversed_at")
     columns: ClassVar[tuple[str, ...]] = _MERCHANT_LINK_DECISIONS_COLUMNS
     json_columns: ClassVar[frozenset[str]] = frozenset({"match_signals"})
     action_prefix: ClassVar[str] = "merchant_link_decision"
     pending_order_by: ClassVar[tuple[str, ...]] = ("decided_at", "decision_id")
-    pending_gauge_hook: ClassVar[Callable[[Database], None] | None] = (
-        _refresh_merchant_link_pending_gauge
-    )
+    review_unit: ClassVar[tuple[str, ...]] = ("source_type", "ref_value")
+    pending_gauge: ClassVar[Gauge] = MERCHANT_LINK_REVIEW_PENDING
 
     def insert(
         self,

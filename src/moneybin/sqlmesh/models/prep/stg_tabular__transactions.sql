@@ -111,10 +111,6 @@ SELECT
   ranked.loaded_at
 FROM ranked
 JOIN app.account_links AS links
-  ON links.status = 'accepted'
-  AND links.ref_kind = 'source_native'
-  AND links.source_type = ranked.source_type
-  AND links.source_origin = ranked.source_origin
-  AND links.ref_value = ranked.account_id
+  ON @accepted_account_link(links, ranked.source_type, ranked.source_origin, ranked.account_id)
 WHERE
   ranked._row_num = 1

@@ -1,6 +1,6 @@
 # Sandbox Known Cases
 
-Companion to `.claude/rules/sandboxing.md`. Each of these has already cost a debugging detour. The first seven are failures that **look** like they need a bypass and do not.
+Companion to `AGENTS.md` → Sandbox. Each of these has already cost a debugging detour. The first seven are failures that **look** like they need a bypass and do not.
 
 | Case | What actually happens | What to do |
 |---|---|---|

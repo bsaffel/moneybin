@@ -80,7 +80,6 @@ _EXPECTED_LIFECYCLE_CLI = {
     "create",
     "set",
     "delete",
-    "reclassify",
 }
 
 
@@ -156,40 +155,30 @@ def test_every_report_targets_a_reports_view() -> None:
 #: definition site leaves the caller's already-imported reference untouched.
 _SHARED_STEPS = (
     ("moneybin.reports._framework.catalog", "execute_catalog_report"),
-    ("moneybin.reports._framework.execute", "classify_columns"),
     ("moneybin.reports._framework.catalog", "redact_catalog_execution"),
-    ("moneybin.reports._framework.execute", "redact_records"),
 )
 
-#: What one report execution traverses, in order. ``redact_records`` appears
-#: twice: once for the result rows, once for the effective-parameter metadata
-#: (one call per supplied parameter), and both tiers owe both.
-_EXPECTED_PATH = [
-    "execute_catalog_report",
-    "classify_columns",
-    "redact_catalog_execution",
-    "redact_records",
-    "redact_records",
-]
+#: What one report execution traverses, in order, whichever way it hides numbers.
+_EXPECTED_PATH = [name for _, name in _SHARED_STEPS]
 
 _PARITY_CLASSES = {
     "account_id": DataClass.RECORD_ID,
     "routing_number": DataClass.ROUTING_NUMBER,
 }
-_PARITY_PARAMETERS = {"acct": "021000021"}
+_PARITY_PARAMETERS = {"bank": "Test Bank"}
 
 
-def _builtin_accounts(db: Database, *, acct: str) -> ReportQuery:
-    """Accounts holding one routing number.
+def _builtin_accounts(db: Database, *, bank: str) -> ReportQuery:
+    """Accounts at one institution.
 
     Args:
         db: Open read-only database connection.
-        acct: Routing number to filter on.
+        bank: Institution to filter on.
     """
     return ReportQuery(
         "SELECT account_id, routing_number FROM core.dim_accounts "
-        "WHERE routing_number = ? ORDER BY account_id",
-        [Binding(acct, DataClass.ROUTING_NUMBER)],
+        "WHERE institution_name = ? ORDER BY account_id",
+        [Binding(bank, DataClass.INSTITUTION)],
     )
 
 
@@ -200,8 +189,7 @@ def _builtin_spec() -> ReportSpec:
         report_id="test:accounts",
         name="accounts",
         view=TableRef("reports", "test_summary"),
-        classes=_PARITY_CLASSES,
-        parameter_classes={"acct": DataClass.ROUTING_NUMBER},
+        parameter_classes={"bank": DataClass.INSTITUTION},
         columns=output_columns(_PARITY_CLASSES),
         semantics=TEST_SEMANTICS,
     )
@@ -211,24 +199,23 @@ def _saved_spec(db: Database) -> ReportSpec:
     """The same question saved as a user report: stored SQL, by-name binding.
 
     Deliberately different from the built-in in every way R5 and R8 permit — a
-    template instead of a runner, ``$acct`` instead of ``?``, a derived class map
-    instead of a declared one. What must not differ is the path below.
+    template instead of a runner, ``$bank`` instead of ``?``, masked views instead
+    of declared classes. What must not differ is the path below.
     """
     UserReportsService(db).create(
         name="saved_accounts",
         query_sql=(
             "SELECT account_id, routing_number FROM core.dim_accounts "
-            "WHERE routing_number = $acct ORDER BY account_id"
+            "WHERE institution_name = $bank ORDER BY account_id"
         ),
-        description="Accounts holding one routing number.",
+        description="Accounts at one institution.",
         params=(
             ParamSpec(
-                name="acct",
+                name="bank",
                 annotation=str,
                 default=None,
                 required=True,
                 help="",
-                # Derived from the column it filters, never read from here.
                 data_class=DataClass.UNRESOLVED,
             ),
         ),
@@ -317,7 +304,7 @@ def test_a_saved_report_and_a_builtin_traverse_the_same_execution_path(
 def test_a_saved_report_and_a_builtin_build_structurally_identical_envelopes(
     saved_db: Database,
 ) -> None:
-    """One envelope shape, one class list, one masking outcome, both tiers."""
+    """One envelope shape and one column hidden, whichever way each tier hides it."""
     catalog = ReportCatalog([_builtin_spec(), _saved_spec(saved_db)])
 
     results = [
@@ -331,10 +318,11 @@ def test_a_saved_report_and_a_builtin_build_structurally_identical_envelopes(
     builtin, saved = (result.to_envelope().to_dict() for result in results)
 
     assert _skeleton(saved) == _skeleton(builtin)
-    assert results[1].classes_returned == results[0].classes_returned
-    # Same question, same rows, same column masked — the built-in from a declared
-    # class, the saved report from one nobody declared.
-    assert [row["routing_number"] for row in results[1].records] == ["*****"]
+    # The saved report also names what its filter read, as `sql_query` does.
+    assert set(results[1].classes_returned) >= set(results[0].classes_returned)
+    # Same question, same rows, the same column hidden in both.
+    for result in results:
+        assert str(result.records[0]["routing_number"]).startswith("*****")
     assert [row["account_id"] for row in results[1].records] == [
         row["account_id"] for row in results[0].records
     ]

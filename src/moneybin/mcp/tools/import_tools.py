@@ -13,12 +13,15 @@ Tools:
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import inspect
 import json
 import logging
+import re
 import shlex
 import time
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -32,6 +35,7 @@ from moneybin import error_codes
 if TYPE_CHECKING:
     from collections.abc import Container, Sequence
 
+    from moneybin.repositories.import_log_repo import ImportOutcome
     from moneybin.services.import_confirmation import (
         AIAssistanceRequired,
         ConfirmationRequired,
@@ -57,7 +61,11 @@ from moneybin.adapters.refresh_adapters import (
 )
 from moneybin.adapters.rematch_report import retired_transfers_action
 from moneybin.config import get_settings
-from moneybin.database import get_database
+from moneybin.database import (
+    DatabaseKeyError,
+    DatabaseNotInitializedError,
+    get_database,
+)
 from moneybin.errors import RecoveryAction, UserError
 from moneybin.mcp._registration import register
 from moneybin.mcp.confirmation import (
@@ -78,7 +86,7 @@ from moneybin.mcp.pdf_disclosure import (
     settle_after_error,
     settle_disclosure_consent,
 )
-from moneybin.privacy.classified_envelope import build_classified_envelope, classify
+from moneybin.privacy.classification import classify
 from moneybin.privacy.payloads.imports import (
     ImportAIAssistanceRequiredPayload,
     ImportAlreadyImportedPayload,
@@ -122,8 +130,8 @@ from moneybin.protocol.pagination import (
     KeysetPosition,
     SortDirection,
     canonical_iso_timestamp,
-    decode_keyset_cursor,
     encode_keyset_cursor,
+    read_cursor,
     reject_inverted_keyset,
     validate_keyset_shape,
 )
@@ -131,6 +139,7 @@ from moneybin.services.import_confirmation import (
     SignConventionType,
     sign_convention_effect,
 )
+from moneybin.services.import_request import ImportRequest, ProposalBindings
 from moneybin.services.refresh_outcome import RefreshStepOutcome
 from moneybin.temporal import format_utc
 from moneybin.utils.file import file_sha256
@@ -383,12 +392,57 @@ def _sign_confirm_actions(
     ]
 
 
+def _batch_file_identity(path: Path) -> tuple[int, int] | Path:
+    """Catch hard links and case aliases that survive Path.resolve()."""
+    try:
+        stat = path.stat()
+    except OSError:
+        # Missing or unreadable files keep the usual per-file failure.
+        return path
+    return stat.st_dev, stat.st_ino
+
+
+def _route_account_bindings(
+    paths: list[str], validated: list[Path], by_path: dict[str, dict[str, str]]
+) -> dict[Path, dict[str, str]]:
+    """Reject ambiguous routes before the first file can commit."""
+    identities = {_batch_file_identity(path) for path in validated}
+    if len(set(validated)) != len(paths) or len(identities) != len(paths):
+        raise UserError(
+            "List each file only once when using account_bindings_by_path. "
+            "Remove duplicate paths and aliases.",
+            code=error_codes.INFRA_INVALID_INPUT,
+        )
+    # Match the caller's spelling or the path returned by the gate. Resolving
+    # a bare filename against the server's working directory can pick a twin.
+    requested = dict(zip(paths, validated, strict=True))
+    requested.update({str(path): path for path in validated})
+    routed: dict[Path, dict[str, str]] = {}
+    for key, bindings in by_path.items():
+        path = requested.get(key)
+        if path is None or path in routed:
+            raise UserError(
+                "Each account_bindings_by_path key must name a different file "
+                "in paths. Use the full path from data.files[].path.",
+                code=error_codes.INFRA_INVALID_INPUT,
+            )
+        if any(not re.fullmatch(r"@(?:0|[1-9][0-9]*)", ref) for ref in bindings):
+            raise UserError(
+                "Key each account_bindings_by_path answer by the file's "
+                "proposal_ref (for example, @0).",
+                code=error_codes.INFRA_INVALID_INPUT,
+            )
+        routed[path] = bindings
+    return routed
+
+
 def import_files(
     paths: list[str],
     refresh: bool = True,
     force: bool = False,
     account_bindings: dict[str, str] | None = None,
     account_metadata: dict[str, dict[str, str]] | None = None,
+    account_bindings_by_path: dict[str, dict[str, str]] | None = None,
 ) -> ResponseEnvelope[ImportFilesPayload]:
     """Import one or more financial data files into MoneyBin.
 
@@ -426,6 +480,9 @@ def import_files(
             name given here is settled; without one the account takes the
             proposal's suggested_name and is asked about later. Single-path
             only.
+        account_bindings_by_path: Map each pending file's path to its own
+            proposal_ref answers. Omitted files receive no answers. Do not
+            combine with account_bindings or account_metadata.
 
     Returns:
         Envelope with data containing imported/failed/total counts,
@@ -436,10 +493,43 @@ def import_files(
     """
     from moneybin.protocol.import_envelope import mark_total_failure
     from moneybin.services.import_confirmation import ImportConfirmationRequiredError
-    from moneybin.services.import_service import ImportService
+    from moneybin.services.import_service import (
+        BatchImportResult,
+        ImportAttempt,
+        ImportService,
+        confirmation_file_result,
+        failed_file_result,
+        imported_file_result,
+        outcome_error,
+    )
 
     # Validate all paths upfront so a bad path fails before any service call.
     validated = [_validate_file_path(p) for p in paths]
+    if account_bindings_by_path is not None and (
+        account_bindings is not None or account_metadata is not None
+    ):
+        raise UserError(
+            "Use account_bindings_by_path on its own, or use account_bindings "
+            "and account_metadata for a single file.",
+            code=error_codes.INFRA_INVALID_INPUT,
+        )
+    if (account_bindings or account_metadata) and len(validated) != 1:
+        raise UserError(
+            "account_bindings and account_metadata require a single path. "
+            "Use account_bindings_by_path for batch answers.",
+            code=error_codes.INFRA_INVALID_INPUT,
+        )
+    routed = (
+        _route_account_bindings(paths, validated, account_bindings_by_path)
+        if account_bindings_by_path is not None
+        else {}
+    )
+    request = ImportRequest(
+        force=force,
+        account_bindings=account_bindings,
+        account_metadata=account_metadata,
+    )
+
     pdf_bytes = None
     if supports_direct_input() and any(p.suffix.lower() == ".pdf" for p in validated):
         if len(validated) != 1:
@@ -448,24 +538,20 @@ def import_files(
                 code=error_codes.MUTATION_CONFIRMATION_REQUIRED,
                 hint="Use import_preview for each PDF separately and import_files for other files.",
             )
-        # The batch importer reopens each path and may commit siblings. Pin
-        # this single file across the disclosure preflight and the actual load.
-        pdf_bytes = _read_pdf_preview_bytes(validated[0])
-        try:
-            _import_preview_pdf(validated[0], source_bytes=pdf_bytes)
-        except _PdfAIAssistancePendingError:
-            require_batch_consent()
-
-    # A source_account_key is only unambiguous within one file, and the batch
-    # path can't route bindings per-file. Refuse rather than drop them: an agent
-    # whose answer is silently ignored gets the same account_confirmation back
-    # and loops.
-    if (account_bindings or account_metadata) and len(validated) != 1:
-        raise UserError(
-            "account_bindings and account_metadata answer one file's account "
-            "confirmation; call import_files with a single path.",
-            code=error_codes.INFRA_INVALID_INPUT,
-        )
+        if validated[0].exists():  # a missing path gets its row from the import
+            # The batch importer reopens each path and may commit siblings. Pin
+            # this single file across the disclosure preflight and the actual load.
+            try:
+                pdf_bytes = _read_pdf_preview_bytes(validated[0])
+            except UserError as exc:  # refused before any file row exists
+                named = outcome_error(exc, outcome="needs_help") or exc
+                raise named from exc
+            try:
+                _import_preview_pdf(validated[0], source_bytes=pdf_bytes)
+            except _PdfAIAssistancePendingError:
+                require_batch_consent()
+            except Exception as e:  # the import below reports it per file
+                logger.info(f"PDF preflight raised {type(e).__name__}")
 
     # For single-path batches, call import_file (not import_files) so
     # ImportConfirmationRequiredError bubbles up — the batch variant catches
@@ -480,26 +566,36 @@ def import_files(
         refresh_steps: RefreshStepOutcome | None = None
         transforms_applied = False
         transfers_retired = 0
-        # Track import_id BEFORE refresh so a hard exception from _refresh
+        # Hold the result BEFORE refresh so a hard exception from _refresh
         # (anything other than the soft refresh_result.applied=False path)
         # still surfaces the import_id to the failure handler — without
         # this, the agent loses the revert handle for the orphaned raw
         # load. The soft-failure path already preserves it via the else
         # branch's transforms_error wiring.
-        loaded_import_id: str | None = None
+        loaded: ImportResult | None = None
+        logged: tuple[ImportOutcome, int] | None = None
+        file_path = str(validated[0])
         transforms_duration: float | None = None
         try:
             with get_database(read_only=False) as db:
-                one = ImportService(db).import_file(
-                    validated[0],
-                    source_bytes=pdf_bytes,
-                    refresh=False,
-                    force=force,
-                    actor_kind="agent",
-                    account_bindings=account_bindings,
-                    account_metadata=account_metadata,
-                )
-                loaded_import_id = one.import_id
+                attempt = ImportAttempt(db, validated[0])
+                try:
+                    one = ImportService(db).import_file(
+                        validated[0],
+                        replace(
+                            request,
+                            account_bindings=ProposalBindings(routed[validated[0]]),
+                        )
+                        if routed
+                        else request,
+                        source_bytes=pdf_bytes,
+                        refresh=False,
+                        actor_kind="agent",
+                    )
+                except Exception:
+                    logged = attempt.logged()  # read while the database is open
+                    raise
+                loaded = one
                 # Gate rationale: see ImportResult.needs_refresh.
                 if refresh and one.needs_refresh:
                     from moneybin.orchestration.refresh import refresh as _refresh
@@ -520,28 +616,8 @@ def import_files(
             # with status="confirmation_required" and the proposal in
             # confirmation_payload. Callers parse data.files[i].status
             # regardless of path count.
-            from moneybin.services.import_confirmation import (
-                confirmation_payload_dict,
-            )
-            from moneybin.services.import_service import (
-                BatchImportResult,
-                PerFileResult,
-            )
-
-            file_path = str(validated[0])
-            # Same shape as the batch service path — see confirmation_payload_dict.
-            confirmation_payload = confirmation_payload_dict(e.outcome)
             batch = BatchImportResult(
-                per_file=[
-                    PerFileResult(
-                        path=file_path,
-                        status="confirmation_required",
-                        source_type=None,
-                        rows_loaded=0,
-                        import_id=None,
-                        confirmation_payload=confirmation_payload,
-                    )
-                ],
+                per_file=[confirmation_file_result(file_path, e)],
                 transforms_applied=False,
                 transforms_duration_seconds=None,
             )
@@ -556,45 +632,28 @@ def import_files(
             # generic MCP error envelope and lose the per-file failure
             # shape callers expect. Synthesize the same batch-style
             # failure record the multi-path branch produces.
-            #
-            # When the raw load already succeeded but a hard exception
-            # propagated from _refresh, loaded_import_id is non-None and
-            # the agent can still call import_revert on the orphaned raw
-            # rows. status stays "failed" because the user-visible operation
-            # didn't complete end-to-end.
-            from moneybin.services.import_service import (
-                BatchImportResult,
-                PerFileResult,
-                per_file_failure,
-            )
-
-            error_message, error_code, error_hint, error_details = per_file_failure(e)
-            if error_code is None and loaded_import_id is not None:
-                # The rows landed, so nothing here was a parse failure — the
-                # only work after the load is the refresh block above. Left
-                # unclassified, `mark_total_failure` falls back to
-                # IMPORT_PARSE_ERROR at the envelope level, which tells an
-                # agent to fix the file and re-import when the actual
-                # recoveries are retry-refresh or `import_revert` on the
-                # orphaned load (the `import_id` kept on the row below).
-                error_code = error_codes.REFRESH_MODEL_FAILED
+            failed = failed_file_result(file_path, e, logged)
+            if loaded is not None:
+                # The rows landed, so only the refresh after them raised: keep
+                # the import_id for import_revert and report what the import
+                # log records. status stays "failed" because the operation did
+                # not complete end to end. An unclassified error here is a
+                # refresh failure, not the parse error `mark_total_failure`
+                # would otherwise report.
+                landed = imported_file_result(file_path, loaded)
+                failed = replace(
+                    failed,
+                    import_id=loaded.import_id,
+                    error_code=failed.error_code or error_codes.REFRESH_MODEL_FAILED,
+                    outcome=landed.outcome,
+                    row_count=landed.row_count,
+                    row_kind=landed.row_kind,
+                )
             # Log the class name, never the message: a classified message is
             # user-safe but still names the path, and logs stay PII-free.
             logger.warning(f"Import failed for {validated[0]}: {type(e).__name__}")
             batch = BatchImportResult(
-                per_file=[
-                    PerFileResult(
-                        path=str(validated[0]),
-                        status="failed",
-                        source_type=None,
-                        rows_loaded=0,
-                        import_id=loaded_import_id,
-                        error=error_message,
-                        error_code=error_code,
-                        hint=error_hint,
-                        details=error_details,
-                    )
-                ],
+                per_file=[failed],
                 transforms_applied=False,
                 transforms_duration_seconds=None,
             )
@@ -604,25 +663,8 @@ def import_files(
             # transforms_error is populated above when refresh ran but failed;
             # the import_id stays attached so the agent can revert the raw
             # load even though core wasn't refreshed.
-            from moneybin.services.import_service import (
-                BatchImportResult,
-                PerFileResult,
-            )
-
             batch = BatchImportResult(
-                per_file=[
-                    PerFileResult(
-                        path=str(validated[0]),
-                        status=one.file_status,
-                        source_type=one.file_type,
-                        rows_loaded=one.rows_loaded,
-                        import_id=one.import_id,
-                        sign_correction_suggested=one.sign_correction_suggested,
-                        sign_assumed=one.sign_assumed,
-                        sign_override_replayed=one.sign_override_replayed,
-                        accounts_created=one.accounts_created,
-                    )
-                ],
+                per_file=[imported_file_result(file_path, one)],
                 transforms_applied=transforms_applied,
                 transforms_duration_seconds=transforms_duration,
                 transforms_error=transforms_error,
@@ -633,9 +675,10 @@ def import_files(
         with get_database(read_only=False) as db:
             batch = ImportService(db).import_files(
                 [str(p) for p in validated],
+                request,
                 refresh=refresh,
-                force=force,
                 actor_kind="agent",
+                account_bindings_by_path=routed,
             )
 
     files = [
@@ -656,6 +699,9 @@ def import_files(
             confirmation_payload=cast(
                 ImportConfirmationPayload | None, r.confirmation_payload
             ),
+            outcome=r.outcome,
+            row_count=r.row_count,
+            row_kind=r.row_kind,
         )
         for r in batch.per_file
     ]
@@ -755,6 +801,7 @@ def import_files(
             transforms_error=batch.transforms_error,
             files=files,
             transfers_retired=batch.transfers_retired,
+            outcome_counts=batch.outcome_counts,
             **refresh_steps_fields(batch.refresh_steps),
         ),
         # confirmation_required entries carry sample rows + proposed mapping
@@ -800,7 +847,11 @@ def _import_preview_pdf(
         SignConventionProposal,
         confirmation_payload_dict,
     )
-    from moneybin.services.import_service import ImportService
+    from moneybin.services.import_service import (
+        ImportService,
+        outcome_fields,
+        stop_outcome,
+    )
 
     try:
         with get_database(read_only=False) as db:
@@ -835,6 +886,7 @@ def _import_preview_pdf(
                     "sign_sample_rows": payload["sign_sample_rows"],
                     "sign_positive_row_count": payload["sign_positive_row_count"],
                     "sign_negative_row_count": payload["sign_negative_row_count"],
+                    **outcome_fields(stop_outcome(e.outcome)),
                 },
                 actions=_sign_confirm_actions(
                     str(path),
@@ -862,6 +914,7 @@ def _import_preview_pdf(
                 "score": e.outcome.confidence.score,
                 "reason": e.outcome.reason,
                 "bridge_payload": bridge_payload,
+                **outcome_fields(stop_outcome(e.outcome)),
             },
             actions=[_bridge_confirm_action(payload_ref="bridge_payload")],
         )
@@ -875,8 +928,8 @@ def _import_preview_pdf(
             "deterministic": preview.deterministic,
             "decision_reason": preview.decision_reason,
             "confidence": preview.confidence,
-            "row_count": preview.row_count,
             "fingerprint": preview.fingerprint,
+            **outcome_fields(preview.outcome, preview.row_count),
         },
         actions=(
             ["Use import_files to import this PDF (loads to transactions)."]
@@ -898,14 +951,33 @@ def _import_preview_tabular(
     _prepared: TabularPreviewPreparation | None = None,
 ) -> ResponseEnvelope[ImportPreviewPayload]:
     """Render shared read-only preparation with the existing privacy envelope."""
+    from moneybin.services.import_service import ImportService, outcome_fields
     from moneybin.services.tabular_preparation import prepare_tabular_preview
 
+    if source_bytes is None:
+        source_bytes = _read_tabular_preview_bytes(path)
     plan, sample_values, disputed_rows, rows_read = (
         _prepared
         or prepare_tabular_preview(
             path, source_bytes=source_bytes, mapping=mapping, omit_fields=omit_fields
         )
     )
+    outcome: ImportOutcome = "needs_help"
+    importable = 0
+    if rows_read:
+        try:
+            with get_database(read_only=True) as db:
+                outcome, importable = ImportService(db).predict_tabular_outcome(
+                    path,
+                    ImportRequest(
+                        overrides=mapping,
+                        omitted_fields=frozenset(omit_fields or ()),
+                    ),
+                    source_bytes=source_bytes,
+                    actor_kind="agent",  # as import_files runs it
+                )
+        except (DatabaseNotInitializedError, DatabaseKeyError):
+            outcome = "needs_decision"  # accounts cannot be checked without one
     return build_envelope(
         data=ImportPreviewPayload(
             file=path.name,
@@ -932,6 +1004,7 @@ def _import_preview_tabular(
             has_header=plan.has_header,
             rows_in_file=plan.rows_in_file,
             header_row_looks_like_data=plan.header_row_looks_like_data,
+            **outcome_fields(outcome, importable),
             header_position_ambiguous=plan.header_position_ambiguous,
             # DataClass.DESCRIPTION drives sensitivity-tier classification only
             # (privacy/redaction.py's _TRANSFORMS maps it to _passthrough), not
@@ -1138,77 +1211,80 @@ async def import_preview_coarse(
     result first; ``confirmation_token`` carries the person's relayed one-time
     consent back (pdf-disclosure-consent.md).
     """
-    path = _validate_file_path(file_path)
-    if path.suffix.lower() in {".ofx", ".qfx", ".qbo"}:
-        raise UserError(
-            "OFX/QFX/QBO files import directly with import_files; their "
-            "structured financial format has no column-mapping preview.",
-            code=error_codes.IMPORT_PREVIEW_DIRECT_IMPORT_REQUIRED,
-        )
+    from moneybin.services.import_service import (
+        preview_outcome_errors,
+        require_previewable,
+        would_import,
+    )
+
+    with preview_outcome_errors():
+        path = _validate_file_path(file_path)
+        await asyncio.to_thread(require_previewable, path)
     response: ResponseEnvelope[ImportPreviewPayload] | ResponseEnvelope[dict[str, Any]]
     reviewed_plan: dict[str, Any] | None = None
     disclosure_notice: str | None = None
-    if path.suffix.lower() == ".pdf":
-        if mapping is not None or omit_fields:
-            raise UserError(
-                "mapping and omit_fields are valid only for a tabular preview — a PDF has no "
-                "column-mapping proposal to override.",
-                code=error_codes.IMPORT_PREVIEW_CHANNEL_CONFLICT,
-            )
-        source_bytes = await asyncio.to_thread(_read_pdf_preview_bytes, path)
-        try:
-            response = await asyncio.to_thread(
-                _import_preview_pdf, path, source_bytes=source_bytes
-            )
-        except _PdfAIAssistancePendingError as pending:
-            try:
-                obtained = await obtain_disclosure_consent(
-                    pending=[replace(pending.proposal, file_path=file_path)],
-                    confirmation_token=confirmation_token,
-                    tool="import_preview",
+    with preview_outcome_errors():
+        if path.suffix.lower() == ".pdf":
+            if mapping is not None or omit_fields:
+                raise UserError(
+                    "mapping and omit_fields are valid only for a tabular preview — a PDF has no "
+                    "column-mapping proposal to override.",
+                    code=error_codes.IMPORT_PREVIEW_CHANNEL_CONFLICT,
                 )
-            except DisclosureConsentPendingError as needed:
-                return cast(
-                    ResponseEnvelope[ImportPreviewCoarsePayload],
-                    build_classified_envelope(
-                        ImportAIAssistanceRequiredPayload(
-                            consent_request=cast(
-                                ImportConsentRequest, needed.consent_request
-                            )
-                        ),
-                        actions=needed.actions,
-                    ),
-                )
-            # Same snapshot bytes as the consented call: content matches the binding.
+            source_bytes = await asyncio.to_thread(_read_pdf_preview_bytes, path)
             try:
                 response = await asyncio.to_thread(
-                    _import_preview_pdf,
-                    path,
-                    source_bytes=source_bytes,
-                    disclosure_consent=obtained.consent,
+                    _import_preview_pdf, path, source_bytes=source_bytes
                 )
-            except Exception:
-                await settle_after_error(obtained)
-                raise
-            # The yes is always audited; remembering waits for a real release.
-            await asyncio.to_thread(
-                settle_disclosure_consent,
-                obtained,
-                released="bridge_payload" in response.data,
+            except _PdfAIAssistancePendingError as pending:
+                try:
+                    obtained = await obtain_disclosure_consent(
+                        pending=[replace(pending.proposal, file_path=file_path)],
+                        confirmation_token=confirmation_token,
+                        tool="import_preview",
+                    )
+                except DisclosureConsentPendingError as needed:
+                    return cast(
+                        ResponseEnvelope[ImportPreviewCoarsePayload],
+                        build_envelope(
+                            data=ImportAIAssistanceRequiredPayload(
+                                consent_request=cast(
+                                    ImportConsentRequest, needed.consent_request
+                                )
+                            ),
+                            actions=[*needed.actions, would_import("needs_help")],
+                        ),
+                    )
+                # Same snapshot bytes as the consented call: content matches the binding.
+                try:
+                    response = await asyncio.to_thread(
+                        _import_preview_pdf,
+                        path,
+                        source_bytes=source_bytes,
+                        disclosure_consent=obtained.consent,
+                    )
+                except Exception:
+                    await settle_after_error(obtained)
+                    raise
+                # The yes is always audited; remembering waits for a real release.
+                await asyncio.to_thread(
+                    settle_disclosure_consent,
+                    obtained,
+                    released="bridge_payload" in response.data,
+                )
+                disclosure_notice = obtained.notice
+        else:
+            if confirmation_token is not None:
+                raise UserError(
+                    "confirmation_token applies only to a PDF that needs AI assistance.",
+                    code=error_codes.MUTATION_INVALID_INPUT,
+                )
+            source_bytes, response, reviewed_plan = await asyncio.to_thread(
+                _prepare_tabular_preview_response,
+                path,
+                mapping=mapping,
+                omit_fields=omit_fields,
             )
-            disclosure_notice = obtained.notice
-    else:
-        if confirmation_token is not None:
-            raise UserError(
-                "confirmation_token applies only to a PDF that needs AI assistance.",
-                code=error_codes.MUTATION_INVALID_INPUT,
-            )
-        source_bytes, response, reviewed_plan = await asyncio.to_thread(
-            _prepare_tabular_preview_response,
-            path,
-            mapping=mapping,
-            omit_fields=omit_fields,
-        )
     require_no_pending_input()
     return await asyncio.to_thread(
         _stage_preview_coarse,
@@ -1235,7 +1311,13 @@ def _prepare_tabular_preview_response(
     prepared = prepare_tabular_preview(
         path, source_bytes=source_bytes, mapping=mapping, omit_fields=omit_fields
     )
-    response = _import_preview_tabular(path, _prepared=prepared)
+    response = _import_preview_tabular(
+        path,
+        source_bytes=source_bytes,
+        mapping=mapping,
+        omit_fields=omit_fields,
+        _prepared=prepared,
+    )
     return source_bytes, response, prepared[0].to_dict()
 
 
@@ -1263,6 +1345,7 @@ def _stage_preview_coarse(
         header_row_consumed_recovery_mcp,
         unreadable_date_recovery_mcp,
     )
+    from moneybin.services.import_service import would_import
 
     plan_is_unconfirmable = reviewed_plan is not None and (
         reviewed_plan["confidence"] == "low" or reviewed_plan["date_format"] is None
@@ -1296,7 +1379,9 @@ def _stage_preview_coarse(
         # A low tier (or an unread date column) is rejected at confirm time by
         # design, so pointing there would burn a guaranteed round trip plus a
         # full re-parse. The tier is already known here — name the correction.
-        if not plan_is_unconfirmable:
+        if not data["rows_read"]:
+            actions = ["No data rows were found; check the file or export it again."]
+        elif not plan_is_unconfirmable:
             actions = [
                 "Use import_confirm(preview_id=...) before the preview expires.",
             ]
@@ -1376,7 +1461,7 @@ def _stage_preview_coarse(
         # list: a header_position_ambiguous warning appended there is a
         # second entry the agent must still see, and reassigning `actions`
         # outright silently dropped it.
-        if not plan_is_unconfirmable:
+        if data["rows_read"] and not plan_is_unconfirmable:
             actions[0] = (
                 f"Use import_confirm(preview_id='{preview_id}') before the "
                 "preview expires."
@@ -1395,7 +1480,15 @@ def _stage_preview_coarse(
         ]
     return cast(
         ResponseEnvelope[ImportPreviewCoarsePayload],
-        build_classified_envelope(final_payload, actions=actions),
+        build_envelope(
+            data=final_payload,
+            actions=[
+                *actions,
+                would_import(
+                    cast("ImportOutcome", data["outcome"]), int(data["row_count"])
+                ),
+            ],
+        ),
     )
 
 
@@ -1588,6 +1681,7 @@ def import_formats() -> ResponseEnvelope[ImportFormatsPayload]:
     kind, routing target, and replay statistics. Filter by ``type`` to narrow.
     Use ``import_preview`` to test a tabular format against a specific file.
     """
+    from moneybin.migrations import MigrationRestartRequiredError
     from moneybin.services.import_service import ImportService
 
     pdf_format_rows: list[ImportFormatEntry] = []
@@ -1598,6 +1692,9 @@ def import_formats() -> ResponseEnvelope[ImportFormatsPayload]:
         with get_database(read_only=True) as db:
             formats, builtin, pdf_formats = ImportService(db).list_formats()
             pdf_format_rows = [pdf_format_row(pf) for pf in pdf_formats]
+    except MigrationRestartRequiredError:
+        # Built-ins alone would hide the restart this server needs.
+        raise
     except Exception:
         from moneybin.extractors.tabular.formats import (
             load_builtin_formats,
@@ -1620,76 +1717,56 @@ def import_formats() -> ResponseEnvelope[ImportFormatsPayload]:
     )
 
 
+def _check_import_status_position(position: KeysetPosition) -> KeysetPosition:
+    """Validate one imports-view position and canonicalize its timestamps."""
+    # Validates arity first, so the indexing below is safe. The third key
+    # element is the frozen imports-section total rather than a sort
+    # column; a cursor whose two totals disagree is rejected outright
+    # below, so it never reaches a page having steered the comparison.
+    validate_keyset_shape(position, key_types=(str, str, int))
+    if (
+        not position.snapshot[1]
+        or not position.after[1]
+        or position.snapshot[2] != position.after[2]
+        or cast(int, position.snapshot[2]) < 0
+        or cast(int, position.snapshot[2]) > position.total
+    ):
+        raise ValueError("invalid import keyset shape")
+    # Canonicalize before ordering: two valid ISO spellings of one instant
+    # do not sort against each other the way the timestamps do, so a
+    # forged pair mixing them would otherwise pass the guard inverted.
+    canonical = KeysetPosition(
+        snapshot=(
+            canonical_iso_timestamp(cast(str, position.snapshot[0])),
+            position.snapshot[1],
+            position.snapshot[2],
+        ),
+        after=(
+            canonical_iso_timestamp(cast(str, position.after[0])),
+            position.after[1],
+            position.after[2],
+        ),
+        total=position.total,
+    )
+    reject_inverted_keyset(canonical, _IMPORT_KEY_DIRECTIONS)
+    return canonical
+
+
 def _import_status_position(
     cursor: str | None,
     *,
     sections: list[Literal["imports", "formats", "inbox"]],
 ) -> KeysetPosition | None:
     """Decode and type-check one imports-view keyset before data access."""
-    if cursor is None:
-        return None
-    try:
-        position = decode_keyset_cursor(
-            cursor,
-            namespace="import_status.imports",
-            scope={"import_id": None, "sections": sections, "temporal_contract": 2},
-        )
-        # Validates arity first, so the indexing below is safe. The third key
-        # element is the frozen imports-section total rather than a sort
-        # column; a cursor whose two totals disagree is rejected outright
-        # below, so it never reaches a page having steered the comparison.
-        validate_keyset_shape(position, key_types=(str, str, int))
-        if (
-            not position.snapshot[1]
-            or not position.after[1]
-            or position.snapshot[2] != position.after[2]
-            or cast(int, position.snapshot[2]) < 0
-            or cast(int, position.snapshot[2]) > position.total
-        ):
-            raise ValueError("invalid import keyset shape")
-        # Canonicalize before ordering: two valid ISO spellings of one instant
-        # do not sort against each other the way the timestamps do, so a
-        # forged pair mixing them would otherwise pass the guard inverted.
-        canonical = KeysetPosition(
-            snapshot=(
-                canonical_iso_timestamp(cast(str, position.snapshot[0])),
-                position.snapshot[1],
-                position.snapshot[2],
-            ),
-            after=(
-                canonical_iso_timestamp(cast(str, position.after[0])),
-                position.after[1],
-                position.after[2],
-            ),
-            total=position.total,
-        )
-        reject_inverted_keyset(canonical, _IMPORT_KEY_DIRECTIONS)
-        return canonical
-    except ValueError as exc:
-        raise UserError(
+    return read_cursor(
+        cursor,
+        namespace="import_status.imports",
+        scope={"import_id": None, "sections": sections, "temporal_contract": 2},
+        invalid=UserError(
             "Invalid import pagination cursor. Restart pagination without a cursor.",
             code=error_codes.IMPORT_CURSOR_INVALID,
-        ) from exc
-
-
-def _import_status_envelope(
-    data: ImportStatusCoarsePayload,
-    *,
-    contract_types: list[type[Any]],
-    total_count: int,
-    returned_count: int,
-    next_cursor: str | None,
-    actions: list[str],
-) -> ResponseEnvelope[ImportStatusCoarsePayload]:
-    """Build and redact a dynamically classified import-status envelope."""
-    return build_classified_envelope(
-        data,
-        contract_type=contract_types,
-        total_count=total_count,
-        returned_count=returned_count,
-        next_cursor=next_cursor,
-        actions=actions,
-        has_more=next_cursor is not None,
+        ),
+        check=_check_import_status_position,
     )
 
 
@@ -1743,7 +1820,6 @@ def import_status_coarse(
         | ImportStatusFormatsSection
         | ImportStatusInboxSection
     ] = []
-    contract_types: list[type[Any]] = []
     total_count = 0
     returned_count = 0
     next_cursor: str | None = None
@@ -1795,7 +1871,6 @@ def import_status_coarse(
                     records = page.records
                     count = page.total_count
             selected.append(ImportStatusImportsSection(records=records))
-            contract_types.append(ImportStatusImportsSection)
             total_count += count
             returned_count += len(records)
             if import_id is None and page is not None and page.has_more:
@@ -1825,7 +1900,6 @@ def import_status_coarse(
                 return cast(ResponseEnvelope[ImportStatusCoarsePayload], response)
             formats = ImportStatusFormatsSection(formats=response.data.formats)
             selected.append(formats)
-            contract_types.append(ImportStatusFormatsSection)
             count = len(formats.formats)
             total_count += count
             returned_count += count
@@ -1839,7 +1913,6 @@ def import_status_coarse(
                 ignored=pending.ignored,
             )
             selected.append(inbox)
-            contract_types.append(ImportStatusInboxSection)
             count = len(inbox.would_process) + len(inbox.ignored)
             total_count += count
             returned_count += count
@@ -1861,12 +1934,16 @@ def import_status_coarse(
     if "imports" in requested:
         actions.append("Use import_files to import a new file")
     payload = ImportStatusCoarsePayload(sections=selected)
-    return _import_status_envelope(
-        payload,
-        contract_types=contract_types,
+    # The payload's type spans every section; declare only the requested ones.
+    classification = classify(*(type(section) for section in selected))
+    return build_envelope(
+        data=payload,
+        sensitivity=classification.sensitivity,
+        classes_returned=classification.classes_returned,
         total_count=stable_total,
         returned_count=returned_count,
         next_cursor=next_cursor,
+        has_more=next_cursor is not None,
         actions=list(dict.fromkeys(actions)),
     )
 
@@ -1979,12 +2056,7 @@ def _import_sign_confirmation_binding(
     channel: str,
     proposal: dict[str, object],
     bridge_response: dict[str, Any] | None,
-    save_format: bool,
-    account: str | None,
-    new_account: str | None,
-    account_bindings: dict[str, str] | None,
-    account_metadata: dict[str, dict[str, str]] | None,
-    force: bool,
+    request: ImportRequest,
 ) -> ConfirmationBinding:
     """Bind one sign approval to the exact preview, proposal, and request."""
     source_sha256 = hashlib.sha256(source_bytes).hexdigest()
@@ -2000,12 +2072,12 @@ def _import_sign_confirmation_binding(
             if bridge_response is not None
             else None
         ),
-        "save_format": save_format,
-        "account": account,
-        "new_account": new_account,
-        "account_bindings": account_bindings,
-        "account_metadata": account_metadata,
-        "force": force,
+        "save_format": request.save_format,
+        "account": request.account,
+        "new_account": request.new_account,
+        "account_bindings": request.account_bindings,
+        "account_metadata": request.account_metadata,
+        "force": request.force,
     })
     return ConfirmationBinding(
         arguments=arguments,
@@ -2026,12 +2098,7 @@ def _run_import_confirm_attempt(
     channel: str,
     pdf_sign: bool,
     bridge_response: dict[str, Any] | None,
-    save_format: bool,
-    account: str | None,
-    new_account: str | None,
-    account_bindings: dict[str, str] | None,
-    account_metadata: dict[str, dict[str, str]] | None,
-    force: bool,
+    request: ImportRequest,
     refresh: bool,
     approved_sign_proposal: dict[str, object] | None,
     confirmation_grant: ConfirmationGrant | None,
@@ -2045,12 +2112,21 @@ def _run_import_confirm_attempt(
         ImportConfirmationRequiredError,
         confirmation_payload_dict,
     )
-    from moneybin.services.import_service import ImportService
+    from moneybin.services.import_service import (
+        SUCCESS_OUTCOMES,
+        ImportAttempt,
+        ImportService,
+        confirm_outcome_errors,
+        outcome_fields,
+    )
 
     observations = MetricObservations()
     bridge_result: Any | None = None
     result: Any | None = None
-    with get_database(read_only=False) as db:
+    with (
+        get_database(read_only=False) as db,
+        confirm_outcome_errors(ImportAttempt(db, path)),
+    ):
         repo = ImportPreviewsRepo(db)
         service = ImportService(db)
         live_identity = _file_identity(path)
@@ -2087,14 +2163,9 @@ def _run_import_confirm_attempt(
                 if channel == "pdf" and pdf_sign:
                     channel_result = service.import_file(
                         path,
+                        replace(request, confirm=confirm_sign),
                         source_bytes=source_bytes,
-                        save_format=save_format,
-                        account=account,
-                        account_bindings=account_bindings,
-                        account_metadata=account_metadata,
                         actor_kind="agent",
-                        confirm=confirm_sign,
-                        force=force,
                         refresh=False,
                         in_outer_txn=True,
                         emit_metrics=False,
@@ -2105,16 +2176,11 @@ def _run_import_confirm_attempt(
                     channel_bridge_result = service.apply_pdf_bridge_response(
                         path,
                         cast(dict[str, Any], bridge_response),
-                        save_format=save_format,
-                        account=account,
-                        account_bindings=account_bindings,
-                        account_metadata=account_metadata,
+                        replace(request, confirm=confirm_sign),
                         source_bytes=source_bytes,
                         in_outer_txn=True,
                         emit_metrics=False,
                         observations=channel_observations,
-                        confirm=confirm_sign,
-                        force=force,
                     )
                     return (
                         channel_bridge_result,
@@ -2123,16 +2189,10 @@ def _run_import_confirm_attempt(
                     )
                 channel_result = service.import_file(
                     path,
+                    replace(request, human_sign_confirmation=confirm_sign),
                     source_bytes=source_bytes,
                     reviewed_plan=reviewed_plan,
-                    save_format=save_format,
-                    account=account,
-                    new_account=new_account,
-                    account_bindings=account_bindings,
-                    account_metadata=account_metadata,
                     actor_kind="agent",
-                    human_sign_confirmation=confirm_sign,
-                    force=force,
                     refresh=False,
                     in_outer_txn=True,
                     emit_metrics=False,
@@ -2175,12 +2235,7 @@ def _run_import_confirm_attempt(
                         channel=channel,
                         proposal=approved_sign_proposal,
                         bridge_response=bridge_response,
-                        save_format=save_format,
-                        account=account,
-                        new_account=new_account,
-                        account_bindings=account_bindings,
-                        account_metadata=account_metadata,
-                        force=force,
+                        request=request,
                     )
                 )
 
@@ -2207,10 +2262,11 @@ def _run_import_confirm_attempt(
                 observations.flush("rollback")
                 return cast(
                     ResponseEnvelope[ImportConfirmCoarsePayload],
-                    build_classified_envelope(
-                        ImportPdfBridgeInvalidPayload(
+                    build_envelope(
+                        data=ImportPdfBridgeInvalidPayload(
                             kind="pdf_bridge_invalid",
                             preview_id=preview_id,
+                            **outcome_fields("needs_help"),
                             status="invalid",
                             reject_reason=bridge_result.reject_reason,
                             expected_row_count=bridge_result.expected_row_count,
@@ -2258,7 +2314,8 @@ def _run_import_confirm_attempt(
 
     from moneybin.services.inbox_service import InboxService
 
-    InboxService.for_active_profile_no_db().archive_confirmed_file(path)
+    if result is None or result.outcome in SUCCESS_OUTCOMES:
+        InboxService.for_active_profile_no_db().archive_confirmed_file(path)
     loaded = bridge_result.import_result if bridge_result is not None else result
     if refresh and loaded is not None and loaded.needs_refresh:
         _refresh_confirmed_import(loaded)
@@ -2385,6 +2442,21 @@ def _import_confirm_coarse_confirmation_actions(
     return actions
 
 
+def _naming_the_outcome[**P, R](
+    fn: Callable[P, Awaitable[R]],
+) -> Callable[P, Coroutine[Any, Any, R]]:
+    """Name the outcome on every error a confirm raises."""
+
+    @functools.wraps(fn)
+    async def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        from moneybin.services.import_service import confirm_outcome_errors
+
+        with confirm_outcome_errors():
+            return await fn(*args, **kwargs)
+
+    return wrapper
+
+
 @mcp_tool(
     read_only=False,
     idempotent=False,
@@ -2396,6 +2468,7 @@ def _import_confirm_coarse_confirmation_actions(
     # classify, not what survives masking.
     maximum_sensitivity=Sensitivity.CRITICAL,
 )
+@_naming_the_outcome
 async def import_confirm_coarse(
     preview_id: str,
     *,
@@ -2416,6 +2489,11 @@ async def import_confirm_coarse(
         ImportConfirmationRequiredError,
         confirmation_payload_dict,
     )
+    from moneybin.services.import_service import (
+        outcome_fields,
+        require_rows_imported,
+        stop_outcome,
+    )
 
     if (confirmation_token is None) != (approved_sign_convention is None):
         raise UserError(
@@ -2424,6 +2502,14 @@ async def import_confirm_coarse(
             code=error_codes.MUTATION_INVALID_INPUT,
             hint="Omit both to request a new decision. Never infer approval.",
         )
+    request = ImportRequest(
+        save_format=save_format,
+        account=account,
+        new_account=new_account,
+        account_bindings=account_bindings,
+        account_metadata=account_metadata,
+        force=force,
+    )
     confirmation_grant: ConfirmationGrant | None = None
     if confirmation_token is not None:
         confirmation_grant = await grant_confirmation_or_raise(
@@ -2489,12 +2575,7 @@ async def import_confirm_coarse(
                 channel=channel,
                 pdf_sign=pdf_sign,
                 bridge_response=bridge_response,
-                save_format=save_format,
-                account=account,
-                new_account=new_account,
-                account_bindings=account_bindings,
-                account_metadata=account_metadata,
-                force=force,
+                request=request,
                 refresh=refresh,
                 approved_sign_proposal=approved_sign_proposal,
                 confirmation_grant=confirmation_grant,
@@ -2521,9 +2602,10 @@ async def import_confirm_coarse(
                     wire.pop(sign_key, None)
                 return cast(
                     ResponseEnvelope[ImportConfirmCoarsePayload],
-                    build_classified_envelope(
-                        ImportConfirmRequiredPayload(
+                    build_envelope(
+                        data=ImportConfirmRequiredPayload(
                             preview_id=preview_id,
+                            **outcome_fields(stop_outcome(outcome)),
                             **cast(Any, wire),
                         ),
                         actions=_import_confirm_coarse_confirmation_actions(
@@ -2571,12 +2653,7 @@ async def import_confirm_coarse(
             channel=channel,
             proposal=approved_sign_proposal,
             bridge_response=bridge_response,
-            save_format=save_format,
-            account=account,
-            new_account=new_account,
-            account_bindings=account_bindings,
-            account_metadata=account_metadata,
-            force=force,
+            request=request,
         )
         if confirmation_grant is None:
             try:
@@ -2626,11 +2703,14 @@ async def import_confirm_coarse(
     if bridge_result is not None:
         rows_loaded = bridge_result.rows_loaded
         merged_mapping: dict[str, str] = {}
+        saved = outcome_fields("imported", rows_loaded)
     else:
         if result is None:
             raise RuntimeError("tabular import produced no result")
+        require_rows_imported(result)
         rows_loaded = result.transactions
         merged_mapping = dict(result.field_mapping or {})
+        saved = outcome_fields(result.outcome or "needs_help", result.row_count)
     loaded = bridge_result.import_result if bridge_result is not None else result
     refresh_steps = loaded.refresh_steps if loaded is not None else None
     transforms_applied = loaded is not None and loaded.core_tables_rebuilt
@@ -2650,13 +2730,15 @@ async def import_confirm_coarse(
     already_imported = loaded is not None and loaded.already_imported
     refresh_owed = loaded is not None and loaded.refresh_owed
     if already_imported:
+        saved = outcome_fields("already_imported")
         payload = ImportAlreadyImportedPayload(
-            preview_id=preview_id, import_id=import_id, **refresh_fields
+            preview_id=preview_id, **saved, import_id=import_id, **refresh_fields
         )
     elif bridge_result is not None:
         created = _created_account_rows(bridge_result.accounts_created)
         payload = ImportPdfBridgeAppliedPayload(
             preview_id=preview_id,
+            **saved,
             import_id=import_id,
             rows_loaded=rows_loaded,
             merged_mapping=merged_mapping,
@@ -2670,6 +2752,7 @@ async def import_confirm_coarse(
         created = _created_account_rows(result.accounts_created)
         payload = ImportPdfSignAppliedPayload(
             preview_id=preview_id,
+            **saved,
             import_id=import_id,
             rows_loaded=rows_loaded,
             format_name=result.pdf_format_name,
@@ -2680,6 +2763,7 @@ async def import_confirm_coarse(
         created = _created_account_rows(result.accounts_created) if result else []
         payload = ImportTabularConfirmCoarsePayload(
             preview_id=preview_id,
+            **saved,
             import_id=import_id,
             rows_loaded=rows_loaded,
             merged_mapping=merged_mapping,
@@ -2726,8 +2810,8 @@ async def import_confirm_coarse(
     actions.extend(refresh_investment_hints(refresh_steps))
     return cast(
         ResponseEnvelope[ImportConfirmCoarsePayload],
-        build_classified_envelope(
-            payload,
+        build_envelope(
+            data=payload,
             actions=actions,
             recovery_actions=refresh_step_actions(
                 refresh_steps, apply_failed=transforms_error is not None
@@ -2851,6 +2935,7 @@ async def import_files_coarse(
     account_bindings: dict[str, str] | None = None,
     account_metadata: dict[str, dict[str, str]] | None = None,
     confirmation_token: str | None = None,
+    account_bindings_by_path: dict[str, dict[str, str]] | None = None,
 ) -> ResponseEnvelope[ImportFilesPayload]:
     """Import files while keeping actions inside the staged-import cohort."""
     require_no_pending_input()
@@ -2867,6 +2952,7 @@ async def import_files_coarse(
         force=force,
         account_bindings=account_bindings,
         account_metadata=account_metadata,
+        account_bindings_by_path=account_bindings_by_path,
     )
     response, disclosure_actions = await _with_disclosure_consent(
         response,
@@ -2874,6 +2960,7 @@ async def import_files_coarse(
         confirmation_token=confirmation_token,
     )
     actions = [*disclosure_actions, *response.actions]
+    pending_accounts: dict[str, dict[str, str]] = {}
     for row in response.data.files:
         if row.status == "confirmation_required":
             payload = row.confirmation_payload or {}
@@ -2893,28 +2980,12 @@ async def import_files_coarse(
                 )
                 continue
             if payload.get("reason") == "account_confirmation":
-                # NOT import_preview: it refuses .ofx/.qfx/.qbo outright, and the
-                # account gate carries no error_message, so the generic hint was
-                # the only action an OFX gate got — every route the agent could
-                # take refused the file. The layout is already settled here
-                # anyway; re-calling import_files with the answer is the whole
-                # recovery on every channel.
-                #
-                # Bind by proposal_ref, never source_account_key: the key is
-                # ACCOUNT_IDENTIFIER (CRITICAL) and is masked out of `data`,
-                # while prose in actions[] ships unmasked.
-                refs = ", ".join(
-                    str(proposal.get("proposal_ref"))
+                # Actions ship unmasked. Only the positional refs can be echoed.
+                pending_accounts[row.path] = {
+                    ref: "<account or new>"
                     for proposal in payload.get("account_proposals") or []
-                )
-                actions.append(
-                    f"Use import_files(paths=[{row.path!r}], account_bindings="
-                    "{...}) to ratify this file's account identity — one path "
-                    "per call. Key each binding by a proposal_ref from "
-                    "data.files[].confirmation_payload.account_proposals[] "
-                    f"({refs or 'none'}) and give an existing account (name, handle or "
-                    f"id) or the literal 'new'. {_NAME_NEW_ACCOUNT_HINT}"
-                )
+                    if (ref := proposal.get("proposal_ref"))
+                }
             else:
                 actions.append(
                     f"Use import_preview(file_path={row.path!r}) to begin the "
@@ -2925,6 +2996,19 @@ async def import_files_coarse(
                 "Use import_status(sections=['imports'], "
                 f"import_id='{row.import_id}') to verify the result."
             )
+    if pending_accounts:
+        actions.append(
+            "Retry only the pending accounts with "
+            f"import_files(paths={list(pending_accounts)!r}, "
+            f"account_bindings_by_path={pending_accounts!r}, "
+            f"refresh={refresh!r}, force={force!r}). "
+            "Replace each placeholder with the person's chosen account name, "
+            "handle, id or 'new'. Repeat earlier answers for those files. Each "
+            "proposal_ref is local to its file. Never match on last four alone. "
+            "To name a new account, show the person the proposal's suggested_name "
+            "and use a separate single-file call with account_bindings and "
+            "account_metadata keyed by proposal_ref."
+        )
     return replace(response, actions=list(dict.fromkeys(actions)))
 
 
@@ -3039,15 +3123,14 @@ def register_import_workflow_tools(mcp: FastMCP) -> None:
         (
             import_files_coarse,
             "import_files",
-            "Import one or more files. When a file's account identity is "
-            "unresolved it imports nothing and returns account proposals whose "
-            "source_account_key is masked; answer with account_bindings="
-            '{ref: account or "new"}, where ref is a proposal\'s '
-            "proposal_ref (@0 is the file's first source account), and name a "
-            'new one with account_metadata={ref: {"account_name": ...}}. A completed '
-            "import runs the refresh cascade, whose match step can reverse a "
-            "transfer the user already accepted: `transfers_retired` counts "
-            "those, and system_audit_undo(operation_id=...) restores them. "
+            "Import files. Unresolved accounts pause that file. Retry pending "
+            "files with account_bindings_by_path={path: {proposal_ref: name, "
+            'handle, id or "new"}}. Use each file\'s own refs (@0 is first), '
+            "never last four. For one file use account_bindings={proposal_ref: "
+            "choice} instead, optionally with account_metadata={proposal_ref: "
+            '{"account_name": ...}} to name a new account. '
+            "Refresh can reverse accepted transfers. `transfers_retired` counts "
+            "them and system_audit_undo(operation_id=...) restores them. "
             "PDFs needing AI help send nothing until the person consents: "
             "MoneyBin returns one consent_request, or prompts the person "
             "directly. Relay its risk_statement verbatim; only on a yes repeat "
@@ -3069,7 +3152,8 @@ def register_import_workflow_tools(mcp: FastMCP) -> None:
             "sent until the person consents. Show them "
             "consent_request.risk_statement verbatim; only on a yes repeat with "
             "confirmation_token, which covers that request only. Only the account numbers, routing numbers and SSNs MoneyBin "
-            "identified are redacted.",
+            "identified are redacted. outcome, row_count and row_kind predict the "
+            "import (in error.details on refusal).",
         ),
         (
             import_confirm_coarse,

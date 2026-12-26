@@ -232,7 +232,7 @@ unmapped `(source_type, source_origin, category, subcategory)` terms — the
 decision unit
 is the term, not the transaction, since one curated mapping resolves every
 row carrying that text — with up to 3 `did_you_mean` suggestions against
-active MoneyBin category names; `MatchApplier.resolve_source_term` maps one
+active MoneyBin category names; `CategorizationService.resolve_source_term` maps one
 term to an existing category or a newly-created one (via `create_category`),
 sharing one transaction with the `CategorySourceMapRepo.upsert` write. Both
 are exposed as `moneybin categories mappings pending` / `... set`.

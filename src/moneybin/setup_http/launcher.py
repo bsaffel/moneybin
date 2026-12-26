@@ -63,6 +63,7 @@ async def launch_setup(
                     # Browser errors may contain the entire capability URL.
                     failed.set()
 
+            result: LaunchOutcome = "blocked"
             try:
                 while not server.started and not serving.done():
                     await asyncio.sleep(0.01)
@@ -71,12 +72,17 @@ async def launch_setup(
                     threading.Thread(target=open_once, daemon=True).start()
                 while not serving.done() and not failed.is_set():
                     if outcome := launch.outcome:
-                        return outcome
+                        result = outcome
+                        break
                     await asyncio.sleep(0.1)
-                return "blocked"
             finally:
                 launch.close("cancelled")
                 server.should_exit = True
-                await serving
+                try:
+                    await serving
+                except Exception:
+                    # Keep server details private and let owner cancellation propagate.
+                    result = "blocked"
+            return result
     except OSError:
         return "blocked"

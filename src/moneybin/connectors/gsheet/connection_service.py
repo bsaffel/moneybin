@@ -651,8 +651,7 @@ class GSheetConnectionService:
         actor: str = "cli",
     ) -> None:
         """Revalidate a purge plan and apply it inside one transaction."""
-        self._db.begin()
-        try:
+        with self._db.transaction():
             live_plan = self.plan_purge(connection_id)
             if verify is not None:
                 verify(live_plan)
@@ -704,13 +703,6 @@ class GSheetConnectionService:
                 )
 
             self._repo.delete(connection_id, actor=actor, in_outer_txn=True)
-            self._db.commit()
-        except BaseException:
-            # BaseException, not Exception: a KeyboardInterrupt/SystemExit between
-            # the raw DELETEs and the repo delete must still roll back the open
-            # transaction. Matches BaseRepo._transaction / MatchApplier._transaction.
-            self._db.rollback()
-            raise
         # The materialized transaction and account merges read these raw
         # tables, so without a restate the purged rows stay in every report
         # until the next refresh. Last, so a failed rebuild leaves the purge

@@ -28,7 +28,7 @@ from moneybin.mcp.tools.import_tools import (
     import_files_coarse,
     import_preview_coarse,
 )
-from moneybin.privacy.classified_envelope import classify
+from moneybin.privacy.classification import classify
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.envelope import ResponseEnvelope
 from tests.moneybin.pdf_disclosure_helpers import mcp_host_ctx, use_mcp_host
@@ -592,7 +592,7 @@ def _track_threads(
 
 _DISCLOSURE_DB_CALLS = [
     "_remembered_grant_id",
-    "_record",
+    "record_disclosure",
     "_remember",
     "_revoked_since",
 ]

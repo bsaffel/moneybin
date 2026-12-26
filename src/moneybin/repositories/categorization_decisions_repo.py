@@ -13,28 +13,6 @@ from moneybin.tables import (
     TRANSACTION_CATEGORIES,
 )
 
-_COLUMNS = (
-    "decision_id",
-    "transaction_id",
-    "attempt_number",
-    "status",
-    "category_id",
-    "merchant_id",
-    "category",
-    "subcategory",
-    "categorized_by",
-    "confidence",
-    "rule_id",
-    "source_type",
-    "category_revision",
-    "proposed_at",
-    "decided_at",
-    "decided_by",
-    "reversed_at",
-    "reversed_by",
-)
-
-
 # Fixed `queue` alias only: canonical eligibility for projection and scoped reads.
 PENDING_ATTEMPT_PREDICATE = f"""
     NOT EXISTS (
@@ -80,6 +58,27 @@ class CategorizationDecisionsRepo(BaseRepo):
     repository = "categorization_decisions"
     table_ref = CATEGORIZATION_DECISIONS
     pk_columns = ("decision_id",)
+    columns = (
+        "decision_id",
+        "transaction_id",
+        "attempt_number",
+        "status",
+        "category_id",
+        "merchant_id",
+        "category",
+        "subcategory",
+        "categorized_by",
+        "confidence",
+        "rule_id",
+        "source_type",
+        "category_revision",
+        "proposed_at",
+        "decided_at",
+        "decided_by",
+        "reversed_at",
+        "reversed_by",
+    )
+    watermark_columns = ("proposed_at", "decided_at", "reversed_at")
     # The accepted category/subcategory display snapshot. undo_event below
     # overrides the generic reverser for its own is_undo=False events (it only
     # ever toggles reversed_at/reversed_by, never rewrites these columns), but
@@ -90,17 +89,9 @@ class CategorizationDecisionsRepo(BaseRepo):
     # fixed list.
     _CATEGORY_TEXT_COLUMNS = ("category", "subcategory")
 
-    def _fetch_row(self, decision_id: str) -> dict[str, Any] | None:
-        return self._fetch_one(
-            CATEGORIZATION_DECISIONS,
-            _COLUMNS,
-            "decision_id",
-            decision_id,
-        )
-
     def fetch_by_id(self, decision_id: str) -> dict[str, Any] | None:
         """Return one exact decision attempt by ID."""
-        return self._fetch_row(decision_id)
+        return self._read_row(decision_id)
 
     def fetch_by_transaction_id(self, transaction_id: str) -> dict[str, Any] | None:
         """Return the latest attempt for one canonical transaction."""
@@ -114,7 +105,7 @@ class CategorizationDecisionsRepo(BaseRepo):
             """,  # noqa: S608  # TableRef + parameterized value
             [transaction_id],
         ).fetchone()
-        return self._fetch_row(str(row[0])) if row is not None else None
+        return self._read_row(str(row[0])) if row is not None else None
 
     def _category_revision(self, transaction_id: str) -> int:
         row = self._db.execute(
@@ -138,7 +129,7 @@ class CategorizationDecisionsRepo(BaseRepo):
         if not ordered_ids:
             return {}
         values_sql = ", ".join("(?)" for _ in ordered_ids)
-        decision_columns = ", ".join(f"d.{column}" for column in _COLUMNS)
+        decision_columns = ", ".join(f"d.{column}" for column in self.columns)
         rows = self._db.execute(
             f"""
             WITH requested(transaction_id) AS (
@@ -167,11 +158,11 @@ class CategorizationDecisionsRepo(BaseRepo):
         result: dict[str, dict[str, Any]] = {}
         for row in rows:
             transaction_id = str(row[0])
-            latest_values = row[1 : 1 + len(_COLUMNS)]
+            latest_values = row[1 : 1 + len(self.columns)]
             current_revision = int(row[-1])
             latest: dict[str, Any] | None = None
             if latest_values[0] is not None:
-                latest = dict(zip(_COLUMNS, latest_values, strict=True))
+                latest = dict(zip(self.columns, latest_values, strict=True))
             if (
                 latest is not None
                 and latest["status"] == "pending"
@@ -182,7 +173,7 @@ class CategorizationDecisionsRepo(BaseRepo):
             attempt_number = (
                 int(latest["attempt_number"]) + 1 if latest is not None else 1
             )
-            pending: dict[str, Any] = dict.fromkeys(_COLUMNS)
+            pending: dict[str, Any] = dict.fromkeys(self.columns)
             pending.update({
                 "decision_id": categorization_decision_id(
                     transaction_id,
@@ -221,7 +212,7 @@ class CategorizationDecisionsRepo(BaseRepo):
                     f"expected decision_id={expected_decision_id!r}, "
                     f"but current pending attempt is {decision_id!r}"
                 )
-            existing = self._fetch_row(decision_id)
+            existing = self._read_row(decision_id)
             if existing is not None:
                 return existing
             latest = self.fetch_by_transaction_id(transaction_id)
@@ -231,7 +222,7 @@ class CategorizationDecisionsRepo(BaseRepo):
                     actor=actor,
                     parent_audit_id=parent_audit_id,
                 )
-            self._db.execute(
+            self._audited_write(
                 f"""
                 INSERT INTO {CATEGORIZATION_DECISIONS.full_name} (
                     decision_id, transaction_id, attempt_number, status,
@@ -244,17 +235,13 @@ class CategorizationDecisionsRepo(BaseRepo):
                     projected["attempt_number"],
                     projected["category_revision"],
                 ],
-            )
-            after = self._fetch_row(decision_id)
-            self._emit_audit(
-                action="categorization_decision.insert",
-                target=(*self._audit_target, decision_id),
+                key=decision_id,
                 before=None,
-                after=self._serialize_for_audit(after),
+                action="categorization_decision.insert",
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
-            return self._require(after, "decision_id", decision_id)
+            return self._require_row(decision_id)
 
     def _supersede(
         self,
@@ -264,7 +251,7 @@ class CategorizationDecisionsRepo(BaseRepo):
         parent_audit_id: str | None,
     ) -> None:
         decision_id = str(before["decision_id"])
-        self._db.execute(
+        self._audited_write(
             f"""
             UPDATE {CATEGORIZATION_DECISIONS.full_name}
             SET status = 'superseded', decided_at = CURRENT_TIMESTAMP,
@@ -272,13 +259,9 @@ class CategorizationDecisionsRepo(BaseRepo):
             WHERE decision_id = ? AND status = 'pending'
             """,  # noqa: S608  # TableRef + parameterized value
             [decision_id],
-        )
-        after = self._fetch_row(decision_id)
-        self._emit_audit(
+            key=decision_id,
+            before=before,
             action="categorization_decision.supersede",
-            target=(*self._audit_target, decision_id),
-            before=self._serialize_for_audit(before),
-            after=self._serialize_for_audit(after),
             actor=actor,
             parent_audit_id=parent_audit_id,
         )
@@ -303,11 +286,7 @@ class CategorizationDecisionsRepo(BaseRepo):
         ):
             raise ValueError("rejected categorization decisions forbid targets")
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._require(
-                self._fetch_row(decision_id),
-                "decision_id",
-                decision_id,
-            )
+            before = self._require_row(decision_id)
             if before["status"] != "pending":
                 raise ValueError(
                     f"decision_id={decision_id!r} is already terminal "
@@ -350,7 +329,7 @@ class CategorizationDecisionsRepo(BaseRepo):
                     "source_type": row[6],
                 }
             revision = self._category_revision(str(before["transaction_id"]))
-            self._db.execute(
+            self._audited_write(
                 f"""
                 UPDATE {CATEGORIZATION_DECISIONS.full_name}
                 SET status = ?, category_id = ?, merchant_id = ?,
@@ -374,17 +353,13 @@ class CategorizationDecisionsRepo(BaseRepo):
                     decided_by,
                     decision_id,
                 ],
-            )
-            after = self._fetch_row(decision_id)
-            self._emit_audit(
+                key=decision_id,
+                before=before,
                 action="categorization_decision.update_status",
-                target=(*self._audit_target, decision_id),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
-            return self._require(after, "decision_id", decision_id)
+            return self._require_row(decision_id)
 
     def undo_event(
         self,
@@ -401,11 +376,7 @@ class CategorizationDecisionsRepo(BaseRepo):
                 in_outer_txn=in_outer_txn,
             )
         with self._transaction(in_outer_txn=in_outer_txn):
-            current = self._require(
-                self._fetch_row(str(event.target_id)),
-                "decision_id",
-                event.target_id,
-            )
+            current = self._require_row(str(event.target_id))
             before = self._serialize_for_audit(current)
             if (
                 event.action == "categorization_decision.update_status"
@@ -420,7 +391,7 @@ class CategorizationDecisionsRepo(BaseRepo):
                     """,  # noqa: S608  # TableRef + parameterized values
                     [actor, event.target_id],
                 )
-            after = self._serialize_for_audit(self._fetch_row(str(event.target_id)))
+            after = self._serialize_for_audit(self._read_row(str(event.target_id)))
             return self._emit_audit(
                 action=f"{event.action}.undo",
                 target=(*self._audit_target, str(event.target_id)),
@@ -441,10 +412,7 @@ class CategorizationDecisionsRepo(BaseRepo):
             ORDER BY proposed_at, decision_id
             """,  # noqa: S608  # TableRef constant
         ).fetchall()
-        return [
-            self._require(self._fetch_row(str(row[0])), "decision_id", row[0])
-            for row in rows
-        ]
+        return [self._require_row(str(row[0])) for row in rows]
 
     def history(self) -> list[dict[str, Any]]:
         """Return preserved terminal and superseded attempts newest-first."""
@@ -458,7 +426,4 @@ class CategorizationDecisionsRepo(BaseRepo):
                      decision_id DESC
             """,  # noqa: S608  # TableRef constant
         ).fetchall()
-        return [
-            self._require(self._fetch_row(str(row[0])), "decision_id", row[0])
-            for row in rows
-        ]
+        return [self._require_row(str(row[0])) for row in rows]

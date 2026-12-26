@@ -24,6 +24,7 @@ from moneybin.extractors.account_identity import SourceAccount
 from moneybin.repositories.account_names_repo import AccountNamesRepo
 from moneybin.services.account_resolution_types import AccountProposalDict
 from moneybin.services.import_confirmation import ImportConfirmationRequiredError
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import (
     CallerKeyRefusalError,
     ImportService,
@@ -110,9 +111,8 @@ def test_human_import_gates_on_weak_account_candidate(
     with pytest.raises(ImportConfirmationRequiredError) as exc:
         svc.import_file(
             _STANDARD_CSV,
-            account_label="WF Checking",
+            ImportRequest(account_label="WF Checking", confirm=True),
             refresh=False,
-            confirm=True,
             actor_kind="human",
         )
     outcome = exc.value.outcome
@@ -226,10 +226,11 @@ def test_an_answered_account_leaves_its_ref_behind_not_its_number(
     with pytest.raises(ImportConfirmationRequiredError) as exc:
         ImportService(db).import_file(
             ofx,
+            ImportRequest(
+                confirm=True, account_bindings={_FIRST_ACCTID: "acct_first01"}
+            ),
             refresh=False,
-            confirm=True,
             actor_kind="human",
-            account_bindings={_FIRST_ACCTID: "acct_first01"},
         )
 
     outcome = exc.value.outcome
@@ -263,16 +264,20 @@ def test_account_metadata_takes_the_ref_the_confirmation_showed(
     svc = ImportService(db)
 
     with pytest.raises(ImportConfirmationRequiredError) as exc:
-        svc.import_file(csv, refresh=False, confirm=True, actor_kind="human")
+        svc.import_file(
+            csv, ImportRequest(confirm=True), refresh=False, actor_kind="human"
+        )
     ref = str(exc.value.outcome.account_proposals[0]["proposal_ref"])
 
     result = svc.import_file(
         csv,
+        ImportRequest(
+            confirm=True,
+            account_bindings={ref: "new"},
+            account_metadata={ref: {"account_name": "Joint Checking"}},
+        ),
         refresh=False,
-        confirm=True,
         actor_kind="human",
-        account_bindings={ref: "new"},
-        account_metadata={ref: {"account_name": "Joint Checking"}},
     )
 
     assert [a.account_name for a in result.accounts_created] == ["Joint Checking"]
@@ -286,7 +291,9 @@ def _name_reviews(db: Database) -> list[tuple[Any, ...]]:
 
 def _gate(db: Database, path: Path, **kwargs: Any) -> list[AccountProposalDict]:
     with pytest.raises(ImportConfirmationRequiredError) as exc:
-        ImportService(db).import_file(path, refresh=False, confirm=True, **kwargs)
+        ImportService(db).import_file(
+            path, ImportRequest(confirm=True, **kwargs), refresh=False
+        )
     return exc.value.outcome.account_proposals
 
 
@@ -319,10 +326,14 @@ def test_a_name_confirmed_with_the_account_is_settled(
     name = typed or proposal["suggested_name"]
     result = ImportService(db).import_file(
         path,
+        ImportRequest(
+            confirm=True,
+            account_bindings={"@0": "new"},
+            account_metadata={
+                "@0": {"account_name": name, "account_subtype": "checking"}
+            },
+        ),
         refresh=False,
-        confirm=True,
-        account_bindings={"@0": "new"},
-        account_metadata={"@0": {"account_name": name, "account_subtype": "checking"}},
     )
 
     [created] = result.accounts_created
@@ -341,7 +352,9 @@ def test_a_new_account_answered_without_a_name_is_asked_about_later(
     _seed_ofx_twin(db)
     [proposal] = _gate(db, _MINIMAL_OFX)
     result = ImportService(db).import_file(
-        _MINIMAL_OFX, refresh=False, confirm=True, account_bindings={"@0": "new"}
+        _MINIMAL_OFX,
+        ImportRequest(confirm=True, account_bindings={"@0": "new"}),
+        refresh=False,
     )
 
     [created] = result.accounts_created
@@ -368,12 +381,14 @@ def test_suggested_names_are_free_and_distinct_within_a_file(
 
     result = ImportService(db).import_file(
         ofx,
+        ImportRequest(
+            confirm=True,
+            account_bindings={"@0": "new", "@1": "new"},
+            account_metadata={
+                f"@{i}": {"account_name": name} for i, name in enumerate(names)
+            },
+        ),
         refresh=False,
-        confirm=True,
-        account_bindings={"@0": "new", "@1": "new"},
-        account_metadata={
-            f"@{i}": {"account_name": name} for i, name in enumerate(names)
-        },
     )
     assert sorted(a.account_name for a in result.accounts_created) == sorted(names)
     assert _name_reviews(db) == []
@@ -389,10 +404,12 @@ def test_a_typed_name_wins_over_a_siblings_written_one(
 
     result = ImportService(db).import_file(
         ofx,
+        ImportRequest(
+            confirm=True,
+            account_bindings={"@0": "new", "@1": "new"},
+            account_metadata={"@1": {"account_name": wanted}},
+        ),
         refresh=False,
-        confirm=True,
-        account_bindings={"@0": "new", "@1": "new"},
-        account_metadata={"@1": {"account_name": wanted}},
     )
     names = [a.account_name for a in result.accounts_created]
     assert sorted(names) == [wanted, f"{wanted} 2"]
@@ -409,9 +426,10 @@ def test_metadata_for_no_account_in_the_file_is_refused(
     with pytest.raises(UserError, match="account_metadata references unknown"):
         ImportService(db).import_file(
             path,
+            ImportRequest(
+                confirm=True, account_metadata={"@7": {"account_name": "Road Trips"}}
+            ),
             refresh=False,
-            confirm=True,
-            account_metadata={"@7": {"account_name": "Road Trips"}},
         )
     assert db.execute("SELECT COUNT(*) FROM app.account_links").fetchone() == (0,)
 
@@ -432,9 +450,8 @@ def test_agent_import_gates_on_weak_account_candidate(
     with pytest.raises(ImportConfirmationRequiredError) as exc:
         svc.import_file(
             _STANDARD_CSV,
-            account_label="WF Checking",
+            ImportRequest(account_label="WF Checking", confirm=True),
             refresh=False,
-            confirm=True,
             actor_kind="agent",
         )
     outcome = exc.value.outcome
@@ -475,9 +492,8 @@ def test_a_named_first_contact_mint_loads_without_asking(
     create_core_tables(db)
     result = ImportService(db).import_file(
         _STANDARD_CSV,
-        new_account="WF Checking",
+        ImportRequest(new_account="WF Checking", confirm=True),
         refresh=False,
-        confirm=True,
         actor_kind="human",
     )
     assert result.transactions > 0
@@ -511,9 +527,8 @@ def test_masked_label_reaches_resolver_as_clean_name(
     with pytest.raises(ImportConfirmationRequiredError) as exc:
         svc.import_file(
             _STANDARD_CSV,
-            new_account="Cash (...7777)",
+            ImportRequest(new_account="Cash (...7777)", confirm=True),
             refresh=False,
-            confirm=True,
             actor_kind="human",
         )
     cand_ids = [
@@ -531,11 +546,13 @@ def test_binding_to_candidate_adopts_and_loads(
     svc = ImportService(db)
     result = svc.import_file(
         _STANDARD_CSV,
-        account_label="WF Checking",
+        ImportRequest(
+            account_label="WF Checking",
+            confirm=True,
+            account_bindings={"wf-checking": "wf_existing01"},
+        ),
         refresh=False,
-        confirm=True,
         actor_kind="human",
-        account_bindings={"wf-checking": "wf_existing01"},
     )
     assert result.transactions > 0
     # The CSV's source_native ref now maps to the existing account.
@@ -559,11 +576,13 @@ def test_binding_new_mints_standalone(
     svc = ImportService(db)
     result = svc.import_file(
         _STANDARD_CSV,
-        account_label="WF Checking",
+        ImportRequest(
+            account_label="WF Checking",
+            confirm=True,
+            account_bindings={"wf-checking": "new"},
+        ),
         refresh=False,
-        confirm=True,
         actor_kind="human",
-        account_bindings={"wf-checking": "new"},
     )
     assert result.transactions > 0
     # Declared new: source_native maps to a fresh id, NOT the candidate.
@@ -594,9 +613,8 @@ def test_agent_import_loads_after_answering_the_gate(
     with pytest.raises(ImportConfirmationRequiredError):
         svc.import_file(
             _STANDARD_CSV,
-            account_label="WF Checking",
+            ImportRequest(account_label="WF Checking", confirm=True),
             refresh=False,
-            confirm=True,
             actor_kind="agent",
         )
     assert db.execute("SELECT COUNT(*) FROM raw.tabular_transactions").fetchone() == (
@@ -604,11 +622,13 @@ def test_agent_import_loads_after_answering_the_gate(
     )
     result = svc.import_file(
         _STANDARD_CSV,
-        account_label="WF Checking",
+        ImportRequest(
+            account_label="WF Checking",
+            confirm=True,
+            account_bindings={"wf-checking": "wf_existing01"},
+        ),
         refresh=False,
-        confirm=True,
         actor_kind="agent",
-        account_bindings={"wf-checking": "wf_existing01"},
     )
     assert result.transactions > 0
 
@@ -630,19 +650,21 @@ def test_new_binding_captures_account_metadata(
     svc = ImportService(db)
     svc.import_file(
         _STANDARD_CSV,
-        new_account="WF Checking",
+        ImportRequest(
+            new_account="WF Checking",
+            confirm=True,
+            account_bindings={"wf-checking": "new"},
+            account_metadata={
+                "wf-checking": {
+                    "account_name": "WF Checking",
+                    "account_subtype": "checking",
+                    "last_four": "1212",
+                    "currency_code": "USD",
+                }
+            },
+        ),
         refresh=False,
-        confirm=True,
         actor_kind="human",
-        account_bindings={"wf-checking": "new"},
-        account_metadata={
-            "wf-checking": {
-                "account_name": "WF Checking",
-                "account_subtype": "checking",
-                "last_four": "1212",
-                "currency_code": "USD",
-            }
-        },
     )
     minted = _minted_account_id(db, "wf-checking")
     row = db.execute(
@@ -664,12 +686,14 @@ def test_mint_is_announced_under_the_name_it_will_actually_carry(
     """
     result = ImportService(db).import_file(
         _STANDARD_CSV,
-        new_account="WF Checking",
+        ImportRequest(
+            new_account="WF Checking",
+            confirm=True,
+            account_bindings={"wf-checking": "new"},
+            account_metadata={"wf-checking": {"account_name": "Joint Checking"}},
+        ),
         refresh=False,
-        confirm=True,
         actor_kind="human",
-        account_bindings={"wf-checking": "new"},
-        account_metadata={"wf-checking": {"account_name": "Joint Checking"}},
     )
 
     assert [a.account_name for a in result.accounts_created] == ["Joint Checking"]
@@ -686,17 +710,19 @@ def test_padded_metadata_is_normalized_before_it_is_announced_or_stored(
     """
     result = ImportService(db).import_file(
         _STANDARD_CSV,
-        new_account="WF Checking",
+        ImportRequest(
+            new_account="WF Checking",
+            confirm=True,
+            account_bindings={"wf-checking": "new"},
+            account_metadata={
+                "wf-checking": {
+                    "account_name": "  Joint Checking  ",
+                    "account_subtype": "  savings  ",
+                }
+            },
+        ),
         refresh=False,
-        confirm=True,
         actor_kind="human",
-        account_bindings={"wf-checking": "new"},
-        account_metadata={
-            "wf-checking": {
-                "account_name": "  Joint Checking  ",
-                "account_subtype": "  savings  ",
-            }
-        },
     )
 
     assert [a.account_name for a in result.accounts_created] == ["Joint Checking"]
@@ -720,12 +746,14 @@ def test_an_unusable_given_name_is_refused_before_any_write(
     with pytest.raises(UserError):
         ImportService(db).import_file(
             _STANDARD_CSV,
-            new_account="WF Checking",
+            ImportRequest(
+                new_account="WF Checking",
+                confirm=True,
+                account_bindings={"wf-checking": "new"},
+                account_metadata={"wf-checking": {"account_name": given}},
+            ),
             refresh=False,
-            confirm=True,
             actor_kind="human",
-            account_bindings={"wf-checking": "new"},
-            account_metadata={"wf-checking": {"account_name": given}},
         )
     for table in (
         "app.account_links WHERE source_type <> 'seed'",
@@ -743,12 +771,14 @@ def test_account_metadata_rejects_unknown_field_before_any_write(
     with pytest.raises(ValueError, match="Unknown account_metadata"):
         svc.import_file(
             _STANDARD_CSV,
-            new_account="WF Checking",
+            ImportRequest(
+                new_account="WF Checking",
+                confirm=True,
+                account_bindings={"wf-checking": "new"},
+                account_metadata={"wf-checking": {"subtype": "checking"}},
+            ),
             refresh=False,
-            confirm=True,
             actor_kind="human",
-            account_bindings={"wf-checking": "new"},
-            account_metadata={"wf-checking": {"subtype": "checking"}},
         )
     # Validation runs before any DB write — no orphaned account_links, no
     # raw rows, no settings.
@@ -769,12 +799,14 @@ def test_account_metadata_rejects_invalid_value_before_any_write(
     with pytest.raises(ValueError, match="last_four"):
         svc.import_file(
             _STANDARD_CSV,
-            new_account="WF Checking",
+            ImportRequest(
+                new_account="WF Checking",
+                confirm=True,
+                account_bindings={"wf-checking": "new"},
+                account_metadata={"wf-checking": {"last_four": "42"}},
+            ),
             refresh=False,
-            confirm=True,
             actor_kind="human",
-            account_bindings={"wf-checking": "new"},
-            account_metadata={"wf-checking": {"last_four": "42"}},
         )
     n = db.execute(
         "SELECT COUNT(*) FROM app.account_links WHERE source_type <> 'seed'"
@@ -795,11 +827,13 @@ def test_account_bindings_rejects_empty_value(db: Database, bad_value: str) -> N
     with pytest.raises(ValueError, match="empty value"):
         svc.import_file(
             _STANDARD_CSV,
-            new_account="WF Checking",
+            ImportRequest(
+                new_account="WF Checking",
+                confirm=True,
+                account_bindings={"wf-checking": bad_value},
+            ),
             refresh=False,
-            confirm=True,
             actor_kind="human",
-            account_bindings={"wf-checking": bad_value},
         )
     n = db.execute(
         "SELECT COUNT(*) FROM app.account_links WHERE source_type <> 'seed'"
@@ -823,11 +857,13 @@ def test_a_binding_to_an_unknown_account_id_loads_nothing(db: Database) -> None:
     with pytest.raises(UserError, match="No account matches") as refused:
         svc.import_file(
             _STANDARD_CSV,
-            account_label="WF Checking",
+            ImportRequest(
+                account_label="WF Checking",
+                confirm=True,
+                account_bindings={"wf-checking": "wf_existng01"},
+            ),
             refresh=False,
-            confirm=True,
             actor_kind="human",
-            account_bindings={"wf-checking": "wf_existng01"},
         )
     assert "wf_existng01" in (refused.value.hint or "")
     n = db.execute(
@@ -845,10 +881,9 @@ def test_a_pin_naming_no_account_loads_nothing(db: Database) -> None:
     with pytest.raises(UserError, match="No account matches") as refused:
         ImportService(db).import_file(
             _STANDARD_CSV,
+            ImportRequest(confirm=True, account="999900001111"),
             refresh=False,
-            confirm=True,
             actor_kind="human",
-            account="999900001111",
         )
 
     assert "999900001111" not in str(refused.value)
@@ -877,7 +912,10 @@ def test_an_id_only_the_ledger_shows_is_not_an_account(
     )
     with pytest.raises(UserError, match="No account matches") as refused:
         ImportService(db).import_file(
-            _STANDARD_CSV, refresh=False, confirm=True, actor_kind="human", **named
+            _STANDARD_CSV,
+            ImportRequest(confirm=True, **named),
+            refresh=False,
+            actor_kind="human",
         )
 
     assert "999900001111" not in str(refused.value)
@@ -904,11 +942,13 @@ def test_a_binding_that_misspells_new_is_refused(db: Database, near_miss: str) -
     with pytest.raises(ValueError, match='exactly "new"'):
         svc.import_file(
             _STANDARD_CSV,
-            account_label="WF Checking",
+            ImportRequest(
+                account_label="WF Checking",
+                confirm=True,
+                account_bindings={"wf-checking": near_miss},
+            ),
             refresh=False,
-            confirm=True,
             actor_kind="human",
-            account_bindings={"wf-checking": near_miss},
         )
     n = db.execute(
         "SELECT COUNT(*) FROM app.account_links WHERE source_type <> 'seed'"
@@ -932,12 +972,14 @@ def test_metadata_not_captured_for_an_adopted_account(
     _seed_existing_account(db, account_id="wf_existing01", account_name="WF Checking")
     ImportService(db).import_file(
         _STANDARD_CSV,
-        account_label="WF Checking",
+        ImportRequest(
+            account_label="WF Checking",
+            confirm=True,
+            account_bindings={"wf-checking": "wf_existing01"},
+            account_metadata={"wf-checking": {"account_name": "Renamed"}},
+        ),
         refresh=False,
-        confirm=True,
         actor_kind="human",
-        account_bindings={"wf-checking": "wf_existing01"},
-        account_metadata={"wf-checking": {"account_name": "Renamed"}},
     )
     n = db.execute("SELECT COUNT(*) FROM app.account_settings").fetchone()
     assert n is not None and n[0] == 0
@@ -952,7 +994,6 @@ def test_pending_gauge_counts_distinct_provisionals(
     from moneybin.repositories.account_link_decisions_repo import (
         AccountLinkDecisionsRepo,
     )
-    from moneybin.services.account_resolver import refresh_account_link_pending_gauge
 
     # One provisional with two candidate decisions (two weak signals).
     repo = AccountLinkDecisionsRepo(db)
@@ -967,7 +1008,7 @@ def test_pending_gauge_counts_distinct_provisionals(
             actor="system",
             match_reason="name",
         )
-    refresh_account_link_pending_gauge(db)
+    repo.refresh_pending_gauge()
     # Two decision rows, but one provisional → one review item.
     gauge = REGISTRY.get_sample_value("moneybin_account_link_review_pending")
     assert gauge == 1.0
@@ -1024,9 +1065,8 @@ def test_the_gate_surfaces_ledger_evidence_without_a_constant_confidence_score(
     with pytest.raises(ImportConfirmationRequiredError) as exc:
         ImportService(db).import_file(
             _STANDARD_CSV,
-            account_label="WF Checking",
+            ImportRequest(account_label="WF Checking", confirm=True),
             refresh=False,
-            confirm=True,
             actor_kind="human",
         )
     candidates = [
@@ -1066,7 +1106,10 @@ def test_account_gate_counts_a_proposed_confirmation_on_every_channel(
     before = REGISTRY.get_sample_value("moneybin_import_confirmations_total", labels)
     with pytest.raises(ImportConfirmationRequiredError):
         ImportService(db).import_file(
-            fixture, refresh=False, confirm=True, actor_kind="human", **import_kwargs
+            fixture,
+            ImportRequest(confirm=True, **import_kwargs),
+            refresh=False,
+            actor_kind="human",
         )
     after = REGISTRY.get_sample_value("moneybin_import_confirmations_total", labels)
     assert after == (before or 0.0) + 1
@@ -1137,7 +1180,10 @@ def test_tabular_and_ofx_gates_surface_ledger_overlap_evidence(
 
     with pytest.raises(ImportConfirmationRequiredError) as exc:
         ImportService(db).import_file(
-            fixture, refresh=False, confirm=True, actor_kind="human", **import_kwargs
+            fixture,
+            ImportRequest(confirm=True, **import_kwargs),
+            refresh=False,
+            actor_kind="human",
         )
 
     [proposal] = exc.value.outcome.account_proposals
@@ -1171,7 +1217,7 @@ def test_multi_account_ofx_scopes_overlap_to_its_own_account(
 
     with pytest.raises(ImportConfirmationRequiredError) as exc:
         ImportService(db).import_file(
-            ofx, refresh=False, confirm=True, actor_kind="human"
+            ofx, ImportRequest(confirm=True), refresh=False, actor_kind="human"
         )
 
     [checking_proposal] = [
@@ -1243,7 +1289,7 @@ def test_gate_leaves_overlap_unmeasured_when_the_file_has_no_transactions(
 
     with pytest.raises(ImportConfirmationRequiredError) as exc:
         ImportService(db).import_file(
-            ofx, refresh=False, confirm=True, actor_kind="human"
+            ofx, ImportRequest(confirm=True), refresh=False, actor_kind="human"
         )
 
     [proposal] = exc.value.outcome.account_proposals
@@ -1265,8 +1311,8 @@ def test_bare_single_account_surfaces_account_confirmation(
     with pytest.raises(ImportConfirmationRequiredError) as exc:
         svc.import_file(
             _STANDARD_CSV,
+            ImportRequest(confirm=True),
             refresh=False,
-            confirm=True,
             actor_kind="human",
         )
     outcome = exc.value.outcome
@@ -1298,7 +1344,12 @@ def test_bare_single_account_surfaces_fallback_candidates(
     )
     svc = ImportService(db)
     with pytest.raises(ImportConfirmationRequiredError) as exc:
-        svc.import_file(_STANDARD_CSV, refresh=False, confirm=True, actor_kind="human")
+        svc.import_file(
+            _STANDARD_CSV,
+            ImportRequest(confirm=True),
+            refresh=False,
+            actor_kind="human",
+        )
     proposal = exc.value.outcome.account_proposals[0]
     cand_ids = [c["account_id"] for c in proposal["candidates"]]
     assert cand_ids == ["acct_existing1"], proposal
@@ -1312,14 +1363,18 @@ def test_bare_single_account_binding_new_mints_and_loads(
     create_core_tables(db)
     svc = ImportService(db)
     with pytest.raises(ImportConfirmationRequiredError) as exc:
-        svc.import_file(_STANDARD_CSV, refresh=False, confirm=True, actor_kind="human")
+        svc.import_file(
+            _STANDARD_CSV,
+            ImportRequest(confirm=True),
+            refresh=False,
+            actor_kind="human",
+        )
     key = exc.value.outcome.account_proposals[0]["source_account_key"]
     result = svc.import_file(
         _STANDARD_CSV,
+        ImportRequest(confirm=True, account_bindings={key: "new"}),
         refresh=False,
-        confirm=True,
         actor_kind="human",
-        account_bindings={key: "new"},
     )
     assert result.transactions > 0
     row = db.execute(
@@ -1341,14 +1396,18 @@ def test_bare_single_account_binding_adopts_existing_and_loads(
     _seed_existing_account(db, account_id="acct_chosen01", account_name="Chosen")
     svc = ImportService(db)
     with pytest.raises(ImportConfirmationRequiredError) as exc:
-        svc.import_file(_STANDARD_CSV, refresh=False, confirm=True, actor_kind="human")
+        svc.import_file(
+            _STANDARD_CSV,
+            ImportRequest(confirm=True),
+            refresh=False,
+            actor_kind="human",
+        )
     key = exc.value.outcome.account_proposals[0]["source_account_key"]
     result = svc.import_file(
         _STANDARD_CSV,
+        ImportRequest(confirm=True, account_bindings={key: "acct_chosen01"}),
         refresh=False,
-        confirm=True,
         actor_kind="human",
-        account_bindings={key: "acct_chosen01"},
     )
     assert result.transactions > 0
     row = db.execute(
@@ -1371,8 +1430,8 @@ def test_bare_single_account_surfaces_for_agent_too(
     with pytest.raises(ImportConfirmationRequiredError) as exc:
         svc.import_file(
             _STANDARD_CSV,
+            ImportRequest(confirm=True),
             refresh=False,
-            confirm=True,
             actor_kind="agent",
         )
     assert exc.value.outcome.reason == "account_confirmation"
@@ -1405,10 +1464,14 @@ def test_same_stem_different_content_do_not_merge(db: Database, tmp_path: Path) 
     file_b.write_text("Date,Description,Amount\n2026-02-02,BANK B GROCERY,-9.99\n")
 
     with pytest.raises(ImportConfirmationRequiredError) as exc_a:
-        svc.import_file(file_a, refresh=False, confirm=True, actor_kind="human")
+        svc.import_file(
+            file_a, ImportRequest(confirm=True), refresh=False, actor_kind="human"
+        )
     key_a = exc_a.value.outcome.account_proposals[0]["source_account_key"]
     with pytest.raises(ImportConfirmationRequiredError) as exc_b:
-        svc.import_file(file_b, refresh=False, confirm=True, actor_kind="human")
+        svc.import_file(
+            file_b, ImportRequest(confirm=True), refresh=False, actor_kind="human"
+        )
     key_b = exc_b.value.outcome.account_proposals[0]["source_account_key"]
 
     assert key_a.startswith("statement-")
@@ -1417,17 +1480,15 @@ def test_same_stem_different_content_do_not_merge(db: Database, tmp_path: Path) 
 
     res_a = svc.import_file(
         file_a,
+        ImportRequest(confirm=True, account_bindings={key_a: "new"}),
         refresh=False,
-        confirm=True,
         actor_kind="human",
-        account_bindings={key_a: "new"},
     )
     res_b = svc.import_file(
         file_b,
+        ImportRequest(confirm=True, account_bindings={key_b: "new"}),
         refresh=False,
-        confirm=True,
         actor_kind="human",
-        account_bindings={key_b: "new"},
     )
     assert res_a.transactions > 0 and res_b.transactions > 0
     acct_a = db.execute(
@@ -1455,14 +1516,18 @@ def test_exact_same_file_reimport_adopts_without_reprompt(
     svc = ImportService(db)
 
     with pytest.raises(ImportConfirmationRequiredError) as exc:
-        svc.import_file(_STANDARD_CSV, refresh=False, confirm=True, actor_kind="human")
+        svc.import_file(
+            _STANDARD_CSV,
+            ImportRequest(confirm=True),
+            refresh=False,
+            actor_kind="human",
+        )
     key = exc.value.outcome.account_proposals[0]["source_account_key"]
     first = svc.import_file(
         _STANDARD_CSV,
+        ImportRequest(confirm=True, account_bindings={key: "new"}),
         refresh=False,
-        confirm=True,
         actor_kind="human",
-        account_bindings={key: "new"},
     )
     assert first.transactions > 0
     acct = db.execute(
@@ -1475,7 +1540,10 @@ def test_exact_same_file_reimport_adopts_without_reprompt(
 
     # Re-import the exact same file UNBOUND → must NOT raise; adopts acct_id.
     svc.import_file(
-        _STANDARD_CSV, refresh=False, force=True, confirm=True, actor_kind="human"
+        _STANDARD_CSV,
+        ImportRequest(force=True, confirm=True),
+        refresh=False,
+        actor_kind="human",
     )
 
     rows = db.execute(
@@ -1509,7 +1577,12 @@ def test_the_gate_writes_no_link_until_the_binding_answers_it(
     svc = ImportService(db)
 
     with pytest.raises(ImportConfirmationRequiredError) as exc:
-        svc.import_file(_STANDARD_CSV, refresh=False, confirm=True, actor_kind="human")
+        svc.import_file(
+            _STANDARD_CSV,
+            ImportRequest(confirm=True),
+            refresh=False,
+            actor_kind="human",
+        )
     key = exc.value.outcome.account_proposals[0]["source_account_key"]
 
     def _accepted_native() -> list[tuple[str, ...]]:
@@ -1525,10 +1598,9 @@ def test_the_gate_writes_no_link_until_the_binding_answers_it(
 
     svc.import_file(
         _STANDARD_CSV,
+        ImportRequest(confirm=True, account_bindings={key: "new"}),
         refresh=False,
-        confirm=True,
         actor_kind="human",
-        account_bindings={key: "new"},
     )
 
     written = _accepted_native()
@@ -1550,10 +1622,11 @@ def test_bare_single_account_mistyped_binding_raises(
     with pytest.raises(ValueError, match="unknown source key"):
         svc.import_file(
             _STANDARD_CSV,
+            ImportRequest(
+                confirm=True, account_bindings={"definitely-not-the-content-key": "new"}
+            ),
             refresh=False,
-            confirm=True,
             actor_kind="human",
-            account_bindings={"definitely-not-the-content-key": "new"},
         )
 
 
@@ -1621,7 +1694,9 @@ def test_ofx_import_gates_before_raw_ingest(
     _seed_twin(db, _OFX_TWIN)
     svc = ImportService(db)
     with pytest.raises(ImportConfirmationRequiredError) as exc:
-        svc.import_file(_MINIMAL_OFX, refresh=False, confirm=True, actor_kind="human")
+        svc.import_file(
+            _MINIMAL_OFX, ImportRequest(confirm=True), refresh=False, actor_kind="human"
+        )
     outcome = exc.value.outcome
     assert outcome.reason == "account_confirmation"
     assert outcome.channel == "ofx"
@@ -1649,15 +1724,16 @@ def test_ofx_binding_new_mints_and_loads(
     _seed_twin(db, _OFX_TWIN)
     svc = ImportService(db)
     with pytest.raises(ImportConfirmationRequiredError) as exc:
-        svc.import_file(_MINIMAL_OFX, refresh=False, confirm=True, actor_kind="human")
+        svc.import_file(
+            _MINIMAL_OFX, ImportRequest(confirm=True), refresh=False, actor_kind="human"
+        )
     key = exc.value.outcome.account_proposals[0]["source_account_key"]
 
     result = svc.import_file(
         _MINIMAL_OFX,
+        ImportRequest(confirm=True, account_bindings={key: "new"}),
         refresh=False,
-        confirm=True,
         actor_kind="human",
-        account_bindings={key: "new"},
     )
     assert result.transactions == 2
     row = db.execute(
@@ -1682,19 +1758,23 @@ def test_ofx_reimport_does_not_re_ask(
     _seed_twin(db, _OFX_TWIN)
     svc = ImportService(db)
     with pytest.raises(ImportConfirmationRequiredError) as exc:
-        svc.import_file(_MINIMAL_OFX, refresh=False, confirm=True, actor_kind="human")
+        svc.import_file(
+            _MINIMAL_OFX, ImportRequest(confirm=True), refresh=False, actor_kind="human"
+        )
     key = exc.value.outcome.account_proposals[0]["source_account_key"]
     svc.import_file(
         _MINIMAL_OFX,
+        ImportRequest(confirm=True, account_bindings={key: "new"}),
         refresh=False,
-        confirm=True,
         actor_kind="human",
-        account_bindings={key: "new"},
     )
     # Same file again (force, since re-import detection is a separate mechanism):
     # no second confirm, because the identity is already bound.
     result = svc.import_file(
-        _MINIMAL_OFX, refresh=False, confirm=True, actor_kind="human", force=True
+        _MINIMAL_OFX,
+        ImportRequest(confirm=True, force=True),
+        refresh=False,
+        actor_kind="human",
     )
     assert result.transactions == 2
 
@@ -1735,25 +1815,25 @@ def test_an_ofx_binding_that_contradicts_a_remembered_link_loads_nothing(
     twin = _seed_twin(db, _OFX_TWIN)
     svc = ImportService(db)
     with pytest.raises(ImportConfirmationRequiredError) as exc:
-        svc.import_file(_MINIMAL_OFX, refresh=False, confirm=True, actor_kind="human")
+        svc.import_file(
+            _MINIMAL_OFX, ImportRequest(confirm=True), refresh=False, actor_kind="human"
+        )
     key = exc.value.outcome.account_proposals[0]["source_account_key"]
     # Answer "new": the <ACCTID> is now remembered against a freshly minted
     # account, which is what the next binding will contradict.
     svc.import_file(
         _MINIMAL_OFX,
+        ImportRequest(confirm=True, account_bindings={key: "new"}),
         refresh=False,
-        confirm=True,
         actor_kind="human",
-        account_bindings={key: "new"},
     )
 
     with pytest.raises(ValueError, match="already accepted"):
         svc.import_file(
             _second_ofx_statement(tmp_path),
+            ImportRequest(confirm=True, account_bindings={key: twin}),
             refresh=False,
-            confirm=True,
             actor_kind="human",
-            account_bindings={key: twin},
         )
 
     # The refusal costs nothing downstream: the first import's two rows are all
@@ -1823,17 +1903,17 @@ def test_a_positional_ref_answers_the_gate_on_every_channel(
     path = make_file(tmp_path)
 
     with pytest.raises(ImportConfirmationRequiredError) as exc:
-        svc.import_file(path, refresh=False, confirm=True, **import_kwargs)
+        svc.import_file(
+            path, ImportRequest(confirm=True, **import_kwargs), refresh=False
+        )
     proposal = exc.value.outcome.account_proposals[0]
     assert proposal["proposal_ref"] == "@0", proposal
 
     # Answering by the ref alone — never naming source_account_key — loads.
     svc.import_file(
         path,
+        ImportRequest(confirm=True, account_bindings={"@0": "new"}, **import_kwargs),
         refresh=False,
-        confirm=True,
-        account_bindings={"@0": "new"},
-        **import_kwargs,
     )
     linked = db.execute(
         "SELECT COUNT(*) FROM app.account_links WHERE ref_kind = 'source_native'"
@@ -1878,7 +1958,7 @@ def test_a_file_whose_account_names_derive_one_key_is_refused(
     path = _csv_naming_accounts(tmp_path, "Checking", first, second)
 
     with pytest.raises(UserError) as refused:
-        ImportService(db).import_file(path, refresh=False, confirm=True)
+        ImportService(db).import_file(path, ImportRequest(confirm=True), refresh=False)
 
     assert refused.value.code == error_codes.IMPORT_ACCOUNT_NAMES_COLLIDE
     assert first not in refused.value.message
@@ -1897,7 +1977,7 @@ def test_a_colliding_account_name_holding_a_number_is_not_repeated(
     path = _csv_naming_accounts(tmp_path, "Savings 99887766!", "Savings 99887766?")
 
     with pytest.raises(UserError) as refused:
-        ImportService(db).import_file(path, refresh=False, confirm=True)
+        ImportService(db).import_file(path, ImportRequest(confirm=True), refresh=False)
 
     assert "99887766" not in f"{refused.value.message} {refused.value.hint}"
 
@@ -1908,7 +1988,7 @@ def test_one_account_name_in_two_letter_cases_is_still_one_account(
     """Case and spacing are how one name gets typed twice, not two accounts."""
     path = _csv_naming_accounts(tmp_path, "Savings", "SAVINGS", "Savings ")
 
-    ImportService(db).import_file(path, refresh=False, confirm=True)
+    ImportService(db).import_file(path, ImportRequest(confirm=True), refresh=False)
 
     accounts = db.execute("SELECT account_id FROM raw.tabular_accounts").fetchall()
     assert accounts == [("savings",)]
@@ -1933,15 +2013,14 @@ def test_the_ref_indexes_the_files_accounts_in_order(
     svc = ImportService(db)
     csv_path = _two_account_csv(tmp_path)
     with pytest.raises(ImportConfirmationRequiredError) as first:
-        svc.import_file(csv_path, refresh=False, confirm=True)
+        svc.import_file(csv_path, ImportRequest(confirm=True), refresh=False)
     refs = [p["proposal_ref"] for p in first.value.outcome.account_proposals]
     assert refs == ["@0", "@1"], refs
 
     svc.import_file(
         csv_path,
+        ImportRequest(confirm=True, account_bindings={"@0": "new", "@1": "new"}),
         refresh=False,
-        confirm=True,
-        account_bindings={"@0": "new", "@1": "new"},
     )
     names = {
         r[0]
@@ -1974,20 +2053,22 @@ def test_account_metadata_refuses_one_account_named_by_both_referents(
     svc = ImportService(db)
     csv_path = _two_account_csv(tmp_path)
     with pytest.raises(ImportConfirmationRequiredError) as gate:
-        svc.import_file(csv_path, refresh=False, confirm=True)
+        svc.import_file(csv_path, ImportRequest(confirm=True), refresh=False)
     first = gate.value.outcome.account_proposals[0]
     ref, key = str(first["proposal_ref"]), str(first["source_account_key"])
 
     with pytest.raises(ValueError, match="names the same account twice"):
         svc.import_file(
             csv_path,
+            ImportRequest(
+                confirm=True,
+                account_bindings={"@0": "new", "@1": "new"},
+                account_metadata={
+                    ref: {"account_name": "By ref"},
+                    key: {"account_name": "By source key"},
+                },
+            ),
             refresh=False,
-            confirm=True,
-            account_bindings={"@0": "new", "@1": "new"},
-            account_metadata={
-                ref: {"account_name": "By ref"},
-                key: {"account_name": "By source key"},
-            },
         )
 
 
@@ -2013,7 +2094,9 @@ def test_the_answering_helper_refuses_to_answer_a_real_identity_question(
     svc = ImportService(db)
 
     with pytest.raises(ImportConfirmationRequiredError) as exc:
-        import_answering_gate(svc, _MINIMAL_OFX, refresh=False, confirm=True)
+        import_answering_gate(
+            svc, _MINIMAL_OFX, ImportRequest(confirm=True), refresh=False
+        )
 
     outcome = exc.value.outcome
     assert outcome.reason == "account_confirmation"
@@ -2046,10 +2129,7 @@ def test_the_contradiction_refusal_names_the_parameter_the_caller_used(
     january = tmp_path / "export.csv"
     january.write_text("Date,Description,Amount\n2026-01-15,Coffee,-12.50\n")
     svc.import_file(
-        january,
-        refresh=False,
-        confirm=True,
-        account="acct_other01",
+        january, ImportRequest(confirm=True, account="acct_other01"), refresh=False
     )
 
     copy = tmp_path / "copy" / "export.csv"
@@ -2058,10 +2138,8 @@ def test_the_contradiction_refusal_names_the_parameter_the_caller_used(
     with pytest.raises(ValueError, match="^account binds") as exc:
         svc.import_file(
             copy,
+            ImportRequest(force=True, confirm=True, account="acct_pinned01"),
             refresh=False,
-            force=True,
-            confirm=True,
-            account="acct_pinned01",
         )
 
     # The refusal still says what to do; only the misattribution is gone.
@@ -2075,11 +2153,13 @@ def test_a_raw_source_key_still_binds(db: Database) -> None:
     _seed_twin(db, _OFX_TWIN)
     svc = ImportService(db)
     with pytest.raises(ImportConfirmationRequiredError) as exc:
-        svc.import_file(_MINIMAL_OFX, refresh=False, confirm=True)
+        svc.import_file(_MINIMAL_OFX, ImportRequest(confirm=True), refresh=False)
     key = exc.value.outcome.account_proposals[0]["source_account_key"]
 
     svc.import_file(
-        _MINIMAL_OFX, refresh=False, confirm=True, account_bindings={key: "new"}
+        _MINIMAL_OFX,
+        ImportRequest(confirm=True, account_bindings={key: "new"}),
+        refresh=False,
     )
     linked = db.execute(
         "SELECT COUNT(*) FROM app.account_links "
@@ -2129,10 +2209,9 @@ def test_the_unknown_key_refusal_never_names_the_institutions_account_number(
     with pytest.raises(ValueError) as excinfo:
         ImportService(db).import_file(
             path,
+            ImportRequest(confirm=True, account_bindings={"typo-key": "new"}),
             refresh=False,
-            confirm=True,
             actor_kind="human",
-            account_bindings={"typo-key": "new"},
         )
 
     message = str(excinfo.value)
@@ -2160,10 +2239,9 @@ def test_a_source_key_spelled_like_another_accounts_ref_is_refused(
     with pytest.raises(ValueError, match="@1"):
         svc.import_file(
             _ofx_with_acctids(tmp_path, "@1", "2222"),
+            ImportRequest(confirm=True, account_bindings={"@1": "new"}),
             refresh=False,
-            confirm=True,
             actor_kind="human",
-            account_bindings={"@1": "new"},
         )
     # Refused before begin_import, like every other binding rejection.
     for table in ("raw.ofx_transactions", "app.account_links", "app.import_log"):
@@ -2183,10 +2261,9 @@ def test_a_source_key_that_matches_its_own_ref_still_binds(
     svc = ImportService(db)
     svc.import_file(
         _ofx_with_acctids(tmp_path, "@0"),
+        ImportRequest(confirm=True, account_bindings={"@0": "new"}),
         refresh=False,
-        confirm=True,
         actor_kind="human",
-        account_bindings={"@0": "new"},
     )
     linked = db.execute(
         "SELECT account_id FROM app.account_links WHERE ref_kind = 'source_native' "
@@ -2214,11 +2291,13 @@ def test_a_binding_to_an_account_minted_before_any_refresh_is_accepted(
     svc = ImportService(db)
     svc.import_file(
         _STANDARD_CSV,
-        account_label="WF Checking",
+        ImportRequest(
+            account_label="WF Checking",
+            confirm=True,
+            account_bindings={"wf-checking": "new"},
+        ),
         refresh=False,
-        confirm=True,
         actor_kind="human",
-        account_bindings={"wf-checking": "new"},
     )
     row = db.execute(
         "SELECT account_id FROM app.account_links WHERE ref_kind = 'source_native' "
@@ -2233,10 +2312,9 @@ def test_a_binding_to_an_account_minted_before_any_refresh_is_accepted(
 
     svc.import_file(
         _ofx_with_acctids(tmp_path, "9999"),
+        ImportRequest(confirm=True, account_bindings={"9999": minted}),
         refresh=False,
-        confirm=True,
         actor_kind="human",
-        account_bindings={"9999": minted},
     )
     adopted = db.execute(
         "SELECT account_id FROM app.account_links WHERE ref_kind = 'source_native' "
@@ -2277,11 +2355,11 @@ def test_a_mistyped_source_key_is_refused_on_every_channel(
     ):
         svc.import_file(
             path,
+            ImportRequest(
+                confirm=True, account_bindings={"typo-key": "new"}, **import_kwargs
+            ),
             refresh=False,
-            confirm=True,
             actor_kind="human",
-            account_bindings={"typo-key": "new"},
-            **import_kwargs,
         )
     n = db.execute(
         "SELECT COUNT(*) FROM app.account_links WHERE source_type <> 'seed'"
@@ -2316,10 +2394,9 @@ def test_a_mint_is_reported_on_every_channel(
     create_core_tables(db)
     result = ImportService(db).import_file(
         make_file(tmp_path),
+        ImportRequest(confirm=True, **import_kwargs),
         refresh=False,
-        confirm=True,
         actor_kind="human",
-        **import_kwargs,
     )
     bound = {
         r[0]
@@ -2342,12 +2419,14 @@ def test_a_reimport_reports_no_new_account(db: Database) -> None:
     """
     create_core_tables(db)
     svc = ImportService(db)
-    first = svc.import_file(_MINIMAL_OFX, refresh=False, confirm=True)
+    first = svc.import_file(_MINIMAL_OFX, ImportRequest(confirm=True), refresh=False)
     assert len(first.accounts_created) == 1
 
     # force=True because re-import detection is a separate mechanism; the point
     # here is that the second resolve adopts via source_native and mints nothing.
-    again = svc.import_file(_MINIMAL_OFX, refresh=False, confirm=True, force=True)
+    again = svc.import_file(
+        _MINIMAL_OFX, ImportRequest(confirm=True, force=True), refresh=False
+    )
     assert again.accounts_created == ()
 
 
@@ -2387,10 +2466,9 @@ def test_an_account_signal_the_channel_cannot_honor_is_refused(
     with pytest.raises(UserError, match="account_bindings"):
         ImportService(db).import_file(
             make_file(tmp_path),
+            ImportRequest(confirm=True, **signal),
             refresh=False,
-            confirm=True,
             actor_kind="human",
-            **signal,
         )
     n = db.execute(
         "SELECT COUNT(*) FROM app.account_links WHERE source_type <> 'seed'"
@@ -2407,10 +2485,12 @@ def test_the_channel_that_honors_a_signal_still_takes_it(db: Database) -> None:
     create_core_tables(db)
     result = ImportService(db).import_file(
         _STANDARD_CSV,
-        new_account="WF Checking",
-        account_metadata={"wf-checking": {"last_four": "1212"}},
+        ImportRequest(
+            new_account="WF Checking",
+            account_metadata={"wf-checking": {"last_four": "1212"}},
+            confirm=True,
+        ),
         refresh=False,
-        confirm=True,
         actor_kind="human",
     )
     assert result.transactions > 0
@@ -2426,7 +2506,9 @@ def test_an_out_of_range_ref_is_refused(db: Database) -> None:
     create_core_tables(db)
     with pytest.raises(ValueError, match="unknown source key") as raised:
         ImportService(db).import_file(
-            _MINIMAL_OFX, refresh=False, confirm=True, account_bindings={"@7": "new"}
+            _MINIMAL_OFX,
+            ImportRequest(confirm=True, account_bindings={"@7": "new"}),
+            refresh=False,
         )
     assert "@7" in str(getattr(raised.value, "hint", ""))
 
@@ -2443,15 +2525,16 @@ def test_a_ref_and_a_raw_key_disagreeing_on_one_account_is_refused(
     _seed_existing_account(db, account_id="acct-other", account_name="Other")
     svc = ImportService(db)
     with pytest.raises(ImportConfirmationRequiredError) as exc:
-        svc.import_file(_MINIMAL_OFX, refresh=False, confirm=True)
+        svc.import_file(_MINIMAL_OFX, ImportRequest(confirm=True), refresh=False)
     key = exc.value.outcome.account_proposals[0]["source_account_key"]
 
     with pytest.raises(ValueError, match="conflicting") as refused:
         svc.import_file(
             _MINIMAL_OFX,
+            ImportRequest(
+                confirm=True, account_bindings={key: "new", "@0": "acct-other"}
+            ),
             refresh=False,
-            confirm=True,
-            account_bindings={key: "new", "@0": "acct-other"},
         )
     # Named by position: the key is an account number and the value may be one.
     assert "@0" in str(refused.value)
@@ -2479,11 +2562,13 @@ def test_a_binding_may_not_contradict_an_explicit_account_id(
     with pytest.raises(ValueError, match="name different accounts") as refused:
         svc.import_file(
             _STANDARD_CSV,
+            ImportRequest(
+                confirm=True,
+                account="acct_pinned01",
+                account_bindings={"@0": "acct_other02"},
+            ),
             refresh=False,
-            confirm=True,
             actor_kind="human",
-            account="acct_pinned01",
-            account_bindings={"@0": "acct_other02"},
         )
     assert "acct_pinned01" not in str(refused.value)
     assert "acct_other02" not in str(refused.value)
@@ -2500,11 +2585,13 @@ def test_restating_the_pin_as_a_binding_is_not_a_conflict(db: Database) -> None:
     svc = ImportService(db)
     result = svc.import_file(
         _STANDARD_CSV,
+        ImportRequest(
+            confirm=True,
+            account="acct_pinned01",
+            account_bindings={"@0": "acct_pinned01"},
+        ),
         refresh=False,
-        confirm=True,
         actor_kind="human",
-        account="acct_pinned01",
-        account_bindings={"@0": "acct_pinned01"},
     )
     assert result.transactions > 0
 
@@ -2565,7 +2652,7 @@ def test_one_account_split_across_statements_asks_once(
     )
 
     with pytest.raises(ImportConfirmationRequiredError) as exc:
-        ImportService(db).import_file(split, refresh=False, confirm=True)
+        ImportService(db).import_file(split, ImportRequest(confirm=True), refresh=False)
 
     assert len(exc.value.outcome.account_proposals) == 1
 
@@ -2623,14 +2710,16 @@ def test_an_import_takes_an_id_a_name_or_a_handle(
     _seed_existing_account(db, account_id="acct_a", account_name="Joint Checking")
     svc = ImportService(db)
     if how == "account":
-        svc.import_file(_STANDARD_CSV, account=reference, refresh=False, confirm=True)
+        svc.import_file(
+            _STANDARD_CSV, ImportRequest(account=reference, confirm=True), refresh=False
+        )
     else:
         svc.import_file(
             _STANDARD_CSV,
-            new_account="Card",
-            account_bindings={"@0": reference},
+            ImportRequest(
+                new_account="Card", account_bindings={"@0": reference}, confirm=True
+            ),
             refresh=False,
-            confirm=True,
         )
     links = db.execute(
         "SELECT DISTINCT account_id FROM app.account_links WHERE status = 'accepted'"
@@ -2642,7 +2731,9 @@ def test_a_new_account_cannot_take_an_existing_accounts_name(db: Database) -> No
     _seed_existing_account(db, account_id="acct_a", account_name="Joint Checking")
     with pytest.raises(UserError, match="already an account") as refused:
         ImportService(db).import_file(
-            _STANDARD_CSV, new_account="joint checking", refresh=False, confirm=True
+            _STANDARD_CSV,
+            ImportRequest(new_account="joint checking", confirm=True),
+            refresh=False,
         )
     assert "--account" in (refused.value.hint or "")
     count = db.execute(
@@ -2656,10 +2747,8 @@ def test_account_and_new_account_together_are_refused(db: Database) -> None:
     with pytest.raises(UserError):
         ImportService(db).import_file(
             _STANDARD_CSV,
-            account="joint-checking",
-            new_account="Card",
+            ImportRequest(account="joint-checking", new_account="Card", confirm=True),
             refresh=False,
-            confirm=True,
         )
 
 
@@ -2671,7 +2760,9 @@ def test_next_months_file_for_a_named_account_does_not_repeat_transactions(
     text = _STANDARD_CSV.read_text(encoding="utf-8")
     svc = ImportService(db)
     svc.import_file(
-        _STANDARD_CSV, new_account="WF Checking", refresh=False, confirm=True
+        _STANDARD_CSV,
+        ImportRequest(new_account="WF Checking", confirm=True),
+        refresh=False,
     )
     query = "SELECT COUNT(DISTINCT transaction_id) FROM raw.tabular_transactions"
     before = db.execute(query).fetchone()
@@ -2681,7 +2772,9 @@ def test_next_months_file_for_a_named_account_does_not_repeat_transactions(
         text.rstrip("\n") + "\n" + text.rstrip("\n").splitlines()[-1] + "\n"
     )
 
-    svc.import_file(longer, account="wf-checking", refresh=False, confirm=True)
+    svc.import_file(
+        longer, ImportRequest(account="wf-checking", confirm=True), refresh=False
+    )
 
     after = db.execute(query).fetchone()
     assert before is not None and after is not None

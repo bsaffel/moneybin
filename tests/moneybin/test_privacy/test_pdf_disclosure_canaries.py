@@ -328,7 +328,8 @@ def test_cli_entry_points_are_content_free(
 
     # `files` is the human path: it fails the statement without disclosing, so
     # the sweep pins its logs/audit/errors, not the escalation branch.
-    assert result.exit_code == (1 if argv[0] == "files" else 0), result.output
+    # Nothing was read on either path: needs_help.
+    assert result.exit_code == 1, result.output
     if argv[0] == "files" and "json" in argv:
         [row] = json.loads(result.stdout)["data"]["files"]
         assert row["error_code"] == error_codes.IMPORT_PDF_NEEDS_HELP

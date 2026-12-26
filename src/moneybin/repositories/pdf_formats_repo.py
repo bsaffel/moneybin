@@ -24,47 +24,6 @@ from moneybin.repositories.base import BaseRepo
 from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import PDF_FORMATS
 
-_PDF_FORMATS_COLUMNS = (
-    "name",
-    "institution_name",
-    "document_kind",
-    "layout_fingerprint",
-    "front_end",
-    "extraction_recipe",
-    "routing",
-    "field_mapping",
-    "seed_alias",
-    "sign_convention",
-    "date_format",
-    "number_format",
-    "source",
-    "version",
-    "times_used",
-    "last_used_at",
-    "created_at",
-    "updated_at",
-)
-
-# Columns stored as JSON-encoded text in DuckDB's JSON type. Reads decode them to
-# Python objects so the audit before/after payload carries nested JSON rather than
-# a doubly-encoded string.
-_JSON_COLUMNS = frozenset({
-    "layout_fingerprint",
-    "extraction_recipe",
-    "field_mapping",
-})
-
-
-def _decode_row(row: tuple[Any, ...]) -> dict[str, Any]:
-    """Map a fetched row to a column → value dict, decoding JSON columns."""
-    out: dict[str, Any] = {}
-    for col, val in zip(_PDF_FORMATS_COLUMNS, row, strict=True):
-        if col in _JSON_COLUMNS and isinstance(val, str):
-            out[col] = json.loads(val)
-        else:
-            out[col] = val
-    return out
-
 
 @dataclass
 class PdfFormat:
@@ -135,15 +94,31 @@ class PdfFormatsRepo(BaseRepo):
 
     table_ref = PDF_FORMATS
     pk_columns = ("name",)
-
-    def _fetch_row(self, name: str) -> dict[str, Any] | None:
-        return self._fetch_one(
-            PDF_FORMATS,
-            _PDF_FORMATS_COLUMNS,
-            "name",
-            name,
-            decode=_decode_row,
-        )
+    columns = (
+        "name",
+        "institution_name",
+        "document_kind",
+        "layout_fingerprint",
+        "front_end",
+        "extraction_recipe",
+        "routing",
+        "field_mapping",
+        "seed_alias",
+        "sign_convention",
+        "date_format",
+        "number_format",
+        "source",
+        "version",
+        "times_used",
+        "last_used_at",
+        "created_at",
+        "updated_at",
+    )
+    json_columns = frozenset({
+        "layout_fingerprint",
+        "extraction_recipe",
+        "field_mapping",
+    })
 
     def save_new(
         self,
@@ -172,7 +147,7 @@ class PdfFormatsRepo(BaseRepo):
         exists (no upsert — bump_version() handles recipe evolution).
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 INSERT INTO {PDF_FORMATS.full_name} (
                     name, institution_name, document_kind,
@@ -205,13 +180,9 @@ class PdfFormatsRepo(BaseRepo):
                     number_format,
                     source,
                 ],
-            )
-            after = self._fetch_row(name)
-            return self._emit_audit(
-                action="pdf_format.save",
-                target=(*self._audit_target, name),
+                key=name,
                 before=None,
-                after=self._serialize_for_audit(after),
+                action="pdf_format.save",
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -242,8 +213,7 @@ class PdfFormatsRepo(BaseRepo):
         column untouched.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._require(self._fetch_row(name), "name", name)
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 UPDATE {PDF_FORMATS.full_name}
                 SET extraction_recipe = ?::JSON,
@@ -257,13 +227,9 @@ class PdfFormatsRepo(BaseRepo):
                     new_recipe.get("sign_convention"),
                     name,
                 ],
-            )
-            after = self._fetch_row(name)
-            return self._emit_audit(
+                key=name,
+                before=self._require_row(name),
                 action="pdf_format.bump_version",
-                target=(*self._audit_target, name),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
                 context={"reason": reason},
@@ -280,7 +246,7 @@ class PdfFormatsRepo(BaseRepo):
         fp_json = serialize_fingerprint(fp)
         row = self._db.execute(
             f"""
-            SELECT {", ".join(f'"{c}"' for c in _PDF_FORMATS_COLUMNS)}
+            SELECT {", ".join(f'"{c}"' for c in self.columns)}
             FROM {PDF_FORMATS.full_name}
             WHERE layout_fingerprint = ?::JSON
             ORDER BY version DESC, name ASC
@@ -290,7 +256,7 @@ class PdfFormatsRepo(BaseRepo):
         ).fetchone()
         if row is None:
             return None
-        return _row_to_pdf_format(_decode_row(row))
+        return _row_to_pdf_format(self._decode_row(row))
 
     def record_use(self, name: str) -> None:
         """Bump times_used + stamp last_used_at on an import that used this format.
@@ -321,9 +287,9 @@ class PdfFormatsRepo(BaseRepo):
         """Return all saved PDF format profiles, ordered by name."""
         rows = self._db.execute(
             f"""
-            SELECT {", ".join(f'"{c}"' for c in _PDF_FORMATS_COLUMNS)}
+            SELECT {", ".join(f'"{c}"' for c in self.columns)}
             FROM {PDF_FORMATS.full_name}
             ORDER BY name ASC
             """,  # noqa: S608  # TableRef; read-only, no user values in SQL
         ).fetchall()
-        return [_row_to_pdf_format(_decode_row(r)) for r in rows]
+        return [_row_to_pdf_format(self._decode_row(r)) for r in rows]

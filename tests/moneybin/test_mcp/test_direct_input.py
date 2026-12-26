@@ -61,7 +61,9 @@ def writes(server: FastMCP) -> list[str]:
             grant.verify(BINDING)
             saved.append("approved")
         return ResponseEnvelope(
-            summary=SummaryMeta(total_count=0, returned_count=0), data=[]
+            summary=SummaryMeta(total_count=0, returned_count=0),
+            data=[],
+            classes_returned=["aggregate"],
         )
 
     register(server, apply, "apply", "Synthetic test")

@@ -65,37 +65,37 @@ def match_merchant(
 
 
 def apply_rules(db: Database) -> int:
-    """Test shim — delegates to CategorizationService.apply_rules.
+    """Test shim — delegates to CategorizationOrchestrator.apply_rules.
 
     ``apply_rules`` returns the set of applied ``transaction_id``s; tests
     historically assert on the count, so wrap with ``len``.
     """
-    return len(CategorizationService(db).apply_rules())
+    return len(CategorizationService(db).orchestrator.apply_rules())
 
 
 def apply_merchant_categories(db: Database) -> int:
-    """Test shim — delegates to CategorizationService.apply_merchant_categories."""
-    return CategorizationService(db).apply_merchant_categories()
+    """Test shim — delegates to CategorizationOrchestrator.apply_merchant_categories."""
+    return CategorizationService(db).orchestrator.apply_merchant_categories()
 
 
 def apply_plaid_categories(db: Database) -> int:
-    """Test shim — delegates to CategorizationService.apply_plaid_categories."""
-    return CategorizationService(db).apply_plaid_categories()
+    """Test shim — delegates to CategorizationOrchestrator.apply_plaid_categories."""
+    return CategorizationService(db).orchestrator.apply_plaid_categories()
 
 
 def categorize_pending(db: Database) -> dict[str, int]:
-    """Test shim — delegates to CategorizationService.categorize_pending."""
-    return CategorizationService(db).categorize_pending()
+    """Test shim — delegates to CategorizationOrchestrator.categorize_pending."""
+    return CategorizationService(db).orchestrator.categorize_pending()
 
 
 def get_categorization_stats(db: Database) -> dict[str, int | float]:
-    """Test shim — delegates to CategorizationService.categorization_stats."""
-    return CategorizationService(db).categorization_stats()
+    """Test shim — delegates to CategorizationQueries.categorization_stats."""
+    return CategorizationService(db).queries.categorization_stats()
 
 
 def get_active_categories(db: Database) -> list[dict[str, str | bool | None]]:
-    """Test shim — delegates to CategorizationService.get_active_categories."""
-    return CategorizationService(db).get_active_categories()
+    """Test shim — delegates to CategorizationQueries.get_active_categories."""
+    return CategorizationService(db).queries.get_active_categories()
 
 
 def test_list_merchants_carries_category_id_from_the_core_view(db: Database) -> None:
@@ -673,7 +673,7 @@ class TestCategorizationOrchestratorBinderFallback:
         with caplog.at_level(logging.WARNING):
             # Category validation is skipped when the categories view is empty
             # (the stub returns 0 rows → valid_category_set is falsy → skip).
-            svc.categorize_items([
+            svc.orchestrator.categorize_items([
                 CategorizationItem(
                     transaction_id="TXN_BINDER",
                     category="Food & Drink",
@@ -1079,7 +1079,7 @@ def test_service_categorize_items_applies_categorization(
         "VALUES ('ts1', 'a1', DATE '2026-03-01', -3.00, 'STARBUCKS', 'csv')"
     )
     svc = CategorizationService(real_db)
-    result = svc.categorize_items([
+    result = svc.orchestrator.categorize_items([
         CategorizationItem(transaction_id="ts1", category="Food & Drink")
     ])
     assert result.applied == 1
@@ -1100,7 +1100,7 @@ def test_categorize_items_failure_logs_omit_engine_error_text(
         fail,
     )
     with caplog.at_level(logging.DEBUG):
-        CategorizationService(real_db).categorize_items([
+        CategorizationService(real_db).orchestrator.categorize_items([
             CategorizationItem(transaction_id="ts1", category="Food & Drink")
         ])
 
@@ -1119,7 +1119,7 @@ def test_categorize_items_returns_did_you_mean_on_invalid_category(
         "VALUES ('cat001', 'Food & Dining', NULL)"
     )
     svc = CategorizationService(real_db)
-    result = svc.categorize_items([
+    result = svc.orchestrator.categorize_items([
         CategorizationItem(transaction_id="txn_dym", category="FOOD"),
     ])
 
@@ -1154,7 +1154,7 @@ def test_categorize_items_against_superseded_id_resolves_to_live_transaction(
         "VALUES ('txn-superseded', 'txn-live', CURRENT_TIMESTAMP)"
     )
     svc = CategorizationService(real_db)
-    result = svc.categorize_items([
+    result = svc.orchestrator.categorize_items([
         CategorizationItem(transaction_id="txn-superseded", category="Food & Drink")
     ])
     assert result.applied == 1
@@ -1170,7 +1170,7 @@ def test_categorize_items_against_unresolvable_id_is_a_per_item_error(
     """An unresolvable id fails just that item — the batch keeps going."""
     _seed_live_transaction(real_db, "ts1")
     svc = CategorizationService(real_db)
-    result = svc.categorize_items([
+    result = svc.orchestrator.categorize_items([
         CategorizationItem(transaction_id="never-existed", category="Food & Drink"),
         CategorizationItem(transaction_id="ts1", category="Food & Drink"),
     ])
@@ -1199,7 +1199,7 @@ def test_categorize_items_rejects_two_ids_resolving_to_the_same_live_transaction
         "VALUES ('txn-superseded', 'txn-live', CURRENT_TIMESTAMP)"
     )
     svc = CategorizationService(real_db)
-    result = svc.categorize_items([
+    result = svc.orchestrator.categorize_items([
         CategorizationItem(transaction_id="txn-superseded", category="Food & Drink"),
         CategorizationItem(transaction_id="txn-live", category="Shopping"),
     ])
@@ -1235,7 +1235,7 @@ def test_categorize_items_verbatim_duplicate_keeps_priority_guard_behavior(
         "VALUES ('txn-live', 'a1', DATE '2026-03-01', -3.00, 'STARBUCKS', 'csv')"
     )
     svc = CategorizationService(real_db)
-    result = svc.categorize_items([
+    result = svc.orchestrator.categorize_items([
         CategorizationItem(transaction_id="txn-live", category="Food & Drink"),
         CategorizationItem(transaction_id="txn-live", category="Shopping"),
     ])
@@ -1265,7 +1265,7 @@ def test_categorize_items_against_superseded_id_still_resolves_merchant_and_exem
         "VALUES ('txn-superseded', 'txn-live', CURRENT_TIMESTAMP)"
     )
     svc = CategorizationService(real_db)
-    result = svc.categorize_items([
+    result = svc.orchestrator.categorize_items([
         CategorizationItem(
             transaction_id="txn-superseded",
             category="Food & Drink",
@@ -1329,28 +1329,36 @@ def test_no_public_module_level_categorization_functions() -> None:
     assert not leaked, f"These should be class methods only: {leaked}"
 
 
-def test_service_exposes_consolidated_methods(real_db: Database) -> None:
-    """CategorizationService exposes its core categorization surface.
+def test_service_and_its_parts_share_no_method_name(real_db: Database) -> None:
+    """An operation lives in one place: a part, or the service that combines parts.
 
-    Auto-rule lifecycle methods now live on ``AutoRuleService`` and are
-    asserted in ``test_auto_rule_service.py``.
+    A shared name is either a pass-through or a write whose part-level twin
+    silently skips the service's follow-up sweep.
     """
-    expected = {
-        "categorize_items",
-        "apply_rules",
-        "categorize_pending",
-        "stats",
-        "apply_merchant_categories",
-        "get_active_categories",
-        "categorization_stats",
-        "find_matching_rule",
-        "create_rules",
-        "deactivate_rule",
-        "create_category",
-        "toggle_category",
+    service = CategorizationService(real_db)
+    parts = (
+        service.applier,
+        service.assist,
+        service.conflicts,
+        service.matcher,
+        service.orchestrator,
+        service.queries,
+        service.review_decisions,
+    )
+
+    def methods(owner: type) -> set[str]:
+        return {
+            name
+            for name in dir(owner)
+            if not name.startswith("_") and callable(getattr(owner, name))
+        }
+
+    shared = {
+        f"{type(part).__name__}.{name}"
+        for part in parts
+        for name in methods(CategorizationService) & methods(type(part))
     }
-    missing = expected - set(dir(CategorizationService))
-    assert not missing, f"Missing methods: {missing}"
+    assert not shared, f"Defined on both the service and a part: {shared}"
 
 
 def test_find_matching_rule_returns_first_match(real_db: Database) -> None:
@@ -1364,7 +1372,7 @@ def test_find_matching_rule_returns_first_match(real_db: Database) -> None:
         "VALUES ('r1', 'sb', 'STARBUCKS', 'contains', 'Food & Drink', 100, true, 'user')"
     )
 
-    match = CategorizationService(real_db).find_matching_rule("fm1")
+    match = CategorizationService(real_db).matcher.find_matching_rule("fm1")
     assert match is not None
     rule_id, category, _sub, created_by = match
     assert (rule_id, category, created_by) == ("r1", "Food & Drink", "user")
@@ -1378,7 +1386,7 @@ def test_find_matching_rule_returns_none_when_no_rule_matches(
         "INSERT INTO core.fct_transactions (transaction_id, account_id, transaction_date, amount, description, source_type) "
         "VALUES ('fm2', 'a1', DATE '2026-03-01', -10.00, 'NOTHING MATCHES', 'csv')"
     )
-    assert CategorizationService(real_db).find_matching_rule("fm2") is None
+    assert CategorizationService(real_db).matcher.find_matching_rule("fm2") is None
 
 
 def test_apply_rules_writes_auto_rule_provenance_for_auto_rules(
@@ -1394,7 +1402,7 @@ def test_apply_rules_writes_auto_rule_provenance_for_auto_rules(
         "VALUES ('rauto', 'auto: chipotle', 'CHIPOTLE', 'contains', 'Food & Drink', 200, true, 'auto_rule')"
     )
 
-    CategorizationService(real_db).apply_rules()
+    CategorizationService(real_db).orchestrator.apply_rules()
 
     row = real_db.execute(
         "SELECT categorized_by FROM app.transaction_categories WHERE transaction_id = 'ar1'"
@@ -1415,7 +1423,7 @@ def test_apply_rules_writes_rule_provenance_for_user_rules(
         "VALUES ('ruser', 'wf', 'WHOLE FOODS', 'contains', 'Groceries', 100, true, 'user')"
     )
 
-    CategorizationService(real_db).apply_rules()
+    CategorizationService(real_db).orchestrator.apply_rules()
 
     row = real_db.execute(
         "SELECT categorized_by FROM app.transaction_categories WHERE transaction_id = 'ar2'"
@@ -1449,7 +1457,7 @@ def test_categorize_items_creates_auto_rule_proposal(real_db: Database) -> None:
         "VALUES ('tb1', 'a1', DATE '2026-02-01', -4.50, 'STARBUCKS RESERVE', 'csv')"
     )
     svc = CategorizationService(real_db)
-    svc.categorize_items(
+    svc.orchestrator.categorize_items(
         [
             CategorizationItem(
                 transaction_id="tb1",
@@ -1510,7 +1518,7 @@ def test_categorize_items_uses_constant_number_of_db_calls(
 
     monkeypatch.setattr(db, "execute", counting_execute)
 
-    result = CategorizationService(db).categorize_items(items)
+    result = CategorizationService(db).orchestrator.categorize_items(items)
 
     assert result.applied == 25
     # The categorize_items merchant-resolution read path must be batched, and
@@ -1545,7 +1553,7 @@ def test_categorize_items_looks_up_each_category_once(
     pairs = [("Food & Dining", "Coffee Shops"), ("Shopping", None)]
     service = CategorizationService(real_db)
     for category, subcategory in pairs:
-        service.create_category(category, subcategory=subcategory)
+        service.applier.create_category(category, subcategory=subcategory)
     items: list[CategorizationItem] = []
     for index in range(6):
         real_db.execute(
@@ -1573,7 +1581,7 @@ def test_categorize_items_looks_up_each_category_once(
 
     monkeypatch.setattr(real_db, "execute", counting_execute)
 
-    result = service.categorize_items(items)
+    result = service.orchestrator.categorize_items(items)
 
     assert (result.applied, result.merchants_created) == (6, 6)
     assert sorted(lookups, key=str) == sorted((list(p) for p in pairs), key=str)
@@ -1612,7 +1620,7 @@ def test_categorize_items_dedupes_merchant_creation_within_batch(
         for i in range(3)
     ]
 
-    result = CategorizationService(db).categorize_items(items)
+    result = CategorizationService(db).orchestrator.categorize_items(items)
 
     assert result.applied == 3
     assert result.merchants_created == 1, (
@@ -1662,7 +1670,7 @@ def test_categorize_items_snowball_fans_out_to_siblings(real_db: Database) -> No
 
     # Categorize batch 1 (just t1) with a canonical name so an exemplar-merchant
     # is created.
-    result = svc.categorize_items([
+    result = svc.orchestrator.categorize_items([
         CategorizationItem(
             transaction_id="t1",
             category="Food & Dining",
@@ -1710,7 +1718,7 @@ def test_find_matching_rule_uses_rules_override(real_db: Database) -> None:
     override_rules: list[tuple[Any, ...]] = [
         ("rule_1", "STARBUCKS", "contains", None, None, None, "Food", "Coffee", "user")
     ]
-    match = svc.find_matching_rule("csv_test", rules_override=override_rules)
+    match = svc.matcher.find_matching_rule("csv_test", rules_override=override_rules)
     assert match is not None
     assert match[1] == "Food"
     assert match[2] == "Coffee"
@@ -1723,7 +1731,7 @@ def test_find_matching_rule_uses_txn_row_override(real_db: Database) -> None:
     override_rules: list[tuple[Any, ...]] = [
         ("rule_1", "AMZN", "contains", None, None, None, "Shopping", None, "user")
     ]
-    match = svc.find_matching_rule(
+    match = svc.matcher.find_matching_rule(
         "ghost_txn",
         rules_override=override_rules,
         txn_row_override=("AMZN MARKETPLACE", -42.0, "acct_1", None),
@@ -1771,7 +1779,7 @@ def test_categorize_assist_returns_redacted_uncategorized(
     )
 
     svc = CategorizationService(db_with_uncategorized_txns)
-    result = svc.categorize_assist(limit=10)
+    result = svc.assist.categorize_assist(limit=10)
 
     assert all(isinstance(r, RedactedTransaction) for r in result)
     for r in result:
@@ -1789,7 +1797,7 @@ def test_categorize_assist_respects_limit(db_with_uncategorized_txns: Database) 
     from moneybin.services.categorization import CategorizationService
 
     svc = CategorizationService(db_with_uncategorized_txns)
-    result = svc.categorize_assist(limit=5)
+    result = svc.assist.categorize_assist(limit=5)
     assert len(result) <= 5
 
 
@@ -1807,7 +1815,7 @@ def test_categorize_assist_clamps_to_max_batch_size(
     monkeypatch.setattr(_assist, "get_settings", lambda: mock_settings)
 
     svc = _cs.CategorizationService(db_with_uncategorized_txns)
-    result = svc.categorize_assist(limit=100)  # over the ceiling
+    result = svc.assist.categorize_assist(limit=100)  # over the ceiling
     assert len(result) <= 3
 
 
@@ -1831,7 +1839,7 @@ class TestSetCategoryAudit:
     @pytest.mark.unit
     def test_set_category_emits_audit_event(self, db: Database) -> None:
         svc = CategorizationService(db)
-        svc.set_category_in_active_txn(
+        svc.applier.set_category_in_active_txn(
             "T1", category="Food", subcategory="Coffee", actor="cli"
         )
 
@@ -1866,10 +1874,10 @@ class TestSetCategoryAudit:
         self, db: Database
     ) -> None:
         svc = CategorizationService(db)
-        svc.set_category_in_active_txn(
+        svc.applier.set_category_in_active_txn(
             "T1", category="Food", subcategory=None, actor="cli"
         )
-        svc.set_category_in_active_txn(
+        svc.applier.set_category_in_active_txn(
             "T1", category="Travel", subcategory="Flights", actor="cli"
         )
 
@@ -2260,7 +2268,7 @@ class TestApplyMerchantCategoriesEntityResolution:
 
         # Pass TXN_R6D in skip set — simulates the rule pass having handled it.
         svc = CategorizationService(db)
-        count = svc.apply_merchant_categories(skip_txn_ids={"TXN_R6D"})
+        count = svc.orchestrator.apply_merchant_categories(skip_txn_ids={"TXN_R6D"})
 
         assert count == 0, "skip_txn_ids guard must suppress the write"
         row = db.execute(
@@ -2300,7 +2308,7 @@ class TestApplyMerchantCategoriesEntityResolution:
         )
 
         svc = CategorizationService(db)
-        count = svc.apply_merchant_categories(skip_txn_ids={"TXN_D7B"})
+        count = svc.orchestrator.apply_merchant_categories(skip_txn_ids={"TXN_D7B"})
 
         # Categorization write must be suppressed.
         assert count == 0, "skip_txn_ids must suppress the categorization write"
@@ -2659,7 +2667,7 @@ class TestResolverBindingPrecedesCategorization:
         )
 
         svc = CategorizationService(db)
-        result = svc.categorize_items([
+        result = svc.orchestrator.categorize_items([
             CategorizationItem(transaction_id="TXN_R7", category="Food & Drink")
         ])
 
@@ -2722,7 +2730,7 @@ class TestResolverBindingPrecedesCategorization:
         )
 
         svc = CategorizationService(db)
-        result = svc.categorize_items([
+        result = svc.orchestrator.categorize_items([
             CategorizationItem(transaction_id="TXN_MINT_SKIP", category="Food & Drink")
         ])
 
@@ -2797,7 +2805,7 @@ class TestCategorizeItemsMerchantCreated:
         )
 
         svc = CategorizationService(db)
-        result = svc.categorize_items([
+        result = svc.orchestrator.categorize_items([
             CategorizationItem(transaction_id="TXN_MINT_1", category="Food & Drink")
         ])
 
@@ -2849,7 +2857,7 @@ class TestCategorizeItemsMerchantCreated:
         )
 
         svc = CategorizationService(db)
-        result = svc.categorize_items([
+        result = svc.orchestrator.categorize_items([
             CategorizationItem(transaction_id="TXN_CTRL_1", category="Business")
         ])
 
@@ -3419,7 +3427,7 @@ class TestApplyPlaidCategories:
         ).fetchall() == [(None, False)]
         assert apply_plaid_categories(db) == 0
         # An ignored code is known, not a coverage gap.
-        stats = CategorizationService(db).categorization_stats()
+        stats = CategorizationService(db).queries.categorization_stats()
         assert stats["plaid_unmapped"] == 0
 
     @pytest.mark.unit
@@ -3502,7 +3510,7 @@ class TestApplyPlaidCategories:
             [transaction_count],
         )
 
-        candidates = CategorizationService(db)._orchestrator._plaid_bridge_candidates(  # pyright: ignore[reportPrivateUsage]  # the ranking, without 5,000 writes
+        candidates = CategorizationService(db).orchestrator._plaid_bridge_candidates(  # pyright: ignore[reportPrivateUsage]  # the ranking, without 5,000 writes
             "uncategorized"
         )
 
@@ -3532,8 +3540,8 @@ def _ignore_plaid_code(db: Database, code: str, *, code_level: str) -> None:
 
 
 def apply_source_category_map(db: Database) -> int:
-    """Test shim — delegates to CategorizationService.apply_source_category_map."""
-    return CategorizationService(db).apply_source_category_map()
+    """Test shim — delegates to CategorizationOrchestrator.apply_source_category_map."""
+    return CategorizationService(db).orchestrator.apply_source_category_map()
 
 
 def _insert_matched_txn(
@@ -4093,7 +4101,7 @@ class TestImproveAiCategories:
         _seed_gold_transaction(db, "t1")
         _seed_ai_category(db, "t1", category="Shopping")  # priority 7
 
-        n = CategorizationService(db).improve_ai_categories()
+        n = CategorizationService(db).orchestrator.improve_ai_categories()
 
         assert n == 1
         assert _category_of(db, "t1") == ("Groceries", "provider_native")
@@ -4119,7 +4127,7 @@ class TestImproveAiCategories:
         )
         _seed_user_category(db, "t1", category="Travel")  # priority 1
 
-        n = CategorizationService(db).improve_ai_categories()
+        n = CategorizationService(db).orchestrator.improve_ai_categories()
 
         assert n == 0
         assert _category_of(db, "t1") == ("Travel", "user")
@@ -4145,7 +4153,7 @@ class TestImproveAiCategories:
         )
         _seed_ai_category(db, "t1", category="Shopping")
 
-        n = CategorizationService(db).improve_ai_categories()
+        n = CategorizationService(db).orchestrator.improve_ai_categories()
 
         assert n == 0
         assert _category_of(db, "t1") == ("Shopping", "ai")
@@ -4183,7 +4191,7 @@ class TestImproveAiCategories:
             db, "t1", category="Shopping", merchant_id="mrc_existing01"
         )  # priority 7, carries a resolved merchant_id
 
-        n = CategorizationService(db).improve_ai_categories()
+        n = CategorizationService(db).orchestrator.improve_ai_categories()
 
         assert n == 1
         row = db.execute(
@@ -4407,7 +4415,7 @@ class TestPlaidCategorizerObservability:
 
     @pytest.mark.unit
     def test_typed_stats_exposes_plaid_unmapped(self, db: Database) -> None:
-        """CategorizationService.stats() carries plaid_unmapped through to the typed result."""
+        """CategorizationQueries.stats() carries plaid_unmapped through to the typed result."""
         refresh_views(db)
         _insert_plaid_txn(
             db,
@@ -4417,7 +4425,7 @@ class TestPlaidCategorizerObservability:
             category_confidence="HIGH",
         )
 
-        stats = CategorizationService(db).stats()
+        stats = CategorizationService(db).queries.stats()
 
         assert stats.plaid_unmapped == 1
 

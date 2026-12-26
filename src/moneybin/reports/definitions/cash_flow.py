@@ -29,19 +29,6 @@ from moneybin.tables import REPORTS_CASH_FLOW
     report_id="core:cash_flow",
     name="cash_flow",
     view=REPORTS_CASH_FLOW,
-    classes={
-        "year_month": DataClass.TXN_DATE,
-        "account_id": DataClass.RECORD_ID,
-        # dim_accounts.account_name (user-authored) → USER_NOTE; not the bank's
-        # official_name (INSTITUTION) nor gsheet_connections.account_name.
-        "account_name": DataClass.USER_NOTE,
-        "category": DataClass.CATEGORY,
-        "currency_code": DataClass.CURRENCY,
-        "inflow": DataClass.TXN_AMOUNT,
-        "outflow": DataClass.TXN_AMOUNT,
-        "net": DataClass.TXN_AMOUNT,
-        "txn_count": DataClass.AGGREGATE,
-    },
     parameter_classes={
         "from_month": DataClass.TXN_DATE,
         "to_month": DataClass.TXN_DATE,
@@ -49,6 +36,8 @@ from moneybin.tables import REPORTS_CASH_FLOW
     },
     columns=(
         OutputColumn("account_id", "Owning account identifier.", DataClass.RECORD_ID),
+        # dim_accounts.account_name (user-authored) → USER_NOTE; not the bank's
+        # official_name (INSTITUTION) nor gsheet_connections.account_name.
         OutputColumn("account_name", "Account display name.", DataClass.USER_NOTE),
         OutputColumn(
             "category", "Transaction category.", DataClass.CATEGORY, uncategorized=True

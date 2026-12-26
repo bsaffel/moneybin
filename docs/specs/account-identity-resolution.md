@@ -1604,7 +1604,7 @@ Per [`observability.md`](observability.md), mirror the `DEDUP_*` family
 
 - `ACCOUNT_LINK_OUTCOMES_TOTAL` — Counter, labels
   `result ∈ {adopted_strong, minted_new, pending_review, merged, rejected}`.
-- `ACCOUNT_LINK_REVIEW_PENDING` — Gauge, current pending-decision count.
+- `ACCOUNT_LINK_REVIEW_PENDING` — Gauge, provisional accounts awaiting review.
 - `ACCOUNT_IDS_REISSUED_TOTAL` — Counter, label `outcome ∈ {replaced, held}`,
   from `db reissue-account-ids`.
 - `ACCOUNT_LINK_CONFIDENCE` — Histogram of resolution confidence. Records the

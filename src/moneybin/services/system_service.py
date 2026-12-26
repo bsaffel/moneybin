@@ -106,7 +106,7 @@ class SystemService:
         accounts_count = self._count_accounts()
         transactions_count, min_date, max_date = self._query_transactions()
         last_import_at = self._last_import_at()
-        uncategorized = CategorizationService(self._db).count_uncategorized()
+        uncategorized = CategorizationService(self._db).queries.count_uncategorized()
         review = ReviewService(self._db).status()
         freshness = TransformService(self._db).freshness()
         schema_drift = check_core_schema_drift(self._db)

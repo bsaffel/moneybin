@@ -41,6 +41,7 @@ from moneybin.services.auto_rule_service import AutoRuleService
 from moneybin.services.categorization import (
     CategorizationResult,
     CategorizationService,
+    record_conflicts,
     validate_items,
 )
 from moneybin.services.categorization.applier import (
@@ -132,7 +133,7 @@ def _preview_rule_targets(rules: list[CategorizationRuleTarget]) -> RuleTargetPl
     """Validate target-state resolution without opening a mutation transaction."""
     with get_database(read_only=True) as db:
         accounts = AccountService(db)
-        return CategorizationService(db).plan_rule_targets([
+        return CategorizationService(db).applier.plan_rule_targets([
             _to_rule_state_target(rule, accounts) for rule in rules
         ])
 
@@ -158,7 +159,7 @@ def _apply_rule_targets(
                     code=error_codes.MUTATION_CONFIRMATION_MISMATCH,
                 )
 
-        result = service.apply_rule_targets(plan, actor="mcp", verify=verify)
+        result = service.applier.apply_rule_targets(plan, actor="mcp", verify=verify)
     return [
         CategorizationRuleStateResult(
             rule_id=item.rule_id,
@@ -177,7 +178,7 @@ def _refuse_rule_conflicts(plan: RuleTargetPlan) -> NoReturn:
     ``reviews(kind='rule_conflicts')`` can name what was refused.
     """
     with get_database(read_only=False) as db:
-        CategorizationService(db).record_rule_conflicts(plan.conflicts, actor="mcp")
+        record_conflicts(db, plan.conflicts, actor="mcp", surface="rule_targets")
     raise UserError(
         "A rule in this batch matches the same transactions as an "
         "active rule and assigns a different category.",
@@ -263,7 +264,7 @@ def transactions_categorize_rules_coarse(
         else:
             payload = CategorizationRulesCurrentView(
                 kind=view,
-                rules=service.list_rule_snapshots(active=view == "active"),
+                rules=service.queries.list_rule_snapshots(active=view == "active"),
             )
     return build_envelope(data=payload)
 
@@ -347,7 +348,7 @@ def transactions_categorize_stats(
             False returns the flat overall shape.
     """
     with get_database(read_only=True) as db:
-        overall = CategorizationService(db).stats()
+        overall = CategorizationService(db).queries.stats()
         if not include_auto:
             return build_envelope(
                 data=overall.to_payload(),
@@ -414,7 +415,7 @@ def transactions_categorize_commit(
 
     validated, parse_errors = validate_items(items)
     with get_database(read_only=False) as db:
-        result = CategorizationService(db).categorize_items(validated)
+        result = CategorizationService(db).orchestrator.categorize_items(validated)
     result.merge_parse_errors(parse_errors)
     return build_envelope(
         data=result.to_payload(),
@@ -455,7 +456,7 @@ def transactions_categorize_run(
                 code=error_codes.MUTATION_INVALID_INPUT,
             )
         with get_database(read_only=False) as db:
-            count = CategorizationService(db).improve_ai_categories()
+            count = CategorizationService(db).orchestrator.improve_ai_categories()
         return build_envelope(
             data=ImproveAiPayload(upgraded_count=count),
             sensitivity="low",

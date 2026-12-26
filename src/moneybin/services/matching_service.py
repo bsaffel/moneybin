@@ -244,13 +244,8 @@ class MatchingService:
         seed_source_priority(self._db, self._settings)
         # Before matching: a dead proposal holds its live side out of the
         # transfer tier. Sync retires its own; this repairs older ones.
-        self._db.begin()
-        try:
+        with self._db.transaction():
             retired = self.retire_removed(actor=actor)
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
         record_pending_retirements(retired)
         matcher = TransactionMatcher(self._db, self._settings, actor=actor)
         from moneybin.services.restate import restate_after_match_run
@@ -360,8 +355,7 @@ class MatchingService:
         reversing one edge of a 3+-member group re-homes members the decision
         never named.
         """
-        self._db.begin()
-        try:
+        with self._db.transaction():
             misdirected_before = misdirected_alias_ids(self._db)
             self._match_repo().reverse(
                 match_id, reversed_by=reversed_by, actor=actor, in_outer_txn=True
@@ -371,10 +365,6 @@ class MatchingService:
                 revived_ids=misdirected_alias_ids(self._db) - misdirected_before,
                 actor=actor,
             )
-        except BaseException:
-            self._db.rollback()
-            raise
-        self._db.commit()
         if restored:
             logger.info(
                 f"↩️  Returned {restored} curation row(s) to the transaction they "
@@ -440,19 +430,19 @@ class MatchingService:
                 ],
             )
 
-        self._db.begin()
         try:
-            application = MatchDecisionApplication(
-                self._db,
-                decisions=self._match_repo(),
-                actor=actor,
-                decided_by=decided_by,
-            )
-            application.set_status(match_id, status=cast(SettableMatchStatus, status))
-            effects = application.finalize()
-            self._db.commit()
+            with self._db.transaction():
+                application = MatchDecisionApplication(
+                    self._db,
+                    decisions=self._match_repo(),
+                    actor=actor,
+                    decided_by=decided_by,
+                )
+                application.set_status(
+                    match_id, status=cast(SettableMatchStatus, status)
+                )
+                effects = application.finalize()
         except MatchDecisionNotFoundError as exc:
-            self._db.rollback()
             raise UserError(
                 f"No match decision found for id {exc.match_id!r}.",
                 code=error_codes.MUTATION_NOT_FOUND,
@@ -467,7 +457,6 @@ class MatchingService:
                 ],
             ) from None
         except MatchDecisionStateError as exc:
-            self._db.rollback()
             accepted_operation_id = None
             if exc.current_status == "accepted":
                 from moneybin.services.audit_service import AuditService
@@ -490,9 +479,6 @@ class MatchingService:
                     )
                 ],
             ) from None
-        except BaseException:
-            self._db.rollback()
-            raise
         record_committed_match_effects(effects)
         from moneybin.services.restate import restate_after_match_effects
 
@@ -651,8 +637,7 @@ class MatchingService:
                 "No pending matches remain to confirm. List pending matches and choose again.",
                 code=error_codes.MUTATION_NOTHING_TO_DO,
             )
-        self._db.begin()
-        try:
+        with self._db.transaction():
             current = self._pending_selection(limit=selection.limit)
             if current != selection:
                 raise UserError(
@@ -676,10 +661,6 @@ class MatchingService:
             )
             application.accept_ids(selection.ids)
             effects = application.finalize()
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
         return self._record_and_restate(effects)
 
     def _pending_selection(self, *, limit: int) -> PendingMatchSelection:

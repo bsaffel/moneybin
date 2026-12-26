@@ -35,7 +35,6 @@ from moneybin.mcp.confirmation import (
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.direct_input import require_no_pending_input
 from moneybin.orchestration.account_mutations import update_account_settings
-from moneybin.privacy.classified_envelope import build_classified_envelope
 from moneybin.privacy.payloads.accounts import (
     AccountDetail,
     AccountLinksRunPayload,
@@ -61,10 +60,9 @@ from moneybin.privacy.payloads.balances import (
 )
 from moneybin.privacy.sensitivity import Sensitivity
 from moneybin.protocol.envelope import (
-    UNSET,
     ResponseEnvelope,
-    Unset,
     build_envelope,
+    render_period,
 )
 from moneybin.protocol.pagination import (
     InvalidKeysetCursorError,
@@ -72,8 +70,8 @@ from moneybin.protocol.pagination import (
     SortDirection,
     canonical_iso_date,
     canonicalize_keyset_element,
-    decode_keyset_cursor,
     paginate_keyset,
+    read_cursor,
     validate_keyset_position,
     validate_keyset_shape,
 )
@@ -579,32 +577,6 @@ async def _run_account_read[T](
     return await asyncio.to_thread(body, *args, **kwargs)
 
 
-def _coarse_envelope[T](
-    data: T,
-    *,
-    contract_type: type[Any],
-    total_count: int,
-    returned_count: int,
-    next_cursor: str | None = None,
-    period: str | None = None,
-    display_currency: str | None | Unset = UNSET,
-    actions: list[str] | None = None,
-    has_more: bool | None = None,
-) -> ResponseEnvelope[T]:
-    """Build and redact a dynamically classified account-read envelope."""
-    return build_classified_envelope(
-        data,
-        contract_type=contract_type,
-        total_count=total_count,
-        returned_count=returned_count,
-        next_cursor=next_cursor,
-        period=period,
-        display_currency=display_currency,
-        actions=actions,
-        has_more=next_cursor is not None if has_more is None else has_more,
-    )
-
-
 def _coarse_position(
     cursor: str | None,
     *,
@@ -615,32 +587,33 @@ def _coarse_position(
     date_index: int | None = None,
 ) -> KeysetPosition | None:
     """Decode one scope-bound cursor and validate its string key shape."""
-    if cursor is None:
-        return None
-    code = (
-        error_codes.ACCOUNT_CURSOR_INVALID
-        if tool == "accounts"
-        else error_codes.ACCOUNT_BALANCE_CURSOR_INVALID
-    )
-    try:
-        position = decode_keyset_cursor(
-            cursor,
-            namespace=tool,
-            scope={"filters": filters, "view": view},
-        )
+    key_types = (str,) * len(directions)
+
+    def check(position: KeysetPosition) -> KeysetPosition:
         # Shape before canonicalization: the temporal element is addressed by
         # index, so a short forged key must be rejected before it is indexed.
-        validate_keyset_shape(position, key_types=(str,) * len(directions))
+        validate_keyset_shape(position, key_types=key_types)
         if date_index is not None:
             position = canonicalize_keyset_element(
                 position, index=date_index, canonicalize=canonical_iso_date
             )
-        validate_keyset_position(
-            position, key_types=(str,) * len(directions), directions=directions
-        )
-    except ValueError as exc:
-        raise UserError("Invalid pagination cursor.", code=code) from exc
-    return position
+        validate_keyset_position(position, key_types=key_types, directions=directions)
+        return position
+
+    return read_cursor(
+        cursor,
+        namespace=tool,
+        scope={"filters": filters, "view": view},
+        invalid=UserError(
+            "Invalid pagination cursor.",
+            code=(
+                error_codes.ACCOUNT_CURSOR_INVALID
+                if tool == "accounts"
+                else error_codes.ACCOUNT_BALANCE_CURSOR_INVALID
+            ),
+        ),
+        check=check,
+    )
 
 
 def _keyset_page[T](
@@ -783,12 +756,12 @@ async def accounts_coarse(
             directions=_ACCOUNT_LIST_KEY_DIRECTIONS,
         )
         payload = AccountsListView(rows=page)
-        return _coarse_envelope(
-            payload,
-            contract_type=AccountsListView,
+        return build_envelope(
+            data=payload,
             total_count=total_count,
             returned_count=len(page),
             next_cursor=next_cursor,
+            has_more=next_cursor is not None,
             display_currency=response.summary.display_currency,
             actions=_account_actions(
                 response.actions,
@@ -802,9 +775,8 @@ async def accounts_coarse(
         account_id = await asyncio.to_thread(_resolve_account_id, cast(str, account))
         response = await _run_account_read(accounts_get, account_id)
         payload = AccountsDetailView(account=response.data)
-        return _coarse_envelope(
-            payload,
-            contract_type=AccountsDetailView,
+        return build_envelope(
+            data=payload,
             total_count=response.summary.total_count,
             returned_count=response.summary.returned_count,
             display_currency=response.summary.display_currency,
@@ -814,9 +786,8 @@ async def accounts_coarse(
     if view == "summary":
         response = await _run_account_read(accounts_summary)
         payload = AccountsSummaryView(summary=response.data)
-        return _coarse_envelope(
-            payload,
-            contract_type=AccountsSummaryView,
+        return build_envelope(
+            data=payload,
             total_count=response.summary.total_count,
             returned_count=response.summary.returned_count,
             display_currency=response.summary.display_currency,
@@ -836,26 +807,14 @@ async def accounts_coarse(
             "Refine the account query or increase limit to inspect more candidates."
         )
     payload = AccountsResolveView(matches=page)
-    return _coarse_envelope(
-        payload,
-        contract_type=AccountsResolveView,
+    return build_envelope(
+        data=payload,
         total_count=total_count,
         returned_count=len(page),
         has_more=has_more,
         display_currency=response.summary.display_currency,
         actions=actions,
     )
-
-
-def _history_period(start: _date | None, end: _date | None) -> str | None:
-    """Render the selected history window in envelope metadata."""
-    if start is not None and end is not None:
-        return f"{start.isoformat()} to {end.isoformat()}"
-    if start is not None:
-        return f"from {start.isoformat()}"
-    if end is not None:
-        return f"through {end.isoformat()}"
-    return None
 
 
 def _balance_actions(
@@ -966,7 +925,6 @@ async def accounts_balances_coarse(
             directions=directions,
         )
         payload = AccountsBalancesLatestView(observations=page)
-        contract_type = AccountsBalancesLatestView
     elif view == "history":
         response = await _run_account_read(
             accounts_balance_history,
@@ -985,7 +943,6 @@ async def accounts_balances_coarse(
             directions=directions,
         )
         payload = AccountsBalancesHistoryView(observations=page)
-        contract_type = AccountsBalancesHistoryView
     elif view == "assertions":
         response = await _run_account_read(
             accounts_balance_assertions,
@@ -1002,7 +959,6 @@ async def accounts_balances_coarse(
             directions=directions,
         )
         payload = AccountsBalancesAssertionsView(assertions=page)
-        contract_type = AccountsBalancesAssertionsView
     else:
         response = await _run_account_read(
             accounts_balance_reconcile,
@@ -1020,15 +976,14 @@ async def accounts_balances_coarse(
             directions=directions,
         )
         payload = AccountsBalancesReconcileView(observations=page)
-        contract_type = AccountsBalancesReconcileView
 
-    return _coarse_envelope(
-        payload,
-        contract_type=contract_type,
+    return build_envelope(
+        data=payload,
         total_count=total_count,
         returned_count=len(page),
         next_cursor=next_cursor,
-        period=_history_period(start, end) if view == "history" else None,
+        has_more=next_cursor is not None,
+        period=render_period(start, end) if view == "history" else None,
         display_currency=response.summary.display_currency,
         actions=_balance_actions(
             response.actions,

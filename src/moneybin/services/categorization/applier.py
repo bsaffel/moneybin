@@ -27,8 +27,7 @@ import hashlib
 import json
 import logging
 import unicodedata
-from collections.abc import Callable, Generator, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Literal, cast
@@ -470,7 +469,7 @@ def _normalized_source_term(
     blank one names nothing. An origin that trims to ``''`` is a real value
     (an import whose account label slugs to nothing), not a missing one. No
     length cap: imports bound none of the parts, and
-    :meth:`MatchApplier.resolve_source_term` accepts only a term already in
+    :meth:`MatchApplier.resolve_source_term_core` accepts only a term already in
     the database, which bounds it by construction.
     """
     source_type = source_type.strip() if source_type is not None else None
@@ -492,10 +491,10 @@ class MatchApplier:
     user-manual-edit path can emit ``category.set``
     events alongside the underlying mutation.
 
-    The ``*_core`` methods (``create_merchant_core``, ``create_rules_core``,
-    ``deactivate_rule_core``) deliberately omit the optional ``reapply``
-    semantics: the facade pairs the write with ``categorize_pending`` when
-    callers ask for it. Splitting the orchestration this way keeps applier
+    The ``*_core`` methods write and stop. The facade method of the same name
+    without the suffix adds the ``categorize_pending`` sweep: on request
+    (``reapply``) for merchants and rules, always for source-term changes.
+    Splitting the orchestration this way keeps applier
     methods pure-write and lets the facade own the cross-cluster choreography.
     """
 
@@ -516,24 +515,6 @@ class MatchApplier:
         self._rules = CategorizationRulesRepo(db, audit=audit)
         self._tx_categories = TransactionCategoriesRepo(db, audit=audit)
         self._tx_splits = TransactionSplitsRepo(db, audit=audit)
-
-    @contextmanager
-    def _transaction(self) -> Generator[None]:
-        """Run the wrapped block inside a DB transaction; rollback on failure.
-
-        Rolls back on BaseException (incl. KeyboardInterrupt/SystemExit) so an
-        interrupt mid-write — e.g. between repository-owned category cascade
-        mutations — can't leave the transaction open. Same pattern as
-        BaseRepo._transaction; re-raised immediately, never swallowed.
-        """
-        self._db.begin()
-        try:
-            yield
-        except BaseException:
-            self._db.rollback()
-            raise
-        else:
-            self._db.commit()
 
     # -- Per-transaction category writes (audit emission) --
 
@@ -1264,8 +1245,7 @@ class MatchApplier:
         verify: Callable[[RuleTargetPlan], None] | None = None,
     ) -> list[RuleTargetResult]:
         """Re-plan, verify live state, and apply every changed target atomically."""
-        self._db.begin()
-        try:
+        with self._db.transaction():
             live_plan = self.plan_rule_targets([item.target for item in plan.items])
             if verify is not None:
                 verify(live_plan)
@@ -1307,11 +1287,7 @@ class MatchApplier:
                         changed=item.action != "noop",
                     )
                 )
-            self._db.commit()
             return results
-        except BaseException:
-            self._db.rollback()
-            raise
 
     @staticmethod
     def _require_rule_id(rule_id: str | None) -> str:
@@ -1456,7 +1432,7 @@ class MatchApplier:
             raise RuntimeError("UserCategoriesRepo.insert returned no category_id")
         return event.target_id
 
-    def resolve_source_term(
+    def resolve_source_term_core(
         self,
         *,
         source_type: str | None = None,
@@ -1530,7 +1506,7 @@ class MatchApplier:
                     "Specify exactly one of category_id, new_category, or ignore",
                     code=error_codes.MUTATION_INVALID_INPUT,
                 )
-            with self._transaction():
+            with self._db.transaction():
                 source_type = self._curatable_source_type(
                     source_type, source_origin, category, subcategory
                 )
@@ -1567,7 +1543,7 @@ class MatchApplier:
         CATEGORY_SOURCE_MAPPING_OUTCOMES_TOTAL.labels(outcome=mapping.outcome).inc()
         return mapping
 
-    def remove_source_term(
+    def remove_source_term_core(
         self,
         *,
         source_type: str | None = None,
@@ -1581,7 +1557,7 @@ class MatchApplier:
         The categorizations the mapping produced are withdrawn in the same
         transaction, as a changed mapping's are; an ignored mapping produced
         none. ``source_type`` is derived when omitted and ``plaid`` is
-        refused, exactly as in :meth:`resolve_source_term`.
+        refused, exactly as in :meth:`resolve_source_term_core`.
 
         Raises:
             UserError(code=error_codes.MUTATION_INVALID_INPUT): a part of the
@@ -1595,7 +1571,7 @@ class MatchApplier:
             source_type, source_origin, category, subcategory = _normalized_source_term(
                 source_type, source_origin, category, subcategory
             )
-            with self._transaction():
+            with self._db.transaction():
                 source_type = self._curatable_source_type(
                     source_type, source_origin, category, subcategory
                 )
@@ -2501,7 +2477,7 @@ class MatchApplier:
     ) -> TaxonomyTargetPlanItem:
         """Validate one imported term's target state and resolve its category.
 
-        The term passes the same checks as :meth:`resolve_source_term`; the
+        The term passes the same checks as :meth:`resolve_source_term_core`; the
         target category resolves by id, or by name against existing
         categories and those the same batch creates.
         """
@@ -2624,7 +2600,7 @@ class MatchApplier:
             ),
         )
 
-    def apply_taxonomy_targets(
+    def apply_taxonomy_targets_core(
         self,
         targets: Sequence[TaxonomyStateTarget],
         *,
@@ -2632,8 +2608,7 @@ class MatchApplier:
         verify: Callable[[TaxonomyTargetPlan], None] | None = None,
     ) -> list[TaxonomyTargetResult]:
         """Re-preflight and apply one taxonomy batch atomically."""
-        self._db.begin()
-        try:
+        with self._db.transaction():
             plan = self.plan_taxonomy_targets(targets)
             if verify is not None:
                 verify(plan)
@@ -2722,25 +2697,19 @@ class MatchApplier:
                     force=target.force,
                     actor=actor,
                 )
-            self._db.commit()
-            # Recorded only after the transaction commits, so a rollback never counts.
-            for mapping in source_mappings.values():
-                CATEGORY_SOURCE_MAPPING_OUTCOMES_TOTAL.labels(
-                    outcome=mapping.outcome
-                ).inc()
-            return [
-                TaxonomyTargetResult(
-                    kind=item.kind,
-                    target_id=target_ids[index],
-                    state=item.target.state,
-                    changed=item.action != "noop",
-                    source_mapping=source_mappings.get(index),
-                )
-                for index, item in enumerate(plan.items)
-            ]
-        except BaseException:
-            self._db.rollback()
-            raise
+        # Recorded only after the transaction commits, so a rollback never counts.
+        for mapping in source_mappings.values():
+            CATEGORY_SOURCE_MAPPING_OUTCOMES_TOTAL.labels(outcome=mapping.outcome).inc()
+        return [
+            TaxonomyTargetResult(
+                kind=item.kind,
+                target_id=target_ids[index],
+                state=item.target.state,
+                changed=item.action != "noop",
+                source_mapping=source_mappings.get(index),
+            )
+            for index, item in enumerate(plan.items)
+        ]
 
     def toggle_category(
         self,
@@ -2813,7 +2782,7 @@ class MatchApplier:
                 category is referenced by at least one of the seven tracked
                 tables.
         """
-        with self._transaction():
+        with self._db.transaction():
             plan = self.plan_category_delete(category_id, force=force)
             self._apply_category_delete_plan(plan, force=force, actor=actor)
 

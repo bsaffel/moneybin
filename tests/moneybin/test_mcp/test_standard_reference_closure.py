@@ -21,7 +21,7 @@ from moneybin.errors import next_step_text
 from moneybin.mcp import prompts
 from moneybin.mcp.surface import STANDARD_TOOL_NAMES
 from moneybin.mcp.tools.reports import reports
-from moneybin.protocol.pagination import decode_keyset_cursor
+from moneybin.protocol.pagination import read_cursor
 from moneybin.reports._framework.catalog import get_report_catalog
 from tests.database_mocks import with_reporting_timezone
 
@@ -237,7 +237,7 @@ async def test_standard_cursor_tools_use_the_shared_keyset_contract() -> None:
         actual.add(name)
         callback = inspect.getclosurevars(tool.fn).nonlocals["fn"]
         module = importlib.import_module(callback.__module__)
-        assert module.decode_keyset_cursor is decode_keyset_cursor
+        assert module.read_cursor is read_cursor
 
     assert actual == expected
 

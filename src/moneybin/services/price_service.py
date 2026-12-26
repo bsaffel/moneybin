@@ -52,7 +52,6 @@ from moneybin.repositories.security_links_repo import SecurityLinksRepo
 from moneybin.repositories.security_price_repo import SecurityPriceRepo
 from moneybin.services._validators import validate_currency_code, validate_note_text
 from moneybin.tables import (
-    AUDIT_LOG,
     DIM_HOLDINGS,
     FCT_SECURITY_PRICES,
     SECURITIES,
@@ -178,12 +177,6 @@ _RAW_PRICE_SCHEMA = {
 # distinguishable from 'user', which is a judgement about the pairing that a
 # later pull must not silently overturn.
 _AUTO_REVERSAL = "auto"
-
-# The audit action a `system audit undo` of a feed-key binding leaves behind.
-# BaseRepo.undo_event names an undo "<original action>.undo" and carries the
-# deleted row in its before_value, which is the only surviving record that the
-# binding existed — undoing an INSERT removes the app.security_links row itself.
-_LINK_INSERT_UNDO = "security_link.insert.undo"
 
 
 @dataclass(frozen=True, slots=True)
@@ -923,8 +916,13 @@ class PriceService:
             # Kept so this dispatch stays exhaustive if that upstream call moves.
             _no_derivation(source_type)
 
-        if derivation.ref_value is not None and self._was_reversed_by_user(
-            security.security_id, ref_kind, source_type, derivation.ref_value
+        if derivation.ref_value is not None and self._links.was_undone(
+            security.security_id,
+            {
+                "ref_kind": ref_kind,
+                "source_type": source_type,
+                "ref_value": derivation.ref_value,
+            },
         ):
             # The user reversed exactly this binding. Re-deriving reaches the same
             # conclusion from the same inputs, so re-binding silently would undo
@@ -1121,52 +1119,6 @@ class PriceService:
         self._links.reverse(
             link_id=str(row[0]), reversed_by=_AUTO_REVERSAL, actor=self._actor
         )
-
-    def _was_reversed_by_user(
-        self, security_id: str, ref_kind: str, source_type: str, ref_value: str
-    ) -> bool:
-        """Whether the user undid this exact binding.
-
-        Scoped to the identical ``ref_value``: a derivation that now produces a
-        *different* key is new information and may still bind.
-
-        Two mechanisms, because undoing a binding leaves two different traces.
-        ``system audit undo`` — the path a user has today — DELETEs the row, so
-        nothing survives in ``app.security_links`` and the audit log is the only
-        record. ``SecurityLinksRepo.reverse`` leaves a ``reversed`` row instead;
-        no surface calls it on a feed key yet, so that arm is checked for the
-        surfaces that will. Reversals this service made itself record ``auto``
-        and are excluded — retiring a binding whose catalog value moved is
-        bookkeeping, not a judgement about the pairing.
-        """
-        try:
-            reversed_row = self._db.execute(
-                f"SELECT 1 FROM {SECURITY_LINKS.full_name} "  # TableRef constant
-                "WHERE status = 'reversed' AND security_id = ? AND ref_kind = ? "
-                "AND source_type = ? AND ref_value = ? "
-                "AND reversed_by IS DISTINCT FROM ? LIMIT 1",
-                [security_id, ref_kind, source_type, ref_value, _AUTO_REVERSAL],
-            ).fetchone()
-            if reversed_row is not None:
-                return True
-            undone = self._db.execute(
-                f"SELECT 1 FROM {AUDIT_LOG.full_name} "  # TableRef constant
-                "WHERE is_undo AND action = ? "
-                "AND json_extract_string(before_value, '$.security_id') = ? "
-                "AND json_extract_string(before_value, '$.ref_kind') = ? "
-                "AND json_extract_string(before_value, '$.source_type') = ? "
-                "AND json_extract_string(before_value, '$.ref_value') = ? LIMIT 1",
-                [
-                    _LINK_INSERT_UNDO,
-                    security_id,
-                    ref_kind,
-                    source_type,
-                    ref_value,
-                ],
-            ).fetchone()
-        except duckdb.CatalogException:
-            return False
-        return undone is not None
 
     def _review_settled(
         self, ref_kind: str, source_type: str, security: HeldSecurity

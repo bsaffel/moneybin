@@ -34,6 +34,7 @@ from moneybin.services.import_confirmation import (
     SignConventionProposal,
     confirmation_payload_dict,
 )
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import (
     CallerKeyRefusalError,
     ImportResult,
@@ -375,8 +376,8 @@ def test_pdf_sign_proposal_metric_is_buffered_once(
     with pytest.raises(ImportConfirmationRequiredError):
         ImportService(db).import_file(
             write_card_statement_pdf(tmp_path),
+            ImportRequest(save_format=False),
             refresh=False,
-            save_format=False,
             emit_metrics=False,
             observations=observations,
         )
@@ -742,7 +743,9 @@ def test_pdf_reimport_count_matches_conflict_key(db: Database, tmp_path: Path) -
         "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
         return_value=doc,
     ):
-        second = import_answering_gate(svc, fake_pdf_2, refresh=False, force=True)
+        second = import_answering_gate(
+            svc, fake_pdf_2, ImportRequest(force=True), refresh=False
+        )
 
     # Second import from a different path: rows DO land (PK includes
     # source_file). The honest count is 2 inserted, 2 extracted.
@@ -796,7 +799,7 @@ def test_pdf_reimport_retries_refresh_after_prior_refresh_failure(
             return_value=successful_refresh,
         ) as refresh_mock,
     ):
-        repeated = svc.import_file(fake_pdf, refresh=True, force=True)
+        repeated = svc.import_file(fake_pdf, ImportRequest(force=True), refresh=True)
 
     refresh_mock.assert_called_once_with(db)
     assert repeated.transactions == 0
@@ -835,7 +838,9 @@ def test_pdf_duplicate_format_name_is_swallowed(db: Database, tmp_path: Path) ->
         return_value=doc,
     ):
         # Should not raise — ConstraintException on save_new is logged and skipped.
-        result = import_answering_gate(svc, fake_pdf_2, refresh=False, force=True)
+        result = import_answering_gate(
+            svc, fake_pdf_2, ImportRequest(force=True), refresh=False
+        )
 
     assert result.file_type == "pdf"
     # Still exactly one format row (no duplicate save).
@@ -1106,7 +1111,9 @@ def test_fully_masked_pdf_requires_explicit_binding_before_loading(
         ),
         pytest.raises(ImportConfirmationRequiredError) as exc,
     ):
-        svc.import_file(fake_pdf, refresh=False, confirm=True, actor_kind="human")
+        svc.import_file(
+            fake_pdf, ImportRequest(confirm=True), refresh=False, actor_kind="human"
+        )
 
     [proposal] = exc.value.outcome.account_proposals
     assert proposal["candidates"] == []
@@ -1140,7 +1147,7 @@ def test_consecutive_statements_of_one_card_share_one_account(
             "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
             return_value=doc,
         ):
-            import_answering_gate(svc, pdf, refresh=False, force=True)
+            import_answering_gate(svc, pdf, ImportRequest(force=True), refresh=False)
 
     accounts = db.execute(
         "SELECT DISTINCT account_id FROM app.account_links "
@@ -1326,8 +1333,10 @@ def test_reimport_retires_pre_document_identity_pdf_transaction_hashes(
     ):
         result = svc.import_file(
             pdf,
+            ImportRequest(
+                account_bindings={proposal["source_account_key"]: "acct_legacy_pdf"}
+            ),
             refresh=False,
-            account_bindings={proposal["source_account_key"]: "acct_legacy_pdf"},
         )
 
     assert result.transactions == 0
@@ -1387,8 +1396,10 @@ def test_reimport_keeps_new_rows_beside_superseded_legacy_pdf_rows(
     ):
         result = svc.import_file(
             pdf,
+            ImportRequest(
+                account_bindings={proposal["source_account_key"]: "acct_legacy_pdf"}
+            ),
             refresh=False,
-            account_bindings={proposal["source_account_key"]: "acct_legacy_pdf"},
         )
 
     assert result.transactions == 1
@@ -1454,8 +1465,10 @@ def test_filename_alias_collision_cannot_retire_account_identifier_rows(
     ):
         result = svc.import_file(
             pdf,
+            ImportRequest(
+                account_bindings={proposal["source_account_key"]: "acct_existing"}
+            ),
             refresh=False,
-            account_bindings={proposal["source_account_key"]: "acct_existing"},
         )
 
     assert result.transactions == 2
@@ -1558,7 +1571,10 @@ def test_reimport_after_the_account_id_is_replaced_adds_nothing(
     with patch(
         "moneybin.extractors.pdf.extractor.PDFExtractor.extract", return_value=doc
     ):
-        assert svc.import_file(pdf, refresh=False, force=True).transactions == 0
+        assert (
+            svc.import_file(pdf, ImportRequest(force=True), refresh=False).transactions
+            == 0
+        )
         assert svc.import_file(copy, refresh=False).transactions == 0
 
     assert db.execute(
@@ -1637,8 +1653,8 @@ def test_distinct_full_pdf_account_numbers_with_same_last_four_do_not_collide(
     ):
         second_result = svc.import_file(
             second_pdf,
+            ImportRequest(account_bindings={proposal["source_account_key"]: "new"}),
             refresh=False,
-            account_bindings={proposal["source_account_key"]: "new"},
         )
     assert second_result.transactions == 2
 
@@ -1673,7 +1689,7 @@ def test_account_id_override_pins_identity_through_the_resolver(
         return_value=doc,
     ):
         result = import_answering_gate(
-            svc, pdf, refresh=False, account="my_pinned_account"
+            svc, pdf, ImportRequest(account="my_pinned_account"), refresh=False
         )
 
     assert result.transactions == 2
@@ -1715,7 +1731,7 @@ def test_a_pdf_pin_naming_no_account_loads_nothing(
         ),
         pytest.raises(UserError, match="No account matches"),
     ):
-        svc.import_file(pdf, refresh=False, account="999900001111")
+        svc.import_file(pdf, ImportRequest(account="999900001111"), refresh=False)
 
     assert _count(db, "SELECT COUNT(*) FROM app.account_links") == 0
     assert _count(db, "SELECT COUNT(*) FROM app.import_log") == 0
@@ -1745,7 +1761,9 @@ def test_pdf_first_contact_save_format_false_suppresses_recipe(
         "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
         return_value=doc,
     ):
-        result = import_answering_gate(svc, fake_pdf, refresh=False, save_format=False)
+        result = import_answering_gate(
+            svc, fake_pdf, ImportRequest(save_format=False), refresh=False
+        )
 
     assert result.file_type == "pdf"
     assert result.transactions > 0
@@ -1830,7 +1848,9 @@ def test_pdf_replay_invalid_recipe_auto_bumps_format(
     with patch(
         "moneybin.extractors.pdf.extractor.PDFExtractor.extract", return_value=doc
     ):
-        result = import_answering_gate(svc, fake_pdf, refresh=False, force=True)
+        result = import_answering_gate(
+            svc, fake_pdf, ImportRequest(force=True), refresh=False
+        )
     assert result.file_type == "pdf"  # import did not dead-end
 
     row = db.execute(
@@ -1980,7 +2000,7 @@ def test_sign_preview_shows_both_polarities_when_credits_print_first(
     assert "2 printed positive, 4 printed negative" in message
     proposed = outcome.proposed
     assert isinstance(proposed, SignConventionProposal)
-    _render_sign_convention_prompt(proposed, str(pdf), channel="pdf")
+    _render_sign_convention_prompt(proposed, str(pdf), ImportRequest(), channel="pdf")
     assert "Rows on statement: 2 positive, 4 negative" in capsys.readouterr().out
 
 
@@ -1992,7 +2012,7 @@ def test_confirmed_card_statement_records_charges_as_expenses(
     pdf = write_card_statement_pdf(tmp_path)
     svc = ImportService(db)
 
-    import_answering_gate(svc, pdf, refresh=False, confirm=True)
+    import_answering_gate(svc, pdf, ImportRequest(confirm=True), refresh=False)
 
     assert _amounts(db) == [Decimal("-150.00"), Decimal("50.00")]
 
@@ -2005,7 +2025,9 @@ def test_sign_override_overrules_the_card_detector(
     pdf = write_card_statement_pdf(tmp_path)
     svc = ImportService(db)
 
-    import_answering_gate(svc, pdf, refresh=False, sign="negative_is_expense")
+    import_answering_gate(
+        svc, pdf, ImportRequest(sign="negative_is_expense"), refresh=False
+    )
 
     assert _amounts(db) == [Decimal("-50.00"), Decimal("150.00")]  # as printed
 
@@ -2019,9 +2041,8 @@ def test_replayed_card_format_needs_no_second_confirmation(
     import_answering_gate(
         svc,
         write_card_statement_pdf(tmp_path, month="01"),
+        ImportRequest(confirm=True, save_format=True),
         refresh=False,
-        confirm=True,
-        save_format=True,
     )
 
     # Second month, same layout -> replays the saved recipe, no confirm.
@@ -2075,7 +2096,9 @@ def test_sign_override_shape_mismatch_names_the_shape_the_recipe_extracts(
     svc = ImportService(db)
 
     with pytest.raises(UserError) as exc:
-        import_answering_gate(svc, pdf, refresh=False, sign="split_debit_credit")
+        import_answering_gate(
+            svc, pdf, ImportRequest(sign="split_debit_credit"), refresh=False
+        )
 
     assert exc.value.code == "import_invalid_sign_convention"
     assert "single amount column" in exc.value.message
@@ -2102,8 +2125,8 @@ def test_sign_override_replays_without_asking_again(
     first = import_answering_gate(
         svc,
         write_card_statement_pdf(tmp_path, month="01"),
+        ImportRequest(sign="negative_is_expense"),
         refresh=False,
-        sign="negative_is_expense",
     )
     # First contact: the user typed `sign=` themselves — nothing to re-surface.
     assert first.sign_override_replayed is False
@@ -2142,7 +2165,10 @@ def test_confirm_does_not_ratify_the_sign_convention(
 
     svc = ImportService(db)
     import_answering_gate(
-        svc, write_card_statement_pdf(tmp_path, month="01"), refresh=False, confirm=True
+        svc,
+        write_card_statement_pdf(tmp_path, month="01"),
+        ImportRequest(confirm=True),
+        refresh=False,
     )
 
     row = db.execute("SELECT extraction_recipe FROM app.pdf_formats").fetchone()
@@ -2196,24 +2222,22 @@ def test_sign_gate_metric_records_all_three_outcomes(
     with pytest.raises(ImportConfirmationRequiredError):
         svc.import_file(
             write_card_statement_pdf(tmp_path, month="01"),
+            ImportRequest(save_format=False),
             refresh=False,
-            save_format=False,
         )
     assert _count("proposed") == proposed_before + 1
 
     svc.import_file(
         write_card_statement_pdf(tmp_path, month="02"),
+        ImportRequest(sign="negative_is_expense", save_format=False),
         refresh=False,
-        sign="negative_is_expense",
-        save_format=False,
     )
     assert _count("overridden") == overridden_before + 1
 
     svc.import_file(
         write_card_statement_pdf(tmp_path, month="01"),
+        ImportRequest(confirm=True, save_format=False),
         refresh=False,
-        confirm=True,
-        save_format=False,
     )
     assert _count("confirmed") == confirmed_before + 1
 
@@ -2248,8 +2272,8 @@ def test_a_corrected_sign_override_on_a_replay_persists_and_sticks(
     import_answering_gate(
         svc,
         write_card_statement_pdf(tmp_path, month="01"),
+        ImportRequest(sign="negative_is_income"),
         refresh=False,
-        sign="negative_is_income",
     )
     assert _amounts(db) == [Decimal("-150.00"), Decimal("50.00")]  # inverted
 
@@ -2257,8 +2281,8 @@ def test_a_corrected_sign_override_on_a_replay_persists_and_sticks(
     second = import_answering_gate(
         svc,
         write_card_statement_pdf(tmp_path, month="02"),
+        ImportRequest(sign="negative_is_expense"),
         refresh=False,
-        sign="negative_is_expense",
     )
     assert second.transactions == 2
     recipe, sign_column, version = _saved_pdf_format(db)
@@ -2276,7 +2300,10 @@ def test_a_corrected_sign_override_on_a_replay_persists_and_sticks(
     third_dir = tmp_path / "later"
     third_dir.mkdir()
     third = import_answering_gate(
-        svc, write_card_statement_pdf(third_dir), refresh=False, force=True
+        svc,
+        write_card_statement_pdf(third_dir),
+        ImportRequest(force=True),
+        refresh=False,
     )
 
     assert third.transactions == 2
@@ -2306,15 +2333,15 @@ def test_sign_override_typed_on_a_replay_is_not_reported_as_a_saved_replay(
     import_answering_gate(
         svc,
         write_card_statement_pdf(tmp_path, month="01"),
+        ImportRequest(sign="negative_is_income"),
         refresh=False,
-        sign="negative_is_income",
     )
 
     second = import_answering_gate(
         svc,
         write_card_statement_pdf(tmp_path, month="02"),
+        ImportRequest(sign="negative_is_expense"),
         refresh=False,
-        sign="negative_is_expense",
     )
 
     assert second.sign_override_replayed is False
@@ -2334,15 +2361,15 @@ def test_repeating_the_same_sign_override_does_not_bump_the_version(
     import_answering_gate(
         svc,
         write_card_statement_pdf(tmp_path, month="01"),
+        ImportRequest(sign="negative_is_expense"),
         refresh=False,
-        sign="negative_is_expense",
     )
 
     import_answering_gate(
         svc,
         write_card_statement_pdf(tmp_path, month="02"),
+        ImportRequest(sign="negative_is_expense"),
         refresh=False,
-        sign="negative_is_expense",
     )
 
     _, _, version = _saved_pdf_format(db)
@@ -2370,15 +2397,18 @@ def test_a_redundant_sign_override_does_not_disarm_the_polarity_guard(
 
     # 1. A genuine card, confirmed. Saved: negative_is_income, guard armed.
     import_answering_gate(
-        svc, write_card_statement_pdf(tmp_path, month="01"), refresh=False, confirm=True
+        svc,
+        write_card_statement_pdf(tmp_path, month="01"),
+        ImportRequest(confirm=True),
+        refresh=False,
     )
 
     # 2. Next month's card, with the convention already in force re-typed.
     second = import_answering_gate(
         svc,
         write_card_statement_pdf(tmp_path, month="02"),
+        ImportRequest(sign="negative_is_income"),
         refresh=False,
-        sign="negative_is_income",
     )
     assert second.transactions == 2
 
@@ -2418,15 +2448,17 @@ def test_no_save_format_does_not_rewrite_the_saved_recipe_on_a_sign_override(
     """
     svc = ImportService(db)
     import_answering_gate(
-        svc, write_card_statement_pdf(tmp_path, month="01"), refresh=False, confirm=True
+        svc,
+        write_card_statement_pdf(tmp_path, month="01"),
+        ImportRequest(confirm=True),
+        refresh=False,
     )
 
     import_answering_gate(
         svc,
         write_card_statement_pdf(tmp_path, month="02"),
+        ImportRequest(sign="negative_is_expense", save_format=False),
         refresh=False,
-        sign="negative_is_expense",
-        save_format=False,
     )
 
     recipe, sign_column, version = _saved_pdf_format(db)
@@ -2460,7 +2492,10 @@ def test_confirmed_card_statement_types_the_account_credit(
     """A confirmed card is a FACT about the account — keep it, don't discard it."""
     svc = ImportService(db)
     import_answering_gate(
-        svc, write_card_statement_pdf(tmp_path), refresh=False, confirm=True
+        svc,
+        write_card_statement_pdf(tmp_path),
+        ImportRequest(confirm=True),
+        refresh=False,
     )
 
     row = db.execute(
@@ -2512,7 +2547,10 @@ def test_transaction_ids_are_stable_across_sign_conventions(
     pdf = write_card_statement_pdf(tmp_path)
 
     import_answering_gate(
-        svc, pdf, refresh=False, sign="negative_is_expense", save_format=False
+        svc,
+        pdf,
+        ImportRequest(sign="negative_is_expense", save_format=False),
+        refresh=False,
     )
     as_expense = {
         r[0]
@@ -2523,7 +2561,10 @@ def test_transaction_ids_are_stable_across_sign_conventions(
     db.execute("DELETE FROM raw.tabular_transactions")
 
     import_answering_gate(
-        svc, pdf, refresh=False, confirm=True, save_format=False, force=True
+        svc,
+        pdf,
+        ImportRequest(confirm=True, save_format=False, force=True),
+        refresh=False,
     )
     as_income = {
         r[0]
@@ -2549,7 +2590,10 @@ def test_a_saved_recipe_that_stops_reconciling_is_repaired_and_versioned(
     """
     svc = ImportService(db)
     import_answering_gate(
-        svc, write_card_statement_pdf(tmp_path, month="01"), refresh=False, confirm=True
+        svc,
+        write_card_statement_pdf(tmp_path, month="01"),
+        ImportRequest(confirm=True),
+        refresh=False,
     )
     recipe, _, version = _saved_pdf_format(db)
     assert version == 1
@@ -2601,7 +2645,10 @@ def test_no_save_format_lands_the_rows_but_does_not_persist_the_repair(
     """
     svc = ImportService(db)
     import_answering_gate(
-        svc, write_card_statement_pdf(tmp_path, month="01"), refresh=False, confirm=True
+        svc,
+        write_card_statement_pdf(tmp_path, month="01"),
+        ImportRequest(confirm=True),
+        refresh=False,
     )
     recipe, _, _ = _saved_pdf_format(db)
     name_row = db.execute("SELECT name FROM app.pdf_formats").fetchone()
@@ -2620,8 +2667,8 @@ def test_no_save_format_lands_the_rows_but_does_not_persist_the_repair(
     result = import_answering_gate(
         svc,
         write_card_statement_pdf(tmp_path, month="02"),
+        ImportRequest(save_format=False),
         refresh=False,
-        save_format=False,
     )
 
     assert result.transactions == 2  # the rows still land
@@ -2647,7 +2694,10 @@ def test_a_repair_that_un_inverts_the_ledger_is_gated(
     """
     svc = ImportService(db)
     import_answering_gate(
-        svc, write_card_statement_pdf(tmp_path, month="01"), refresh=False, confirm=True
+        svc,
+        write_card_statement_pdf(tmp_path, month="01"),
+        ImportRequest(confirm=True),
+        refresh=False,
     )
     recipe, _, _ = _saved_pdf_format(db)
     name_row = db.execute("SELECT name FROM app.pdf_formats").fetchone()
@@ -2698,7 +2748,10 @@ def test_confirming_a_sign_flipping_repair_lets_it_land(
     """
     svc = ImportService(db)
     import_answering_gate(
-        svc, write_card_statement_pdf(tmp_path, month="01"), refresh=False, confirm=True
+        svc,
+        write_card_statement_pdf(tmp_path, month="01"),
+        ImportRequest(confirm=True),
+        refresh=False,
     )
     recipe, _, _ = _saved_pdf_format(db)
     name_row = db.execute("SELECT name FROM app.pdf_formats").fetchone()
@@ -2715,7 +2768,10 @@ def test_confirming_a_sign_flipping_repair_lets_it_land(
     )
 
     result = import_answering_gate(
-        svc, write_card_statement_pdf(tmp_path, month="02"), refresh=False, confirm=True
+        svc,
+        write_card_statement_pdf(tmp_path, month="02"),
+        ImportRequest(confirm=True),
+        refresh=False,
     )
 
     assert result.transactions == 2
@@ -2752,7 +2808,9 @@ def test_pdf_import_gates_account_identity_before_begin_import(
         pytest.raises(ImportConfirmationRequiredError) as exc,
     ):
         # Never the answering helper here: the gate itself is under test.
-        svc.import_file(fake_pdf, refresh=False, confirm=True, actor_kind="human")
+        svc.import_file(
+            fake_pdf, ImportRequest(confirm=True), refresh=False, actor_kind="human"
+        )
 
     outcome = exc.value.outcome
     assert outcome.reason == "account_confirmation"
@@ -2930,7 +2988,9 @@ def test_pdf_with_no_account_anchor_gates_before_minting(
         ),
         pytest.raises(ImportConfirmationRequiredError) as exc,
     ):
-        svc.import_file(fake_pdf, refresh=False, confirm=True, actor_kind="human")
+        svc.import_file(
+            fake_pdf, ImportRequest(confirm=True), refresh=False, actor_kind="human"
+        )
 
     outcome = exc.value.outcome
     assert outcome.reason == "account_confirmation"
@@ -2992,7 +3052,9 @@ def test_anchorless_pdf_surfaces_pre_document_identity_binding(
         ),
         pytest.raises(ImportConfirmationRequiredError) as exc,
     ):
-        svc.import_file(fake_pdf, refresh=False, confirm=True, actor_kind="human")
+        svc.import_file(
+            fake_pdf, ImportRequest(confirm=True), refresh=False, actor_kind="human"
+        )
 
     [proposal] = exc.value.outcome.account_proposals
     assert [
@@ -3005,8 +3067,10 @@ def test_anchorless_pdf_surfaces_pre_document_identity_binding(
     ):
         result = svc.import_file(
             fake_pdf,
+            ImportRequest(
+                account_bindings={proposal["source_account_key"]: "acct_existing01"}
+            ),
             refresh=False,
-            account_bindings={proposal["source_account_key"]: "acct_existing01"},
         )
 
     assert result.transactions == 0
@@ -3031,10 +3095,9 @@ def test_pinning_an_anchorless_pdf_teaches_exact_document_identity(
     ):
         svc.import_file(
             fake_pdf,
+            ImportRequest(confirm=True, account="acct_existing01"),
             refresh=False,
-            confirm=True,
             actor_kind="human",
-            account="acct_existing01",
         )
 
     taught = db.execute(
@@ -3056,9 +3119,8 @@ def test_pinning_an_anchorless_pdf_teaches_exact_document_identity(
     ):
         repeated = svc.import_file(
             fake_pdf,
+            ImportRequest(force=True, confirm=True),
             refresh=False,
-            force=True,
-            confirm=True,
             actor_kind="human",
         )
 
@@ -3088,7 +3150,9 @@ def test_pdf_binding_new_mints_and_loads(
     ):
         # Plain import_file throughout: the binding IS the subject here, so a
         # helper that supplies one would answer the question under test.
-        svc.import_file(fake_pdf, refresh=False, confirm=True, actor_kind="human")
+        svc.import_file(
+            fake_pdf, ImportRequest(confirm=True), refresh=False, actor_kind="human"
+        )
     key = exc.value.outcome.account_proposals[0]["source_account_key"]
 
     with patch(
@@ -3097,10 +3161,9 @@ def test_pdf_binding_new_mints_and_loads(
     ):
         result = svc.import_file(
             fake_pdf,
+            ImportRequest(confirm=True, account_bindings={key: "new"}),
             refresh=False,
-            confirm=True,
             actor_kind="human",
-            account_bindings={key: "new"},
         )
     assert result.transactions == 2
     row = db.execute(
@@ -3127,7 +3190,9 @@ def test_partial_pdf_second_statement_requires_review_again(
         ),
         pytest.raises(ImportConfirmationRequiredError) as exc,
     ):
-        svc.import_file(fake_pdf, refresh=False, confirm=True, actor_kind="human")
+        svc.import_file(
+            fake_pdf, ImportRequest(confirm=True), refresh=False, actor_kind="human"
+        )
     key = exc.value.outcome.account_proposals[0]["source_account_key"]
     with patch(
         "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
@@ -3135,10 +3200,9 @@ def test_partial_pdf_second_statement_requires_review_again(
     ):
         svc.import_file(
             fake_pdf,
+            ImportRequest(confirm=True, account_bindings={key: "new"}),
             refresh=False,
-            confirm=True,
             actor_kind="human",
-            account_bindings={key: "new"},
         )
 
     # Next month: same card, different statement bytes. Last four plus issuer is
@@ -3153,7 +3217,9 @@ def test_partial_pdf_second_statement_requires_review_again(
         ),
         pytest.raises(ImportConfirmationRequiredError) as next_exc,
     ):
-        svc.import_file(next_pdf, refresh=False, confirm=True, actor_kind="human")
+        svc.import_file(
+            next_pdf, ImportRequest(confirm=True), refresh=False, actor_kind="human"
+        )
     [next_proposal] = next_exc.value.outcome.account_proposals
     assert next_proposal["source_account_key"] != key
     assert next_proposal["candidates"]
@@ -3189,10 +3255,9 @@ def test_account_id_pin_keeps_the_statements_own_key(
         import_answering_gate(
             svc,
             fake_pdf,
+            ImportRequest(confirm=True, account="acct_pinned01"),
             refresh=False,
-            confirm=True,
             actor_kind="human",
-            account="acct_pinned01",
         )
 
     linked = dict(
@@ -3252,10 +3317,9 @@ def test_account_id_pin_refuses_a_document_already_bound_elsewhere(
     ):
         svc.import_file(
             fake_pdf,
+            ImportRequest(confirm=True, account_bindings={"@0": "acct_other01"}),
             refresh=False,
-            confirm=True,
             actor_kind="human",
-            account_bindings={"@0": "acct_other01"},
         )
 
     rows_before = _count(db, "SELECT COUNT(*) FROM raw.tabular_transactions")
@@ -3271,11 +3335,9 @@ def test_account_id_pin_refuses_a_document_already_bound_elsewhere(
     ):
         svc.import_file(
             other_pdf,
+            ImportRequest(force=True, confirm=True, account="acct_pinned01"),
             refresh=False,
-            force=True,
-            confirm=True,
             actor_kind="human",
-            account="acct_pinned01",
         )
 
     assert "Already accepted onto 'acct_other01'" in (excinfo.value.hint or "")
@@ -3340,10 +3402,9 @@ def test_a_regenerated_pinned_statement_does_not_double_count(
             import_answering_gate(
                 svc,
                 pdf,
+                ImportRequest(confirm=True, account="acct_pinned01"),
                 refresh=False,
-                confirm=True,
                 actor_kind="human",
-                account="acct_pinned01",
             )
 
     # Raw keeps a row per import batch; that is fine, because staging dedups on
@@ -3422,10 +3483,9 @@ def test_a_regenerated_pinned_statement_dedups_when_the_account_holds_many_keys(
             import_answering_gate(
                 svc,
                 pdf,
+                ImportRequest(confirm=True, account="acct_pinned01"),
                 refresh=False,
-                confirm=True,
                 actor_kind="human",
-                account="acct_pinned01",
             )
 
     forked = db.execute(
@@ -3477,10 +3537,9 @@ def test_account_id_pin_refuses_a_bound_document_even_when_the_target_has_a_key(
     ):
         svc.import_file(
             fake_pdf,
+            ImportRequest(confirm=True, account_bindings={"@0": "acct_other01"}),
             refresh=False,
-            confirm=True,
             actor_kind="human",
-            account_bindings={"@0": "acct_other01"},
         )
 
     rows_before = _count(db, "SELECT COUNT(*) FROM raw.tabular_transactions")
@@ -3495,11 +3554,9 @@ def test_account_id_pin_refuses_a_bound_document_even_when_the_target_has_a_key(
     ):
         svc.import_file(
             other_pdf,
+            ImportRequest(force=True, confirm=True, account="acct_pinned01"),
             refresh=False,
-            force=True,
-            confirm=True,
             actor_kind="human",
-            account="acct_pinned01",
         )
 
     assert "Already accepted onto 'acct_other01'" in (excinfo.value.hint or "")
@@ -3558,10 +3615,9 @@ def test_the_pinned_key_pick_does_not_move_when_a_newer_key_is_added(
         import_answering_gate(
             svc,
             pdf,
+            ImportRequest(confirm=True, account="acct_pinned01"),
             refresh=False,
-            confirm=True,
             actor_kind="human",
-            account="acct_pinned01",
         )
 
     keys = [
@@ -3615,10 +3671,9 @@ def test_a_pinned_import_still_records_the_documents_own_digest(
         import_answering_gate(
             svc,
             pdf,
+            ImportRequest(confirm=True, account="acct_pinned01"),
             refresh=False,
-            confirm=True,
             actor_kind="human",
-            account="acct_pinned01",
         )
 
     owner = db.execute(
@@ -3678,11 +3733,9 @@ def test_a_borrowed_pin_key_survives_reimporting_the_same_regenerated_statement(
             import_answering_gate(
                 svc,
                 pdf,
+                ImportRequest(force=True, confirm=True, account="acct_pinned01"),
                 refresh=False,
-                force=True,
-                confirm=True,
                 actor_kind="human",
-                account="acct_pinned01",
             )
 
     forked = db.execute(
@@ -3709,3 +3762,22 @@ def test_import_result_needs_refresh(
 ) -> None:
     result = ImportResult(file_path="f", file_type=file_type, details=details)
     assert result.needs_refresh is expected
+
+
+def test_preview_of_a_statement_with_no_account_anchor_needs_a_decision(
+    db: Database,
+    tmp_path: Path,
+) -> None:
+    """Preview runs the account gate the import runs, and writes nothing."""
+    create_core_tables(db)
+    doc = _anchorless_doc()
+    svc, fake_pdf = _service_with_fake_pdf(db, doc, tmp_path)
+
+    with patch(
+        "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
+        return_value=doc,
+    ):
+        preview = svc.pdf_preview(fake_pdf, confirm=True)
+
+    assert preview.outcome == "needs_decision"
+    assert db.execute("SELECT COUNT(*) FROM app.import_log").fetchone() == (0,)

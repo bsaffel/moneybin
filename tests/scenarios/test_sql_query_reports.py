@@ -5,10 +5,6 @@ Builds the real SQLMesh report views (a trivial fixture view would not exercise
 the pointer-view + declared-class path) and asserts two sides of the contract:
 sql_query leaves the canonical ``RECORD_ID`` account surrogate unchanged, and
 masks any CRITICAL-declared report column exactly as the typed report tools do.
-Iterates ``reports_class_map()`` rather than just the ``@report`` runners so it
-also covers any deployed reports.* view classified only via the generated
-module (``reports/definitions/_derived_classes.py``), not just runner-backed
-ones.
 """
 
 from __future__ import annotations

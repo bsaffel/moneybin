@@ -67,13 +67,13 @@ def _investment_matches_history(db: Database) -> int:
 def _categorization_pending(db: Database) -> int:
     from moneybin.services.categorization import CategorizationService
 
-    return CategorizationService(db).count_pending_review()
+    return CategorizationService(db).queries.count_pending_review()
 
 
 def _categorization_history(db: Database) -> int:
     from moneybin.services.categorization import CategorizationService
 
-    return len(CategorizationService(db).list_review_decision_history())
+    return len(CategorizationService(db).review_decisions.history())
 
 
 def _account_links_pending(db: Database) -> int:
@@ -127,25 +127,25 @@ def _account_names_history(db: Database) -> int:
 def _rule_conflicts_pending(db: Database) -> int:
     from moneybin.services.categorization import CategorizationService
 
-    return CategorizationService(db).count_rule_conflicts()
+    return CategorizationService(db).conflicts.count_pending()
 
 
 def _rule_conflicts_history(db: Database) -> int:
     from moneybin.services.categorization import CategorizationService
 
-    return CategorizationService(db).count_rule_conflict_history()
+    return CategorizationService(db).conflicts.count_history()
 
 
 def _source_categories_pending(db: Database) -> int:
     from moneybin.services.categorization import CategorizationService
 
-    return len(CategorizationService(db).list_unmapped_source_terms())
+    return len(CategorizationService(db).queries.list_unmapped_source_terms())
 
 
 def _source_categories_history(db: Database) -> int:
     from moneybin.services.categorization import CategorizationService
 
-    return len(CategorizationService(db).list_source_term_mappings())
+    return len(CategorizationService(db).queries.list_source_term_mappings())
 
 
 def _auto_rules_pending(db: Database) -> int:

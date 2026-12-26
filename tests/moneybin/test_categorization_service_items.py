@@ -148,7 +148,7 @@ class TestCategorizeQueryCount:
             for i in range(5)
         ]
         svc = CategorizationService(db_mock_categorize_friendly)
-        result = svc.categorize_items(items)
+        result = svc.orchestrator.categorize_items(items)
         assert result.applied + result.errors + result.skipped == len(items)
 
         rule_queries = sum(

@@ -34,7 +34,7 @@ def _audit(db: Database, target_id: str) -> list[tuple[Any, ...]]:
 
 @pytest.mark.unit
 def test_create_category_emits_audit(db: Database) -> None:
-    cat_id = CategorizationService(db).create_category(
+    cat_id = CategorizationService(db).applier.create_category(
         "Childcare", subcategory="Daycare", actor="cli"
     )
     audit = _audit(db, cat_id)
@@ -50,7 +50,9 @@ def test_create_category_emits_audit(db: Database) -> None:
 @pytest.mark.unit
 def test_toggle_default_category_emits_override_audit(db: Database) -> None:
     seed_categories_view(db)
-    CategorizationService(db).toggle_category("FND", is_active=False, actor="cli")
+    CategorizationService(db).applier.toggle_category(
+        "FND", is_active=False, actor="cli"
+    )
     audit = _audit(db, "FND")
     assert [r[0] for r in audit] == ["category_override.set_active"]
     assert json.loads(audit[0][5])["is_active"] is False
@@ -65,7 +67,9 @@ def test_toggle_user_category_emits_update_active_audit(db: Database) -> None:
         (category_id, category, subcategory, is_active)
         VALUES ('CUSTOM1', 'Childcare', 'Daycare', true)
     """)
-    CategorizationService(db).toggle_category("CUSTOM1", is_active=False, actor="cli")
+    CategorizationService(db).applier.toggle_category(
+        "CUSTOM1", is_active=False, actor="cli"
+    )
     audit = _audit(db, "CUSTOM1")
     assert [r[0] for r in audit] == ["user_category.update_active"]
     assert json.loads(audit[0][4])["is_active"] is True  # before
@@ -75,8 +79,8 @@ def test_toggle_user_category_emits_update_active_audit(db: Database) -> None:
 @pytest.mark.unit
 def test_delete_category_emits_audit_with_full_before(db: Database) -> None:
     svc = CategorizationService(db)
-    cat_id = svc.create_category("TestCat", actor="cli")
-    svc.delete_category(cat_id, actor="cli")
+    cat_id = svc.applier.create_category("TestCat", actor="cli")
+    svc.applier.delete_category(cat_id, actor="cli")
     delete_audit = next(r for r in _audit(db, cat_id) if r[0] == "user_category.delete")
     assert json.loads(delete_audit[4])["category"] == "TestCat"  # before
     assert delete_audit[5] is None  # after
@@ -87,8 +91,8 @@ def test_delete_category_force_emits_audit(db: Database) -> None:
     # The force=True cascade path (raw deletes across referencing tables, then
     # the repo delete) must still emit the user_category.delete audit row.
     svc = CategorizationService(db)
-    cat_id = svc.create_category("ForceCat", actor="cli")
-    svc.delete_category(cat_id, force=True, actor="cli")
+    cat_id = svc.applier.create_category("ForceCat", actor="cli")
+    svc.applier.delete_category(cat_id, force=True, actor="cli")
     delete_audit = next(r for r in _audit(db, cat_id) if r[0] == "user_category.delete")
     assert json.loads(delete_audit[4])["category"] == "ForceCat"
     assert delete_audit[5] is None

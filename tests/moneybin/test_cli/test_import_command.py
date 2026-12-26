@@ -4,7 +4,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from typer.core import TyperGroup
@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 
 from moneybin.cli.commands.import_cmd import app
 from moneybin.cli.terminal import TerminalPolicy, TerminalSymbols
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import (
     BatchImportResult,
     ImportRefreshError,
@@ -32,7 +33,9 @@ def _fake_db_ctx(*_args: object, **_kwargs: object) -> Generator[object, None, N
     ``test_cli_import_inbox.py`` and ``test_transactions_list.py``, which had
     already widened for the same reason.
     """
-    yield object()
+    db = MagicMock()
+    db.execute.return_value.fetchall.return_value = []  # an empty import log
+    yield db
 
 
 @pytest.fixture()
@@ -67,7 +70,7 @@ def test_yes_stops_the_service_from_asking_on_a_terminal(
     batch = BatchImportResult(
         per_file=[], transforms_applied=False, transforms_duration_seconds=None
     )
-    one = ImportResult(file_path=str(csv_path), file_type="tabular")
+    one = ImportResult(outcome="imported", file_path=str(csv_path), file_type="tabular")
     with (
         patch("moneybin.cli.utils.handle_cli_errors", _fake_db_ctx),
         patch("moneybin.database.get_database", _fake_db_ctx),
@@ -108,9 +111,12 @@ def test_yes_applies_to_several_files_without_a_warning(csv_path: Path) -> None:
 def test_import_file_surfaces_sign_correction_warning(csv_path: Path) -> None:
     """When ImportResult.sign_correction_suggested=True, a warning goes to stderr."""
 
-    def fake_run_import(**kwargs: Any) -> ImportResult:
+    def fake_run_import(
+        path: Path, request: ImportRequest, **_kwargs: Any
+    ) -> ImportResult:
         return ImportResult(
-            file_path=str(kwargs["file_path"]),
+            outcome="imported",
+            file_path=str(path),
             file_type="tabular",
             sign_correction_suggested=True,
         )
@@ -150,9 +156,12 @@ def test_import_files_single_no_knobs_surfaces_sign_correction_warning(
     still surfaces through this path.
     """
 
-    def fake_run_import(**kwargs: Any) -> ImportResult:
+    def fake_run_import(
+        path: Path, request: ImportRequest, **_kwargs: Any
+    ) -> ImportResult:
         return ImportResult(
-            file_path=str(kwargs["file_path"]),
+            outcome="imported",
+            file_path=str(path),
             file_type="tabular",
             sign_correction_suggested=True,
         )
@@ -192,9 +201,12 @@ def test_import_files_single_surfaces_the_retirement_its_refresh_caused(
     below it can never fire for the most common way to run this command.
     """
 
-    def fake_run_import(**kwargs: Any) -> ImportResult:
+    def fake_run_import(
+        path: Path, request: ImportRequest, **_kwargs: Any
+    ) -> ImportResult:
         return ImportResult(
-            file_path=str(kwargs["file_path"]),
+            outcome="imported",
+            file_path=str(path),
             file_type="tabular",
             core_tables_rebuilt=True,
             transfers_retired=2,
@@ -231,9 +243,12 @@ def test_import_files_reports_the_best_effort_steps_its_refresh_ran(
     """
     from moneybin.services.refresh_outcome import RefreshStepOutcome, StageOutcome
 
-    def fake_run_import(**kwargs: Any) -> ImportResult:
+    def fake_run_import(
+        path: Path, request: ImportRequest, **_kwargs: Any
+    ) -> ImportResult:
         return ImportResult(
-            file_path=str(kwargs["file_path"]),
+            outcome="imported",
+            file_path=str(path),
             file_type="tabular",
             core_tables_rebuilt=True,
             refresh_steps=RefreshStepOutcome(
@@ -276,9 +291,12 @@ def test_import_files_retirement_warning_survives_quiet(
     the one surface that swallows it would be the second pattern for one job.
     """
 
-    def fake_run_import(**kwargs: Any) -> ImportResult:
+    def fake_run_import(
+        path: Path, request: ImportRequest, **_kwargs: Any
+    ) -> ImportResult:
         return ImportResult(
-            file_path=str(kwargs["file_path"]),
+            outcome="imported",
+            file_path=str(path),
             file_type="tabular",
             core_tables_rebuilt=True,
             transfers_retired=3,
@@ -317,8 +335,9 @@ def test_import_files_reports_a_retirement_its_failed_refresh_committed(
     exception, the way ``MatchRunError`` carries a partial run.
     """
 
-    def fake_run_import(**kwargs: Any) -> ImportResult:
-        _ = kwargs
+    def fake_run_import(
+        path: Path, request: ImportRequest, **_kwargs: Any
+    ) -> ImportResult:
         raise ImportRefreshError(
             "SQLMesh transforms failed: apply reported no plan",
             transfers_retired=2,
@@ -350,9 +369,12 @@ def test_import_file_surfaces_ratified_sign_replay_note(csv_path: Path) -> None:
     says so — the user's condition for having a durable override at all.
     """
 
-    def fake_run_import(**kwargs: Any) -> ImportResult:
+    def fake_run_import(
+        path: Path, request: ImportRequest, **_kwargs: Any
+    ) -> ImportResult:
         return ImportResult(
-            file_path=str(kwargs["file_path"]),
+            outcome="imported",
+            file_path=str(path),
             file_type="pdf",
             sign_override_replayed=True,
         )
@@ -380,9 +402,12 @@ def test_import_file_surfaces_ratified_sign_replay_note(csv_path: Path) -> None:
 def test_import_file_no_sign_warning_when_not_suggested(csv_path: Path) -> None:
     """When sign_correction_suggested=False, no warning is printed."""
 
-    def fake_run_import(**kwargs: Any) -> ImportResult:
+    def fake_run_import(
+        path: Path, request: ImportRequest, **_kwargs: Any
+    ) -> ImportResult:
         return ImportResult(
-            file_path=str(kwargs["file_path"]),
+            outcome="imported",
+            file_path=str(path),
             file_type="tabular",
             sign_correction_suggested=False,
         )

@@ -9,6 +9,7 @@ from collections.abc import Callable
 
 from moneybin.database import Database
 from moneybin.services.categorization import CategorizationService
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.matching_service import MatchingService
 from moneybin.services.transform_service import TransformService
 from moneybin.synthetic.engine import GeneratorEngine
@@ -67,11 +68,13 @@ def _step_import_file(setup: SetupSpec, db: Database, env: dict[str, str]) -> No
             import_answering_gate(
                 service,
                 path,
+                ImportRequest(
+                    institution=spec.institution,
+                    force=spec.force,
+                    new_account=spec.account_name,
+                ),
                 refresh=spec.refresh,
-                institution=spec.institution,
-                force=spec.force,
                 interactive=False,
-                new_account=spec.account_name,
             )
         except Exception as exc:
             if not spec.expect_failure:
@@ -122,7 +125,7 @@ def _step_categorize(setup: SetupSpec, db: Database, env: dict[str, str]) -> Non
     # categorize_items is the wrong API here — it expects pre-decided
     # categories per transaction (used by the agent/UI flow), not auto-
     # classification from descriptions.
-    CategorizationService(db).categorize_pending()
+    CategorizationService(db).orchestrator.categorize_pending()
 
 
 def _step_migrate(setup: SetupSpec, db: Database, env: dict[str, str]) -> None:

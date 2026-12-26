@@ -15,9 +15,8 @@ Two callers share this one engine (``_derive_view_classes``), never a second
 classification path:
 
 - ``derive_report_classes()`` — every ``reports/*.sql`` model, unconditionally
-  (today all of them are ``kind VIEW``; this matches its pre-existing
-  behaviour exactly and must keep doing so — the generated-module freshness
-  test and ``make generate-report-classes`` depend on it).
+  (today all of them are ``kind VIEW``). Unconditional is what makes the CI
+  comparison fail on a model that no ``@report`` runner declares.
 - ``derive_core_view_classes()`` — only the ``kind VIEW`` models under
   ``core/*.sql``. Most of ``core`` is materialized tables (``kind FULL`` SQL
   models, or Python models with no SQL text at all), which this
