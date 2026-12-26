@@ -70,7 +70,7 @@ Configurable via the `matching.source_priority` setting; the live list is seeded
 
 ### `raw.*` — what loaders produce
 
-Owned by Python: every loader writes to a source-specific `raw` table via `Database.ingest_dataframe()` and records a row in `app.import_log` for re-import detection and revert. Data is preserved as it arrived, including columns SQLMesh won't end up reading. Re-importing the same OFX file is refused at the import log; a tabular or PDF repeat opens a new batch, and the raw table's primary key is what rejects the duplicate rows.
+Owned by Python: every loader writes to a source-specific `raw` table via `Database.ingest_dataframe()` and records a row in `app.import_log` for re-import detection and revert. Data is preserved as it arrived, including columns SQLMesh won't end up reading. After a finished import, repeating the same OFX, tabular, or PDF bytes does nothing. `--force` opens a new batch, and the raw table's primary key keeps a same-path repeat from adding rows.
 
 | Table | Source | Written by |
 |---|---|---|
