@@ -1,16 +1,40 @@
-<!-- Last reviewed: 2026-10-01 -->
+<!-- Last reviewed: 2026-12-26 -->
 # Observability
 
-What MoneyBin records about itself, how to read it, and what's intentionally NOT recorded. Three surfaces: structured logs (per-profile log files + stderr), persisted metrics (in the `app.metrics` table), and the `system doctor` integrity sweep. The privacy threat model lives in [`threat-model.md`](threat-model.md); this guide is operational.
+What MoneyBin records about itself, how to read it, and what's intentionally NOT recorded. The privacy threat model lives in [`threat-model.md`](threat-model.md); this guide is operational. There are three surfaces:
+
+- **Structured logs** — per-profile log files plus stderr.
+- **Persisted metrics** — in the `app.metrics` table.
+- **The `system doctor` integrity sweep.**
 
 ## Logs
 
-- **Default location.** `<base>/profiles/<profile>/logs/{stream}_YYYY-MM-DD.log`, where `<base>` is the MoneyBin data directory (`~/.moneybin` by default). One file per stream per day.
+Each profile writes one log file per stream per day:
+
+- **Default location.** `<base>/profiles/<profile>/logs/{stream}_YYYY-MM-DD.log`, where `<base>` is the MoneyBin data directory (`~/.moneybin` by default).
 - **Streams.** `cli` (CLI command execution), `mcp` (MCP server activity), `sqlmesh` (transform pipeline). SQLMesh output is routed to its own file and suppressed from the console; WARNING and above still reach stderr.
-- **CLI console and verbosity.** The CLI prints its requested result on stdout. Without the root flag, its console logger shows WARNING and ERROR on stderr; INFO and DEBUG diagnostics stay out of the console. Put `--verbose` before the command, as in `moneybin --verbose import files statement.csv`, to raise that CLI console logger to DEBUG and send its INFO and DEBUG diagnostics to stderr. Warnings, errors, and requested results remain visible without `--verbose`.
-- **Format and file logging.** `human` is the console format regardless of `MONEYBIN_LOGGING__FORMAT`; that setting changes file handlers only. `MONEYBIN_LOGGING__LOG_TO_FILE=false` disables the CLI's daily file, not its stderr handler: warnings and errors still reach stderr, and `--verbose` still exposes CLI INFO and DEBUG diagnostics there. MCP and SQLMesh use their own stream handlers; this paragraph describes CLI console behavior. Capture stderr for human-readable lines in journald/Docker; tail the file (or `moneybin logs <stream> --output json`) for JSON when file logging is enabled.
 - **PII.** Nothing filters a line after it is written: each log statement leaves amounts, descriptions, and account numbers out. What may be logged is in [`threat-model.md`](threat-model.md#pii-in-logs).
 - **File permissions.** Log files are created with `0600` on POSIX so only the owning user can read them.
+
+### CLI console and verbosity
+
+The CLI prints its requested result on stdout. By default its console logger shows WARNING and ERROR on stderr; INFO and DEBUG diagnostics stay out of the console.
+
+To see INFO and DEBUG diagnostics on stderr, put the root flag `--verbose` before the command, as in `moneybin --verbose import files statement.csv`. The flag raises that CLI console logger to DEBUG. Warnings, errors, and requested results remain visible without `--verbose`.
+
+### Format and file logging
+
+Two settings change the log files, and neither silences the CLI console:
+
+- **`MONEYBIN_LOGGING__FORMAT`** changes file handlers only. `human` is the console format regardless of this setting.
+- **`MONEYBIN_LOGGING__LOG_TO_FILE=false`** disables the CLI's daily file, not its stderr handler. Warnings and errors still reach stderr, and `--verbose` still exposes CLI INFO and DEBUG diagnostics there.
+
+This describes CLI console behavior; MCP and SQLMesh use their own stream handlers.
+
+To collect logs elsewhere, pick by format:
+
+- **Human-readable lines:** capture stderr in journald/Docker.
+- **JSON:** when file logging is enabled, tail the file or run `moneybin logs <stream> --output json`.
 
 ### Log-line shapes
 
@@ -28,11 +52,17 @@ Every file line carries this prefix, whichever process wrote it. The CLI console
 {"timestamp": "2026-04-21T14:30:00.123456+00:00", "logger": "moneybin.orchestration.refresh", "level": "INFO", "message": "Refresh complete in 4.21s"}
 ```
 
-Required keys on every JSON record: `timestamp` (ISO 8601 UTC), `logger`, `level`, `message`. When the record carries exception info, an `exception` key holds the formatted traceback. Any non-standard `LogRecord` attribute set via `extra={...}` is copied verbatim alongside the required keys — but **MoneyBin does not currently emit structured event keys** (`event=refresh.completed`, etc.) as a code convention. Today, "did X succeed?" is answered by matching `message` substrings. Stable event names are tracked as a follow-up; until then, treat the `message` field as best-effort prose, not a contract.
+Keys on a JSON record:
+
+- **Required on every record:** `timestamp` (ISO 8601 UTC), `logger`, `level`, `message`.
+- **`exception`:** holds the formatted traceback when the record carries exception info.
+- **Extras:** any non-standard `LogRecord` attribute set via `extra={...}` is copied verbatim alongside the required keys.
+
+**MoneyBin does not currently emit structured event keys** (`event=refresh.completed`, etc.) as a code convention. Today, "did X succeed?" is answered by matching `message` substrings. Stable event names are tracked as a follow-up; until then, treat the `message` field as best-effort prose, not a contract.
 
 ### Reading and managing logs
 
-The stream argument, the follow and prune flags, and `--print-path` are in the generated [`logs` CLI reference](../reference/cli/logs.md). A plain read tails the file:
+A plain read tails the file:
 
 ```console
 $ uv run moneybin logs cli -n 5
@@ -46,7 +76,7 @@ Logs · cli · requested line cap 5
 
 ```
 
-The header names the stream and the cap that was requested, not the number of lines found.
+The header names the stream and the cap that was requested, not the number of lines found. The stream argument, the follow and prune flags, and `--print-path` are in the generated [`logs` CLI reference](../reference/cli/logs.md).
 
 Three behaviours the flag list does not carry:
 
@@ -56,7 +86,9 @@ Three behaviours the flag list does not carry:
 
 ### Log rotation
 
-MoneyBin does **not** rotate log files itself — the daily filename rolls over at midnight, but old files accumulate until you prune them. Two patterns:
+MoneyBin does **not** rotate log files itself. The daily filename rolls over at midnight, but old files accumulate until you prune them. If retention matters more than recent detail, prune by age; if disk matters more, rotate by size.
+
+To prune by age on a schedule:
 
 ```bash
 # Idempotent prune from cron / systemd timer
@@ -76,7 +108,16 @@ Or hand the directory to `logrotate(8)` (Linux):
 }
 ```
 
-macOS users can drop an equivalent stanza into `/etc/newsyslog.d/`. For a size to start from: building the family demo profile (4 accounts, 2,886 transactions) and running one `moneybin refresh` wrote 16 KB to that day's `cli` stream and 324 KB to its `sqlmesh` stream — the transform pipeline produces roughly twenty times the volume the commands do, and it scales with how much each run rebuilds, not with how many commands you ran. A heavy import or transform run can push the `sqlmesh` log into the tens of megabytes. If retention matters more than recent detail, prune by age; if disk matters more, rotate by size.
+macOS users can drop an equivalent stanza into `/etc/newsyslog.d/`.
+
+#### Expected log size
+
+Use one measured day as a starting size. Building the family demo profile (4 accounts, 2,886 transactions) and running one `moneybin refresh` wrote:
+
+- **`cli` stream:** 16 KB.
+- **`sqlmesh` stream:** 324 KB.
+
+The transform pipeline produces roughly twenty times the volume the commands do. It scales with how much each run rebuilds, not with how many commands you ran. A heavy import or transform run can push the `sqlmesh` log into the tens of megabytes.
 
 ### Disabling file logging
 
@@ -84,16 +125,26 @@ Set `MONEYBIN_LOGGING__LOG_TO_FILE=false` (or `log_to_file: false` in your profi
 
 ## Metrics
 
-> **There is no HTTP `/metrics` endpoint.** DuckDB (`app.metrics`) is the only sink, and nothing listens on a port. Read metrics with `moneybin stats` or by querying `app.metrics` directly; a Prometheus or OTel scraper needs a shim you write against one of those two.
+Read metrics with `moneybin stats` or by querying `app.metrics` directly.
+
+**There is no HTTP `/metrics` endpoint.** DuckDB (`app.metrics`) is the only sink, and nothing listens on a port. A Prometheus or OTel scraper needs a shim you write against one of those two.
 
 - **Storage.** Persisted to the `app.metrics` table in the per-profile encrypted DuckDB. Each flush appends a snapshot row per (metric, labels).
 - **Backend.** `prometheus_client` in-process registry — used for its instrument API, not its HTTP exposition.
-- **Flush cadence.** Once per session, at the end. CLI runs flush from an `atexit` hook; `moneybin mcp serve` flushes when the server closes its database. There is no interval flush and no setting to configure one, so a long-lived MCP session writes nothing to `app.metrics` until it shuts down. Flushes are skipped when no write connection was opened that session — read-only invocations don't take a write lock just to persist counters.
 - **Counter restore.** On startup, counters are restored from the most recent snapshot so lifetime totals survive restarts. Gauges (point-in-time values) are not restored — after a restart, gauges read `0` until the next observation.
+
+### Flush cadence
+
+Metrics are written once per session, at the end:
+
+- **CLI runs** flush from an `atexit` hook.
+- **`moneybin mcp serve`** flushes when the server closes its database. A long-lived MCP session writes nothing to `app.metrics` until it shuts down.
+
+There is no interval flush and no setting to configure one. Flushes are skipped when no write connection was opened that session: read-only invocations don't take a write lock just to persist counters.
 
 ### Naming and labels
 
-All metric names are prefixed `moneybin_` and registered in `src/moneybin/metrics/registry.py`. Label conventions are family-local — there is no single global set, and there is no `profile` label (each profile has its own `app.metrics` table). Common labels you will see:
+All metric names are prefixed `moneybin_` and registered in `src/moneybin/metrics/registry.py`. Label conventions are family-local. There is no single global set, and there is no `profile` label (each profile has its own `app.metrics` table). Common labels you will see:
 
 - `source_type` (import family) — `ofx`, `csv`, `pdf`, `tabular`, etc. Bounded by the import-format catalog.
 - `tool_name` (MCP family) — one value per registered MCP tool.
@@ -129,14 +180,16 @@ Families (see `src/moneybin/metrics/registry.py` for the complete list):
 - **Account matching** — outcome counters during tabular import.
 - **MCP server** — per-tool call counts and duration.
 - **Sync (Plaid via `moneybin-sync`)** — pull duration and outcomes, transactions loaded, per-institution errors by code, refresh-token rotation, connect-flow outcomes.
-- **CLI text rendering** — `--wide` requests and column omissions per command, and invocations of commands that are still stubs. These persist only on sessions that also write business data, since a read-only run does not take a write lock just to flush counters — read the wide-versus-omitted ratio as a direction to look, never as a census.
+- **CLI text rendering** — `--wide` requests and column omissions per command, and invocations of commands that are still stubs.
 - **Audit log**, **Database** (query duration), **Synthetic data** — counters and durations.
+
+The CLI text rendering metrics persist only on sessions that also write business data, because of the [flush rule](#flush-cadence) above. Read the wide-versus-omitted ratio as a direction to look, never as a census.
 
 Every metric is recorded manually (`METRIC.labels(...).inc()` / `.observe()`) at the call site that matters — there is no generic instrumentation decorator.
 
 ### Reading metrics
 
-`--metric`, `--since`, and `--output` are in the generated [`stats` CLI reference](../reference/cli/stats.md). A bare `moneybin stats` prints every subsystem that has a snapshot:
+A bare `moneybin stats` prints every subsystem that has a snapshot:
 
 ```console
 $ uv run moneybin stats
@@ -156,7 +209,9 @@ Smart import confirmation
 Import Detection Score: 1 snapshots (sum=0.00 score)
 ```
 
-Another 82 lines follow, under the headers from SQLMesh transforms through User-created reports. The three header lines lead with the scope and the totals — 77 metrics across 16 domains — before the first subsystem block. This profile was built by `moneybin demo` and then refreshed with `moneybin refresh`, which flushed each metric once; `snapshots` counts those flushes, not observations. `--metric` narrows to one family by name substring — it matches the header's metrics, not the header, and the `Scope:` line restates the filter:
+Another 82 lines follow, under the headers from SQLMesh transforms through User-created reports. The three header lines lead with the scope and the totals — 77 metrics across 16 domains — before the first subsystem block.
+
+`--metric` narrows to one family by name substring. It matches the header's metrics, not the header, and the `Scope:` line restates the filter:
 
 ```console
 $ uv run moneybin stats --metric import
@@ -169,21 +224,39 @@ Smart import confirmation
 Import Detection Score: 1 snapshots (sum=0.00 score)
 ```
 
-`stats` returns the most recent snapshot per `(metric_name, labels)`, groups the result under a header per subsystem, and reports counters as `N total`, gauges as `value`, and histograms as `N snapshots (sum=X <unit>)`. Cumulative counters are not summed across snapshots — that would double-count.
+`--metric`, `--since`, and `--output` are in the generated [`stats` CLI reference](../reference/cli/stats.md).
 
-Two details of that line are worth reading precisely:
+#### How to read a line
 
-- **`N` counts stored snapshots, not observations.** A snapshot is one flush, and a flush writes the metric's running total — so `4 snapshots` means the metric was written four times, which says nothing about how many files were imported or how many queries ran.
-- **The unit is declared, not derived from the name.** It comes from `HISTOGRAM_UNITS` in `src/moneybin/metrics/registry.py`. Nine histograms end in a suffix naming a *dimension* rather than a unit — `_batch_size`, `_score`, `_confidence`, `_ratio`, `_rows_affected` — and `moneybin_import_batch_size` counts files, a fact that lives only in the declaration. Adding a histogram without adding its unit fails a test rather than printing an unlabelled figure.
-- **The subsystem is declared too**, in `METRIC_DOMAINS` beside it, and for the same reason: a name's leading token is not a subsystem. Categorization declares metrics under five prefixes — `categorization_`, `categorize_`, `auto_rule_`, `rule_` and `merchant_exemplar_count` — so grouping on the first underscore scattered one subsystem across four headers. Blocks print in the registry's declaration order, and a metric name kept from an older version prints under `Other` rather than vanishing. Both tables key on the name `app.metrics` stores, which for a counter is the declaration minus its `_total` — the flush strips that suffix, so `Counter("…_records_total")` is looked up as `…_records`.
+`stats` returns the most recent snapshot per `(metric_name, labels)` and groups the result under a header per subsystem. Cumulative counters are not summed across snapshots — that would double-count. Each metric type has its own form:
 
-`stats --output json` is one of the operations-metadata reads that stay off the standard response envelope (`logs`, `migrate status`, `db info`, and `db ps` are the others; with the `db query` operator bypass, the CLI reference names all six). It emits `{"metrics": [...]}`, each entry carrying `name`, `type`, `labels`, `value`, `snapshots`, and `last_recorded` — so the jq path is `.metrics[]`, not `.data[]`, and there is no top-level `status` to match on.
+- **Counters:** `N total`.
+- **Gauges:** `value`.
+- **Histograms:** `N snapshots (sum=X <unit>)`.
+
+**`N` counts stored snapshots, not observations.** A snapshot is one flush, and a flush writes the metric's running total. So `4 snapshots` means the metric was written four times. It says nothing about how many files were imported or how many queries ran.
+
+#### Where units and subsystems come from
+
+Both are declared in `src/moneybin/metrics/registry.py`, not derived from the metric name.
+
+**The unit** comes from `HISTOGRAM_UNITS`. Nine histograms end in a suffix naming a *dimension* rather than a unit: `_batch_size`, `_score`, `_confidence`, `_ratio`, `_rows_affected`. `moneybin_import_batch_size` counts files, a fact that lives only in the declaration. Adding a histogram without adding its unit fails a test rather than printing an unlabelled figure.
+
+**The subsystem** comes from `METRIC_DOMAINS` beside it, because a name's leading token is not a subsystem. Categorization declares metrics under five prefixes: `categorization_`, `categorize_`, `auto_rule_`, `rule_` and `merchant_exemplar_count`. Grouping on the first underscore scattered that one subsystem across four headers.
+
+Blocks print in the registry's declaration order. A metric name kept from an older version prints under `Other` rather than vanishing.
+
+Both tables key on the name `app.metrics` stores. For a counter, that is the declaration minus its `_total`, because the flush strips that suffix. `Counter("…_records_total")` is looked up as `…_records`.
+
+#### JSON output
+
+`stats --output json` emits `{"metrics": [...]}`. Each entry carries `name`, `type`, `labels`, `value`, `snapshots`, and `last_recorded`. The jq path is `.metrics[]`, not `.data[]`, and there is no top-level `status` to match on.
+
+It is one of the operations-metadata reads that stay off the standard response envelope. `logs`, `migrate status`, `db info`, and `db ps` are the others. With the `db query` operator bypass, the CLI reference names all six.
 
 ## `moneybin system doctor`
 
-A read-only sweep that asks: is the pipeline internally consistent right now?
-
-A clean sweep prints one line. On the family demo profile, immediately after `moneybin refresh`, the synthetic history's fixed end date (2025-12-31) is now more than 30 days in the past, so it warns instead:
+A read-only sweep that asks: is the pipeline internally consistent right now? A clean sweep prints one line. The family demo profile warns instead, even immediately after `moneybin refresh`:
 
 ```console
 $ uv run moneybin system doctor
@@ -195,7 +268,9 @@ so their balances are carried forward — import a recent statement, sync, or re
 69 invariants checked across 2,886 transactions — 68 passing, 1 warn, 0 skipped
 ```
 
-`Affected` prints each account as `account:` and the last four digits of its id (`SYN00420001` shows as `****0001`), so the line identifies the account without printing the id. The trailing HTML comment on the `refresh` line is not CLI output: the docs gate needs it on any transcript line that quotes two commands.
+The synthetic history's fixed end date (2025-12-31) is now more than 30 days in the past, which is what the warning reports.
+
+`Affected` prints each account as `account:` and the last four digits of its id (`SYN00420001` shows as `****0001`). The line identifies the account without printing the id.
 
 `--verbose` names each invariant that ran, plus the affected IDs on anything failing:
 
@@ -210,20 +285,37 @@ $ uv run moneybin system doctor --verbose
 ✓ transform_model_presence
 ```
 
-The other 62 invariant rows and the closing summary line are cut. `--full` scans every protected `app.*` row instead of a sample, and `--output json` returns the envelope below; both are in the generated [`system` CLI reference](../reference/cli/system.md).
+The other 62 invariant rows and the closing summary line are cut. `--full` scans every protected `app.*` row instead of a sample, and `--output json` returns [the envelope below](#json-envelope-shape). Both are in the generated [`system` CLI reference](../reference/cli/system.md).
 
-What it audits, via `DoctorService`:
+Exit codes:
 
-- **SQLMesh named audits** attached to core models — FK integrity and sign convention on `core.fct_transactions`, the same two plus uniqueness on `core.fct_investment_transactions`, and transfer-pair balance on `core.bridge_transfers`.
+- `0` if every invariant passes, warns, or is skipped.
+- `1` if any fails.
+
+The equivalent agent call is `system_status(sections=['doctor'], detail='full')` — the same checks in the standard response envelope.
+
+### What it audits
+
+The checks run via `DoctorService`:
+
+- **SQLMesh named audits** attached to core models:
+    - `core.fct_transactions`: FK integrity and sign convention.
+    - `core.fct_investment_transactions`: FK integrity, sign convention, and uniqueness.
+    - `core.bridge_transfers`: transfer-pair balance.
 - **Transform model presence** — the SQLMesh models the pipeline expects are materialized.
 - **Dedup reconciliation** and **cross-source duplicates** — duplicate account overlap, plus cross-source duplicate transactions that have no merge proposal.
-- **Categorization coverage** — share of the transactions that need a category that have one. Scoped to `core.fct_transactions.is_categorizable`, so transfer legs, archived accounts, and transactions whose account never resolved are out. Warns (not fails) when under 50%.
+- **Categorization coverage** — share of the transactions that need a category that have one. Warns (not fails) when under 50%.
+    - Scoped to `core.fct_transactions.is_categorizable`.
+    - Transfer legs, archived accounts, and transactions whose account never resolved are out.
 - **Currency integrity** — profile currencies and rows carrying an unknown currency.
-- **Protected `app.*` audit coverage** — one check per repository-wrapped table (`user_categories`, `categorization_rules`, `account_settings`, `balance_assertions`, `imports`, and the rest), verifying every mutation left an audit-log row. Sampled over recent rows by default; `--full` scans the whole table.
+- **Protected `app.*` audit coverage** — one check per repository-wrapped table, verifying every mutation left an audit-log row.
+    - Tables: `user_categories`, `categorization_rules`, `account_settings`, `balance_assertions`, `imports`, and the rest.
+    - Sampled over recent rows by default; `--full` scans the whole table.
 - **Orphaned app state** — `app.*` rows pointing at accounts, categories, or transactions that no longer exist.
-- **13 investment checks** — staging rejects, opening-lot review, unmodeled legs, holdings-snapshot divergence, source overlap, unresolved securities, conflicting security references, unreported and phantom holdings, price disagreement, unpriced holdings, stale prices, and unmapped price sources.
-
-Exit codes: `0` if every invariant passes, warns, or is skipped; `1` if any fails. `--verbose` lists the offending IDs per failing invariant. The equivalent agent call is `system_status(sections=['doctor'], detail='full')` — the same checks in the standard response envelope.
+- **13 investment checks**, in three groups:
+    - Records: staging rejects, opening-lot review, unmodeled legs, source overlap.
+    - Holdings and securities: holdings-snapshot divergence, unresolved securities, conflicting security references, unreported and phantom holdings.
+    - Prices: price disagreement, unpriced holdings, stale prices, unmapped price sources.
 
 ### JSON envelope shape
 
@@ -269,18 +361,25 @@ $ uv run moneybin system doctor --output json | jq .
 
 The 67 `invariants` entries between the first and the last are cut; this command writes nothing to stderr. `summary.total_count` counts the sweep, not its invariants — the per-invariant tallies are `data.passing` and `data.failing`.
 
-On failure (exit `1`), the top-level `status` flips to `"error"`, an `error` object appears (`{"code": "audit_invariant_failure", "message": "N invariant(s) failing"}`), and the offending entries in `data.invariants[]` carry `"status": "fail"` with `detail` set to `"N violation(s)"`. Match on `data.invariants[].status == "fail"` (or top-level `status == "error"`) to drive alerts. `affected_ids` is populated only when `--verbose` is passed.
+On failure (exit `1`), three things change:
+
+- The top-level `status` flips to `"error"`.
+- An `error` object appears: `{"code": "audit_invariant_failure", "message": "N invariant(s) failing"}`.
+- The offending entries in `data.invariants[]` carry `"status": "fail"` with `detail` set to `"N violation(s)"`.
+
+Match on `data.invariants[].status == "fail"` (or top-level `status == "error"`) to drive alerts. `affected_ids` is populated only when `--verbose` is passed.
 
 ## Programmatic monitoring
 
-For agents and watchdog scripts driving MoneyBin directly:
+Agents and watchdog scripts poll. There is **no event subscription, webhook, or push notification**. Every access pattern below is a pull, so a watchdog runs one of them on a timer it sets itself.
 
-- **Tail logs**: `moneybin logs <stream> --output json | your-event-handler`, polled on a timer. JSON keys are fixed (`timestamp`, `logger`, `level`, `message`); `message` substring matching is the current contract for event detection. One limit: `--output json` applies only to the backfill — a bare JSON array rather than the standard envelope, and once `-f` starts following, every new line is echoed as raw text, so a follow loop and a JSON parser cannot be combined.
+- **Tail logs**: `moneybin logs <stream> --output json | your-event-handler`, polled on a timer.
+    - JSON keys are fixed (`timestamp`, `logger`, `level`, `message`). `message` substring matching is the current contract for event detection.
+    - `--output json` applies only to the backfill, and returns a bare JSON array rather than the standard envelope.
+    - Once `-f` starts following, every new line is echoed as raw text. A follow loop and a JSON parser cannot be combined.
 - **Poll metrics**: `moneybin stats --output json` on a timer. Reads the latest snapshot per `(metric_name, labels)` from `app.metrics`.
 - **Poll health**: `moneybin system doctor --output json` (CLI) or `system_status(sections=['doctor'], detail='full')` (agent surface). Match on `data.invariants[].status` or top-level `status`.
 - **Cost signals**: MoneyBin does not call hosted LLMs and does not track token cost. If your agent (Claude Code, Codex, etc.) drives MoneyBin via MCP, cost tracking is your client's responsibility.
-
-There is **no event subscription, webhook, or push notification**. Every access pattern above is a pull, so a watchdog runs one of them on a timer it sets itself.
 
 For consolidated CLI exit-code and MCP error-envelope taxonomy, see [`cli-reference.md`](cli-reference.md) and [`mcp-server.md`](mcp-server.md) respectively.
 
@@ -304,9 +403,11 @@ GROUP BY 1;
 
 ## Alerting recipes
 
-Three patterns that compose with the cron / systemd timer of your choice:
+Three patterns that compose with the cron / systemd timer of your choice. The log recipe uses `message` substring matching because stable event names are not yet a code convention (see [Log-line shapes](#log-line-shapes)).
 
-**1. Doctor failure** — the canonical pipeline-health check.
+### Doctor failure
+
+The canonical pipeline-health check:
 
 ```bash
 moneybin system doctor --output json \
@@ -314,7 +415,9 @@ moneybin system doctor --output json \
   || /usr/local/bin/alert "MoneyBin doctor failed on $(hostname)"
 ```
 
-**2. Stale sync** — no successful pull in the last 24h.
+### Stale sync
+
+No successful pull in the last 24h:
 
 ```bash
 stale=$(moneybin sync status --output json \
@@ -322,7 +425,9 @@ stale=$(moneybin sync status --output json \
 [ -n "$stale" ] && /usr/local/bin/alert "moneybin: stale sync — $stale"
 ```
 
-**3. Lock-contention spike** — count `DatabaseLockError` events per hour.
+### Lock-contention spike
+
+Count `DatabaseLockError` events per hour:
 
 ```bash
 count=$(moneybin logs mcp --since 1h --output json \
@@ -332,13 +437,13 @@ count=$(moneybin logs mcp --since 1h --output json \
 
 Run it once per stream: `mcp` for the server, `cli` for command-line runs. `--since` filters the last `-n` lines (20 by default), so raise `-n` to cover the window.
 
-Recipes use `message` substring matching because stable event names are not yet a code convention (see "Log-line shapes" above).
-
 ## Headless and container deployment
 
-The CLI assumes operator presence for unlock and recovery flows; everything else is scriptable. Headless patterns:
+The CLI assumes operator presence for unlock and recovery flows; everything else is scriptable. For the encryption-key injection contract and recovery flow when the headless host loses its key, see [`database-security.md`](database-security.md).
 
-**systemd unit** (long-running MCP server, key injected from a secret manager):
+### systemd unit
+
+A long-running MCP server, with the key injected from a secret manager:
 
 ```ini
 [Unit]
@@ -362,28 +467,29 @@ WantedBy=multi-user.target
 
 With `LOG_TO_FILE=false`, stderr is captured by journald (`journalctl -u moneybin`). If you switch to `LOG_TO_FILE=true`, the per-profile log files coexist with journald — both receive output.
 
-**Docker healthcheck** — fail the container if pipeline integrity breaks:
+### Docker healthcheck
+
+Fail the container if pipeline integrity breaks:
 
 ```dockerfile
 HEALTHCHECK --interval=5m --timeout=30s --start-period=1m \
   CMD moneybin system doctor || exit 1
 ```
 
-For the encryption-key injection contract and recovery flow when the headless host loses its key, see [`database-security.md`](database-security.md).
-
 ## What is NOT recorded
 
 - **Account numbers, descriptions, merchant names.** Log statements leave them out. They live in DuckDB tables because that is where they have to live, and the database is encrypted at rest.
 - **Dollar amounts in log lines.** Log statements leave them out.
-- **PII in error messages.** CLI and MCP error envelopes return generic messages; stack traces with financial data in locals are caught at the boundary (see `.claude/rules/security.md`).
+- **PII in error messages.** CLI and MCP error envelopes return generic messages. Stack traces with financial data in locals are caught at the boundary (see `.claude/rules/security.md`).
 - **User-supplied passphrases.** Read via keyring or env var, never written to logs.
 - **Telemetry, analytics, update checks.** None — the MoneyBin client is silent on the network unless you explicitly invoke `moneybin sync`. See the network-boundary section in [`threat-model.md`](threat-model.md#network-boundary).
 
-The threat model is the source of truth for what crosses each boundary; this guide tells you where to look for evidence.
+## Next steps
 
-## What is not built yet
+- [Threat model](threat-model.md): the source of truth for what crosses each boundary. This guide tells you where to look for evidence.
+- [`system` CLI reference](../reference/cli/system.md): every `system doctor` flag.
 
-- **No HTTP `/metrics` endpoint.** `app.metrics` is the only sink; read it with `moneybin stats` or by querying the table. A Prometheus or OTel scraper needs a shim you write against one of those two. ([Metrics](#metrics))
-- **No interval flush.** Metrics are written once per session, at exit, and only when the session took a write lock. A long-lived `mcp serve` process writes nothing until it stops. ([Metrics](#metrics))
-- **No event subscription, webhook, or push notification.** Every access pattern is a pull on a timer you set. ([Programmatic monitoring](#programmatic-monitoring))
-- **No stable event names in log records.** `message` substring matching is the contract for detecting an event. ([Log-line shapes](#log-line-shapes))
+## About these transcripts
+
+- **`moneybin stats`:** the profile was built by `moneybin demo` and then refreshed with `moneybin refresh`, which flushed each metric once. `snapshots` counts those flushes, not observations.
+- **`moneybin system doctor`:** the trailing HTML comment on the `refresh` line is not CLI output. The docs gate needs it on any transcript line that quotes two commands.
