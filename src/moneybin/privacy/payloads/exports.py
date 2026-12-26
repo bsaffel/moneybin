@@ -19,7 +19,7 @@ class ExportDestinationOutput:
     destination_id: Annotated[str | None, DataClass.RECORD_ID]
     name: Annotated[str, DataClass.USER_NOTE]
     kind: Annotated[Literal["local", "sheets"], DataClass.TXN_TYPE]
-    local_path: Annotated[str | None, DataClass.USER_NOTE]
+    local_path: Annotated[str | None, DataClass.RECORD_ID]
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,7 +88,7 @@ class ExportDestinationStatusOutput:
     destination_id: Annotated[str | None, DataClass.RECORD_ID]
     name: Annotated[str, DataClass.USER_NOTE]
     kind: Annotated[Literal["local", "sheets"], DataClass.TXN_TYPE]
-    local_path: Annotated[str | None, DataClass.USER_NOTE]
+    local_path: Annotated[str | None, DataClass.RECORD_ID]
     ready: Annotated[bool, DataClass.TXN_TYPE]
     write_capable: Annotated[bool, DataClass.TXN_TYPE]
     reasons: Annotated[list[str], DataClass.TXN_TYPE]
