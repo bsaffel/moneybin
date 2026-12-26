@@ -203,6 +203,11 @@ _SNAPSHOT = snapshot_from_columns((
         ("SELECT ARG_MAX($acct, account_id) AS x FROM core.dim_accounts", [True]),
         ("SELECT MIN_BY($acct, account_id) AS x FROM core.dim_accounts", [True]),
         ("SELECT NULLIF($acct, account_id) AS x FROM core.dim_accounts", [True]),
+        (
+            "SELECT NTH_VALUE($acct, LENGTH(account_id)) OVER () AS x "
+            "FROM core.dim_accounts",
+            [True],
+        ),
         # A label an unpivot writes is typed text, even over a table.
         (
             "SELECT label FROM core.dim_accounts "
