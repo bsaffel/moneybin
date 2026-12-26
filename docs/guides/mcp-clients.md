@@ -34,8 +34,10 @@ successful workflow change, or 30 minutes total.
 
 ### Continue without a browser
 
-If the page cannot open or you use another platform, use the terminal.
-Preview either desktop configuration before installing it.
+If the page cannot open or you use another platform, preview either
+desktop configuration in the terminal. `--print` leaves your files unchanged.
+The Claude Desktop installer always targets the macOS configuration path.
+On other platforms, keep `--print` and configure Claude Desktop manually.
 
 ```bash
 moneybin mcp install --client claude-desktop --profile example --print

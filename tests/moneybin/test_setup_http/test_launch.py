@@ -324,6 +324,66 @@ async def test_fragment_scrubbed_before_fetch_or_display(browser: Browser) -> No
     )
 
 
+async def test_review_requires_current_ready_session(browser: Browser) -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required to exercise the JavaScript wizard")
+    script = await browser.client.get("/bootstrap.js")
+    subprocess.run(  # noqa: S603  # repository JS and a synthetic browser
+        [
+            node,
+            "-e",
+            """
+        const assert = require('node:assert/strict');
+        const script = require('fs').readFileSync(0, 'utf8');
+        const ready = {phase: 'ready', handoff: 'claude-desktop', checks: [{code: 'profile'}]};
+        async function exercise(outcome) {
+          const elements = {};
+          const page = {
+            location: {hash: '#synthetic'}, history: {replaceState() {}},
+            crypto: require('node:crypto'),
+            document: {
+              getElementById(id) {
+                return elements[id] ??= {focus() {}, addEventListener(k, fn) {this[k] = fn;}};
+              },
+              querySelector(key) {return {value: key.includes('assistant') ? 'claude' : 'local'};},
+            },
+            async fetch(path, {method, headers}) {
+              if (path === '/bootstrap') return Response.json({proof: 'private'});
+              if (path === '/context') return Response.json({profile: 'example'});
+              if (path.endsWith('/setup-sessions')) {
+                return new Response(null, {status: 201, headers: {Location: '/session', ETag: '"1"'}});
+              }
+              if (path === '/session/checks') return Response.json(ready, {headers: {ETag: '"2"'}});
+              if (outcome === 'closed') throw new TypeError('listener stopped');
+              if (path !== '/session' || method !== 'GET' || headers['X-MoneyBin-Proof'] !== 'private') {
+                throw new Error();
+              }
+              const body = outcome === 'blocked' ? {phase: 'blocked'} : ready;
+              return Response.json(body, {headers: {ETag: outcome === 'stale' ? '"3"' : '"2"'}});
+            },
+          };
+          await require('node:vm').runInNewContext(script, page);
+          await elements.next.click();
+          await elements.next.click();
+          assert.equal(elements.next.textContent, 'Review next steps');
+          await elements.next.click();
+          if (outcome === 'ready') assert.match(elements.command.textContent, /claude-desktop/);
+          else {
+            assert.equal(elements.wizard.hidden, true);
+            assert.match(elements.status.textContent, /start setup again/);
+          }
+        }
+        Promise.all(['closed', 'stale', 'blocked', 'ready'].map(exercise));
+        """,
+        ],
+        input=script.text,
+        text=True,
+        timeout=5,
+        check=True,
+    )
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize("owner_exit", [False, True])
 async def test_prebound_browser_stops_pending_work(

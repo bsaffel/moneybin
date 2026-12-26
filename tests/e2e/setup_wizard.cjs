@@ -62,6 +62,7 @@ async function exercise(browser) {
     await button("Retry check").press("Enter");
     await button("Review next steps").press("Enter");
     stage = "reviewing the selected handoff";
+    await button("Finish").waitFor();
     const review = await page.locator("main").innerText();
     assert(review.includes(mode === "snapshot" ? "export report --help" : "--client " + assistant + "-desktop"));
     assert(review.includes("--profile example"));

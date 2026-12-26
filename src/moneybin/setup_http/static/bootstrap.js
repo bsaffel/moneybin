@@ -33,7 +33,7 @@
     async function request(url, method, selection) {
       const headers = { "X-MoneyBin-Proof": proof };
       if (method === "POST") headers["Idempotency-Key"] = crypto.randomUUID();
-      if (tag) headers["If-Match"] = tag;
+      if (tag && method !== "GET") headers["If-Match"] = tag;
       if (selection) headers["Content-Type"] = "application/json";
       const response = await fetch(url, {
         ...options, method, headers, body: JSON.stringify(selection),
@@ -83,7 +83,11 @@
       status.textContent = ready ? "Check complete. Review the next steps." : byId("result").textContent;
     }
 
-    function review() {
+    async function review() {
+      const response = await request(path, "GET");
+      if (!response.ok || !tag || response.headers.get("ETag") !== tag) return restart();
+      const current = await response.json();
+      if (current.phase !== "ready" || !current.handoff || current.handoff !== revision.handoff) return restart();
       const local = revision.handoff !== "export_review";
       byId("local").hidden = !local;
       byId("snapshot").hidden = local;
@@ -120,7 +124,7 @@
         tag = created.headers.get("ETag");
         await check();
       } else if (step === "checks") {
-        if (revision?.phase === "ready") review();
+        if (revision?.phase === "ready") await review();
         else await check();
       } else {
         const response = await request(path + "/finish", "POST");
