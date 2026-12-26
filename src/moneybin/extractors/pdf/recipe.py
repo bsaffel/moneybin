@@ -467,10 +467,20 @@ _TRAILING_AMOUNT_RE = _re.compile(
     rf"[\s)+\p{{Pd}}\u2212*]*+{_AMOUNT_CODE}?+[\s)*]*+$",
     _re.IGNORECASE,
 )
-# One amount and nothing else; an inner space would let "574  9.00" through.
-_ONE_AMOUNT_RE = _re.compile(
-    rf"[\s:(+\p{{Pd}}\u2212\p{{Sc}}]*+[.,]?\d[\d.,'\u2019]*+"
-    rf"[)+\p{{Pd}}\u2212*]*+\s*+{_AMOUNT_CODE}?+[\s)*]*+",
+# What a balance line may hold besides its label: dates, and amounts with cents or a
+# currency symbol. A bare number stays, because it may be a check or store number.
+_DATE_OR_AMOUNT_RE = _re.compile(
+    rf"(?<!\S)(?:{_LEADING_DATE_RE.pattern}"
+    r"|\d{4}/\d{1,2}/\d{1,2}|\d{1,2}\.\d{1,2}\.\d{2,4}"
+    rf"|(?:{_AMOUNT_CODE}\s*+)?[(+\p{{Pd}}\u2212]*+"
+    rf"(?:\p{{Sc}}[\s(+\p{{Pd}}\u2212]*+\d[\d.,'\u2019]*+"
+    rf"|(?:\p{{Sc}}\s*+)?(?:\d[\d.,'\u2019]*)?[.,]\d{{2}})"
+    rf"[)+\p{{Pd}}\u2212]*+(?:\s*+{_AMOUNT_CODE})?+\)?+)(?!\S)",
+    _re.IGNORECASE,
+)
+_BALANCE_LABEL_RE = _re.compile(
+    r"(?:(?:opening|beginning|starting|closing|ending|previous|prior|new|current"
+    r"|daily) ){0,2}balance(?: (?:brought |carried )?forward)?(?: as of)?",
     _re.IGNORECASE,
 )
 _MAX_DATE_WORDS = 3  # "21 Jan 2025"
@@ -649,22 +659,24 @@ def _is_transaction_line(recipe: Recipe, line: str) -> bool:
         return True  # unknown must stop the load, not drop a row
 
 
-def _is_closing_balance(recipe: Recipe, line: str, kept: str, cut: str) -> bool:
-    """True for "01/31  Ending Balance  100.00", cut in two at a balance anchor.
+def _is_balance_line(recipe: Recipe, line: str) -> bool:
+    """True when *line* is only dates, amounts and at most a balance label.
 
-    More words after the anchor make it a row: "01/21  New Balance Store  9.00".
+    Any other word or number makes it a row: "01/21  New Balance Store  9.00".
     """
-    anchor = recipe.row_region.end_anchor
-    if "balance" not in anchor.lower():
-        return False
+    text = _re.sub(r"[:*]|\.{2,}", " ", line).strip()  # "Balance: .... 9.00"
     try:
-        return _leading_date(recipe, line) == kept.strip() and bool(
-            _ONE_AMOUNT_RE.fullmatch(
-                cut.removeprefix(anchor), timeout=_PATTERN_TIMEOUT_SEC
-            )
-        )
+        text = text.removeprefix(_leading_date(recipe, text) or "")
+        rest = _DATE_OR_AMOUNT_RE.sub(" ", text, timeout=_PATTERN_TIMEOUT_SEC)
     except TimeoutError:
         return False
+    label = " ".join(rest.split())
+    if not label:  # a layout with no text column prints its real rows this way
+        return any(f.cast == "str" for f in recipe.fields)
+    anchor = recipe.row_region.end_anchor.strip(" :")
+    return _BALANCE_LABEL_RE.fullmatch(label) is not None or (
+        "balance" in anchor.lower() and label == anchor
+    )
 
 
 def _is_out_of_period_note(
@@ -740,7 +752,9 @@ def execute_recipe(
             placed_at.append((page, line_no))
             continue
         full = full_lines[index]
-        if _is_out_of_period_note(recipe, full, period):
+        if _is_out_of_period_note(recipe, full, period) or _is_balance_line(
+            recipe, full
+        ):
             continue
         if placed in _DATE_CAUSES:  # its shape fits, so it is a row either way
             if positions is None:
@@ -748,9 +762,6 @@ def execute_recipe(
         elif not _is_transaction_line(recipe, full):
             continue
         if not full.endswith(line):  # the end anchor cut this line short
-            cut = document_text[offset + len(region) :].split("\n", 1)[0]
-            if _is_closing_balance(recipe, full, line, cut):
-                continue
             placed = "cut off where the layout ends the table"
         unplaced.append(UnplacedRow(page=page, line=line_no, cause=placed))
 

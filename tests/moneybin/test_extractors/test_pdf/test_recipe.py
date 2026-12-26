@@ -540,7 +540,7 @@ def _place(
     [
         ("01/05/2025  SHOP  4.50  99.10", "more columns than the layout has"),
         ("01/05/2025 SHOP 4.50", "fewer columns than the layout has"),
-        ("01/05/2025  4.50", "fewer columns than the layout has"),
+        ("01/05/2025  1234  4.50 9.00", "a value does not match the layout"),
         ("01/05/2025  SHOP  4.50 CR", "a value does not match the layout"),
         ("01/05/2025  SHOP  ($4.50)", "a value does not match the layout"),
         ("01/05/2025  SHOP  4.50-", "a value does not match the layout"),
@@ -593,6 +593,95 @@ def test_a_line_that_is_not_a_transaction_is_still_skipped(line: str) -> None:
     result = _place("01/04/2025  CAFE  -1.00", line)
 
     assert result.unplaced == ()
+    assert len(result.rows) == 1
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "01/15/2025  950.00",
+        "01/15  950.00  01/20  1,100.00",
+        "01/15/2025  $950.00  ($5.00)  4.50 CR",
+        "Jan 15, 2025  950.00",
+        "01/15/2025  Balance Forward  $ 950.00",
+        "01/15/2025 BALANCE FORWARD 950.00",
+        "01/01/2025  Opening Balance  40.00  950.00",
+        "01/01/2025 beginning balance: $950.00",
+        "01/31/2025 Closing Balance ........ 950.00",
+        "01/31/2025 Ending Balance as of 01/31/2025: 950.00",
+        "01/01/2025 Previous Balance 950.00",
+        "01/31/2025 New Balance 950.00",
+        "01/15/2025 Daily Balance 950.00",
+        "13/45  Balance Forward  950.00",
+    ],
+)
+@pytest.mark.parametrize("end_anchor", ["TOTAL", "Balance"])
+def test_a_balance_line_the_layout_cannot_place_is_skipped(
+    line: str, end_anchor: str
+) -> None:
+    result = _place("01/04/2025  CAFE  -1.00", line, end_anchor=end_anchor)
+
+    assert result.unplaced == ()
+    assert len(result.rows) == 1
+
+
+@pytest.mark.parametrize("line", ["06/15  Balance Forward  9.00", "13/45  4.50  9.00"])
+def test_a_balance_line_refused_only_for_its_date_is_skipped(line: str) -> None:
+    result = _place("01/04  CAFE  -1.00", line, yearless=True)
+
+    assert result.unplaced == ()
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "01/15/2025 1234 50.00",  # a check number
+        "01/15/2025  1234  50.00  950.00",
+        "01/21/2025 New Balance Store 9.00",
+        "01/21/2025 New Balance 574 9.00",
+        "01/21/2025 Balance Transfer 9.00",
+        "01/21/2025 Balance Forward Fee 9.00",
+        "01/21/2025 4.99% 9.00",
+        "01/21/2025 FEE 9.00",
+    ],
+)
+def test_any_other_word_or_number_keeps_a_line_a_transaction(line: str) -> None:
+    result = _place("01/04/2025  CAFE  -1.00", line)
+
+    assert [(r.page, r.line) for r in result.unplaced] == [(2, 3)]
+
+
+def test_a_balance_line_one_amount_short_of_the_layout_is_skipped() -> None:
+    """With amount and balance columns, a balance line prints only the balance."""
+    money = r"-?[\d,]+\.\d{2}"
+    recipe = Recipe.model_validate(
+        _make_recipe(
+            fields=[
+                _make_field("date", r"\d{2}/\d{2}/\d{4}", "date", "%m/%d/%Y"),
+                _make_field("desc", r".+", "str"),
+                _make_field("amount", money, "decimal"),
+                _make_field("balance", money, "decimal"),
+            ]
+        )
+    )
+    text = [
+        "TRANSACTIONS",
+        "01/01/2025  Balance Forward  1,000.00",
+        "01/04/2025  CAFE  -1.00  999.00",
+        "01/05/2025  SHOP  998.00",  # the same width, but a transaction
+    ]
+
+    result = execute_recipe(recipe, "\n".join(text), [(1, n) for n in range(1, 5)])
+
+    assert len(result.rows) == 1
+    assert [(r.line, r.cause) for r in result.unplaced] == [
+        (4, "fewer columns than the layout has")
+    ]
+
+
+def test_a_placed_balance_line_still_loads() -> None:
+    result = _place("01/15/2025  Balance Forward  950.00")
+
     assert len(result.rows) == 1
 
 
