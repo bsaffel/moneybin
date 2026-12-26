@@ -156,6 +156,25 @@ _SNAPSHOT = snapshot_from_columns((
             "SELECT v.x FROM (VALUES ((SELECT x FROM t))) AS v(x)",
             [True],
         ),
+        # A test's answer joined to typed text still returns the text.
+        ("SELECT ($acct IS NOT NULL) || $acct AS x", [True]),
+        ("SELECT CASE WHEN $acct = 'a' THEN $acct END AS x", [True]),
+        ("SELECT $acct + 0 AS x", [True]),
+        # A VALUES list of small constants stores nothing either.
+        ("SELECT v.n || $acct AS x FROM (VALUES (1), (2)) AS v(n)", [True]),
+        # A subquery in a VALUES branch of a union, at the top and nested.
+        (
+            "WITH t AS (SELECT 'private' AS x) "
+            "SELECT account_id AS x FROM core.dim_accounts "
+            "UNION ALL VALUES ((SELECT x FROM t))",
+            [True],
+        ),
+        (
+            "WITH t AS (SELECT 'private' AS x) SELECT s.x FROM ("
+            "SELECT account_id AS x FROM core.dim_accounts "
+            "UNION ALL VALUES ((SELECT x FROM t))) AS s",
+            [True],
+        ),
         # A parenthesised left operand is still the first branch.
         (
             "(SELECT account_id AS x FROM core.dim_accounts "
@@ -189,6 +208,11 @@ _SNAPSHOT = snapshot_from_columns((
             [False],
         ),
         ("SELECT 1000.5 AS rate", [False]),
+        ("SELECT $acct IS NOT NULL AS has_account", [False]),
+        (
+            "SELECT COUNT(*) > CAST('1000' AS INTEGER) AS over FROM core.dim_accounts",
+            [False],
+        ),
         (
             "SELECT COUNT(*) >= 1000 AS reached_minimum FROM core.dim_accounts",
             [False],

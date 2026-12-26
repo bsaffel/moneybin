@@ -1498,16 +1498,29 @@ _ARITHMETIC_NODES: tuple[type[exp.Expr], ...] = (
 _IDENTIFIER_DIGITS = 4
 
 
-def _under_arithmetic(node: exp.Expr, inner: exp.Expr) -> bool:
-    """True if arithmetic or a comparison within ``inner`` consumes ``node``."""
+def _under(node: exp.Expr, inner: exp.Expr, kinds: tuple[type[exp.Expr], ...]) -> bool:
+    """True if a node of one of ``kinds``, at or below ``inner``, holds ``node``."""
     parent = node.parent
     while parent is not None:
-        if isinstance(parent, _ARITHMETIC_NODES):
+        if isinstance(parent, kinds):
             return True
         if parent is inner:
             break
         parent = parent.parent
     return False
+
+
+def _under_arithmetic(node: exp.Expr, inner: exp.Expr) -> bool:
+    """True if arithmetic or a comparison within ``inner`` consumes ``node``."""
+    return _under(node, inner, _ARITHMETIC_NODES)
+
+
+def _under_predicate(node: exp.Expr, inner: exp.Expr) -> bool:
+    """True if a test within ``inner`` consumes ``node`` and answers yes or no.
+
+    Arithmetic is not enough for text or a parameter: ``$acct + 0`` returns it.
+    """
+    return _under(node, inner, (exp.Predicate,))
 
 
 def _is_typed_number(literal: exp.Literal, inner: exp.Expr) -> bool:
@@ -1560,18 +1573,23 @@ def _states_typed_text(inner: exp.Expr, *, numbers: bool = True) -> bool:
     """True if ``inner`` can return text the author or the caller typed.
 
     A parameter and a quoted literal always can, except a literal date or time
-    (``DATE '2026-01-01'``), which can hold no identifier. A number can when it
-    is a whole number of four digits or more and no arithmetic consumes it;
-    ``numbers=False`` says arithmetic outside ``inner`` already does.
+    (``DATE '2026-01-01'``), which can hold no identifier, and either one a test
+    consumes (``$acct IS NOT NULL``). A number can when it is a whole number of
+    four digits or more and no arithmetic or test consumes it; ``numbers=False``
+    says arithmetic outside ``inner`` already does.
     """
     for node in _value_nodes(inner):
         if isinstance(node, (exp.Parameter, exp.Placeholder)):
-            return True
+            if not _under_predicate(node, inner):
+                return True
+            continue
         if not isinstance(node, exp.Literal):
             continue
         if not node.is_string:
             if numbers and _is_typed_number(node, inner):
                 return True
+            continue
+        if _under_predicate(node, inner):
             continue
         parent = node.parent
         if not (
@@ -1593,53 +1611,51 @@ def _values_names(node: exp.Values) -> list[str] | None:
     return names + [f"col{position}" for position in range(len(names), width)]
 
 
-def _values_typed_only(
+def _values_typed_and_stored(
     node: exp.Values,
     index: int,
     scope: Scope | None,
     ctx: _ResolveCtx,
     *,
     numbers: bool = True,
-) -> bool:
-    """True if some row of ``node`` fills position ``index`` with typed text alone.
+) -> tuple[bool, bool]:
+    """:func:`_typed_and_stored` for position ``index`` of a ``VALUES`` list.
 
-    As a UNION does: one row is enough to put it in the column. A row of the
-    wrong width counts, since nothing says what it holds. Each cell is read as a
-    projection is, in ``scope``, so a scalar subquery in it is followed.
+    Rows merge as UNION branches do: one row of typed text is enough to put it
+    in the column. A row of the wrong width counts as one, since nothing says
+    what it holds. Each cell is read as a projection is, in ``scope``.
     """
-    for row in node.expressions:
-        if not isinstance(row, exp.Tuple) or index >= len(row.expressions):
-            return True
-        typed, stored = _typed_and_stored(
-            row.expressions[index], scope, ctx, numbers=numbers
-        )
-        if typed and not stored:
-            return True
-    return False
+    return _merged([
+        _typed_and_stored(row.expressions[index], scope, ctx, numbers=numbers)
+        if isinstance(row, exp.Tuple) and index < len(row.expressions)
+        else (True, False)
+        for row in node.expressions
+    ])
 
 
-def _reads_typed_values(
+def _reads_values(
     col: exp.Column, scope: Scope | None, ctx: _ResolveCtx, *, numbers: bool = True
-) -> bool:
-    """True if ``col`` reads a ``VALUES`` position some row fills with typed text.
+) -> tuple[bool, bool] | None:
+    """The answer for ``col`` when it reads a ``VALUES`` list, else None.
 
     Wider than :func:`_reads_literal_values`, which a parameter fails:
     ``VALUES ($acct)`` is typed text all the same, in any one row.
     """
     binding = _binding_scope(col, scope) if scope is not None else None
     if binding is None:
-        return False
+        return None
     node = binding.selected_sources[col.table][0]
     if not isinstance(node, exp.Values) or node.args.get("pivots"):
-        return False
+        return None
     names = _values_names(node)
     if names is None or names.count(col.name.lower()) != 1:
-        return False
+        return None
     if ctx.depth <= 0:
-        return False
+        # Too deep to read, and nothing says the list holds stored values.
+        return True, False
     # The binding scope, not the VALUES one: sqlglot hangs a cell's scalar
     # subquery off the SELECT that reads the list.
-    return _values_typed_only(
+    return _values_typed_and_stored(
         node,
         names.index(col.name.lower()),
         binding,
@@ -1666,6 +1682,12 @@ def _typed_and_stored(
         if scope is not None and inner.find(exp.Select) is not None
         else {}
     )
+    if any(
+        isinstance(node, exp.Select) and id(node) not in subscopes
+        for node in _value_nodes(inner)
+    ):
+        # A nested query this scope cannot place is one it cannot read.
+        return True, False
     for node in _value_nodes(inner):
         if not isinstance(node, exp.SetOperation):
             continue
@@ -1684,8 +1706,10 @@ def _typed_and_stored(
         col_scope = _scope_of_column(col, inner, scope, subscopes)
         # `scale * n` consumes a number `scale` names, as it does one written inline.
         col_numbers = numbers and not _under_arithmetic(col, inner)
-        if _reads_typed_values(col, col_scope, ctx, numbers=col_numbers):
-            typed = True
+        from_values = _reads_values(col, col_scope, ctx, numbers=col_numbers)
+        if from_values is not None:
+            typed = typed or from_values[0]
+            stored = stored or from_values[1]
             continue
         source = _source_scope_of(col, col_scope)
         if source is None:
@@ -1817,11 +1841,8 @@ def _typed_and_stored_at(
             for branch in branches
         ])
     if isinstance(expression, exp.Values):
-        return (
-            _values_typed_only(
-                expression, index, source.parent or source, inner_ctx, numbers=numbers
-            ),
-            False,
+        return _values_typed_and_stored(
+            expression, index, source.parent or source, inner_ctx, numbers=numbers
         )
     if not isinstance(expression, exp.Select) or index >= len(expression.selects):
         return False, True
