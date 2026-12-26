@@ -28,7 +28,7 @@ import json
 import logging
 import unicodedata
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Literal, cast
 
@@ -999,6 +999,14 @@ class MatchApplier:
                     )
                 natural_seen.add(natural_key)
             row = self._resolve_rule_target_row(target, by_id, candidates)
+            if row is not None and target.rule_id is None:
+                # Found by its matcher: keep the stored spelling, so asking in
+                # another letter case is not itself a change to the rule.
+                target = replace(
+                    target,
+                    merchant_pattern=cast(str, row[2]),
+                    match_type=cast(str, row[3]),
+                )
             rule_id = str(row[0]) if row is not None else None
             if rule_id is not None:
                 if rule_id in resolved_seen:
@@ -1129,13 +1137,30 @@ class MatchApplier:
     def _rule_target_natural_key(target: RuleStateTarget) -> tuple[object, ...]:
         """Return the logical identity used by natural-key resolution."""
         return (
-            target.merchant_pattern,
-            target.match_type,
-            target.min_amount,
-            target.max_amount,
-            target.account_id,
+            canonical_matcher_key(
+                merchant_pattern=cast(str, target.merchant_pattern),
+                match_type=cast(str, target.match_type),
+                min_amount=target.min_amount,
+                max_amount=target.max_amount,
+                account_id=target.account_id,
+            ),
             target.category,
             target.subcategory,
+        )
+
+    @staticmethod
+    def _rule_row_natural_key(row: tuple[object, ...]) -> tuple[object, ...]:
+        """Return a stored rule's identity in ``_rule_target_natural_key``'s shape."""
+        return (
+            canonical_matcher_key(
+                merchant_pattern=str(row[2]),
+                match_type=str(row[3]),
+                min_amount=cast("Decimal | None", row[4]),
+                max_amount=cast("Decimal | None", row[5]),
+                account_id=cast("str | None", row[6]),
+            ),
+            row[7],
+            row[8],
         )
 
     @staticmethod
@@ -1180,17 +1205,20 @@ class MatchApplier:
                 f"state='{target.state}' requires rule_id.",
                 code=error_codes.MUTATION_INVALID_INPUT,
             )
+        natural_key = MatchApplier._rule_target_natural_key(target)
         matches = [
             row
             for row in by_id.values()
-            if row[2] == target.merchant_pattern
-            and row[3] == target.match_type
-            and row[4] == target.min_amount
-            and row[5] == target.max_amount
-            and row[6] == target.account_id
-            and row[7] == target.category
-            and row[8] == target.subcategory
+            if MatchApplier._rule_row_natural_key(row) == natural_key
         ]
+        # An inactive rule must not be revived beside its active twin, and twins
+        # stored before letter case was ignored stay addressable by spelling.
+        for preferred in (
+            [row for row in matches if bool(row[10])],
+            [row for row in matches if row[2] == target.merchant_pattern],
+        ):
+            if len(matches) > 1:
+                matches = [row for row in matches if row in preferred] or matches
         if len(matches) > 1:
             raise UserError(
                 "Categorization rule target matches more than one existing rule.",

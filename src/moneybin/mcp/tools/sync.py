@@ -249,14 +249,16 @@ def sync_link(
         initiate = service.initiate_link(
             institution=institution, provider=provider, connection_id=connection_id
         )
-    return sync_link_envelope(
-        initiate,
-        actions=[
-            "Present link_url to the user and ask them to complete the connection in their browser.",
+    actions = [
+        "Present link_url to the user and ask them to complete the connection in their browser.",
+        f"After completion, call sync_status(session_id='{initiate.session_id}') to verify.",
+    ]
+    if initiate.link_type == "token_paste":
+        actions.insert(
+            1,
             "Keep the SimpleFIN setup token in the broker browser form; never paste it into chat.",
-            f"After completion, call sync_status(session_id='{initiate.session_id}') to verify.",
-        ],
-    )
+        )
+    return sync_link_envelope(initiate, actions=actions)
 
 
 def sync_link_status(
@@ -492,11 +494,7 @@ async def sync_link_coarse(
             expiration=response.data.expiration,
             link_type=response.data.link_type,
         ),
-        actions=[
-            "Present link_url to the user and ask them to complete the browser flow.",
-            f"Then call sync_status(session_id='{response.data.session_id}') to "
-            "check completion.",
-        ],
+        actions=response.actions,
     )
 
 

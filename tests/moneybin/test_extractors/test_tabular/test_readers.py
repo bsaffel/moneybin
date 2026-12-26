@@ -1310,6 +1310,41 @@ class TestExcelReader:
         with pytest.raises(ValueError, match="no matching sheet"):
             read_file(path, FormatInfo(file_type="excel"), sheet="NoSuchSheet")
 
+    def test_blank_rows_above_header_match_between_xls_and_xlsx(
+        self, tmp_path: Path
+    ) -> None:
+        """A real ``.xls`` finds the same header row as the same ``.xlsx`` sheet."""
+        import openpyxl
+
+        legacy = (
+            Path(__file__).parents[3]
+            / "fixtures/tabular/legacy_blank_rows_above_header.xls"
+        )
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        assert ws is not None
+        for row in (
+            [],
+            ["Account export"],
+            [],
+            [],
+            ["Date", "Description", "Amount"],
+            ["2026-01-02", "Shop 2", "-2.00"],
+            ["2026-01-03", "Shop 3", "-3.00"],
+            ["2026-01-04", "Shop 4", "-4.00"],
+        ):
+            ws.append(row)
+        modern = tmp_path / "modern.xlsx"
+        wb.save(modern)
+
+        from_xls = read_file(legacy, FormatInfo(file_type="excel"))
+        from_xlsx = read_file(modern, FormatInfo(file_type="excel"))
+
+        assert from_xls.skip_rows == from_xlsx.skip_rows == 4
+        assert from_xls.df.columns == ["Date", "Description", "Amount"]
+        assert from_xls.df.rows() == from_xlsx.df.rows()
+        assert len(from_xls.df) == 3
+
     def test_headerless_classification_probe_bounds_the_read_to_30_rows(
         self, mocker: MockerFixture
     ) -> None:

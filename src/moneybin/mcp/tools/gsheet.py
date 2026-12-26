@@ -539,10 +539,7 @@ async def gsheet_connect_coarse(
                 detection=response.data.detection,
                 initial_pull=response.data.initial_pull,
             ),
-            actions=[
-                "Use gsheet(view='status', connection_id=...) to verify the "
-                "connection.",
-            ],
+            actions=response.actions,
         )
     unsupported = {
         "adapter": adapter,
