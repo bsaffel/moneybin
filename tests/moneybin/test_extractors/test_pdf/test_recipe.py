@@ -612,6 +612,18 @@ def test_a_line_that_is_not_a_transaction_is_still_skipped(line: str) -> None:
         "01/01/2025 Previous Balance 950.00",
         "01/31/2025 New Balance 950.00",
         "01/15/2025 Daily Balance 950.00",
+        "01/31/2025 Statement Balance 950.00",
+        "01/31/2025 Available Balance 950.00",
+        "01/31/2025 Ledger Balance 950.00",
+        "01/31/2025 Account Balance 950.00",
+        "01/31/2025 Total Balance 950.00",
+        "01/31/2025 Average Daily Balance 950.00",
+        "01/01/2025 Balance Fwd 950.00",
+        "01/01/2025 Brought Forward 950.00",
+        "01/31/2025 Carried Forward 950.00",
+        "01/31/2025 Balance on 01/31/2025 950.00",
+        "01/01/2025 Beginning Bal. 950.00",
+        "01/01/2025 Balance last statement 950.00",
         "13/45  Balance Forward  950.00",
     ],
 )
@@ -641,6 +653,8 @@ def test_a_balance_line_refused_only_for_its_date_is_skipped(line: str) -> None:
         "01/21/2025 New Balance 574 9.00",
         "01/21/2025 Balance Transfer 9.00",
         "01/21/2025 Balance Forward Fee 9.00",
+        "01/21/2025 Statement Fee 9.00",
+        "01/21/2025 Fast Forward 9.00",
         "01/21/2025 4.99% 9.00",
         "01/21/2025 FEE 9.00",
     ],
@@ -708,6 +722,11 @@ _AMOUNT = _make_field("amount", r"-?\d+(?:\.\d{2})?", "decimal")
         ([_DATE, _AMOUNT, _DESC], "06/15  9.00  Lost"),
         ([_DATE, _DESC, _AMOUNT, _make_field("ref", r"\w+", "str")], None),
         ([_DATE, _DESC, _AMOUNT], "13/45  Lost  9"),
+        # An amount the layout cannot read, away from the end of the line.
+        ([_DATE, _AMOUNT, _DESC], "06/15  $9.00  Lost"),
+        ([_DATE, _AMOUNT, _DESC], "06/15  (9.00)  Lost"),
+        ([_DATE, _AMOUNT, _DESC], "06/15  9.00 CR  Lost"),
+        ([_DATE, _AMOUNT, _DESC], "13/45  US$9  Lost"),
     ],
 )
 def test_a_row_refused_only_for_its_date_need_not_end_in_an_amount(
@@ -725,6 +744,28 @@ def test_a_row_refused_only_for_its_date_need_not_end_in_an_amount(
     assert [(r.page, r.line, r.cause) for r in result.unplaced] == [
         (2, 2, "the date does not fit the statement period")
     ]
+
+
+@pytest.mark.parametrize("period", ["01/01/25 - 01/31/25", "not printed"])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "06/15  Rate change notice  see page 3",
+        "13/45  Form  number  only",  # wide
+        "06/15  Rate change to 4.99%  see page 3",
+        "06/15  Rate change on 21.01.2025  see page 3",
+        "13/45  $9.00  Balance Forward",
+    ],
+)
+def test_a_note_with_a_yearless_date_is_not_a_row(line: str, period: str) -> None:
+    recipe = Recipe.model_validate(
+        _make_recipe(metadata_anchors=None, fields=[_DATE, _DESC, _AMOUNT])
+    )
+    text = f"Opening/Closing Date   {period}\nTRANSACTIONS\n{line}"
+
+    result = execute_recipe(recipe, text, [(1, 1), (2, 1), (2, 2)])
+
+    assert result.unplaced == ()
 
 
 @pytest.mark.parametrize(

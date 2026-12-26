@@ -467,20 +467,27 @@ _TRAILING_AMOUNT_RE = _re.compile(
     rf"[\s)+\p{{Pd}}\u2212*]*+{_AMOUNT_CODE}?+[\s)*]*+$",
     _re.IGNORECASE,
 )
-# What a balance line may hold besides its label: dates, and amounts with cents or a
-# currency symbol. A bare number stays, because it may be a check or store number.
+# An amount with cents or a currency symbol. A bare number is not one, because it may
+# be a check or store number.
+_AMOUNT = (
+    r"(?:\p{Sc}[\s(+\p{Pd}\u2212]*+\d[\d.,'\u2019]*+"
+    r"|(?:\p{Sc}\s*+)?(?:\d[\d.,'\u2019]*)?[.,]\d{2})"
+)
+# Anywhere in a line, but not part of a percentage or a dotted date.
+_ANY_AMOUNT_RE = _re.compile(rf"(?<![\w.,/]){_AMOUNT}(?![\d/]|[.,]\d|\s*%)")
+# What a balance line may hold besides its label.
 _DATE_OR_AMOUNT_RE = _re.compile(
     rf"(?<!\S)(?:{_LEADING_DATE_RE.pattern}"
     r"|\d{4}/\d{1,2}/\d{1,2}|\d{1,2}\.\d{1,2}\.\d{2,4}"
-    rf"|(?:{_AMOUNT_CODE}\s*+)?[(+\p{{Pd}}\u2212]*+"
-    rf"(?:\p{{Sc}}[\s(+\p{{Pd}}\u2212]*+\d[\d.,'\u2019]*+"
-    rf"|(?:\p{{Sc}}\s*+)?(?:\d[\d.,'\u2019]*)?[.,]\d{{2}})"
+    rf"|(?:{_AMOUNT_CODE}\s*+)?[(+\p{{Pd}}\u2212]*+{_AMOUNT}"
     rf"[)+\p{{Pd}}\u2212]*+(?:\s*+{_AMOUNT_CODE})?+\)?+)(?!\S)",
     _re.IGNORECASE,
 )
 _BALANCE_LABEL_RE = _re.compile(
-    r"(?:(?:opening|beginning|starting|closing|ending|previous|prior|new|current"
-    r"|daily) ){0,2}balance(?: (?:brought |carried )?forward)?(?: as of)?",
+    r"(?:(?:(?:opening|beginning|starting|closing|ending|previous|prior|new|current"
+    r"|daily|average|statement|available|ledger|account|total) ){0,2}bal(?:ance|\.)?"
+    r"(?: (?:(?:brought |carried )?(?:forward|fwd)|last statement))?"
+    r"|(?:brought|carried) (?:forward|fwd))(?: as of| on)?",
     _re.IGNORECASE,
 )
 _MAX_DATE_WORDS = 3  # "21 Jan 2025"
@@ -587,6 +594,28 @@ def _split_cells(recipe: Recipe, line: str) -> list[str] | None:
         return None
 
 
+def _matches_patterns(fields: list[FieldExtraction], cells: list[str]) -> bool:
+    """True when every cell matches its field's pattern, castable or not."""
+    try:
+        return all(
+            _re.fullmatch(fld.pattern, raw.strip(), timeout=_PATTERN_TIMEOUT_SEC)
+            for fld, raw in zip(fields, cells, strict=True)
+        )
+    except TimeoutError:
+        return True  # unknown must stop the load, not drop a row
+
+
+def _holds_amount(recipe: Recipe, line: str) -> bool:
+    """True when an amount appears anywhere after the date *line* starts with."""
+    text = line.strip()
+    try:
+        # The date goes first: "15.06" would read as an amount.
+        text = text.removeprefix(_leading_date(recipe, text) or "")
+        return bool(_ANY_AMOUNT_RE.search(text, timeout=_PATTERN_TIMEOUT_SEC))
+    except TimeoutError:
+        return True
+
+
 def _place_line(
     recipe: Recipe, line: str, period: tuple[date, date] | None
 ) -> dict[str, Any] | UnplacedCause:
@@ -614,6 +643,13 @@ def _place_line(
     except TimeoutError:
         return "the line took too long to read"
     except YearlessDateError:
+        # Raised before the other columns are read; a note can open with a date too.
+        if not (
+            _matches_patterns(recipe.fields, cells)
+            or _is_transaction_line(recipe, line)
+            or _holds_amount(recipe, line)
+        ):
+            return "a value does not match the layout"
         if period is None:
             return "no year on the date, and no statement period was found"
         return "the date does not fit the statement period"
@@ -756,7 +792,7 @@ def execute_recipe(
             recipe, full
         ):
             continue
-        if placed in _DATE_CAUSES:  # its shape fits, so it is a row either way
+        if placed in _DATE_CAUSES:  # _place_line has ruled out a dated note
             if positions is None:
                 raise YearlessDateError(placed)
         elif not _is_transaction_line(recipe, full):
