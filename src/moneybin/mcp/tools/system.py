@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import logging
 from collections.abc import Callable
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal, NamedTuple, cast
 
 from fastmcp import FastMCP
 from pydantic import Field
@@ -21,6 +20,10 @@ from moneybin.errors import (
 from moneybin.mcp._registration import register
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.privacy.classification import classify
+from moneybin.privacy.payloads.categorize import (
+    AutoStatsPayload,
+    CategorizeStatsWithAutoPayload,
+)
 from moneybin.privacy.payloads.system import (
     AuditDetail,
     AuditEvents,
@@ -33,14 +36,11 @@ from moneybin.privacy.payloads.system import (
     RecoveryActionPayload,
     SectionUnavailable,
     SystemAuditCoarsePayload,
-    SystemAuditGetPayload,
     SystemAuditHistoryEntryPayload,
-    SystemAuditHistoryPayload,
     SystemAuditUndoPayload,
     SystemDoctorPayload,
     SystemStatusCoarsePayload,
     SystemStatusGsheetRow,
-    SystemStatusPayload,
     audit_event_payload,
 )
 from moneybin.privacy.sensitivity import Sensitivity
@@ -64,7 +64,7 @@ _AUDIT_KEY_DIRECTIONS: tuple[SortDirection, ...] = ("desc", "desc")
 def _gsheet_action_hints(needs_attention: list[SystemStatusGsheetRow]) -> list[str]:
     """Generate per-row action hints for connections that need attention.
 
-    drift_detected → gsheet_reconnect hint (MCP-invokable). auth_expired →
+    drift_detected → gsheet_connect hint (MCP-invokable). auth_expired →
     CLI re-auth message (the OAuth flow opens a browser, no MCP equivalent).
     Other non-healthy statuses (unreachable, rate_limited) get a generic
     gsheet_status hint pointing at the diagnostic tool.
@@ -92,17 +92,16 @@ def _gsheet_action_hints(needs_attention: list[SystemStatusGsheetRow]) -> list[s
     return hints
 
 
-def system_status() -> ResponseEnvelope[SystemStatusPayload]:
-    """Return data inventory, pending review queue counts, and transforms freshness.
+class _StatusSection(NamedTuple):
+    """One section's payload, with its hints and why it is incomplete, if it is."""
 
-    Use this tool to understand what data exists in MoneyBin and what
-    needs user attention before suggesting any analytical query. The
-    ``gsheet`` block summarizes Google Sheets connection health: drift-detected
-    connections surface a paired ``gsheet_reconnect`` hint in ``actions[]``.
-    The ``build`` block names the package version and source revision this
-    server is running: cite it before concluding that any MCP behaviour
-    contradicts the code, because a long-running server can predate it.
-    """
+    view: OverviewStatus | DoctorStatus | CategorizationStatus | ExportsStatus
+    actions: list[str]
+    degraded_reason: str | None = None
+
+
+def _overview_section() -> _StatusSection:
+    """Load the data inventory, review counts, freshness and build identity."""
     from moneybin.config import get_settings
     from moneybin.database import DatabaseLockError, get_database
     from moneybin.services.system_service import SystemService, database_connections
@@ -136,11 +135,14 @@ def system_status() -> ResponseEnvelope[SystemStatusPayload]:
         # DatabaseLockError recovery action sends the agent to system_status for.
         # Only database_connections is real in this payload; the inventory is
         # zero-filled and flagged degraded so the agent trusts nothing else.
-        return build_envelope(
-            data=status_adapters.locked_overview_payload(
-                status_adapters.database_connections_info(database_connections(db_path))
+        return _StatusSection(
+            view=OverviewStatus(
+                overview=status_adapters.locked_overview_payload(
+                    status_adapters.database_connections_info(
+                        database_connections(db_path)
+                    )
+                )
             ),
-            degraded=True,
             degraded_reason=(
                 "A writer holds the database lock; the data inventory is "
                 "unavailable until it releases. See database_connections for "
@@ -175,28 +177,16 @@ def system_status() -> ResponseEnvelope[SystemStatusPayload]:
     actions.extend(_gsheet_action_hints(gsheet.needs_attention))
     actions.extend(status.withheld.agent_hints)
 
-    return build_envelope(
-        data=status_adapters.overview_payload(status, gsheet, db_connections),
+    return _StatusSection(
+        view=OverviewStatus(
+            overview=status_adapters.overview_payload(status, gsheet, db_connections)
+        ),
         actions=actions,
     )
 
 
-def system_doctor(full: bool = False) -> ResponseEnvelope[SystemDoctorPayload]:
-    """Run pipeline integrity checks across all SQLMesh named audits.
-
-    Returns pass/fail/warn per invariant plus a transaction count.
-    Failing and warning invariants include a ``recovery_actions`` list of
-    pre-built, directly-executable tool calls (each with ``tool``,
-    ``arguments``, ``rationale``, ``confidence``, ``idempotent``) the
-    agent can dispatch to remediate the issue without further reasoning.
-    Call before relying on analytical results to confirm the pipeline is
-    self-consistent.
-
-    Args:
-        full: Scan every protected app.* row for audit coverage instead of the
-            default sampled, recent-rows-only window. Slower; use for a deep
-            integrity sweep.
-    """
+def _doctor_section(full: bool) -> _StatusSection:
+    """Run the integrity checks; ``full`` scans every protected row, not a sample."""
     from moneybin.database import get_database
     from moneybin.services.doctor_service import DoctorService
 
@@ -209,33 +199,35 @@ def system_doctor(full: bool = False) -> ResponseEnvelope[SystemDoctorPayload]:
             "Run moneybin system doctor --verbose for affected transaction IDs"
         )
 
-    return build_envelope(
-        data=SystemDoctorPayload(
-            passing=report.passing,
-            failing=report.failing,
-            warning=report.warning,
-            skipped=report.skipped,
-            transaction_count=report.transaction_count,
-            invariants=[
-                InvariantResultPayload(
-                    name=r.name,
-                    status=r.status,
-                    detail=r.detail,
-                    affected_ids=r.affected_ids,
-                    account_ids=r.account_ids,
-                    recovery_actions=[
-                        RecoveryActionPayload(
-                            tool=a.tool,
-                            arguments=a.arguments,
-                            rationale=a.rationale,
-                            confidence=a.confidence,
-                            idempotent=a.idempotent,
-                        )
-                        for a in (r.recovery_actions or [])
-                    ],
-                )
-                for r in report.invariants
-            ],
+    return _StatusSection(
+        view=DoctorStatus(
+            doctor=SystemDoctorPayload(
+                passing=report.passing,
+                failing=report.failing,
+                warning=report.warning,
+                skipped=report.skipped,
+                transaction_count=report.transaction_count,
+                invariants=[
+                    InvariantResultPayload(
+                        name=r.name,
+                        status=r.status,
+                        detail=r.detail,
+                        affected_ids=r.affected_ids,
+                        account_ids=r.account_ids,
+                        recovery_actions=[
+                            RecoveryActionPayload(
+                                tool=a.tool,
+                                arguments=a.arguments,
+                                rationale=a.rationale,
+                                confidence=a.confidence,
+                                idempotent=a.idempotent,
+                            )
+                            for a in (r.recovery_actions or [])
+                        ],
+                    )
+                    for r in report.invariants
+                ],
+            )
         ),
         actions=actions,
     )
@@ -287,83 +279,51 @@ def system_audit_undo(operation_id: str) -> ResponseEnvelope[SystemAuditUndoPayl
     )
 
 
-def system_audit_history(
-    domain: str | None = None,
-    since: str | None = None,
-    actor: str | None = None,
-    limit: int = 50,
-    include_undone: bool = False,
-    snapshot: tuple[str, str] | None = None,
-    after: tuple[str, str] | None = None,
-) -> ResponseEnvelope[SystemAuditHistoryPayload]:
-    """List recent audited operations, newest first — the "I changed my mind" surface.
-
-    Pull-discovery companion to system_audit_undo: enumerate operations even when
-    no error preceded the regret. Each entry carries ``can_undo`` and, when
-    blocked, ``undo_blocked_by`` (the operation ids to undo first). Operator
-    territory — for reviewing and reversing recent agent changes.
-
-    ``domain`` filters to an action family (e.g. ``"tag"`` → any tag.* row).
-    ``include_undone`` adds the undo operations themselves; by default they are
-    hidden and the originals they reversed appear with ``can_undo=False``.
-    """
+def _audit_history(
+    *,
+    limit: int,
+    snapshot: tuple[str, str] | None,
+    after: tuple[str, str] | None,
+) -> list[SystemAuditHistoryEntryPayload]:
+    """List audited operations, newest first, with whether each can be undone."""
     from moneybin.database import get_database
     from moneybin.services.undo_service import UndoService
 
     with get_database(read_only=True) as db:
         operations = UndoService(db).history(
-            domain=domain,
-            since=since,
-            actor=actor,
             limit=limit,
-            include_undone=include_undone,
             snapshot=snapshot,
             after=after,
         )
-    return build_envelope(
-        data=SystemAuditHistoryPayload(
-            operations=[
-                SystemAuditHistoryEntryPayload(
-                    operation_id=o.operation_id,
-                    occurred_at=o.occurred_at,
-                    actor=o.actor,
-                    actions=o.actions,
-                    tables=o.tables,
-                    row_count=o.row_count,
-                    is_undo=o.is_undo,
-                    undoes_operation_id=o.undoes_operation_id,
-                    can_undo=o.can_undo,
-                    undo_blocked_by=o.undo_blocked_by,
-                    recovery_actions=[
-                        RecoveryActionPayload(
-                            tool=ra.tool,
-                            arguments=ra.arguments,
-                            rationale=ra.rationale,
-                            confidence=ra.confidence,
-                            idempotent=ra.idempotent,
-                        )
-                        for ra in o.recovery_actions
-                    ],
+    return [
+        SystemAuditHistoryEntryPayload(
+            operation_id=o.operation_id,
+            occurred_at=o.occurred_at,
+            actor=o.actor,
+            actions=o.actions,
+            tables=o.tables,
+            row_count=o.row_count,
+            is_undo=o.is_undo,
+            undoes_operation_id=o.undoes_operation_id,
+            can_undo=o.can_undo,
+            undo_blocked_by=o.undo_blocked_by,
+            recovery_actions=[
+                RecoveryActionPayload(
+                    tool=ra.tool,
+                    arguments=ra.arguments,
+                    rationale=ra.rationale,
+                    confidence=ra.confidence,
+                    idempotent=ra.idempotent,
                 )
-                for o in operations
-            ]
-        ),
-        actions=[
-            "Inspect before/after with system_audit(view='detail', "
-            "operation_id=...) before undoing",
-            "Reverse an operation with system_audit_undo(operation_id=...)",
-        ],
-    )
+                for ra in o.recovery_actions
+            ],
+        )
+        for o in operations
+    ]
 
 
-def system_audit_get(operation_id: str) -> ResponseEnvelope[SystemAuditGetPayload]:
-    """Full before/after for every row of one operation — inspect before undoing.
-
-    Lets the agent pre-check exactly what system_audit_undo would change.
-    ``before_value`` / ``after_value`` can carry financial amounts (high
-    sensitivity). ``can_undo`` / ``undo_blocked_by`` mirror the undoability the
-    undo tool would enforce. Raises ``undo_operation_not_found`` for a bad id.
-    """
+def _audit_operation(operation_id: str) -> tuple[AuditDetail, list[str]]:
+    """Read one operation's full before/after, and how it can be undone."""
     from moneybin.database import get_database
     from moneybin.services.undo_service import UndoService
 
@@ -385,35 +345,17 @@ def system_audit_get(operation_id: str) -> ResponseEnvelope[SystemAuditGetPayloa
             "Cannot be undone as-is — it was already reversed or changed no "
             "reversible rows."
         )
-    return build_envelope(
-        data=SystemAuditGetPayload(
-            operation_id=detail.operation_id,
-            events=[audit_event_payload(e) for e in detail.events],
-            can_undo=detail.can_undo,
-            undo_blocked_by=detail.undo_blocked_by,
-        ),
-        actions=[hint],
-    )
-
-
-async def _run_tool_body[T](
-    callback: Callable[..., T],
-    /,
-    *args: Any,
-    **kwargs: Any,
-) -> T:
-    """Delegate without emitting a second public-tool privacy audit."""
-    body = cast(Callable[..., T], inspect.unwrap(callback))
-    return await asyncio.to_thread(body, *args, **kwargs)
+    return AuditDetail(
+        operation_id=operation_id,
+        audit_id=None,
+        events=[audit_event_payload(e) for e in detail.events],
+        can_undo=detail.can_undo,
+        undo_blocked_by=detail.undo_blocked_by,
+    ), [hint]
 
 
 def _unavailable_section(section: str, exc: Exception) -> SectionUnavailable:
-    """Mark one status section unavailable instead of failing the whole call.
-
-    ``_run_tool_body`` unwraps the tool decorator, so a section body raises
-    rather than returning an error envelope — this is the path a genuinely
-    broken section takes.
-    """
+    """Mark one status section unavailable instead of failing the whole call."""
     classified = classify_user_error(exc)
     if classified is not None:
         # Carry the hint too: classify_user_error already built the remedy
@@ -438,14 +380,54 @@ def _unavailable_section(section: str, exc: Exception) -> SectionUnavailable:
     )
 
 
-def _export_status_section() -> ExportsStatus:
-    """Load export readiness synchronously inside one database lifetime."""
+def _categorization_section(include_auto: bool) -> _StatusSection:
+    """Load coverage of the transactions that need a category.
+
+    ``plaid_unmapped`` counts the whole ledger, so it can exceed the total.
+    """
+    from moneybin.database import get_database
+    from moneybin.services.auto_rule_service import AutoRuleService
+    from moneybin.services.categorization import CategorizationService
+
+    actions = ["Use reviews(kind='categorization') for uncategorized transactions"]
+    with get_database(read_only=True) as db:
+        overall = CategorizationService(db).queries.stats().to_payload()
+        if not include_auto:
+            return _StatusSection(CategorizationStatus(statistics=overall), actions)
+        auto = AutoRuleService(db).stats()
+    return _StatusSection(
+        view=CategorizationStatus(
+            statistics=CategorizeStatsWithAutoPayload(
+                overall=overall,
+                auto=AutoStatsPayload(
+                    active_auto_rules=auto.active_auto_rules,
+                    pending_proposals=auto.pending_proposals,
+                    transactions_categorized=auto.transactions_categorized,
+                ),
+            )
+        ),
+        actions=[
+            *actions,
+            "Use transactions_categorize_rules(view='history') to inspect "
+            "persisted rule state changes",
+        ],
+    )
+
+
+def _export_section() -> _StatusSection:
+    """Load export destinations and whether each is ready."""
     from moneybin.database import get_database
     from moneybin.exports.service import ExportService
 
     with get_database(read_only=True) as db:
         readiness = ExportService(db).status()
-    return status_adapters.exports_status(readiness)
+    return _StatusSection(
+        view=status_adapters.exports_status(readiness),
+        actions=[
+            "Deliver a bundle or report with export_run.",
+            "Configure a named destination with exports_set.",
+        ],
+    )
 
 
 _AUDIT_CURSOR_INVALID = "invalid audit cursor; restart pagination without a cursor"
@@ -521,16 +503,12 @@ def _audit_list_actions(
     maximum_sensitivity=Sensitivity.CRITICAL,
     read_only=False,
 )
-async def system_status_coarse(
+async def system_status(
     sections: list[Literal["overview", "doctor", "categorization", "exports"]]
     | None = None,
     detail: Literal["summary", "full"] = "summary",
 ) -> ResponseEnvelope[SystemStatusCoarsePayload]:
     """Return selected system overview, integrity, and categorization sections."""
-    from moneybin.mcp.tools.transactions_categorize import (
-        transactions_categorize_stats,
-    )
-
     requested = (
         ["overview", "doctor", "categorization", "exports"]
         if sections is None
@@ -541,6 +519,13 @@ async def system_status_coarse(
     if len(set(requested)) != len(requested):
         raise ValueError("System status sections must not contain duplicates.")
 
+    full = detail == "full"
+    loaders: dict[str, Callable[[], _StatusSection]] = {
+        "overview": _overview_section,
+        "doctor": lambda: _doctor_section(full),
+        "categorization": lambda: _categorization_section(full),
+        "exports": _export_section,
+    }
     selected: list[
         OverviewStatus
         | DoctorStatus
@@ -550,63 +535,22 @@ async def system_status_coarse(
     ] = []
     actions: list[str] = []
     degraded_reasons: list[str] = []
-    degraded = False
-    # Declared once: each branch assigns a differently-parameterized envelope,
-    # and the payload is narrowed by the section it belongs to.
-    response: ResponseEnvelope[Any]
     for section in requested:
-        if section not in ("overview", "doctor", "categorization", "exports"):
+        if section not in loaders:
             raise ValueError("Unknown system status section.")
         # One failing section must not destroy the others: every section is
         # produced independently and an unavailable marker takes its place.
         try:
-            if section == "exports":
-                selected.append(await _run_tool_body(_export_status_section))
-                actions.extend([
-                    "Deliver a bundle or report with export_run.",
-                    "Configure a named destination with exports_set.",
-                ])
-                continue
-            if section == "overview":
-                response = await _run_tool_body(system_status)
-            elif section == "doctor":
-                response = await _run_tool_body(system_doctor, full=detail == "full")
-            else:
-                response = await _run_tool_body(
-                    transactions_categorize_stats, include_auto=detail == "full"
-                )
+            loaded = await asyncio.to_thread(loaders[section])
         except Exception as exc:  # degrade this section, keep the rest
             unavailable = _unavailable_section(section, exc)
             selected.append(unavailable)
             degraded_reasons.append(f"{section}: {unavailable.reason}")
             continue
-
-        if response.error is not None:
-            selected.append(
-                SectionUnavailable(
-                    section=cast(Any, section),
-                    code=response.error.code,
-                    reason=response.error.message,
-                )
-            )
-            degraded_reasons.append(f"{section}: {response.error.message}")
-            continue
-
-        if section == "overview":
-            selected.append(OverviewStatus(overview=response.data))
-        elif section == "doctor":
-            selected.append(DoctorStatus(doctor=response.data))
-        else:
-            selected.append(CategorizationStatus(statistics=response.data))
-        actions.extend(response.actions)
-        if response.summary.degraded:
-            # Track the flag independently of the reason: a section that
-            # degrades without supplying one must not be aggregated away as
-            # healthy just because it left the reason blank.
-            degraded = True
-            reason = response.summary.degraded_reason
-            if reason is not None:
-                degraded_reasons.append(reason)
+        selected.append(loaded.view)
+        actions.extend(loaded.actions)
+        if loaded.degraded_reason is not None:
+            degraded_reasons.append(loaded.degraded_reason)
 
     payload = SystemStatusCoarsePayload(sections=selected)
     # The payload's type spans every section; declare only the requested ones.
@@ -618,13 +562,13 @@ async def system_status_coarse(
         total_count=len(selected),
         returned_count=len(selected),
         actions=list(dict.fromkeys(actions)),
-        degraded=degraded or bool(degraded_reasons),
+        degraded=bool(degraded_reasons),
         degraded_reason=" ".join(dict.fromkeys(degraded_reasons)) or None,
     )
 
 
 @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.HIGH)
-async def system_audit_coarse(
+async def system_audit(
     view: Literal["events", "history", "detail"] = "events",
     operation_id: str | None = None,
     audit_id: str | None = None,
@@ -700,15 +644,9 @@ async def system_audit_coarse(
     if view == "history":
         position = _audit_position(cursor, "history")
         snapshot, after = _audit_bounds(position)
-        response = await _run_tool_body(
-            system_audit_history,
-            limit=limit + 1,
-            snapshot=snapshot,
-            after=after,
+        rows = await asyncio.to_thread(
+            _audit_history, limit=limit + 1, snapshot=snapshot, after=after
         )
-        if response.error is not None:
-            return cast(ResponseEnvelope[SystemAuditCoarsePayload], response)
-        rows = response.data.operations
         page = rows[:limit]
         has_more = len(rows) > limit
         snapshot_key = (
@@ -748,21 +686,12 @@ async def system_audit_coarse(
         )
 
     if operation_id is not None:
-        response = await _run_tool_body(system_audit_get, operation_id)
-        if response.error is not None:
-            return cast(ResponseEnvelope[SystemAuditCoarsePayload], response)
-        payload = AuditDetail(
-            operation_id=operation_id,
-            audit_id=None,
-            events=response.data.events,
-            can_undo=response.data.can_undo,
-            undo_blocked_by=response.data.undo_blocked_by,
-        )
+        payload, actions = await asyncio.to_thread(_audit_operation, operation_id)
         return build_envelope(
             data=payload,
             total_count=len(payload.events),
             returned_count=len(payload.events),
-            actions=response.actions,
+            actions=actions,
         )
 
     from moneybin.database import get_database
@@ -794,11 +723,11 @@ async def system_audit_coarse(
     )
 
 
-def register_system_coarse_reads(mcp: FastMCP) -> None:
-    """Register the standard system reads."""
+def register_system_tools(mcp: FastMCP) -> None:
+    """Register the standard system orientation and recovery boundaries."""
     register(
         mcp,
-        system_status_coarse,
+        system_status,
         "system_status",
         "Return selected operator status sections. Sections cover overview "
         "inventory, integrity doctor checks, categorization coverage, and export "
@@ -808,21 +737,14 @@ def register_system_coarse_reads(mcp: FastMCP) -> None:
         "overview.build names the version and commit this server is running; "
         "cite it before concluding that live behavior contradicts the code, "
         "because a long-lived process can predate the checkout.",
-        privacy_actor="system_status",
     )
     register(
         mcp,
-        system_audit_coarse,
+        system_audit,
         "system_audit",
         "List recent audit events or operation history, or inspect one operation "
         "or parent audit event in detail. Detail requires exactly one identifier.",
-        privacy_actor="system_audit",
     )
-
-
-def register_system_tools(mcp: FastMCP) -> None:
-    """Register the standard system orientation and recovery boundaries."""
-    register_system_coarse_reads(mcp)
     register(
         mcp,
         system_audit_undo,
@@ -831,8 +753,3 @@ def register_system_tools(mcp: FastMCP) -> None:
         "mutation is itself audited; redo is offered only when supported. "
         "Dependency conflicts return the blocking operation IDs.",
     )
-
-
-# Internal granular helpers retained for standard-boundary composition and
-# parity. They are never individually registered; the surface-budget guard
-# derives the complete required inventory from the replaced public cohorts.

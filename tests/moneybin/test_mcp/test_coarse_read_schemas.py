@@ -19,7 +19,7 @@ from moneybin.mcp.tools.gsheet import register_gsheet_tools
 from moneybin.mcp.tools.import_tools import register_import_tools
 from moneybin.mcp.tools.investments import register_investments_tools
 from moneybin.mcp.tools.privacy import register_privacy_tools
-from moneybin.mcp.tools.system import register_system_coarse_reads
+from moneybin.mcp.tools.system import register_system_tools
 from moneybin.mcp.tools.transactions import register_transactions_tools
 from moneybin.privacy.sensitivity import Sensitivity
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
@@ -229,7 +229,7 @@ async def _assert_canonical_error(
 
 
 async def test_system_coarse_tools_render_schema_contract() -> None:
-    mcp = isolated_server(register_system_coarse_reads)
+    mcp = isolated_server(register_system_tools)
 
     status = await listed_tool(mcp, "system_status")
     audit = await listed_tool(mcp, "system_audit")
@@ -266,7 +266,7 @@ async def test_system_status_coarse_transport_variants(
     section: str,
     mcp_db: object,
 ) -> None:
-    mcp = isolated_server(register_system_coarse_reads)
+    mcp = isolated_server(register_system_tools)
 
     structured = await _assert_canonical_variant(
         mcp,
@@ -295,7 +295,7 @@ async def test_system_coarse_call_emits_public_privacy_actor(
     mcp_db: object,
 ) -> None:
     captured: list[dict[str, Any]] = []
-    mcp = isolated_server(register_system_coarse_reads)
+    mcp = isolated_server(register_system_tools)
 
     with patch(
         "moneybin.mcp.decorator.write_privacy_event",
@@ -323,7 +323,7 @@ async def test_system_audit_coarse_transport_variants(mcp_db: object) -> None:
     with get_database(read_only=True) as db:
         audit_id = AuditService(db).events_for_operation(operation_id)[0].audit_id
 
-    mcp = isolated_server(register_system_coarse_reads)
+    mcp = isolated_server(register_system_tools)
     await _assert_canonical_variant(mcp, "system_audit", {}, "events")
     await _assert_canonical_variant(
         mcp,
@@ -353,7 +353,7 @@ async def test_system_coarse_tools_reject_invalid_raw_arguments(
     name: str,
     arguments: dict[str, Any],
 ) -> None:
-    mcp = isolated_server(register_system_coarse_reads)
+    mcp = isolated_server(register_system_tools)
 
     response = await call_tool_raw(mcp, name, arguments)
 

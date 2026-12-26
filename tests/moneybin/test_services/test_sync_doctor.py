@@ -1,5 +1,6 @@
 """Doctor separates local coverage, provider observation age and broker health."""
 
+import asyncio
 import json
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -247,7 +248,7 @@ def test_unresolved_stale_source_id_is_never_published_as_canonical(
     from typer.testing import CliRunner
 
     from moneybin.cli.main import app
-    from moneybin.mcp.tools.system import system_doctor
+    from moneybin.mcp.tools.system import system_status
     from moneybin.services.doctor_service import DoctorReport
 
     native_id = "999999123456"
@@ -312,7 +313,8 @@ def test_unresolved_stale_source_id_is_never_published_as_canonical(
         assert rendered.exit_code == 0, rendered.output
         payload = json.loads(rendered.output)
     else:
-        payload = system_doctor().to_dict()
+        payload = asyncio.run(system_status(sections=["doctor"])).to_dict()
+        payload["data"] = payload["data"]["sections"][0]["doctor"]
     invariant = payload["data"]["invariants"][0]
     assert invariant["status"] == "warn"
     assert invariant["affected_ids"] == []

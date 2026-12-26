@@ -17,13 +17,13 @@ from fastmcp import FastMCP
 
 from moneybin import error_codes
 from moneybin.database import get_database
+from moneybin.mcp.tools.system import system_status
 from moneybin.mcp.tools.taxonomy import register_taxonomy_tools
 from moneybin.mcp.tools.transactions_categorize import (
     register_transactions_categorize_tools,
     transactions_categorize_commit,
     transactions_categorize_rules,
     transactions_categorize_rules_set,
-    transactions_categorize_stats,
 )
 from moneybin.mcp.tools.transactions_categorize_assist import (
     register_transactions_categorize_assist_tools,
@@ -69,7 +69,7 @@ class TestCategorizeToolRegistration:
 
     @pytest.mark.unit
     async def test_categorize_stats_returns_envelope(self, mcp_db: object) -> None:
-        parsed = (transactions_categorize_stats()).to_dict()
+        parsed = (await system_status(sections=["categorization"])).to_dict()
         assert "summary" in parsed
         assert "data" in parsed
         assert parsed["summary"]["sensitivity"] == "low"
@@ -193,22 +193,24 @@ class TestTransactionsCategorizeCommit:
 
 
 class TestCategorizationStatsIncludeAuto:
-    """transactions_categorize_stats with include_auto=True returns both scopes."""
+    """The categorization section adds auto-rule health at full detail."""
 
     @pytest.mark.unit
     async def test_categorize_stats_include_auto_returns_both_scopes(
         self, mcp_db: object
     ) -> None:
-        result = (transactions_categorize_stats(include_auto=True)).to_dict()
-        assert "overall" in result["data"]
-        assert "auto" in result["data"]
+        result = (
+            await system_status(sections=["categorization"], detail="full")
+        ).to_dict()
+        assert "overall" in result["data"]["sections"][0]["statistics"]
+        assert "auto" in result["data"]["sections"][0]["statistics"]
 
     @pytest.mark.unit
     async def test_categorize_stats_default_no_auto(self, mcp_db: object) -> None:
-        result = (transactions_categorize_stats()).to_dict()
-        # Default (include_auto=False) returns flat stats, not nested overall/auto.
-        assert "total_transactions" in result["data"]
-        assert "auto" not in result["data"]
+        result = (await system_status(sections=["categorization"])).to_dict()
+        # The default summary returns flat stats, not nested overall/auto.
+        assert "total_transactions" in result["data"]["sections"][0]["statistics"]
+        assert "auto" not in result["data"]["sections"][0]["statistics"]
 
 
 def _rule_target(

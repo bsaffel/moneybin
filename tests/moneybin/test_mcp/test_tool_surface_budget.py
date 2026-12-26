@@ -231,8 +231,8 @@ _CANONICAL_CARRYING_WEIGHT_BYTES = {
 }
 
 _STANDARD_CALLBACK_NAMES = {
-    "system_status": "system_status_coarse",
-    "system_audit": "system_audit_coarse",
+    "system_status": "system_status",
+    "system_audit": "system_audit",
     "system_audit_undo": "system_audit_undo",
     "profile": "profile",
     "profile_set": "profile_set",

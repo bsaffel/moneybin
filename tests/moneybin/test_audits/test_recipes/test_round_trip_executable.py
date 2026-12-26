@@ -37,7 +37,7 @@ from moneybin.database import Database
 from moneybin.mcp.tools.accounts import accounts_set
 from moneybin.mcp.tools.import_tools import import_revert_coarse
 from moneybin.mcp.tools.refresh import refresh_run
-from moneybin.mcp.tools.system import system_status_coarse
+from moneybin.mcp.tools.system import system_status
 from moneybin.mcp.tools.transactions import transactions_annotate
 from moneybin.mcp.tools.transactions_categorize import transactions_categorize_run
 
@@ -48,7 +48,7 @@ _TOOLS: dict[str, Callable[..., Any]] = {
     "transactions_annotate": transactions_annotate,
     "transactions_categorize_run": transactions_categorize_run,
     "refresh_run": refresh_run,
-    "system_status": system_status_coarse,
+    "system_status": system_status,
     "import_revert": import_revert_coarse,
     "accounts_set": accounts_set,
 }

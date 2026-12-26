@@ -22,7 +22,7 @@ from moneybin.mcp.tools.curation import (
     register_curation_tools,
     transactions_create,
 )
-from moneybin.mcp.tools.system import system_audit_coarse
+from moneybin.mcp.tools.system import system_audit
 from moneybin.mcp.tools.transactions import transactions_annotate
 from moneybin.protocol.write_contracts import TagsSet
 
@@ -193,7 +193,7 @@ class TestSystemAudit:
         operation_id = applied.data.operation_id
         assert re.fullmatch(r"op_[0-9a-f]{32}", str(operation_id))
 
-        listed = await system_audit_coarse(view="events")
+        listed = await system_audit(view="events")
 
         assert {
             event["action"]: event["operation_id"]
