@@ -10,7 +10,7 @@ COMPANION_SHA256 = {
     "tailscale": "4f10c17157944c50a96937f1a2f31471cd1b29a7e634df68c376c49b71367c23",
     "tailscaled": "292eedf9a5ba1e00d72efc23ccab3cfc88a423dced758ad8c95714358e8dfb5d",
 }
-POCKET_ASSETS = (
+POCKET_ASSETS: tuple[str, ...] = (
     "/_app/immutable/assets/0.DDdKiw9y.css",
     "/_app/immutable/assets/2.CKbGNLyj.css",
     "/_app/immutable/assets/24.DDQY7Lue.css",

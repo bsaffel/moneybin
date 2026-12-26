@@ -175,7 +175,7 @@ def render_pins(programs: dict[str, str], assets: tuple[str, ...]) -> str:
         '"""\n\n'
         f"GUARDIAN_SHA256 = {programs['moneybin-guardian']!r}\n"
         f"COMPANION_SHA256 = {companions!r}\n"
-        f"POCKET_ASSETS = {assets!r}\n"
+        f"POCKET_ASSETS: tuple[str, ...] = {assets!r}\n"
     )
 
 
@@ -194,11 +194,15 @@ def write_wheel(source: Path, programs: Path, output_directory: Path) -> Path:
             )
         }
 
-        def add(name: str, data: bytes, mode: int) -> None:
+        def write(name: str, data: bytes, mode: int) -> None:
+            # Unlike a bare name, ZipInfo carries a fixed date.
             info = zipfile.ZipInfo(name)
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = (0o100000 | mode) << 16
             target.writestr(info, data)
+
+        def add(name: str, data: bytes, mode: int) -> None:
+            write(name, data, mode)
             digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest())
             records[name] = [
                 name,
@@ -223,7 +227,7 @@ def write_wheel(source: Path, programs: Path, output_directory: Path) -> Path:
         text = io.StringIO()
         csv.writer(text, lineterminator="\n").writerows(records.values())
         # The record cannot hold its own digest, so it is written last.
-        target.writestr(f"{dist_info}/RECORD", text.getvalue())
+        write(f"{dist_info}/RECORD", text.getvalue().encode(), 0o644)
     return output
 
 

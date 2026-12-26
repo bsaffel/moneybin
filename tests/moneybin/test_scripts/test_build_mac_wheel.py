@@ -78,9 +78,17 @@ def test_same_inputs_give_the_same_wheel(plain_wheel: Path, tmp_path: Path) -> N
     programs = tmp_path / "programs"
     programs.mkdir()
     _write_programs(programs)
-    first = build_mac_wheel.write_wheel(plain_wheel, programs, tmp_path).read_bytes()
-    second = build_mac_wheel.write_wheel(plain_wheel, programs, tmp_path).read_bytes()
-    assert first == second
+    wheel = build_mac_wheel.write_wheel(plain_wheel, programs, tmp_path)
+    first = wheel.read_bytes()
+    build_mac_wheel.write_wheel(plain_wheel, programs, tmp_path)
+    assert wheel.read_bytes() == first
+    # Two builds in the same two seconds would hide a clock-dependent entry.
+    with zipfile.ZipFile(plain_wheel) as source, zipfile.ZipFile(wheel) as built:
+        copied = {item.filename: item.date_time for item in source.infolist()}
+        for item in built.infolist():
+            assert item.date_time in {(1980, 1, 1, 0, 0, 0), copied.get(item.filename)}
+        record = built.getinfo("moneybin_finance-1.0.dist-info/RECORD")
+        assert record.date_time == (1980, 1, 1, 0, 0, 0)
 
 
 def test_build_refuses_programs_that_are_not_pinned(
