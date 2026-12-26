@@ -15,6 +15,9 @@ class Moneybin < Formula
     depends_on arch: :arm64
   end
 
+  # Homebrew's longer install names don't fit in some prebuilt libraries.
+  preserve_rpath
+
   # Every dependency at the version MoneyBin was tested with, pinned by hash.
   resource "requirements" do
     url "@BASE_URL@/@REQUIREMENTS@"

@@ -10,7 +10,12 @@ set -euo pipefail
 DIST_DIR="${1:-dist}"
 
 uv build --out-dir "$DIST_DIR"
-wheel="$(basename "$DIST_DIR"/moneybin_finance-*.whl)"
+wheels=("$DIST_DIR"/moneybin_finance-*.whl)
+if [ "${#wheels[@]}" -ne 1 ]; then
+  echo "Expected one MoneyBin wheel in $DIST_DIR, found ${#wheels[@]}. Empty it first." >&2
+  exit 1
+fi
+wheel="$(basename "${wheels[0]}")"
 version="$(cut -d- -f2 <<< "$wheel")"
 uv export --quiet --frozen --no-dev --no-emit-project --no-header \
   --format requirements-txt \
