@@ -191,6 +191,15 @@ _SNAPSHOT = snapshot_from_columns((
             "(SELECT MAX(routing_number) FROM core.dim_accounts)]) AS u(x)",
             [True],
         ),
+        (
+            "SELECT FIRST($acct ORDER BY account_id) AS x FROM core.dim_accounts",
+            [True],
+        ),
+        ("SELECT t.x FROM LATERAL (VALUES ($acct)) AS t(x)", [True]),
+        (
+            "SELECT MODE() WITHIN GROUP (ORDER BY $acct) AS x FROM core.dim_accounts",
+            [True],
+        ),
         # A condition chooses a branch; it is not what the branch returns.
         (
             "SELECT CASE WHEN account_id IS NOT NULL THEN $acct ELSE $acct END AS x "
@@ -232,6 +241,12 @@ _SNAPSHOT = snapshot_from_columns((
         ("WITH t AS (SELECT $acct AS p) SELECT COLUMNS('p') FROM t", [True]),
         (
             "WITH t AS (SELECT $acct AS p) SELECT COUNT(COLUMNS('p')) || p AS x FROM t",
+            [True],
+        ),
+        # A pivot over a derived table makes columns from nobody knows what.
+        (
+            "SELECT p.label FROM (SELECT 'private' AS v, 'label' AS k) AS s "
+            "PIVOT (MAX(v) FOR k IN ('label')) AS p",
             [True],
         ),
         # A window or filter chooses rows; it is not what the function returns.
@@ -278,6 +293,10 @@ _SNAPSHOT = snapshot_from_columns((
             [False],
         ),
         ("SELECT 1000.5 AS rate", [False]),
+        (
+            "SELECT FIRST(routing_number ORDER BY $acct) AS x FROM core.dim_accounts",
+            [False],
+        ),
         ("WITH t AS (SELECT $acct AS x) SELECT x IS NOT NULL AS y FROM t", [False]),
         (
             "SELECT v.x IS NOT NULL AS y FROM (VALUES ($acct)) AS v(x)",
@@ -405,3 +424,21 @@ def test_by_name_over_a_star_is_read_by_its_expanded_names() -> None:
     outputs = typed_only_outputs(expand_star(tree, _SNAPSHOT), _SNAPSHOT, written=tree)
 
     assert outputs == [("account_id", False), ("routing_number", False)]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        # A positional union under BY NAME takes its names from its first branch.
+        "(SELECT 'a' || 'b' UNION ALL SELECT account_id FROM core.dim_accounts) "
+        "UNION ALL BY NAME SELECT account_id FROM core.dim_accounts",
+        # A star over a derived table carries whatever names that table derives.
+        "SELECT * FROM (SELECT 'a' || 'b') AS d "
+        "UNION ALL BY NAME SELECT account_id FROM core.dim_accounts",
+    ],
+)
+def test_by_name_over_names_it_cannot_predict_is_unreadable(sql: str) -> None:
+    """An empty answer tells the caller to withhold every column."""
+    tree = parse_cached(sql)
+
+    assert typed_only_outputs(tree, _SNAPSHOT, written=tree) == []

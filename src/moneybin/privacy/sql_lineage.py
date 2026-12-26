@@ -1564,10 +1564,14 @@ def _value_nodes(inner: exp.Expr) -> list[exp.Expr]:
             continue
         if isinstance(node, exp.Select):
             stack.extend(node.selects)
-        elif isinstance(node, (exp.Window, exp.Filter)):
+        elif isinstance(node, (exp.Window, exp.Filter, exp.Order)):
             # The partition, order and filter choose rows; only the function's
-            # own argument is returned.
-            stack.append(node.this)
+            # own argument is returned. WITHIN GROUP is walked whole: there the
+            # ordered value is the one returned, and its ORDER has no argument.
+            if node.this is not None:
+                stack.append(node.this)
+            else:
+                stack.extend(node.iter_expressions())
         elif isinstance(node, exp.Case):
             # The conditions choose a branch; only a branch's result is returned.
             for branch in cast(list[exp.Expr], node.args.get("ifs") or []):
@@ -1707,6 +1711,39 @@ def _reads_values(
     )
 
 
+def _reads_generated_source(col: exp.Column, scope: Scope | None) -> bool:
+    """True if ``col`` reads a source that is not a table and cannot be followed.
+
+    :func:`_source_scope_of` declines a pivot and an alias that renames columns.
+    Over a table that still means stored data; over a derived table it does not.
+    """
+    if scope is None:
+        return False
+    if col.table:
+        binding = _binding_scope(col, scope)
+        if binding is None:
+            # A pivot's alias names the pivoted source, which the scope keeps
+            # under the source's own alias.
+            walk: Scope | None = scope
+            while walk is not None:
+                for node, source in walk.selected_sources.values():
+                    if any(
+                        pivot.alias == col.table
+                        for pivot in cast(list[exp.Expr], node.args.get("pivots") or [])
+                    ):
+                        return isinstance(source, Scope) or not isinstance(
+                            node, exp.Table
+                        )
+                walk = walk.parent
+            return False
+        node, source = binding.selected_sources[col.table]
+    elif len(scope.selected_sources) == 1:
+        node, source = next(iter(scope.selected_sources.values()))
+    else:
+        return False
+    return isinstance(source, Scope) or not isinstance(node, exp.Table)
+
+
 def _reads_only_tables(scope: Scope | None) -> bool:
     """True if every source ``scope`` selects from is a table in the catalog."""
     return scope is not None and all(
@@ -1778,7 +1815,12 @@ def _typed_and_stored(
             continue
         source = _source_scope_of(col, col_scope)
         if source is None:
-            stored = True
+            if _reads_generated_source(col, col_scope):
+                # A pivot or a renamed derived table: its columns are made, and
+                # nothing here says from what.
+                typed = True
+            else:
+                stored = True
             continue
         # Every position carrying the name, read as the set operation itself
         # names them: a later BY NAME branch can add one the first lacks.
@@ -1935,25 +1977,54 @@ def _typed_and_stored_at(
     )
 
 
+def _names_unreadable(side: exp.Expr, ctes: set[str]) -> bool:
+    """True if the names ``side`` gives a ``BY NAME`` merge cannot be predicted."""
+    side = _unwrapped(side)
+    if isinstance(side, exp.SetOperation):
+        if side.args.get("by_name"):
+            return _names_unreadable(side.left, ctes) or _names_unreadable(
+                side.right, ctes
+            )
+        # A positional merge takes its names from its first branch.
+        return _names_unreadable(side.left, ctes)
+    if not isinstance(side, exp.Select):
+        return _output_names(side) is None
+    for proj in side.selects:
+        if proj.alias or (isinstance(proj, exp.Column) and not proj.is_star):
+            continue
+        if not proj.is_star:
+            return True
+        # A star is named by expansion only when it expands tables.
+        sources: list[exp.Expr] = [
+            cast(exp.Expr, part.this)
+            for part in cast(
+                "list[exp.Expr | None]",
+                [side.args.get("from_"), *(side.args.get("joins") or [])],
+            )
+            if part is not None
+        ]
+        if not sources or any(
+            not isinstance(source, exp.Table)
+            or source.args.get("pivots")
+            or (not source.db and source.name.lower() in ctes)
+            for source in sources
+        ):
+            return True
+    return False
+
+
 def _by_name_over_unnamed(written: exp.Expr) -> bool:
     """True if a ``BY NAME`` set operation has a projection the author left unnamed.
 
     DuckDB aligns such a column by a name it derives, which this cannot predict.
     """
-    for operation in written.find_all(exp.SetOperation):
-        if not operation.args.get("by_name"):
-            continue
-        for side in (operation.left, operation.right):
-            select = _unwrapped(side)
-            if not isinstance(select, exp.Select):
-                # A nested set operation is visited itself; VALUES names its own.
-                continue
-            if any(
-                not proj.alias and not isinstance(proj, exp.Column) and not proj.is_star
-                for proj in select.selects
-            ):
-                return True
-    return False
+    ctes = {cte.alias.lower() for cte in written.find_all(exp.CTE)}
+    return any(
+        _names_unreadable(operation.left, ctes)
+        or _names_unreadable(operation.right, ctes)
+        for operation in written.find_all(exp.SetOperation)
+        if operation.args.get("by_name")
+    )
 
 
 def typed_only_outputs(
