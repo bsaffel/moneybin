@@ -11,6 +11,7 @@ from moneybin.database import Database
 from moneybin.extractors.pdf.fingerprint import (
     _page_bucket,  # pyright: ignore[reportPrivateUsage]
     compute_fingerprint,
+    is_saveable_layout,
     match_format,
 )
 from moneybin.extractors.pdf.ir import PdfDocument, PdfTable
@@ -328,3 +329,28 @@ def test_fingerprint_headers_populated_for_unruled_debit_credit_statement() -> N
     fp = compute_fingerprint(doc)
 
     assert fp["headers"] == ["Date", "Description", "Withdrawals", "Deposits"]
+
+
+@pytest.mark.parametrize(
+    ("title", "header", "saveable"),
+    [
+        ("Chase", ["Holding", "Units"], True),
+        ("Example Credit Union", ["Date", "Description", "Amount"], True),
+        # The fingerprint borrows the largest table's header, so it is non-empty
+        # even though no transaction header exists.
+        ("Example Credit Union", ["Holding", "Units"], False),
+    ],
+)
+def test_is_saveable_layout(title: str, header: list[str], saveable: bool) -> None:
+    doc = _make_doc(
+        text_lines=[title],
+        tables=[
+            PdfTable(
+                page=1,
+                header=header,
+                rows=[["01/01/2024", "Coffee", "-4.50"][: len(header)]],
+            )
+        ],
+    )
+
+    assert is_saveable_layout(doc, compute_fingerprint(doc)) is saveable

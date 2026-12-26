@@ -269,6 +269,64 @@ def test_apply_save_format_false_skips_persist(
     assert rows is not None and rows[0] == 0
 
 
+def _headerless_doc(issuer_line: str) -> PdfDocument:
+    """Statement IR with no column header line and no tables."""
+    return PdfDocument(
+        source_file="statement.pdf",
+        text_lines=[
+            issuer_line,
+            "Account Number: 1234",
+            "Statement Period: 01/01/2024",
+            "To: 01/31/2024",
+            "Beginning Balance: $1000.00",
+            "Ending Balance: $1100.00",
+            "Activity detail",
+            "01/15/2024  Coffee Shop  -50.00",
+            "01/20/2024  Paycheck  150.00",
+            _ROW_REGION_END,
+        ],
+        tables=[],
+    )
+
+
+def _headerless_response() -> dict[str, Any]:
+    recipe = _valid_recipe_dict()
+    recipe["row_region"]["start_anchor"] = "Activity detail"
+    return _bridge_response(recipe=recipe)
+
+
+def test_apply_weak_layout_loads_without_saving_a_format(
+    db: Database, tmp_path: Path, stub_extract: list[PdfDocument]
+) -> None:
+    """Unknown issuer and no headers: the fingerprint could match anyone."""
+    stub_extract[0] = _headerless_doc("Example Credit Union Statement")
+
+    result = _apply_bridge(db, _pdf_path(tmp_path), _headerless_response())
+
+    assert (result.outcome, result.rows_loaded) == ("applied", 2)
+    assert result.format_name is None
+    assert db.conn.execute(
+        f"SELECT COUNT(*) FROM {PDF_FORMATS.full_name}"  # noqa: S608  # TableRef constant, not user input
+    ).fetchone() == (0,)
+    assert db.conn.execute(
+        "SELECT format_name FROM app.import_log WHERE import_id = ?",
+        [result.import_id],
+    ).fetchone() == (None,)
+
+
+def test_apply_known_issuer_without_headers_still_saves(
+    db: Database, tmp_path: Path, stub_extract: list[PdfDocument]
+) -> None:
+    stub_extract[0] = _headerless_doc("Chase Bank Statement")
+
+    result = _apply_bridge(db, _pdf_path(tmp_path), _headerless_response())
+
+    assert result.format_name is not None
+    assert db.conn.execute(
+        f"SELECT name FROM {PDF_FORMATS.full_name}"  # noqa: S608  # TableRef constant, not user input
+    ).fetchone() == (result.format_name,)
+
+
 def test_apply_inverted_recipe_requires_human_confirmation(
     db: Database, tmp_path: Path, stub_extract: list[PdfDocument]
 ) -> None:

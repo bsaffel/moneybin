@@ -118,8 +118,9 @@ unexplained lines separately, and why the sign confirmation stays.
     rows when both exist, includes a payment row when one is recognized, and
     gives the count of each.
 11. **Do not save a layout that could match another issuer.** A fingerprint with
-    an unknown issuer and no transaction headers is not saved. The file can still
-    load.
+    an unknown issuer and no transaction headers is not saved. Headers MoneyBin
+    synthesizes from row shape do not count. The file can still load, with no
+    format name.
 
 ### Diagnosis
 
