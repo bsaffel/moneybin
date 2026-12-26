@@ -189,7 +189,7 @@ def _refuse_rule_conflicts(plan: RuleTargetPlan) -> NoReturn:
 
 
 @mcp_tool(domain="categorize", read_only=False, destructive=True, idempotent=True)
-async def transactions_categorize_rules_set_coarse(
+async def transactions_categorize_rules_set(
     rules: list[CategorizationRuleTarget],
     confirmation_token: str | None = None,
 ) -> ResponseEnvelope[CategorizationRulesSetPayload]:
@@ -250,7 +250,7 @@ async def transactions_categorize_rules_set_coarse(
 
 
 @mcp_tool(domain="categorize")
-def transactions_categorize_rules_coarse(
+def transactions_categorize_rules(
     view: Literal["active", "inactive", "history"] = "active",
 ) -> ResponseEnvelope[CategorizationRulesCoarsePayload]:
     """Read active, inactive, or complete historical categorization-rule states."""
@@ -267,39 +267,6 @@ def transactions_categorize_rules_coarse(
                 rules=service.queries.list_rule_snapshots(active=view == "active"),
             )
     return build_envelope(data=payload)
-
-
-def register_categorization_coarse_reads(mcp: FastMCP) -> None:
-    """Register the standard categorization-rule read projection."""
-    register(
-        mcp,
-        transactions_categorize_rules_coarse,
-        "transactions_categorize_rules",
-        "Read active, inactive, or audit-backed historical categorization rules. "
-        "Use view='history' to include prior and deleted states; statistics "
-        "are available from system_status(sections=['categorization']).",
-        privacy_actor="transactions_categorize_rules",
-    )
-
-
-def register_categorization_coarse_writes(mcp: FastMCP) -> None:
-    """Register the standard declarative categorization-rule write."""
-    register(
-        mcp,
-        transactions_categorize_rules_set_coarse,
-        "transactions_categorize_rules_set",
-        "Atomically declare categorization rules present, inactive, or absent. "
-        "Present requires matcher, category, and priority; inactive and absent "
-        "require rule_id and forbid replacement fields. The tool advertises its "
-        "maximum destructive risk, but asks for exact payload-bound confirmation "
-        "only before a present rule is hard-deleted. Rule removal is recoverable "
-        "with system_audit_undo(operation_id=...). A target matching the same "
-        "transactions as an active rule under a different category fails the "
-        "whole batch with taxonomy_rule_conflict: nothing is written, and "
-        "error.details.conflict_ids names each refusal for "
-        "reviews(kind='rule_conflicts').",
-        privacy_actor="transactions_categorize_rules_set",
-    )
 
 
 def transactions_categorize_stats(
@@ -481,7 +448,14 @@ def transactions_categorize_run(
 
 def register_transactions_categorize_tools(mcp: FastMCP) -> None:
     """Register the standard categorization read and write boundaries."""
-    register_categorization_coarse_reads(mcp)
+    register(
+        mcp,
+        transactions_categorize_rules,
+        "transactions_categorize_rules",
+        "Read active, inactive, or audit-backed historical categorization rules. "
+        "Use view='history' to include prior and deleted states; statistics "
+        "are available from system_status(sections=['categorization']).",
+    )
     register(
         mcp,
         transactions_categorize_commit,
@@ -499,4 +473,18 @@ def register_transactions_categorize_tools(mcp: FastMCP) -> None:
         "methods; operation='improve_ai' forbids it. Amounts use the accounting "
         "convention: negative = expense, positive = income; transfers exempt.",
     )
-    register_categorization_coarse_writes(mcp)
+    register(
+        mcp,
+        transactions_categorize_rules_set,
+        "transactions_categorize_rules_set",
+        "Atomically declare categorization rules present, inactive, or absent. "
+        "Present requires matcher, category, and priority; inactive and absent "
+        "require rule_id and forbid replacement fields. The tool advertises its "
+        "maximum destructive risk, but asks for exact payload-bound confirmation "
+        "only before a present rule is hard-deleted. Rule removal is recoverable "
+        "with system_audit_undo(operation_id=...). A target matching the same "
+        "transactions as an active rule under a different category fails the "
+        "whole batch with taxonomy_rule_conflict: nothing is written, and "
+        "error.details.conflict_ids names each refusal for "
+        "reviews(kind='rule_conflicts').",
+    )

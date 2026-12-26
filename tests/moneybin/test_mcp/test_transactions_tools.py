@@ -9,9 +9,8 @@ from fastmcp import FastMCP
 
 from moneybin.database import Database, get_database
 from moneybin.mcp.tools.transactions import (
-    register_transaction_coarse_writes,
     register_transactions_tools,
-    transactions_annotate_coarse,
+    transactions_annotate,
 )
 from moneybin.protocol.write_contracts import (
     NoteAdd,
@@ -75,12 +74,12 @@ async def test_annotation_batch_applies_all_variants(mcp_db: object) -> None:
         ),
         TagRename(kind="tag_rename", old_name="food", new_name="dining"),
     ]
-    required = await transactions_annotate_coarse(requests=requests)
+    required = await transactions_annotate(requests=requests)
     assert required.error is not None
     assert required.error.code == "mutation_confirmation_required"
     token = required.error.details["confirmation_token"]
 
-    response = await transactions_annotate_coarse(
+    response = await transactions_annotate(
         requests=requests,
         confirmation_token=str(token),
     )
@@ -129,7 +128,7 @@ async def test_annotation_batch_non_destructive_change_needs_no_confirmation(
 ) -> None:
     _seed_annotation_transactions()
 
-    response = await transactions_annotate_coarse(
+    response = await transactions_annotate(
         requests=[TagsSet(kind="tags_set", transaction_id="TX_1", tags=["travel"])]
     )
 
@@ -141,13 +140,13 @@ async def test_annotation_batch_non_destructive_change_needs_no_confirmation(
 async def test_note_add_and_edit_need_no_confirmation(mcp_db: object) -> None:
     _seed_annotation_transactions()
 
-    added = await transactions_annotate_coarse(
+    added = await transactions_annotate(
         requests=[NoteAdd(kind="note_add", transaction_id="TX_1", text="first")]
     )
     assert added.error is None
     note_id = added.data.outcomes[0].target_ids[0]
 
-    edited = await transactions_annotate_coarse(
+    edited = await transactions_annotate(
         requests=[NoteEdit(kind="note_edit", note_id=note_id, text="edited")]
     )
 
@@ -159,19 +158,19 @@ async def test_note_add_and_edit_need_no_confirmation(mcp_db: object) -> None:
 @pytest.mark.unit
 async def test_note_delete_requires_confirmation(mcp_db: object) -> None:
     _seed_annotation_transactions()
-    added = await transactions_annotate_coarse(
+    added = await transactions_annotate(
         requests=[NoteAdd(kind="note_add", transaction_id="TX_1", text="delete me")]
     )
     note_id = added.data.outcomes[0].target_ids[0]
 
-    required = await transactions_annotate_coarse(
+    required = await transactions_annotate(
         requests=[NoteDelete(kind="note_delete", note_id=note_id)]
     )
 
     assert required.error is not None
     assert required.error.code == "mutation_confirmation_required"
     token = str(required.error.details["confirmation_token"])
-    deleted = await transactions_annotate_coarse(
+    deleted = await transactions_annotate(
         requests=[NoteDelete(kind="note_delete", note_id=note_id)],
         confirmation_token=token,
     )
@@ -183,15 +182,15 @@ async def test_note_delete_requires_confirmation(mcp_db: object) -> None:
 async def test_annotation_batch_retry_is_nothing_to_do(mcp_db: object) -> None:
     _seed_annotation_transactions()
     request = [TagRename(kind="tag_rename", old_name="food", new_name="dining")]
-    required = await transactions_annotate_coarse(requests=request)
+    required = await transactions_annotate(requests=request)
     token = required.error.details["confirmation_token"]
-    applied = await transactions_annotate_coarse(
+    applied = await transactions_annotate(
         requests=request,
         confirmation_token=str(token),
     )
     assert applied.error is None
 
-    retry = await transactions_annotate_coarse(requests=request)
+    retry = await transactions_annotate(requests=request)
 
     assert retry.error is not None
     assert retry.error.code == "mutation_nothing_to_do"
@@ -203,10 +202,10 @@ async def test_annotation_confirmation_binds_payload_and_resolved_targets(
 ) -> None:
     _seed_annotation_transactions()
     request = [TagRename(kind="tag_rename", old_name="food", new_name="dining")]
-    required = await transactions_annotate_coarse(requests=request)
+    required = await transactions_annotate(requests=request)
     token = str(required.error.details["confirmation_token"])
 
-    mismatched_payload = await transactions_annotate_coarse(
+    mismatched_payload = await transactions_annotate(
         requests=[TagRename(kind="tag_rename", old_name="food", new_name="travel")],
         confirmation_token=token,
     )
@@ -223,7 +222,7 @@ async def test_annotation_confirmation_rechecks_live_entity_resolution(
 ) -> None:
     _seed_annotation_transactions()
     request = [TagRename(kind="tag_rename", old_name="food", new_name="dining")]
-    required = await transactions_annotate_coarse(requests=request)
+    required = await transactions_annotate(requests=request)
     token = str(required.error.details["confirmation_token"])
     with get_database(read_only=False) as db:
         db.execute(
@@ -233,7 +232,7 @@ async def test_annotation_confirmation_rechecks_live_entity_resolution(
             """
         )
 
-    mismatched_targets = await transactions_annotate_coarse(
+    mismatched_targets = await transactions_annotate(
         requests=request,
         confirmation_token=token,
     )
@@ -256,7 +255,7 @@ async def test_annotation_confirmation_rejects_state_added_before_live_preflight
     with get_database(read_only=False) as db:
         note = TransactionService(db).add_note("TX_1", "approved-old", actor="test")
     request = [NoteDelete(kind="note_delete", note_id=note.note_id)]
-    required = await transactions_annotate_coarse(requests=request)
+    required = await transactions_annotate(requests=request)
     token = str(required.error.details["confirmation_token"])
     original_begin = Database.begin
 
@@ -273,7 +272,7 @@ async def test_annotation_confirmation_rejects_state_added_before_live_preflight
 
     monkeypatch.setattr(Database, "begin", begin_after_concurrent_write)
 
-    stale = await transactions_annotate_coarse(
+    stale = await transactions_annotate(
         requests=request,
         confirmation_token=token,
     )
@@ -292,7 +291,7 @@ async def test_annotation_batch_rolls_back_when_last_request_is_invalid(
 ) -> None:
     _seed_annotation_transactions()
 
-    response = await transactions_annotate_coarse(
+    response = await transactions_annotate(
         requests=[
             NoteAdd(kind="note_add", transaction_id="TX_1", text="trip"),
             NoteAdd(kind="note_add", transaction_id="UNKNOWN", text="bad"),
@@ -302,18 +301,6 @@ async def test_annotation_batch_rolls_back_when_last_request_is_invalid(
     assert response.error is not None
     with get_database(read_only=True) as db:
         assert TransactionService(db).list_notes("TX_1") == []
-
-
-@pytest.mark.unit
-async def test_annotation_coarse_registrar_exposes_only_batch_tool() -> None:
-    server = FastMCP("test")
-    register_transaction_coarse_writes(server)
-
-    names = {
-        tool.name
-        for tool in await server._list_tools()  # pyright: ignore[reportPrivateUsage]  # test server inventory
-    }
-    assert names == {"transactions_annotate"}
 
 
 @pytest.mark.unit

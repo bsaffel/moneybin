@@ -10,9 +10,9 @@ from moneybin.privacy.sql_query import validate_read_only_query
 
 
 async def test_privacy_coarse_status_is_default(mcp_db: object) -> None:
-    from moneybin.mcp.tools.privacy import privacy_coarse
+    from moneybin.mcp.tools.privacy import privacy
 
-    response = await privacy_coarse()
+    response = await privacy()
 
     assert response.data.kind == "status"
     assert response.summary.sensitivity == "low"
@@ -46,9 +46,9 @@ async def test_privacy_coarse_status_rejects_pagination_overrides(
     limit: int,
     cursor: str | None,
 ) -> None:
-    from moneybin.mcp.tools.privacy import privacy_coarse
+    from moneybin.mcp.tools.privacy import privacy
 
-    response = await privacy_coarse(view="status", limit=limit, cursor=cursor)
+    response = await privacy(view="status", limit=limit, cursor=cursor)
 
     assert response.error is not None
     assert response.error.code == "privacy_pagination_not_allowed"
@@ -59,7 +59,7 @@ async def test_privacy_coarse_log_paginates_exactly_and_preserves_rows(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    from moneybin.mcp.tools.privacy import privacy_coarse
+    from moneybin.mcp.tools.privacy import privacy
 
     monkeypatch.setattr(
         "moneybin.privacy.log._resolve_privacy_log_dir",
@@ -75,7 +75,7 @@ async def test_privacy_coarse_log_paginates_exactly_and_preserves_rows(
             "row_count": index + 1,
         })
 
-    first = await privacy_coarse(view="log", limit=2)
+    first = await privacy(view="log", limit=2)
 
     assert [event.actor for event in first.data.events] == [
         "mcp.tool_2",
@@ -95,7 +95,7 @@ async def test_privacy_coarse_log_paginates_exactly_and_preserves_rows(
         for action in first.actions
     )
 
-    second = await privacy_coarse(
+    second = await privacy(
         view="log",
         limit=2,
         cursor=first.next_cursor,
@@ -111,7 +111,7 @@ async def test_privacy_coarse_log_survives_prepend_and_removal_without_skips(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    from moneybin.mcp.tools.privacy import privacy_coarse
+    from moneybin.mcp.tools.privacy import privacy
 
     monkeypatch.setattr(
         "moneybin.privacy.log._resolve_privacy_log_dir",
@@ -127,7 +127,7 @@ async def test_privacy_coarse_log_survives_prepend_and_removal_without_skips(
             "row_count": index,
         })
 
-    first = await privacy_coarse(view="log", limit=1)
+    first = await privacy(view="log", limit=1)
     assert [event.actor for event in first.data.events] == ["mcp.tool_3"]
     assert first.next_cursor is not None
 
@@ -145,7 +145,7 @@ async def test_privacy_coarse_log_survives_prepend_and_removal_without_skips(
         "row_count": 1,
     })
 
-    second = await privacy_coarse(
+    second = await privacy(
         view="log",
         limit=2,
         cursor=first.next_cursor,
@@ -163,7 +163,7 @@ async def test_privacy_coarse_rejects_wrong_key_type_before_log_read(
     mcp_db: object,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from moneybin.mcp.tools.privacy import privacy_coarse
+    from moneybin.mcp.tools.privacy import privacy
     from moneybin.protocol.pagination import encode_keyset_cursor
 
     cursor = encode_keyset_cursor(
@@ -185,7 +185,7 @@ async def test_privacy_coarse_rejects_wrong_key_type_before_log_read(
         fail_if_accessed,
     )
 
-    response = await privacy_coarse(view="log", cursor=cursor)
+    response = await privacy(view="log", cursor=cursor)
 
     assert response.error is not None
     assert response.error.code == "privacy_cursor_invalid"
@@ -193,10 +193,10 @@ async def test_privacy_coarse_rejects_wrong_key_type_before_log_read(
 
 
 async def test_privacy_coarse_log_rejects_malformed_cursor_without_echo() -> None:
-    from moneybin.mcp.tools.privacy import privacy_coarse
+    from moneybin.mcp.tools.privacy import privacy
 
     cursor_value = "private-cursor-value"
-    response = await privacy_coarse(view="log", cursor=cursor_value)
+    response = await privacy(view="log", cursor=cursor_value)
 
     assert response.error is not None
     assert response.error.code == "privacy_cursor_invalid"

@@ -22,13 +22,13 @@ from moneybin.limits import (
     NOTE_MAX_LEN,
     SLUG_MAX_LEN,
 )
-from moneybin.mcp.tools.accounts import BalanceAmount, register_accounts_coarse_writes
+from moneybin.mcp.tools.accounts import BalanceAmount, register_accounts_tools
 from moneybin.mcp.tools.exports import register_export_tools
-from moneybin.mcp.tools.privacy import register_privacy_coarse_writes
-from moneybin.mcp.tools.taxonomy import register_taxonomy_coarse_writes
-from moneybin.mcp.tools.transactions import register_transaction_coarse_writes
+from moneybin.mcp.tools.privacy import register_privacy_tools
+from moneybin.mcp.tools.taxonomy import register_taxonomy_tools
+from moneybin.mcp.tools.transactions import register_transactions_tools
 from moneybin.mcp.tools.transactions_categorize import (
-    register_categorization_coarse_writes,
+    register_transactions_categorize_tools,
 )
 from moneybin.protocol.write_contracts import (
     AccountLinkDecisionRequest,
@@ -643,7 +643,7 @@ def test_decimal_schema_advertises_json_numbers_not_strings() -> None:
 
 
 async def test_balance_assertion_coarse_schema_and_annotations() -> None:
-    mcp = isolated_server(register_accounts_coarse_writes)
+    mcp = isolated_server(register_accounts_tools)
 
     tool = await listed_tool(mcp, "accounts_balance_assert")
     amount_schema = tool.input_schema["properties"]["amount"]
@@ -741,7 +741,7 @@ async def test_balance_assertion_coarse_schema_and_annotations() -> None:
 
 
 async def test_transaction_annotation_coarse_schema_and_annotations() -> None:
-    mcp = isolated_server(register_transaction_coarse_writes)
+    mcp = isolated_server(register_transactions_tools)
 
     tool = await listed_tool(mcp, "transactions_annotate")
 
@@ -767,7 +767,7 @@ async def test_transaction_annotation_coarse_schema_and_annotations() -> None:
 
 
 async def test_categorization_rules_set_coarse_schema_and_annotations() -> None:
-    mcp = isolated_server(register_categorization_coarse_writes)
+    mcp = isolated_server(register_transactions_categorize_tools)
 
     tool = await listed_tool(mcp, "transactions_categorize_rules_set")
 
@@ -812,7 +812,7 @@ async def test_categorization_rules_set_coarse_schema_and_annotations() -> None:
 
 
 async def test_taxonomy_set_coarse_schema_and_annotations() -> None:
-    mcp = isolated_server(register_taxonomy_coarse_writes)
+    mcp = isolated_server(register_taxonomy_tools)
 
     tool = await listed_tool(mcp, "taxonomy_set")
 
@@ -873,7 +873,7 @@ async def test_taxonomy_set_coarse_schema_and_annotations() -> None:
 
 
 async def test_privacy_consent_set_coarse_schema_and_annotations() -> None:
-    mcp = isolated_server(register_privacy_coarse_writes)
+    mcp = isolated_server(register_privacy_tools)
 
     tool = await listed_tool(mcp, "privacy_consent_set")
 
@@ -1104,7 +1104,7 @@ def test_balance_assertion_amount_matches_decimal_18_2_extrema() -> None:
 async def test_balance_assertion_coarse_rejects_non_json_decimal_boundaries(
     amount: object,
 ) -> None:
-    mcp = isolated_server(register_accounts_coarse_writes)
+    mcp = isolated_server(register_accounts_tools)
 
     response = await call_tool_raw(
         mcp,
@@ -1123,7 +1123,7 @@ async def test_balance_assertion_coarse_transport_and_public_actor(
     mcp_db: object,
 ) -> None:
     captured: list[dict[str, Any]] = []
-    mcp = isolated_server(register_accounts_coarse_writes)
+    mcp = isolated_server(register_accounts_tools)
 
     with patch("moneybin.mcp.decorator.write_privacy_event", captured.append):
         response = await call_tool_raw(

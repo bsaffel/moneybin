@@ -371,7 +371,7 @@ def test_balance_position_rejects_an_inversion_spelled_in_two_iso_forms() -> Non
     from moneybin.errors import UserError
     from moneybin.mcp.tools.accounts import (
         _BALANCE_KEY_DIRECTIONS,  # pyright: ignore[reportPrivateUsage]
-        _coarse_position,  # pyright: ignore[reportPrivateUsage]
+        _read_position,  # pyright: ignore[reportPrivateUsage]
     )
 
     cursor = encode_keyset_cursor(
@@ -383,7 +383,7 @@ def test_balance_position_rejects_an_inversion_spelled_in_two_iso_forms() -> Non
     )
 
     with pytest.raises(UserError) as caught:
-        _coarse_position(
+        _read_position(
             cursor,
             tool="accounts_balances",
             view="history",
@@ -467,7 +467,7 @@ def test_balance_position_refuses_a_short_forged_key() -> None:
     from moneybin.errors import UserError
     from moneybin.mcp.tools.accounts import (
         _BALANCE_KEY_DIRECTIONS,  # pyright: ignore[reportPrivateUsage]
-        _coarse_position,  # pyright: ignore[reportPrivateUsage]
+        _read_position,  # pyright: ignore[reportPrivateUsage]
     )
 
     cursor = encode_keyset_cursor(
@@ -479,7 +479,7 @@ def test_balance_position_refuses_a_short_forged_key() -> None:
     )
 
     with pytest.raises(UserError) as caught:
-        _coarse_position(
+        _read_position(
             cursor,
             tool="accounts_balances",
             view="assertions",

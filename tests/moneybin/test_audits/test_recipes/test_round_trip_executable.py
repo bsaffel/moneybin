@@ -38,14 +38,14 @@ from moneybin.mcp.tools.accounts import accounts_set
 from moneybin.mcp.tools.import_tools import import_revert_coarse
 from moneybin.mcp.tools.refresh import refresh_run
 from moneybin.mcp.tools.system import system_status_coarse
-from moneybin.mcp.tools.transactions import transactions_annotate_coarse
+from moneybin.mcp.tools.transactions import transactions_annotate
 from moneybin.mcp.tools.transactions_categorize import transactions_categorize_run
 
 # All MCP tool functions a PR4 recipe may name. New tools cited in future
 # recipes MUST be added here — that requirement is the whole point of this
 # fixture; the test fails fast if a recipe references an unregistered name.
 _TOOLS: dict[str, Callable[..., Any]] = {
-    "transactions_annotate": transactions_annotate_coarse,
+    "transactions_annotate": transactions_annotate,
     "transactions_categorize_run": transactions_categorize_run,
     "refresh_run": refresh_run,
     "system_status": system_status_coarse,

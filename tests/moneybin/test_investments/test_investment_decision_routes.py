@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 
 from moneybin.cli.main import app
 from moneybin.database import Database
-from moneybin.mcp.tools.reviews import reviews_decide_coarse
+from moneybin.mcp.tools.reviews import reviews_decide
 from moneybin.tables import AUDIT_LOG
 from tests.moneybin.test_investments.comparison_helpers import seed_plaid_event
 from tests.moneybin.test_investments.test_investment_decision_contract import (
@@ -132,7 +132,7 @@ async def test_mcp_rejection_requires_exact_human_prompt(
     monkeypatch.setattr(
         "moneybin.mcp.elicitation.elicitation_wait_seconds", lambda: 0.01
     )
-    result = await reviews_decide_coarse([investment_request(decision_id)])
+    result = await reviews_decide([investment_request(decision_id)])
     if response == "accept":
         assert result.data is not None
         assert result.data.applied_count == 1

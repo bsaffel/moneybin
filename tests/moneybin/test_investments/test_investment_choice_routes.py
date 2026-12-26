@@ -14,7 +14,7 @@ from moneybin.cli.main import app
 from moneybin.connectors.sync_models import SyncInvestmentTransaction
 from moneybin.database import Database
 from moneybin.extractors.plaid.extractor import PlaidExtractor
-from moneybin.mcp.tools.reviews import register_review_coarse_writes
+from moneybin.mcp.tools.reviews import register_review_tools
 from moneybin.repositories.investment_event_members_repo import (
     InvestmentEventMembersRepo,
 )
@@ -208,7 +208,7 @@ async def test_acceptance_choice_validation_matches_across_routes_without_writes
             ) in message
     else:
         result = await call_tool_raw(
-            isolated_server(register_review_coarse_writes),
+            isolated_server(register_review_tools),
             "reviews_decide",
             {
                 "decisions": [
@@ -311,7 +311,7 @@ async def test_acceptance_choices_publish_one_usable_golden_event_across_routes(
             "moneybin.mcp.confirmation.supports_elicitation", supports_elicitation
         )
         result = await call_tool_raw(
-            isolated_server(register_review_coarse_writes),
+            isolated_server(register_review_tools),
             "reviews_decide",
             {
                 "decisions": [

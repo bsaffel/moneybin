@@ -217,7 +217,7 @@ def _transaction_actions(
 
 
 @mcp_tool(read_only=True)
-def transactions_coarse(
+def transactions(
     account: str | None = None,
     start: date | None = None,
     end: date | None = None,
@@ -320,20 +320,6 @@ def transactions_coarse(
     )
 
 
-def register_transaction_coarse_reads(mcp: FastMCP) -> None:
-    """Register the standard operational transaction read."""
-    register(
-        mcp,
-        transactions_coarse,
-        "transactions",
-        "Query operational transactions with exact cursor pagination. Filter "
-        "by resolved account or merchant, date, category, amount, or text. Amounts use "
-        "the accounting convention: negative = expense, positive = income; "
-        "transfers exempt. Currency is named by summary.display_currency.",
-        privacy_actor="transactions",
-    )
-
-
 def _preview_annotations(requests: list[AnnotationRequest]) -> AnnotationPlan:
     """Resolve an annotation batch on a read-only connection."""
     with get_database(read_only=True) as db:
@@ -398,7 +384,7 @@ def _apply_annotations(
 
 
 @mcp_tool(read_only=False, destructive=True, idempotent=False)
-async def transactions_annotate_coarse(
+async def transactions_annotate(
     requests: list[AnnotationRequest],
     confirmation_token: str | None = None,
 ) -> ResponseEnvelope[TransactionAnnotationBatchPayload]:
@@ -453,11 +439,20 @@ async def transactions_annotate_coarse(
     )
 
 
-def register_transaction_coarse_writes(mcp: FastMCP) -> None:
-    """Register the standard atomic transaction annotation batch."""
+def register_transactions_tools(mcp: FastMCP) -> None:
+    """Register the standard operational transaction boundaries."""
     register(
         mcp,
-        transactions_annotate_coarse,
+        transactions,
+        "transactions",
+        "Query operational transactions with exact cursor pagination. Filter "
+        "by resolved account or merchant, date, category, amount, or text. Amounts use "
+        "the accounting convention: negative = expense, positive = income; "
+        "transfers exempt. Currency is named by summary.display_currency.",
+    )
+    register(
+        mcp,
+        transactions_annotate,
         "transactions_annotate",
         "Atomically add, edit, or delete stable-ID notes; declare complete tag "
         "and split states; or rename one tag globally. Every request is "
@@ -465,11 +460,4 @@ def register_transaction_coarse_writes(mcp: FastMCP) -> None:
         "Deleting notes or existing target state requires confirmation. Results "
         "retain request order and share one operation_id for audit inspection or "
         "system_audit_undo recovery.",
-        privacy_actor="transactions_annotate",
     )
-
-
-def register_transactions_tools(mcp: FastMCP) -> None:
-    """Register the standard operational transaction boundaries."""
-    register_transaction_coarse_reads(mcp)
-    register_transaction_coarse_writes(mcp)

@@ -23,7 +23,7 @@ from moneybin.mcp.tools.curation import (
     transactions_create,
 )
 from moneybin.mcp.tools.system import system_audit_coarse
-from moneybin.mcp.tools.transactions import transactions_annotate_coarse
+from moneybin.mcp.tools.transactions import transactions_annotate
 from moneybin.protocol.write_contracts import TagsSet
 
 pytestmark = pytest.mark.usefixtures("mcp_db")
@@ -185,7 +185,7 @@ class TestSystemAudit:
         # MCP surface must carry operation_id like the CLI to_dict path — one
         # MCP call's writes share one op_<uuid4_hex> (REC-PR1 parity).
         _seed_transaction("TXN_AUDIT_OP")
-        applied = await transactions_annotate_coarse(
+        applied = await transactions_annotate(
             requests=[
                 TagsSet(kind="tags_set", transaction_id="TXN_AUDIT_OP", tags=["beta"])
             ]

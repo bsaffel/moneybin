@@ -520,7 +520,7 @@ def _investment_actions(
 
 
 @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.HIGH)
-def investments_coarse(
+def investments(
     view: Literal["events", "holdings", "lots", "gains", "securities"] = "holdings",
     account: str | None = None,
     security: str | None = None,
@@ -684,11 +684,14 @@ def investments_coarse(
     )
 
 
-def register_investment_coarse_reads(mcp: FastMCP) -> None:
-    """Register the standard investment read."""
+# ─── Registration ──────────────────────────────────────────────────────────
+
+
+def register_investments_tools(mcp: FastMCP) -> None:
+    """Register the standard investment read and write boundaries."""
     register(
         mcp,
-        investments_coarse,
+        investments,
         "investments",
         # 896 of the 900-character budget. The unreconciled sentence names all
         # three degrading views: an agent that learns only at call time which
@@ -708,16 +711,7 @@ def register_investment_coarse_reads(mcp: FastMCP) -> None:
         "data.market_value_by_currency gives the original-unit split and "
         "data.applied_rates names each rate. "
         "data.max_days_since_observed is the stalest close behind a figure.",
-        privacy_actor="investments",
     )
-
-
-# ─── Registration ──────────────────────────────────────────────────────────
-
-
-def register_investments_tools(mcp: FastMCP) -> None:
-    """Register the standard investment read and write boundaries."""
-    register_investment_coarse_reads(mcp)
     register(
         mcp,
         investments_record,
