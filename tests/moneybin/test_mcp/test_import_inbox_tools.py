@@ -251,3 +251,36 @@ class TestImportInboxSync:
         )
         envelope = await import_inbox_sync()
         assert not any("categorize_assist" in a for a in envelope.actions)
+
+
+async def test_sign_pending_asks_once_and_never_offers_accept(
+    patch_service: MagicMock,
+) -> None:
+    """One block per question, with its count and an explicit direction."""
+    patch_service.root = Path("/inbox-root")
+    patch_service.sync.return_value = InboxSyncResult(
+        pending=[
+            {
+                "filename": f"card-{i}.pdf",
+                "channel": "pdf",
+                "tier": "high",
+                "score": 1.0,
+                "reason": "sign_convention",
+                "moved_to": f"pending/2026-05/card-{i}.pdf",
+                "sign_convention": "negative_is_income",
+                "sign_prior_convention": None,
+                "layout_key": "layout-a",
+                "files_waiting": 2,
+            }
+            for i in range(2)
+        ],
+    )
+
+    envelope = await import_inbox_sync()
+
+    text = "\n".join(envelope.actions)
+    assert "--accept" not in text
+    assert text.count("--sign negative_is_expense") == 1
+    assert text.count("2 files are waiting on this same question") == 1
+    assert "/inbox-root/pending/2026-05/card-0.pdf" in text
+    assert envelope.data.pending[0].get("files_waiting") == 2

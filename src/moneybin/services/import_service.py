@@ -63,6 +63,7 @@ from moneybin.extractors.pdf.confidence import sign_row_counts, sign_sample_rows
 from moneybin.extractors.pdf.fingerprint import (
     file_alias,
     is_saveable_layout,
+    layout_key,
     pdf_format_name,
 )
 from moneybin.extractors.pdf.identity import (
@@ -139,6 +140,7 @@ from moneybin.services.import_confirmation import (
     SignConventionProposal,
     TabularReadOptions,
     confirmation_payload_dict,
+    stamp_files_waiting,
 )
 from moneybin.services.import_request import (
     AccountBindings,
@@ -5660,7 +5662,9 @@ class ImportService:
         if not doc.text_lines and not doc.tables:
             raise _no_text_layer_error()
         decision = route_pdf_import(doc, self._db)
-        decision = self._gate_pdf_sign_convention(decision, sign=sign, confirm=confirm)
+        decision = self._gate_pdf_sign_convention(
+            decision, doc=doc, sign=sign, confirm=confirm
+        )
 
         file_sha256 = source_sha256(canonical, source_bytes)
         if decision.outcome == "transactions":
@@ -5906,6 +5910,7 @@ class ImportService:
         # deterministic PDFs before it can persist or load any rows.
         decision = self._gate_pdf_sign_convention(
             decision,
+            doc=doc,
             sign=None,
             confirm=request.confirm,
             emit_metrics=emit_metrics,
@@ -6037,6 +6042,7 @@ class ImportService:
         self,
         decision: "RouteDecision",
         *,
+        doc: "PdfDocument",
         sign: str | None,
         confirm: bool,
         emit_metrics: bool = True,
@@ -6074,6 +6080,10 @@ class ImportService:
         recipe = decision.recipe
         if recipe is None or decision.outcome != "transactions":
             return decision
+        fp = decision.fp
+        question_layout = (
+            layout_key(fp) if fp is not None and is_saveable_layout(doc, fp) else None
+        )
 
         if sign is not None:
             if sign not in get_args(SignConventionType):
@@ -6175,6 +6185,7 @@ class ImportService:
                         # actually accepts the as-printed one, and offer no
                         # command that keeps the convention already in force.
                         prior_sign_convention=decision.rederived_from_sign,
+                        layout_key=question_layout,
                     ),
                     reason="sign_convention",
                     error_message=(
@@ -6226,6 +6237,7 @@ class ImportService:
                     sample_rows=sign_sample_rows(decision.rows),
                     positive_row_count=positive_rows,
                     negative_row_count=negative_rows,
+                    layout_key=question_layout,
                 ),
                 reason="sign_convention",
                 # A deterministic PDF has no bridge recipe to re-run, so the CLI
@@ -6745,6 +6757,7 @@ class ImportService:
         # import_log row is stranded in "importing".
         decision = self._gate_pdf_sign_convention(
             decision,
+            doc=doc,
             sign=request.sign,
             confirm=request.confirm,
             emit_metrics=emit_metrics,
@@ -7869,6 +7882,7 @@ class ImportService:
                 logger.warning(f"Import failed for {path}: {type(e).__name__}")
                 per_file.append(failed_file_result(str(path), e, attempt.logged()))
 
+        stamp_files_waiting([r.confirmation_payload for r in per_file])
         applied = False
         duration_seconds: float | None = None
         error: str | None = None

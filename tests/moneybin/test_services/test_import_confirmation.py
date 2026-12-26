@@ -19,11 +19,14 @@ from moneybin.services.import_confirmation import (
     Resolved,
     SignConventionProposal,
     TabularReadOptions,
+    confirmation_payload_dict,
     disputed_row_fields,
+    group_sign_questions,
     header_position_ambiguous_recovery,
     header_row_consumed_recovery,
     header_row_consumed_recovery_mcp,
     resolve_or_confirm,
+    stamp_files_waiting,
     unreadable_date_recovery,
     validate_partial_mapping,
 )
@@ -1424,3 +1427,48 @@ def test_import_confirmation_required_error_carries_outcome() -> None:
     err = ImportConfirmationRequiredError(out)
     assert err.outcome.channel == "tabular"
     assert "requires confirmation" in str(err)
+
+
+def _sign_payload(
+    layout_key: str | None = "layout-a",
+    *,
+    sign: str = "negative_is_income",
+    prior: str | None = None,
+    evidence: str = "Credit Limit",
+) -> dict[str, object]:
+    return confirmation_payload_dict(
+        ConfirmationRequired(
+            channel="pdf",
+            confidence=Confidence(
+                score=1.0, tier="high", flagged=(), missing_required=()
+            ),
+            proposed=SignConventionProposal(
+                sign_convention=sign,
+                evidence=(evidence,),
+                sample_rows=[],
+                prior_sign_convention=prior,
+                layout_key=layout_key,
+            ),
+            reason="sign_convention",
+        )
+    )
+
+
+def test_one_question_counts_every_file_waiting_on_it() -> None:
+    """35 files of one layout are one question; any difference asks again."""
+    payloads: list[dict[str, object]] = [
+        _sign_payload(evidence=f"marker {i}") for i in range(35)
+    ]
+    payloads += [
+        _sign_payload("layout-b"),
+        _sign_payload(sign="negative_is_expense"),
+        _sign_payload(prior="negative_is_expense"),
+        _sign_payload(None),
+        _sign_payload(None),
+    ]
+
+    groups = group_sign_questions([*payloads, None, {"reason": "unknown_layout"}])
+    stamp_files_waiting(payloads)
+
+    assert [len(group) for group in groups] == [35, 1, 1, 1, 1, 1]
+    assert [p["files_waiting"] for p in payloads] == [35] * 35 + [1] * 5

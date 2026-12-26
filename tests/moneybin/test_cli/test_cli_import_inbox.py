@@ -938,3 +938,40 @@ def test_inbox_drain_renders_candidate_ledger_overlap(
     compact = " ".join(result.stdout.split())
     assert "ledger overlap: 2/2 matched" in compact
     assert "2024-01-15 to 2024-01-20" in compact
+
+
+def _sign_entries(count: int) -> list[dict[str, object]]:
+    return [
+        {
+            "filename": f"card-{i}.pdf",
+            "channel": "pdf",
+            "tier": "high",
+            "score": 1.0,
+            "reason": "sign_convention",
+            "moved_to": f"pending/2026-05/card-{i}.pdf",
+            "sidecar": f"pending/2026-05/card-{i}.pdf.pending.yml",
+            "sign_convention": "negative_is_income",
+            "sign_prior_convention": None,
+            "layout_key": "layout-a",
+            "files_waiting": count,
+        }
+        for i in range(count)
+    ]
+
+
+def test_inbox_drain_asks_one_sign_question_without_accept(
+    runner: CliRunner, patch_inbox: MagicMock
+) -> None:
+    """A sign question is asked once, with the direction spelled out."""
+    patch_inbox.root = Path("/inbox-root")
+    patch_inbox.sync.return_value = InboxSyncResult(pending=_sign_entries(3))
+
+    result = runner.invoke(app, ["import", "inbox"])
+
+    assert "--accept" not in result.stdout
+    assert result.stdout.count("--confirm") == 1
+    assert result.stdout.count("--sign negative_is_expense") == 1
+    assert "/inbox-root/pending/2026-05/card-0.pdf" in result.stdout
+    assert "3 files are waiting on this same question" in " ".join(
+        result.stdout.split()
+    )

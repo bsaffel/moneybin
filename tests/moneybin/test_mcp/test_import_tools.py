@@ -6919,3 +6919,27 @@ async def test_import_confirm_coarse_surfaces_the_assumed_sign(
     joined = " ".join(response.actions or [])
     assert "Sign convention assumed: negative_is_expense" in joined
     assert "import_revert(import_id='imp_assumed')" in joined
+
+
+async def test_batch_asks_one_sign_question_for_one_card_layout(
+    mcp_db: Path, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """One actions[] block per question, stating how many files wait on it."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    paths: list[str] = []
+    for name in ("a", "b", "c"):
+        directory = tmp_path / name
+        directory.mkdir()
+        paths.append(str(write_card_statement_pdf(directory).resolve()))
+
+    response = await import_files(paths=paths, refresh=False)
+
+    waiting = [
+        (row.confirmation_payload or {"files_waiting": 0}).get("files_waiting")
+        for row in response.data.files
+    ]
+    assert waiting == [3, 3, 3]
+    text = "\n".join(response.actions)
+    assert text.count("3 files are waiting on this same question") == 1
+    assert text.count("--sign negative_is_expense") == 1
+    assert text.count("Use import_preview(") == 1

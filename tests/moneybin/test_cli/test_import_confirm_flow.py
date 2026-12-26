@@ -2393,6 +2393,50 @@ class TestImportFilesConfirmFlow:
         assert pending_row["status"] == "confirmation_required"
         assert pending_row["confirmation_payload"]["reason"] == "unknown_layout"
 
+    @pytest.mark.parametrize("output", ["text", "json"])
+    def test_batch_asks_one_sign_question_for_one_layout(
+        self, mock_db: MagicMock, mocker: Any, tmp_path: Path, output: str
+    ) -> None:
+        """Three files of one layout get one question and one set of commands."""
+        paths = [tmp_path / f"card-{i}.pdf" for i in range(3)]
+        for path in paths:
+            path.write_bytes(b"%PDF-1.4 fake")
+        mocker.patch(
+            "moneybin.services.import_service.ImportService.import_files",
+            return_value=BatchImportResult(
+                per_file=[
+                    PerFileResult(
+                        path=str(path),
+                        status="confirmation_required",
+                        source_type=None,
+                        confirmation_payload={
+                            "channel": "pdf",
+                            "reason": "sign_convention",
+                            "sign_convention": "negative_is_income",
+                            "sign_prior_convention": None,
+                            "layout_key": "layout-a",
+                            "files_waiting": 3,
+                        },
+                    )
+                    for path in paths
+                ],
+                transforms_applied=False,
+                transforms_duration_seconds=None,
+            ),
+        )
+
+        result = runner.invoke(app, ["files", *map(str, paths), "--output", output])
+
+        assert result.exit_code == 1
+        if output == "json":
+            text = "\n".join(json.loads(result.stdout)["actions"])
+        else:
+            text = " ".join(result.stdout.split())
+        assert "--accept" not in text
+        assert text.count("3 files are waiting on this same question") == 1
+        assert text.count("--sign negative_is_expense") == 1
+        assert text.count("--confirm") == 1
+
     def test_a_created_account_is_named_in_the_json_envelope(
         self,
         mock_db: MagicMock,

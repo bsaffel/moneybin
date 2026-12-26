@@ -2432,3 +2432,75 @@ def test_the_sidecar_option_says_whether_the_folder_names_an_account(
     name_account(db, "acct_a", "Joint Checking")
     svc = InboxService(db=db, settings=_make_settings(tmp_path))
     assert svc._account_option(folder) == option  # pyright: ignore[reportPrivateUsage]  # the rendered hint
+
+
+def test_pending_sidecars_state_how_many_files_wait_on_the_question(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The count is written after the drain, once every file is known."""
+    import yaml
+
+    from moneybin.extractors.confidence import Confidence
+    from moneybin.services import inbox_service as mod
+    from moneybin.services.import_confirmation import (
+        ConfirmationRequired,
+        ImportConfirmationRequiredError,
+        SignConventionProposal,
+    )
+
+    variants: dict[str, tuple[str | None, str, str | None]] = {
+        **{f"a{i:02d}": ("layout-a", "negative_is_income", None) for i in range(35)},
+        "other-layout": ("layout-b", "negative_is_income", None),
+        "other-sign": ("layout-a", "negative_is_expense", None),
+        "other-prior": ("layout-a", "negative_is_income", "negative_is_expense"),
+        "unsaveable-1": (None, "negative_is_income", None),
+        "unsaveable-2": (None, "negative_is_income", None),
+    }
+
+    class FakeImportService:
+        def __init__(self, db: object) -> None:
+            pass
+
+        def import_file(
+            self, path: str, request: ImportRequest, **kwargs: object
+        ) -> object:
+            layout_key, sign, prior = variants[Path(path).stem]
+            raise ImportConfirmationRequiredError(
+                ConfirmationRequired(
+                    channel="pdf",
+                    confidence=Confidence(
+                        score=1.0, tier="high", flagged=(), missing_required=()
+                    ),
+                    proposed=SignConventionProposal(
+                        sign_convention=sign,
+                        evidence=(),
+                        sample_rows=[],
+                        prior_sign_convention=prior,
+                        layout_key=layout_key,
+                    ),
+                    reason="sign_convention",
+                )
+            )
+
+    monkeypatch.setattr(mod, "ImportService", FakeImportService)
+    svc = InboxService(db=MagicMock(spec=Database), settings=_make_settings(tmp_path))
+    svc.ensure_layout()
+    for name in variants:
+        (svc.inbox_dir / f"{name}.pdf").write_bytes(b"%PDF-1.4 fake\n")
+
+    result = svc.sync(year_month="2026-05")
+
+    waiting = {
+        Path(str(e["filename"])).stem: e["files_waiting"] for e in result.pending
+    }
+    assert waiting == {name: 35 if name.startswith("a") else 1 for name in variants}
+    pending_dir = svc.pending_dir / "2026-05"
+    grouped = yaml.safe_load((pending_dir / "a34.pdf.pending.yml").read_text())
+    assert grouped["files_waiting"] == 35
+    assert grouped["layout_key"] == "layout-a"
+    assert grouped["question"] == (
+        "35 files are waiting on this same question (same statement layout)."
+    )
+    alone = yaml.safe_load((pending_dir / "other-sign.pdf.pending.yml").read_text())
+    assert alone["files_waiting"] == 1
+    assert "question" not in alone
