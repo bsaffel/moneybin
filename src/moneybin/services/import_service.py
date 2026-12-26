@@ -858,8 +858,8 @@ def _is_unreadable_statement(doc: "PdfDocument", decision: "RouteDecision") -> b
 class PDFNeedsExtractionError(UserError):
     """A PDF statement MoneyBin could not read; nothing was imported."""
 
-    def __init__(self, reason: str) -> None:
-        """Carry the route reason code; never document content."""
+    def __init__(self, reason: str, unplaced: str | None = None) -> None:
+        """Carry the route reason and unplaced-row summary; never document content."""
         if reason in _BRIDGE_ELIGIBLE_REASONS:
             hint = (
                 "Run 'moneybin import preview <file>' to get AI help reading it, or "
@@ -873,7 +873,11 @@ class PDFNeedsExtractionError(UserError):
                 "institution and import that instead."
             )
         super().__init__(
-            "This PDF looks like a statement, but MoneyBin could not read its "
+            # The rows come first: the inbox sidecar cuts a message at 200 characters.
+            f"{unplaced}. This PDF looks like a statement, and nothing was "
+            f"imported (reason: {reason})."
+            if unplaced
+            else "This PDF looks like a statement, but MoneyBin could not read its "
             f"transactions (reason: {reason}). Nothing was imported.",
             code=error_codes.IMPORT_PDF_NEEDS_HELP,
             hint=hint,
@@ -5429,7 +5433,8 @@ class ImportService:
                     proposed=AIAssistanceRequired(
                         file_path=str(canonical),
                         file_sha256=file_sha256,
-                        decision_reason=decision.reason,
+                        # The one field every consent surface already shows.
+                        decision_reason=decision.reason_detail,
                         request_kind=request_kind,
                     ),
                     reason="ai_assistance_required",
@@ -5583,8 +5588,9 @@ class ImportService:
                 "binding_id": binding_id,
                 "released": released,
                 "file_sha256s": sorted(p.file_sha256 for p in pending),
+                # The code alone: unplaced-row detail follows it after a colon.
                 "decision_reason": ",".join(
-                    sorted({p.decision_reason for p in pending})
+                    sorted({p.decision_reason.partition(":")[0] for p in pending})
                 ),
                 "refusal_code": refusal_code,
             },
@@ -5672,6 +5678,9 @@ class ImportService:
             )
 
         if decision.reason in _BRIDGE_ELIGIBLE_REASONS:
+            if decision.unplaced and disclosure_consent is None:
+                # A terminal prints warnings; its consent prompt names no reason.
+                logger.warning(f"PDF statement not read: {decision.unplaced_summary}")
             # Always raises; content leaves only under disclosure_consent.
             self._raise_pdf_bridge_escalation(
                 canonical,
@@ -5682,7 +5691,7 @@ class ImportService:
             )
 
         if _is_unreadable_statement(doc, decision):
-            raise PDFNeedsExtractionError(decision.reason)
+            raise PDFNeedsExtractionError(decision.reason, decision.unplaced_summary)
         if not doc.tables:
             raise PDFNoTablesError()
 
@@ -5880,7 +5889,7 @@ class ImportService:
                 disposition="rollback",
             )
             logger.info(
-                f"PDF bridge apply rejected: reason={decision.reason} "
+                f"PDF bridge apply rejected: reason={decision.reason_detail} "
                 f"expected_rows={expected_row_count} "
                 f"actual_rows={actual_row_count}"
             )
@@ -5892,7 +5901,7 @@ class ImportService:
                 expected_row_count=expected_row_count,
                 actual_row_count=actual_row_count,
                 rows_diverged=rows_diverged,
-                reject_reason=decision.reason,
+                reject_reason=decision.reason_detail,
             )
 
         # The bridge response is agent-authored, not a human ratification. A
@@ -6707,7 +6716,7 @@ class ImportService:
         if _is_unreadable_statement(doc, decision):
             self._log_unreadable_pdf(
                 canonical,
-                decision.reason,
+                decision.reason_detail,
                 file_sha256=file_sha256,
                 emit_metrics=emit_metrics,
                 observations=observations,
@@ -6728,7 +6737,7 @@ class ImportService:
                     emit_metrics=emit_metrics,
                     observations=observations,
                 )
-            raise PDFNeedsExtractionError(decision.reason)
+            raise PDFNeedsExtractionError(decision.reason, decision.unplaced_summary)
 
         # Sign gate: an auto-derived inversion needs ratification, an explicit
         # `sign=` overrules the detector. Sits OUTSIDE the extract/route
