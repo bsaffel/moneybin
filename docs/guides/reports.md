@@ -781,7 +781,7 @@ Masking applies on the way out; `--unredacted` is an explicit per-run choice. A 
 | SQL | Kept | Left out of the receipt |
 | Columns that hold only text you typed | Not applicable | `*****` in every row |
 
-A column counts as typed text when it returns only a parameter or a literal from the SQL, such as `$account AS echoed`. A literal date is kept. A column that also reads a table, or counts rows, is exported as usual.
+A column counts as typed text when it returns only a parameter or a literal from the SQL, such as `$account AS echoed`. A label that a `CASE` picks, such as `'debit'` or `'credit'`, counts too. A literal date is kept. A column that also reads a table, or counts rows, is exported as usual.
 
 The [export section of the CLI reference](cli-reference.md#export) and the [Google Sheets guide](connect-gsheet.md) cover destinations.
 

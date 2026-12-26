@@ -190,6 +190,38 @@ _SNAPSHOT = snapshot_from_columns((
             "(SELECT MAX(routing_number) FROM core.dim_accounts)]) AS u(x)",
             [True],
         ),
+        # A condition chooses a branch; it is not what the branch returns.
+        (
+            "SELECT CASE WHEN account_id IS NOT NULL THEN $acct ELSE $acct END AS x "
+            "FROM core.dim_accounts",
+            [True],
+        ),
+        (
+            "SELECT IF(account_id IS NOT NULL, $acct, $acct) AS x "
+            "FROM core.dim_accounts",
+            [True],
+        ),
+        # So a label a CASE picks is typed text too.
+        (
+            "SELECT CASE WHEN amount < 0 THEN 'debit' ELSE 'credit' END AS direction "
+            "FROM core.fct_transactions",
+            [True],
+        ),
+        # A list spread in the projection: one row can be the typed element.
+        (
+            "SELECT UNNEST([$acct, routing_number]) AS x FROM core.dim_accounts",
+            [True],
+        ),
+        (
+            "WITH t AS (SELECT $acct AS p, routing_number AS r "
+            "FROM core.dim_accounts) SELECT UNNEST([p, r]) AS x FROM t",
+            [True],
+        ),
+        # An empty list stores nothing for typed text to hide behind.
+        (
+            "SELECT concat((SELECT u.x FROM UNNEST([]) AS u(x)), $acct) AS x",
+            [True],
+        ),
         # A window or filter chooses rows; it is not what the function returns.
         (
             "SELECT MAX($acct) OVER (PARTITION BY account_id) AS x "
@@ -234,6 +266,12 @@ _SNAPSHOT = snapshot_from_columns((
             [False],
         ),
         ("SELECT 1000.5 AS rate", [False]),
+        ("SELECT UNNEST([routing_number]) AS x FROM core.dim_accounts", [False]),
+        (
+            "SELECT CASE WHEN $acct = 'x' THEN account_id END AS x "
+            "FROM core.dim_accounts",
+            [False],
+        ),
         (
             "SELECT u.x FROM UNNEST(["
             "(SELECT MAX(routing_number) FROM core.dim_accounts)]) AS u(x)",

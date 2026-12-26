@@ -1568,6 +1568,16 @@ def _value_nodes(inner: exp.Expr) -> list[exp.Expr]:
             # The partition, order and filter choose rows; only the function's
             # own argument is returned.
             stack.append(node.this)
+        elif isinstance(node, exp.Case):
+            # The conditions choose a branch; only a branch's result is returned.
+            for branch in cast(list[exp.Expr], node.args.get("ifs") or []):
+                stack.append(cast(exp.Expr, branch.args["true"]))
+            if node.args.get("default") is not None:
+                stack.append(cast(exp.Expr, node.args["default"]))
+        elif isinstance(node, exp.If):
+            for key in ("true", "false"):
+                if node.args.get(key) is not None:
+                    stack.append(cast(exp.Expr, node.args[key]))
         else:
             stack.extend(node.iter_expressions())
     return found
@@ -1763,6 +1773,11 @@ def _typed_and_stored(
         for source_typed, source_stored in answers:
             typed = typed or source_typed
             stored = stored or source_stored
+    if typed and any(
+        isinstance(node, (exp.Unnest, exp.Explode)) for node in _value_nodes(inner)
+    ):
+        # A list spread over rows: one of them can be the typed element alone.
+        return True, False
     return typed, stored
 
 
@@ -1778,7 +1793,8 @@ def _merged(branches: Sequence[tuple[bool, bool]]) -> tuple[bool, bool]:
     """
     filling = [branch for branch in branches if branch is not _ABSENT]
     if not filling:
-        return False, True
+        # No row at all stores nothing; a column no branch carries is left alone.
+        return False, bool(branches)
     return (
         any(typed for typed, _ in filling),
         all(stored for _, stored in filling),
