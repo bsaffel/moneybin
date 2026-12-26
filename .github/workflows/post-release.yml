@@ -1,0 +1,100 @@
+name: Post-release
+
+# Runs when a maintainer publishes the draft that release.yml made: installs from
+# the public URLs exactly as a user will, then uploads the same files to PyPI.
+# PyPI's trusted publisher names this file and the `pypi` environment; renaming
+# either one breaks the upload.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  attestations: read
+
+jobs:
+  homebrew:
+    name: Install the published release (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+      - name: Download, check and trace every published file
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --dir published
+          (cd published && shasum -a 256 --check SHA256SUMS)
+          for file in published/*; do
+            [ "$file" = published/SHA256SUMS ] || gh attestation verify "$file" --repo "$GITHUB_REPOSITORY"
+          done
+      - name: Install with the published Homebrew formula
+        run: WORK_DIR="$RUNNER_TEMP/smoke" scripts/smoke_homebrew.sh published/moneybin.rb
+
+  # Last, because PyPI never accepts the same version twice.
+  pypi:
+    name: Publish to PyPI
+    needs: [homebrew]
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/moneybin-finance
+    permissions:
+      contents: read
+      attestations: read
+      id-token: write  # Trusted Publishing (OIDC): no API token anywhere
+    steps:
+      - name: Download the published wheel and sdist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist \
+            --pattern 'moneybin_finance-*-py3-none-any.whl' --pattern 'moneybin_finance-*.tar.gz'
+          for file in dist/*; do
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY"
+          done
+      - name: Publish
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  verify-pypi:
+    name: Install from PyPI (${{ matrix.os }})
+    needs: [pypi]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+      - name: Install the published version and run the demo
+        env:
+          MONEYBIN_HOME: ${{ runner.temp }}/moneybin-home
+          PYTHON_KEYRING_BACKEND: keyrings.alt.file.PlaintextKeyring
+          TAG: ${{ github.event.release.tag_name }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          # A new version can take a minute to reach PyPI's index.
+          for attempt in 1 2 3 4 5 6; do
+            uv tool install --refresh "moneybin-finance==${TAG#v}" --with keyrings.alt && break
+            [ "$attempt" -lt 6 ] || exit 1
+            sleep 20
+          done
+          export PATH="$(uv tool dir --bin):$PATH"
+          moneybin --version
+          moneybin demo --persona basic --yes

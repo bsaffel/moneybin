@@ -160,7 +160,7 @@ jobs:
         run: WORK_DIR="$RUNNER_TEMP/smoke" scripts/smoke_homebrew.sh dist
 
   # Drafts are invisible to users. A maintainer reviews the files and presses
-  # Publish; that starts verify-release.yml. Do not drop --draft: it is the
+  # Publish; that starts post-release.yml. Do not drop --draft: it is the
   # human approval.
   draft-release:
     name: Draft GitHub Release
