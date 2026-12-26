@@ -1578,7 +1578,9 @@ def _value_nodes(inner: exp.Expr) -> list[exp.Expr]:
         elif (
             isinstance(node, exp.ConcatWs)
             and len(node.expressions) == 2
-            and not isinstance(node.expressions[1], (exp.Columns, exp.Star, exp.Null))
+            and not isinstance(
+                node.expressions[1].unnest(), (exp.Columns, exp.Star, exp.Null)
+            )
         ):
             # One value takes no separator, so the separator never comes back.
             # A COLUMNS or star can expand to several, and NULL stands for one.
@@ -1599,6 +1601,7 @@ def _value_nodes(inner: exp.Expr) -> list[exp.Expr]:
                 exp.Left,
                 exp.Right,
                 exp.Repeat,
+                exp.Split,
                 exp.SplitPart,
                 exp.RegexpExtract,
                 exp.Trim,
@@ -1789,6 +1792,21 @@ def _reads_generated_source(col: exp.Column, scope: Scope | None) -> bool:
     )
 
 
+def _formats_typed_argument(node: exp.Expr) -> bool:
+    """True if ``node`` formats arguments and one of them is typed text.
+
+    The format string decides which arguments appear, and this does not read it.
+    The string itself is not counted: ``format('{:.2f}', amount)`` stays clear.
+    """
+    if isinstance(node, exp.Format):
+        arguments = node.expressions
+    elif isinstance(node, exp.Anonymous) and node.name.lower() in ("printf", "format"):
+        arguments = node.expressions[1:]
+    else:
+        return False
+    return any(_states_typed_text(argument) for argument in arguments)
+
+
 def _reads_only_tables(scope: Scope | None) -> bool:
     """True if every source ``scope`` selects from is a table in the catalog."""
     return scope is not None and all(
@@ -1900,13 +1918,17 @@ def _typed_and_stored(
                 exp.Bracket,
                 exp.Dot,
                 exp.Lambda,
+                exp.JSONExtract,
+                exp.JSONExtractScalar,
             ),
         )
+        or _formats_typed_argument(node)
         for node in _value_nodes(inner)
     ):
         # A list spread over rows, or one field or element picked out of a
-        # written value, or a lambda that may ignore its input: the typed part
-        # can come back alone.
+        # written value, or a lambda that may ignore its input, or a format
+        # string that may use one argument and not another: the typed part can
+        # come back alone.
         return True, False
     return typed, stored
 
