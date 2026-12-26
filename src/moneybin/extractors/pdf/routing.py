@@ -223,6 +223,8 @@ class RouteDecision:
     # A decision with any never loads.
     unplaced: tuple[UnplacedRow, ...] = ()
     rows_read: int = 0
+    # The (page, line) of each row on a decision that loads.
+    placed_at: tuple[tuple[int, int], ...] = ()
 
     @property
     def unplaced_summary(self) -> str | None:
@@ -814,6 +816,15 @@ def _attempt_self_heal(
         PDF_SELF_HEAL_TOTAL.labels(outcome="still_unreconciled").inc()
         return None
 
+    # A retry can reconcile with no gap of its own by ending the table above the row.
+    if not {(r.page, r.line) for r in replayed.unplaced} <= set(retry.placed_at):
+        logger.info(
+            f"Saved format {saved_format.name!r} {trigger.log_phrase} and the "
+            f"re-derived recipe left out the same rows — {declined}"
+        )
+        PDF_SELF_HEAL_TOTAL.labels(outcome="still_unreconciled").inc()
+        return None
+
     if trigger is _DIGITLESS_ACCOUNT_ID and not _has_digits(retry.metadata.account_id):
         # The statement itself discloses no account digits — a fully-masked
         # "XXXX" that to_account_number_mask deliberately preserves — so the
@@ -1098,6 +1109,7 @@ def _run_recipe_pipeline(
             matched_format_name=matched_format_name,
             fp=fp,
             card_markers=card_markers,
+            placed_at=extracted.placed_at,
         )
 
     # Reconciliation failed.

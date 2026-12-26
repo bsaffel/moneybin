@@ -608,6 +608,130 @@ def test_a_dated_closing_balance_line_ends_the_table() -> None:
     assert len(result.rows) == 1
 
 
+_DATE = _make_field("date", r"\d{2}/\d{2}", "date", "%m/%d")
+_DESC = _make_field("desc", r".+", "str")
+_AMOUNT = _make_field("amount", r"-?\d+(?:\.\d{2})?", "decimal")
+
+
+@pytest.mark.parametrize(
+    ("fields", "line"),
+    [
+        ([_DATE, _AMOUNT, _DESC], "06/15  9.00  Lost"),
+        ([_DATE, _DESC, _AMOUNT, _make_field("ref", r"\w+", "str")], None),
+        ([_DATE, _DESC, _AMOUNT], "13/45  Lost  9"),
+    ],
+)
+def test_a_row_refused_only_for_its_date_need_not_end_in_an_amount(
+    fields: list[dict[str, object]], line: str | None
+) -> None:
+    recipe = Recipe.model_validate(_make_recipe(metadata_anchors=None, fields=fields))
+    text = [
+        "Opening/Closing Date   01/01/25 - 01/31/25",
+        "TRANSACTIONS",
+        line or "06/15  Lost  9.00  R3A",
+    ]
+
+    result = execute_recipe(recipe, "\n".join(text), [(1, 1), (2, 1), (2, 2)])
+
+    assert [(r.page, r.line, r.cause) for r in result.unplaced] == [
+        (2, 2, "the date does not fit the statement period")
+    ]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "01/21/2025  New Balance Store  9.00",
+        "01/21/2025  New Balance 574  9.00",
+        "01/21/2025  New Balance",
+    ],
+)
+def test_a_row_that_starts_with_the_balance_anchor_is_not_a_closing_line(
+    line: str,
+) -> None:
+    result = _place("01/04/2025  CAFE  -1.00", line, "9.00", end_anchor="New Balance")
+
+    # Without an amount the line is no transaction, so nothing is recorded.
+    expected = [(2, 3)] if line.endswith("9.00") else []
+    assert [(r.page, r.line) for r in result.unplaced] == expected
+
+
+@pytest.mark.parametrize("amount", ["$1,234.56", "-$5.00", "($5.00)", ": 5.00 CR"])
+def test_a_closing_balance_line_may_print_its_amount_any_way(amount: str) -> None:
+    result = _place(
+        "01/04/2025  CAFE  -1.00",
+        f"01/31/2025  New Balance  {amount}",
+        end_anchor="New Balance",
+    )
+
+    assert result.unplaced == ()
+
+
+@pytest.mark.parametrize(
+    ("pattern", "date_format", "line"),
+    [
+        (r"\d{4}/\d{2}/\d{2}", "%Y/%m/%d", "2025/01/21 Lost 9.00"),
+        (r"^\d{4}/\d{2}/\d{2}$", "%Y/%m/%d", "2025/01/21 Lost 9.00"),
+        (r"\d{2}\.\d{2}\.\d{4}", "%d.%m.%Y", "21.01.2025 Lost 9.00"),
+        (r"\d{2}/\d{2}", "%m/%d", "01/21* Lost 9.00"),
+        (r"\d{2}/\d{2}\*?", "%m/%d", "01/21*  Lost  9.00"),
+        (r"\d{4}/\d{2}/\d{2}", "%Y/%m/%d", "2025/13/45  Lost  9.00"),
+    ],
+)
+def test_a_line_that_opens_with_the_layouts_own_date_is_a_row(
+    pattern: str, date_format: str, line: str
+) -> None:
+    result = _place_dated(pattern, date_format, line)
+
+    assert [(r.page, r.line) for r in result.unplaced] == [(2, 2)]
+
+
+@pytest.mark.parametrize(
+    ("pattern", "line"),
+    [
+        (r"\d{4}/\d{2}/\d{2}", "2025/06/15  PROMO  4.99%  500.00"),  # wide, out
+        (r"\d{4}/\d{2}/\d{2}", "2025/01/31  TOTAL  500.00"),
+        (r".+", "Total Fees 4.50"),
+        (r"\S+", "Fees charged this year 4.50"),
+    ],
+)
+def test_the_layouts_own_date_does_not_turn_other_lines_into_rows(
+    pattern: str, line: str
+) -> None:
+    end_anchor = "Ending Balance"
+    line = line.replace("TOTAL", end_anchor)
+
+    result = _place_dated(pattern, "%Y/%m/%d", line, end_anchor=end_anchor)
+
+    assert result.unplaced == ()
+
+
+def _place_dated(
+    pattern: str, date_format: str, line: str, end_anchor: str = "TOTAL"
+) -> ExtractedRows:
+    """Run a recipe with its own date pattern over one line, at page 2, line 2."""
+    recipe = Recipe.model_validate(
+        _make_recipe(
+            metadata_anchors=None,
+            row_region={"start_anchor": "TRANSACTIONS", "end_anchor": end_anchor},
+            fields=[_make_field("date", pattern, "date", date_format), _DESC, _AMOUNT],
+        )
+    )
+    text = f"Opening/Closing Date   01/01/25 - 01/31/25\nTRANSACTIONS\n{line}"
+    return execute_recipe(recipe, text, [(1, 1), (2, 1), (2, 2)])
+
+
+def test_a_field_that_times_out_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _raise_timeout(*_args: object, **_kwargs: object) -> None:
+        raise TimeoutError("simulated pattern timeout")
+
+    monkeypatch.setattr("moneybin.extractors.pdf.recipe._re.fullmatch", _raise_timeout)
+
+    result = _place("01/05/2025  SHOP  4.50")
+
+    assert [r.cause for r in result.unplaced] == ["the line took too long to read"]
+
+
 def test_describe_unplaced_names_five_rows_and_counts_the_rest() -> None:
     rows = [
         UnplacedRow(page=1, line=n, cause="fewer columns than the layout has")

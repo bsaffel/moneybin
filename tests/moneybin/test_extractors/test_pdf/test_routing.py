@@ -1841,6 +1841,26 @@ def test_a_replay_no_recipe_can_complete_keeps_its_unplaced_rows(
     assert decision.rows_read == 3
 
 
+def test_a_repair_that_cuts_the_row_out_of_the_table_is_declined(
+    db: Database,
+) -> None:
+    """The fresh end anchor ends the table above the row the replay reported."""
+    _save_chase_format(db)
+    doc = _standard_doc()
+    doc.text_lines[9:9] = ["Total Fees  0.00", "01/25/2024 Lost 73.19"]
+    # The premise: on its own, the fresh recipe loads two rows and sees no gap.
+    fresh = derive_recipe(doc, StatementMetadata(None, None, None, None, None))
+    assert fresh is not None
+    alone = route_forced_recipe(doc, fresh)
+    assert (alone.outcome, len(alone.rows)) == ("transactions", 2)
+
+    decision = route_pdf_import(doc, db)
+
+    assert decision.outcome == "seed"
+    assert decision.rederived is False
+    assert [(r.page, r.line) for r in decision.unplaced] == [(1, 11)]
+
+
 def test_an_account_repair_that_loses_a_row_loads_the_complete_replay(
     db: Database,
 ) -> None:
