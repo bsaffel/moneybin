@@ -88,6 +88,9 @@ dependencies = [
     "prompt_toolkit>=3.0.52",
     # Observability: metrics registry
     "prometheus_client>=0.26.0",
+    # Temporary browser setup. Starlette 1.3.1 fixed CVE-2026-48817/48818.
+    "starlette>=1.10.0",
+    "uvicorn>=0.53.0",
     # Security: transitive dependency version overrides to address CVEs.
     # These packages are not imported directly by moneybin; pins are here solely to
     # force safe versions that uv would otherwise resolve from transitive constraints.
@@ -102,7 +105,6 @@ dependencies = [
     #                 (via pdfplumber)                                 — fixed in 12.3.0
     #   anyio:        CVE-2026-63374/64847 (via httpx, mcp)            — fixed in 4.14.2
     #   soupsieve:    CVE-2026-85999/86000 (via beautifulsoup4 → ofxparse) — fixed in 2.9.0
-    #   starlette:    PYSEC-2026-161/248/249, CVE-2026-48817/48818 (via mcp) — fixed in 1.3.1
     #   certifi:      PYSEC-2026-4320 (via httpx, requests)            — fixed in 2026.10.19
     "cryptography>=50.0.1",
     "pygments>=2.21.0",
@@ -111,7 +113,6 @@ dependencies = [
     "pillow>=13.0.0",
     "anyio>=4.15.1",
     "soupsieve>=4.1.3",
-    "starlette>=1.10.0",
     "certifi>=2026.11.20",
     # Secret management and key derivation
     "keyring>=25.7.0",
@@ -188,6 +189,7 @@ include = ["moneybin*"]
 # tests/e2e/test_wheel_packaging.py inspects a real built wheel and fails if any
 # runtime resource on disk is missing from it. Add new resource dirs there too.
 moneybin = [
+    "setup_http/static/*.js",
     "sql/schema/*.sql",
     "sql/schema/comment_plans.json",
     "sql/migrations/*.sql",

@@ -28,6 +28,7 @@ _PKG_ROOT = _REPO_ROOT / "src" / "moneybin"
 
 # Each entry: a glob the wheel MUST match at least once, and why it exists.
 REQUIRED_WHEEL_CONTENTS = {
+    "moneybin/setup_http/static/bootstrap.js": "temporary browser setup handshake",
     "moneybin/sql/schema/*.sql": "schema DDL — profile create fails without it",
     "moneybin/sql/schema/comment_plans.json": "precomputed comment plans — fresh opens re-parse DDL without it",
     "moneybin/sql/migrations/alpha_baseline.json": "baseline manifest — every database open fails without it",

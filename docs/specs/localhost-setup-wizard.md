@@ -25,6 +25,28 @@ It proves neither installation nor account eligibility. Capture and harness
 compatibility remain unknown. No snapshot is created or uploaded during
 inspection.
 
+### Temporary browser launch
+
+`launch_setup` owns one IPv4 loopback listener. It asks the trusted local
+opener to open the browser once, after the listener accepts connections.
+The caller supplies the opener and the profile-bound routes. The transport
+returns only `completed`, `cancelled`, `expired` or `blocked`. It adds no CLI
+entry point and starts no remote runtime.
+
+The page removes the URL fragment from history before displaying a status.
+Within 60 seconds it exchanges that fragment in the `X-MoneyBin-Launch`
+header of `POST /bootstrap`. A second exchange fails. Every workflow request
+requires both the per-launch HttpOnly, SameSite=Strict cookie and the
+`X-MoneyBin-Proof` value held in the tab's memory. The proof also protects
+mutations against CSRF. The server checks the exact host and port, checks
+any supplied origin and requires the matching origin on mutations.
+
+`DELETE /bootstrap` cancels the launch. Closing the owner or reaching either
+deadline also shuts down the listener. After exchange, only successful
+workflow mutations reset the 10-minute idle deadline. The absolute limit
+is 30 minutes from launch. Reloading discards the proof and requires a new
+launch.
+
 The sections below describe the full design. Live provisioning, publication,
 authorization, unlock and verification are deferred. Future live examples
 describe proposed behavior and confer no authority in the first milestone.
