@@ -1708,8 +1708,12 @@ def _output_names(node: exp.Expr) -> list[str] | None:
     if isinstance(node, exp.Values):
         return _values_names(node)
     if isinstance(node, exp.Select):
+        # Only a name the author wrote. sqlglot derives one for an expression
+        # (`CAST($acct AS VARCHAR)` reads as `acct`) that DuckDB does not use.
         return [
-            proj.alias_or_name or f"?_{position}"
+            proj.alias_or_name
+            if isinstance(proj, (exp.Alias, exp.Column)) and proj.alias_or_name
+            else f"?_{position}"
             for position, proj in enumerate(node.selects)
         ]
     if not isinstance(node, exp.SetOperation):
@@ -1787,7 +1791,7 @@ def _typed_and_stored_at(
 
 
 def typed_only_outputs(
-    tree: exp.Expr, snapshot: SchemaSnapshot
+    tree: exp.Expr, snapshot: SchemaSnapshot, *, written: exp.Expr | None = None
 ) -> list[tuple[str, bool]]:
     """Each output column's name, and whether it holds nothing but typed text.
 
@@ -1795,6 +1799,10 @@ def typed_only_outputs(
     the parameter values: a column that only repeats them would publish both.
     Branches merge by position, or by name under ``UNION BY NAME``, as SQL does.
     Empty when the query cannot be read, which the caller must not take as clear.
+
+    ``written`` is the query before star expansion, which also gives every
+    projection an alias. Where the two project the same number of columns the
+    names come from it, so an unaliased expression stays unnamed (``?_N``).
     """
     ctx = _ResolveCtx(
         snapshot=snapshot,
@@ -1812,8 +1820,11 @@ def typed_only_outputs(
     names = _output_names(tree)
     if root is None or names is None:
         return []
+    as_written = _output_names(written) if written is not None else None
+    if as_written is None or len(as_written) != len(names):
+        as_written = names
     outputs: list[tuple[str, bool]] = []
-    for position, name in enumerate(names):
+    for position, name in enumerate(as_written):
         typed, stored = _typed_and_stored_at(root, position, ctx)
         outputs.append((name, typed and not stored))
     return outputs

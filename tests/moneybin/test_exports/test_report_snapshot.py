@@ -532,6 +532,46 @@ def test_a_redacted_user_report_export_masks_typed_text_beside_a_star(
     assert "acct_11112222" in row
 
 
+def test_a_redacted_user_report_export_masks_an_unnamed_typed_expression(
+    db: Database,
+) -> None:
+    """An unaliased expression has no name to match by, only its position."""
+    create_core_tables_raw(db.conn)
+    db.execute(
+        "INSERT INTO core.dim_accounts (account_id) VALUES (?)", ["acct_11112222"]
+    )
+    report_id = (
+        UserReportsService(db)
+        .create(
+            name="unnamed_typed",
+            query_sql=(
+                "SELECT account_id AS acct, CAST($acct AS VARCHAR) "
+                "FROM core.dim_accounts"
+            ),
+            params=[
+                ParamSpec(
+                    name="acct",
+                    annotation=str,
+                    default=None,
+                    required=True,
+                    help="",
+                    data_class=DataClass.UNRESOLVED,
+                )
+            ],
+            actor="cli",
+        )
+        .report_id
+    )
+
+    redacted = ExportService(db).prepare_report(
+        profile="test",
+        report_id=report_id,
+        report_parameters={"acct": "123456789012"},
+    )
+
+    assert redacted.tables[0].rows == (("acct_11112222", "*****"),)
+
+
 def test_a_redacted_user_report_export_withholds_a_sensitive_column_alias(
     db: Database,
 ) -> None:

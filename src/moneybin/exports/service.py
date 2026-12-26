@@ -806,24 +806,34 @@ def _typed_only_positions(
     snapshot = get_current_schema_snapshot(db)
     tree = parse_cached(sql)
     try:
-        outputs = typed_only_outputs(expand_star(tree, snapshot), snapshot)
+        outputs = typed_only_outputs(
+            expand_star(tree, snapshot), snapshot, written=tree
+        )
     except SqlSchemaError:
         outputs = typed_only_outputs(tree, snapshot)
     if not outputs:
         # A query this cannot read is one it cannot clear.
         return frozenset(range(len(columns)))
+    by_position = frozenset(i for i, (_, typed) in enumerate(outputs) if typed)
     if len(outputs) == len(columns) and all(
         name.startswith("?_") or name.lower() == column.lower()
         for (name, _), column in zip(outputs, columns, strict=True)
     ):
-        return frozenset(i for i, (_, typed) in enumerate(outputs) if typed)
+        return by_position
     # The two lists do not line up, as when DuckDB expands a projection at run
-    # time: match the columns the author named.
-    named = {name.lower() for name, typed in outputs if typed}
-    if not named <= {name.lower() for name in columns}:
-        # A typed column this cannot find is one it cannot leave in the clear.
+    # time: match the columns the author named, each to exactly one result column.
+    typed_names = [name.lower() for name, typed in outputs if typed]
+    result_names = [name.lower() for name in columns]
+    if any(
+        result_names.count(name) != 1
+        or [known.lower() for known, _ in outputs].count(name) != 1
+        for name in typed_names
+    ):
+        # A typed column this cannot place is one it cannot leave in the clear.
         return frozenset(range(len(columns)))
-    return frozenset(i for i, name in enumerate(columns) if name.lower() in named)
+    by_name = frozenset(result_names.index(name) for name in typed_names)
+    # Equal counts with different names: neither reading is safe to drop.
+    return by_name | by_position if len(outputs) == len(columns) else by_name
 
 
 def _published_names(
