@@ -203,6 +203,7 @@ _SNAPSHOT = snapshot_from_columns((
         ("SELECT ARG_MAX($acct, account_id) AS x FROM core.dim_accounts", [True]),
         ("SELECT MIN_BY($acct, account_id) AS x FROM core.dim_accounts", [True]),
         ("SELECT NULLIF($acct, account_id) AS x FROM core.dim_accounts", [True]),
+        ("SELECT CONCAT_WS(account_id, $acct) AS x FROM core.dim_accounts", [True]),
         (
             "SELECT LPAD($acct, CAST(LENGTH(account_id) AS INTEGER), '') AS x "
             "FROM core.dim_accounts",
@@ -353,6 +354,10 @@ _SNAPSHOT = snapshot_from_columns((
             [False],
         ),
         ("SELECT 1000.5 AS rate", [False]),
+        (
+            "SELECT CONCAT_WS($acct, routing_number) AS x FROM core.dim_accounts",
+            [False],
+        ),
         ("SELECT LPAD(routing_number, 12, '0') AS x FROM core.dim_accounts", [False]),
         (
             "SELECT REPLACE($acct, 'a', routing_number) AS x FROM core.dim_accounts",

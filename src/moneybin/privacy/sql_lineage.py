@@ -1575,6 +1575,9 @@ def _value_nodes(inner: exp.Expr) -> list[exp.Expr]:
             stack.append(node.this)
             if node.args.get("fill_pattern") is not None:
                 stack.append(cast(exp.Expr, node.args["fill_pattern"]))
+        elif isinstance(node, exp.ConcatWs) and len(node.expressions) == 2:
+            # One value takes no separator, so the separator never comes back.
+            stack.append(node.expressions[1])
         elif isinstance(node, (exp.Lead, exp.Lag)):
             # The offset picks a row; the value and the default come back.
             stack.append(node.this)
