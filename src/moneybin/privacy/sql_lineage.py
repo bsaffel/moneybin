@@ -1707,6 +1707,14 @@ def _reads_values(
     )
 
 
+def _reads_only_tables(scope: Scope | None) -> bool:
+    """True if every source ``scope`` selects from is a table in the catalog."""
+    return scope is not None and all(
+        isinstance(node, exp.Table) and not isinstance(source, Scope)
+        for node, source in scope.selected_sources.values()
+    )
+
+
 def _typed_and_stored(
     proj: exp.Expr, scope: Scope | None, ctx: _ResolveCtx, *, numbers: bool = True
 ) -> tuple[bool, bool]:
@@ -1717,12 +1725,15 @@ def _typed_and_stored(
     """
     inner = proj.unalias() if isinstance(proj, exp.Alias) else proj
     if _has_uncounted_opaque(inner):
-        # What the opaque part returns is unknown, so typed text beside it
-        # cannot be cleared. Its own pattern argument is not that text.
+        # What the opaque part returns is unknown. It is stored data only when
+        # everything it could read is a table, and nothing typed sits beside it.
+        if not _reads_only_tables(scope) or inner.find(exp.Select) is not None:
+            return True, False
         beside = inner.copy()
         for opaque in list(beside.find_all(exp.Columns)):
             if opaque is beside:
                 return False, True
+            # Its own pattern argument is not typed text it returns.
             opaque.replace(exp.null())
         typed = _states_typed_text(beside, numbers=numbers)
         return typed, not typed
@@ -1882,7 +1893,10 @@ def _typed_and_stored_at(
     operation translates between the two for itself, since only it knows whether
     its branches line up by position or by name.
     """
-    if ctx.depth <= 0 or id(source) in ctx.seen:
+    if ctx.depth <= 0:
+        # Too deep to read, which is no evidence the value is stored.
+        return True, False
+    if id(source) in ctx.seen:
         return False, True
     inner_ctx = replace(ctx, depth=ctx.depth - 1, seen=ctx.seen | {id(source)})
     expression = _unwrapped(source.expression)
@@ -1930,8 +1944,14 @@ def _by_name_over_unnamed(written: exp.Expr) -> bool:
         if not operation.args.get("by_name"):
             continue
         for side in (operation.left, operation.right):
-            names = _output_names(side)
-            if names is None or any(name.startswith("?_") for name in names):
+            select = _unwrapped(side)
+            if not isinstance(select, exp.Select):
+                # A nested set operation is visited itself; VALUES names its own.
+                continue
+            if any(
+                not proj.alias and not isinstance(proj, exp.Column) and not proj.is_star
+                for proj in select.selects
+            ):
                 return True
     return False
 

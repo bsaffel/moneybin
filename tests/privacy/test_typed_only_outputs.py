@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from moneybin.privacy.sql_lineage import (
+    expand_star,
     parse_cached,
     snapshot_from_columns,
     typed_only_outputs,
@@ -227,6 +228,12 @@ _SNAPSHOT = snapshot_from_columns((
             "SELECT COUNT(COLUMNS('account_id')) || $acct AS x FROM core.dim_accounts",
             [True],
         ),
+        # COLUMNS over a source that is not a table could match typed text.
+        ("WITH t AS (SELECT $acct AS p) SELECT COLUMNS('p') FROM t", [True]),
+        (
+            "WITH t AS (SELECT $acct AS p) SELECT COUNT(COLUMNS('p')) || p AS x FROM t",
+            [True],
+        ),
         # A window or filter chooses rows; it is not what the function returns.
         (
             "SELECT MAX($acct) OVER (PARTITION BY account_id) AS x "
@@ -375,3 +382,26 @@ def test_by_name_over_an_unnamed_projection_cannot_be_read() -> None:
     tree = parse_cached(sql)
 
     assert typed_only_outputs(tree, _SNAPSHOT, written=tree) == []
+
+
+def test_a_chain_too_deep_to_follow_is_withheld() -> None:
+    """Running out of depth is no evidence the value was stored."""
+    sql = (
+        "WITH t0 AS (SELECT $acct AS x), t1 AS (SELECT x FROM t0), t2 AS (SELECT x FROM t1), t3 AS (SELECT x FROM t2), t4 AS (SELECT x FROM t3), t5 AS (SELECT x FROM t4), t6 AS (SELECT x FROM t5), t7 AS (SELECT x FROM t6), t8 AS (SELECT x FROM t7), t9 AS (SELECT x FROM t8), t10 AS (SELECT x FROM t9), t11 AS (SELECT x FROM t10), t12 AS (SELECT x FROM t11), t13 AS (SELECT x FROM t12), t14 AS (SELECT x FROM t13), t15 AS (SELECT x FROM t14), t16 AS (SELECT x FROM t15), t17 AS (SELECT x FROM t16), t18 AS (SELECT x FROM t17), t19 AS (SELECT x FROM t18) "
+        "SELECT x FROM t19"
+    )
+
+    assert typed_only_outputs(parse_cached(sql), _SNAPSHOT) == [("x", True)]
+
+
+def test_by_name_over_a_star_is_read_by_its_expanded_names() -> None:
+    """A star is named by expansion, unlike an expression the author left bare."""
+    sql = (
+        "SELECT * FROM core.dim_accounts "
+        "UNION ALL BY NAME SELECT * FROM core.dim_accounts"
+    )
+    tree = parse_cached(sql)
+
+    outputs = typed_only_outputs(expand_star(tree, _SNAPSHOT), _SNAPSHOT, written=tree)
+
+    assert outputs == [("account_id", False), ("routing_number", False)]
