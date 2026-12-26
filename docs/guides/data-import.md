@@ -407,7 +407,7 @@ PDF format names are `{issuer_slug}_{12-char SHA-256 hex of the layout fingerpri
 **Re-import safety.** After a finished import, the same PDF bytes from any path load nothing and report `already_imported`. See [Re-importing and dedup](#re-importing-and-dedup).
 
 - `--force` / `-F` opens a new batch anyway. A forced repeat from the same path adds no raw rows.
-- A regenerated download has different bytes, so it imports. Refresh matching counts each transaction once in `core.fct_transactions`.
+- A regenerated download has different bytes, so MoneyBin reads it again and may ask which account it belongs to. Pick the existing account, and each transaction counts once in `core.fct_transactions`.
 
 Each transaction's `transaction_id` is a content hash over the statement period, transaction date, raw amount, description, and account. Row position is excluded, so a recipe change that shifts row order doesn't renumber later rows.
 
