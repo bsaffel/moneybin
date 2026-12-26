@@ -1157,7 +1157,7 @@ class AccountService:
                   AND links.ref_kind = 'source_native'
                   AND links.source_type = a.source_type
                   AND links.source_origin = a.source_origin
-                  AND links.ref_value = a.account_id
+                  AND links.ref_value = a.source_account_key
                 WHERE a.account_number IS NOT NULL
                 """  # TableRef constants only
             ).fetchall():

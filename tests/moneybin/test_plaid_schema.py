@@ -29,7 +29,7 @@ def test_raw_plaid_transactions_primary_key(db: Database) -> None:
     db.execute(
         """
         INSERT INTO raw.plaid_transactions
-            (transaction_id, account_id, transaction_date, amount,
+            (transaction_id, source_account_key, transaction_date, amount,
              source_file, source_type, source_origin)
         VALUES
             ('txn_x', 'acc_a', '2026-04-07', 10.00, 'sync_1', 'plaid', 'item_a'),

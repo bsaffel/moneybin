@@ -595,7 +595,7 @@ class GSheetConnectionService:
                 SELECT *
                 FROM {TABULAR_TRANSACTIONS.full_name}
                 WHERE source_type = ? AND source_origin = ?
-                ORDER BY transaction_id, account_id, source_file
+                ORDER BY transaction_id, source_account_key, source_file
                 """,  # noqa: S608  # TableRef + parameterized value
                 [GSHEET_SOURCE_TYPE, conn["connection_id"]],
             )
@@ -616,7 +616,7 @@ class GSheetConnectionService:
             SELECT *
             FROM {TABULAR_ACCOUNTS.full_name}
             WHERE source_type = ? AND source_origin = ?
-            ORDER BY account_id
+            ORDER BY source_account_key
             """,  # noqa: S608  # TableRef + parameterized value
             [GSHEET_SOURCE_TYPE, conn["connection_id"]],
         )

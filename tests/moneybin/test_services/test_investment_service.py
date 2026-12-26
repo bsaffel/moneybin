@@ -71,7 +71,7 @@ def _add_account(db: Database, account_id: str = "acct_brokerage") -> str:
     # Recording now performs a real rebuild: the Account must have source evidence.
     db.execute(
         """INSERT INTO raw.plaid_accounts
-           (account_id, source_origin, account_type, account_subtype, name,
+           (source_account_key, source_origin, account_type, account_subtype, name,
             institution_name, source_file, extracted_at)
            VALUES (?, 'record_fixture', 'investment', 'brokerage',
                    'Synthetic Brokerage', 'Synthetic Broker', 'record_accounts', NOW())""",
@@ -3002,7 +3002,7 @@ def _seed_second_account(db: Database, account_id: str = _CLEAN_ACCOUNT) -> None
     db.execute(
         """
         INSERT INTO raw.plaid_accounts
-            (account_id, account_type, account_subtype, institution_name,
+            (source_account_key, account_type, account_subtype, institution_name,
              official_name, mask, source_file, source_type, source_origin,
              extracted_at, loaded_at)
         VALUES (?, 'investment', 'brokerage', 'TestBank', 'Clean Brokerage',

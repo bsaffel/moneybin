@@ -170,7 +170,7 @@ def test_raw_lookup_retains_held_seed_identity(db: Database) -> None:
     load(db, source())
     load(db, source(batch=2, day=2, transaction_changes={"pending": True}), job=2)
     row = db.execute(
-        "SELECT DISTINCT transaction_reference, source_origin, account_id FROM raw.simplefin_transactions"
+        "SELECT DISTINCT transaction_reference, source_origin, source_account_key FROM raw.simplefin_transactions"
     ).fetchone()
     assert row is not None
     assert native_event_scopes(db, [row[0], "missing"]) == {row[0]: (row[1], row[2])}
@@ -188,7 +188,7 @@ def test_confirmed_native_account_aliases_can_match_inside_one_delivery(
     load(db, data)
     db.execute("""CREATE TABLE native_aliases AS
         SELECT transaction_reference AS source_transaction_id,
-            'canonical' AS account_id, account_id AS source_account_key,
+            'canonical' AS account_id, source_account_key,
             CAST(posted_at AS DATE) AS transaction_date,
             amount, description, source_type, source_origin, source_file,
             currency AS currency_code FROM raw.simplefin_transactions""")

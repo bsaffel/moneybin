@@ -41,7 +41,7 @@ def _insert_ofx_account(db: Database, *, account_id: str) -> None:
     db.execute(
         """
         INSERT INTO raw.ofx_accounts
-            (account_id, account_type, source_file, extracted_at,
+            (source_account_key, account_type, source_file, extracted_at,
              source_type, source_origin)
         VALUES (?, 'CHECKING', 'ofx_test', CURRENT_TIMESTAMP, 'ofx', 'test_bank')
         """,  # test fixture, not executing user SQL
@@ -61,7 +61,7 @@ def _insert_ofx_balance(
     db.execute(
         """
         INSERT INTO raw.ofx_balances
-            (account_id, statement_end_date, statement_end_source_date,
+            (source_account_key, statement_end_date, statement_end_source_date,
              ledger_balance, ledger_balance_date, ledger_balance_source_date,
              source_file, extracted_at, source_type, source_origin, currency_code)
         VALUES (?, ?::TIMESTAMP, ?::DATE, ?::DECIMAL(18, 2), ?::TIMESTAMP, ?::DATE, 'ofx_test',
@@ -86,7 +86,7 @@ def _insert_ofx_transaction(
     db.execute(
         """
         INSERT INTO raw.ofx_transactions
-            (source_transaction_id, account_id, transaction_type, date_posted,
+            (source_transaction_id, source_account_key, transaction_type, date_posted,
              date_posted_source_date,
              amount, payee, source_file, extracted_at, source_type,
              source_origin, currency_code)

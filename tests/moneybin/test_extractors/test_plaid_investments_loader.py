@@ -83,7 +83,7 @@ def test_holdings_and_lots_payload_values_preserved(
         """
         SELECT cost_basis, quantity
         FROM raw.plaid_investment_holdings
-        WHERE account_id = 'acc_1' AND security_id = 'sec_aapl'
+        WHERE source_account_key = 'acc_1' AND security_id = 'sec_aapl'
         """
     ).fetchone()
     assert holding == (Decimal("1980.00"), Decimal("10.0"))
@@ -92,7 +92,7 @@ def test_holdings_and_lots_payload_values_preserved(
         """
         SELECT institution_lot_id, quantity, purchase_price, cost_basis
         FROM raw.plaid_investment_holding_lots
-        WHERE account_id = 'acc_1' AND security_id = 'sec_aapl' AND lot_index = 0
+        WHERE source_account_key = 'acc_1' AND security_id = 'sec_aapl' AND lot_index = 0
         """
     ).fetchone()
     assert lot_with_institution_id == (
@@ -106,7 +106,7 @@ def test_holdings_and_lots_payload_values_preserved(
         """
         SELECT institution_lot_id, quantity, cost_basis, position_type
         FROM raw.plaid_investment_holding_lots
-        WHERE account_id = 'acc_1' AND security_id = 'sec_aapl' AND lot_index = 1
+        WHERE source_account_key = 'acc_1' AND security_id = 'sec_aapl' AND lot_index = 1
         """
     ).fetchone()
     assert lot_without_institution_id == (
@@ -130,6 +130,28 @@ def test_same_payload_reload_is_idempotent(
     ]:
         row = db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()  # noqa: S608  # fixed table list
         assert row is not None and row[0] == expected, table
+
+
+def test_observation_versions_match_those_already_stored(
+    db: Database, sync_data: PlaidSyncDataResponse
+) -> None:
+    """A changed digest would store every past transaction again as a revision.
+
+    The digest covers field names too, so these literals, taken before the raw
+    column was renamed, also pin the name it hashes the account key under.
+    """
+    _load(db, sync_data)
+    assert dict(
+        db.execute(
+            "SELECT investment_transaction_id, observation_version "
+            "FROM raw.plaid_investment_transactions"
+        ).fetchall()
+    ) == {
+        "itx_buy_1": "plaid_a5b8732f1ab1c442",
+        "itx_cash_1": "plaid_ea5861042db3af2a",
+        "itx_drift_1": "plaid_63c7cdda8604af74",
+        "itx_large_qty_1": "plaid_58008bf5ad9b3d16",
+    }
 
 
 def test_new_job_reuses_transaction_versions_and_retains_receipts_and_snapshots(
@@ -327,7 +349,7 @@ def test_colliding_provider_ids_stay_distinct(
     _load(db, sync_data)
     rows = db.execute(
         """
-        SELECT source_origin, account_id FROM raw.plaid_investment_holdings
+        SELECT source_origin, source_account_key FROM raw.plaid_investment_holdings
         WHERE security_id = 'sec_dup' ORDER BY source_origin
         """
     ).fetchall()
@@ -453,7 +475,7 @@ def test_event_timestamps_preserve_instants_in_a_non_utc_session(
         """
         SELECT original_purchase_datetime, (original_purchase_datetime AT TIME ZONE 'UTC')::DATE
         FROM raw.plaid_investment_holding_lots
-        WHERE account_id = 'acc_1' AND security_id = 'sec_aapl' AND lot_index = 0
+        WHERE source_account_key = 'acc_1' AND security_id = 'sec_aapl' AND lot_index = 0
         """
     ).fetchone()
     assert lot == (instant, date(2026, 3, 10))

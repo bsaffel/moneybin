@@ -394,7 +394,7 @@ CREATE TABLE IF NOT EXISTS raw.plaid_securities (
 CREATE TABLE IF NOT EXISTS raw.plaid_investment_transactions (
     investment_transaction_id VARCHAR NOT NULL, -- Plaid investment_transaction_id; stable unique identifier
     observation_version VARCHAR NOT NULL,        -- plaid_ plus a 16-hex SHA-256 content digest
-    account_id VARCHAR NOT NULL,                -- Plaid account_id; foreign key to raw.plaid_accounts
+    source_account_key VARCHAR NOT NULL,                -- Plaid account_id; foreign key to raw.plaid_accounts
     security_id VARCHAR,                        -- Plaid security_id; NULL for cash-only events (deposit, withdrawal, account fee)
     transaction_date DATE NOT NULL,             -- Plaid date; POSTING date ("typically the settlement date" per Plaid docs) — NOT the trade date; staging derives trade_date
     transaction_datetime TIMESTAMPTZ,             -- Plaid transaction_datetime; trade-initiation timestamp (select institutions only); preferred trade-date source
@@ -456,7 +456,7 @@ rows never change when an old content version reappears.
    are distinct snapshots, so a position dropped from the newer full snapshot is correctly absent from it (not masked by a
    same-day survivor). Idempotent — re-loading the same job replaces its own rows. */
 CREATE TABLE IF NOT EXISTS raw.plaid_investment_holdings (
-    account_id VARCHAR NOT NULL,              -- Plaid account_id
+    source_account_key VARCHAR NOT NULL,              -- Plaid account_id
     security_id VARCHAR NOT NULL,             -- Plaid security_id
     holdings_date DATE,                       -- Snapshot calendar date = extracted_at::DATE; informational (Plaid holdings carry no as-of date of their own)
     institution_price DECIMAL(28, 10),        -- Broker-reported price
@@ -477,7 +477,7 @@ CREATE TABLE IF NOT EXISTS raw.plaid_investment_holdings (
         DEFAULT CURRENT_TIMESTAMP,
     loaded_at TIMESTAMPTZ                       -- When this record was inserted into the local database
         DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (account_id, security_id, source_origin, source_file)
+    PRIMARY KEY (source_account_key, security_id, source_origin, source_file)
 );
 ```
 
@@ -544,7 +544,7 @@ the same `(source_origin, source_file)` preserves it. Snapshot order is always
 `(extracted_at, ingestion_sequence)`, ascending for first and descending for
 newest. Item-level consumers apply that order per `source_origin`.
 Account-scoped consumers first join receipts to the holdings they account for
-and apply it per `(account_id, source_origin)`, considering only snapshots that
+and apply it per `(source_account_key, source_origin)`, considering only snapshots that
 contain that account. The local sequence is the final chronological tie-breaker
 when distinct pulls share `metadata.synced_at`; job-id lexical order never
 chooses a snapshot.
@@ -579,7 +579,7 @@ is the common case, not the exception.
 ```sql
 /* Per-lot detail within a Plaid holdings snapshot (Holding.tax_lots[], HoldingTaxLot); basis/acquisition-date source for opening-lot bootstrap. One row per broker lot per snapshot. */
 CREATE TABLE IF NOT EXISTS raw.plaid_investment_holding_lots (
-    account_id VARCHAR NOT NULL,              -- Plaid account_id
+    source_account_key VARCHAR NOT NULL,              -- Plaid account_id
     security_id VARCHAR NOT NULL,             -- Plaid security_id
     lot_index INTEGER NOT NULL,               -- Loader-assigned position within Holding.tax_lots[]; PK disambiguator (institution_lot_id is nullable)
     institution_lot_id VARCHAR,               -- Broker's lot identifier; NULL where the institution does not provide one
@@ -594,7 +594,7 @@ CREATE TABLE IF NOT EXISTS raw.plaid_investment_holding_lots (
     source_origin VARCHAR NOT NULL,           -- Plaid item_id; part of the PK
     extracted_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     loaded_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (account_id, security_id, source_origin, lot_index, source_file)
+    PRIMARY KEY (source_account_key, security_id, source_origin, lot_index, source_file)
 );
 ```
 
@@ -1033,7 +1033,7 @@ contrast, reads the *newest* snapshot — current position and connect-time
 reconstruction are deliberately different anchors.) `W` is always known, even
 for a security with zero transactions in that first window. The retained first
 snapshot is chosen after joining receipts to holdings through `source_file`: for
-each `(account_id, source_origin)`, rank only receipts containing that account by
+each `(source_account_key, source_origin)`, rank only receipts containing that account by
 `(extracted_at ASC, ingestion_sequence ASC)`. Tied extraction timestamps cannot
 rotate the anchor, and an account first delivered by a later pull cannot be
 anchored to an earlier item receipt that contains no holdings for it.
@@ -1121,7 +1121,7 @@ empty snapshot still knows.)
 source-specific prefix `identifiers.md` requires, matching `lot_`/`manual_`
 elsewhere) over `(source_origin, account_id, security_id, lot_key,
 original_acquisition_date, cost_basis, 'opening_bootstrap')`. `source_origin` is
-included because `(account_id, security_id)` is only unique **within** a Plaid
+included because `(source_account_key, security_id)` is only unique **within** a Plaid
 item (§ raw PK). `lot_key` **always** carries the lot's position within the
 frozen first snapshot (§ Inputs) — `institution_lot_id`, when the broker
 supplies one, is appended to that positional key, never substituted for it, so
@@ -1262,7 +1262,7 @@ unimplemented.
 |---|---|
 | `PlaidExtractor.load()` | Golden-file JSON → in-memory DuckDB: row counts, column values, metadata generation for all three tables. Empty arrays load cleanly. Replaying the same `source_file` is idempotent and preserves its receipt sequence; a different `job_id` writes a distinct receipt, reuses an identical content revision or appends a changed content revision, and never duplicates a same-grain receipt. |
 | M1J.7 transaction revision migration | Future matching slice 1: existing rows become first revisions and receipts with monotonic ingestion sequences; identical content reuses a revision while every distinct sync job records one idempotent receipt; replay preserves the original sequence; changing any matching or Golden-projected value appends a revision; A→B→A selects A from the third receipt without deleting B even when extraction timestamps tie; lineage-only changes do not create content revisions. |
-| Holdings snapshot receipt order | Distinct pulls with equal `metadata.synced_at` receive increasing `ingestion_sequence` values; first-snapshot bootstrap ranks holdings-bearing receipts per `(account_id, source_origin)`, including an account first delivered later, and newest-snapshot reconciliation selects the last applicable receipt, while same-job replay preserves the stored sequence and cannot rotate either anchor. |
+| Holdings snapshot receipt order | Distinct pulls with equal `metadata.synced_at` receive increasing `ingestion_sequence` values; first-snapshot bootstrap ranks holdings-bearing receipts per `(source_account_key, source_origin)`, including an account first delivered later, and newest-snapshot reconciliation selects the last applicable receipt, while same-job replay preserves the stored sequence and cannot rotate either anchor. |
 | `PlaidExtractor.load()` — multi-item scoping | A **two-item** golden payload: (1) each item's own `transactions_window_start` (from its per-institution `metadata` result) is stamped onto **that item's** holdings rows, matched by `source_origin` — never one item's window flattened onto another's; (2) two items that share a provider-local `(account_id, security_id)` produce **distinct, non-colliding** `raw.plaid_investment_holdings` and `raw.plaid_investment_holding_lots` rows (PK includes `source_origin`), so neither newest-snapshot reconciliation nor the opening-lot bootstrap conflates them. |
 | `SecurityResolver` | Each ladder rung: adopt existing binding; CUSIP/ISIN exact → auto-bind (exchange irrelevant); ticker match with MIC normalization (`"NASDAQ"`↔`"XNAS"` normalize equal → bind; both-absent → bind on unique ticker; unnormalizable free-text exchange → treated as absent, binds not reviews; both-present-different-MIC → rung 3); **identifier tie** (one CUSIP/ISIN/ticker matching **more than one** catalog entry — exercised at two and at three) → provisional mint + one pending merge decision **per tied candidate** (`identifier_tie`), never auto-pick; **stripped-ticker hit** (`VOD.L`→`VOD`, share-class `HEI.A`→`HEI`, preferred `BAC-PL`→`BAC`) never auto-binds — provisional mint + `ticker_suffix_strip` decision per stem candidate, and a batch carrying both stem and share class mints **two** securities regardless of `security_id` order; fuzzy → provisional mint + bind + pending **merge** decision **per** equally-named catalog entry (a duplicate name never collapses to one); an in-batch provisional mint is an auto-bind target but is **never offered as a merge candidate** to a later row; mint with `created_by='plaid'`; merge-accept rebinds and removes the provisional row (audited); merge-reject keeps it; Guard-2 rejection (contradicting strong identifier); attribute refresh touches minted rows only; institution-scoped composite `ref_value`. |
 | Taxonomy mapping | Parametrized over the full mapping table — every Plaid (type, subtype) pair → expected (`type`, `subtype`), including every excluded-at-staging row. |
@@ -1312,7 +1312,7 @@ transactions), which also seed the golden files.
 | `src/moneybin/sqlmesh/models/prep/stg_plaid__investment_transactions.sql` | Staging view (incl. split-multiplier conversion, basis→NULL) |
 | `src/moneybin/sqlmesh/models/prep/stg_plaid__investment_holdings.sql` | Staging view |
 | `src/moneybin/sqlmesh/models/prep/stg_plaid__investment_holdings_snapshots.sql` | Staging view (passthrough) — the sequence-ordered first-snapshot source for opening-lot reconstruction and newest-snapshot source for `core.dim_holdings` and the doctor's holdings checks |
-| `src/moneybin/sqlmesh/models/prep/stg_plaid__opening_lots.sql` | Opening-lot bootstrap anchored to the first holdings-bearing snapshot per `(account_id, source_origin)`, ranked after the receipt-to-holdings join by `(extracted_at ASC, ingestion_sequence ASC)`; the selected receipt supplies the unique `source_file`. Draw the gap `G` from pre-window `tax_lots[]` (dated `< transactions_window_start`) oldest-first, residual `basis_incomplete` dated before `W`, dual-date (trade before `W`, real acquisition date), guards for short/split → synthetic `opening_bootstrap` `transfer_in`s into the ledger union |
+| `src/moneybin/sqlmesh/models/prep/stg_plaid__opening_lots.sql` | Opening-lot bootstrap anchored to the first holdings-bearing snapshot per `(source_account_key, source_origin)`, ranked after the receipt-to-holdings join by `(extracted_at ASC, ingestion_sequence ASC)`; the selected receipt supplies the unique `source_file`. Draw the gap `G` from pre-window `tax_lots[]` (dated `< transactions_window_start`) oldest-first, residual `basis_incomplete` dated before `W`, dual-date (trade before `W`, real acquisition date), guards for short/split → synthetic `opening_bootstrap` `transfer_in`s into the ledger union |
 | `seeds/exchange_mic_map.csv` (+ SQLMesh seed model) | MIC↔common-name registry for exchange normalization; the few dozen exchanges a personal portfolio touches, extensible |
 | Migration (next free `V0xx`) | `app.securities.created_by`; new app tables; core column additions |
 | `tests/moneybin/test_extractors/fixtures/plaid_investments_sync_response.yaml` | Extractor fixture, hand-authored to the server contract. Not a Sandbox capture: Sandbox investment payloads are captured on the moneybin-sync side, and none of them carries a `transfer/split` row |

@@ -271,7 +271,7 @@ SELECT
   r.investment_transaction_id,
   r.observation_version,
   al.account_id,
-  r.account_id AS source_account_key,
+  r.source_account_key,
   sl.security_id AS security_id,
   r.security_id AS source_security_key,
   COALESCE((
@@ -300,7 +300,7 @@ SELECT
   r.loaded_at AS created_at
 FROM reviewed AS r
 LEFT JOIN app.account_links AS al
-  ON @accepted_account_link(al, r.source_type, r.source_origin, r.account_id)
+  ON @accepted_account_link(al, r.source_type, r.source_origin, r.source_account_key)
 LEFT JOIN app.security_links AS sl
   ON sl.status = 'accepted'
   AND sl.ref_kind = 'plaid_security_id'

@@ -1990,7 +1990,9 @@ def test_one_account_name_in_two_letter_cases_is_still_one_account(
 
     ImportService(db).import_file(path, ImportRequest(confirm=True), refresh=False)
 
-    accounts = db.execute("SELECT account_id FROM raw.tabular_accounts").fetchall()
+    accounts = db.execute(
+        "SELECT source_account_key FROM raw.tabular_accounts"
+    ).fetchall()
     assert accounts == [("savings",)]
 
 

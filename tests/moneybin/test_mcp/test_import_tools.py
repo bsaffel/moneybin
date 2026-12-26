@@ -695,7 +695,7 @@ def _seed_revertable_import(*, rows: int = 2) -> str:
             db.execute(
                 """
                 INSERT INTO raw.tabular_transactions (
-                    transaction_id, account_id, transaction_date, amount,
+                    transaction_id, source_account_key, transaction_date, amount,
                     description, source_file, source_type, source_origin,
                     import_id
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -735,7 +735,7 @@ def _append_raw_row(import_id: str, *, index: int) -> None:
         db.execute(
             """
             INSERT INTO raw.tabular_transactions (
-                transaction_id, account_id, transaction_date, amount,
+                transaction_id, source_account_key, transaction_date, amount,
                 description, source_file, source_type, source_origin, import_id
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,

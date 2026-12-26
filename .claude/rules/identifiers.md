@@ -24,16 +24,16 @@ has already produced bugs that leak one while intending the other.
 
 | | `source_account_key` | `account_id`, `proposed_account_id` | `proposal_ref` (`@0`, `@1`) |
 |---|---|---|---|
-| **What it holds** | The source-native key — often the institution's, sometimes MoneyBin-synthesized or a copied pin (below) | MoneyBin's canonical id, or a throwaway preview id on the mint path (below). In `raw.*` the column of the same name is the source-native key | A position in this file's full detected source-account list — always MoneyBin's (below) |
+| **What it holds** | The source-native key — often the institution's, sometimes MoneyBin-synthesized or a copied pin (below) | MoneyBin's canonical id, or a throwaway preview id on the mint path (below) | A position in this file's full detected source-account list — always MoneyBin's (below) |
 | **Privacy class** (declared in `privacy/payloads/imports.py`) | `ACCOUNT_IDENTIFIER` → CRITICAL | `RECORD_ID` | `RECORD_ID` |
-| **Via MCP and `sql_query`** | Masked (`****6789`; `sql_query` adds a suffix, `****6789~a3b54a21`) | Printed readably | Printed readably |
-| **Unconditionally safe to show?** | **No** | **Yes** from `prep`, `core` and `app`; **no** from `raw` | **Yes** |
+| **Via MCP and `sql_query`** | Masked (`****6789`; `sql_query` adds a suffix, `****6789~a3b54a21`), except in the six `raw.plaid_*` tables, where it is Plaid's random token and is readable | Printed readably | Printed readably |
+| **Unconditionally safe to show?** | **No** | **Yes**, except hand-entered `raw.manual_*` rows from before ids were always minted, which can still hold a source number | **Yes** |
 
 **None of the three holds one kind of value.** `source_account_key` is always a
 source-native key, but never uniformly the institution's: `<ACCTID>` on OFX, the
 provider's own account id on Plaid, the sheet's own key on Sheets, and
 MoneyBin-synthesized only where the channel supplies none; `account_id` is
-canonical everywhere but `raw`, because staging leaves an unlinked account out;
+canonical in every schema, because staging leaves an unlinked account out;
 `proposed_account_id` on the mint path is a preview that is never written; and
 `@N` indexes the file's full detected list, not the proposals you can see —
 renumbering the surfaced list to start at `@0` binds the wrong account. The

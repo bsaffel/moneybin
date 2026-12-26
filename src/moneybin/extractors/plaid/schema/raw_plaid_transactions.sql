@@ -1,7 +1,7 @@
 /* Transactions fetched from Plaid /transactions/sync; one record per transaction per institution */
 CREATE TABLE IF NOT EXISTS raw.plaid_transactions (
     transaction_id VARCHAR NOT NULL,    -- Plaid transaction_id; globally unique per Plaid
-    account_id VARCHAR NOT NULL,        -- Plaid account_id; foreign key to raw.plaid_accounts
+    source_account_key VARCHAR NOT NULL,        -- Plaid account_id; foreign key to raw.plaid_accounts
     transaction_date DATE NOT NULL,     -- Date the transaction posted; from Plaid date field
     amount DECIMAL(18, 2) NOT NULL,     -- CAUTION: Plaid convention is positive = expense; sign flip is in stg_plaid__transactions
     description VARCHAR,                -- Plaid name field

@@ -43,7 +43,7 @@ WITH latest AS (
 )
 SELECT
   links.account_id,
-  t.account_id AS source_account_key,
+  t.source_account_key,
   t.transaction_reference AS source_transaction_id,
   t.transaction_id AS native_transaction_id,
   t.batch_id,
@@ -67,7 +67,7 @@ SELECT
   t.loaded_at
 FROM latest AS t
 JOIN app.account_links AS links
-  ON @accepted_account_link(links, t.source_type, t.source_origin, t.account_id)
+  ON @accepted_account_link(links, t.source_type, t.source_origin, t.source_account_key)
 JOIN prep.int_accounts__merged AS a
   ON a.account_id = links.account_id
 JOIN seeds.iso_currencies AS c

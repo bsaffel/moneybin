@@ -86,7 +86,7 @@ def _insert_ofx_row(
     db.execute(
         """
         INSERT INTO raw.ofx_transactions (
-            source_transaction_id, account_id, transaction_type, date_posted,
+            source_transaction_id, source_account_key, transaction_type, date_posted,
             date_posted_source_date,
             amount, payee, memo, check_number, source_file, extracted_at,
             loaded_at, source_type, source_origin, currency_code, fitid_repaired
@@ -289,7 +289,7 @@ def test_same_id_in_two_files_keeps_only_the_latest_load(db: Database) -> None:
     db.execute(
         """
         INSERT INTO raw.ofx_transactions (
-            source_transaction_id, account_id, transaction_type, date_posted,
+            source_transaction_id, source_account_key, transaction_type, date_posted,
             date_posted_source_date,
             amount, payee, memo, check_number, source_file, extracted_at,
             loaded_at, source_type, source_origin, currency_code

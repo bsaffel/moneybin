@@ -85,7 +85,7 @@ The shipped DDL is colocated with the extractor:
 
 The three tables preserve Plaid's native values and pair their source-native
 key with required `source_origin` for connection-scoped deduplication. An
-account's `account_id` is the source-native key and can change on relink;
+account's `source_account_key` holds Plaid's `account_id` and can change on relink;
 `persistent_account_id`, when Plaid provides it, is the cross-relink identity
 reference. The transaction DDL reserves `to_amount` and `to_currency`, but the
 current `SyncTransaction` model and extractor schema do not populate them, so
@@ -115,8 +115,8 @@ SQLMesh views in the `prep` schema. Each normalizes Plaid's data shape for core 
 
 The shipped view is
 [`stg_plaid__accounts.sql`](../../src/moneybin/sqlmesh/models/prep/stg_plaid__accounts.sql).
-It resolves an accepted source-native `app.account_links` reference with
-`COALESCE(links.account_id, a.account_id)`, retains the original Plaid key as
+It takes `account_id` from the accepted source-native `app.account_links` row,
+retains the original Plaid key as
 `source_account_key`, maps `account_type` through `seeds.account_type_map`, and
 projects the institution's `name` as `account_label`.
 

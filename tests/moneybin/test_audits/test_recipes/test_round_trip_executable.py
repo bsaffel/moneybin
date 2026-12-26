@@ -244,7 +244,7 @@ def _seed_overlap(db: Database, account_id: str, native: str = "native_x") -> No
         db.execute(
             """
             INSERT INTO raw.plaid_investment_transactions (
-                investment_transaction_id, account_id, transaction_date,
+                investment_transaction_id, source_account_key, transaction_date,
                 amount, observation_version, source_origin
             ) VALUES (?, ?, ?::DATE, 100, 'v1', 'item')
             """,

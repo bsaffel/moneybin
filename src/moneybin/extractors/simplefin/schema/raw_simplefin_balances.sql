@@ -2,7 +2,7 @@
 CREATE TABLE IF NOT EXISTS raw.simplefin_balances (
     batch_id UUID NOT NULL, -- Immutable broker batch identity
     source_origin VARCHAR NOT NULL, -- Scoped source identity
-    account_id VARCHAR NOT NULL, -- Original native account identity
+    source_account_key VARCHAR NOT NULL, -- Original native account identity
     native_scope JSON NOT NULL, -- Original protocol scope identity
     identity_strength VARCHAR NOT NULL, -- Strong native ID or weak v1 fallback
     observation_version VARCHAR NOT NULL, -- Full SHA-256 content revision
@@ -18,5 +18,5 @@ CREATE TABLE IF NOT EXISTS raw.simplefin_balances (
     available_balance_original VARCHAR, -- Original available balance string
     balance_at TIMESTAMPTZ, -- Valid provider balance instant
     currency VARCHAR, -- Original account currency
-    PRIMARY KEY (batch_id, source_origin, account_id)
+    PRIMARY KEY (batch_id, source_origin, source_account_key)
 );

@@ -36,7 +36,7 @@ MODEL (
 WITH ranked AS (
   SELECT
     transaction_id,
-    account_id,
+    source_account_key,
     transaction_date,
     post_date,
     amount,
@@ -70,7 +70,7 @@ WITH ranked AS (
     extracted_at,
     loaded_at,
     deleted_from_source_at,
-    ROW_NUMBER() OVER (PARTITION BY transaction_id, account_id ORDER BY loaded_at DESC) AS _row_num
+    ROW_NUMBER() OVER (PARTITION BY transaction_id, source_account_key ORDER BY loaded_at DESC) AS _row_num
   FROM raw.tabular_transactions
   /* Exclude soft-deleted rows BEFORE ranking: a soft-deleted row with a newer
      loaded_at would rank #1 and then be dropped by the outer filter, while a valid
@@ -81,7 +81,7 @@ WITH ranked AS (
 )
 SELECT
   links.account_id,
-  ranked.account_id AS source_account_key,
+  ranked.source_account_key,
   ranked.transaction_id,
   ranked.transaction_date,
   ranked.post_date,
@@ -111,6 +111,6 @@ SELECT
   ranked.loaded_at
 FROM ranked
 JOIN app.account_links AS links
-  ON @accepted_account_link(links, ranked.source_type, ranked.source_origin, ranked.account_id)
+  ON @accepted_account_link(links, ranked.source_type, ranked.source_origin, ranked.source_account_key)
 WHERE
   ranked._row_num = 1

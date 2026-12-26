@@ -49,7 +49,7 @@ MODEL (
    name the rung exists to surface. */
 SELECT
   links.account_id,
-  a.account_id AS source_account_key,
+  a.source_account_key,
   NULL::TEXT AS routing_number,
   m.account_type,
   NULLIF(TRIM(a.institution_name), '') AS institution_name,
@@ -72,6 +72,6 @@ SELECT
   a.loaded_at
 FROM raw.plaid_accounts AS a
 JOIN app.account_links AS links
-  ON @accepted_account_link(links, a.source_type, a.source_origin, a.account_id)
+  ON @accepted_account_link(links, a.source_type, a.source_origin, a.source_account_key)
 LEFT JOIN seeds.account_type_map AS m
   ON m.alias = UPPER(NULLIF(TRIM(a.account_type), ''))

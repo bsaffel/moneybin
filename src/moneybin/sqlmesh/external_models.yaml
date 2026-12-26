@@ -348,7 +348,7 @@
     to_currency: TEXT
 - name: '"moneybin"."raw"."ofx_accounts"'
   columns:
-    account_id: TEXT
+    source_account_key: TEXT
     routing_number: TEXT
     account_type: TEXT
     institution_org: TEXT
@@ -361,7 +361,7 @@
     source_origin: TEXT
 - name: '"moneybin"."raw"."ofx_balances"'
   columns:
-    account_id: TEXT
+    source_account_key: TEXT
     statement_start_date: TIMESTAMPTZ
     statement_end_date: TIMESTAMPTZ
     statement_start_source_date: DATE
@@ -380,7 +380,7 @@
 - name: '"moneybin"."raw"."ofx_transactions"'
   columns:
     source_transaction_id: TEXT
-    account_id: TEXT
+    source_account_key: TEXT
     transaction_type: TEXT
     date_posted: TIMESTAMPTZ
     date_posted_source_date: DATE
@@ -400,7 +400,7 @@
     to_currency: TEXT
 - name: '"moneybin"."raw"."plaid_accounts"'
   columns:
-    account_id: TEXT
+    source_account_key: TEXT
     persistent_account_id: TEXT
     account_type: TEXT
     account_subtype: TEXT
@@ -415,7 +415,7 @@
     loaded_at: TIMESTAMPTZ
 - name: '"moneybin"."raw"."plaid_balances"'
   columns:
-    account_id: TEXT
+    source_account_key: TEXT
     balance_date: DATE
     current_balance: DECIMAL(18, 2)
     available_balance: DECIMAL(18, 2)
@@ -431,7 +431,7 @@
     loaded_at: TIMESTAMPTZ
 - name: '"moneybin"."raw"."plaid_investment_holding_lots"'
   columns:
-    account_id: TEXT
+    source_account_key: TEXT
     security_id: TEXT
     lot_index: INT
     institution_lot_id: TEXT
@@ -448,7 +448,7 @@
     loaded_at: TIMESTAMPTZ
 - name: '"moneybin"."raw"."plaid_investment_holdings"'
   columns:
-    account_id: TEXT
+    source_account_key: TEXT
     security_id: TEXT
     holdings_date: DATE
     institution_price: DECIMAL(28, 10)
@@ -489,7 +489,7 @@
 - name: '"moneybin"."raw"."plaid_investment_transactions"'
   columns:
     investment_transaction_id: TEXT
-    account_id: TEXT
+    source_account_key: TEXT
     security_id: TEXT
     transaction_date: DATE
     transaction_datetime: TIMESTAMPTZ
@@ -529,7 +529,7 @@
 - name: '"moneybin"."raw"."plaid_transactions"'
   columns:
     transaction_id: TEXT
-    account_id: TEXT
+    source_account_key: TEXT
     transaction_date: DATE
     amount: DECIMAL(18, 2)
     description: TEXT
@@ -572,7 +572,7 @@
     loaded_at: TIMESTAMPTZ
 - name: '"moneybin"."raw"."tabular_accounts"'
   columns:
-    account_id: TEXT
+    source_account_key: TEXT
     account_name: TEXT
     account_label: TEXT
     account_number: TEXT
@@ -589,7 +589,7 @@
 - name: '"moneybin"."raw"."tabular_transactions"'
   columns:
     transaction_id: TEXT
-    account_id: TEXT
+    source_account_key: TEXT
     transaction_date: DATE
     post_date: DATE
     amount: DECIMAL(18, 2)
@@ -651,7 +651,7 @@
   columns:
     batch_id: UUID
     source_origin: TEXT
-    account_id: TEXT
+    source_account_key: TEXT
     native_scope: JSON
     identity_strength: TEXT
     observation_version: TEXT
@@ -670,7 +670,7 @@
   columns:
     batch_id: UUID
     source_origin: TEXT
-    account_id: TEXT
+    source_account_key: TEXT
     native_scope: JSON
     identity_strength: TEXT
     observation_version: TEXT
@@ -694,7 +694,7 @@
   columns:
     batch_id: UUID
     source_origin: TEXT
-    account_id: TEXT
+    source_account_key: TEXT
     native_scope: JSON
     identity_strength: TEXT
     observation_version: TEXT

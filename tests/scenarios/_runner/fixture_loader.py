@@ -61,7 +61,7 @@ def load_fixture_into_db(db: Database, spec: FixtureSpec) -> None:
 def _seed_tabular_account(db: Database, account_id: str, source_file: str) -> None:
     df = pl.DataFrame([
         {
-            "account_id": account_id,
+            "source_account_key": account_id,
             "account_name": account_id,
             "account_type": "credit_card",
             "institution_name": "fixture",
@@ -78,7 +78,7 @@ def _seed_tabular_account(db: Database, account_id: str, source_file: str) -> No
 def _seed_ofx_account(db: Database, account_id: str, source_file: str) -> None:
     df = pl.DataFrame([
         {
-            "account_id": account_id,
+            "source_account_key": account_id,
             "routing_number": None,
             "account_type": "CREDITCARD",
             "institution_org": "fixture",
@@ -97,7 +97,7 @@ def _enrich_for_tabular_raw(
     import_id = uuid.uuid4().hex[:12]
     return df.select(
         pl.col("source_transaction_id").alias("transaction_id"),
-        pl.lit(account).alias("account_id"),
+        pl.lit(account).alias("source_account_key"),
         pl.col("date").str.strptime(pl.Date, "%Y-%m-%d").alias("transaction_date"),
         pl.col("amount").cast(pl.Decimal(18, 2)),
         pl.col("description"),
@@ -115,7 +115,7 @@ def _enrich_for_ofx_raw(
 ) -> pl.DataFrame:
     return df.select(
         pl.col("source_transaction_id"),
-        pl.lit(account).alias("account_id"),
+        pl.lit(account).alias("source_account_key"),
         pl.col("transaction_type"),
         pl
         .col("date")

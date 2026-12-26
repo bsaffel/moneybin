@@ -26,7 +26,7 @@ MODEL (
    the join a plain equality — a correlated prefix test is quadratic per account. */
 WITH superseding AS (
   SELECT
-    account_id,
+    source_account_key,
     source_origin,
     LEFT(
       source_transaction_id,
@@ -44,7 +44,7 @@ WITH superseding AS (
 ), ranked AS (
   SELECT
     t.source_transaction_id,
-    t.account_id,
+    t.source_account_key,
     t.transaction_type,
     t.date_posted_source_date AS posted_date,
     t.amount,
@@ -60,7 +60,10 @@ WITH superseding AS (
     t.import_id,
     'ofx' AS source_type,
     t.source_origin,
-    ROW_NUMBER() OVER (PARTITION BY t.source_transaction_id, t.account_id ORDER BY t.loaded_at DESC) AS _row_num
+    ROW_NUMBER() OVER (
+      PARTITION BY t.source_transaction_id, t.source_account_key
+      ORDER BY t.loaded_at DESC
+    ) AS _row_num
   FROM raw.ofx_transactions AS t
   /* Content equality on exactly the fields the extractor hashes into the suffix
      (extractor.py::_FITID_SIGNATURE_FIELDS): members of one collision group
@@ -89,7 +92,7 @@ WITH superseding AS (
         1
       FROM superseding AS s
       WHERE
-        s.account_id = t.account_id
+        s.source_account_key = t.source_account_key
         AND s.source_origin IS NOT DISTINCT FROM t.source_origin
         AND s.superseded_transaction_id = t.source_transaction_id
         AND s.transaction_type IS NOT DISTINCT FROM t.transaction_type
@@ -102,7 +105,7 @@ WITH superseding AS (
 )
 SELECT
   links.account_id,
-  ranked.account_id AS source_account_key,
+  ranked.source_account_key,
   ranked.source_transaction_id,
   ranked.transaction_type,
   ranked.posted_date,
@@ -121,6 +124,6 @@ SELECT
   ranked.source_origin
 FROM ranked
 JOIN app.account_links AS links
-  ON @accepted_account_link(links, ranked.source_type, ranked.source_origin, ranked.account_id)
+  ON @accepted_account_link(links, ranked.source_type, ranked.source_origin, ranked.source_account_key)
 WHERE
   ranked._row_num = 1

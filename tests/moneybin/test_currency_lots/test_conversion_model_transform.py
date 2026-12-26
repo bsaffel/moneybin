@@ -21,7 +21,7 @@ def test_transform_materializes_exact_single_row_currency_conversion(
     db.execute(
         """
         INSERT INTO raw.ofx_accounts (
-            account_id, account_type, source_file, extracted_at, loaded_at,
+            source_account_key, account_type, source_file, extracted_at, loaded_at,
             source_type, source_origin
         ) VALUES (
             'acct-eur', 'CHECKING', 'currency-fixture.ofx',

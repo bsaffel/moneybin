@@ -48,7 +48,7 @@ def test_stg_tabular_translates_to_canonical_account_id(db: Database) -> None:
     db.execute(
         """
         INSERT INTO raw.tabular_accounts
-            (account_id, account_name, source_file, source_type, source_origin,
+            (source_account_key, account_name, source_file, source_type, source_origin,
              import_id, extracted_at, loaded_at)
         VALUES (?, 'Checking', '/tmp/test.csv', 'csv', 'test_bank_tab',
                 'imp-tab-001', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
@@ -95,7 +95,7 @@ def test_stg_plaid_translates_to_canonical_account_id(db: Database) -> None:
     db.execute(
         """
         INSERT INTO raw.plaid_accounts
-            (account_id, account_type, institution_name, source_file,
+            (source_account_key, account_type, institution_name, source_file,
              source_type, source_origin, extracted_at, loaded_at)
         VALUES (?, 'depository', 'Test Bank Plaid', 'sync_job_001',
                 'plaid', 'plaid-item-origin-001', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
@@ -142,7 +142,7 @@ def test_stg_ofx_translates_to_canonical_account_id(db: Database) -> None:
     db.execute(
         """
         INSERT INTO raw.ofx_accounts
-            (account_id, account_type, institution_org, source_file,
+            (source_account_key, account_type, institution_org, source_file,
              source_type, source_origin, extracted_at, loaded_at)
         VALUES (?, 'CHECKING', 'Test Bank OFX', '/tmp/test.ofx',
                 'ofx', 'test_bank_ofx', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)

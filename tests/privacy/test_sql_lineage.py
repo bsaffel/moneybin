@@ -558,7 +558,7 @@ def test_tables_outside_schemas_flags_raw_and_reports(populated_db: Database) ->
             expand_star(parse_cached(sql), snap), snap, frozenset({"core", "app"})
         )
 
-    assert bad("SELECT account_id FROM raw.ofx_transactions") == [
+    assert bad("SELECT source_account_key FROM raw.ofx_transactions") == [
         "raw.ofx_transactions"
     ]
     assert bad("SELECT x FROM reports.spending") == ["reports.spending"]
@@ -1194,20 +1194,22 @@ def test_undeclared_core_column_stays_unresolved() -> None:
     assert column_class(("core", "fct_transactions", "no_such_column")) is None
 
 
-def test_account_id_is_classified_per_source_not_uniformly() -> None:
-    """``raw.*.account_id`` is a different value per source; one class is wrong.
+def test_source_account_key_is_classified_per_source_not_uniformly() -> None:
+    """``raw.*.source_account_key`` differs per source; one class is wrong.
 
     OFX's is the institution's account number (the ``<ACCTID>`` element), so it
     is CRITICAL. Plaid's is the provider's own surrogate — the account-number
     material rides the separate ``mask`` column — and manual entry stores the
-    canonical minted ``dim_accounts.account_id``, so both are
+    canonical minted id under ``account_id``, so both are
     readable. Collapsing these to one declaration either masks two readable
     debugging keys or publishes an account number.
     """
-    assert column_class(("raw", "ofx_accounts", "account_id")) is (
+    assert column_class(("raw", "ofx_accounts", "source_account_key")) is (
         DataClass.INSTITUTION_ACCOUNT_NUMBER
     )
-    assert column_class(("raw", "plaid_accounts", "account_id")) is DataClass.INTERNAL
+    assert column_class(("raw", "plaid_accounts", "source_account_key")) is (
+        DataClass.INTERNAL
+    )
     assert column_class(("raw", "plaid_accounts", "mask")) is (
         DataClass.INSTITUTION_ACCOUNT_NUMBER
     )

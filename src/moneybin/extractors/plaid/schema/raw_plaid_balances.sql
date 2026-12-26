@@ -1,6 +1,6 @@
 /* Account balance snapshots from Plaid; one record per account per balance date per institution */
 CREATE TABLE IF NOT EXISTS raw.plaid_balances (
-    account_id VARCHAR NOT NULL,        -- Plaid account_id
+    source_account_key VARCHAR NOT NULL,        -- Plaid account_id
     balance_date DATE NOT NULL,         -- Date the balance was reported
     current_balance DECIMAL(18, 2),     -- Current balance including pending transactions
     available_balance DECIMAL(18, 2),   -- Available balance; NULL for credit accounts
@@ -14,5 +14,5 @@ CREATE TABLE IF NOT EXISTS raw.plaid_balances (
     last_updated_datetime TIMESTAMPTZ,    -- Provider "as-of" time for the balance; populated only by some institutions
     extracted_at TIMESTAMPTZ,
     loaded_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (account_id, balance_date, source_origin)
+    PRIMARY KEY (source_account_key, balance_date, source_origin)
 );

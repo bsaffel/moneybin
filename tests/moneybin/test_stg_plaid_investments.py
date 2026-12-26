@@ -60,7 +60,7 @@ def _raw_security(db: Database, **overrides: object) -> None:
 
 def _raw_holding(db: Database, **overrides: object) -> None:
     row: dict[str, object] = {
-        "account_id": "acc_1",
+        "source_account_key": "acc_1",
         "security_id": "sec_1",
         "holdings_date": "2026-07-08",
         "quantity": "10.0",
@@ -139,7 +139,7 @@ def _raw_lot(
     db: Database, security_id: str, lot_index: int, **overrides: object
 ) -> None:
     row: dict[str, object] = {
-        "account_id": "acc_1",
+        "source_account_key": "acc_1",
         "security_id": security_id,
         "lot_index": lot_index,
         "institution_lot_id": None,
@@ -159,7 +159,7 @@ def _raw_lot(
 def _raw_investment_txn(db: Database, **overrides: object) -> None:
     row: dict[str, object] = {
         "investment_transaction_id": "itx_1",
-        "account_id": "acc_1",
+        "source_account_key": "acc_1",
         "security_id": "sec_1",
         "transaction_date": "2026-07-06",
         "transaction_datetime": None,
@@ -272,8 +272,8 @@ def _publish_investment_fixture(db: Database) -> None:
     # Module fixtures run before the function-scoped profile reset.
     set_current_profile("test")
 
-    native_accounts = db.execute("""SELECT account_id, source_origin FROM raw.plaid_investment_transactions
-        UNION SELECT account_id, source_origin FROM raw.plaid_investment_holdings
+    native_accounts = db.execute("""SELECT source_account_key, source_origin FROM raw.plaid_investment_transactions
+        UNION SELECT source_account_key, source_origin FROM raw.plaid_investment_holdings
         UNION SELECT DISTINCT account_id, 'fixture_metadata' FROM raw.manual_investment_transactions""").fetchall()
     for native, origin in native_accounts:
         if not db.execute(
@@ -284,14 +284,14 @@ def _publish_investment_fixture(db: Database) -> None:
         ).fetchone():
             _link_account(db, native, native, origin)
         if not db.execute(
-            "SELECT 1 FROM raw.plaid_accounts WHERE account_id = ? AND source_origin = ?",
+            "SELECT 1 FROM raw.plaid_accounts WHERE source_account_key = ? AND source_origin = ?",
             [native, origin],
         ).fetchone():
             _insert(
                 db,
                 "raw.plaid_accounts",
                 {
-                    "account_id": native,
+                    "source_account_key": native,
                     "source_origin": origin,
                     "account_type": "investment",
                     "account_subtype": "brokerage",
@@ -386,7 +386,7 @@ def plaid_investment_cases(
     )
     _raw_holding(
         database,
-        account_id="mb21_holding_resolved_account",
+        source_account_key="mb21_holding_resolved_account",
         security_id="mb21_holding_resolved_security",
         source_file="mb21_holding_resolved",
         source_origin="mb21_holding_resolved",
@@ -404,7 +404,7 @@ def plaid_investment_cases(
     )
     _raw_holding(
         database,
-        account_id="mb21_holding_unresolved_security_account",
+        source_account_key="mb21_holding_unresolved_security_account",
         security_id="mb21_holding_unresolved_security",
         source_file="mb21_holding_unresolved_security",
         source_origin="mb21_holding_unresolved_security",
@@ -417,7 +417,7 @@ def plaid_investment_cases(
     )
     _raw_holding(
         database,
-        account_id="mb21_holding_unresolved_account",
+        source_account_key="mb21_holding_unresolved_account",
         security_id="mb21_holding_unresolved_account_security",
         source_file="mb21_holding_unresolved_account",
         source_origin="mb21_holding_unresolved_account",
@@ -429,7 +429,7 @@ def plaid_investment_cases(
     )
     _raw_holding(
         database,
-        account_id="mb21_holding_repull_account",
+        source_account_key="mb21_holding_repull_account",
         security_id="mb21_holding_repull_security",
         source_file="mb21_holding_repull",
         source_origin="mb21_holding_repull",
@@ -437,7 +437,7 @@ def plaid_investment_cases(
     )
     _raw_holding(
         database,
-        account_id="mb21_holding_repull_account",
+        source_account_key="mb21_holding_repull_account",
         security_id="mb21_holding_repull_security",
         source_file="mb21_holding_repull",
         source_origin="mb21_holding_repull",
@@ -445,7 +445,7 @@ def plaid_investment_cases(
     )
     _raw_holding(
         database,
-        account_id="mb21_holding_snapshots_account",
+        source_account_key="mb21_holding_snapshots_account",
         security_id="mb21_holding_snapshots_security",
         source_file="mb21_holding_snapshots_1",
         source_origin="mb21_holding_snapshots",
@@ -453,7 +453,7 @@ def plaid_investment_cases(
     )
     _raw_holding(
         database,
-        account_id="mb21_holding_snapshots_account",
+        source_account_key="mb21_holding_snapshots_account",
         security_id="mb21_holding_snapshots_security",
         source_file="mb21_holding_snapshots_2",
         source_origin="mb21_holding_snapshots",
@@ -463,7 +463,7 @@ def plaid_investment_cases(
     _raw_investment_txn(
         database,
         investment_transaction_id="mb21_txn_flip",
-        account_id="mb21_txn_flip_account",
+        source_account_key="mb21_txn_flip_account",
         security_id="mb21_txn_flip_security",
         source_file="mb21_txn_flip",
         source_origin="mb21_txn_flip",
@@ -471,7 +471,7 @@ def plaid_investment_cases(
     _raw_investment_txn(
         database,
         investment_transaction_id="mb21_txn_deposit",
-        account_id="mb21_txn_deposit_account",
+        source_account_key="mb21_txn_deposit_account",
         security_id=None,
         quantity=None,
         price=None,
@@ -484,7 +484,7 @@ def plaid_investment_cases(
     _raw_investment_txn(
         database,
         investment_transaction_id="mb21_txn_unresolved",
-        account_id="mb21_txn_unresolved_account",
+        source_account_key="mb21_txn_unresolved_account",
         security_id="mb21_txn_unresolved_security",
         source_file="mb21_txn_unresolved",
         source_origin="mb21_txn_unresolved",
@@ -498,7 +498,7 @@ def plaid_investment_cases(
     _raw_investment_txn(
         database,
         investment_transaction_id="mb21_txn_resolved",
-        account_id="mb21_txn_resolved_account",
+        source_account_key="mb21_txn_resolved_account",
         security_id="mb21_txn_resolved_security",
         source_file="mb21_txn_resolved",
         source_origin="mb21_txn_resolved",
@@ -536,7 +536,7 @@ def plaid_investment_cases(
     )
     _raw_holding(
         database,
-        account_id="mb21_holding_reversed_account",
+        source_account_key="mb21_holding_reversed_account",
         security_id="mb21_holding_reversed_security",
         source_file="mb21_holding_reversed",
         source_origin="mb21_holding_reversed",
@@ -1720,7 +1720,7 @@ def bootstrap_cases_template(
     ):
         _raw_holding(
             db,
-            account_id=account_id,
+            source_account_key=account_id,
             security_id=security_id,
             source_origin=origin,
             quantity=quantity,
@@ -1730,7 +1730,7 @@ def bootstrap_cases_template(
             db,
             security_id,
             0,
-            account_id=account_id,
+            source_account_key=account_id,
             source_origin=origin,
             original_purchase_datetime="2021-03-11 00:00:00",
             quantity=quantity,
@@ -1739,7 +1739,7 @@ def bootstrap_cases_template(
         _link_security(db, security_id, "cat000000007")
     _raw_holding(
         db,
-        account_id="mb21_canonical_account_source",
+        source_account_key="mb21_canonical_account_source",
         security_id="mb21_canonical_bound",
         quantity="100",
         cost_basis="1000.00",
@@ -1748,14 +1748,14 @@ def bootstrap_cases_template(
         db,
         "mb21_canonical_bound",
         0,
-        account_id="mb21_canonical_account_source",
+        source_account_key="mb21_canonical_account_source",
         original_purchase_datetime="2021-03-11 00:00:00",
         quantity="100",
         cost_basis="1000.00",
     )
     _raw_holding(
         db,
-        account_id="mb21_canonical_account_source",
+        source_account_key="mb21_canonical_account_source",
         security_id="mb21_canonical_unbound",
         quantity="10",
         cost_basis="100.00",
@@ -1764,7 +1764,7 @@ def bootstrap_cases_template(
         db,
         "mb21_canonical_unbound",
         0,
-        account_id="mb21_canonical_account_source",
+        source_account_key="mb21_canonical_account_source",
         original_purchase_datetime="2021-03-11 00:00:00",
         quantity="10",
         cost_basis="100.00",
@@ -1778,7 +1778,7 @@ def bootstrap_cases_template(
     _raw_investment_txn(
         db,
         investment_transaction_id="mb21_absent_buy",
-        account_id="mb21_absent_account",
+        source_account_key="mb21_absent_account",
         security_id="mb21_absent_security",
         transaction_date="2025-01-10",
         source_file="mb21_absent_1",
@@ -1786,7 +1786,7 @@ def bootstrap_cases_template(
     )
     _raw_holding(
         db,
-        account_id="mb21_absent_account",
+        source_account_key="mb21_absent_account",
         security_id="mb21_absent_security",
         source_file="mb21_absent_1",
         source_origin="mb21_absent",
@@ -1795,7 +1795,7 @@ def bootstrap_cases_template(
     )
     _raw_holding(
         db,
-        account_id="mb21_absent_account",
+        source_account_key="mb21_absent_account",
         security_id="mb21_absent_other",
         source_file="mb21_absent_2",
         source_origin="mb21_absent",
@@ -2458,7 +2458,7 @@ def core_ledger(
     _link_security(db, "sec_boot", "cat000000003")
     _raw_holding(
         db,
-        account_id="mb21_flow_account",
+        source_account_key="mb21_flow_account",
         security_id="mb21_flow_security",
         source_file="mb21_flow",
         source_origin="mb21_flow",
@@ -2469,7 +2469,7 @@ def core_ledger(
         db,
         "mb21_flow_security",
         0,
-        account_id="mb21_flow_account",
+        source_account_key="mb21_flow_account",
         source_file="mb21_flow",
         source_origin="mb21_flow",
         original_purchase_datetime="2021-03-11 00:00:00",
@@ -2479,7 +2479,7 @@ def core_ledger(
     _raw_investment_txn(
         db,
         investment_transaction_id="mb21_flow_sell",
-        account_id="mb21_flow_account",
+        source_account_key="mb21_flow_account",
         security_id="mb21_flow_security",
         transaction_date="2025-02-01",
         quantity="-60",
@@ -2493,7 +2493,7 @@ def core_ledger(
     _raw_investment_txn(
         db,
         investment_transaction_id="mb21_provider_plaid",
-        account_id="mb21_provider_account",
+        source_account_key="mb21_provider_account",
         security_id="mb21_provider_security",
         source_file="mb21_provider",
         source_origin="mb21_provider",
@@ -2528,7 +2528,7 @@ def core_ledger(
         _raw_investment_txn(
             db,
             investment_transaction_id=f"{prefix}_buy",
-            account_id=account_id,
+            source_account_key=account_id,
             security_id=security_id,
             transaction_date="2025-01-10",
             source_file=f"{prefix}_1",
@@ -2536,7 +2536,7 @@ def core_ledger(
         )
         _raw_holding(
             db,
-            account_id=account_id,
+            source_account_key=account_id,
             security_id=security_id,
             source_file=f"{prefix}_1" if prefix == "mb21_reconcile" else f"{prefix}_b",
             source_origin=prefix,
@@ -2545,7 +2545,7 @@ def core_ledger(
         )
         _raw_holding(
             db,
-            account_id=account_id,
+            source_account_key=account_id,
             security_id=security_id,
             source_file=second_file,
             source_origin=prefix,
@@ -2557,7 +2557,7 @@ def core_ledger(
     _raw_investment_txn(
         db,
         investment_transaction_id="mb21_zero_buy",
-        account_id="mb21_zero_account",
+        source_account_key="mb21_zero_account",
         security_id="mb21_zero_security",
         transaction_date="2025-01-10",
         source_file="mb21_zero_1",
@@ -2565,7 +2565,7 @@ def core_ledger(
     )
     _raw_holding(
         db,
-        account_id="mb21_zero_account",
+        source_account_key="mb21_zero_account",
         security_id="mb21_zero_security",
         source_file="mb21_zero_1",
         source_origin="mb21_zero",
@@ -2587,7 +2587,7 @@ def core_ledger(
         _raw_investment_txn(
             db,
             investment_transaction_id=f"{security_id}_buy",
-            account_id=account_id,
+            source_account_key=account_id,
             security_id=security_id,
             source_origin=origin,
             transaction_date="2025-01-10",
@@ -2596,7 +2596,7 @@ def core_ledger(
         )
         _raw_holding(
             db,
-            account_id=account_id,
+            source_account_key=account_id,
             security_id=security_id,
             source_origin=origin,
             quantity=quantity,

@@ -24,7 +24,7 @@ from moneybin.services.demo_service import (
 
 _INSERT_TXN = (
     "INSERT INTO raw.tabular_transactions "
-    "(transaction_id, account_id, transaction_date, amount, "
+    "(transaction_id, source_account_key, transaction_date, amount, "
     "source_file, source_type, source_origin, import_id) "
     "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
 )

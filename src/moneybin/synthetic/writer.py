@@ -235,7 +235,7 @@ class SyntheticWriter:
         rows: list[dict[str, Any]] = []
         for acct in accounts:
             rows.append({
-                "account_id": acct.account_id,
+                "source_account_key": acct.account_id,
                 "routing_number": None,
                 "account_type": _account_type_to_ofx(acct.account_type),
                 "institution_org": acct.institution,
@@ -268,7 +268,7 @@ class SyntheticWriter:
         )
         for acct in accounts:
             rows.append({
-                "account_id": acct.account_id,
+                "source_account_key": acct.account_id,
                 "source_origin": acct.institution,
                 "statement_start_date": opening_dt,
                 "statement_end_date": opening_dt,
@@ -299,7 +299,7 @@ class SyntheticWriter:
             acct = account_lookup[txn.account_name]
             rows.append({
                 "source_transaction_id": txn.transaction_id,
-                "account_id": acct.account_id,
+                "source_account_key": acct.account_id,
                 "source_origin": acct.institution,
                 "transaction_type": txn.transaction_type,
                 "date_posted": datetime.combine(txn.date, time(), UTC),
@@ -325,7 +325,7 @@ class SyntheticWriter:
         rows: list[dict[str, Any]] = []
         for acct in accounts:
             rows.append({
-                "account_id": acct.account_id,
+                "source_account_key": acct.account_id,
                 "account_name": acct.name,
                 "account_type": acct.account_type,
                 "institution_name": acct.institution,
@@ -361,7 +361,7 @@ class SyntheticWriter:
                 balance += txn.amount
                 rows.append({
                     "transaction_id": txn.transaction_id,
-                    "account_id": acct.account_id,
+                    "source_account_key": acct.account_id,
                     "transaction_date": txn.date,
                     "amount": Decimal(str(round(txn.amount, 2))),
                     "description": txn.description,

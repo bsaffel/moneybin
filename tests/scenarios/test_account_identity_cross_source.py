@@ -489,7 +489,7 @@ def test_tabular_account_name_lands_as_the_canonical_registry_slug() -> None:
     with scenario_env(scenario) as (db, _tmp, env):
         db.execute(
             "INSERT INTO raw.tabular_accounts "
-            "(account_id, account_name, institution_name, source_file, "
+            "(source_account_key, account_name, institution_name, source_file, "
             " source_type, source_origin, import_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
             [
                 "usb-checking",

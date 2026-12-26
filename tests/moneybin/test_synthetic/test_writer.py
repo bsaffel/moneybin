@@ -100,7 +100,7 @@ class TestSyntheticWriter:
         counts = writer.write(result)
         assert counts["ofx_accounts"] == 1
         row = db.execute(
-            "SELECT account_id, institution_org FROM raw.ofx_accounts"
+            "SELECT source_account_key, institution_org FROM raw.ofx_accounts"
         ).fetchone()
         assert row is not None
         assert row[0] == "SYN00420001"
@@ -200,7 +200,7 @@ class TestSyntheticWriter:
         counts = writer.write(result)
         assert counts["tabular_accounts"] == 1
         row = db.execute(
-            "SELECT account_id, institution_name FROM raw.tabular_accounts"
+            "SELECT source_account_key, institution_name FROM raw.tabular_accounts"
         ).fetchone()
         assert row is not None
         assert row[0] == "SYN00420002"
@@ -281,11 +281,11 @@ class TestSyntheticWriter:
         SyntheticWriter(db).write(result)
 
         ofx = db.execute(
-            "SELECT currency_code FROM raw.ofx_balances WHERE account_id = ?",
+            "SELECT currency_code FROM raw.ofx_balances WHERE source_account_key = ?",
             ["SYN00420005"],
         ).fetchone()
         tabular = db.execute(
-            "SELECT currency FROM raw.tabular_accounts WHERE account_id = ?",
+            "SELECT currency FROM raw.tabular_accounts WHERE source_account_key = ?",
             ["SYN00420006"],
         ).fetchone()
         assert ofx is not None

@@ -165,15 +165,15 @@ def _remembered_account_keys(
     the timestamp it was first written with.
     """
     rows = db.execute(
-        f"SELECT account_name, account_id FROM {TABULAR_ACCOUNTS.full_name} "  # noqa: S608  # TableRef + parameterized value
+        f"SELECT account_name, source_account_key FROM {TABULAR_ACCOUNTS.full_name} "  # noqa: S608  # TableRef + parameterized value
         "WHERE source_type = ? AND source_origin = ?",
         [GSHEET_SOURCE_TYPE, connection.connection_id],
     ).fetchall()
     remembered: dict[str, str] = {}
-    for name, account_id in rows:
+    for name, source_key in rows:
         if name is None:
             continue
-        label, key = str(name), str(account_id)
+        label, key = str(name), str(source_key)
         held = remembered.get(label)
         if held is None or (key in live_keys and held not in live_keys):
             remembered[label] = key
@@ -190,7 +190,7 @@ def _keys_with_live_rows(db: Database, connection: GSheetConnection) -> set[str]
     as long as the connection lives.
     """
     rows = db.execute(
-        f"SELECT DISTINCT account_id FROM {TABULAR_TRANSACTIONS.full_name} "  # noqa: S608  # TableRef + parameterized values
+        f"SELECT DISTINCT source_account_key FROM {TABULAR_TRANSACTIONS.full_name} "  # noqa: S608  # TableRef + parameterized values
         "WHERE source_type = ? AND source_origin = ? "
         "AND deleted_from_source_at IS NULL",
         [GSHEET_SOURCE_TYPE, connection.connection_id],
@@ -247,15 +247,15 @@ def _stored_rows_by_key(
     ordered = sorted(keys)
     placeholders = ",".join(["?"] * len(ordered))
     rows = db.execute(
-        "SELECT account_id, original_date_str, original_amount, description "  # noqa: S608  # TableRef + placeholders, no user input
+        "SELECT source_account_key, original_date_str, original_amount, description "  # noqa: S608  # TableRef + placeholders, no user input
         f"FROM {TABULAR_TRANSACTIONS.full_name} "
         "WHERE source_type = ? AND source_origin = ? "
-        f"AND account_id IN ({placeholders})",
+        f"AND source_account_key IN ({placeholders})",
         [GSHEET_SOURCE_TYPE, connection.connection_id, *ordered],
     ).fetchall()
     stored: dict[str, set[tuple[str, str, str]]] = {}
-    for account_id, date, amount, description in rows:
-        stored.setdefault(str(account_id), set()).add((
+    for source_key, date, amount, description in rows:
+        stored.setdefault(str(source_key), set()).add((
             str(date or ""),
             str(amount or ""),
             str(description or ""),
@@ -578,7 +578,7 @@ def _store_sheet_accounts(
     db.ingest_dataframe(
         TABULAR_ACCOUNTS.full_name,
         pl.DataFrame({
-            "account_id": [a.key for a in accounts],
+            "source_account_key": [a.key for a in accounts],
             "account_name": [a.name for a in accounts],
             "account_label": [a.label for a in accounts],
             "account_number": [None] * len(accounts),
@@ -903,7 +903,7 @@ class TransactionsAdapter:
                 connection,
                 db,
                 import_id,
-                keys_in_ledger=set(df["account_id"].to_list()),
+                keys_in_ledger=set(df["source_account_key"].to_list()),
             )
         elif len(df) > 0:
             _link_bound_account(connection, connection.account_id, db)

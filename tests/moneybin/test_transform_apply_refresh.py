@@ -72,7 +72,7 @@ def _insert_plaid_account(
     db.execute(
         """
         INSERT INTO raw.plaid_accounts
-            (account_id, account_type, account_subtype, institution_name,
+            (source_account_key, account_type, account_subtype, institution_name,
              mask, source_file, source_type, source_origin,
              extracted_at, loaded_at)
         VALUES (?, ?, NULL, ?, ?, '/tmp/sync.json', 'plaid', ?,
@@ -363,7 +363,7 @@ def test_new_rates_convert_the_same_as_a_full_build(
     db.execute(
         """
         INSERT INTO raw.ofx_accounts
-            (account_id, account_type, source_file, extracted_at,
+            (source_account_key, account_type, source_file, extracted_at,
              source_type, source_origin)
         VALUES ('eur_account', 'CHECKING', 'eur.ofx', '2026-01-09 12:00:00',
                 'ofx', 'bank_a')
@@ -372,7 +372,7 @@ def test_new_rates_convert_the_same_as_a_full_build(
     db.execute(
         """
         INSERT INTO raw.ofx_balances
-            (account_id, statement_end_date, statement_end_source_date,
+            (source_account_key, statement_end_date, statement_end_source_date,
              ledger_balance, ledger_balance_date, ledger_balance_source_date,
              source_file, extracted_at, source_type, source_origin, currency_code)
         VALUES ('eur_account', '2026-01-09', '2026-01-09', 100.00, '2026-01-09',

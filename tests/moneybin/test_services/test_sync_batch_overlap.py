@@ -63,7 +63,7 @@ def _seed_current_transaction(db: Database) -> None:
     db.execute(
         """
         INSERT INTO raw.plaid_transactions
-            (transaction_id, account_id, amount, transaction_date,
+            (transaction_id, source_account_key, amount, transaction_date,
              source_file, source_origin)
         VALUES ('plaid-transaction-1', 'plaid-account-1', 99,
                 DATE '2026-09-01', 'newer-job', 'plaid-item-1')

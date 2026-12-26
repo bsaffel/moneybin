@@ -91,7 +91,7 @@ WITH guard_reasons AS (
         1
       FROM raw.plaid_investment_holdings AS h
       WHERE
-        h.account_id = t.source_account_key
+        h.source_account_key = t.source_account_key
         AND h.source_origin = t.source_origin
         AND h.security_id = t.source_security_key
     )

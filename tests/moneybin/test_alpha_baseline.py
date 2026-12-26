@@ -59,7 +59,7 @@ def _populate(db: Database) -> None:
     db.execute(
         """
         INSERT INTO raw.ofx_accounts
-            (account_id, account_type, institution_org, source_file, extracted_at,
+            (source_account_key, account_type, institution_org, source_file, extracted_at,
              source_type, source_origin)
         VALUES ('acct-1', 'CHECKING', 'Synthetic', 'a.qfx', CURRENT_TIMESTAMP, 'ofx', 'origin'),
                ('acct-2', 'SAVINGS', 'Synthetic', 'a.qfx', CURRENT_TIMESTAMP, 'ofx', 'origin'),
@@ -75,7 +75,7 @@ def _content(db: Database) -> list[tuple[object, ...]]:
             "ORDER BY 1"
         ).fetchall(),
         *db.execute(
-            "SELECT account_id, account_type, source_origin FROM raw.ofx_accounts "
+            "SELECT source_account_key, account_type, source_origin FROM raw.ofx_accounts "
             "ORDER BY 1"
         ).fetchall(),
     ]

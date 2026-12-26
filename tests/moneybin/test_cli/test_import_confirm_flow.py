@@ -1231,7 +1231,7 @@ class TestImportFilesConfirmFlow:
             assert "memo" not in fmt.field_mapping
         assert "State" in fmt.header_signature
         rows = db.conn.execute(
-            "SELECT account_id, status FROM raw.tabular_transactions"
+            "SELECT source_account_key, status FROM raw.tabular_transactions"
         ).fetchall()
         assert len(rows) == 1
         assert rows[0][1] == ("WA" if restored else None)

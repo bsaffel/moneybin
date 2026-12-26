@@ -196,7 +196,7 @@ def _seed_raw_ofx_account(db: Database, extracted_at: datetime, import_id: str) 
     db.conn.execute(
         """
         INSERT INTO raw.ofx_accounts
-        (account_id, source_file, extracted_at, loaded_at, import_id)
+        (source_account_key, source_file, extracted_at, loaded_at, import_id)
         VALUES ('ACC001', 'test.qfx', ?, ?, ?)
         """,
         [extracted_at, extracted_at, import_id],

@@ -51,7 +51,7 @@ def test_stg_ofx_transactions_translates_to_canonical_account_id(
     db.execute(
         """
         INSERT INTO raw.ofx_transactions
-            (source_transaction_id, account_id, transaction_type, date_posted,
+            (source_transaction_id, source_account_key, transaction_type, date_posted,
              date_posted_source_date,
              amount, source_file, extracted_at, loaded_at, import_id,
              source_type, source_origin)
@@ -103,7 +103,7 @@ def test_stg_tabular_transactions_translates_to_canonical_account_id(
     db.execute(
         """
         INSERT INTO raw.tabular_transactions
-            (transaction_id, account_id, transaction_date, amount, description,
+            (transaction_id, source_account_key, transaction_date, amount, description,
              source_file, source_type, source_origin, import_id, extracted_at, loaded_at)
         VALUES ('tab-txn-id-001', ?, '2024-01-15', -50.00, 'Test purchase',
                 '/tmp/test.csv', 'csv', 'test_bank_tab_txn',
@@ -153,7 +153,7 @@ def test_stg_plaid_transactions_translates_to_canonical_account_id(
     db.execute(
         """
         INSERT INTO raw.plaid_transactions
-            (transaction_id, account_id, transaction_date, amount, source_file,
+            (transaction_id, source_account_key, transaction_date, amount, source_file,
              source_type, source_origin, extracted_at, loaded_at)
         VALUES ('plaid-txn-id-001', ?, '2024-01-15', 25.00, 'sync_job_001',
                 'plaid', 'plaid-item-txn-001', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
@@ -251,7 +251,7 @@ def test_stg_ofx_balances_translates_to_canonical_account_id(
     db.execute(
         """
         INSERT INTO raw.ofx_balances
-            (account_id, statement_end_date, ledger_balance, ledger_balance_date,
+            (source_account_key, statement_end_date, ledger_balance, ledger_balance_date,
              statement_end_source_date, ledger_balance_source_date,
              source_file, extracted_at, loaded_at, import_id, source_type, source_origin)
         VALUES (?, '2024-01-31', 1000.00, '2024-01-31', DATE '2024-01-31', DATE '2024-01-31',

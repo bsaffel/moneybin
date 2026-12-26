@@ -18,7 +18,7 @@ from tests.moneybin.db_helpers import name_account
 
 _INSERT = (
     "INSERT INTO raw.tabular_transactions "
-    "(transaction_id, account_id, transaction_date, amount, "
+    "(transaction_id, source_account_key, transaction_date, amount, "
     "source_file, source_type, source_origin, import_id) "
     "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
 )
@@ -172,7 +172,7 @@ def test_has_non_synthetic_data_detects_plaid(db: Database) -> None:
     # Plaid rows are never generator-created — any row means real data.
     db.execute(
         "INSERT INTO raw.plaid_transactions "
-        "(transaction_id, account_id, transaction_date, amount, source_file, source_origin) "
+        "(transaction_id, source_account_key, transaction_date, amount, source_file, source_origin) "
         "VALUES (?, ?, ?, ?, ?, ?)",
         ["p1", "acct", "2025-01-01", "10.00", "sync_1", "item1"],
     )
