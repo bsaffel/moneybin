@@ -312,6 +312,28 @@ def test_a_low_answer_about_guarded_columns_is_refused(sql: str) -> None:
     assert _code(body) == _REQUIRED
 
 
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "DESCRIBE SELECT * FROM (PIVOT core.fct_transactions ON description USING count(*))",
+        "DESCRIBE (PIVOT core.fct_transactions ON description USING count(*))",
+        "DESCRIBE SELECT description FROM core.fct_transactions",
+    ],
+)
+def test_describing_a_query_returns_no_stored_value(sql: str) -> None:
+    """A pivot names its columns after stored values, so DESCRIBE would list them."""
+    body = _call(sql_query, sql)
+
+    assert _code(body) == error_codes.SQL_INVALID_QUERY
+    assert _CANARY not in repr(body)
+
+
+def test_describing_a_table_needs_no_consent() -> None:
+    body = _call(sql_query, "DESCRIBE core.fct_transactions")
+
+    assert "description" in [row["column_name"] for row in body["data"]]
+
+
 def test_a_query_over_low_columns_runs() -> None:
     body = _call(
         sql_query,

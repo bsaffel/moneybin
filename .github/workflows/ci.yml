@@ -269,6 +269,32 @@ jobs:
       - name: Install with Homebrew and run the real user path
         run: WORK_DIR="$RUNNER_TEMP/smoke" scripts/smoke_homebrew.sh dist
 
+  # The one-click bundle supports macOS on Apple silicon only, so it is proved
+  # there: unpacked outside the checkout, with an empty uv cache and home.
+  smoke-bundle:
+    name: One-click bundle smoke test (macOS)
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true' && github.event_name != 'schedule' && !inputs.record_durations
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Build the bundle
+        run: |
+          uv build --wheel --out-dir dist
+          uv run python scripts/build_mcpb.py --wheel dist/*.whl
+          unzip -q dist-mcpb/*.mcpb -d "$RUNNER_TEMP/bundle"
+          npx --yes @anthropic-ai/mcpb@2.1.2 validate "$RUNNER_TEMP/bundle/manifest.json"
+
+      - name: Install the bundle and use it
+        run: uv run python scripts/smoke_mcpb.py dist-mcpb/*.mcpb
+
   test-integration:
     name: Integration tests (shard ${{ matrix.group }})
     needs: [changes]

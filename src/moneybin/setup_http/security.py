@@ -13,6 +13,8 @@ from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import BaseRoute, Router
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from moneybin.setup_http.errors import error
+
 LaunchOutcome = Literal["completed", "cancelled", "expired", "blocked"]
 _BOOTSTRAP_SECONDS = 60
 _IDLE_SECONDS = 600
@@ -61,6 +63,7 @@ class SetupLaunch:
         self._cookie: str | None = None
         self._proof: str | None = None
         self._outcome: LaunchOutcome | None = None
+        self.on_close: Callable[[LaunchOutcome], None] | None = None
         self._workflows: set[asyncio.Task[None]] = set()
 
     @property
@@ -84,6 +87,8 @@ class SetupLaunch:
         for task in self._workflows:
             if task is not asyncio.current_task():
                 task.cancel()
+        if self.on_close is not None:
+            self.on_close(outcome)
 
     def app(self, routes: Sequence[BaseRoute]) -> ASGIApp:
         """Put every workflow handler behind the same admission checks."""
@@ -116,10 +121,16 @@ class SetupLaunch:
                     self._workflows.add(workflow)
                     workflow.add_done_callback(self._workflows.discard)
                 if workflow.cancelled() and status is None:
-                    await Response(status_code=410)(scope, receive, private_send)
+                    response = (
+                        error("expired")
+                        if scope["path"].startswith("/api/")
+                        else Response(status_code=410)
+                    )
+                    await response(scope, receive, private_send)
                 if (
                     self.outcome is None
                     and request.method not in ("GET", "HEAD")
+                    and not getattr(request.state, "replayed", False)
                     and status is not None
                     and 200 <= status < 300
                 ):
@@ -138,6 +149,7 @@ class SetupLaunch:
         self._deadline = min(self._absolute, self._clock() + _IDLE_SECONDS)
 
     def _admit(self, request: Request) -> Response | None:
+        api = request.scope["path"].startswith("/api/")
         headers = request.headers
         origins = headers.getlist("origin")
         read = request.method in ("GET", "HEAD")
@@ -146,9 +158,9 @@ class SetupLaunch:
             or ((origins or not read) and origins != [self._origin])
             or any(k == "forwarded" or k.startswith("x-forwarded-") for k in headers)
         ):
-            return Response(status_code=403)
+            return error("denied") if api else Response(status_code=403)
         if self.outcome is not None:
-            return Response(status_code=410)
+            return error("expired") if api else Response(status_code=410)
         path = request.scope["path"]
         if (
             path in ("/", "/bootstrap.js", "/bootstrap")
@@ -182,7 +194,9 @@ class SetupLaunch:
         if not _matches(cookies, self._cookie) or not _matches(
             headers.getlist("x-moneybin-proof"), self._proof
         ):
-            return Response(status_code=401)
+            return (
+                error("authentication_required") if api else Response(status_code=401)
+            )
         if request.method == "DELETE" and path == "/bootstrap":
             self.close("cancelled")
             response = Response(status_code=204)

@@ -673,7 +673,8 @@ def test_audit_coverage_flags_bypass_account_settings(db: Database) -> None:
     )
     result = DoctorService(db)._run_app_audit_coverage(AccountSettingsRepo)
     assert result.status == "fail"
-    assert "bypassA" in result.affected_ids
+    assert result.affected_ids == []
+    assert result.account_ids == ["bypassA"]
 
 
 def test_audit_coverage_passes_for_repo_mutated_balance_assertion(db: Database) -> None:
@@ -693,7 +694,8 @@ def test_audit_coverage_flags_bypass_balance_assertion(db: Database) -> None:
     )
     result = DoctorService(db)._run_app_audit_coverage(BalanceAssertionsRepo)
     assert result.status == "fail"
-    assert "bypassB|2026-05-01" in result.affected_ids
+    assert result.affected_ids == ["2026-05-01"]
+    assert result.account_ids == ["bypassB"]
 
 
 def test_audit_coverage_passes_for_repo_mutated_budget(db: Database) -> None:
@@ -755,7 +757,8 @@ def test_account_settings_account_fk_flags_orphan(db: Database) -> None:
     _upsert_settings(AccountSettingsRepo(db), "ghost_acct")
     result = run_row_check(db, "app_account_settings_account_fk")
     assert result.status == "fail"
-    assert result.affected_ids == ["ghost_acct"]
+    assert result.affected_ids == []
+    assert result.account_ids == ["ghost_acct"]
 
 
 def test_account_settings_account_fk_passes_when_resolved(db: Database) -> None:
@@ -793,7 +796,8 @@ def test_balance_assertions_account_fk_flags_orphan(db: Database) -> None:
     )
     result = run_row_check(db, "app_balance_assertions_account_fk")
     assert result.status == "fail"
-    assert result.affected_ids == ["ghost_acct"]
+    assert result.affected_ids == []
+    assert result.account_ids == ["ghost_acct"]
 
 
 def test_budgets_category_fk_flags_dangling_reference(db: Database) -> None:
