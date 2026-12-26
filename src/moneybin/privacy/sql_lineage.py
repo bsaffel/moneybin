@@ -1633,41 +1633,44 @@ def _typed_and_stored(
     """Whether ``proj`` returns typed text, and whether it reads anything stored.
 
     A column this cannot follow answers "stored", which leaves the projection
-    alone. So does any column inside a nested query.
+    alone.
     """
     inner = proj.unalias() if isinstance(proj, exp.Alias) else proj
     if _has_uncounted_opaque(inner):
         return False, True
     typed = _states_typed_text(inner, numbers=numbers)
     stored = False
-    nested = inner.find(exp.Select) is not None
+    subscopes: dict[int, Scope] = (
+        _subquery_scopes_by_select(scope)
+        if scope is not None and inner.find(exp.Select) is not None
+        else {}
+    )
     # The same walk the typed text takes, so a nested query's filter is no output.
     for col in (n for n in _value_nodes(inner) if isinstance(n, exp.Column)):
-        if nested:
-            stored = True
-            continue
+        # A scalar subquery's column reads that subquery's own sources.
+        col_scope = _scope_of_column(col, inner, scope, subscopes)
         # `scale * n` consumes a number `scale` names, as it does one written inline.
         col_numbers = numbers and not _under_arithmetic(col, inner)
-        if _reads_typed_values(col, scope, numbers=col_numbers):
+        if _reads_typed_values(col, col_scope, numbers=col_numbers):
             typed = True
             continue
-        source = _source_scope_of(col, scope)
-        if source is not None and _is_by_name(source.expression):
-            # A later branch can add a name the first does not carry.
-            source_typed, source_stored = _typed_and_stored_at(
-                source, 0, ctx, numbers=col_numbers, name=col.name
-            )
-            typed = typed or source_typed
-            stored = stored or source_stored
-            continue
-        indexes = _output_indexes(source, col.name) if source is not None else []
-        if source is None or not indexes:
+        source = _source_scope_of(col, col_scope)
+        if source is None:
             stored = True
             continue
-        for index in indexes:
-            source_typed, source_stored = _typed_and_stored_at(
-                source, index, ctx, numbers=col_numbers
-            )
+        if _aligns_by_name(source.expression):
+            # A later branch can add a name the first does not carry.
+            answers = [
+                _typed_and_stored_at(source, 0, ctx, numbers=col_numbers, name=col.name)
+            ]
+        else:
+            answers = [
+                _typed_and_stored_at(source, index, ctx, numbers=col_numbers)
+                for index in _output_indexes(source, col.name)
+            ]
+        if not answers:
+            stored = True
+        for source_typed, source_stored in answers:
             typed = typed or source_typed
             stored = stored or source_stored
     return typed, stored
@@ -1681,54 +1684,56 @@ def _merged(branches: Sequence[tuple[bool, bool]]) -> tuple[bool, bool]:
     return any(typed for typed, _ in branches), True
 
 
-def _set_operands(node: exp.Expr) -> list[exp.Expr]:
-    """The operands a set operation at the top of ``node`` draws values from."""
+def _unwrapped(node: exp.Expr) -> exp.Expr:
     while isinstance(node, (exp.Subquery, exp.Paren)):
         node = node.this
-    if not isinstance(node, exp.SetOperation):
-        return [node]
-    # EXCEPT returns its left side's values alone.
-    right = [] if isinstance(node, exp.Except) else _set_operands(node.right)
-    return _set_operands(node.left) + right
+    return node
 
 
-def _operand_names(operand: exp.Expr) -> list[str] | None:
-    """Output names of one set-operation operand, or None if this cannot read it."""
-    if isinstance(operand, exp.Values):
-        return _values_names(operand)
-    if isinstance(operand, exp.Select):
-        return [
-            proj.alias_or_name or f"?_{position}"
-            for position, proj in enumerate(operand.selects)
-        ]
-    return None
+def _aligns_by_name(node: exp.Expr) -> bool:
+    """True if ``node`` is itself a ``BY NAME`` set operation.
+
+    Asked of one node at a time: a positional parent of a ``BY NAME`` union still
+    merges its own branches by position.
+    """
+    node = _unwrapped(node)
+    return isinstance(node, exp.SetOperation) and bool(node.args.get("by_name"))
 
 
 def _output_names(node: exp.Expr) -> list[str] | None:
-    """Output names of ``node``: the first operand's, or every operand's BY NAME."""
-    operands = _set_operands(node)
-    if not _is_by_name(node):
-        return _operand_names(operands[0])
-    names: list[str] = []
-    for operand in operands:
-        found = _operand_names(operand)
-        if found is None:
-            return None
-        names += [n for n in found if n.lower() not in {m.lower() for m in names}]
-    return names
+    """Output names of ``node``, or None if this cannot read them.
 
-
-def _is_by_name(node: exp.Expr) -> bool:
-    """True if a set operation at the top of ``node`` aligns its branches by name."""
-    while isinstance(node, (exp.Subquery, exp.Paren)):
-        node = node.this
+    A set operation takes its left side's names, and under ``BY NAME`` adds the
+    names only its right side carries.
+    """
+    node = _unwrapped(node)
+    if isinstance(node, exp.Values):
+        return _values_names(node)
+    if isinstance(node, exp.Select):
+        return [
+            proj.alias_or_name or f"?_{position}"
+            for position, proj in enumerate(node.selects)
+        ]
     if not isinstance(node, exp.SetOperation):
-        return False
-    return (
-        bool(node.args.get("by_name"))
-        or _is_by_name(node.left)
-        or _is_by_name(node.right)
-    )
+        return None
+    names = _output_names(node.left)
+    if names is None or not node.args.get("by_name") or isinstance(node, exp.Except):
+        return names
+    added = _output_names(node.right)
+    if added is None:
+        return None
+    seen = {name.lower() for name in names}
+    return names + [name for name in added if name.lower() not in seen]
+
+
+def _position_of(names: Sequence[str] | None, name: str) -> int | None:
+    """Where ``name`` sits in ``names``: -1 if absent, None if this cannot say."""
+    if names is None:
+        return None
+    found = [i for i, known in enumerate(names) if known.lower() == name.lower()]
+    if not found:
+        return -1
+    return found[0] if len(found) == 1 else None
 
 
 def _typed_and_stored_at(
@@ -1739,21 +1744,31 @@ def _typed_and_stored_at(
     numbers: bool = True,
     name: str | None = None,
 ) -> tuple[bool, bool]:
-    """:func:`_typed_and_stored` for nested scope ``source``'s column at ``index``.
+    """:func:`_typed_and_stored` for nested scope ``source``'s output column.
 
-    ``name`` replaces ``index`` under a ``UNION BY NAME``, whose branches order
-    their columns as they like.
+    The column is ``index``, or ``name`` when a ``BY NAME`` parent asks. Each set
+    operation translates between the two for itself, since only it knows whether
+    its branches line up by position or by name.
     """
     if ctx.depth <= 0 or id(source) in ctx.seen:
         return False, True
     inner_ctx = replace(ctx, depth=ctx.depth - 1, seen=ctx.seen | {id(source)})
-    expression = source.expression
+    expression = _unwrapped(source.expression)
+    by_name = bool(source.union_scopes) and _aligns_by_name(expression)
+    if by_name and name is None:
+        names = _output_names(expression)
+        if names is None or index >= len(names):
+            return False, True
+        name = names[index]
+    elif not by_name and name is not None:
+        position = _position_of(_output_names(expression), name)
+        if position is None:
+            return False, True
+        if position < 0:
+            # This branch does not fill the column.
+            return False, False
+        index, name = position, None
     if source.union_scopes:
-        if name is None and _is_by_name(expression):
-            names = _output_names(expression)
-            if names is None or index >= len(names):
-                return False, True
-            name = names[index]
         # EXCEPT returns its left side's values alone.
         branches = (
             source.union_scopes[:1]
@@ -1765,25 +1780,8 @@ def _typed_and_stored_at(
             for branch in branches
         ])
     if isinstance(expression, exp.Values):
-        if name is not None:
-            names = _values_names(expression)
-            if names is None or names.count(name.lower()) != 1:
-                return False, True
-            index = names.index(name.lower())
         return _values_typed_only(expression, index, numbers=numbers), False
-    if not isinstance(expression, exp.Select):
-        return False, True
-    if name is not None:
-        named = [
-            position
-            for position, proj in enumerate(expression.selects)
-            if proj.alias_or_name.lower() == name.lower()
-        ]
-        if len(named) != 1:
-            # This branch does not fill the column, or this cannot say which does.
-            return False, bool(named)
-        index = named[0]
-    if index >= len(expression.selects):
+    if not isinstance(expression, exp.Select) or index >= len(expression.selects):
         return False, True
     return _typed_and_stored(
         expression.selects[index], source, inner_ctx, numbers=numbers
@@ -1798,6 +1796,7 @@ def typed_only_outputs(
     For a redacted export of a saved report, whose receipt withholds the SQL and
     the parameter values: a column that only repeats them would publish both.
     Branches merge by position, or by name under ``UNION BY NAME``, as SQL does.
+    Empty when the query cannot be read, which the caller must not take as clear.
     """
     ctx = _ResolveCtx(
         snapshot=snapshot,
@@ -1811,37 +1810,13 @@ def typed_only_outputs(
         root = build_scope(tree)
     except Exception as e:  # sqlglot raises untyped errors on exotic ASTs
         logger.debug(f"sql_lineage: scope analysis unavailable ({type(e).__name__})")
-        root = None
-    if root is None:
-        # No scope to follow a CTE through: answer for the projections as written.
-        selects = _union_select_branches(tree)
-        if not selects:
-            return []
-        flags = [
-            [_typed_and_stored(proj, None, ctx) for proj in select.selects]
-            for select in selects
-        ]
-        return [
-            (
-                proj.alias_or_name or f"?_{position}",
-                any(
-                    typed and not stored
-                    for typed, stored in (
-                        branch[position] for branch in flags if position < len(branch)
-                    )
-                ),
-            )
-            for position, proj in enumerate(selects[0].selects)
-        ]
-    names = _output_names(root.expression)
-    if names is None:
         return []
-    by_name = _is_by_name(root.expression)
+    names = _output_names(tree)
+    if root is None or names is None:
+        return []
     outputs: list[tuple[str, bool]] = []
     for position, name in enumerate(names):
-        typed, stored = _typed_and_stored_at(
-            root, position, ctx, name=name if by_name else None
-        )
+        typed, stored = _typed_and_stored_at(root, position, ctx)
         outputs.append((name, typed and not stored))
     return outputs
 

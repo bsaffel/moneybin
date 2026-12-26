@@ -92,6 +92,19 @@ _SNAPSHOT = snapshot_from_columns((
             "UNION ALL BY NAME SELECT 'label' AS b) AS s",
             [True],
         ),
+        # A positional union over a BY NAME one still merges by position.
+        (
+            "SELECT account_id AS a FROM core.dim_accounts "
+            "UNION ALL BY NAME SELECT account_id AS a FROM core.dim_accounts "
+            "UNION ALL SELECT 'private' AS b",
+            [True],
+        ),
+        # A scalar subquery's column is followed to its own source.
+        ("WITH t AS (SELECT 'private' AS x) SELECT (SELECT x FROM t) AS x", [True]),
+        (
+            "SELECT (SELECT v.x FROM (VALUES ($acct)) AS v(x)) AS x",
+            [True],
+        ),
         # A parenthesised left operand is still the first branch.
         (
             "(SELECT account_id AS x FROM core.dim_accounts "
@@ -125,6 +138,15 @@ _SNAPSHOT = snapshot_from_columns((
             [False],
         ),
         ("SELECT 1000.5 AS rate", [False]),
+        (
+            "SELECT (SELECT MAX(routing_number) FROM core.dim_accounts) AS x",
+            [False],
+        ),
+        (
+            "WITH t AS (SELECT routing_number AS x FROM core.dim_accounts) "
+            "SELECT (SELECT MAX(x) FROM t) AS x",
+            [False],
+        ),
         ("SELECT 100.0 AS scale", [False]),
         (
             "SELECT account_id AS x FROM core.dim_accounts EXCEPT SELECT 'private'",
