@@ -202,6 +202,7 @@ _SNAPSHOT = snapshot_from_columns((
         ),
         ("SELECT ARG_MAX($acct, account_id) AS x FROM core.dim_accounts", [True]),
         ("SELECT MIN_BY($acct, account_id) AS x FROM core.dim_accounts", [True]),
+        ("SELECT NULLIF($acct, account_id) AS x FROM core.dim_accounts", [True]),
         # A condition chooses a branch; it is not what the branch returns.
         (
             "SELECT CASE WHEN account_id IS NOT NULL THEN $acct ELSE $acct END AS x "
@@ -295,6 +296,7 @@ _SNAPSHOT = snapshot_from_columns((
             [False],
         ),
         ("SELECT 1000.5 AS rate", [False]),
+        ("SELECT NULLIF(routing_number, $acct) AS x FROM core.dim_accounts", [False]),
         ("SELECT ARG_MAX(routing_number, $acct) AS x FROM core.dim_accounts", [False]),
         (
             "SELECT FIRST(routing_number ORDER BY $acct) AS x FROM core.dim_accounts",

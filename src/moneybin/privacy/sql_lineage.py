@@ -1564,8 +1564,8 @@ def _value_nodes(inner: exp.Expr) -> list[exp.Expr]:
             continue
         if isinstance(node, exp.Select):
             stack.extend(node.selects)
-        elif isinstance(node, (exp.ArgMax, exp.ArgMin)):
-            # The second argument ranks rows; the first is what comes back.
+        elif isinstance(node, (exp.ArgMax, exp.ArgMin, exp.Nullif)):
+            # The second argument ranks or tests; the first is what comes back.
             stack.append(node.this)
         elif isinstance(node, (exp.Window, exp.Filter, exp.Order)):
             # The partition, order and filter choose rows; only the function's
