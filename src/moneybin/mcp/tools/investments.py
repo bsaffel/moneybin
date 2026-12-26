@@ -17,6 +17,7 @@ envelope. Security link decisions are read through ``reviews`` and made through
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date as _date
 from decimal import Decimal
 from typing import Annotated, Any, Literal, cast
@@ -30,7 +31,6 @@ from moneybin.errors import UserError
 from moneybin.mcp._registration import register
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.privacy.payloads.investments import (
-    InvestmentEventsPayload,
     InvestmentGainsPayload,
     InvestmentHoldingsPayload,
     InvestmentLotSelectionEntry,
@@ -38,7 +38,6 @@ from moneybin.privacy.payloads.investments import (
     InvestmentLotsSelectPayload,
     InvestmentRecordPayload,
     InvestmentsCoarsePayload,
-    InvestmentSecuritiesPayload,
     InvestmentSecuritySetPayload,
     InvestmentsEventsView,
     InvestmentsGainsView,
@@ -201,10 +200,7 @@ def investments_record(
         )
 
     return build_envelope(
-        data=InvestmentRecordPayload(
-            investment_transaction_ids=result.investment_transaction_ids,
-            error_details=result.error_details,
-        ),
+        data=result,
         actions=[
             "Use investments to view recorded events",
             "Use investments(view='holdings') to see updated positions",
@@ -578,13 +574,12 @@ def investments(
         # catalog rather than a figure computed from them, and leave it None.
         degraded_reason: str | None = None
         if view == "events":
-            result = service.list_events(
+            all_rows = service.list_events(
                 account_ref=account_id,
                 security_ref=security_id,
                 date_from=start,
                 date_to=end,
             )
-            all_rows = InvestmentEventsPayload.from_result(result)
         elif view == "holdings":
             holdings_result = service.holdings(
                 account_ref=account_id,
@@ -610,17 +605,12 @@ def investments(
             degraded_reason = gains_result.degraded_reason
             all_rows = InvestmentGainsPayload.from_result(gains_result)
         else:
-            result = service.list_securities()
-            all_rows = InvestmentSecuritiesPayload.from_result(result)
-            filtered_rows = (
-                [row for row in all_rows.rows if row.security_id == security_id]
-                if security_id is not None
-                else all_rows.rows
-            )
-            all_rows = InvestmentSecuritiesPayload(
-                rows=filtered_rows,
-                warnings=all_rows.warnings,
-            )
+            all_rows = service.list_securities()
+            if security_id is not None:
+                all_rows = replace(
+                    all_rows,
+                    rows=[r for r in all_rows.rows if r.security_id == security_id],
+                )
         page, next_cursor, total_count = paginate_keyset_from_tail(
             cast(list[Any], all_rows.rows),
             limit=limit,

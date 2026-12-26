@@ -45,11 +45,9 @@ from moneybin.cli.utils import (
 )
 from moneybin.database import get_database
 from moneybin.privacy.payloads.investments import (
-    InvestmentFailedSourceEntry,
     InvestmentPriceMarkPayload,
     InvestmentPricePullPayload,
     InvestmentPricesPayload,
-    InvestmentUnpricedEntry,
 )
 from moneybin.protocol.envelope import build_envelope
 
@@ -202,14 +200,8 @@ def investments_prices_pull(
         observations=result.observations,
         securities_priced=result.securities_priced,
         queued_for_review=result.queued_for_review,
-        unpriced=[
-            InvestmentUnpricedEntry(security_id=u.security_id, reason=u.reason)
-            for u in result.unpriced
-        ],
-        failed_sources=[
-            InvestmentFailedSourceEntry(source_type=f.source_type, message=f.message)
-            for f in result.failed_sources
-        ],
+        unpriced=list(result.unpriced),
+        failed_sources=list(result.failed_sources),
         refreshed=bool(refreshed and refreshed.applied),
         refresh_error=refreshed.error if refreshed else None,
         **refresh_steps_fields(steps),
@@ -485,7 +477,7 @@ def investments_prices_list(
             )
 
     render_or_json(
-        build_envelope(data=InvestmentPricesPayload.from_result(result)),
+        build_envelope(data=result),
         output,
         cli_actor="investments_prices_list",
     )
