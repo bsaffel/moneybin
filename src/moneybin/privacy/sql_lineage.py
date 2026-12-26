@@ -1578,7 +1578,7 @@ def _value_nodes(inner: exp.Expr) -> list[exp.Expr]:
         elif (
             isinstance(node, exp.ConcatWs)
             and len(node.expressions) == 2
-            and not node.expressions[1].find(exp.Columns, exp.Star, exp.Null)
+            and not isinstance(node.expressions[1], (exp.Columns, exp.Star, exp.Null))
         ):
             # One value takes no separator, so the separator never comes back.
             # A COLUMNS or star can expand to several, and NULL stands for one.
