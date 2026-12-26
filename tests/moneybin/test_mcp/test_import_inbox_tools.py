@@ -15,13 +15,13 @@ from moneybin.mcp.tools.import_inbox import (
     import_inbox_sync,
 )
 from moneybin.privacy.redaction import redact_typed
-from moneybin.services.inbox_service import (
-    InboxSyncResult,
-)
+from moneybin.services.import_request import ImportRequest
+from moneybin.services.inbox_service import InboxStop, InboxSyncResult
 from tests.moneybin.db_helpers import (
     create_core_tables,
     derive_is_categorizable,
 )
+from tests.moneybin.import_stops import import_stop
 
 
 @pytest.fixture
@@ -79,9 +79,16 @@ class TestImportInboxSync:
                     "moved_to": "pending/2026-05/statement.csv",
                 }
             ],
+            stops={
+                "statement.csv": InboxStop(
+                    Path("pending/2026-05/statement.csv"),
+                    import_stop("account_confirmation"),
+                    ImportRequest(),
+                )
+            },
         )
         envelope = await import_inbox_sync()
-        assert any("inbox/<account-slug>" in a for a in envelope.actions)
+        assert any("inbox/<account>/" in a for a in envelope.actions)
         # account_confirmation pairs --accept (ratifies the settled mapping) with
         # --account-binding; it never offers a standalone --mapping override.
         assert any(
@@ -253,11 +260,11 @@ class TestImportInboxSync:
         assert not any("categorize_assist" in a for a in envelope.actions)
 
 
-async def test_sign_pending_asks_once_and_never_offers_accept(
+async def test_sign_pending_asks_once(
     patch_service: MagicMock,
 ) -> None:
     """One block per question, with its count and an explicit direction."""
-    patch_service.root = Path("/inbox-root")
+    stop = import_stop("sign_convention", channel="pdf", layout_key="layout-a")
     patch_service.sync.return_value = InboxSyncResult(
         pending=[
             {
@@ -274,12 +281,17 @@ async def test_sign_pending_asks_once_and_never_offers_accept(
             }
             for i in range(2)
         ],
+        stops={
+            f"card-{i}.pdf": InboxStop(
+                Path(f"/inbox-root/pending/2026-05/card-{i}.pdf"), stop, ImportRequest()
+            )
+            for i in range(2)
+        },
     )
 
     envelope = await import_inbox_sync()
 
     text = "\n".join(envelope.actions)
-    assert "--accept" not in text
     assert text.count("--sign negative_is_expense") == 1
     assert text.count("2 files are waiting on this same question") == 1
     assert "/inbox-root/pending/2026-05/card-0.pdf" in text

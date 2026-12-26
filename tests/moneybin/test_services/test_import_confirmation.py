@@ -18,31 +18,13 @@ from moneybin.services.import_confirmation import (
     ProposedMapping,
     Resolved,
     SignConventionProposal,
-    TabularReadOptions,
     confirmation_payload_dict,
     disputed_row_fields,
     group_sign_questions,
-    header_position_ambiguous_recovery,
     resolve_or_confirm,
     stamp_files_waiting,
-    unreadable_date_recovery,
     validate_partial_mapping,
 )
-
-
-def test_structural_recovery_commands_preserve_optional_omissions() -> None:
-    from moneybin.services.import_confirmation import (
-        header_position_ambiguous_recovery,
-        unreadable_date_recovery,
-    )
-
-    omitted = frozenset({"status", "memo"})
-    messages = [
-        header_position_ambiguous_recovery("example.csv", omitted_fields=omitted),
-        unreadable_date_recovery("example.csv", omitted_fields=omitted),
-    ]
-    for message in messages:
-        assert "--omit-field memo --omit-field status" in message
 
 
 def _account_proposal_dict() -> AccountProposalDict:
@@ -1047,124 +1029,6 @@ class TestCoerceNumberFormat:
             )
             == "european"
         )
-
-
-class TestUnreadableDateRecovery:
-    """The recovery text four surfaces print verbatim."""
-
-    def test_a_path_with_spaces_stays_runnable(self) -> None:
-        """A prescribed command the user cannot paste is not a recovery.
-
-        Bank exports land in directories like "Bank Exports/" often enough
-        that an unquoted path breaks the hint exactly when it is needed. The
-        CLI already shlex-quotes every other suggested command.
-        """
-        message = unreadable_date_recovery("/home/me/Bank Exports/jan stmt.csv")
-        assert "'/home/me/Bank Exports/jan stmt.csv'" in message
-        # The bare, unquoted form must not appear anywhere in the message.
-        assert "files /home/me/Bank Exports/jan stmt.csv" not in message
-
-    def test_both_recoveries_are_named(self) -> None:
-        """Either cause can be the real one, so neither may be dropped."""
-        message = unreadable_date_recovery("/data/plain.csv")
-        assert "--mapping transaction_date=" in message
-        assert "--date-format" in message
-
-    def test_the_other_five_read_options_ride_along(self) -> None:
-        """Every option but the failed one rides along.
-
-        `--format`/`--number-format`/`--sheet`/`--delimiter`/`--encoding`
-        appear on both the preview hint and the `import files` retry — but
-        never a `--date-format`, since that is the value that just failed
-        and the retry already carries its own `<strptime>` placeholder.
-        """
-        message = unreadable_date_recovery(
-            "/data/plain.csv",
-            read_options=TabularReadOptions(
-                format_name="chase_credit",
-                number_format="european",
-                sheet="Transactions",
-                delimiter=";",
-                encoding="latin-1",
-            ),
-        )
-        preview_clause, files_clause = message.split("import files", 1)
-        assert "--format chase_credit" in preview_clause
-        assert "--sheet Transactions" in preview_clause
-        assert "--delimiter ';'" in preview_clause or "--delimiter ;" in preview_clause
-        assert "--encoding latin-1" in preview_clause
-        assert "--number-format european" in preview_clause
-        assert "--format chase_credit" in files_clause
-        assert "--number-format european" in files_clause
-        assert "--sheet Transactions" in files_clause
-        assert "--encoding latin-1" in files_clause
-        assert "--date-format <strptime>" in files_clause
-        # The failing date-format value itself must never be echoed back as a
-        # concrete override — only the placeholder.
-        assert message.count("--date-format") == 1
-
-    def test_the_failed_date_format_is_dropped_from_the_retry(self) -> None:
-        """A caller's own `date_format` must not reach the printed retry.
-
-        The value object carries every read option, this one included, so
-        dropping it is an explicit step rather than a shape the type
-        prevents. A retry that repeated it would re-run with the format
-        that just failed, and click takes the last `--date-format` wins.
-        """
-        message = unreadable_date_recovery(
-            "/data/plain.csv",
-            read_options=TabularReadOptions(
-                date_format="%Y%m%d",
-                encoding="latin-1",
-            ),
-        )
-        assert "%Y%m%d" not in message
-        assert "--date-format <strptime>" in message
-        assert message.count("--date-format") == 1
-        assert "--encoding latin-1" in message
-
-
-class TestHeaderPositionAmbiguousRecovery:
-    """The recovery text for a row before the detected header."""
-
-    def test_both_recovery_commands_are_named(self) -> None:
-        message = header_position_ambiguous_recovery("/data/plain.csv")
-        assert "import files" in message
-        assert "import confirm" in message
-        assert "--confirm" in message
-        assert "--accept" in message
-
-    def test_set_read_options_appear_on_both_commands(self) -> None:
-        message = header_position_ambiguous_recovery(
-            "/data/plain.csv",
-            read_options=TabularReadOptions(
-                format_name="chase_credit",
-                date_format="%Y%m%d",
-                number_format="european",
-                sheet="Transactions",
-                delimiter=";",
-                encoding="latin-1",
-            ),
-        )
-        files_clause, confirm_clause = message.split("import confirm", 1)
-        for clause in (files_clause, confirm_clause):
-            assert "--format chase_credit" in clause
-            assert "--date-format %Y%m%d" in clause
-            assert "--number-format european" in clause
-            assert "--sheet Transactions" in clause
-            assert "--encoding latin-1" in clause
-
-    def test_unset_options_add_nothing(self) -> None:
-        message = header_position_ambiguous_recovery("/data/plain.csv")
-        for flag in (
-            "--format",
-            "--date-format",
-            "--number-format",
-            "--sheet",
-            "--delimiter",
-            "--encoding",
-        ):
-            assert flag not in message
 
 
 def test_import_confirmation_required_error_carries_outcome() -> None:

@@ -376,6 +376,13 @@ def group_sign_questions(
     return list(groups.values())
 
 
+def repeated_sign_questions(
+    payloads: Sequence[Mapping[str, object] | None],
+) -> set[int]:
+    """Indexes asking a sign question an earlier file already asks."""
+    return {index for group in group_sign_questions(payloads) for index in group[1:]}
+
+
 def stamp_files_waiting(payloads: Sequence[dict[str, object] | None]) -> None:
     """Record on each sign question how many of these files are waiting on it."""
     for group in group_sign_questions(payloads):
@@ -553,74 +560,6 @@ class TabularReadOptions:
             args.append("--force")
         return args
 
-    def cli_fragment(self) -> str:
-        """``cli_args``, shlex-joined with one leading space, or ``""`` when empty."""
-        import shlex
-
-        args = self.cli_args()
-        return f" {shlex.join(args)}" if args else ""
-
-
-def tabular_omission_fragment(omitted_fields: frozenset[str]) -> str:
-    """Serialize optional omissions on every applicable explicit retry."""
-    import shlex
-
-    args = [
-        part for field in sorted(omitted_fields) for part in ("--omit-field", field)
-    ]
-    return f" {shlex.join(args)}" if args else ""
-
-
-def unreadable_date_recovery(
-    file_path: str,
-    *,
-    read_options: TabularReadOptions | None = None,
-    omitted_fields: frozenset[str] = frozenset(),
-) -> str:
-    """Name both recoveries for a date column nothing could parse.
-
-    Lives here, beside the reason it answers, because four surfaces need the
-    identical sentence — the CLI's three confirmation handlers and the inbox
-    sidecar. It must name *both*, because `unreadable_date` covers two
-    different mistakes. The detector may have read the right column and carry
-    no candidate for its format, which only `--date-format` fixes. Or a status
-    column ("Pending"/"Cleared") claimed the date alias while the real dates
-    sit in an unmapped column — there `map_columns` re-runs detection against
-    whatever an override names, so a plain column correction recovers the file
-    and `--date-format` aimed at the wrong column would just be refused again.
-    Mirrors the MCP hint in import_tools.py; keep the two in step.
-
-    The other five read options ride along on the ``import files`` retry, but
-    never the caller-supplied ``date_format`` — that is the value that just
-    failed, and the printed command already carries its own ``<strptime>``
-    placeholder for it.
-    """
-    import shlex
-
-    opts = read_options or TabularReadOptions()
-    # Quoted like every other suggested command in the CLI: a bank export
-    # lands in "Bank Exports/" often enough that an unquoted path makes the
-    # prescribed recovery uncopyable exactly when the user needs it.
-    quoted = shlex.quote(file_path)
-    # Neither printed command repeats the format that just failed — the
-    # preview would re-read the file with it, and the retry carries its own
-    # <strptime> placeholder in its place.
-    retry = replace(opts, date_format=None)
-    omission_str = tabular_omission_fragment(omitted_fields)
-    read_args_str = retry.cli_fragment() + omission_str
-    preview_args_str = retry.for_preview().cli_fragment() + omission_str
-    return (
-        "No date format could be read from the mapped date column. If the "
-        "wrong column is mapped — a status column can claim the date alias "
-        "while the real dates sit in an unmapped one — re-run with `--mapping "
-        "transaction_date=<source_column>`, which re-runs detection against "
-        f"that column; `moneybin import preview {quoted}{preview_args_str}` "
-        "names the file's columns. If the mapped column is right and its "
-        "format is simply unrecognized, no mapping can change that: re-run "
-        f"`moneybin import files {quoted} --confirm --date-format "
-        f"<strptime>{read_args_str}`."
-    )
-
 
 def classify_unconfirmable_plan(
     *,
@@ -682,120 +621,6 @@ def classify_unconfirmable_plan(
     if date_format is None and "transaction_date" in field_mapping:
         return "unreadable_date"
     return "unknown_layout"
-
-
-def header_position_ambiguous_recovery(
-    file_path: str,
-    *,
-    read_options: TabularReadOptions | None = None,
-    omitted_fields: frozenset[str] = frozenset(),
-) -> str:
-    """The dismissible recovery for an ambiguous auto-detected header, CLI.
-
-    `--confirm` (or `import confirm ... --accept`) ratifies
-    the detected header position and the import proceeds. Names the other
-    honest option too — if the row above the header is a real transaction,
-    not a balance summary, the fix is in the source file, and no flag
-    changes that.
-
-    Deliberately row-free: this text can reach the log pipeline
-    (`log_to_file` defaults to True), so the disputed row's own content
-    never belongs here. A caller showing the evidence renders it separately
-    — the CLI via `echo_disputed_rows` (stderr only), MCP via
-    `data.header_position_ambiguous_rows`.
-    """
-    import shlex
-
-    quoted = shlex.quote(file_path)
-    read_args_str = (
-        read_options or TabularReadOptions()
-    ).cli_fragment() + tabular_omission_fragment(omitted_fields)
-    return (
-        "A row before the detected header also reads as a transaction. If "
-        "it is a balance summary or similar preamble, the detected header is "
-        "correct — re-run with `moneybin import files "
-        f"{quoted} --confirm{read_args_str}` (or `import confirm {quoted} "
-        f"--accept{read_args_str}`) to "
-        "proceed. If it is a real transaction, correct the source file "
-        "before importing — MoneyBin will otherwise treat it as skipped "
-        "preamble."
-    )
-
-
-def header_position_ambiguous_recovery_mcp() -> str:
-    """The dismissible recovery for an ambiguous auto-detected header, MCP.
-
-    Confirming the SAME preview ratifies the detected header position.
-    The disputed row's own content lives in `data.header_position_ambiguous_
-    rows` rather than inlined here — the same reason `data.sample_
-    values` isn't inlined into this text either.
-    """
-    return (
-        "A row before the detected header also reads as a transaction — see "
-        "data.header_position_ambiguous_rows for the disputed row(s). If it "
-        "is a balance summary or similar preamble, the detected header is "
-        "correct — call import_confirm(preview_id=...) to proceed. If it is "
-        "a real transaction, correct the source file and preview it again."
-    )
-
-
-def header_position_ambiguous_recovery_sidecar(file_path: str) -> str:
-    """The dismissible recovery for header_position_ambiguous, inbox lifecycle.
-
-    UNLIKE `header_position_ambiguous_recovery` (CLI direct import), this
-    deliberately omits `import files ... --confirm`: that command never
-    calls `archive_confirmed_file`, so recommending it for a file the inbox
-    already moved to `pending/` would complete the import while leaving the
-    source and its sidecar there — the next inbox sync reprocesses a
-    finished item and duplicates every transaction it just loaded. `import
-    confirm --accept` both ratifies and archives, and needs no second
-    command mentioned. Both `inbox_service.py` (the persisted sidecar) and
-    `import_inbox.py` (the drain's own summary) call this one function.
-
-    This returned STRING stays row-free, like the CLI variant — it can reach
-    the log pipeline, so it names `import preview` rather than inlining the
-    disputed row. The STRUCTURED sidecar YAML is a different surface: it now
-    persists the same allowlisted `header_position_ambiguous_rows` projection
-    `samples` already carries, so `import confirm --accept` has evidence to
-    show even when nobody ran `import preview` first.
-    """
-    import shlex
-
-    quoted = shlex.quote(file_path)
-    return (
-        f"moneybin import confirm {quoted} --accept (ratifies the detected "
-        "header position and archives this file); "
-        f"moneybin import preview {quoted} shows the disputed row first"
-    )
-
-
-def unreadable_date_recovery_mcp(
-    file_path: str, *, omitted_fields: frozenset[str] = frozenset()
-) -> str:
-    """The same two recoveries as above, in MCP's idiom.
-
-    Kept adjacent to the CLI wording on purpose: this claim has drifted three
-    times across the surfaces that print it, each time by fixing one copy and
-    leaving a sibling asserting the opposite. The *substance* — remap the
-    column, or supply a format, and never claim one is impossible — is what
-    must stay identical; only the command names differ. MCP exposes no
-    date-format parameter, so that branch names the CLI.
-    """
-    omission_input = (
-        f", omit_fields={sorted(omitted_fields)!r}" if omitted_fields else ""
-    )
-    return (
-        "This mapping is not confirmable as staged: no date format could "
-        "be read from the mapped date column. If the wrong column is "
-        f"mapped, use import_preview(file_path={file_path!r}, "
-        "mapping={'transaction_date': '<source_column>'}"
-        f"{omission_input}); "
-        "data.sample_values and data.unmapped_columns name the file's "
-        "columns. If the column is right and its format is simply "
-        "unrecognized, no mapping correction can change that — import "
-        "it with `moneybin import files <file> --confirm --date-format "
-        f"<strptime>{tabular_omission_fragment(omitted_fields)}`."
-    )
 
 
 class ImportConfirmationRequiredError(Exception):
