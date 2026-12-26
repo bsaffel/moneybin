@@ -138,6 +138,9 @@ class SignConventionProposal:
     #: the sample. None when the channel has no parsed amounts to count.
     positive_row_count: int | None = None
     negative_row_count: int | None = None
+    #: ``fingerprint.layout_key`` of a PDF layout that could be saved. None means
+    #: the question never groups with another file's.
+    layout_key: str | None = None
 
 
 #: What each sign convention does to the ledger, in the user's terms. Lives here
@@ -375,6 +378,52 @@ def disputed_row_fields(
     ]
 
 
+def group_sign_questions(
+    payloads: Sequence[Mapping[str, object] | None],
+) -> list[list[int]]:
+    """Indexes of the sign-convention questions, one list per distinct question.
+
+    Takes confirmation payload dicts, or inbox entries carrying the same keys.
+    Files share a question only when the layout and both conventions match; a
+    payload with no ``layout_key`` stands alone. Other reasons are left out.
+    """
+    groups: dict[object, list[int]] = {}
+    for index, payload in enumerate(payloads):
+        if payload is None or payload.get("reason") != "sign_convention":
+            continue
+        key = payload.get("layout_key")
+        question = (
+            index
+            if key is None
+            else (
+                key,
+                payload.get("sign_convention"),
+                payload.get("sign_prior_convention"),
+            )
+        )
+        groups.setdefault(question, []).append(index)
+    return list(groups.values())
+
+
+def stamp_files_waiting(payloads: Sequence[dict[str, object] | None]) -> None:
+    """Record on each sign question how many of these files are waiting on it."""
+    for group in group_sign_questions(payloads):
+        for index in group:
+            payload = payloads[index]
+            if payload is not None:
+                payload["files_waiting"] = len(group)
+
+
+def files_waiting_sentence(count: object) -> str:
+    """The count a grouped question states; empty for a file asking alone."""
+    if not isinstance(count, int) or count < 2:
+        return ""
+    return (
+        f"{count} files are waiting on this same question (same statement layout). "
+        "Answering loads only the file the command names."
+    )
+
+
 def confirmation_payload_dict(outcome: ConfirmationRequired) -> dict[str, object]:
     """Serialize a ConfirmationRequired to the transport-neutral payload dict.
 
@@ -388,7 +437,7 @@ def confirmation_payload_dict(outcome: ConfirmationRequired) -> dict[str, object
     routing reason, request kind) from an ``AIAssistanceRequired`` proposal;
     ``sign_convention``/``sign_prior_convention``/
     ``sign_evidence``/``sign_sample_rows``/``sign_positive_row_count``/
-    ``sign_negative_row_count`` from a ``SignConventionProposal``;
+    ``sign_negative_row_count``/``layout_key`` from a ``SignConventionProposal``;
     the unused fields are empty/None for the channel.
 
     Every surface that renders a sign decision — the CLI prompt and recovery
@@ -410,6 +459,7 @@ def confirmation_payload_dict(outcome: ConfirmationRequired) -> dict[str, object
     sign_positive_row_count: int | None = None
     sign_negative_row_count: int | None = None
     ai_assistance: dict[str, str] | None = None
+    layout_key: str | None = None
     if isinstance(proposed, ProposedMapping):
         proposed_mapping = dict(proposed.field_mapping)
         unmapped = list(proposed.unmapped_columns)
@@ -420,6 +470,7 @@ def confirmation_payload_dict(outcome: ConfirmationRequired) -> dict[str, object
         sign_sample_rows = [dict(r) for r in proposed.sample_rows]
         sign_positive_row_count = proposed.positive_row_count
         sign_negative_row_count = proposed.negative_row_count
+        layout_key = proposed.layout_key
     elif isinstance(proposed, AIAssistanceRequired):
         ai_assistance = {
             "file_sha256": proposed.file_sha256,
@@ -447,6 +498,9 @@ def confirmation_payload_dict(outcome: ConfirmationRequired) -> dict[str, object
         "sign_sample_rows": sign_sample_rows,
         "sign_positive_row_count": sign_positive_row_count,
         "sign_negative_row_count": sign_negative_row_count,
+        "layout_key": layout_key,
+        # Only a batch knows more; stamp_files_waiting raises it.
+        "files_waiting": 1,
         "account_proposals": list(outcome.account_proposals),
         # Allowlisted to date/amount/description cells only: this dict feeds
         # both the CLI recovery renderer and MCP's confirmation_required

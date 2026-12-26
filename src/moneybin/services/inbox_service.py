@@ -495,6 +495,7 @@ class InboxService:
                         item, importer=importer, year_month=ym, result=result
                     ):
                         any_transformable = True
+                self._record_files_waiting(result.pending)
                 # Mirror ImportService.import_files: skip the refresh when
                 # nothing transformable landed.
                 if refresh and any_transformable:
@@ -509,6 +510,33 @@ class InboxService:
         except InboxBusyError:
             INBOX_SYNC_TOTAL.labels(outcome="skipped").inc()
             return InboxSyncResult(skipped=[{"reason": "inbox_busy"}])
+
+    def _record_files_waiting(self, pending: list[dict[str, object]]) -> None:
+        """Count each sign question's files, in the entries and their sidecars."""
+        from moneybin.services.import_confirmation import (
+            files_waiting_sentence,
+            stamp_files_waiting,
+        )
+
+        stamp_files_waiting(pending)
+        for entry in pending:
+            if "files_waiting" not in entry or "sidecar" not in entry:
+                continue
+            sidecar = self.root / str(entry["sidecar"])
+            try:
+                payload = yaml.safe_load(sidecar.read_text())
+                payload["layout_key"] = entry["layout_key"]
+                payload["files_waiting"] = entry["files_waiting"]
+                if question := files_waiting_sentence(entry["files_waiting"]):
+                    payload["question"] = question
+                sidecar.write_text(yaml.safe_dump(payload, sort_keys=False))
+            except (OSError, yaml.YAMLError) as e:
+                # The files have already moved; the drain must still report them.
+                # Type only: a YAML error message quotes the file.
+                logger.warning(
+                    f"Could not record the waiting-file count on a pending "
+                    f"sidecar: {type(e).__name__}"
+                )
 
     def _sync_one(
         self,
@@ -931,6 +959,16 @@ class InboxService:
         # it every surface rendering these entries has to re-derive the file
         # type from a name, and would get a .pdf holding OFX text wrong.
         entry["channel"] = outcome_obj.channel
+        if outcome_obj.reason == "sign_convention":
+            proposal = outcome_obj.proposed
+            entry["sign_convention"] = sign_convention
+            entry["sign_prior_convention"] = sign_prior_convention
+            entry["layout_key"] = (
+                proposal.layout_key
+                if isinstance(proposal, SignConventionProposal)
+                else None
+            )
+            entry["files_waiting"] = 1  # sync() raises it once every file is known
         # The live drain summary AND the persisted sidecar now carry the same
         # allowlisted projection (date/amount/description cells only, via the
         # PROPOSED mapping — the only one that exists at this first-contact
