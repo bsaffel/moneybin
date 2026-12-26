@@ -1586,6 +1586,13 @@ def _value_nodes(inner: exp.Expr) -> list[exp.Expr]:
             # One value takes no separator, so the separator never comes back.
             # A COLUMNS or star can expand to several, and NULL stands for one.
             stack.append(node.expressions[1])
+        elif isinstance(node, (exp.Translate, exp.Overlay)):
+            # The characters to find and the position to place at choose what
+            # changes; the text and what replaces it come back.
+            stack.append(node.this)
+            key = "to" if isinstance(node, exp.Translate) else "expression"
+            if node.args.get(key) is not None:
+                stack.append(cast(exp.Expr, node.args[key]))
         elif isinstance(node, (exp.Lead, exp.Lag)):
             # The offset picks a row; the value and the default come back.
             stack.append(node.this)

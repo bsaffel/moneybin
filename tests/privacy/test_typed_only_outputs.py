@@ -203,6 +203,12 @@ _SNAPSHOT = snapshot_from_columns((
         ("SELECT ARG_MAX($acct, account_id) AS x FROM core.dim_accounts", [True]),
         ("SELECT MIN_BY($acct, account_id) AS x FROM core.dim_accounts", [True]),
         ("SELECT NULLIF($acct, account_id) AS x FROM core.dim_accounts", [True]),
+        ("SELECT TRANSLATE($acct, account_id, '') AS x FROM core.dim_accounts", [True]),
+        (
+            "SELECT OVERLAY($acct PLACING '' FROM LENGTH(account_id) * 0 + 8) AS x "
+            "FROM core.dim_accounts",
+            [True],
+        ),
         (
             "WITH t AS (SELECT $acct AS p, account_id AS a FROM core.dim_accounts) "
             "SELECT FORMAT('{1}', a, p) AS x FROM t",
@@ -460,6 +466,10 @@ _SNAPSHOT = snapshot_from_columns((
             [False],
         ),
         ("SELECT 1000.5 AS rate", [False]),
+        (
+            "SELECT TRANSLATE($acct, 'a', routing_number) AS x FROM core.dim_accounts",
+            [False],
+        ),
         (
             "SELECT STRFTIME(CAST(amount AS DATE), '%Y-%m') AS x "
             "FROM core.fct_transactions",
