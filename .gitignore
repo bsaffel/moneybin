@@ -5,6 +5,7 @@ __pycache__/
 *.so
 build/
 dist/
+dist-mcpb/
 *.egg-info/
 *.egg
 .ruff_cache/
