@@ -1658,16 +1658,14 @@ def _typed_and_stored(
         if source is None:
             stored = True
             continue
-        if _aligns_by_name(source.expression):
-            # A later branch can add a name the first does not carry.
-            answers = [
-                _typed_and_stored_at(source, 0, ctx, numbers=col_numbers, name=col.name)
-            ]
-        else:
-            answers = [
-                _typed_and_stored_at(source, index, ctx, numbers=col_numbers)
-                for index in _output_indexes(source, col.name)
-            ]
+        # Every position carrying the name, read as the set operation itself
+        # names them: a later BY NAME branch can add one the first lacks.
+        names = _output_names(source.expression) or []
+        answers = [
+            _typed_and_stored_at(source, index, ctx, numbers=col_numbers)
+            for index, name in enumerate(names)
+            if name.lower() == col.name.lower()
+        ]
         if not answers:
             stored = True
         for source_typed, source_stored in answers:

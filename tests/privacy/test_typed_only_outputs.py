@@ -105,6 +105,14 @@ _SNAPSHOT = snapshot_from_columns((
             "SELECT (SELECT v.x FROM (VALUES ($acct)) AS v(x)) AS x",
             [True],
         ),
+        # A right-only BY NAME column, read through a positional union in a CTE.
+        (
+            "WITH t AS ((SELECT account_id AS a FROM core.dim_accounts "
+            "UNION ALL BY NAME SELECT 'private' AS b) "
+            "UNION ALL SELECT account_id, account_id FROM core.dim_accounts) "
+            "SELECT b FROM t",
+            [True],
+        ),
         # A parenthesised left operand is still the first branch.
         (
             "(SELECT account_id AS x FROM core.dim_accounts "

@@ -812,9 +812,13 @@ def _typed_only_positions(
     if not outputs:
         # A query this cannot read is one it cannot clear.
         return frozenset(range(len(columns)))
-    if len(outputs) == len(columns):
+    if len(outputs) == len(columns) and all(
+        name.startswith("?_") or name.lower() == column.lower()
+        for (name, _), column in zip(outputs, columns, strict=True)
+    ):
         return frozenset(i for i, (_, typed) in enumerate(outputs) if typed)
-    # A projection DuckDB expands at run time: match the ones the author named.
+    # The two lists do not line up, as when DuckDB expands a projection at run
+    # time: match the columns the author named.
     named = {name.lower() for name, typed in outputs if typed}
     if not named <= {name.lower() for name in columns}:
         # A typed column this cannot find is one it cannot leave in the clear.

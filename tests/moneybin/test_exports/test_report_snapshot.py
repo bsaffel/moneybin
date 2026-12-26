@@ -505,6 +505,33 @@ def test_a_redacted_user_report_export_masks_columns_made_of_typed_text(
     )
 
 
+def test_a_redacted_user_report_export_masks_typed_text_beside_a_star(
+    db: Database,
+) -> None:
+    """A star moves every later position, so the typed column is found by name."""
+    create_core_tables_raw(db.conn)
+    db.execute(
+        "INSERT INTO core.dim_accounts (account_id) VALUES (?)", ["acct_11112222"]
+    )
+    report_id = (
+        UserReportsService(db)
+        .create(
+            name="star_and_typed",
+            query_sql="SELECT *, 'private' AS echoed FROM core.dim_accounts",
+            actor="cli",
+        )
+        .report_id
+    )
+
+    redacted = ExportService(db).prepare_report(
+        profile="test", report_id=report_id, report_parameters={}
+    )
+
+    row = redacted.tables[0].rows[0]
+    assert row[-1] == "*****"
+    assert "acct_11112222" in row
+
+
 def test_a_redacted_user_report_export_withholds_a_sensitive_column_alias(
     db: Database,
 ) -> None:
