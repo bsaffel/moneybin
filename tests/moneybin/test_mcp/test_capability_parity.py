@@ -26,7 +26,7 @@ from moneybin.connectors.sync_models import DeviceAuthorizationChallenge
 from moneybin.database import get_database
 from moneybin.mcp.surface import STANDARD_TOOL_NAMES
 from moneybin.mcp.tools.accounts import accounts_balances
-from moneybin.mcp.tools.import_tools import import_files_coarse, import_revert_coarse
+from moneybin.mcp.tools.import_tools import import_files, import_revert
 from moneybin.mcp.tools.investments import investments
 from moneybin.mcp.tools.privacy import privacy_consent_set
 from moneybin.mcp.tools.refresh import refresh_run
@@ -1040,7 +1040,7 @@ async def test_import_writes_same_log_and_raw_row_counts(
 
     _select_database(mcp_path)
     mcp = (
-        await import_files_coarse(
+        await import_files(
             paths=[str(source)],
             refresh=False,
         )
@@ -1090,14 +1090,14 @@ async def test_saved_format_deletion_has_same_audited_outcome(
     assert cli.exit_code == 0, cli.output
 
     _select_database(mcp_path)
-    required = await import_revert_coarse(
+    required = await import_revert(
         operation="delete_saved_format",
         format_name="parity_saved",
     )
     assert required.error is not None
     assert required.error.details is not None
     mcp = (
-        await import_revert_coarse(
+        await import_revert(
             operation="delete_saved_format",
             format_name="parity_saved",
             confirmation_token=str(required.error.details["confirmation_token"]),

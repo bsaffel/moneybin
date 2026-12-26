@@ -17,11 +17,8 @@ import pytest
 from fastmcp import FastMCP
 
 from moneybin.database import get_database
-from moneybin.mcp.tools.curation import (
-    import_labels_set,
-    register_curation_tools,
-    transactions_create,
-)
+from moneybin.mcp.tools.curation import register_curation_tools, transactions_create
+from moneybin.mcp.tools.import_tools import import_labels_set
 from moneybin.mcp.tools.system import system_audit
 from moneybin.mcp.tools.transactions import transactions_annotate
 from moneybin.protocol.write_contracts import TagsSet
@@ -163,13 +160,13 @@ class TestImportLabelsSet:
         import_id = _seed_import()
 
         first = (
-            import_labels_set(import_id=import_id, labels=["q1", "needs-review"])
+            await import_labels_set(import_id=import_id, labels=["q1", "needs-review"])
         ).to_dict()
         assert sorted(first["data"]["labels"]) == ["needs-review", "q1"]
 
         # Declarative replace.
         second = (
-            import_labels_set(import_id=import_id, labels=["needs-review"])
+            await import_labels_set(import_id=import_id, labels=["needs-review"])
         ).to_dict()
         assert second["data"]["labels"] == ["needs-review"]
 

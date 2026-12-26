@@ -857,7 +857,7 @@ def normalize_excel_date_columns_after_mapping(
     This is the ONLY function that ever mutates the frame that gets
     imported or shown as a post-render sample. Every one of the three
     ``read_file`` callers (``import_service.py``'s ``_import_tabular``, the
-    MCP ``import_preview_coarse`` tool, the CLI ``import preview`` command)
+    MCP ``import_preview`` tool, the CLI ``import preview`` command)
     calls this once column mapping and the effective date format are both
     fully resolved — never before. Because the real frame was never touched
     by ``normalize_excel_date_columns_for_detection`` (which only ever

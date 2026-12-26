@@ -24,9 +24,9 @@ from moneybin import error_codes
 from moneybin.database import get_database
 from moneybin.mcp.pdf_disclosure import DisclosureAnswer
 from moneybin.mcp.tools.import_tools import (
-    import_confirm_coarse,
-    import_files_coarse,
-    import_preview_coarse,
+    import_confirm,
+    import_files,
+    import_preview,
 )
 from moneybin.privacy.classification import classify
 from moneybin.privacy.taxonomy import DataClass
@@ -78,7 +78,7 @@ def _host_grants() -> list[tuple[str, str | None, str | None]]:
 
 
 async def _token(pdf: Path) -> str:
-    first = _wire(await import_preview_coarse(file_path=str(pdf)))
+    first = _wire(await import_preview(file_path=str(pdf)))
     return first["data"]["consent_request"]["confirmation_token"]
 
 
@@ -93,7 +93,7 @@ async def test_preview_first_call_content_free_with_consent_request(
 ) -> None:
     use_mcp_host(monkeypatch, None)
 
-    env = await import_preview_coarse(file_path=str(pdf))
+    env = await import_preview(file_path=str(pdf))
 
     _assert_no_canary(env)
     wire = _wire(env)
@@ -119,7 +119,7 @@ async def test_elicitation_accept_releases_and_audits_prompt(
     )
     use_mcp_host(monkeypatch, mcp_host_ctx(elicit=elicit), elicits=True)
 
-    env = await import_preview_coarse(file_path=str(pdf))
+    env = await import_preview(file_path=str(pdf))
 
     text = _released_text(env)
     assert CANARY_DESCRIPTION in text
@@ -180,7 +180,7 @@ async def test_only_current_host_consent_skips_a_supported_prompt(
             "moneybin.services.consent_service.terms_version_for",
             new_terms,
         )
-    env = await import_preview_coarse(file_path=str(pdf))
+    env = await import_preview(file_path=str(pdf))
     if state == "active":
         assert CANARY_DESCRIPTION in _released_text(env)
         ctx.elicit.assert_not_called()
@@ -221,7 +221,7 @@ async def test_elicitation_decline_cancel_timeout_release_nothing(
         elicit = AsyncMock(return_value=answer)
     use_mcp_host(monkeypatch, mcp_host_ctx(elicit=elicit), elicits=True)
 
-    env = await import_preview_coarse(file_path=str(pdf))
+    env = await import_preview(file_path=str(pdf))
 
     _assert_no_canary(env)
     data = _wire(env)["data"]
@@ -241,14 +241,14 @@ async def test_token_on_elicitation_client_refused_unconsumed(
     token = await _token(pdf)
 
     use_mcp_host(monkeypatch, ctx, elicits=True)
-    refused = await import_preview_coarse(file_path=str(pdf), confirmation_token=token)
+    refused = await import_preview(file_path=str(pdf), confirmation_token=token)
     assert refused.error is not None
     assert refused.error.code == error_codes.MUTATION_INVALID_INPUT
     _assert_no_canary(refused)
     ctx.elicit.assert_not_called()
 
     use_mcp_host(monkeypatch, ctx)
-    released = await import_preview_coarse(file_path=str(pdf), confirmation_token=token)
+    released = await import_preview(file_path=str(pdf), confirmation_token=token)
     assert CANARY_DESCRIPTION in _released_text(released)
 
 
@@ -258,13 +258,13 @@ async def test_relay_token_releases_once(
     use_mcp_host(monkeypatch, None)
     token = await _token(pdf)
 
-    released = await import_preview_coarse(file_path=str(pdf), confirmation_token=token)
+    released = await import_preview(file_path=str(pdf), confirmation_token=token)
     assert CANARY_DESCRIPTION in _released_text(released)
     assert released.actions and any(
         "import_confirm(preview_id=" in a for a in released.actions
     )
 
-    replay = await import_preview_coarse(file_path=str(pdf), confirmation_token=token)
+    replay = await import_preview(file_path=str(pdf), confirmation_token=token)
     assert replay.error is not None
     assert replay.error.code == error_codes.MUTATION_CONFIRMATION_REPLAYED
     _assert_no_canary(replay)
@@ -296,7 +296,7 @@ async def test_relay_token_expired_and_mismatched(
     else:
         use_mcp_host(monkeypatch, mcp_host_ctx(name="claude-ai"))
 
-    env = await import_preview_coarse(file_path=str(pdf), confirmation_token=token)
+    env = await import_preview(file_path=str(pdf), confirmation_token=token)
 
     assert env.error is not None
     assert env.error.code == expected
@@ -314,14 +314,14 @@ async def test_relay_approval_is_one_time_and_points_at_privacy_grant(
     from moneybin.services.consent_service import ConsentService
 
     use_mcp_host(monkeypatch, mcp_host_ctx())
-    first = await import_preview_coarse(file_path=str(pdf))
+    first = await import_preview(file_path=str(pdf))
     req = _wire(first)["data"]["consent_request"]
     assert "remember_available" not in req
     assert not any("remember" in a.lower() for a in first.actions)
     command = "moneybin privacy grant smart-import-parsing --recipient claude-ai"
     assert any(command in a for a in first.actions)
 
-    released = await import_preview_coarse(
+    released = await import_preview(
         file_path=str(pdf), confirmation_token=req["confirmation_token"]
     )
     assert CANARY_DESCRIPTION in _released_text(released)
@@ -330,7 +330,7 @@ async def test_relay_approval_is_one_time_and_points_at_privacy_grant(
     assert row["approved_via"] == "agent_relay" and row["released"] is True
     assert row["remembered"] is False and row["grant_id"] is None
 
-    again = _wire(await import_preview_coarse(file_path=str(pdf)))
+    again = _wire(await import_preview(file_path=str(pdf)))
     assert again["data"]["status"] == "ai_assistance_required"
 
     # The printed command grants the key this session's host is checked against.
@@ -340,7 +340,7 @@ async def test_relay_approval_is_one_time_and_points_at_privacy_grant(
         ConsentService(db).grant_host_consent(
             host=host, approved_via="cli_prompt", actor="cli"
         )
-    silent = await import_preview_coarse(file_path=str(pdf))
+    silent = await import_preview(file_path=str(pdf))
     assert CANARY_DESCRIPTION in _released_text(silent)
     assert _consent_rows()[-1]["approved_via"] == "remembered"
 
@@ -350,7 +350,7 @@ def test_tools_take_no_remember_disclosure(tool: str) -> None:
     """Remembering is never carried by the agent, so no tool parameter asks for it."""
     import inspect
 
-    fn = import_preview_coarse if tool == "import_preview" else import_files_coarse
+    fn = import_preview if tool == "import_preview" else import_files
     assert "remember_disclosure" not in inspect.signature(fn).parameters
     assert (
         "remember"
@@ -372,7 +372,7 @@ async def test_unidentified_host_remember_ignored(
         elicits=True,
     )
 
-    env = await import_preview_coarse(file_path=str(pdf))
+    env = await import_preview(file_path=str(pdf))
 
     assert CANARY_DESCRIPTION in _released_text(env)
     assert _host_grants() == []
@@ -398,7 +398,7 @@ async def test_revocation_invalidates_outstanding_token(
             recipient_key="local:claude-ai", actor="cli"
         )
 
-    env = await import_preview_coarse(file_path=str(pdf), confirmation_token=token)
+    env = await import_preview(file_path=str(pdf), confirmation_token=token)
 
     assert env.error is not None
     assert env.error.code == error_codes.MUTATION_CONFIRMATION_EXPIRED
@@ -414,9 +414,7 @@ async def test_batch_one_consent_only_bridge_files(
     qfx = tmp_path / "statement.qfx"
     shutil.copy(_FIXTURES / "sample_statement.qfx", qfx)
 
-    first = await import_files_coarse(
-        paths=[str(qfx), str(pdf), str(twin)], refresh=False
-    )
+    first = await import_files(paths=[str(qfx), str(pdf), str(twin)], refresh=False)
 
     _assert_no_canary(first)
     data = _wire(first)["data"]
@@ -426,7 +424,7 @@ async def test_batch_one_consent_only_bridge_files(
     req = data["consent_request"]
     assert sorted(f["file"] for f in req["files"]) == sorted([str(pdf), str(twin)])
 
-    second = await import_files_coarse(
+    second = await import_files(
         paths=[str(pdf), str(twin)],
         refresh=False,
         confirmation_token=req["confirmation_token"],
@@ -477,19 +475,17 @@ async def test_batch_consent_reaches_import_confirm_with_one_decision(
 ) -> None:
     """One consent in import_files is enough to finish the import."""
     use_mcp_host(monkeypatch, None)
-    first = _wire(await import_files_coarse(paths=[str(pdf)], refresh=False))
+    first = _wire(await import_files(paths=[str(pdf)], refresh=False))
     token = first["data"]["consent_request"]["confirmation_token"]
 
     second = _wire(
-        await import_files_coarse(
-            paths=[str(pdf)], refresh=False, confirmation_token=token
-        )
+        await import_files(paths=[str(pdf)], refresh=False, confirmation_token=token)
     )
     [row] = second["data"]["files"]
     preview_id = row["preview_id"]
     assert preview_id
 
-    confirmed = await import_confirm_coarse(
+    confirmed = await import_confirm(
         preview_id=preview_id,
         bridge_response={"recipe": CANARY_RECIPE, "rows": CANARY_ROWS},
         account_bindings={"@0": "new"},
@@ -515,7 +511,7 @@ async def test_batch_bytes_changed_after_consent_release_nothing(
         elicits=True,
     )
 
-    env = await import_files_coarse(paths=[str(pdf)], refresh=False)
+    env = await import_files(paths=[str(pdf)], refresh=False)
 
     _assert_no_canary(env)
     [row] = _wire(env)["data"]["files"]
@@ -533,7 +529,7 @@ async def test_batch_elicitation_releases_with_preview(
     )
     use_mcp_host(monkeypatch, mcp_host_ctx(elicit=elicit), elicits=True)
 
-    env = await import_files_coarse(paths=[str(pdf)], refresh=False)
+    env = await import_files(paths=[str(pdf)], refresh=False)
 
     [row] = _wire(env)["data"]["files"]
     assert (
@@ -560,7 +556,7 @@ async def test_batch_remembered_grant_releases_with_notice(
             actor="cli",
         )
 
-    env = await import_files_coarse(paths=[str(pdf)], refresh=False)
+    env = await import_files(paths=[str(pdf)], refresh=False)
 
     [row] = _wire(env)["data"]["files"]
     assert row["preview_id"]
@@ -606,15 +602,15 @@ async def test_import_files_runs_sync_work_off_the_event_loop(
     import moneybin.mcp.tools.import_tools as tools_module
 
     use_mcp_host(monkeypatch, mcp_host_ctx())
-    first = _wire(await import_files_coarse(paths=[str(pdf)], refresh=False))
+    first = _wire(await import_files(paths=[str(pdf)], refresh=False))
     token = first["data"]["consent_request"]["confirmation_token"]
     seen: list[tuple[str, int]] = []
     _track_threads(
-        monkeypatch, tools_module, ["import_files", "_stage_pdf_bridge_preview"], seen
+        monkeypatch, tools_module, ["_import_batch", "_stage_pdf_bridge_preview"], seen
     )
     _track_threads(monkeypatch, disclosure_module, _DISCLOSURE_DB_CALLS, seen)
 
-    env = await import_files_coarse(
+    env = await import_files(
         paths=[str(pdf)],
         refresh=False,
         confirmation_token=token,
@@ -623,7 +619,7 @@ async def test_import_files_runs_sync_work_off_the_event_loop(
     assert env.error is None, env.error
     loop_thread = threading.get_ident()
     assert {name for name, _ in seen} == {
-        "import_files",
+        "_import_batch",
         "_stage_pdf_bridge_preview",
         *_RELAY_DB_CALLS,
     }
@@ -646,7 +642,7 @@ async def test_import_preview_pdf_runs_sync_work_off_the_event_loop(
     _track_threads(monkeypatch, tools_module, preview_calls, seen)
     _track_threads(monkeypatch, disclosure_module, _DISCLOSURE_DB_CALLS, seen)
 
-    env = await import_preview_coarse(file_path=str(pdf), confirmation_token=token)
+    env = await import_preview(file_path=str(pdf), confirmation_token=token)
 
     assert CANARY_DESCRIPTION in _released_text(env)
     loop_thread = threading.get_ident()
@@ -670,7 +666,7 @@ async def test_import_preview_tabular_runs_sync_work_off_the_event_loop(
     ]
     _track_threads(monkeypatch, tools_module, calls, seen)
 
-    env = await import_preview_coarse(file_path=str(csv))
+    env = await import_preview(file_path=str(csv))
 
     assert env.error is None, env.error
     loop_thread = threading.get_ident()
@@ -695,14 +691,14 @@ async def test_import_files_tool_timeout_fires_during_blocking_import(
         finally:
             finished.set()
 
-    monkeypatch.setattr(tools_module, "import_files", _blocking_import)
+    monkeypatch.setattr(tools_module, "_import_batch", _blocking_import)
     # The longer of the two limits wins, so shorten both.
     monkeypatch.setattr("moneybin.mcp.decorator._get_timeout_seconds", lambda: 0.2)
-    monkeypatch.setattr(import_files_coarse, "_mcp_timeout_seconds", 0.2)
+    monkeypatch.setattr(import_files, "_mcp_timeout_seconds", 0.2)
 
     started = time.monotonic()
     try:
-        env = await import_files_coarse(paths=["/tmp/x.csv"], refresh=False)  # noqa: S108  # never read: the stub blocks
+        env = await import_files(paths=["/tmp/x.csv"], refresh=False)  # noqa: S108  # never read: the stub blocks
         elapsed = time.monotonic() - started
     finally:
         release.set()
@@ -740,7 +736,7 @@ async def test_failed_release_records_approval_but_no_grant(
 
     monkeypatch.setattr(tools_module, "_import_preview_pdf", _fail_release)
 
-    env = await import_preview_coarse(file_path=str(pdf), **kwargs)
+    env = await import_preview(file_path=str(pdf), **kwargs)
 
     assert env.error is not None
     _assert_no_canary(env)
@@ -764,7 +760,7 @@ async def test_batch_bytes_changed_records_approval_but_no_grant(
         elicits=True,
     )
 
-    env = await import_files_coarse(paths=[str(pdf)], refresh=False)
+    env = await import_files(paths=[str(pdf)], refresh=False)
 
     _assert_no_canary(env)
     assert _host_grants() == []
@@ -784,7 +780,7 @@ async def test_elicitation_remember_states_revoke_and_is_the_stored_prompt(
     )
     use_mcp_host(monkeypatch, mcp_host_ctx(elicit=elicit), elicits=True)
 
-    env = await import_preview_coarse(file_path=str(pdf))
+    env = await import_preview(file_path=str(pdf))
 
     assert CANARY_DESCRIPTION in _released_text(env)
     message = elicit.call_args.args[0]
@@ -800,10 +796,10 @@ async def test_consent_row_carries_binding_id_of_parse_row(
     mcp_db: object, pdf: Path, monkeypatch: MonkeyPatch
 ) -> None:
     use_mcp_host(monkeypatch, None)
-    first = _wire(await import_preview_coarse(file_path=str(pdf)))
+    first = _wire(await import_preview(file_path=str(pdf)))
     req = first["data"]["consent_request"]
 
-    await import_preview_coarse(
+    await import_preview(
         file_path=str(pdf), confirmation_token=req["confirmation_token"]
     )
 
@@ -833,7 +829,7 @@ async def test_network_transport_known_name_is_one_time_only(
     use_mcp_host(monkeypatch, ctx, elicits=True)
 
     assert disclosure_module.current_ai_host(ctx).identified is False
-    env = await import_preview_coarse(file_path=str(pdf))
+    env = await import_preview(file_path=str(pdf))
 
     assert CANARY_DESCRIPTION in _released_text(env)
     message = elicit.call_args.args[0]
@@ -849,14 +845,14 @@ async def test_network_transport_relay_offers_no_remember(
 ) -> None:
     use_mcp_host(monkeypatch, mcp_host_ctx(transport="streamable-http"))
 
-    first = await import_preview_coarse(file_path=str(pdf))
+    first = await import_preview(file_path=str(pdf))
     req = _wire(first)["data"]["consent_request"]
     assert "remember_available" not in req
     assert not any("future PDFs" in a for a in first.actions)
     # Unidentified: a pre-grant would not apply, so none is suggested.
     assert not any("privacy grant" in a for a in first.actions)
 
-    await import_preview_coarse(
+    await import_preview(
         file_path=str(pdf), confirmation_token=req["confirmation_token"]
     )
     assert _host_grants() == []
@@ -903,7 +899,7 @@ async def test_batch_staging_error_is_reported_as_itself(
 
     monkeypatch.setattr(tools_module, "_import_preview_pdf", _locked)
 
-    env = await import_files_coarse(paths=[str(pdf)], refresh=False)
+    env = await import_files(paths=[str(pdf)], refresh=False)
 
     _assert_no_canary(env)
     note = [a for a in env.actions if str(pdf) in a and "nothing from it" in a]
@@ -939,7 +935,7 @@ async def test_batch_later_staging_crash_settles_unreleased(
 
     monkeypatch.setattr(tools_module, "_stage_pdf_bridge_preview", _second_crashes)
 
-    env = await import_files_coarse(paths=[str(pdf), str(twin)], refresh=False)
+    env = await import_files(paths=[str(pdf), str(twin)], refresh=False)
 
     assert env.error is not None
     _assert_no_canary(env)
@@ -975,7 +971,7 @@ async def test_pre_grant_does_not_cover_an_unidentified_host(
             )
     use_mcp_host(monkeypatch, mcp_host_ctx(name=name, transport=transport))
 
-    env = await import_preview_coarse(file_path=str(pdf))
+    env = await import_preview(file_path=str(pdf))
 
     _assert_no_canary(env)
     data = _wire(env)["data"]
@@ -1004,7 +1000,7 @@ async def test_unidentified_relay_token_bound_to_client_and_session(
         monkeypatch,
         mcp_host_ctx(name=redeemer, transport="streamable-http", session_id=session_id),
     )
-    env = await import_preview_coarse(file_path=str(pdf), confirmation_token=token)
+    env = await import_preview(file_path=str(pdf), confirmation_token=token)
 
     assert env.error is not None
     assert env.error.code == error_codes.MUTATION_CONFIRMATION_MISMATCH
@@ -1019,7 +1015,7 @@ async def test_unidentified_relay_token_redeemed_by_issuing_client(
     )
     token = await _token(pdf)
 
-    released = await import_preview_coarse(file_path=str(pdf), confirmation_token=token)
+    released = await import_preview(file_path=str(pdf), confirmation_token=token)
     assert CANARY_DESCRIPTION in _released_text(released)
 
 
@@ -1048,5 +1044,5 @@ async def test_sessionless_protocol_relay_binds_client_name_only(
             protocol_version=modern,
         ),
     )
-    released = await import_preview_coarse(file_path=str(pdf), confirmation_token=token)
+    released = await import_preview(file_path=str(pdf), confirmation_token=token)
     assert CANARY_DESCRIPTION in _released_text(released)

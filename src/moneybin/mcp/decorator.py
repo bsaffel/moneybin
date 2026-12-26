@@ -64,21 +64,6 @@ from moneybin.services.request_lifetime import RequestLifetime, request_lifetime
 
 logger = logging.getLogger(__name__)
 
-_public_privacy_actor: ContextVar[str | None] = ContextVar(
-    "mcp_public_privacy_actor",
-    default=None,
-)
-
-
-@contextmanager
-def privacy_actor_scope(actor: str | None) -> Generator[None]:
-    """Attribute one registered invocation to an explicit public tool name."""
-    token = _public_privacy_actor.set(actor)
-    try:
-        yield
-    finally:
-        _public_privacy_actor.reset(token)
-
 
 class _UnsetType:
     """Sentinel for distinguishing 'inherit settings default' from 'explicit None'."""
@@ -563,7 +548,7 @@ def mcp_tool(
             else:
                 ev_classes = classes_for_log
             event = build_tool_call_event(
-                actor=f"mcp.{_public_privacy_actor.get() or fn.__name__}",
+                actor=f"mcp.{fn.__name__}",
                 sensitivity=ev_sensitivity,
                 classes_returned=ev_classes,
                 # Generic envelope type erased; _envelope_row_count handles Any.
@@ -607,7 +592,7 @@ def mcp_tool(
 
         @functools.wraps(fn)
         async def wrapper(*args: Any, **kwargs: Any) -> ResponseEnvelope[Any]:
-            log_tool_call(_public_privacy_actor.get() or fn.__name__, sensitivity)
+            log_tool_call(fn.__name__, sensitivity)
             gate = open_sharing_gate()
             if (
                 gate is not None
