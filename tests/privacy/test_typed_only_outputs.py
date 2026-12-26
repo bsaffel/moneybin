@@ -249,6 +249,8 @@ _SNAPSHOT = snapshot_from_columns((
             "FROM core.dim_accounts",
             [True],
         ),
+        # Words beside the field are still typed text.
+        ("SELECT FORMAT('private {}', COUNT(*)) AS n FROM core.dim_accounts", [True]),
         # Each function has its own field grammar.
         (
             "SELECT FORMAT('private 5% x', account_id) AS x FROM core.dim_accounts",
@@ -466,6 +468,8 @@ _SNAPSHOT = snapshot_from_columns((
             [False],
         ),
         ("SELECT 1000.5 AS rate", [False]),
+        ("SELECT FORMAT('{}', COUNT(*)) AS n FROM core.dim_accounts", [False]),
+        ("SELECT PRINTF('%d', COUNT(*)) AS n FROM core.dim_accounts", [False]),
         (
             "SELECT TRANSLATE($acct, 'a', routing_number) AS x FROM core.dim_accounts",
             [False],

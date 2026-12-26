@@ -1623,6 +1623,8 @@ def _value_nodes(inner: exp.Expr) -> list[exp.Expr]:
         ):
             # The later arguments rank, test, count or cut; the first comes back.
             stack.append(node.this)
+        elif (arguments := _says_nothing(node)) is not None:
+            stack.extend(arguments)
         elif isinstance(node, (exp.Window, exp.Filter, exp.Order)):
             # The partition, order and filter choose rows; only the function's
             # own argument is returned. WITHIN GROUP is walked whole: there the
@@ -1813,15 +1815,57 @@ _FORMAT_FIELD = re.compile(r"\{\d*(:,?(\.\d+f)?)?\}")
 _PRINTF_CONVERSION = re.compile(r"%(\d+\$)?(s|d|\.\d+f)")
 
 
-def _prints_every_field(text: str, *, printf: bool) -> bool:
-    """True if ``text`` has a field and every field prints its whole argument."""
+def _beside_fields(text: str, *, printf: bool) -> str | None:
+    """What ``text`` holds beside its fields, or None if a field may print nothing."""
     if printf:
         text, pattern, marks = text.replace("%%", ""), _PRINTF_CONVERSION, "%"
     else:
         text = text.replace("{{", "").replace("}}", "")
         pattern, marks = _FORMAT_FIELD, "{}"
     rest, fields = pattern.subn("", text)
-    return fields > 0 and not any(mark in rest for mark in marks)
+    if fields == 0 or any(mark in rest for mark in marks):
+        return None
+    return rest
+
+
+def _prints_every_field(text: str, *, printf: bool) -> bool:
+    """True if ``text`` has a field and every field prints its whole argument."""
+    return _beside_fields(text, printf=printf) is not None
+
+
+def _format_parts(node: exp.Expr) -> tuple[bool, exp.Expr, list[exp.Expr]] | None:
+    """Whether ``node`` is printf, its format string and its arguments, if any."""
+    if isinstance(node, exp.Format):
+        return False, node.this, list(node.expressions)
+    if (
+        isinstance(node, exp.Anonymous)
+        and node.name.lower() in _FORMAT_FUNCTIONS
+        and node.expressions
+    ):
+        return (
+            node.name.lower() == "printf",
+            node.expressions[0],
+            list(node.expressions[1:]),
+        )
+    return None
+
+
+def _says_nothing(node: exp.Expr) -> list[exp.Expr] | None:
+    """A format call's arguments, when its string is fields and punctuation only.
+
+    ``format('{}', n)`` writes no words of its own, so the string is not typed
+    text; ``format('private {}', n)`` does, and is.
+    """
+    parts = _format_parts(node)
+    if parts is None:
+        return None
+    printf, template, arguments = parts
+    if not (isinstance(template, exp.Literal) and template.is_string):
+        return None
+    rest = _beside_fields(template.name, printf=printf)
+    if rest is None or any(character.isalnum() for character in rest):
+        return None
+    return arguments
 
 
 # Modelled functions that return some of a list's elements, not all of them.
@@ -1908,12 +1952,12 @@ def _formats_typed_argument(
         # A field that may print nothing, or a nested query whose scope this
         # does not have.
         return True
-    return any(
-        typed or not stored
-        for typed, stored in (
-            _typed_and_stored(argument, scope, ctx) for argument in arguments
-        )
-    )
+    for argument in arguments:
+        typed, stored = _typed_and_stored(argument, scope, ctx)
+        # A count stores nothing and is no constant either: it is an answer.
+        if typed or not (stored or argument.find(exp.Count) is not None):
+            return True
+    return False
 
 
 def _reads_only_tables(scope: Scope | None) -> bool:
