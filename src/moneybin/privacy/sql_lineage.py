@@ -1593,33 +1593,33 @@ def _values_names(node: exp.Values) -> list[str] | None:
     return names + [f"col{position}" for position in range(len(names), width)]
 
 
-def _cell_typed_only(cell: exp.Expr, *, numbers: bool) -> bool:
-    """True if one ``VALUES`` cell holds typed text and reads no column."""
-    nodes = _value_nodes(cell)
-    if any(isinstance(n, exp.SetOperation) for n in nodes):
-        # Its branches are not followed from here, and one of them can be typed.
-        return True
-    return _states_typed_text(cell, numbers=numbers) and not any(
-        isinstance(n, exp.Column) for n in nodes
-    )
-
-
-def _values_typed_only(node: exp.Values, index: int, *, numbers: bool = True) -> bool:
+def _values_typed_only(
+    node: exp.Values,
+    index: int,
+    scope: Scope | None,
+    ctx: _ResolveCtx,
+    *,
+    numbers: bool = True,
+) -> bool:
     """True if some row of ``node`` fills position ``index`` with typed text alone.
 
     As a UNION does: one row is enough to put it in the column. A row of the
-    wrong width counts, since nothing says what it holds.
+    wrong width counts, since nothing says what it holds. Each cell is read as a
+    projection is, in ``scope``, so a scalar subquery in it is followed.
     """
-    return any(
-        not isinstance(row, exp.Tuple)
-        or index >= len(row.expressions)
-        or _cell_typed_only(row.expressions[index], numbers=numbers)
-        for row in node.expressions
-    )
+    for row in node.expressions:
+        if not isinstance(row, exp.Tuple) or index >= len(row.expressions):
+            return True
+        typed, stored = _typed_and_stored(
+            row.expressions[index], scope, ctx, numbers=numbers
+        )
+        if typed and not stored:
+            return True
+    return False
 
 
 def _reads_typed_values(
-    col: exp.Column, scope: Scope | None, *, numbers: bool = True
+    col: exp.Column, scope: Scope | None, ctx: _ResolveCtx, *, numbers: bool = True
 ) -> bool:
     """True if ``col`` reads a ``VALUES`` position some row fills with typed text.
 
@@ -1635,7 +1635,17 @@ def _reads_typed_values(
     names = _values_names(node)
     if names is None or names.count(col.name.lower()) != 1:
         return False
-    return _values_typed_only(node, names.index(col.name.lower()), numbers=numbers)
+    if ctx.depth <= 0:
+        return False
+    # The binding scope, not the VALUES one: sqlglot hangs a cell's scalar
+    # subquery off the SELECT that reads the list.
+    return _values_typed_only(
+        node,
+        names.index(col.name.lower()),
+        binding,
+        replace(ctx, depth=ctx.depth - 1),
+        numbers=numbers,
+    )
 
 
 def _typed_and_stored(
@@ -1674,7 +1684,7 @@ def _typed_and_stored(
         col_scope = _scope_of_column(col, inner, scope, subscopes)
         # `scale * n` consumes a number `scale` names, as it does one written inline.
         col_numbers = numbers and not _under_arithmetic(col, inner)
-        if _reads_typed_values(col, col_scope, numbers=col_numbers):
+        if _reads_typed_values(col, col_scope, ctx, numbers=col_numbers):
             typed = True
             continue
         source = _source_scope_of(col, col_scope)
@@ -1704,7 +1714,7 @@ def _merged(branches: Sequence[tuple[bool, bool]]) -> tuple[bool, bool]:
     # One branch of typed text is enough to put it in the column.
     if any(typed and not stored for typed, stored in branches):
         return True, False
-    return any(typed for typed, _ in branches), True
+    return any(typed for typed, _ in branches), any(stored for _, stored in branches)
 
 
 def _unwrapped(node: exp.Expr) -> exp.Expr:
@@ -1807,7 +1817,12 @@ def _typed_and_stored_at(
             for branch in branches
         ])
     if isinstance(expression, exp.Values):
-        return _values_typed_only(expression, index, numbers=numbers), False
+        return (
+            _values_typed_only(
+                expression, index, source.parent or source, inner_ctx, numbers=numbers
+            ),
+            False,
+        )
     if not isinstance(expression, exp.Select) or index >= len(expression.selects):
         return False, True
     return _typed_and_stored(

@@ -145,6 +145,17 @@ _SNAPSHOT = snapshot_from_columns((
             "UNION ALL SELECT $acct LIMIT 1))) AS v(x)",
             [True],
         ),
+        # Branches of small constants store nothing for typed text to hide behind.
+        (
+            "SELECT n || $acct AS x FROM (SELECT 1 AS n UNION ALL SELECT 2 AS n) AS t",
+            [True],
+        ),
+        # A VALUES cell's scalar subquery is followed to its source.
+        (
+            "WITH t AS (SELECT 'private' AS x) "
+            "SELECT v.x FROM (VALUES ((SELECT x FROM t))) AS v(x)",
+            [True],
+        ),
         # A parenthesised left operand is still the first branch.
         (
             "(SELECT account_id AS x FROM core.dim_accounts "
