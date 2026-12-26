@@ -1,8 +1,9 @@
 """Install a built .mcpb the way Claude Desktop does and use it for real.
 
 Unpacks the bundle outside the checkout, runs the command its manifest declares
-with an empty uv cache and home, and drives first-run setup over stdio. Then
-removes and reinstalls the extension to prove the ledger outlives it.
+with an empty uv cache and home, and answers no setup prompt, because Claude
+Desktop shows none. Then removes and reinstalls the extension to prove the ledger
+outlives it.
 """
 
 import argparse
@@ -19,10 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from mcp import ClientSession, types
-from mcp.client.session import ClientRequestContext
 from mcp.client.stdio import StdioServerParameters, stdio_client
-
-PROFILE = "bundle-smoke"
 
 # A headless machine has no OS keyring. This stands in for one, on disk so the
 # key survives the restart between the two launches.
@@ -54,12 +52,16 @@ def unpack(bundle: Path, extension: Path) -> StdioServerParameters:
     shutil.rmtree(extension, ignore_errors=True)
     with zipfile.ZipFile(bundle) as archive:
         archive.extractall(extension)
-    launch = json.loads((extension / "manifest.json").read_text())["server"][
-        "mcp_config"
-    ]
+    manifest = json.loads((extension / "manifest.json").read_text())
+    launch = manifest["server"]["mcp_config"]
+    settings = {
+        f"${{user_config.{key}}}": option["default"]
+        for key, option in manifest["user_config"].items()
+    }
     return StdioServerParameters(
         command=launch["command"],
         args=[arg.replace("${__dirname}", str(extension)) for arg in launch["args"]],
+        env={name: settings.get(value, value) for name, value in launch["env"].items()},
     )
 
 
@@ -87,12 +89,6 @@ def clean_env(work: Path) -> dict[str, str]:
     }
 
 
-async def _name_profile(
-    context: ClientRequestContext, params: types.ElicitRequestParams
-) -> types.ElicitResult:
-    return types.ElicitResult(action="accept", content={"value": PROFILE})
-
-
 def _data(result: types.CallToolResult) -> Any:
     content = result.content[0]
     if result.is_error or not isinstance(content, types.TextContent):
@@ -103,15 +99,12 @@ def _data(result: types.CallToolResult) -> Any:
     return payload["data"]
 
 
-async def launch_and_read(server: StdioServerParameters, *, first_run: bool) -> float:
+async def launch_and_read(server: StdioServerParameters) -> float:
     """Start the server, make two reads, and return seconds until it was ready."""
     started = time.monotonic()
     async with stdio_client(server) as (read, write):
-        # Only the first launch may ask for a profile. Without the callback, a
-        # reinstall that lost the profile returns a setup error and fails here.
-        async with ClientSession(
-            read, write, elicitation_callback=_name_profile if first_run else None
-        ) as session:
+        # No elicitation callback: setup must finish without a prompt.
+        async with ClientSession(read, write) as session:
             await session.initialize()
             ready = time.monotonic() - started
             if not (await session.list_tools()).tools:
@@ -142,7 +135,12 @@ def check_offline_failure(bundle: Path, work: Path, env: dict[str, str]) -> None
     result = subprocess.run(  # noqa: S603  # the manifest's declared command
         [server.command, *server.args],
         cwd=work,
-        env={**env, "UV_OFFLINE": "1", "UV_CACHE_DIR": str(work / "empty-cache")},
+        env={
+            **env,
+            **(server.env or {}),
+            "UV_OFFLINE": "1",
+            "UV_CACHE_DIR": str(work / "empty-cache"),
+        },
         capture_output=True,
         text=True,
         timeout=60,
@@ -164,20 +162,23 @@ def main() -> int:
     env = clean_env(work)
 
     def install() -> StdioServerParameters:
-        return unpack(bundle, extension).model_copy(
-            update={"env": env, "cwd": str(work)}
+        server = unpack(bundle, extension)
+        return server.model_copy(
+            update={"env": {**env, **(server.env or {})}, "cwd": str(work)}
         )
 
-    cold = asyncio.run(launch_and_read(install(), first_run=True))
+    cold = asyncio.run(launch_and_read(install()))
     print(f"==> First launch, empty cache: ready in {cold:.1f}s")  # noqa: T201  # script output
     check_installed_from_bundle(extension, env)
 
     shutil.rmtree(extension)
-    ledger = work / "home" / ".moneybin" / "profiles" / PROFILE / "moneybin.duckdb"
-    if not ledger.is_file():
-        raise RuntimeError("Removing the extension also removed the ledger.")
+    profiles = work / "home" / ".moneybin" / "profiles"
+    if len(ledgers := list(profiles.glob("*/moneybin.duckdb"))) != 1:
+        raise RuntimeError(f"Expected one ledger outliving the extension: {ledgers}")
 
-    warm = asyncio.run(launch_and_read(install(), first_run=False))
+    warm = asyncio.run(launch_and_read(install()))
+    if list(profiles.glob("*/moneybin.duckdb")) != ledgers:
+        raise RuntimeError("Reinstalling did not reopen the same ledger.")
     print(f"==> Reinstalled over the same ledger: ready in {warm:.1f}s")  # noqa: T201  # script output
 
     check_offline_failure(bundle, work, env)

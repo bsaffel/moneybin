@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -15,6 +16,7 @@ from fastmcp.tools import ToolResult
 from mcp.types import ClientCapabilities
 
 from moneybin import error_codes
+from moneybin.build_info import get_build_info
 from moneybin.mcp.first_run import FirstRunSetupMiddleware
 from moneybin.services.profile_service import ProfileExistsError
 
@@ -329,3 +331,72 @@ def test_first_run_discloses_fresh_utc_and_retained_existing_policy() -> None:
 
     assert "reporting timezone UTC" in _ELICIT_PROMPT
     assert "Existing profiles keep their saved timezone" in _ELICIT_PROMPT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("supports_elicit", [True, False])
+async def test_launcher_name_sets_up_without_a_prompt(supports_elicit: bool) -> None:
+    mw = FirstRunSetupMiddleware(profile_name="personal")
+    call_next = AsyncMock(return_value="tool-result")
+    ctx = _fake_ctx(supports_elicit=supports_elicit)
+
+    with patch("moneybin.mcp.first_run._bootstrap_profile") as boot:
+        result = await mw.on_call_tool(_fake_mw_context(ctx), call_next)
+
+    boot.assert_called_once_with("personal", verbose=False)
+    ctx.elicit.assert_not_called()
+    assert result == "tool-result"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("launcher_name", "names_a_command"), [(None, True), ("", False), ("!!!", False)]
+)
+async def test_setup_hint_fits_how_the_server_was_launched(
+    launcher_name: str | None, names_a_command: bool
+) -> None:
+    """A bundle user has no `moneybin` command to run."""
+    mw = FirstRunSetupMiddleware(profile_name=launcher_name)
+    ctx = _fake_ctx(supports_elicit=False)
+
+    with patch("moneybin.mcp.first_run._bootstrap_profile") as boot:
+        result = await mw.on_call_tool(_fake_mw_context(ctx), AsyncMock())
+
+    boot.assert_not_called()
+    assert result.structured_content is not None
+    hint = result.structured_content["error"]["hint"]
+    assert ("moneybin profile create" in hint) is names_a_command
+
+
+@pytest.mark.asyncio
+async def test_unusable_launcher_name_falls_back_to_a_prompt() -> None:
+    mw = FirstRunSetupMiddleware(profile_name="")
+    ctx = _fake_ctx(
+        supports_elicit=True, elicit_result=AcceptedElicitation(data="Alice")
+    )
+
+    with patch("moneybin.mcp.first_run._bootstrap_profile") as boot:
+        await mw.on_call_tool(_fake_mw_context(ctx), AsyncMock())
+
+    boot.assert_called_once_with("Alice", verbose=False)
+
+
+@pytest.mark.asyncio
+async def test_setup_error_names_the_build_and_data_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No tool works yet, so the error is the only place to diagnose from."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("MONEYBIN_HOME", str(tmp_path / "elsewhere"))
+
+    result = await FirstRunSetupMiddleware().on_call_tool(
+        _fake_mw_context(None), AsyncMock()
+    )
+
+    assert result.structured_content is not None
+    build = get_build_info()
+    assert result.structured_content["error"]["details"] == {
+        "version": build.version,
+        "revision": build.revision,
+        "data_directory": "~/elsewhere",
+    }
