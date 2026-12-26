@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
+from decimal import Decimal
 
 import pytest
 from prometheus_client import REGISTRY
@@ -17,6 +18,8 @@ from prometheus_client import REGISTRY
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
+from moneybin.repositories.categorization_rules_repo import CategorizationRulesRepo
+from moneybin.services.audit_service import AuditService
 from moneybin.services.categorization import (
     CategorizationRuleInput,
     CategorizationService,
@@ -478,6 +481,104 @@ class TestConflictResolution:
                 actor="cli",
             )
         assert exc.value.code == error_codes.MUTATION_INVALID_INPUT
+
+
+class TestRuleTargetLetterCase:
+    """A target finds the rule that matches the same transactions."""
+
+    @staticmethod
+    def _target(
+        pattern: str,
+        *,
+        category: str = "Food & Drink",
+        priority: int = 100,
+        min_amount: Decimal | None = None,
+    ) -> RuleStateTarget:
+        return RuleStateTarget(
+            rule_id=None,
+            state="present",
+            merchant_pattern=pattern,
+            match_type="contains",
+            category=category,
+            priority=priority,
+            min_amount=min_amount,
+        )
+
+    @pytest.mark.unit
+    def test_case_variant_resolves_to_the_active_rule(self, db: Database) -> None:
+        service = CategorizationService(db)
+        rule_id = service.create_rules([_rule("Coffee")], created_by="user").rule_ids[0]
+
+        [item] = service.applier.plan_rule_targets([self._target("starbucks")]).items
+
+        assert (item.rule_id, item.action) == (rule_id, "noop")
+
+    @pytest.mark.unit
+    def test_case_variant_updates_priority_and_keeps_the_spelling(
+        self, db: Database
+    ) -> None:
+        service = CategorizationService(db)
+        service.create_rules([_rule("Coffee")], created_by="user")
+
+        plan = service.applier.plan_rule_targets([
+            self._target("starbucks", priority=5)
+        ])
+        service.applier.apply_rule_targets(plan, actor="mcp")
+
+        assert db.execute(
+            "SELECT merchant_pattern, priority FROM app.categorization_rules"
+        ).fetchall() == [("STARBUCKS", 5)]
+
+    @pytest.mark.unit
+    def test_case_variants_in_one_batch_are_refused(self, db: Database) -> None:
+        with pytest.raises(UserError) as exc:
+            CategorizationService(db).applier.plan_rule_targets([
+                self._target("STARBUCKS"),
+                self._target("starbucks"),
+            ])
+        assert exc.value.code == error_codes.MUTATION_INVALID_INPUT
+
+    @pytest.mark.unit
+    def test_a_different_amount_is_a_different_rule(self, db: Database) -> None:
+        service = CategorizationService(db)
+        service.create_rules([_rule("Coffee")], created_by="user")
+
+        [item] = service.applier.plan_rule_targets([
+            self._target("starbucks", min_amount=Decimal("5.00"))
+        ]).items
+
+        assert item.action == "create"
+
+    @pytest.mark.unit
+    def test_twins_stored_earlier_stay_addressable(self, db: Database) -> None:
+        """Spelling picks among active twins; an inactive one is not revived."""
+        repo = CategorizationRulesRepo(db, audit=AuditService(db))
+        ids: dict[str, str] = {}
+        for pattern in ("STARBUCKS", "starbucks"):
+            event = repo.insert(
+                name=pattern,
+                merchant_pattern=pattern,
+                match_type="contains",
+                min_amount=None,
+                max_amount=None,
+                account_id=None,
+                category="Food & Drink",
+                subcategory=None,
+                category_id=None,
+                priority=100,
+                created_by="user",
+                actor="test",
+            )
+            assert event.target_id is not None
+            ids[pattern] = event.target_id
+        applier = CategorizationService(db).applier
+
+        [exact] = applier.plan_rule_targets([self._target("starbucks")]).items
+        assert exact.rule_id == ids["starbucks"]
+
+        repo.deactivate(ids["starbucks"], actor="test")
+        [active] = applier.plan_rule_targets([self._target("starbucks")]).items
+        assert (active.rule_id, active.action) == (ids["STARBUCKS"], "noop")
 
 
 class TestRuleTargetConflicts:
