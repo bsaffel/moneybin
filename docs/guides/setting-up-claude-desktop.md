@@ -1,4 +1,4 @@
-<!-- Last reviewed: 2026-10-07 -->
+<!-- Last reviewed: 2026-12-26 -->
 # Setting up MoneyBin in Claude Desktop
 
 There are two ways to connect Claude Desktop. The [one-click bundle](#one-click-install) needs no terminal, and arrives with MoneyBin's first release, which is not published yet. Until then, install from source with the steps below.
@@ -76,8 +76,8 @@ Tools that change data (categorization commits, rule deletes, refresh runs) are 
 Each release will attach a `moneybin-<version>.mcpb` file to its [GitHub Releases page](https://github.com/bsaffel/moneybin/releases). It needs a Mac with Apple silicon and an internet connection for the first launch. You do not need Python, `uv` or a copy of the repository.
 
 1. Download the `.mcpb` file and double-click it. If nothing opens, use Settings → Extensions → Advanced settings → Install Extension in Claude Desktop.
-2. Review what Claude Desktop shows you, then install.
-3. Start a new chat and ask *"What's my MoneyBin status?"* If you have no profile yet, MoneyBin asks for a name and creates an encrypted database under `~/.moneybin`. If you already have an active profile, the bundle opens that one.
+2. Review what Claude Desktop shows you, keep or change the profile name (`personal` unless you edit it), then install.
+3. Start a new chat and ask *"What's my MoneyBin status?"* If you have no profile yet, MoneyBin creates one with that name and an encrypted database under `~/.moneybin`. If you already have an active profile, the bundle opens that one and ignores the name.
 
 **What it downloads.** MoneyBin itself is inside the file. The first launch downloads Python, if a suitable one is missing, and MoneyBin's dependencies from PyPI. Each dependency must match a hash recorded in the bundle.
 
