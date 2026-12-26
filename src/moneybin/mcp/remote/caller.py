@@ -1,19 +1,21 @@
 """Launch one nonpersistent guardian for a foreground or stdio caller."""
 
 import asyncio
-import hashlib
 import logging
 import os
 import signal
 import socket
-import stat
 import tempfile
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from moneybin.mcp.remote.guardian_job import HandoffError, ready_session, rendezvous
-from moneybin.mcp.remote.native_session import STARTUP_TIMEOUT_SECONDS, native_request
+from moneybin.mcp.remote.native_session import (
+    STARTUP_TIMEOUT_SECONDS,
+    native_request,
+    verified_executable,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -25,25 +27,7 @@ GUARDIAN_SHA256: str | None = None
 def guardian_executable() -> Path:
     """Accept only the release-local executable matching the embedded digest."""
     directory = Path(__file__).resolve().parent / "native"
-    binary = directory / "moneybin-guardian"
-    try:
-        if not GUARDIAN_SHA256 or not stat.S_ISDIR(directory.lstat().st_mode):
-            raise ValueError
-        with os.fdopen(
-            os.open(binary, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
-        ) as stream:
-            info = os.fstat(stream.fileno())
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or info.st_mode & (stat.S_ISUID | stat.S_ISGID | 0o022)
-                or not os.access(binary, os.X_OK)
-                or hashlib.file_digest(stream, "sha256").hexdigest() != GUARDIAN_SHA256
-                or not os.path.samestat(info, binary.lstat())
-            ):
-                raise ValueError
-    except (ValueError, OSError):
-        raise HandoffError("Verified MoneyBin guardian is unavailable.") from None
-    return binary
+    return verified_executable(directory, "moneybin-guardian", GUARDIAN_SHA256)
 
 
 async def launchctl(*arguments: str) -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import math
 import os
+import secrets
 import stat
 from contextlib import suppress
 from dataclasses import dataclass
@@ -15,8 +16,14 @@ from pydantic import SecretStr
 
 from moneybin.config import RemoteMCPConfig
 from moneybin.mcp.remote.identity import NativeIdentityRecipe
+from moneybin.mcp.remote.node_state import verify_saved_node_state
 from moneybin.mcp.remote.processes import OwnedProcess, OwnedProcessError
 from moneybin.secrets import SecretStore
+from moneybin.services.remote_access.enrollment import (
+    EnrollmentError,
+    load_enrollment,
+    save_enrollment,
+)
 from moneybin.services.remote_access.identity_setup import (
     IdentitySetupError,
     IdentitySetupReceipt,
@@ -132,6 +139,77 @@ async def _cleanup_child(
                     await provision
     finally:
         await asyncio.to_thread(child.stop, timeout=timeout)
+
+
+def prepare_enrolled_identity(
+    prepared: PreparedIdentitySetup,
+    owner: ProfileOwnership,
+    recipe: NativeIdentityRecipe,
+    store: SecretStore,
+    *,
+    new_node_id: str | None = None,
+) -> SecretStr:
+    """Bind the private node before provisioning or resume with its original key."""
+    try:
+        prepared.require_owned_lifetime(owner)
+        ingress = recipe.ingress
+        if ingress.deployment != prepared.journal.bootstrap:
+            raise EnrollmentError(_ERROR)
+        previous = (
+            load_enrollment(store, prepared.journal) if new_node_id is None else None
+        )
+        node_id = previous.node_id if previous else new_node_id
+        if not node_id:
+            raise EnrollmentError(_ERROR)
+        verify_saved_node_state(
+            ingress.node,
+            owner,
+            expected_node_id=node_id,
+            expected_config=ingress.expected_private_bootstrap_config(),
+        )
+        if previous is not None:
+            return previous.encryption_key
+        return save_enrollment(
+            store,
+            owner,
+            prepared,
+            node_id=node_id,
+            encryption_key=SecretStr(secrets.token_urlsafe(32)),
+        ).encryption_key
+    except (IdentitySetupError, ValueError, OSError):
+        raise EnrollmentError(_ERROR) from None
+
+
+async def provision_enrolled_identity(
+    prepared: PreparedIdentitySetup,
+    owner: ProfileOwnership,
+    recipe: NativeIdentityRecipe,
+    *,
+    store: SecretStore,
+    owner_spec: PocketOwnerSpec,
+    config: RemoteMCPConfig,
+    startup_timeout: float,
+    new_node_id: str | None = None,
+) -> IdentitySetupReceipt:
+    """Provision privately with a durable database key and a disposable API key."""
+    if not math.isfinite(startup_timeout) or startup_timeout <= 0:
+        raise IdentitySetupError(_ERROR)
+    config = RemoteMCPConfig.model_validate(config.model_dump())
+    prepared.validate_binding(owner_spec, config)
+    key = prepare_enrolled_identity(
+        prepared, owner, recipe, store, new_node_id=new_node_id
+    )
+    return await provision_private_identity(
+        prepared,
+        owner,
+        recipe,
+        encryption_key=key,
+        bootstrap_api_key=SecretStr(secrets.token_urlsafe(32)),
+        owner_spec=owner_spec,
+        config=config,
+        store=store,
+        startup_timeout=startup_timeout,
+    )
 
 
 async def provision_private_identity(

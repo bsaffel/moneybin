@@ -43,7 +43,9 @@ REMOTE_MCP_SIGNING_KEY = "remote-mcp:signing"  # lookup name only
 REMOTE_MCP_STORAGE_KEY = "remote-mcp:storage"  # lookup name only
 REMOTE_MCP_OIDC_CLIENT_SECRET = "remote-mcp:oidc-client"  # noqa: S105  # lookup name only
 REMOTE_MCP_AUTHORITY_ANCHOR_KEY = "remote-mcp:authority-anchor"  # lookup name only
+REMOTE_MCP_ENROLLMENT = "remote-mcp:enrollment"  # lookup name only
 RemoteSecretName = Literal[
+    "remote-mcp:enrollment",
     "remote-mcp:signing",
     "remote-mcp:storage",
     "remote-mcp:oidc-client",
@@ -655,6 +657,7 @@ class SecretStore:
             REMOTE_MCP_STORAGE_KEY,
             REMOTE_MCP_OIDC_CLIENT_SECRET,
             REMOTE_MCP_AUTHORITY_ANCHOR_KEY,
+            REMOTE_MCP_ENROLLMENT,
         }:
             raise ValueError("Unknown remote secret reference")
 

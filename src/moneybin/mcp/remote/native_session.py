@@ -1,11 +1,17 @@
 """Compose one admitted, already provisioned deployment without enrollment."""
 
 import asyncio
+import hashlib
+import os
 import re
+import signal
 import socket
+import stat
+import sys
 from collections.abc import AsyncGenerator, Callable
 from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from pydantic import SecretStr
 
@@ -19,6 +25,7 @@ from moneybin.mcp.remote.guardian_job import (
 )
 from moneybin.mcp.remote.identity import NativeIdentityRecipe
 from moneybin.mcp.remote.identity_launch import identity_plans
+from moneybin.mcp.remote.ingress import TailscaleIngress
 from moneybin.mcp.remote.ingress_status import verify_ingress_status
 from moneybin.mcp.remote.node_state import verify_saved_node_state
 from moneybin.mcp.remote.owner_liveness import MAX_OWNER_AGE_SECONDS
@@ -29,8 +36,10 @@ from moneybin.mcp.remote.worker_launch import (
     locked_worker_ready,
     worker_guardian_factory,
 )
+from moneybin.secrets import SecretStore
 from moneybin.services.profile_config import canonical_profile_directory
 from moneybin.services.remote_access.control_client import RemoteOperatorClient
+from moneybin.services.remote_access.enrollment import EnrollmentError, read_enrollment
 from moneybin.services.remote_access.launch_gate import ProfileLaunch
 from moneybin.services.remote_access.models import ProfileDeployment
 from moneybin.services.remote_access.supervisor import ProfileOwnership
@@ -38,6 +47,34 @@ from moneybin.utils.user_config import normalize_profile_name
 
 STARTUP_TIMEOUT_SECONDS = 30
 _NATIVE_CALLBACKS = (CLAUDE_CALLBACK,)
+
+
+# Filled only by the verified platform release. Missing entries disable startup.
+COMPANION_SHA256: dict[str, str] = {}
+POCKET_ASSETS: tuple[str, ...] = ()
+
+
+def verified_executable(directory: Path, name: str, digest: str | None) -> Path:
+    """Check a fixed release-local executable without consulting the environment."""
+    binary = directory / name
+    try:
+        if not digest or not stat.S_ISDIR(directory.lstat().st_mode):
+            raise ValueError
+        with os.fdopen(
+            os.open(binary, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
+        ) as stream:
+            info = os.fstat(stream.fileno())
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_mode & (stat.S_ISUID | stat.S_ISGID | 0o022)
+                or not os.access(binary, os.X_OK)
+                or hashlib.file_digest(stream, "sha256").hexdigest() != digest
+                or not os.path.samestat(info, binary.lstat())
+            ):
+                raise ValueError
+    except (ValueError, OSError):
+        raise HandoffError("Verified MoneyBin executable is unavailable.") from None
+    return binary
 
 
 def native_request(profile: str) -> GuardianRequest:
@@ -76,8 +113,65 @@ class NativeRuntime:
     """Trusted local inputs resolved under ownership, never from the calling client."""
 
     recipe: NativeIdentityRecipe
-    node_id: str
+    node_id: str = field(repr=False)
     encryption_key: SecretStr = field(repr=False)
+
+    @classmethod
+    def from_enrollment(
+        cls, owner: ProfileOwnership, recipe: NativeIdentityRecipe, client_id: str
+    ) -> "NativeRuntime":
+        """Resolve local private inputs after admission, never from caller arguments."""
+        deployment = recipe.ingress.deployment
+        owner.require_cleanup_ownership()
+        if (
+            not isinstance(deployment, ProfileDeployment)
+            or owner.state_dir != deployment.state_dir
+            or recipe.ingress.generation != owner.generation
+            or owner.profile_dir
+            != canonical_profile_directory(
+                get_base_dir() / "profiles" / deployment.profile_id
+            )
+        ):
+            raise EnrollmentError("Remote enrollment ownership mismatch.")
+        record = read_enrollment(
+            SecretStore.for_remote(deployment.profile_id), deployment, client_id
+        )
+        owner.require_cleanup_ownership()
+        return cls(
+            recipe=recipe, node_id=record.node_id, encryption_key=record.encryption_key
+        )
+
+
+def resolve_runtime(owner: ProfileOwnership, spec: WorkerSpec) -> NativeRuntime:
+    """Resolve pinned release assets and the admitted profile's enrollment."""
+    owner.require_cleanup_ownership()
+    directory = Path(__file__).resolve().parent / "native"
+    binaries = {
+        name: verified_executable(directory, name, COMPANION_SHA256.get(name))
+        for name in ("tailscale", "tailscaled", "pocket-id", "caddy")
+    }
+    client_id = spec.config.upstream_client_id
+    if not client_id or not POCKET_ASSETS:
+        raise HandoffError("Verified runtime inputs are unavailable.")
+    ingress = TailscaleIngress(
+        deployment=spec.deployment,
+        generation=owner.generation,
+        cli_path=binaries["tailscale"],
+        daemon_path=binaries["tailscaled"],
+    )
+    # Pocket ID binds its own embedded actor socket. Never share an inherited
+    # descriptor or fall back to an externally reachable address.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as actor:
+        actor.bind(("127.0.0.1", 0))
+        port = actor.getsockname()[1]
+    recipe = NativeIdentityRecipe(
+        ingress=ingress,
+        pocket_path=binaries["pocket-id"],
+        caddy_path=binaries["caddy"],
+        actor_port=port,
+        static_assets=POCKET_ASSETS,
+    )
+    return NativeRuntime.from_enrollment(owner, recipe, client_id)
 
 
 @asynccontextmanager
@@ -207,7 +301,7 @@ async def serve_guardian(
 async def run_guardian(
     endpoint: str,
     binding: str,
-    resolve: Callable[[ProfileOwnership, WorkerSpec], NativeRuntime],
+    resolve: Callable[[ProfileOwnership, WorkerSpec], NativeRuntime] = resolve_runtime,
 ) -> None:
     """Accept only the private rendezvous and request digest from the job."""
     if not re.fullmatch(
@@ -223,3 +317,43 @@ async def run_guardian(
         )
     finally:
         peer.close()
+
+
+def main() -> int:
+    """Isolated guardian entry for the bundled launcher. Never emit provider errors."""
+    if not sys.flags.isolated or len(sys.argv) != 3:
+        return 1
+
+    async def supervise() -> None:
+        loop = asyncio.get_running_loop()
+        current = asyncio.current_task()
+        if current is None:
+            raise HandoffError("No guardian task.")
+        previous = signal.getsignal(signal.SIGTERM)
+        stopping = False
+
+        def stop() -> None:
+            nonlocal stopping
+            if not stopping:
+                stopping = True
+                current.cancel()
+
+        loop.add_signal_handler(signal.SIGTERM, stop)
+        try:
+            await run_guardian(sys.argv[1], sys.argv[2])
+        except asyncio.CancelledError:
+            if not stopping:
+                raise
+        finally:
+            loop.remove_signal_handler(signal.SIGTERM)
+            signal.signal(signal.SIGTERM, previous)
+
+    try:
+        asyncio.run(supervise())
+    except (Exception, asyncio.CancelledError, KeyboardInterrupt):
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

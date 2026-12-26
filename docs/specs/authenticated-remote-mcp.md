@@ -281,6 +281,15 @@ passkey enrollment, the pinned owner, backup authentication/recovery, and the
 proxy callback. Complete bootstrap privately before publishing login routes.
 Production setup must not use demo credentials or auto-approved device login.
 
+Before Pocket ID first starts, confirm the saved private Tailscale routes and
+node identity. Store the node ID and Pocket ID encryption key together in the
+profile’s versioned `remote-mcp:enrollment` SecretStore entry. Bind it to the
+deployment digest and upstream client ID. Keep the OAuth credential separate.
+Only a newly created setup journal permits a single enrollment write, followed
+by exact readback. Resume and ordinary startup only read this record. Missing,
+changed or inaccessible enrollment requires local recovery. Never replace the
+key automatically or read it from an environment variable.
+
 ### Guided setup and first connection
 
 Provide one guided setup per profile. The owner selects the profile, explicitly
@@ -504,6 +513,12 @@ remote startup. Local stdio remains usable. A sandbox that denies the private
 Unix socket or per-user job manager cannot run the remote session. Verify both
 in the target launcher before claiming support. No general sandbox exception
 is assumed.
+
+The isolated guardian verifies the release digests of Pocket ID, Caddy and
+both Tailscale executables before reading the enrollment. The release also
+supplies the allowed Pocket ID static assets. Pocket ID’s embedded actor needs
+a loopback UDP port. Verify the actual binding and concurrent profile isolation
+on each supported Mac runtime before release.
 
 Each profile retains stable, opaque public resource and identity URLs across
 restarts, with distinct HTTPS origins between profile deployments. The ingress

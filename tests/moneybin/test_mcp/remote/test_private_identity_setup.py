@@ -722,3 +722,62 @@ async def test_repeated_cancellation_keeps_event_loop_live_until_child_reaped(
         with pytest.raises(asyncio.CancelledError):
             await task
         assert_reaped(bootstrap.state_dir)
+
+
+async def test_enrolled_provision_and_resume_private_child(
+    isolated: tuple[ProfileBootstrap, Path], capfd: pytest.CaptureFixture[str]
+) -> None:
+    from moneybin.services.remote_access.enrollment import load_enrollment
+    from tests.moneybin.test_mcp.remote.test_node_state import (
+        _metadata,  # pyright: ignore[reportPrivateUsage]  # synthetic FileStore
+        _wire,  # pyright: ignore[reportPrivateUsage]  # synthetic FileStore
+        _write_state,  # pyright: ignore[reportPrivateUsage]  # synthetic FileStore
+    )
+
+    bootstrap, executable = isolated
+    store = MemorySecrets()
+    for fresh in (True, False):
+        with (
+            create_identity_setup(bootstrap=bootstrap, owner_id=OWNER, client_id=CLIENT)
+            if fresh
+            else resume_identity_setup(bootstrap=bootstrap)
+        ) as (owner, prepared):
+            recipe = recipe_for(bootstrap, owner, executable)
+            if fresh:
+                _write_state(
+                    owner,
+                    _wire(
+                        _metadata(
+                            config=recipe.ingress.expected_private_bootstrap_config()
+                        )
+                    ),
+                )
+            result = await private_identity_setup.provision_enrolled_identity(
+                prepared,
+                owner,
+                recipe,
+                store=store,
+                new_node_id="node-a" if fresh else None,
+                owner_spec=PocketOwnerSpec(
+                    owner_id=OWNER,
+                    username="synthetic-owner",
+                    first_name="Synthetic",
+                    display_name="Synthetic owner",
+                ),
+                config=RemoteMCPConfig(
+                    resource_url=bootstrap.resource_url,
+                    identity_issuer=bootstrap.identity_issuer,
+                    state_dir=bootstrap.state_dir,
+                    upstream_client_id=CLIENT,
+                ),
+                startup_timeout=10,
+            )
+            assert result.secret_id == SECRET_ID
+            assert_reaped(bootstrap.state_dir)
+            key = load_enrollment(store, prepared.journal).encryption_key
+            captured = capfd.readouterr()
+            assert key.get_secret_value() not in captured.out + captured.err + repr(
+                result
+            )
+            assert store.events.count("write") == 2
+        assert not (bootstrap.state_dir / "pocket.sock").exists()

@@ -205,6 +205,14 @@ class SetupJournal:
         except (OSError, ValueError, TypeError, ProfileOwnershipError):
             raise SetupJournalError(_ERROR) from None
 
+    def require_unprovisioned(self, ownership: ProfileOwnership) -> None:
+        """A new encryption key must never be assigned to an existing provider."""
+        with _directory(self.bootstrap, ownership, create=False) as (_, directory):
+            if os.listdir(directory) != [_NAME]:
+                raise SetupJournalError(_ERROR)
+        if self.open(bootstrap=self.bootstrap, ownership=ownership) != self:
+            raise SetupJournalError(_ERROR)
+
     @classmethod
     def open(
         cls, *, bootstrap: ProfileBootstrap, ownership: ProfileOwnership

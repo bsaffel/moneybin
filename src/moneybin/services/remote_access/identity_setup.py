@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -115,6 +116,7 @@ def create_identity_setup(
             or prepared.journal.client_id != created.client_id
         ):
             raise IdentitySetupError(_ERROR)
+        prepared._enrollment_write.release()  # pyright: ignore[reportPrivateUsage]  # only this factory creates a fresh journal
         yield ownership, prepared
 
 
@@ -138,6 +140,7 @@ class PreparedIdentitySetup:
     """Verify durable intentions before children, retaining the same held ownership."""
 
     journal: SetupJournal
+    _enrollment_write: threading.Semaphore = field(repr=False, compare=False)
     _ownership: ProfileOwnership = field(repr=False)
     _generation: str = field(repr=False)
 
@@ -146,6 +149,7 @@ class PreparedIdentitySetup:
     ) -> None:
         """Open the durable journal before retaining its exact ownership generation."""
         journal = SetupJournal.open(bootstrap=bootstrap, ownership=ownership)
+        object.__setattr__(self, "_enrollment_write", threading.Semaphore(0))
         object.__setattr__(self, "journal", journal)
         object.__setattr__(self, "_ownership", ownership)
         object.__setattr__(self, "_generation", ownership.generation)
@@ -156,6 +160,12 @@ class PreparedIdentitySetup:
     ) -> PreparedIdentitySetup:
         """Read and verify the existing journal before provider children start."""
         return cls(bootstrap=bootstrap, ownership=ownership)
+
+    def claim_enrollment_write(self, owner: ProfileOwnership) -> None:
+        """Consume the fresh journal's only write attempt even on ambiguous failure."""
+        self.require_owned_lifetime(owner)
+        if not self._enrollment_write.acquire(blocking=False):
+            raise IdentitySetupError(_RECOVERY)
 
     def require_owned_lifetime(self, owner: ProfileOwnership) -> None:
         """Require this preparation's exact live profile and state ownership."""
@@ -189,9 +199,10 @@ class PreparedIdentitySetup:
         descriptor = self._ownership.duplicate_lock_fd()
         os.close(descriptor)
 
-    def _validate_binding(
+    def validate_binding(
         self, owner_spec: PocketOwnerSpec, config: RemoteMCPConfig
     ) -> None:
+        """Reject changed provider inputs before writing enrollment or starting setup."""
         bootstrap = self.journal.bootstrap
         if (
             owner_spec.owner_id != self.journal.owner_id
@@ -214,7 +225,7 @@ class PreparedIdentitySetup:
         """Persist new credentials once, or verify an existing exact binding read-only."""
         try:
             self._assert_owned()
-            self._validate_binding(owner_spec, config)
+            self.validate_binding(owner_spec, config)
             profile = self.journal.bootstrap.profile_id
             client_id = self.journal.client_id
             try:
