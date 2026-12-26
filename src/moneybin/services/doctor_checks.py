@@ -53,7 +53,8 @@ class RowCheck:
     detail: str
     status: Literal["fail", "warn"] = "fail"
     params: tuple[object, ...] = ()
-    #: The rows are account ids, which are published masked and not as record ids.
+    #: The first column is an account id, published masked in ``account_ids``; any
+    #: other columns stay readable in ``affected_ids``.
     names_accounts: bool = False
 
 
@@ -306,6 +307,7 @@ APP_ROW_CHECKS: tuple[RowCheck, ...] = (
             "{count} account_settings row(s) reference an "
             "account_id absent from core.dim_accounts"
         ),
+        names_accounts=True,
     ),
     # Flag ``balance_assertions.account_id`` with no ``core.dim_accounts`` row.
     #
@@ -328,6 +330,7 @@ APP_ROW_CHECKS: tuple[RowCheck, ...] = (
             "{count} account(s) with balance_assertions reference an "
             "account_id absent from core.dim_accounts"
         ),
+        names_accounts=True,
     ),
     # Flag ``budgets.category_id`` that doesn't resolve in ``core.dim_categories``.
     #
@@ -482,6 +485,7 @@ INVESTMENT_ROW_CHECKS: tuple[RowCheck, ...] = (
             "for the held position; MoneyBin's quantity/cost_basis for "
             "these should not be trusted until the divergence clears"
         ),
+        names_accounts=True,
     ),
     # One provider security, bound to two different canonical securities.
     #
@@ -584,6 +588,7 @@ INVESTMENT_ROW_CHECKS: tuple[RowCheck, ...] = (
             "and resolve any pending securities via "
             "`moneybin investments securities links pending`"
         ),
+        names_accounts=True,
     ),
     # Open lots the broker once reported but its newest snapshot no longer does.
     #
@@ -641,6 +646,7 @@ INVESTMENT_ROW_CHECKS: tuple[RowCheck, ...] = (
             "— cross-check against your broker statement and record "
             "the missing disposal"
         ),
+        names_accounts=True,
     ),
     # Open positions carrying no usable price on the current valuation date.
     #

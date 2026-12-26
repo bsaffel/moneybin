@@ -1,6 +1,8 @@
 <!-- Last reviewed: 2026-10-07 -->
 # Setting up MoneyBin in Claude Desktop
 
+There are two ways to connect Claude Desktop. The [one-click bundle](#one-click-install) needs no terminal, and arrives with MoneyBin's first release, which is not published yet. Until then, install from source with the steps below.
+
 Four steps take Claude Desktop from knowing nothing about your money to querying it: install MoneyBin, write the server entry into Claude Desktop's config with one command, restart the app, and ask a question. Only the restart is manual work; the install command edits one JSON file.
 
 This guide covers the Claude Desktop happy path only. For every other client (Claude Code, Cursor, Codex, VS Code, Gemini CLI, the ChatGPT desktop app), the per-client config details, and troubleshooting, see the [MCP clients guide](mcp-clients.md).
@@ -69,6 +71,28 @@ Claude calls MoneyBin's tools locally over stdio and answers from your own data.
 
 Tools that change data (categorization commits, rule deletes, refresh runs) are marked destructive and prompt for a more explicit confirmation than read-only queries. Read them before approving.
 
+## One-click install
+
+Each release will attach a `moneybin-<version>.mcpb` file to its [GitHub Releases page](https://github.com/bsaffel/moneybin/releases). It needs a Mac with Apple silicon and an internet connection for the first launch. You do not need Python, `uv` or a copy of the repository.
+
+1. Download the `.mcpb` file and double-click it. If nothing opens, use Settings → Extensions → Advanced settings → Install Extension in Claude Desktop.
+2. Review what Claude Desktop shows you, then install.
+3. Start a new chat and ask *"What's my MoneyBin status?"* If you have no profile yet, MoneyBin asks for a name and creates an encrypted database under `~/.moneybin`. If you already have an active profile, the bundle opens that one.
+
+**What it downloads.** MoneyBin itself is inside the file. The first launch downloads Python, if a suitable one is missing, and MoneyBin's dependencies from PyPI. Each dependency must match a hash recorded in the bundle.
+
+**Upgrade.** The bundle never upgrades itself. To upgrade, install the `.mcpb` file from a newer release. A newer version may migrate your database when it opens it, and an older version may then refuse to open it. If you also use the `moneybin` command, keep both on the same version.
+
+**Remove.** Remove MoneyBin under Settings → Extensions. Your profiles and database stay in `~/.moneybin`.
+
+**If MoneyBin's tools do not appear:**
+
+- **The first launch was offline or slow.** Reconnect, then turn the extension off and on. Finished downloads are kept.
+- **You have an Intel Mac.** The bundle does not support it, because a required encryption library no longer ships for Intel Macs.
+- **Your organization manages Claude Desktop.** An administrator can block extensions; see [managed devices](mcp-clients.md#claude-desktop).
+
+The extension's log is in `~/Library/Logs/Claude/`. The bundle does not add the `moneybin` command to your terminal, so any advice to run a `moneybin` command needs the source install.
+
 ## Verifying and troubleshooting
 
 To confirm the connection, ask Claude to run `system_status` (a low-sensitivity data inventory) or check the tool list — Claude Desktop shows MoneyBin's tools once the server starts cleanly. If tools never appear, the two most common causes are not restarting the app and a locked database (`moneybin db unlock`). The [MCP clients guide](mcp-clients.md#verifying-the-connection) has the full smoke test and troubleshooting table.
@@ -79,7 +103,7 @@ To confirm the connection, ask Claude to run `system_status` (a low-sensitivity 
 
 ## What is not built yet
 
-- **No `.mcpb` bundle.** Anthropic's desktop extensions are the newer one-click install path, and Settings → Extensions does not list MoneyBin. Use the `mcp install` command above.
+- **No published one-click bundle.** Releases will carry one, and none is published yet. Use the `mcp install` command above.
 - **Cowork sessions can't see MoneyBin.** Claude's *remote* Cowork sessions run in Anthropic's cloud and cannot reach a server on your machine — a local session sees MoneyBin normally, a remote one behaves as though it is not installed. Ask in a local chat; the [MCP clients guide](mcp-clients.md#claude-desktop) covers the Cowork caveat and the managed-device admin flags that can disable local MCP.
 - **Local AI apps are not consent-gated.** A client on your computer gets
   amounts, balances, descriptions, and dates with no consent step; only account

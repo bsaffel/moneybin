@@ -67,6 +67,18 @@ jobs:
           name: dist
           path: dist/
 
+      # Kept out of dist/, which must hold only what a package index accepts.
+      - name: Build the Claude Desktop bundle around that wheel
+        run: |
+          uv run python scripts/build_mcpb.py --wheel dist/*.whl
+          unzip -q dist-mcpb/*.mcpb -d "$RUNNER_TEMP/bundle"
+          npx --yes @anthropic-ai/mcpb@2.1.2 validate "$RUNNER_TEMP/bundle/manifest.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bundle
+          path: dist-mcpb/
+
   audit:
     name: Audit shipped dependencies
     needs: [build]
@@ -108,9 +120,28 @@ jobs:
       - name: Install the built wheel and run the real user path
         run: WORK_DIR="$RUNNER_TEMP/smoke" scripts/smoke_install.sh dist
 
+  smoke-bundle:
+    name: Smoke the Claude Desktop bundle
+    needs: [build]
+    runs-on: macos-latest  # the only platform the bundle supports
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bundle
+          path: dist-mcpb
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+
+      - name: Install the bundle and use it
+        run: uv run python scripts/smoke_mcpb.py dist-mcpb/*.mcpb
+
   publish:
     name: Publish to PyPI
-    needs: [audit, smoke]
+    needs: [audit, smoke, smoke-bundle]
     runs-on: ubuntu-latest
     # The one-way door. The `pypi` environment carries a required reviewer, so
     # this job pauses for a human at execution time. Do not remove.
@@ -200,6 +231,10 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bundle
           path: dist
       - name: Create the release
         env:

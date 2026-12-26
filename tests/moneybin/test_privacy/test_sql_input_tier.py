@@ -32,6 +32,9 @@ def db(tmp_path_factory: pytest.TempPathFactory) -> Generator[Database, None, No
         "SELECT x.kind FROM (SELECT source_type FROM core.fct_transactions) AS x(kind)",
         "WITH s AS (SELECT source_type FROM core.fct_transactions) SELECT * FROM s",
         "DESCRIBE core.fct_transactions",
+        "DESCRIBE TABLE core.fct_transactions",
+        "SHOW ALL TABLES",
+        "SHOW TABLES FROM core",
     ],
 )
 def test_reading_only_low_columns_is_low(db: Database, sql: str) -> None:
@@ -78,6 +81,13 @@ def test_a_guarded_column_counts_wherever_it_is_read(db: Database, sql: str) -> 
         "SUMMARIZE core.fct_transactions",
         "SELECT * FROM (SUMMARIZE core.fct_transactions)",
         "PIVOT core.fct_transactions ON source_type USING count(*)",
+        # DESCRIBE of a query binds it; a pivot's column names are stored values.
+        "DESCRIBE SELECT * FROM (PIVOT core.fct_transactions ON description USING count(*))",
+        "DESCRIBE (PIVOT core.fct_transactions ON description USING count(*))",
+        "DESCRIBE PIVOT core.fct_transactions ON description USING count(*)",
+        "DESCRIBE SELECT description FROM core.fct_transactions",
+        "DESCRIBE SELECT source_type FROM core.fct_transactions",
+        "DESCRIBE SUMMARIZE core.fct_transactions",
         "SELECT * FROM read_csv('/tmp/x.csv')",
         # Names nothing the catalog knows.
         "SELECT nope FROM core.fct_transactions",

@@ -160,7 +160,7 @@ Anthropic's desktop app for macOS and Windows.
 
 Anthropic now documents **desktop extensions (`.mcpb` bundles)** as the way to add a local MCP server: "single-click installable packages" installed through Settings → Extensions, with no JSON editing. Hand-editing `claude_desktop_config.json` still works — it is the path `moneybin mcp install` takes — but Anthropic's own setup article no longer covers it.
 
-**MoneyBin does not ship an `.mcpb` bundle.** The config-file path below is the supported way to install it.
+**MoneyBin's `.mcpb` bundle arrives with its first release, which is not published yet.** [One-click install](setting-up-claude-desktop.md#one-click-install) describes it. Until then, use the config-file path below.
 
 ```bash
 moneybin mcp install --client claude-desktop -y
@@ -555,7 +555,7 @@ Stability of the MCP surface (tool names, parameter shapes, envelope fields) is 
 ## What is not built yet
 
 - **Stdio is the only transport an install writes.** `sse` and `streamable-http` exist in the FastMCP runtime and refuse to start without `--insecure`, which opens an unauthenticated port. Keep the client and the data on one host; see [Transport](#transport).
-- **No `.mcpb` bundle.** Claude Desktop's one-click extension install does not list MoneyBin. Run `moneybin mcp install --client claude-desktop -y` and restart the app.
+- **No published `.mcpb` bundle.** Releases will carry one, and none is published yet. Run `moneybin mcp install --client claude-desktop -y` and restart the app.
 - **No `moneybin mcp uninstall`.** <!-- cli-invocation-ok: names a command that deliberately does not exist --> Removal is a hand edit; [Uninstall and reset](#uninstall-and-reset) gives the file and the key per client.
 - **Remote Cowork sessions cannot reach a local server.** A session running in Anthropic's cloud sees no MoneyBin tools. Use a local Claude Desktop session.
 - **Local AI apps are not consent-gated.** A client on your computer gets

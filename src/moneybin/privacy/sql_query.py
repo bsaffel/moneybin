@@ -108,7 +108,8 @@ _QUOTED_TABLE_SCAN = re.compile(
 # The rule behind this list is one line: a statement is executable only if the
 # schema gate can resolve every table it names. SELECT/WITH and DESCRIBE expose
 # real `exp.Table` nodes and qualify; SHOW names no table at all, so there is
-# nothing to resolve.
+# nothing to resolve. The prefix admits the keyword only: `is_metadata_query`
+# then refuses a DESCRIBE of anything but a plain table.
 #
 # PRAGMA and EXPLAIN are deliberately absent because they fail that test in the
 # most dangerous way — they reference tables while hiding them from the gate. A
@@ -700,6 +701,15 @@ def execute_sql_query(
         # recognizably data nor recognizably metadata must be refused, not run.
         if not is_data_query(tree):
             if not is_metadata_query(tree):
+                if isinstance(tree, exp.Describe):
+                    raise UserError(
+                        "DESCRIBE takes a table name, not a query.",
+                        code=error_codes.SQL_INVALID_QUERY,
+                        hint=(
+                            "Use DESCRIBE <schema>.<table>. To see a query's "
+                            "columns, run the query itself with LIMIT 1."
+                        ),
+                    )
                 raise UserError(
                     "Only SELECT queries and DESCRIBE/SHOW are supported.",
                     code=error_codes.SQL_INVALID_QUERY,
@@ -707,8 +717,8 @@ def execute_sql_query(
             # The SCHEMA gate binds this path too. Lineage does not — metadata
             # rows carry no classified column — but "which schemas may I be
             # asked about" is a question about the TARGET, not about the
-            # answer's shape, and DESCRIBE names its target as an ordinary
-            # table node. Skipping the gate here let `DESCRIBE raw.x` describe
+            # answer's shape, and an admitted DESCRIBE names its target as an
+            # ordinary table node. Skipping the gate here let `DESCRIBE raw.x` describe
             # a table `SELECT ... FROM raw.x` refuses, so the same secret had a
             # gated spelling and an ungated one.
             refuse_disallowed_schemas(tree, snapshot)
@@ -862,7 +872,8 @@ def _fetch_metadata(
         return _fetch(db, query, max_rows)
     # See execute_sql_query: DuckDB raises BinderException for an unknown
     # COLUMN and CatalogException for an unknown TABLE; both get the same
-    # named-identifier treatment here as the data path.
+    # named-identifier treatment here as the data path. A plain-table DESCRIBE
+    # binds no column, so only the catalog half is reachable today.
     except (duckdb.CatalogException, duckdb.BinderException) as e:
         logger.warning(
             f"sql_query metadata unknown table/column: {type(e).__name__} "
