@@ -1,6 +1,7 @@
 """Compose one admitted, already provisioned deployment without enrollment."""
 
 import asyncio
+import re
 import socket
 from collections.abc import AsyncGenerator, Callable
 from contextlib import ExitStack, asynccontextmanager
@@ -20,10 +21,14 @@ from moneybin.mcp.remote.identity import NativeIdentityRecipe
 from moneybin.mcp.remote.identity_launch import identity_plans
 from moneybin.mcp.remote.ingress_status import verify_ingress_status
 from moneybin.mcp.remote.node_state import verify_saved_node_state
+from moneybin.mcp.remote.owner_liveness import MAX_OWNER_AGE_SECONDS
 from moneybin.mcp.remote.processes import OwnedProcess
 from moneybin.mcp.remote.session import ChildPlan, SessionGuardian, SessionGuardianError
 from moneybin.mcp.remote.worker import WorkerSpec
-from moneybin.mcp.remote.worker_launch import worker_guardian_factory
+from moneybin.mcp.remote.worker_launch import (
+    locked_worker_ready,
+    worker_guardian_factory,
+)
 from moneybin.services.profile_config import canonical_profile_directory
 from moneybin.services.remote_access.control_client import RemoteOperatorClient
 from moneybin.services.remote_access.launch_gate import ProfileLaunch
@@ -31,6 +36,7 @@ from moneybin.services.remote_access.models import ProfileDeployment
 from moneybin.services.remote_access.supervisor import ProfileOwnership
 from moneybin.utils.user_config import normalize_profile_name
 
+STARTUP_TIMEOUT_SECONDS = 30
 _NATIVE_CALLBACKS = (CLAUDE_CALLBACK,)
 
 
@@ -138,6 +144,10 @@ async def native_session(
 
             async def readback() -> None:
                 await verify_ingress_status(ingress, expected_node_id=runtime.node_id)
+                if not await locked_worker_ready(
+                    RemoteOperatorClient(spec.deployment), owner, spec
+                ):
+                    raise SessionGuardianError("Remote worker lost readiness.")
                 owner.record_socket(ingress.local_api_socket)
 
             async def invalidate() -> None:
@@ -192,3 +202,24 @@ async def serve_guardian(
                 ) from None
             peer.close()
             await guardian.wait_closed()
+
+
+async def run_guardian(
+    endpoint: str,
+    binding: str,
+    resolve: Callable[[ProfileOwnership, WorkerSpec], NativeRuntime],
+) -> None:
+    """Accept only the private rendezvous and request digest from the job."""
+    if not re.fullmatch(
+        r"/private/tmp/mbjob-[a-z0-9_]+/session\.sock", endpoint
+    ) or not re.fullmatch(r"[a-f0-9]{64}", binding):
+        raise ValueError("Invalid guardian rendezvous.")
+    peer = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        peer.settimeout(MAX_OWNER_AGE_SECONDS)
+        peer.connect(endpoint)
+        await serve_guardian(
+            peer, binding, resolve, startup_timeout=STARTUP_TIMEOUT_SECONDS
+        )
+    finally:
+        peer.close()

@@ -163,6 +163,23 @@ def prepare_worker_backend(
             close(name)
 
 
+async def locked_worker_ready(
+    client: RemoteOperatorClient, owner: ProfileOwnership, spec: WorkerSpec
+) -> bool:
+    """Require the same locked worker before and after ingress comes online."""
+    status = await client.status()
+    if (
+        status.get("generation") != owner.generation
+        or status.get("profile") != spec.deployment.profile_id
+        or status.get("deployment_digest") != spec.deployment.identity_digest
+        or status.get("locked") is not True
+        or type(status.get("ready")) is not bool
+        or (status["ready"] is True and status.get("available") is not True)
+    ):
+        raise WorkerLaunchError(_ERROR)
+    return status["ready"] is True
+
+
 def worker_guardian_factory(
     *,
     companions: tuple[ChildPlan, ...],
@@ -185,22 +202,10 @@ def worker_guardian_factory(
             while True:
                 child.check_running()
                 try:
-                    status = await client.status()
+                    if await locked_worker_ready(client, owner, spec):
+                        return
                 except LocalControlError:
                     pass  # The private socket may not be listening yet.
-                else:
-                    if (
-                        status.get("generation") != owner.generation
-                        or status.get("profile") != deployment.profile_id
-                        or status.get("deployment_digest") != deployment.identity_digest
-                        or status.get("locked") is not True
-                        or type(status.get("ready")) is not bool
-                    ):
-                        raise WorkerLaunchError(_ERROR)
-                    if status["ready"] is True:
-                        if status.get("available") is not True:
-                            raise WorkerLaunchError(_ERROR)
-                        return
                 await asyncio.sleep(_STATUS_RETRY_SECONDS)
 
         return SessionGuardian(

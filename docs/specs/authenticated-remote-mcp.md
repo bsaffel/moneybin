@@ -454,7 +454,7 @@ modes with the same profile, authentication, consent, and shutdown contract:
   starts its profile-owned companions and publishes its authenticated endpoint. No
   separately running terminal is required.
 - **CLI launch:** the owner explicitly starts foreground authenticated serving
-  through the `mcp` CLI namespace. The command starts the profile's companions,
+  with `moneybin mcp remote serve`. The command starts the profile's companions,
   reports the stable HTTPS MCP URL and access/lock state, and remains
   running while Claude web connects. Claude Desktop and a local stdio client are
   not required. Ctrl-C or process termination ends that session's remote access.
@@ -470,8 +470,8 @@ remote lease; the owner must approve a new one locally.
 
 Neither mode requires an independently enabled always-on MoneyBin service.
 Local-only stdio startup remains the default and does not publish remote access.
-The authenticated CLI spelling remains part of surface review; the existing
-development-only `--insecure` path is not the supported web connection workflow.
+The authenticated command rejects `--insecure`. It reports readiness only after
+the guardian verifies the locked worker and profile-specific HTTPS ingress.
 
 Startup does not renew an unlock lease or grant approval. On harness disconnect
 or stdio EOF in harness mode, or process exit or explicit stop in either mode,
@@ -495,6 +495,15 @@ MoneyBin's distribution. MoneyBin owns signing, security updates, and rollback;
 Homebrew is not a prerequisite. Each profile runs its own helper with private
 state and sockets, independently of a personal Tailscale installation. Final
 artifact verification and native acceptance gate distribution.
+
+Both entry points use the same guardian bundled in the Mac release. Verify
+`mcp/remote/native/moneybin-guardian` against the SHA-256 digest embedded in
+the release before requesting a one-shot user job. Never search PATH or use
+a digest supplied by profile settings. A missing pin or executable disables
+remote startup. Local stdio remains usable. A sandbox that denies the private
+Unix socket or per-user job manager cannot run the remote session. Verify both
+in the target launcher before claiming support. No general sandbox exception
+is assumed.
 
 Each profile retains stable, opaque public resource and identity URLs across
 restarts, with distinct HTTPS origins between profile deployments. The ingress

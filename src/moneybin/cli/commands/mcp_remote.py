@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     from moneybin.services.remote_access.control_client import RemoteOperatorClient
 
 app = typer.Typer(
-    help="Control this profile's existing remote session", no_args_is_help=True
+    help="Start or control this profile's remote session", no_args_is_help=True
 )
 
 
@@ -187,6 +187,33 @@ def _confirm(
             code=error_codes.MUTATION_CONFIRMATION_REQUIRED,
         )
     return typer.confirm(prompt, default=False, err=True)
+
+
+@app.command("serve")
+def remote_serve(output: OutputFormat = output_option) -> None:
+    """Run this configured profile in the foreground. Unlock separately. Ctrl-C stops serving."""
+    reported = False
+
+    def report(url: str) -> None:
+        nonlocal reported
+        _render({"resource_url": url, "locked": True}, output, None)
+        reported = True
+
+    with _control_errors(output):
+        try:
+            from moneybin.mcp.remote.caller import foreground
+
+            asyncio.run(foreground(_selected_profile(), report))
+        except KeyboardInterrupt:
+            return
+        except (ImportError, OSError, ValueError, RuntimeError):
+            if reported:
+                typer.echo("Remote session ended unexpectedly.", err=True)
+                raise typer.Exit(1) from None
+            raise UserError(
+                "Remote startup unavailable. Check profile setup and the verified MoneyBin runtime.",
+                code=error_codes.INFRA_SETUP_REQUIRED,
+            ) from None
 
 
 @app.command("status")

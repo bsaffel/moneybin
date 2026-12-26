@@ -15,7 +15,7 @@ Usage: `moneybin mcp [OPTIONS] COMMAND [ARGS]...`
 | [`moneybin mcp list-tools`](#moneybin-mcp-list-tools) | List all registered MCP tools. |
 | [`moneybin mcp list-prompts`](#moneybin-mcp-list-prompts) | List all registered MCP prompts. |
 | [`moneybin mcp serve`](#moneybin-mcp-serve) | Start the MoneyBin MCP server. |
-| [`moneybin mcp remote`](#moneybin-mcp-remote) | Control this profile's existing remote session |
+| [`moneybin mcp remote`](#moneybin-mcp-remote) | Start or control this profile's remote session |
 | [`moneybin mcp config`](#moneybin-mcp-config) | MCP server configuration |
 
 ## moneybin mcp install
@@ -156,7 +156,7 @@ Usage: `moneybin mcp serve [OPTIONS]`
 
 ## moneybin mcp remote
 
-Control this profile's existing remote session
+Start or control this profile's remote session
 
 Usage: `moneybin mcp remote [OPTIONS] COMMAND [ARGS]...`
 
@@ -164,12 +164,25 @@ Usage: `moneybin mcp remote [OPTIONS] COMMAND [ARGS]...`
 
 | Command | Purpose |
 |---|---|
+| [`moneybin mcp remote serve`](#moneybin-mcp-remote-serve) | Run this configured profile in the foreground. |
 | [`moneybin mcp remote status`](#moneybin-mcp-remote-status) | Read safe session status. |
 | [`moneybin mcp remote connections`](#moneybin-mcp-remote-connections) | Read one page of complete recipient terms. |
 | [`moneybin mcp remote unlock`](#moneybin-mcp-remote-unlock) | Approve a finite unlock lease at a local interactive terminal. |
 | [`moneybin mcp remote lock`](#moneybin-mcp-remote-lock) | Withdraw unlock authority and drain admitted work. |
 | [`moneybin mcp remote disable`](#moneybin-mcp-remote-disable) | Stop this profile's deployment and keep remote access disabled on restart. |
 | [`moneybin mcp remote revoke`](#moneybin-mcp-remote-revoke) | Withdraw one grant or all grants after explicit confirmation. |
+
+## moneybin mcp remote serve
+
+Run this configured profile in the foreground. Unlock separately. Ctrl-C stops serving.
+
+Usage: `moneybin mcp remote serve [OPTIONS]`
+
+**Options**
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 
 ## moneybin mcp remote status
 

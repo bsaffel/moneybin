@@ -1104,6 +1104,22 @@ def serve(
             check_schema_at_boot()
             purge_expired_import_previews_at_boot()
         logger.info(f"MCP server starting (transport={transport}, db={db_path})")
+        from moneybin.config import get_settings
+
+        if validated_transport == "stdio" and get_settings().mcp.remote.enabled:
+            try:
+                from moneybin.mcp.remote.caller import run_with_stdio
+            except ImportError:
+                logger.warning(
+                    "Remote MCP dependencies unavailable. Continuing locally."
+                )
+            else:
+                asyncio.run(
+                    run_with_stdio(
+                        get_current_profile(), lambda: mcp.run_async(transport="stdio")
+                    )
+                )
+                return
         mcp.run(transport=validated_transport)
     except FileNotFoundError as e:
         logger.error(f"Database not found: {e}")

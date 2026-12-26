@@ -38,6 +38,8 @@ from tests.moneybin.test_services.test_remote_launch_gate import saved_profile
     [
         "ack",
         "failed-ack",
+        "unlocked-at-readback",
+        "replaced-at-readback",
         "ok",
         "foreign",
         "extra-callback",
@@ -141,6 +143,10 @@ async def test_native_session(
         async def probe(*args: Any, **kwargs: Any) -> None:
             events.append("readback")
             assert kwargs["expected_node_id"] == "node-a"
+            if case == "unlocked-at-readback":
+                status["locked"] = False
+            if case == "replaced-at-readback":
+                status["generation"] = "f" * 32
             if case in {"readback", "failed-ack"}:
                 raise ValueError
 
@@ -180,7 +186,12 @@ async def test_native_session(
         stack.callback(os.close, writer)
         stack.callback(os.close, reader)
         left, right = socket.socketpair()
-        if case in {"ack", "failed-ack"}:
+        if case in {
+            "ack",
+            "failed-ack",
+            "unlocked-at-readback",
+            "replaced-at-readback",
+        }:
             from moneybin.mcp.remote.guardian_job import HandoffError, ready_session
             from moneybin.mcp.remote.native_session import serve_guardian
 
@@ -276,3 +287,39 @@ def test_native_request_refuses_unconfigured_or_disabled_profile(
     assert not database.exists()
     assert not deployment.state_dir.exists()
     assert not (home / "profiles" / "missing").exists()
+
+
+@pytest.mark.parametrize(
+    "endpoint,binding",
+    [
+        ("/private/tmp/mbjob-abcdefgh/session.sock", "a" * 64),
+        ("/tmp/mbjob-abcdefgh/session.sock", "a" * 64),  # noqa: S108  # rejected alias, no file access
+        ("/private/tmp/mbjob-abcdefgh/../other/session.sock", "a" * 64),
+        ("/private/tmp/mbjob-abcdefgh/session.sock", "not-a-digest"),
+        ("/private/tmp/mbjob-abcdefgh/extra.sock", "a" * 64),
+    ],
+)
+async def test_guardian_entry_checks_rendezvous_before_connect(
+    endpoint: str, binding: str
+) -> None:
+    from moneybin.mcp.remote import native_session as native
+
+    resolver = Mock()
+    peer = Mock(spec=socket.socket)
+    with (
+        patch.object(socket, "socket", return_value=peer),
+        patch.object(native, "serve_guardian", new_callable=AsyncMock) as serve,
+    ):
+        if (
+            endpoint == "/private/tmp/mbjob-abcdefgh/session.sock"
+            and binding == "a" * 64
+        ):
+            await native.run_guardian(endpoint, binding, resolver)
+            peer.connect.assert_called_once_with(endpoint)
+            serve.assert_awaited_once_with(peer, binding, resolver, startup_timeout=30)
+            peer.close.assert_called_once()
+        else:
+            with pytest.raises(ValueError):
+                await native.run_guardian(endpoint, binding, resolver)
+            peer.connect.assert_not_called()
+            serve.assert_not_awaited()
