@@ -36,10 +36,10 @@ for name in tailscale tailscaled caddy pocket-id; do
     exit 1
   fi
 done
-"$native/tailscale" version
-"$native/tailscaled" --version
-"$native/caddy" version
-"$native/pocket-id" version
+"$native/tailscale" version | grep -x '1\.104\.5'
+"$native/tailscaled" --version | grep -x '1\.104\.5'
+"$native/caddy" version | grep -F 'v2.11.9'
+"$native/pocket-id" version | grep -F '3.2.0'
 
 echo "==> The guardian reaches a waiting caller"
 "$VENV/bin/python" -I - <<'EOF'

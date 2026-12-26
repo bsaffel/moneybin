@@ -33,13 +33,19 @@ PLATFORM_TAG = "py3-none-macosx_13_0_arm64"
 
 GO_TOOLCHAIN = "go1.27.5"
 # The build tags are the ones Caddy's own releases use.
+# Without a stamp both projects report an unknown version.
+_TAILSCALE_STAMP = (
+    "-X tailscale.com/version.shortStamp=1.104.5"
+    " -X tailscale.com/version.longStamp=1.104.5"
+)
 GO_PROGRAMS = (
-    ("tailscale", "tailscale.com/cmd/tailscale@v1.104.5", ""),
-    ("tailscaled", "tailscale.com/cmd/tailscaled@v1.104.5", ""),
+    ("tailscale", "tailscale.com/cmd/tailscale@v1.104.5", "", _TAILSCALE_STAMP),
+    ("tailscaled", "tailscale.com/cmd/tailscaled@v1.104.5", "", _TAILSCALE_STAMP),
     (
         "caddy",
         "github.com/caddyserver/caddy/v2/cmd/caddy@v2.11.9",
         "nobadger,nomysql,nopgx",
+        "-X github.com/caddyserver/caddy/v2.CustomVersion=v2.11.9",
     ),
 )
 POCKET_REPOSITORY = "pocket-id/pocket-id"
@@ -54,7 +60,7 @@ def collect_programs(directory: Path) -> None:
     with urllib.request.urlopen(POCKET_URL) as response:
         (directory / "pocket-id").write_bytes(response.read())
     with tempfile.TemporaryDirectory() as scratch:
-        for name, package, tags in GO_PROGRAMS:
+        for name, package, tags, stamp in GO_PROGRAMS:
             # Everything that can change the output is set here, so any machine
             # produces the bytes that were pinned.
             subprocess.run(  # noqa: S603  # fixed argv
@@ -62,7 +68,7 @@ def collect_programs(directory: Path) -> None:
                     "go",
                     "install",
                     "-trimpath",
-                    "-ldflags=-s -w -buildid=",
+                    f"-ldflags=-s -w -buildid= {stamp}",
                     f"-tags={tags}",
                     package,
                 ],
