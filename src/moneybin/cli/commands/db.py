@@ -1179,21 +1179,15 @@ def db_key_show(
 
 
 @key_app.command("rotate")
-@guard_database_mutation
 def db_key_rotate(
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation prompt"),
 ) -> None:
     """Re-encrypt the database with a new key."""
-    import secrets as secrets_mod
-
-    import duckdb as duckdb_mod
-
     from moneybin.config import get_settings
-    from moneybin.secrets import SecretStore
+    from moneybin.services.remote_access.quiescence import quiesce_remote_mutation
 
     settings = get_settings()
     db_path = settings.database.path
-    store = SecretStore()
 
     if not db_path.exists():
         logger.error(format_cli_failure(f"Database file not found: {db_path}"))
@@ -1213,6 +1207,18 @@ def db_key_rotate(
         if not confirm:
             raise typer.Exit(0)
 
+    with quiesce_remote_mutation(settings=settings, database_path=db_path):
+        _rotate_database_key(db_path)
+
+
+def _rotate_database_key(db_path: Path) -> None:
+    import secrets as secrets_mod
+
+    import duckdb as duckdb_mod
+
+    from moneybin.secrets import SecretStore
+
+    store = SecretStore()
     new_key = secrets_mod.token_hex(ENCRYPTION_KEY_BYTES)
 
     from moneybin.database import build_attach_sql, scrub_key_material

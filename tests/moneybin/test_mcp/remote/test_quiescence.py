@@ -664,3 +664,26 @@ async def test_expired_copied_context_acquires_its_own_fresh_guard(
         task = asyncio.create_task(child())
     release_child.set()
     await asyncio.wait_for(task, timeout=1)
+
+
+def test_declined_rotation_leaves_remote_running(
+    configured: MoneyBinSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib
+
+    import typer
+
+    commands = importlib.import_module("moneybin.cli.commands.db")
+    monkeypatch.setattr(quiescence, "get_settings", lambda: configured)
+    monkeypatch.setattr("moneybin.config.get_settings", lambda: configured)
+    monkeypatch.setattr("moneybin.secrets.SecretStore", MemorySecrets)
+    monkeypatch.setattr(commands, "_require_interactive_prompt", Mock())
+    monkeypatch.setattr(typer, "confirm", Mock(return_value=False))
+    configured.database.path.write_bytes(b"synthetic-database")
+    stop = AsyncMock()
+    monkeypatch.setattr(RemoteOperatorClient, "stop", stop)
+    with ProfileOwnership(state_directory(configured)):
+        with pytest.raises(typer.Exit) as cancelled:
+            commands.db_key_rotate(yes=False)
+    assert cancelled.value.exit_code == 0
+    stop.assert_not_called()
