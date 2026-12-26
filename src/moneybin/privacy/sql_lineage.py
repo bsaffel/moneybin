@@ -1564,6 +1564,11 @@ def _value_nodes(inner: exp.Expr) -> list[exp.Expr]:
             continue
         if isinstance(node, exp.Select):
             stack.extend(node.selects)
+        elif isinstance(node, (exp.Lead, exp.Lag)):
+            # The offset picks a row; the value and the default come back.
+            stack.append(node.this)
+            if node.args.get("default") is not None:
+                stack.append(cast(exp.Expr, node.args["default"]))
         elif isinstance(node, (exp.ArgMax, exp.ArgMin, exp.Nullif, exp.NthValue)):
             # The second argument ranks, tests or counts; the first comes back.
             stack.append(node.this)

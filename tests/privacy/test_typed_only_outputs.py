@@ -204,6 +204,16 @@ _SNAPSHOT = snapshot_from_columns((
         ("SELECT MIN_BY($acct, account_id) AS x FROM core.dim_accounts", [True]),
         ("SELECT NULLIF($acct, account_id) AS x FROM core.dim_accounts", [True]),
         (
+            "SELECT LEAD($acct, LENGTH(account_id)) OVER () AS x "
+            "FROM core.dim_accounts",
+            [True],
+        ),
+        (
+            "SELECT LAG($acct, LENGTH(account_id), $acct) OVER () AS x "
+            "FROM core.dim_accounts",
+            [True],
+        ),
+        (
             "SELECT NTH_VALUE($acct, LENGTH(account_id)) OVER () AS x "
             "FROM core.dim_accounts",
             [True],
@@ -314,6 +324,10 @@ _SNAPSHOT = snapshot_from_columns((
             [False],
         ),
         ("SELECT 1000.5 AS rate", [False]),
+        (
+            "SELECT LAG(routing_number, 1, $acct) OVER () AS x FROM core.dim_accounts",
+            [False],
+        ),
         ("SELECT NULLIF(routing_number, $acct) AS x FROM core.dim_accounts", [False]),
         ("SELECT ARG_MAX(routing_number, $acct) AS x FROM core.dim_accounts", [False]),
         (
