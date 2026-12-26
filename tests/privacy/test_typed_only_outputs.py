@@ -56,7 +56,53 @@ _SNAPSHOT = snapshot_from_columns((
             "SELECT account_id AS x FROM core.dim_accounts UNION ALL SELECT 'abc'",
             [True],
         ),
+        # A VALUES branch fills the column as a SELECT branch does.
+        (
+            "SELECT account_id AS x FROM core.dim_accounts "
+            "UNION ALL VALUES ('private')",
+            [True],
+        ),
+        (
+            "SELECT s.x FROM (SELECT account_id AS x FROM core.dim_accounts "
+            "UNION ALL VALUES ('private')) AS s",
+            [True],
+        ),
+        # BY NAME aligns branches by name, whatever order each writes them in.
+        (
+            "SELECT account_id AS a, routing_number AS b FROM core.dim_accounts "
+            "UNION ALL BY NAME "
+            "SELECT 'label' AS b, account_id AS a FROM core.dim_accounts",
+            [False, True],
+        ),
+        (
+            "SELECT s.a, s.b FROM ("
+            "SELECT account_id AS a, routing_number AS b FROM core.dim_accounts "
+            "UNION ALL BY NAME "
+            "SELECT 'label' AS b, account_id AS a FROM core.dim_accounts) AS s",
+            [False, True],
+        ),
+        # A count's result joined to typed text still returns the text.
+        ("SELECT COUNT(*) OVER () || $acct AS x FROM core.dim_accounts", [True]),
         # Stored, counted, or computed: left alone.
+        (
+            "SELECT COUNT(*) OVER (PARTITION BY $acct) AS n FROM core.dim_accounts",
+            [False],
+        ),
+        (
+            "SELECT COUNT(*) FILTER (WHERE routing_number = $r) AS n "
+            "FROM core.dim_accounts",
+            [False],
+        ),
+        (
+            "WITH t AS (SELECT COUNT(*) AS n, 1000 AS scale FROM core.dim_accounts) "
+            "SELECT scale * n AS x FROM t",
+            [False],
+        ),
+        ("SELECT 1000.5 AS rate", [False]),
+        (
+            "SELECT account_id AS x FROM core.dim_accounts EXCEPT SELECT 'private'",
+            [False],
+        ),
         ("SELECT account_id FROM core.dim_accounts", [False]),
         ("SELECT COUNT(*) AS n FROM core.dim_accounts", [False]),
         ("SELECT amount * 2 AS x FROM core.fct_transactions", [False]),

@@ -1495,29 +1495,45 @@ _ARITHMETIC_NODES: tuple[type[exp.Expr], ...] = (
 _IDENTIFIER_DIGITS = 4
 
 
+def _under_arithmetic(node: exp.Expr, inner: exp.Expr) -> bool:
+    """True if arithmetic within ``inner`` consumes ``node``."""
+    parent = node.parent
+    while parent is not None:
+        if isinstance(parent, _ARITHMETIC_NODES):
+            return True
+        if parent is inner:
+            break
+        parent = parent.parent
+    return False
+
+
 def _is_typed_number(literal: exp.Literal, inner: exp.Expr) -> bool:
-    """True if a numeric ``literal`` is long enough to identify and is returned whole."""
-    if sum(char.isdigit() for char in literal.name) < _IDENTIFIER_DIGITS:
-        return False
-    node: exp.Expr | None = literal
-    while node is not None and node is not inner:
-        node = node.parent
-        if isinstance(node, _ARITHMETIC_NODES):
-            return False
-    return True
+    """True if ``literal`` is a whole number long enough to identify, returned whole."""
+    return (
+        literal.name.isdigit()
+        and len(literal.name) >= _IDENTIFIER_DIGITS
+        and not _under_arithmetic(literal, inner)
+    )
+
+
+def _is_count(node: exp.Expr) -> bool:
+    """True for a count, with or without the filter or window that scopes it."""
+    while isinstance(node, (exp.Window, exp.Filter, exp.IgnoreNulls, exp.RespectNulls)):
+        node = node.this
+    return isinstance(node, _COUNTING_AGGS)
 
 
 def _value_nodes(inner: exp.Expr) -> list[exp.Expr]:
     """The nodes of ``inner`` whose value can reach its result.
 
-    Skips what a count collapses, and everything in a nested query but its own
-    projections: a filter there is not an output.
+    Skips what a count collapses, its filter and window included, and everything
+    in a nested query but its own projections: a filter there is not an output.
     """
     found: list[exp.Expr] = []
     stack = [inner]
     while stack:
         node = stack.pop()
-        if isinstance(node, _COUNTING_AGGS):
+        if _is_count(node):
             continue
         found.append(node)
         if isinstance(node, exp.Select):
@@ -1527,12 +1543,13 @@ def _value_nodes(inner: exp.Expr) -> list[exp.Expr]:
     return found
 
 
-def _states_typed_text(inner: exp.Expr) -> bool:
+def _states_typed_text(inner: exp.Expr, *, numbers: bool = True) -> bool:
     """True if ``inner`` can return text the author or the caller typed.
 
     A parameter and a quoted literal always can, except a literal date or time
     (``DATE '2026-01-01'``), which can hold no identifier. A number can when it
-    is four digits or longer and no arithmetic consumes it.
+    is a whole number of four digits or more and no arithmetic consumes it;
+    ``numbers=False`` says arithmetic outside ``inner`` already does.
     """
     for node in _value_nodes(inner):
         if isinstance(node, (exp.Parameter, exp.Placeholder)):
@@ -1540,7 +1557,7 @@ def _states_typed_text(inner: exp.Expr) -> bool:
         if not isinstance(node, exp.Literal):
             continue
         if not node.is_string:
-            if _is_typed_number(node, inner):
+            if numbers and _is_typed_number(node, inner):
                 return True
             continue
         parent = node.parent
@@ -1552,7 +1569,39 @@ def _states_typed_text(inner: exp.Expr) -> bool:
     return False
 
 
-def _reads_typed_values(col: exp.Column, scope: Scope | None) -> bool:
+def _values_names(node: exp.Values) -> list[str] | None:
+    """Lower-cased column names of a ``VALUES`` list, or None if it is malformed."""
+    rows = node.expressions
+    if not rows or not all(isinstance(row, exp.Tuple) for row in rows):
+        return None
+    # DuckDB names what the alias list leaves out `col0`, `col1`, and so on.
+    names = [name.lower() for name in node.alias_column_names]
+    width = len(rows[0].expressions)
+    return names + [f"col{position}" for position in range(len(names), width)]
+
+
+def _values_typed_only(node: exp.Values, index: int, *, numbers: bool = True) -> bool:
+    """True if some row of ``node`` fills position ``index`` with typed text alone.
+
+    As a UNION does: one row is enough to put it in the column. A row of the
+    wrong width counts, since nothing says what it holds.
+    """
+    return any(
+        not isinstance(row, exp.Tuple)
+        or index >= len(row.expressions)
+        or (
+            _states_typed_text(row.expressions[index], numbers=numbers)
+            and not any(
+                isinstance(n, exp.Column) for n in _value_nodes(row.expressions[index])
+            )
+        )
+        for row in node.expressions
+    )
+
+
+def _reads_typed_values(
+    col: exp.Column, scope: Scope | None, *, numbers: bool = True
+) -> bool:
     """True if ``col`` reads a ``VALUES`` position some row fills with typed text.
 
     Wider than :func:`_reads_literal_values`, which a parameter fails:
@@ -1564,31 +1613,14 @@ def _reads_typed_values(col: exp.Column, scope: Scope | None) -> bool:
     node = binding.selected_sources[col.table][0]
     if not isinstance(node, exp.Values) or node.args.get("pivots"):
         return False
-    rows = node.expressions
-    if not rows or not all(isinstance(row, exp.Tuple) for row in rows):
+    names = _values_names(node)
+    if names is None or names.count(col.name.lower()) != 1:
         return False
-    width = len(rows[0].expressions)
-    # DuckDB names what the alias list leaves out `col0`, `col1`, and so on.
-    names = [name.lower() for name in node.alias_column_names]
-    names += [f"col{position}" for position in range(len(names), width)]
-    if names.count(col.name.lower()) != 1:
-        return False
-    index = names.index(col.name.lower())
-    # As a UNION does: one row of typed text is enough to put it in the column.
-    return any(
-        len(row.expressions) != width
-        or (
-            _states_typed_text(row.expressions[index])
-            and not any(
-                isinstance(n, exp.Column) for n in _value_nodes(row.expressions[index])
-            )
-        )
-        for row in rows
-    )
+    return _values_typed_only(node, names.index(col.name.lower()), numbers=numbers)
 
 
 def _typed_and_stored(
-    proj: exp.Expr, scope: Scope | None, ctx: _ResolveCtx
+    proj: exp.Expr, scope: Scope | None, ctx: _ResolveCtx, *, numbers: bool = True
 ) -> tuple[bool, bool]:
     """Whether ``proj`` returns typed text, and whether it reads anything stored.
 
@@ -1598,7 +1630,7 @@ def _typed_and_stored(
     inner = proj.unalias() if isinstance(proj, exp.Alias) else proj
     if _has_uncounted_opaque(inner):
         return False, True
-    typed = _states_typed_text(inner)
+    typed = _states_typed_text(inner, numbers=numbers)
     stored = False
     nested = inner.find(exp.Select) is not None
     # The same walk the typed text takes, so a nested query's filter is no output.
@@ -1606,7 +1638,9 @@ def _typed_and_stored(
         if nested:
             stored = True
             continue
-        if _reads_typed_values(col, scope):
+        # `scale * n` consumes a number `scale` names, as it does one written inline.
+        col_numbers = numbers and not _under_arithmetic(col, inner)
+        if _reads_typed_values(col, scope, numbers=col_numbers):
             typed = True
             continue
         source = _source_scope_of(col, scope)
@@ -1615,32 +1649,94 @@ def _typed_and_stored(
             stored = True
             continue
         for index in indexes:
-            source_typed, source_stored = _typed_and_stored_at(source, index, ctx)
+            source_typed, source_stored = _typed_and_stored_at(
+                source, index, ctx, numbers=col_numbers
+            )
             typed = typed or source_typed
             stored = stored or source_stored
     return typed, stored
 
 
+def _merged(branches: Sequence[tuple[bool, bool]]) -> tuple[bool, bool]:
+    """One output position's answer across the branches that fill it."""
+    # One branch of typed text is enough to put it in the column.
+    if any(typed and not stored for typed, stored in branches):
+        return True, False
+    return any(typed for typed, _ in branches), True
+
+
+def _is_by_name(node: exp.Expr) -> bool:
+    """True if a set operation at the top of ``node`` aligns its branches by name."""
+    while isinstance(node, (exp.Subquery, exp.Paren)):
+        node = node.this
+    if not isinstance(node, exp.SetOperation):
+        return False
+    return (
+        bool(node.args.get("by_name"))
+        or _is_by_name(node.left)
+        or _is_by_name(node.right)
+    )
+
+
 def _typed_and_stored_at(
-    source: Scope, index: int, ctx: _ResolveCtx
+    source: Scope,
+    index: int,
+    ctx: _ResolveCtx,
+    *,
+    numbers: bool = True,
+    name: str | None = None,
 ) -> tuple[bool, bool]:
-    """:func:`_typed_and_stored` for nested scope ``source``'s column at ``index``."""
+    """:func:`_typed_and_stored` for nested scope ``source``'s column at ``index``.
+
+    ``name`` replaces ``index`` under a ``UNION BY NAME``, whose branches order
+    their columns as they like.
+    """
     if ctx.depth <= 0 or id(source) in ctx.seen:
         return False, True
     inner_ctx = replace(ctx, depth=ctx.depth - 1, seen=ctx.seen | {id(source)})
+    expression = source.expression
     if source.union_scopes:
-        branches = [
-            _typed_and_stored_at(branch, index, inner_ctx)
-            for branch in source.union_scopes
-        ]
-        # One branch of typed text is enough to put it in the column.
-        if any(typed and not stored for typed, stored in branches):
-            return True, False
-        return any(typed for typed, _ in branches), True
-    select = source.expression
-    if not isinstance(select, exp.Select) or index >= len(select.selects):
+        if name is None and _is_by_name(expression):
+            first = expression
+            while isinstance(first, exp.SetOperation):
+                first = first.left
+            if not isinstance(first, exp.Select) or index >= len(first.selects):
+                return False, True
+            name = first.selects[index].alias_or_name
+        # EXCEPT returns its left side's values alone.
+        branches = (
+            source.union_scopes[:1]
+            if isinstance(expression, exp.Except)
+            else source.union_scopes
+        )
+        return _merged([
+            _typed_and_stored_at(branch, index, inner_ctx, numbers=numbers, name=name)
+            for branch in branches
+        ])
+    if isinstance(expression, exp.Values):
+        if name is not None:
+            names = _values_names(expression)
+            if names is None or names.count(name.lower()) != 1:
+                return False, True
+            index = names.index(name.lower())
+        return _values_typed_only(expression, index, numbers=numbers), False
+    if not isinstance(expression, exp.Select):
         return False, True
-    return _typed_and_stored(select.selects[index], source, inner_ctx)
+    if name is not None:
+        named = [
+            position
+            for position, proj in enumerate(expression.selects)
+            if proj.alias_or_name.lower() == name.lower()
+        ]
+        if len(named) != 1:
+            # This branch does not fill the column, or this cannot say which does.
+            return False, bool(named)
+        index = named[0]
+    if index >= len(expression.selects):
+        return False, True
+    return _typed_and_stored(
+        expression.selects[index], source, inner_ctx, numbers=numbers
+    )
 
 
 def typed_only_outputs(
@@ -1650,9 +1746,8 @@ def typed_only_outputs(
 
     For a redacted export of a saved report, whose receipt withholds the SQL and
     the parameter values: a column that only repeats them would publish both.
-    Keyed and merged by position as :func:`resolve_output_classes` is.
+    Branches merge by position, or by name under ``UNION BY NAME``, as SQL does.
     """
-    branches = _union_select_branches(tree)
     ctx = _ResolveCtx(
         snapshot=snapshot,
         sql_for_log="",
@@ -1661,24 +1756,51 @@ def typed_only_outputs(
         strict=False,
         shadowed=_scope_source_names(tree),
     )
-    per_branch = [
-        [_typed_and_stored(proj, scope, ctx) for proj in select.selects]
-        for select, scope in zip(branches, _branch_scopes(tree, branches), strict=True)
-    ]
-    if not branches:
+    try:
+        root = build_scope(tree)
+    except Exception as e:  # sqlglot raises untyped errors on exotic ASTs
+        logger.debug(f"sql_lineage: scope analysis unavailable ({type(e).__name__})")
+        root = None
+    if root is None:
+        # No scope to follow a CTE through: answer for the projections as written.
+        selects = _union_select_branches(tree)
+        if not selects:
+            return []
+        flags = [
+            [_typed_and_stored(proj, None, ctx) for proj in select.selects]
+            for select in selects
+        ]
+        return [
+            (
+                proj.alias_or_name or f"?_{position}",
+                any(
+                    typed and not stored
+                    for typed, stored in (
+                        branch[position] for branch in flags if position < len(branch)
+                    )
+                ),
+            )
+            for position, proj in enumerate(selects[0].selects)
+        ]
+    first = root.expression
+    while isinstance(first, exp.SetOperation):
+        first = first.left
+    while isinstance(first, (exp.Subquery, exp.Paren)):
+        first = first.this
+    if isinstance(first, exp.Values):
+        names = _values_names(first) or []
+    elif isinstance(first, exp.Select):
+        names = [
+            proj.alias_or_name or f"?_{position}"
+            for position, proj in enumerate(first.selects)
+        ]
+    else:
         return []
-    return [
-        (
-            proj.alias_or_name or f"?_{position}",
-            any(
-                typed and not stored
-                for typed, stored in (
-                    branch[position] for branch in per_branch if position < len(branch)
-                )
-            ),
-        )
-        for position, proj in enumerate(branches[0].selects)
-    ]
+    outputs: list[tuple[str, bool]] = []
+    for position, name in enumerate(names):
+        typed, stored = _typed_and_stored_at(root, position, ctx)
+        outputs.append((name, typed and not stored))
+    return outputs
 
 
 # Constructs that read columns without naming them, so no column walk can bound them.
