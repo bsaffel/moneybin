@@ -214,13 +214,7 @@ def _doctor_section(full: bool) -> _StatusSection:
                         affected_ids=r.affected_ids,
                         account_ids=r.account_ids,
                         recovery_actions=[
-                            RecoveryActionPayload(
-                                tool=a.tool,
-                                arguments=a.arguments,
-                                rationale=a.rationale,
-                                confidence=a.confidence,
-                                idempotent=a.idempotent,
-                            )
+                            RecoveryActionPayload.from_action(a)
                             for a in (r.recovery_actions or [])
                         ],
                     )
@@ -302,14 +296,7 @@ def _audit_history(
             can_undo=o.can_undo,
             undo_blocked_by=o.undo_blocked_by,
             recovery_actions=[
-                RecoveryActionPayload(
-                    tool=ra.tool,
-                    arguments=ra.arguments,
-                    rationale=ra.rationale,
-                    confidence=ra.confidence,
-                    idempotent=ra.idempotent,
-                )
-                for ra in o.recovery_actions
+                RecoveryActionPayload.from_action(ra) for ra in o.recovery_actions
             ],
         )
         for o in operations

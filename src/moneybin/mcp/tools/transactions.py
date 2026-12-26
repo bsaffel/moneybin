@@ -39,12 +39,7 @@ from moneybin.protocol.pagination import (
 from moneybin.protocol.write_contracts import AnnotationRequest
 from moneybin.services.account_service import AccountService
 from moneybin.services.categorization import CategorizationService
-from moneybin.services.entity_reference import (
-    AmbiguousEntity,
-    EntityCandidate,
-    MissingEntity,
-    resolve_entity_reference,
-)
+from moneybin.services.entity_reference import EntityCandidate, resolve_or_raise
 from moneybin.services.mutation_context import current_operation_id
 from moneybin.services.transaction_service import (
     AnnotationBatchResult,
@@ -90,26 +85,6 @@ def _transaction_payload(
         transactions=result.transactions,
         next_cursor=next_cursor,
     )
-
-
-def _resolve_transaction_merchant(
-    reference: str, candidates: list[EntityCandidate]
-) -> str:
-    """Resolve one merchant filter without echoing it in errors."""
-    resolution = resolve_entity_reference(reference, candidates)
-    if isinstance(resolution, AmbiguousEntity):
-        raise UserError(
-            "The merchant reference matches multiple merchants.",
-            code=error_codes.ENTITY_REFERENCE_AMBIGUOUS,
-            details={"candidate_ids": list(resolution.candidate_ids)},
-        )
-    if isinstance(resolution, MissingEntity):
-        raise UserError(
-            "The merchant reference did not match a merchant.",
-            code=error_codes.ENTITY_REFERENCE_NOT_FOUND,
-            details={"candidate_ids": []},
-        )
-    return resolution.entity_id
 
 
 def _transaction_merchant_candidates(
@@ -241,9 +216,11 @@ def transactions(
             AccountService(db).resolve_account(account) if account is not None else None
         )
         merchant_id = (
-            _resolve_transaction_merchant(
+            resolve_or_raise(
                 merchant,
                 _transaction_merchant_candidates(CategorizationService(db)),
+                singular="merchant",
+                plural="merchants",
             )
             if merchant is not None
             else None

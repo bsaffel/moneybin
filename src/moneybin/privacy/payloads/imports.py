@@ -722,7 +722,7 @@ class ImportSavedFormatDeletePayload:
 
 
 # ---------------------------------------------------------------------------
-# import_formats — per-format row + top-level payload
+# import formats — per-format row + top-level payload
 # ---------------------------------------------------------------------------
 
 
@@ -765,7 +765,7 @@ ImportFormatEntry = ImportFormatRow | ImportPdfFormatRow
 @row_set("formats")
 @dataclass(frozen=True, slots=True)
 class ImportFormatsPayload:
-    """Payload for ``import_formats`` — every available format, tabular and PDF.
+    """Payload for ``import formats list`` — every available format, tabular and PDF.
 
     One list with a ``type`` discriminator rather than a list per kind: the
     caller filtering for PDFs writes ``jq '.data.formats | map(select(.type ==
