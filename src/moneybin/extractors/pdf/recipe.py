@@ -474,7 +474,9 @@ _AMOUNT = (
     r"|(?:\p{Sc}\s*+)?(?:\d[\d.,'\u2019]*)?[.,]\d{2})"
 )
 # Anywhere in a line, but not part of a percentage or a dotted date.
-_ANY_AMOUNT_RE = _re.compile(rf"(?<![\w.,/]){_AMOUNT}(?![\d/]|[.,]\d|\s*%)")
+_ANY_AMOUNT_RE = _re.compile(
+    rf"(?:(?<![\w.,/])|(?=\p{{Sc}})){_AMOUNT}(?![\d/]|[.,]\d|\s*%)"
+)
 # What a balance line may hold besides its label.
 _DATE_OR_AMOUNT_RE = _re.compile(
     rf"(?<!\S)(?:{_LEADING_DATE_RE.pattern}"
