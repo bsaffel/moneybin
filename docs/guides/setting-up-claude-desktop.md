@@ -91,7 +91,7 @@ Each release will attach a `moneybin-<version>.mcpb` file to its [GitHub Release
 - **You have an Intel Mac.** The bundle does not support it, because a required encryption library no longer ships for Intel Macs.
 - **Your organization manages Claude Desktop.** An administrator can block extensions; see [managed devices](mcp-clients.md#claude-desktop).
 
-The extension's log is in `~/Library/Logs/Claude/`. The bundle does not add the `moneybin` command to your terminal, so any advice to run a `moneybin` command needs the source install.
+The extension's log is in `~/Library/Logs/Claude/`. The bundle does not add the `moneybin` command to your terminal, so any advice to run a `moneybin` command needs a [Homebrew](installing-with-homebrew.md) or source install.
 
 ## Verifying and troubleshooting
 

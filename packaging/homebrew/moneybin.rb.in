@@ -1,0 +1,60 @@
+class Moneybin < Formula
+  include Language::Python::Virtualenv
+
+  desc "Local-first personal finance data platform with a CLI and MCP server"
+  homepage "https://github.com/bsaffel/moneybin"
+  url "@BASE_URL@/@WHEEL@", using: :nounzip
+  version "@VERSION@"
+  sha256 "@WHEEL_SHA256@"
+  license "AGPL-3.0-or-later"
+
+  depends_on "python@3.13"
+
+  on_macos do
+    # Several locked dependencies publish no Intel macOS build.
+    depends_on arch: :arm64
+  end
+
+  # Homebrew's longer install names don't fit in some prebuilt libraries.
+  preserve_rpath
+
+  # Every dependency at the version MoneyBin was tested with, pinned by hash.
+  resource "requirements" do
+    url "@BASE_URL@/@REQUIREMENTS@"
+    sha256 "@REQUIREMENTS_SHA256@"
+  end
+
+  def python3
+    which("python3.13")
+  end
+
+  def fetch
+    resource("requirements").stage(buildpath/"requirements")
+    system python3, "-m", "pip", "wheel", "--require-hashes",
+           "--only-binary=:all:", "--no-binary=ofxparse",
+           "--wheel-dir", buildpath/"wheels",
+           "--requirement", buildpath/"requirements/@REQUIREMENTS@"
+  end
+
+  def install
+    virtualenv_create(libexec, python3, system_site_packages: false)
+    system python3, "-m", "pip", "--python=#{libexec}/bin/python", "install",
+           "--no-index", "--no-deps", *buildpath.glob("wheels/*.whl"), *buildpath.glob("*.whl")
+    bin.install_symlink libexec/"bin/moneybin"
+  end
+
+  def caveats
+    <<~EOS
+      Upgrading MoneyBin can migrate your database to a newer format, and an
+      older version can't open it afterwards. Back up first:
+        moneybin db backup
+
+      Uninstalling leaves your data and settings in ~/.moneybin.
+    EOS
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/moneybin --version")
+    assert_match "mcp", shell_output("#{bin}/moneybin --help")
+  end
+end
