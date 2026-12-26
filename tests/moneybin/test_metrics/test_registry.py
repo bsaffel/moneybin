@@ -12,6 +12,19 @@ class TestMetricDefinitions:
         """Placeholder for per-test registry isolation if needed later."""
 
     @pytest.mark.unit
+    def test_setup_metrics_have_only_bounded_dimensions(self) -> None:
+        from moneybin.metrics import registry
+
+        for name, kind, label in (
+            ("SETUP_SESSIONS_TOTAL", Counter, "outcome"),
+            ("SETUP_PHASE_SECONDS", Histogram, "phase"),
+            ("SETUP_ERRORS_TOTAL", Counter, "code"),
+        ):
+            metric = getattr(registry, name, None)
+            assert isinstance(metric, kind)
+            assert metric._labelnames == (label,)  # type: ignore[reportPrivateUsage] — registry contract
+
+    @pytest.mark.unit
     def test_import_records_total_is_counter(self) -> None:
         from moneybin.metrics.registry import IMPORT_RECORDS_TOTAL
 
