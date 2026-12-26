@@ -12,10 +12,12 @@ reject / reverse them.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from typing import Any, ClassVar
 
-from moneybin.database import Database
+from prometheus_client import Gauge
+
+from moneybin.metrics.registry import ACCOUNT_LINK_REVIEW_PENDING
 from moneybin.repositories.base import LinkDecisionsRepoBase
 from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import ACCOUNT_LINK_DECISIONS, TableRef
@@ -37,21 +39,13 @@ _ACCOUNT_LINK_DECISIONS_COLUMNS = (
 )
 
 
-def _refresh_account_link_pending_gauge(db: Database) -> None:
-    """Avoid a repository-to-service import cycle until the gauge is needed."""
-    from moneybin.services.account_resolver import (
-        refresh_account_link_pending_gauge,
-    )
-
-    refresh_account_link_pending_gauge(db)
-
-
 class AccountLinkDecisionsRepo(LinkDecisionsRepoBase):
     """Audited CRUD over ``app.account_link_decisions``."""
 
     repository: ClassVar[str] = "account_link_decisions"
     table_ref: ClassVar[TableRef] = ACCOUNT_LINK_DECISIONS
     pk_columns: ClassVar[tuple[str, ...]] = ("decision_id",)
+    watermark_columns: ClassVar[tuple[str, ...]] = ("decided_at", "reversed_at")
     renamed_columns: ClassVar[Mapping[str, str]] = {
         "provisional_display_name": "provisional_account_name",
         "candidate_display_name": "candidate_account_name",
@@ -63,9 +57,8 @@ class AccountLinkDecisionsRepo(LinkDecisionsRepoBase):
         "provisional_account_id",
         "decision_id",
     )
-    pending_gauge_hook: ClassVar[Callable[[Database], None] | None] = (
-        _refresh_account_link_pending_gauge
-    )
+    review_unit: ClassVar[tuple[str, ...]] = ("provisional_account_id",)
+    pending_gauge: ClassVar[Gauge] = ACCOUNT_LINK_REVIEW_PENDING
 
     def insert(
         self,

@@ -502,7 +502,7 @@ def _request_id(pdf: Path) -> str:
     import json
 
     result = runner.invoke(app, ["preview", str(pdf), "-o", "json"])
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 1, result.output  # needs_help: nothing was read
     return json.loads(result.stdout)["data"]["consent_request"]["request_id"]
 
 
@@ -549,8 +549,8 @@ def test_preview_non_tty_content_free_text_and_json(
         text = runner.invoke(app, ["preview", str(canary_pdf)])
         js = runner.invoke(app, ["preview", str(canary_pdf), "-o", "json"])
 
-    assert text.exit_code == 0, text.output
-    assert js.exit_code == 0, js.output
+    assert text.exit_code == 1, text.output
+    assert js.exit_code == 1, js.output
     moneybin_log = "\n".join(
         r.getMessage() for r in caplog.records if r.name.startswith("moneybin")
     )
@@ -575,7 +575,7 @@ def test_preview_writes_no_parse_audit_without_consent(
 
     result = runner.invoke(app, ["preview", str(canary_pdf), "-o", "json"])
 
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 1, result.output
     assert _audit_after("smart_import_parse") == []
 
 
@@ -675,7 +675,7 @@ def test_unidentified_host_flag_releases_once_no_grant(
     [decision] = _audit_after("smart_import_consent")
     assert decision["approved_via"] == "cli_flag"
     assert decision["remembered"] is False
-    assert again.exit_code == 0, again.output
+    assert again.exit_code == 1, again.output
     _assert_no_canary(again.stdout)
 
 
@@ -736,7 +736,7 @@ def test_tty_prompt_decline_releases_nothing(
 
     out = runner.invoke(app, ["preview", str(canary_pdf)], input="n\n")
 
-    assert out.exit_code == 0, out.output
+    assert out.exit_code == 1, out.output
     _assert_no_canary(out.stdout, out.stderr)
     [decision] = _audit_after("smart_import_consent")
     assert decision["outcome"] == "declined"
@@ -753,7 +753,7 @@ def test_agent_shell_with_tty_shows_no_prompt(
 
     out = runner.invoke(app, ["preview", str(canary_pdf)], input="y\ny\n")
 
-    assert out.exit_code == 0, out.output
+    assert out.exit_code == 1, out.output
     assert "Send this PDF" not in out.output
     _assert_no_canary(out.stdout, out.stderr)
     assert "--allow-ai-disclosure" in out.stdout
@@ -826,6 +826,9 @@ def test_released_bridge_payload_reaches_import_confirm(
     )
 
     assert confirmed.exit_code == 0, confirmed.output
+    data = json.loads(confirmed.stdout)["data"]
+    assert (data["outcome"], data["row_kind"]) == ("imported", "transactions")
+    assert data["row_count"] == data["rows_loaded"] > 0
 
 
 # ---------------------------------------------------------------------------
@@ -865,7 +868,7 @@ def test_verbose_preview_leaks_no_document_text(
     with caplog.at_level(logging.DEBUG):
         result = runner.invoke(app, ["preview", str(canary_pdf)])
 
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 1, result.output
     logged = "\n".join(p.read_text() for p in verbose_file_logging.glob("*.log"))
     _assert_no_canary(result.stdout, result.stderr, caplog.text, logged)
 
@@ -879,7 +882,7 @@ def test_released_json_privacy_log_records_bridge_classes(
     """I1: the CLI egress row names the same classes MCP records for a release."""
     import json
 
-    from moneybin.privacy.classified_envelope import classify
+    from moneybin.privacy.classification import classify
     from moneybin.privacy.payloads.imports import ImportPdfBridgePreviewPayload
 
     monkeypatch.delenv("CLAUDECODE", raising=False)
@@ -1074,7 +1077,7 @@ def test_risk_statement_file_name_cannot_drive_the_terminal(
         app, ["preview", str(evil)], input="n\n" if interactive else None
     )
 
-    assert out.exit_code == 0, out.output
+    assert out.exit_code == 1, out.output
     assert "\x1b" not in out.stdout and "\x07" not in out.stdout
     assert "\x1b" not in out.stderr and "\x07" not in out.stderr
     assert "MoneyBin cannot pull it back" in out.output

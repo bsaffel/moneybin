@@ -15,6 +15,10 @@ import pytest
 from typer.testing import CliRunner
 
 from moneybin.cli.commands.investments.security_links import app
+from moneybin.privacy.payloads.investments import (
+    SecurityLinkCandidateRow,
+    SecurityLinkPendingGroup,
+)
 
 runner = CliRunner()
 
@@ -36,24 +40,25 @@ def _make_pending_group(
     candidate_ticker: str | None = "VTI",
     candidate_name: str | None = "Vanguard Total Stock Market ETF",
     confidence: float = 0.50,
-) -> MagicMock:
-    """Build a mock PendingSecurityLinkGroup with sensible defaults."""
-    candidate = MagicMock()
-    candidate.decision_id = decision_id
-    candidate.candidate_security_id = candidate_id
-    candidate.candidate_ticker = candidate_ticker
-    candidate.candidate_name = candidate_name
-    candidate.confidence = confidence
-    candidate.match_reason = "fuzzy_name"
-
-    group = MagicMock()
-    group.ref_kind = ref_kind
-    group.ref_value = ref_value
-    group.source_type = source_type
-    group.provider_ticker = provider_ticker
-    group.provider_name = provider_name
-    group.candidates = [candidate]
-    return group
+) -> SecurityLinkPendingGroup:
+    """Build a pending group with sensible defaults."""
+    return SecurityLinkPendingGroup(
+        ref_kind=ref_kind,
+        ref_value=ref_value,
+        source_type=source_type,
+        provider_ticker=provider_ticker,
+        provider_name=provider_name,
+        candidates=[
+            SecurityLinkCandidateRow(
+                decision_id=decision_id,
+                candidate_security_id=candidate_id,
+                candidate_ticker=candidate_ticker,
+                candidate_name=candidate_name,
+                confidence=confidence,
+                match_reason="fuzzy_name",
+            )
+        ],
+    )
 
 
 # ---------------------------------------------------------------------------

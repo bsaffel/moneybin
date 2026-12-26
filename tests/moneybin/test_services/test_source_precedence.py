@@ -48,7 +48,7 @@ def fresh_txn(real_db: Database) -> str:
 
 
 def _write(svc: CategorizationService, txn_id: str, source: str) -> bool:
-    outcome = svc.write_categorization(
+    outcome = svc.applier.write_categorization(
         transaction_id=txn_id,
         category="Food & Dining",
         subcategory="Coffee Shops",
@@ -75,7 +75,7 @@ def test_user_overwrites_everything(real_db: Database, fresh_txn: str) -> None:
         "auto_rule",
         "rule",
     ]:
-        svc.write_categorization(
+        svc.applier.write_categorization(
             transaction_id=fresh_txn,
             category="Initial",
             subcategory=None,
@@ -91,13 +91,13 @@ def test_user_overwrites_everything(real_db: Database, fresh_txn: str) -> None:
 
 def test_ai_cannot_overwrite_user(real_db: Database, fresh_txn: str) -> None:
     svc = CategorizationService(real_db)
-    svc.write_categorization(
+    svc.applier.write_categorization(
         transaction_id=fresh_txn,
         category="Coffee Shops",
         subcategory=None,
         categorized_by="user",
     )
-    outcome = svc.write_categorization(
+    outcome = svc.applier.write_categorization(
         transaction_id=fresh_txn,
         category="Different Category",
         subcategory=None,
@@ -115,13 +115,13 @@ def test_same_source_overwrites_itself(real_db: Database, fresh_txn: str) -> Non
     the first.
     """
     svc = CategorizationService(real_db)
-    svc.write_categorization(
+    svc.applier.write_categorization(
         transaction_id=fresh_txn,
         category="First",
         subcategory=None,
         categorized_by="ai",
     )
-    outcome = svc.write_categorization(
+    outcome = svc.applier.write_categorization(
         transaction_id=fresh_txn,
         category="Second",
         subcategory=None,
@@ -146,13 +146,13 @@ def test_full_precedence_ladder(real_db: Database, fresh_txn: str) -> None:
                 "DELETE FROM app.transaction_categories WHERE transaction_id = ?",
                 [fresh_txn],
             )
-            svc.write_categorization(
+            svc.applier.write_categorization(
                 transaction_id=fresh_txn,
                 category="Initial",
                 subcategory=None,
                 categorized_by=existing,
             )
-            outcome = svc.write_categorization(
+            outcome = svc.applier.write_categorization(
                 transaction_id=fresh_txn,
                 category="Replacement",
                 subcategory=None,
@@ -182,7 +182,7 @@ def test_rule_overrides_provider_native_across_runs(
     # Precondition: apply_plaid_categories' output on a prior run — a
     # provider_native categorization (guarded write), tagged with the Plaid
     # source. The mechanism under test is the *later* rule override.
-    svc.write_categorization(
+    svc.applier.write_categorization(
         transaction_id=fresh_txn,
         category="Shopping",
         subcategory=None,
@@ -211,7 +211,7 @@ def test_rule_overrides_provider_native_across_runs(
     )
 
     # The always-on snowball re-evaluates the provider_native row.
-    svc.categorize_pending()
+    svc.orchestrator.categorize_pending()
 
     row = real_db.execute(
         "SELECT categorized_by, category, source_type "
@@ -238,7 +238,7 @@ def test_user_edit_resets_provider_source_type(
     as provider-native.
     """
     svc = CategorizationService(real_db)
-    svc.write_categorization(
+    svc.applier.write_categorization(
         transaction_id=fresh_txn,
         category="Shopping",
         subcategory=None,
@@ -250,7 +250,7 @@ def test_user_edit_resets_provider_source_type(
         [fresh_txn],
     )
 
-    svc.set_category_in_active_txn(
+    svc.applier.set_category_in_active_txn(
         fresh_txn,
         category="Food & Dining",
         subcategory="Coffee Shops",
@@ -280,7 +280,7 @@ def test_auto_rule_backfill_routes_through_write_categorization(
     Two-part assertion:
 
     1. Routing: a successful backfill through ``approve()`` writes via the
-       guarded ``CategorizationService.write_categorization`` path (proven by
+       guarded ``MatchApplier.write_categorization`` path (proven by
        a wrapping spy that counts invocations). A bypassed INSERT would write
        to the table without going through the spy.
     2. Precedence guard active in this path: re-running the backfill against
@@ -295,7 +295,7 @@ def test_auto_rule_backfill_routes_through_write_categorization(
     real_cat = auto_svc._categorization  # pyright: ignore[reportPrivateUsage]  # spying on the wired service
 
     write_calls: list[tuple[str, str]] = []
-    original_write = real_cat.write_categorization
+    original_write = real_cat.applier.write_categorization
 
     def spy_write(**kwargs: object) -> object:
         write_calls.append((
@@ -304,7 +304,7 @@ def test_auto_rule_backfill_routes_through_write_categorization(
         ))
         return original_write(**kwargs)  # type: ignore[arg-type]
 
-    real_cat.write_categorization = spy_write  # type: ignore[method-assign]
+    real_cat.applier.write_categorization = spy_write  # type: ignore[method-assign]
 
     # Stage and approve a proposal whose pattern matches fresh_txn's
     # description ("STARBUCKS #1234").
@@ -333,7 +333,7 @@ def test_auto_rule_backfill_routes_through_write_categorization(
     # Precedence assertion: user overrides, then a direct call to
     # _categorize_existing_with_rule (the post-fix routed path) cannot
     # overwrite the user row. The metric increments for (user, auto_rule).
-    cat_svc.write_categorization(
+    cat_svc.applier.write_categorization(
         transaction_id=fresh_txn,
         category="Different Category",
         subcategory=None,
@@ -349,7 +349,7 @@ def test_auto_rule_backfill_routes_through_write_categorization(
     # auto-apply-on-commit flow, where the SQL filter no longer pre-screens
     # already-categorized rows. This proves the guard is the load-bearing
     # invariant, not the SQL filter.
-    outcome = real_cat.write_categorization(
+    outcome = real_cat.applier.write_categorization(
         transaction_id=fresh_txn,
         category="Coffee Shops",
         subcategory=None,
@@ -381,7 +381,7 @@ def test_blocked_write_does_not_mutate_merchant_or_proposal_state(
     cat_svc = CategorizationService(real_db)
 
     # Pre-categorize as user (priority 1 — highest).
-    cat_svc.write_categorization(
+    cat_svc.applier.write_categorization(
         transaction_id=fresh_txn,
         category="Coffee Shops",
         subcategory=None,
@@ -406,7 +406,7 @@ def test_blocked_write_does_not_mutate_merchant_or_proposal_state(
     # rejected-suggestion path: ai (priority 8) is lower than the existing
     # user write, so the write_categorization call should return written=False
     # and no downstream state should change.
-    result = cat_svc.categorize_items([
+    result = cat_svc.orchestrator.categorize_items([
         CategorizationItem(
             transaction_id=fresh_txn,
             category="Different",
@@ -461,7 +461,7 @@ def test_write_categorization_rejects_unknown_categorized_by(
     """
     svc = CategorizationService(real_db)
     with pytest.raises(ValueError, match="Unknown categorized_by"):
-        svc.write_categorization(
+        svc.applier.write_categorization(
             transaction_id=fresh_txn,
             category="Food & Dining",
             subcategory=None,
@@ -496,7 +496,7 @@ def test_deactivate_rule_with_reapply_re_evaluates_categorized_rows(
     assert creation.created == 1
     rule_id = creation.rule_ids[0]
 
-    cat_svc.apply_rules()
+    cat_svc.orchestrator.apply_rules()
     row = real_db.execute(
         "SELECT category, categorized_by, rule_id FROM app.transaction_categories "
         "WHERE transaction_id = ?",
@@ -542,10 +542,10 @@ def test_deactivate_rule_with_reapply_preserves_user_writes(
         created_by="user",
     )
     rule_id = creation.rule_ids[0]
-    cat_svc.apply_rules()
+    cat_svc.orchestrator.apply_rules()
 
     # User overwrites the rule's categorization.
-    cat_svc.write_categorization(
+    cat_svc.applier.write_categorization(
         transaction_id=fresh_txn,
         category="Personal",
         subcategory="Treats",

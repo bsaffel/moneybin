@@ -693,8 +693,8 @@ the bound values required to reproduce its prior projection.
 
 An opening-lot reconstruction uses the stable key `(plaid, source_origin,
 source_account_key, source_security_key, first_snapshot_source_file, lot_key)`.
-Plaid's Raw `account_id` is the comparison layer's `source_account_key`; the two
-names do not identify different join keys.
+Raw and the comparison layer both call Plaid's own account id
+`source_account_key`.
 `lot_key` is the existing positional/institution-lot key or the reserved
 residual or position sentinel. The key excludes quantity, basis, and the
 derived reconstruction revision, and mints one stable Golden event and leg id.

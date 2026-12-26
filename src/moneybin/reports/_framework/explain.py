@@ -2,8 +2,8 @@
 
 ``docs/specs/reports-dynamic.md`` R6. This is the *verify* half of "create and
 verify": for a report of any tier it returns the query in R9's two forms, the
-resolved class map with per-column provenance, the upstream tables it reads,
-freshness, and whether it could be materialized.
+class and origin of each column, the upstream tables it reads, and whether it
+could be materialized.
 
 It reads a report's contract; it never runs one. The runner is invoked to
 *build* its SELECT (which is the only way to obtain the query for a decorated
@@ -18,7 +18,7 @@ stable ``report_id``.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -28,7 +28,6 @@ from sqlglot import exp
 from moneybin.database import Database
 from moneybin.privacy.report_materialization import materialization_blockers
 from moneybin.privacy.sql_lineage import (
-    FAIL_CLOSED_CLASS,
     ProjectionSource,
     SqlParseError,
     get_current_schema_snapshot,
@@ -39,23 +38,23 @@ from moneybin.privacy.taxonomy import DataClass
 from moneybin.reports._framework.catalog import (
     ReportTier,
     get_report_catalog,
+    report_columns,
     report_tier,
     validate_report_parameters,
 )
-from moneybin.reports._framework.contract import ReportSpec
+from moneybin.reports._framework.contract import OutputColumn, ReportSpec
 from moneybin.reports._framework.derive import type_sentinel
 from moneybin.reports._framework.provenance import SqlForms, render_sql_forms
 from moneybin.temporal import format_utc
 
 logger = logging.getLogger(__name__)
 
-type ColumnOrigin = Literal["upstream", "computed", "unresolved", "undetermined"]
+type ColumnOrigin = Literal["upstream", "computed", "undetermined"]
 """Where one output column's value comes from.
 
 ``upstream`` — a passthrough of one named column. ``computed`` — an expression,
-so no single upstream column describes it. ``unresolved`` — nothing could
-classify it, which is why it masks. ``undetermined`` — the projection's name is
-one lineage never saw.
+so no single upstream column describes it. ``undetermined`` — the value could
+not be traced to its source.
 """
 
 type GraduationState = Literal["eligible", "blocked", "already_materialized"]
@@ -91,9 +90,8 @@ class ReportExplanation:
     sql_suppressed_by: tuple[str, ...]
     columns: tuple[ColumnProvenance, ...]
     lineage: tuple[str, ...]
-    class_fingerprint: str | None
-    drift_detected: bool
-    drift_reason: str | None
+    degraded_reason: str | None
+    """Why a saved report can no longer be read or run, or ``None``."""
     updated_at: str | None
     graduation: GraduationState
     graduation_blockers: tuple[str, ...]
@@ -112,11 +110,9 @@ class ReportExplanation:
 
 @dataclass(frozen=True, slots=True)
 class _Freshness:
-    """Drift state for a stored report; every field absent for a repo file."""
+    """Stored state of a saved report; every field absent for a repo file."""
 
-    class_fingerprint: str | None = None
-    drift_detected: bool = False
-    drift_reason: str | None = None
+    degraded_reason: str | None = None
     updated_at: str | None = None
 
 
@@ -149,6 +145,7 @@ def explain_spec(
     forms = _sql_forms(db, report, parameters=parameters, tier=tier)
     query_sql = forms.sql_template
     graduation, blockers = _graduation(report, query_sql, tier=tier)
+    columns, unreadable = report_columns(db, report)
 
     return ReportExplanation(
         report_id=report.report_id,
@@ -159,11 +156,10 @@ def explain_spec(
         sql_template=query_sql,
         withheld_parameters=forms.withheld_parameters,
         sql_suppressed_by=forms.suppressed_by,
-        columns=_column_provenance(db, report, query_sql=query_sql),
+        columns=_column_provenance(db, columns, query_sql=query_sql),
         lineage=report.semantics.provenance,
-        class_fingerprint=freshness.class_fingerprint,
-        drift_detected=freshness.drift_detected,
-        drift_reason=freshness.drift_reason,
+        degraded_reason=freshness.degraded_reason
+        or (None if unreadable is None else str(unreadable)),
         updated_at=freshness.updated_at,
         graduation=graduation,
         graduation_blockers=blockers,
@@ -217,13 +213,7 @@ def _sentinel(report: ReportSpec, name: str) -> JsonValue:
 
 
 def _freshness(db: Database, report: ReportSpec) -> _Freshness:
-    """Read the stored row's drift state — the R4 question, asked out loud.
-
-    Re-deriving through ``spec_from_row`` rather than reading a flag: the
-    catalog drops ``DynamicReport.degraded`` when it flattens to specs, and the
-    fingerprint comparison is the only thing that actually knows. An inspection
-    command can afford one re-derivation; publishing a stale "fresh" cannot.
-    """
+    """Read the stored row's state, which a spec cannot carry."""
     from moneybin.reports._framework.dynamic import spec_from_row
     from moneybin.repositories.user_reports_repo import UserReportsRepo
 
@@ -233,34 +223,26 @@ def _freshness(db: Database, report: ReportSpec) -> _Freshness:
     dynamic = spec_from_row(db, row)
     updated_at = row.get("updated_at")
     return _Freshness(
-        class_fingerprint=str(row["class_fingerprint"]) or None,
-        drift_detected=dynamic.degraded,
-        drift_reason=dynamic.degraded_reason,
+        degraded_reason=dynamic.degraded_reason,
         updated_at=None if updated_at is None else format_utc(updated_at),
     )
 
 
 def _column_provenance(
-    db: Database, report: ReportSpec, *, query_sql: str | None
+    db: Database, declared: Sequence[OutputColumn], *, query_sql: str | None
 ) -> tuple[ColumnProvenance, ...]:
-    """Join the report's class map to the projection each column came from.
+    """Join each output column to the projection it came from.
 
-    Keyed by the report's own ``classes`` map, so the classes shown are the ones
-    redaction will actually apply — never a second derivation that could
-    disagree with it. Provenance is layered on top and may be absent; the class
+    A packaged report's classes are the declared ones redaction applies, never a
+    second derivation that could disagree. Provenance may be absent; the class
     never is.
     """
     sources = _projection_sources(db, query_sql)
     columns: list[ColumnProvenance] = []
-    for name, data_class in report.classes.items():
-        source = sources.get(name)
-        if data_class is FAIL_CLOSED_CLASS:
-            # The masked column self-explains (R3). Its provenance is exactly
-            # the fact that nothing could be resolved for it, so reporting a
-            # projection shape here would bury the answer the reader needs.
-            origin: ColumnOrigin = "unresolved"
-            upstream = None
-        elif source is None:
+    for column in declared:
+        source = sources.get(column.name)
+        origin: ColumnOrigin
+        if source is None:
             origin, upstream = "undetermined", None
         elif source.passthrough:
             origin, upstream = "upstream", source.upstream
@@ -268,7 +250,10 @@ def _column_provenance(
             origin, upstream = "computed", None
         columns.append(
             ColumnProvenance(
-                column=name, data_class=data_class, origin=origin, upstream=upstream
+                column=column.name,
+                data_class=column.data_class,
+                origin=origin,
+                upstream=upstream,
             )
         )
     return tuple(columns)

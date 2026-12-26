@@ -20,7 +20,6 @@ from mcp.types import ToolAnnotations
 from pydantic import JsonValue, TypeAdapter
 
 from moneybin.errors import UserError
-from moneybin.mcp.decorator import privacy_actor_scope
 from moneybin.mcp.direct_input import (
     DirectInputRequiredError,
     direct_input_scope,
@@ -35,11 +34,7 @@ if TYPE_CHECKING:
 _JSON_OBJECT_ADAPTER = TypeAdapter(dict[str, JsonValue])
 
 
-def _wire_result_adapter(
-    fn: Callable[..., Any],
-    *,
-    privacy_actor: str | None = None,
-) -> Callable[..., Any]:
+def _wire_result_adapter(fn: Callable[..., Any]) -> Callable[..., Any]:
     """Return a FastMCP adapter that emits the canonical envelope wire shape."""
     signature = inspect.signature(fn)
 
@@ -54,7 +49,7 @@ def _wire_result_adapter(
         )
 
         async def invoke() -> ResponseEnvelope[Any]:
-            with privacy_actor_scope(privacy_actor), direct_input_scope():
+            with direct_input_scope():
                 result = cast(ResponseEnvelope[Any], await fn(*args, **kwargs))
                 if result.error is None:
                     require_no_pending_input()
@@ -153,7 +148,6 @@ def register(
     name: str,
     description: str,
     *,
-    privacy_actor: str | None = None,
     input_schema_extra: dict[str, JsonValue] | None = None,
 ) -> None:
     """Register an mcp_tool-decorated function with FastMCP.
@@ -161,8 +155,6 @@ def register(
     Reads ``_mcp_domain`` for tag-based visibility and the four annotation
     attrs (``_mcp_read_only``, ``_mcp_destructive``, ``_mcp_idempotent``,
     ``_mcp_open_world``) for the protocol-standard ``ToolAnnotations``.
-    ``privacy_actor`` explicitly attributes a replacement callback to its
-    public tool identity without changing existing registrations by default.
     """
     domain = getattr(fn, "_mcp_domain", None)
     tags = {domain} if domain else None
@@ -172,7 +164,7 @@ def register(
         idempotent_hint=getattr(fn, "_mcp_idempotent", True),
         open_world_hint=getattr(fn, "_mcp_open_world", False),
     )
-    adapter = _wire_result_adapter(fn, privacy_actor=privacy_actor)
+    adapter = _wire_result_adapter(fn)
     if input_schema_extra is None:
         mcp.tool(
             name=name,

@@ -169,6 +169,16 @@ def classified_value(value: object, *, contract_type: Any) -> ClassifiedValue:
     return _bound(redacted, classes)
 
 
+def classified_text(value: str | None, source_contract: Any) -> ClassifiedValue:
+    """Retain the source class when metadata represents a typed field as text."""
+    classes = extract_data_classes(source_contract)
+    if len(classes) != 1:
+        raise PrivacyContractError("Text source must declare exactly one data class.")
+    return classified_value(
+        value, contract_type=Annotated[str | None, next(iter(classes))]
+    )
+
+
 def _literal(value: object) -> str:
     if not isinstance(value, str):
         raise _refuse()

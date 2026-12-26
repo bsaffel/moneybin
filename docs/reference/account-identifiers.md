@@ -32,12 +32,12 @@ Consumers (CLI, MCP, `reports.*` views, ad-hoc SQL) need a single canonical join
 
 The table below describes the **source-native key** each importer stamps on its raw row, which follows the source-provided-ID rule in [`.claude/rules/identifiers.md`](../../.claude/rules/identifiers.md): when an upstream system supplies a stable identifier, MoneyBin stores it as-is. It is not hashed, salted, or rewritten, and the same value appears at every layer that carries it. The canonical `core.dim_accounts.account_id` is a separate, MoneyBin-minted id — see below the table.
 
-| Source | Field stored as `account_id` | Where it comes from |
+| Source | Stored on the raw row | Where it comes from |
 |---|---|---|
-| OFX / QFX / QBO | OFX `<ACCTID>` element | `raw.ofx_accounts.account_id` ← `src/moneybin/extractors/ofx_extractor.py` |
-| Plaid | Plaid `account_id` (Item-scoped, opaque) | `raw.plaid_accounts.account_id` ← `src/moneybin/loaders/plaid_loader.py` |
-| Tabular (CSV / TSV / Excel / Parquet / Feather) | Source-native key: the file's account column or `--account-name`, both slugified; a content key (`{stem}-{digest}`) for an unnamed single-account file | `raw.tabular_accounts.account_id` ← `src/moneybin/services/import_service.py` |
-| PDF statements | Source-native key: a document digest (`pdf_doc_{digest}`) synthesized from the exact document bytes; any account anchor found in the statement is separate match evidence, never part of the key. A statement pinned with `--account` reuses the key that account already holds for `pdf`, so a byte-different re-download does not fork it | `raw.tabular_accounts.account_id` ← `src/moneybin/extractors/pdf/identity.py` |
+| OFX / QFX / QBO | OFX `<ACCTID>` element | `raw.ofx_accounts.source_account_key` ← `src/moneybin/extractors/ofx_extractor.py` |
+| Plaid | Plaid `account_id` (Item-scoped, opaque) | `raw.plaid_accounts.source_account_key` ← `src/moneybin/loaders/plaid_loader.py` |
+| Tabular (CSV / TSV / Excel / Parquet / Feather) | Source-native key: the file's account column or `--account-name`, both slugified; a content key (`{stem}-{digest}`) for an unnamed single-account file | `raw.tabular_accounts.source_account_key` ← `src/moneybin/services/import_service.py` |
+| PDF statements | Source-native key: a document digest (`pdf_doc_{digest}`) synthesized from the exact document bytes; any account anchor found in the statement is separate match evidence, never part of the key. A statement pinned with `--account` reuses the key that account already holds for `pdf`, so a byte-different re-download does not fork it | `raw.tabular_accounts.source_account_key` ← `src/moneybin/extractors/pdf/identity.py` |
 | Manual entry | The `account_id` the user supplies (must already exist in `core.dim_accounts`) | Validated by `assert_account_exists()` in `src/moneybin/services/account_service.py` |
 
 The truncated-UUID4 strategy from `.claude/rules/identifiers.md` applies to *other* user-created entities (merchants, rules, categories), and to the canonical `core.dim_accounts.account_id` a resolver mints for a newly seen account. What the table above describes is the **source-native key** each importer stamps on its raw row — the `source_native` ref that `app.account_links` maps to that canonical id.
@@ -46,7 +46,7 @@ The truncated-UUID4 strategy from `.claude/rules/identifiers.md` applies to *oth
 
 ### Concrete example values
 
-`account_id` is *not uniformly opaque* — it carries the upstream system's shape, and the shape varies by source. Treat the value as opaque for join purposes only.
+The source-native key is *not uniformly opaque* — it carries the upstream system's shape, and the shape varies by source. Treat the value as opaque for join purposes only.
 
 | Source | Example value | Typical length / charset | Uniqueness scope |
 |---|---|---|---|
@@ -108,7 +108,7 @@ Same real-world account, loaded twice:
 
 | Layer | OFX path | Plaid path |
 |---|---|---|
-| Raw | `raw.ofx_accounts.account_id = '1234567890'` (the `<ACCTID>`) | `raw.plaid_accounts.account_id = 'BxKDLBgY...'` (Plaid opaque) |
+| Raw | `raw.ofx_accounts.source_account_key = '1234567890'` (the `<ACCTID>`) | `raw.plaid_accounts.source_account_key = 'BxKDLBgY...'` (Plaid opaque) |
 | Staging | `prep.stg_ofx__accounts` row with `source_type='ofx'` | `prep.stg_plaid__accounts` row with `source_type='plaid'` |
 | Core | `core.dim_accounts` row with `account_id='1234567890'` | `core.dim_accounts` row with `account_id='BxKDLBgY...'` |
 | Transactions | `core.fct_transactions` rows FK'd to `'1234567890'` | `core.fct_transactions` rows FK'd to `'BxKDLBgY...'` |
@@ -134,7 +134,7 @@ Every account has exactly one current name, stored in `app.account_names` when t
 
 Stability guarantees depend on the source's own behavior:
 
-- **Re-importing the same OFX file** — `<ACCTID>` is byte-stable, so the same `account_id` lands in `raw.ofx_accounts` and the same row wins in `core.dim_accounts`. Settings, assertions, notes, and tags keyed by that `account_id` survive.
+- **Re-importing the same OFX file** — `<ACCTID>` is byte-stable, so the same `source_account_key` lands in `raw.ofx_accounts`, maps to the same `account_id`, and the same row wins in `core.dim_accounts`. Settings, assertions, notes, and tags keyed by that `account_id` survive.
 - **Re-importing a tabular file with the same `--account-name`** — same value, same `account_id`, same `core` row.
 - **Re-downloading a statement pinned with `--account`** — a bank regenerates a PDF with fresh internal metadata, so the bytes, and therefore the document key, differ even when the statement does not. A pin reuses the key that account already answers to for `pdf` rather than minting a new one, so the re-download lands on the same source key and dedups. Without that reuse the key forks while `transaction_id` does not — it folds the canonical account, which the pin holds still — and staging's `(transaction_id, account_id)` dedup passes both copies into `core.fct_transactions`. When the account holds several document keys — one per statement it has adopted — the pin reuses the one it has held longest, since what dedup needs is only that both imports of one statement agree — and ordering by decision time means a key arriving later, from a merge or another pinned document, cannot displace it; a document whose own key is already accepted onto another account keeps that key, so the existing binding conflict is still refused rather than hidden behind the substitution.
 - **Plaid steady state** — Plaid's documented contract is that `account_id` is stable for the life of an Item. As long as the Item is not deleted and re-linked, repeated syncs preserve `account_id`.
@@ -149,7 +149,7 @@ When stranding happens today, the operational answer is to re-attach state by ha
 ## Re-importing a file pinned before this rule
 
 Before the source-native key rule above, `--account` overwrote
-`raw.tabular_*.account_id` with the canonical id. `account_id` is folded into
+the source-native key in `raw.tabular_*` with the canonical id. That key is folded into
 `transaction_id` and into the raw primary key, so rows written that way can
 never collide with their corrected replacements: re-importing that same file
 inserts a second copy beside them and the statement is counted twice.
@@ -184,7 +184,7 @@ uses for superseded FITIDs, and both are their own piece of work.
 
 - **Do not use `account_name` as a join key.** It is unique, but a person can change it. Always join on `account_id`.
 - **Do not aggregate by `(account_id, source_type)` if you want one row per real-world account.** The dedup in `core.dim_accounts` already collapses on `account_id`, but if your query targets `prep.stg_*` or unions raw layers directly you will see one row per source.
-- **Do not assume `account_id` is opaque for log or display purposes.** OFX-sourced values are often the raw bank account number. Use `account_name` in human-facing surfaces. Nothing masks a log line after it is written.
+- **Do not assume `source_account_key` is opaque for log or display purposes.** OFX-sourced values are often the raw bank account number. Use `account_name` in human-facing surfaces. Nothing masks a log line after it is written.
 - **Do not assume `account_id` survives a Plaid re-link.** It usually does not. If a user reports "all my Chase data disappeared after reconnecting," check `core.dim_accounts` for a second row with a different `account_id`.
 - **Do not rely on `accounts(view="resolve", ...)` for high-precision matching.** A name match is a single `difflib` ratio against three free-text fields, and a last four can fit several accounts. Disambiguate with the user when confidence is close.
 - **Watch timezones on `extracted_at` / `loaded_at`.** Both are stored UTC. If you reconcile monthly against another system that reports in a local timezone, convert at the report boundary, not on the join.

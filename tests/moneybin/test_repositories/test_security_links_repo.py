@@ -253,7 +253,7 @@ def test_repoint_raises_when_link_not_accepted(db: Database) -> None:
     link_id = event.target_id
     assert link_id is not None
     repo.reverse(link_id=link_id, reversed_by="user", actor="user")
-    with pytest.raises(ValueError, match="need accepted"):
+    with pytest.raises(ValueError, match="can only re-point an accepted link"):
         repo.repoint(
             link_id=link_id,
             new_security_id="cat000000009",
@@ -318,7 +318,7 @@ def _propose(repo: SecurityLinkDecisionsRepo, **overrides: Any):
 
 def test_decision_lifecycle_and_pending_count(db: Database) -> None:
     repo = SecurityLinkDecisionsRepo(db)
-    assert repo.count_pending_provider_refs() == 0
+    assert repo.count_pending() == 0
     event = repo.insert(
         ref_kind="plaid_security_id",
         ref_value="sec_plaid_9",
@@ -333,12 +333,12 @@ def test_decision_lifecycle_and_pending_count(db: Database) -> None:
     )
     decision_id = event.target_id
     assert decision_id is not None
-    assert repo.count_pending_provider_refs() == 1
+    assert repo.count_pending() == 1
     fetched = repo.fetch_by_id(decision_id)
     assert fetched is not None
     assert fetched["status"] == "pending"
     repo.update_status(decision_id, status="rejected", decided_by="user", actor="user")
-    assert repo.count_pending_provider_refs() == 0
+    assert repo.count_pending() == 0
     # update_status's targeted UPDATE (status/decided_by/decided_at only) must
     # not omit-and-null the sibling columns it doesn't list.
     after = repo.fetch_by_id(decision_id)
@@ -368,7 +368,7 @@ def test_update_status_validates_pending_decision_inside_transaction(
 
     transaction_started = False
     original_begin = db.begin
-    original_fetch = repo._fetch_row  # pyright: ignore[reportPrivateUsage]
+    original_fetch = repo._read_row  # pyright: ignore[reportPrivateUsage]
 
     def begin() -> None:
         nonlocal transaction_started
@@ -380,7 +380,7 @@ def test_update_status_validates_pending_decision_inside_transaction(
         return original_fetch(value)
 
     monkeypatch.setattr(db, "begin", begin)
-    monkeypatch.setattr(repo, "_fetch_row", fetch_row)
+    monkeypatch.setattr(repo, "_read_row", fetch_row)
 
     repo.update_status(decision_id, status="accepted", decided_by="user", actor="cli")
 
@@ -514,7 +514,7 @@ def test_reverse_raises_when_pending(db: Database) -> None:
     with pytest.raises(ValueError, match="accepted/rejected decisions can be reversed"):
         repo.reverse("dec_pending", reversed_by="user", actor="cli")
 
-    assert repo.count_pending_provider_refs() == 1
+    assert repo.count_pending() == 1
     still_pending = repo.fetch_by_id("dec_pending")
     assert still_pending is not None
     assert still_pending["status"] == "pending"

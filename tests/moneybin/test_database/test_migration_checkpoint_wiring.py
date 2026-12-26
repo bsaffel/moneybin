@@ -9,16 +9,19 @@ would dilute the dashboard signal for "a real migration ran here."
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
 from moneybin.database import Database
 from moneybin.db_lock import CheckpointReason
 from moneybin.metrics.registry import DB_CHECKPOINT_TOTAL
+from tests.moneybin.db_helpers import start_with_migrations
 
 
-def test_checkpoint_fires_after_migrations_apply(tmp_path: Path) -> None:
+def test_checkpoint_fires_after_migrations_apply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The post_migration checkpoint fires after applying pending migrations.
 
     Verifies the counter increments at least once after a first-init write
@@ -31,13 +34,13 @@ def test_checkpoint_fires_after_migrations_apply(tmp_path: Path) -> None:
     ladder = tmp_path / "ladder"
     ladder.mkdir()
     (ladder / "V999__checkpoint_probe.sql").write_text("SELECT 1;")
-    with patch("moneybin.migrations._MIGRATIONS_DIR", ladder):
-        database = Database(
-            tmp_path / "mig.duckdb",
-            read_only=False,
-            secret_store=mock_store,
-            no_auto_upgrade=False,
-        )
+    start_with_migrations(monkeypatch, ladder)
+    database = Database(
+        tmp_path / "mig.duckdb",
+        read_only=False,
+        secret_store=mock_store,
+        no_auto_upgrade=False,
+    )
     try:
         after = DB_CHECKPOINT_TOTAL.labels(reason="post_migration")._value.get()  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals
         assert after >= before + 1, (

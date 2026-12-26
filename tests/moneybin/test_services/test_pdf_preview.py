@@ -41,6 +41,7 @@ from moneybin.services.import_confirmation import (
     ImportConfirmationRequiredError,
     SignConventionProposal,
 )
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import (
     ImportService,
     PDFNeedsExtractionError,
@@ -434,7 +435,7 @@ def test_pdf_preview_non_statement_returns_non_deterministic(
     assert isinstance(result, PdfPreviewResult)
     assert result.deterministic is False
     assert result.decision_reason == "no_transaction_table"
-    assert result.row_count == 0
+    assert (result.outcome, result.row_count) == ("kept_as_tables", 1)  # table rows
 
 
 # `_doc()` prints a transaction header, so even `no_transaction_table` on it is an
@@ -738,7 +739,7 @@ def test_recipe_from_redacted_text_replays_against_original(
     result = ImportService(db).apply_pdf_bridge_response(
         canary_pdf,
         {"recipe": recipe, "rows": rows},
-        account_bindings={"@0": "new"},
+        ImportRequest(account_bindings={"@0": "new"}),
     )
 
     assert result.outcome == "applied", result.reject_reason

@@ -41,7 +41,6 @@ import duckdb
 from moneybin.database import Database
 from moneybin.metrics.registry import (
     SECURITY_LINK_OUTCOMES_TOTAL,
-    SECURITY_LINK_REVIEW_PENDING,
 )
 from moneybin.repositories.securities_repo import SecuritiesRepo
 from moneybin.repositories.security_link_decisions_repo import (
@@ -73,25 +72,6 @@ _PLAID_TYPE_MAP = {
 }
 
 _PLACEHOLDER_NAME = "(Plaid security)"
-
-
-def refresh_security_link_pending_gauge(db: Database) -> None:
-    """Set SECURITY_LINK_REVIEW_PENDING from the live pending-decision-row count.
-
-    Called at the two sites that change the count: ``resolve_all`` (files new
-    pending proposals) and ``SecurityLinksService.accept_merge`` /
-    ``reject_merge`` (accept/reject clears them) — mirrors
-    ``account_resolver.refresh_account_link_pending_gauge``. Unlike the
-    account/merchant precedent, the review unit here is the raw decision row,
-    not a grouped provisional/entity id, so this calls
-    ``SecurityLinkDecisionsRepo.count_pending_decisions`` — a different method,
-    and a different unit, than ``SecurityLinksService.count_pending`` (the
-    envelope's total_count), which calls the grouped
-    ``count_pending_provider_refs`` instead.
-    """
-    SECURITY_LINK_REVIEW_PENDING.set(
-        SecurityLinkDecisionsRepo(db).count_pending_decisions()
-    )
 
 
 def _norm(value: str | None) -> str | None:
@@ -227,7 +207,7 @@ class SecurityResolver:
             counts[outcome] = counts.get(outcome, 0) + 1
             SECURITY_LINK_OUTCOMES_TOTAL.labels(result=outcome).inc()
         logger.info(f"Security resolution outcomes: {counts}")
-        refresh_security_link_pending_gauge(self._db)
+        self._decisions.refresh_pending_gauge()
         return counts
 
     # ------------------------------- ladder -------------------------------

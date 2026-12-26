@@ -13,6 +13,7 @@ Load strategy:
 
 import json
 import logging
+from contextlib import AbstractContextManager
 from datetime import UTC, datetime
 from typing import Any, Protocol, cast
 
@@ -29,11 +30,7 @@ class _DBExecutor(Protocol):
 
     def executemany(self, query: str, params: list[list[Any]]) -> Any: ...  # noqa: E704  # protocol stub
 
-    def begin(self) -> None: ...  # noqa: E704  # protocol stub
-
-    def commit(self) -> None: ...  # noqa: E704  # protocol stub
-
-    def rollback(self) -> None: ...  # noqa: E704  # protocol stub
+    def transaction(self) -> AbstractContextManager[None]: ...  # noqa: E704  # protocol stub
 
 
 logger = logging.getLogger(__name__)
@@ -121,22 +118,17 @@ def flush_to_duckdb(
         return
 
     try:
-        db.begin()
-        db.executemany(
-            f"""
-            INSERT INTO {METRICS.full_name}
-                (metric_name, metric_type, labels, value,
-                 bucket_bounds, bucket_counts, recorded_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,  # noqa: S608  # METRICS is a TableRef constant, values parameterized
-            rows,
-        )
-        db.commit()
+        with db.transaction():
+            db.executemany(
+                f"""
+                INSERT INTO {METRICS.full_name}
+                    (metric_name, metric_type, labels, value,
+                     bucket_bounds, bucket_counts, recorded_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,  # noqa: S608  # METRICS is a TableRef constant, values parameterized
+                rows,
+            )
     except Exception:  # best-effort flush; DB may be unavailable
-        try:
-            db.rollback()
-        except Exception:  # noqa: S110  # rollback is best-effort; nothing useful to log
-            pass
         logger.debug("Failed to flush metrics batch", exc_info=True)
         return
 

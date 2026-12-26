@@ -40,6 +40,7 @@ VALID_PREFIXES = (
     "fx_",
     "investment_",
     "privacy_",
+    "remote_",
     "report_",
     "review_",
     "taxonomy_",

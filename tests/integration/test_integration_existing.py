@@ -69,24 +69,24 @@ class TestPassphraseRoundTrip:
         program = """
 import os
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from moneybin.cli.commands.db import app
+from moneybin.config import DatabaseConfig, MoneyBinSettings
 from moneybin.database import Database
 from moneybin.secrets import SecretNotFoundError
 
 db_path = Path(os.environ["MONEYBIN_TEST_DB_PATH"])
-settings = SimpleNamespace(
+settings = MoneyBinSettings(
     # No profile of this name is registered under the test home, so `db init`
     # records no key mode; that path is covered by the db-command unit tests.
     profile="pp-test",
-    database=SimpleNamespace(
+    database=DatabaseConfig(
         path=db_path,
         encryption_key_mode="passphrase",
         backup_path=db_path.parent / "backups",
         argon2_time_cost=1,
-        argon2_memory_cost=1024,
+        argon2_memory_cost=8192,
         argon2_parallelism=1,
         argon2_hash_len=32,
     ),
@@ -108,9 +108,9 @@ class Store:
 def invoke(args):
     app(args=args, prog_name="moneybin db", standalone_mode=False)
 
-with patch("moneybin.config.get_settings", return_value=settings), patch(
-    "moneybin.database.get_settings", return_value=settings
-), patch("moneybin.secrets.SecretStore", Store):
+with patch("moneybin.config._current_settings", settings), patch(
+    "moneybin.secrets.SecretStore", Store
+):
     invoke(["init", "--passphrase", "--yes"])
     with Database(
         db_path, secret_store=Store(), read_only=False, no_auto_upgrade=True
@@ -175,10 +175,14 @@ class TestKeyRotation:
 
         monkeypatch.setattr(_db_mod, "_cached_encryption_key", None)
 
-        mock_settings = MagicMock()
-        mock_settings.database.path = db_path
-        mock_settings.database.backup_path = tmp_path / "backups"
-        monkeypatch.setattr("moneybin.config.get_settings", lambda: mock_settings)
+        from moneybin.config import DatabaseConfig, MoneyBinSettings
+
+        monkeypatch.setenv("MONEYBIN_HOME", str(tmp_path))
+        settings = MoneyBinSettings(
+            profile="rotate-test",
+            database=DatabaseConfig(path=db_path, backup_path=tmp_path / "backups"),
+        )
+        monkeypatch.setattr("moneybin.config._current_settings", settings)
 
         # Create DB with initial key
         keychain: dict[str, str] = {}

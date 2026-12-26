@@ -12,7 +12,7 @@ from moneybin.database import get_database
 from moneybin.mcp.remote.authority import RemoteAuthority, RemoteRequest
 from moneybin.mcp.remote.context import remote_request_scope
 from moneybin.mcp.remote.egress import authorize_envelope
-from moneybin.mcp.tools.investments import investments_coarse
+from moneybin.mcp.tools.investments import investments
 from moneybin.privacy.authorization import DisclosureDeniedError
 from moneybin.privacy.metadata import ClassifiedValue
 from moneybin.privacy.taxonomy import DataClass
@@ -56,7 +56,7 @@ async def test_all_paginated_read_views_keep_wire_and_authorize_complete_metadat
         _investment_method(view),
         return_value=_investment_result(view, ["item-b", "item-c"]),
     ):
-        envelope = await investments_coarse(view=view, limit=1)
+        envelope = await investments(view=view, limit=1)
     assert envelope.error is None
     assert envelope.next_cursor is not None
     original_wire = envelope.to_json()
@@ -86,7 +86,7 @@ async def test_overlap_reason_uses_existing_typed_warning_source(
         _investment_result(view, ["item-b"]), warnings=[reason], degraded_reason=reason
     )
     with patch.object(InvestmentService, _investment_method(view), return_value=result):
-        envelope = await investments_coarse(view=view)
+        envelope = await investments(view=view)
     original_wire = envelope.to_json()
     with remote_request_scope(
         authority, request, profile_id="alpha", verified_host="claude-ai"
@@ -119,7 +119,7 @@ async def test_cursor_and_continuation_filters_are_not_public_echoes(
         "list_events",
         return_value=_investment_result("events", ["item-b", "item-c"]),
     ):
-        envelope = await investments_coarse(
+        envelope = await investments(
             view="events",
             account=reference,
             limit=1,
@@ -162,7 +162,7 @@ async def test_catalog_pagination_without_selectors_needs_no_financial_class_gra
         "list_securities",
         return_value=_investment_result("securities", ["item-b", "item-c"]),
     ):
-        envelope = await investments_coarse(view="securities", limit=1)
+        envelope = await investments(view="securities", limit=1)
     with remote_request_scope(
         authority, request, profile_id="alpha", verified_host="claude-ai"
     ):
@@ -193,7 +193,7 @@ async def test_future_unproven_reason_preserves_local_wire_and_refuses_remotely(
         degraded_reason="FUTURE-PRIVATE-SENTINEL",
     )
     with patch.object(InvestmentService, "holdings", return_value=result):
-        envelope = await investments_coarse(view="holdings")
+        envelope = await investments(view="holdings")
     assert envelope.error is None
     assert envelope.summary.degraded_reason == "FUTURE-PRIVATE-SENTINEL"
     original_wire = envelope.to_json()
@@ -229,7 +229,7 @@ async def test_period_proves_the_complete_selected_date_window(
         "list_events",
         return_value=_investment_result("events", ["item-b"]),
     ):
-        envelope = await investments_coarse(view="events", start=start, end=end)
+        envelope = await investments(view="events", start=start, end=end)
     with remote_request_scope(
         authority, request, profile_id="alpha", verified_host="claude-ai"
     ):
@@ -277,7 +277,7 @@ async def test_unsigned_cursor_snapshot_requires_filtered_source_membership(
         _investment_method(view),
         return_value=_investment_result(view, ["item-b", "item-c", "item-d"]),
     ):
-        envelope = await investments_coarse(view=view, limit=1, cursor=forged)
+        envelope = await investments(view=view, limit=1, cursor=forged)
     assert envelope.error is None
     assert envelope.next_cursor is not None
     assert (
@@ -310,8 +310,8 @@ async def test_legitimate_second_page_continuation_has_live_source_key_evidence(
         _investment_method(view),
         return_value=_investment_result(view, ["item-b", "item-c", "item-d", "item-e"]),
     ):
-        first = await investments_coarse(view=view, limit=1)
-        second = await investments_coarse(view=view, limit=1, cursor=first.next_cursor)
+        first = await investments(view=view, limit=1)
+        second = await investments(view=view, limit=1, cursor=first.next_cursor)
     assert second.error is None
     assert second.next_cursor is not None
     original_wire = second.to_json()
@@ -345,10 +345,8 @@ async def test_deleted_snapshot_preserves_local_continuation_but_refuses_remote_
             _investment_result("events", ["item-b", "item-c", "item-d"]),
         ],
     ):
-        first = await investments_coarse(view="events", limit=1)
-        second = await investments_coarse(
-            view="events", limit=1, cursor=first.next_cursor
-        )
+        first = await investments(view="events", limit=1)
+        second = await investments(view="events", limit=1, cursor=first.next_cursor)
     assert second.error is None
     assert second.next_cursor is not None
     assert second.data.rows[0].investment_transaction_id == "item-c"

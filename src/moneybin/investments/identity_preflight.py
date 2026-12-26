@@ -3,7 +3,6 @@
 from collections import Counter
 from dataclasses import replace
 from decimal import Decimal
-from importlib import resources
 from typing import Literal
 
 import duckdb
@@ -17,6 +16,7 @@ from moneybin.investments.cost_basis import (
 )
 from moneybin.investments.event_curation import validate_complete_selections
 from moneybin.investments.identity import manual_identity_sql
+from moneybin.investments.opening_sql import model_query
 from moneybin.tables import (
     DIM_ACCOUNTS,
     FCT_INVESTMENT_LOTS,
@@ -48,13 +48,7 @@ def _current_plaid_sql() -> str:
     )
     queries: list[str] = []
     for name in names:
-        model = (
-            resources
-            .files("moneybin")
-            .joinpath(f"sqlmesh/models/prep/{name}.sql")
-            .read_text()
-        )
-        query = model.split(";", 1)[1].strip().removesuffix(";")
+        query = model_query(name).sql(dialect="duckdb")
         # Bind all dependencies to these live queries, never installed models
         # that may still reflect the preceding transform's definition or inputs.
         for dependency in names:

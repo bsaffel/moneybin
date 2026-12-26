@@ -23,6 +23,7 @@ from moneybin.repositories.merchant_link_decisions_repo import MerchantLinkDecis
 from moneybin.repositories.security_link_decisions_repo import SecurityLinkDecisionsRepo
 from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import TableRef
+from tests.moneybin.db_helpers import mock_database
 from tests.moneybin.test_repositories.conftest import metric_for
 
 
@@ -99,7 +100,7 @@ def test_emit_audit_returns_event_and_increments_metric() -> None:
 
 @pytest.mark.unit
 def test_transaction_in_outer_txn_is_a_noop() -> None:
-    db = MagicMock()
+    db = mock_database()
     repo = _FakeRepo(db, audit=MagicMock())
     with repo._transaction(in_outer_txn=True):
         pass
@@ -110,7 +111,7 @@ def test_transaction_in_outer_txn_is_a_noop() -> None:
 
 @pytest.mark.unit
 def test_transaction_commits_on_success_and_rolls_back_on_error() -> None:
-    db = MagicMock()
+    db = mock_database()
     repo = _FakeRepo(db, audit=MagicMock())
 
     with repo._transaction():

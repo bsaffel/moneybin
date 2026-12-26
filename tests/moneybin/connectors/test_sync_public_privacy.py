@@ -11,9 +11,9 @@ import respx
 from moneybin.connectors.sync_client import SyncClient
 from moneybin.connectors.sync_errors import SyncAPIError, SyncLinkError
 from moneybin.database import Database
-from moneybin.privacy.classified_envelope import build_classified_envelope
 from moneybin.privacy.introspection import derive_tier, extract_data_classes
 from moneybin.privacy.payloads.sync import SyncHistoryAccountRow, SyncScopeRow
+from moneybin.privacy.redaction import redact_typed
 from moneybin.privacy.taxonomy import DataClass, Tier
 from tests.moneybin.connectors import test_sync_client_v2 as synthetic_client
 
@@ -49,9 +49,7 @@ def client_after_database(db: Database, request: pytest.FixtureRequest) -> SyncC
 def test_canonical_account_display_keeps_user_note_classification(row: object) -> None:
     assert DataClass.USER_NOTE in extract_data_classes(type(row))
     assert derive_tier(type(row)) is Tier.MEDIUM
-    envelope = build_classified_envelope(row)
-    assert envelope.summary.sensitivity == "medium"
-    assert "Synthetic nickname" in json.dumps(envelope.to_dict())
+    assert redact_typed(row, None).account_name == "Synthetic nickname"
 
 
 @pytest.mark.parametrize("poll", [False, True])
@@ -143,7 +141,7 @@ async def test_current_status_bounds_provider_codes_and_terminal_names(
         text = CliRunner().invoke(app, ["sync", "status"])
         assert "\x1b" not in text.stdout
     else:
-        public = json.dumps((await mcp_sync.sync_status_coarse()).to_dict())
+        public = json.dumps((await mcp_sync.sync_status()).to_dict())
     assert "private-987654" not in public and "credential.invalid" not in public
     assert "provider_error" in public
 
@@ -242,7 +240,7 @@ async def test_malformed_link_initiation_is_safe_on_public_surfaces_and_logs(
         assert response.exit_code != 0
         public = response.output
     else:
-        envelope = await mcp_sync.sync_link_coarse(provider="simplefin")
+        envelope = await mcp_sync.sync_link(provider="simplefin")
         assert envelope.error is not None
         public = json.dumps(envelope.to_dict())
     assert "private-987654" not in public and "credential.invalid" not in public

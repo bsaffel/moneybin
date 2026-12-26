@@ -61,7 +61,7 @@ def transactions_categorize_assist(
         svc = CategorizationService(db)
         resolver = AccountService(db)
         account_ids = [resolver.resolve_account(a) for a in accounts or []] or None
-        redacted = svc.categorize_assist(
+        redacted = svc.assist.categorize_assist(
             limit=effective_limit, account_filter=account_ids, date_range=date_tuple
         )
 

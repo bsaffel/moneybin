@@ -679,7 +679,7 @@ def _run_categorize_step(db: Database) -> StageOutcome:
     # post-step auto-rule proposal read below is informational — a crash there
     # must NOT be reported as a categorization failure (categorize succeeded).
     try:
-        stats = CategorizationService(db).categorize_pending()
+        stats = CategorizationService(db).orchestrator.categorize_pending()
     except (duckdb.CatalogException, duckdb.BinderException) as e:
         # Tables/views not built yet (first load precedes SQLMesh apply) —
         # an expected precondition, not a crash. No error surfaced.

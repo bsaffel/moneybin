@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from moneybin.database import Database
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import (
     ImportResult,
     ImportService,
@@ -50,10 +51,12 @@ def _import(db: Database, kind: str, tmp_path: Path) -> ImportResult:
         path = write_holdings_pdf(tmp_path)
     else:
         path = write_checking_statement_pdf(tmp_path)
-    kwargs: dict[str, Any] = {"refresh": False}
-    if kind == "tabular":
-        kwargs.update(new_account="Parity Test", confirm=True)
-    return import_answering_gate(service, path, **kwargs)
+    request = (
+        ImportRequest(new_account="Parity Test", confirm=True)
+        if kind == "tabular"
+        else ImportRequest()
+    )
+    return import_answering_gate(service, path, request, refresh=False)
 
 
 @pytest.mark.parametrize(

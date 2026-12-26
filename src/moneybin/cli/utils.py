@@ -110,7 +110,7 @@ def _error_audit_classification(payload_type: type | None) -> tuple[str, list[st
     """
     if payload_type is None:
         return "high", []
-    from moneybin.privacy.classified_envelope import classify
+    from moneybin.privacy.classification import classify
     from moneybin.privacy.introspection import PrivacyContractError
 
     classification = classify(payload_type)

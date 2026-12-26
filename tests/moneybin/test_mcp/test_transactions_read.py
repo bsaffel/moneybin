@@ -10,9 +10,8 @@ from fastmcp import FastMCP
 
 from moneybin.database import get_database
 from moneybin.mcp.tools.transactions import (
-    register_transaction_coarse_reads,
     register_transactions_tools,
-    transactions_coarse,
+    transactions,
 )
 from tests.moneybin.db_helpers import name_account
 
@@ -84,20 +83,12 @@ async def test_standard_registrar_uses_coarse_transaction_boundaries() -> None:
 
 
 @pytest.mark.unit
-async def test_transaction_coarse_registrar_registers_only_replacement() -> None:
-    srv = FastMCP("test")
-    register_transaction_coarse_reads(srv)
-    names = {t.name for t in await srv._list_tools()}  # pyright: ignore[reportPrivateUsage]
-    assert names == {"transactions"}
-
-
-@pytest.mark.unit
 async def test_transactions_combines_every_filter(
     mcp_db: object,
 ) -> None:
     _insert_transactions()
 
-    coarse = await transactions_coarse(
+    coarse = await transactions(
         account="ACC001",
         start=date(2025, 6, 1),
         end=date(2025, 6, 30),
@@ -129,14 +120,14 @@ async def test_an_archived_account_is_found_by_id_and_by_name(
         )
         name_account(db, "ACC001", "Archived Checking")
 
-    coarse = await transactions_coarse(account="ACC001", limit=100)
+    coarse = await transactions(account="ACC001", limit=100)
 
     assert [row.transaction_id for row in coarse.data.transactions] == [
         "txn_1",
         "txn_2",
     ]
 
-    by_name = await transactions_coarse(account="Archived Checking", limit=100)
+    by_name = await transactions(account="Archived Checking", limit=100)
 
     assert by_name.data.transactions == coarse.data.transactions
 
@@ -147,7 +138,7 @@ async def test_transactions_coarse_resolves_merchant_filter(
 ) -> None:
     _insert_transactions()
 
-    result = await transactions_coarse(merchant="Coffee House")
+    result = await transactions(merchant="Coffee House")
 
     assert result.summary.total_count == 1
     assert [row.transaction_id for row in result.data.transactions] == ["txn_1"]
@@ -159,7 +150,7 @@ async def test_transactions_coarse_paginates_with_exact_counts(
 ) -> None:
     _insert_transactions()
 
-    first = await transactions_coarse(
+    first = await transactions(
         account="ACC001",
         start=date(2025, 6, 1),
         end=date(2025, 6, 30),
@@ -168,7 +159,7 @@ async def test_transactions_coarse_paginates_with_exact_counts(
         max_amount=Decimal("0.00"),
         limit=1,
     )
-    second = await transactions_coarse(
+    second = await transactions(
         account="ACC001",
         start=date(2025, 6, 1),
         end=date(2025, 6, 30),
@@ -210,7 +201,7 @@ async def test_transactions_coarse_paginates_with_exact_counts(
 @pytest.mark.unit
 async def test_transaction_continuation_ignores_newer_matching_insert() -> None:
     _insert_transactions()
-    first = await transactions_coarse(account="ACC001", limit=1)
+    first = await transactions(account="ACC001", limit=1)
 
     with get_database(read_only=False) as db:
         db.execute(
@@ -224,7 +215,7 @@ async def test_transaction_continuation_ignores_newer_matching_insert() -> None:
             )
             """
         )
-    second = await transactions_coarse(
+    second = await transactions(
         account="ACC001",
         limit=1,
         cursor=first.next_cursor,
@@ -241,7 +232,7 @@ async def test_transaction_continuation_keeps_initial_total_after_tail_insert() 
     from moneybin.protocol.pagination import decode_keyset_cursor
 
     _insert_transactions()
-    first = await transactions_coarse(account="ACC001", limit=1)
+    first = await transactions(account="ACC001", limit=1)
 
     with get_database(read_only=False) as db:
         db.execute(
@@ -255,7 +246,7 @@ async def test_transaction_continuation_keeps_initial_total_after_tail_insert() 
             )
             """
         )
-    second = await transactions_coarse(
+    second = await transactions(
         account="ACC001",
         limit=1,
         cursor=first.next_cursor,
@@ -296,10 +287,10 @@ async def test_transactions_coarse_rejects_continuation_before_its_snapshot() ->
     from moneybin.protocol.pagination import encode_keyset_cursor
 
     _insert_transactions()
-    first = await transactions_coarse(account="ACC001", limit=1)
+    first = await transactions(account="ACC001", limit=1)
     assert [row.transaction_id for row in first.data.transactions] == ["txn_1"]
 
-    response = await transactions_coarse(
+    response = await transactions(
         account="ACC001",
         limit=1,
         cursor=encode_keyset_cursor(
@@ -338,7 +329,7 @@ async def test_transactions_coarse_rejects_an_inversion_spelled_in_two_iso_forms
 
     _insert_transactions()
 
-    response = await transactions_coarse(
+    response = await transactions(
         account="ACC001",
         limit=1,
         cursor=encode_keyset_cursor(
@@ -368,9 +359,9 @@ async def test_transactions_coarse_cursor_is_bound_to_filters(
     mcp_db: object,
 ) -> None:
     _insert_transactions()
-    first = await transactions_coarse(account="ACC001", limit=1)
+    first = await transactions(account="ACC001", limit=1)
 
-    response = await transactions_coarse(
+    response = await transactions(
         account="ACC001",
         category="Food & Drink",
         limit=1,
@@ -402,7 +393,7 @@ async def test_transactions_coarse_rejects_non_date_key_before_query() -> None:
         total=2,
     )
 
-    response = await transactions_coarse(cursor=cursor)
+    response = await transactions(cursor=cursor)
 
     assert response.error is not None
     assert response.error.code == "transaction_cursor_invalid"
@@ -435,7 +426,7 @@ async def test_transaction_cursor_is_validated_before_reference_data_access() ->
         "moneybin.mcp.tools.transactions.get_database",
         side_effect=AssertionError("reference data accessed"),
     ):
-        response = await transactions_coarse(account="CHECKING", cursor=cursor)
+        response = await transactions(account="CHECKING", cursor=cursor)
 
     assert response.error is not None
     assert response.error.code == "transaction_cursor_invalid"
@@ -480,7 +471,7 @@ async def test_transactions_rows_name_their_own_currency(mcp_db: object) -> None
     """
     _insert_mixed_currency_transactions()
 
-    response = await transactions_coarse(limit=100)
+    response = await transactions(limit=100)
     rows = response.to_dict()["data"]["transactions"]
     by_id = {row["transaction_id"]: row for row in rows}
 

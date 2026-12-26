@@ -2,23 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from moneybin.repositories.base import BaseRepo
 from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import CATEGORY_SOURCE_MAP
-
-_COLUMNS = (
-    "source_type",
-    "source_origin",
-    "source_category_code",
-    "source_subcategory_code",
-    "code_level",
-    "category_id",
-    "source_taxonomy_version",
-    "created_at",
-    "updated_at",
-)
 
 
 class CategorySourceMapRepo(BaseRepo):
@@ -32,26 +18,18 @@ class CategorySourceMapRepo(BaseRepo):
         "source_category_code",
         "source_subcategory_code",
     )
-
-    def _fetch_row(
-        self,
-        source_type: str,
-        source_origin: str,
-        source_category_code: str,
-        source_subcategory_code: str,
-    ) -> dict[str, Any] | None:
-        row = self._db.execute(
-            f"""
-            SELECT source_type, source_origin, source_category_code,
-                   source_subcategory_code, code_level, category_id,
-                   source_taxonomy_version, created_at, updated_at
-            FROM {CATEGORY_SOURCE_MAP.full_name}
-            WHERE source_type = ? AND source_origin = ?
-                AND source_category_code = ? AND source_subcategory_code = ?
-            """,  # noqa: S608  # TableRef + parameterized values
-            [source_type, source_origin, source_category_code, source_subcategory_code],
-        ).fetchone()
-        return dict(zip(_COLUMNS, row, strict=True)) if row is not None else None
+    columns = (
+        "source_type",
+        "source_origin",
+        "source_category_code",
+        "source_subcategory_code",
+        "code_level",
+        "category_id",
+        "source_taxonomy_version",
+        "created_at",
+        "updated_at",
+    )
+    target_id_separator = ":"
 
     @staticmethod
     def target_id(
@@ -64,15 +42,6 @@ class CategorySourceMapRepo(BaseRepo):
         return (
             f"{source_type}:{source_origin}:"
             f"{source_category_code}:{source_subcategory_code}"
-        )
-
-    def _row_target_id(self, row: dict[str, Any]) -> str:
-        """Mirror the forward mutation's composite audit target."""
-        return self.target_id(
-            str(row["source_type"]),
-            str(row["source_origin"]),
-            str(row["source_category_code"]),
-            str(row["source_subcategory_code"]),
         )
 
     def upsert(
@@ -113,13 +82,7 @@ class CategorySourceMapRepo(BaseRepo):
         source_category_code = category
         source_subcategory_code = subcategory or ""
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._fetch_row(
-                source_type,
-                source_origin,
-                source_category_code,
-                source_subcategory_code,
-            )
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 INSERT INTO {CATEGORY_SOURCE_MAP.full_name}
                     (source_type, source_origin, source_category_code,
@@ -143,26 +106,19 @@ class CategorySourceMapRepo(BaseRepo):
                     category_id,
                     source_taxonomy_version,
                 ],
-            )
-            after = self._fetch_row(
-                source_type,
-                source_origin,
-                source_category_code,
-                source_subcategory_code,
-            )
-            return self._emit_audit(
-                action="category_source_map.upsert",
-                target=(
-                    *self._audit_target,
-                    self.target_id(
-                        source_type,
-                        source_origin,
-                        source_category_code,
-                        source_subcategory_code,
-                    ),
+                key=(
+                    source_type,
+                    source_origin,
+                    source_category_code,
+                    source_subcategory_code,
                 ),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
+                before=self._read_row((
+                    source_type,
+                    source_origin,
+                    source_category_code,
+                    source_subcategory_code,
+                )),
+                action="category_source_map.upsert",
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -179,45 +135,14 @@ class CategorySourceMapRepo(BaseRepo):
     ) -> AuditEvent:
         """Delete one provider mapping with its full audit before-image."""
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._require(
-                self._fetch_row(
+            return self._audited_delete(
+                self._require_row((
                     source_type,
                     source_origin,
                     source_category_code,
                     source_subcategory_code,
-                ),
-                "source mapping",
-                self.target_id(
-                    source_type,
-                    source_origin,
-                    source_category_code,
-                    source_subcategory_code,
-                ),
-            )
-            self._db.execute(
-                f"DELETE FROM {CATEGORY_SOURCE_MAP.full_name} "  # noqa: S608  # TableRef + parameterized values
-                "WHERE source_type = ? AND source_origin = ? "
-                "AND source_category_code = ? AND source_subcategory_code = ?",
-                [
-                    source_type,
-                    source_origin,
-                    source_category_code,
-                    source_subcategory_code,
-                ],
-            )
-            return self._emit_audit(
+                )),
                 action="category_source_map.delete",
-                target=(
-                    *self._audit_target,
-                    self.target_id(
-                        source_type,
-                        source_origin,
-                        source_category_code,
-                        source_subcategory_code,
-                    ),
-                ),
-                before=self._serialize_for_audit(before),
-                after=None,
                 actor=actor,
             )
 

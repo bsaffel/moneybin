@@ -32,6 +32,7 @@ from moneybin.services.remote_access.setup_journal import (
     SetupJournalError,
 )
 from moneybin.services.remote_access.supervisor import ProfileOwnership
+from tests.moneybin.test_mcp.remote import SOCKET_ROOT
 from tests.moneybin.test_mcp.remote.test_pocket import (
     CLIENT,
     ISSUER,
@@ -185,7 +186,7 @@ async def _provision(
 
 @pytest.fixture
 async def prepared() -> AsyncIterator[tuple[Any, SetupBackend, MemorySecrets]]:
-    with tempfile.TemporaryDirectory(prefix="mb-setup-", dir="/private/tmp") as root:
+    with tempfile.TemporaryDirectory(prefix="mb-setup-", dir=SOCKET_ROOT) as root:
         bootstrap = _bootstrap(Path(root) / "profile")
         with ProfileOwnership(bootstrap.state_dir) as ownership:
             _journal(bootstrap, ownership)

@@ -17,29 +17,6 @@ from moneybin.tables import USER_REPORTS
 
 logger = logging.getLogger(__name__)
 
-_FULL_ROW_COLUMNS: Final = (
-    "report_id",
-    "name",
-    "description",
-    "query_sql",
-    "params",
-    "classes",
-    "semantics",
-    "class_downgrades",
-    "class_fingerprint",
-    "is_active",
-    "created_at",
-    "updated_at",
-)
-
-# Columns storing JSON-encoded values. Reads decode these so callers never see
-# raw JSON strings; writes serialize via json.dumps once at the boundary.
-_JSON_COLUMNS: Final = frozenset({
-    "params",
-    "classes",
-    "semantics",
-    "class_downgrades",
-})
 
 #: Columns a lifecycle update may set. ``report_id`` and ``created_at`` are
 #: immutable, and ``updated_at`` is stamped by the mutation itself.
@@ -48,10 +25,7 @@ _SETTABLE_COLUMNS: Final = (
     "description",
     "query_sql",
     "params",
-    "classes",
     "semantics",
-    "class_downgrades",
-    "class_fingerprint",
     "is_active",
 )
 
@@ -83,40 +57,29 @@ def mint_user_report_id() -> str:
     return f"{USER_NAMESPACE}:r{uuid4().hex[:12]}"
 
 
-def _encode(column: str, value: object) -> object:
-    """Serialize a JSON-backed column; pass every other value through."""
-    if column in _JSON_COLUMNS:
-        return json.dumps(value)
-    return value
-
-
-def _decode_row(row: tuple[Any, ...]) -> dict[str, Any]:
-    """Map a fetched row to a column → value dict, decoding JSON columns."""
-    out: dict[str, Any] = {}
-    for column, value in zip(_FULL_ROW_COLUMNS, row, strict=True):
-        if column in _JSON_COLUMNS and isinstance(value, str):
-            out[column] = json.loads(value)
-        else:
-            out[column] = value
-    return out
-
-
 class UserReportsRepo(BaseRepo):
     """Audited storage for user-created reports."""
 
     repository = "user_reports"
     table_ref = USER_REPORTS
     pk_columns = ("report_id",)
+    columns = (
+        "report_id",
+        "name",
+        "description",
+        "query_sql",
+        "params",
+        "semantics",
+        "is_active",
+        "created_at",
+        "updated_at",
+    )
+    json_columns = frozenset({"params", "semantics"})
+    dropped_columns = frozenset({"classes", "class_downgrades", "class_fingerprint"})
 
     def get(self, report_id: str) -> dict[str, Any] | None:
         """Read one saved report by its stable id, or ``None``."""
-        return self._fetch_one(
-            USER_REPORTS,
-            _FULL_ROW_COLUMNS,
-            "report_id",
-            report_id,
-            decode=_decode_row,
-        )
+        return self._read_row(report_id)
 
     def list(self, *, include_archived: bool = False) -> list[dict[str, Any]]:
         """Read saved reports in stable ``report_id`` order.
@@ -125,7 +88,7 @@ class UserReportsRepo(BaseRepo):
         view (R5). Ordering is by the immutable id, not by ``name``, so a rename
         cannot reorder the catalog.
         """
-        columns = ", ".join(quote_ident(column) for column in _FULL_ROW_COLUMNS)
+        columns = ", ".join(quote_ident(column) for column in self.columns)
         where = "" if include_archived else "WHERE is_active "
         try:
             rows = self._db.execute(
@@ -135,7 +98,7 @@ class UserReportsRepo(BaseRepo):
         except duckdb.CatalogException:
             # A read-only first call deliberately does not initialize schemas.
             return []
-        return [_decode_row(row) for row in rows]
+        return [self._decode_row(row) for row in rows]
 
     def find_by_name(self, name: str) -> dict[str, Any] | None:
         """Read one saved report by name — archived rows included.
@@ -144,20 +107,21 @@ class UserReportsRepo(BaseRepo):
         name must be able to see it rather than reporting a bare conflict.
         """
         return self._fetch_one(
-            USER_REPORTS, _FULL_ROW_COLUMNS, "name", name, decode=_decode_row
+            USER_REPORTS, self.columns, "name", name, decode=self._decode_row
         )
+
+    def _encode(self, column: str, value: object) -> object:
+        """Serialize a JSON-backed column; pass every other value through."""
+        return json.dumps(value) if column in self.json_columns else value
 
     def create(
         self,
         *,
         name: str,
         query_sql: str,
-        classes: Mapping[str, str],
         semantics: Mapping[str, Any],
-        class_fingerprint: str,
         params: Sequence[Mapping[str, Any]] = (),
         description: str | None = None,
-        class_downgrades: Mapping[str, Any] | None = None,
         actor: str,
         parent_audit_id: str | None = None,
         in_outer_txn: bool = False,
@@ -170,26 +134,19 @@ class UserReportsRepo(BaseRepo):
             "description": description,
             "query_sql": query_sql,
             "params": list(params),
-            "classes": dict(classes),
             "semantics": dict(semantics),
-            "class_downgrades": dict(class_downgrades or {}),
-            "class_fingerprint": class_fingerprint,
         }
         columns = tuple(values)
 
         with self._transaction(in_outer_txn=in_outer_txn):
-            self._db.execute(
+            event = self._audited_write(
                 f"INSERT INTO {USER_REPORTS.full_name} "  # noqa: S608  # TableRef + sqlglot-quoted columns; values parameterized
                 f"({', '.join(quote_ident(c) for c in columns)}) "
                 f"VALUES ({', '.join('?' * len(columns))})",
-                [_encode(column, values[column]) for column in columns],
-            )
-            after = self.get(report_id)
-            event = self._emit_audit(
-                action="user_report.create",
-                target=(*self._audit_target, report_id),
+                [self._encode(column, values[column]) for column in columns],
+                key=report_id,
                 before=None,
-                after=self._serialize_for_audit(after),
+                action="user_report.create",
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -204,27 +161,15 @@ class UserReportsRepo(BaseRepo):
         description: str | None | Unset = UNSET,
         query_sql: str | Unset = UNSET,
         params: Sequence[Mapping[str, Any]] | Unset = UNSET,
-        classes: Mapping[str, str] | Unset = UNSET,
         semantics: Mapping[str, Any] | Unset = UNSET,
-        class_downgrades: Mapping[str, Any] | Unset = UNSET,
-        class_fingerprint: str | Unset = UNSET,
         is_active: bool | Unset = UNSET,
         actor: str,
-        context: dict[str, Any] | None = None,
         parent_audit_id: str | None = None,
         in_outer_txn: bool = False,
     ) -> AuditEvent:
         """Apply a partial update to one saved report and audit the whole row.
 
-        Only the fields the caller supplies are written. A metadata-only update
-        deliberately leaves ``class_fingerprint`` alone: storing a current
-        fingerprint beside a stale class map would put the next run on the
-        no-re-resolution path and serve the stale, weaker class.
-
-        Every update is one ``user_report.set`` action; callers say *why* through
-        ``context`` (the reclassify path records which confirmation supplied the
-        approval) rather than by minting a second action name, so the audit
-        taxonomy stays ``<entity>.<verb>``.
+        Only the fields the caller supplies are written.
         """
         supplied = {
             column: value
@@ -233,10 +178,7 @@ class UserReportsRepo(BaseRepo):
                 ("description", description),
                 ("query_sql", query_sql),
                 ("params", params),
-                ("classes", classes),
                 ("semantics", semantics),
-                ("class_downgrades", class_downgrades),
-                ("class_fingerprint", class_fingerprint),
                 ("is_active", is_active),
             )
             if not isinstance(value, Unset)
@@ -246,22 +188,17 @@ class UserReportsRepo(BaseRepo):
         assignments = [column for column in _SETTABLE_COLUMNS if column in supplied]
 
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._require(self.get(report_id), "report_id", report_id)
+            before = self._require_row(report_id)
             set_sql = ", ".join(f"{quote_ident(c)} = ?" for c in assignments)
-            self._db.execute(
+            event = self._audited_write(
                 f"UPDATE {USER_REPORTS.full_name} "  # noqa: S608  # TableRef + sqlglot-quoted columns; values parameterized
                 f"SET {set_sql}, updated_at = CURRENT_TIMESTAMP "
                 "WHERE report_id = ?",
-                [_encode(c, supplied[c]) for c in assignments] + [report_id],
-            )
-            after = self.get(report_id)
-            event = self._emit_audit(
+                [self._encode(c, supplied[c]) for c in assignments] + [report_id],
+                key=report_id,
+                before=before,
                 action="user_report.set",
-                target=(*self._audit_target, report_id),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
-                context=context,
                 parent_audit_id=parent_audit_id,
             )
         logger.info(
@@ -280,16 +217,9 @@ class UserReportsRepo(BaseRepo):
     ) -> AuditEvent:
         """Remove one saved report, capturing the full row the undo path needs."""
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._require(self.get(report_id), "report_id", report_id)
-            self._db.execute(
-                f"DELETE FROM {USER_REPORTS.full_name} WHERE report_id = ?",  # noqa: S608  # TableRef + parameterized value
-                [report_id],
-            )
-            event = self._emit_audit(
+            event = self._audited_delete(
+                self._require_row(report_id),
                 action="user_report.delete",
-                target=(*self._audit_target, report_id),
-                before=self._serialize_for_audit(before),
-                after=None,
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )

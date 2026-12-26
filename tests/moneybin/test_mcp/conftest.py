@@ -62,7 +62,7 @@ def _mcp_db_template(  # pyright: ignore[reportUnusedFunction]  # pytest fixture
 
     conn.execute("""
         INSERT INTO raw.ofx_balances
-            (account_id, statement_start_date, statement_end_date, ledger_balance,
+            (source_account_key, statement_start_date, statement_end_date, ledger_balance,
              ledger_balance_date, available_balance, source_file,
              extracted_at, loaded_at, import_id, source_type,
              statement_start_source_date, statement_end_source_date, ledger_balance_source_date)

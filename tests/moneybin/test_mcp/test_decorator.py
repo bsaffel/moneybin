@@ -7,8 +7,7 @@ from unittest.mock import patch
 import pytest
 
 from moneybin import error_codes
-from moneybin.errors import UserError
-from moneybin.mcp.decorator import internal_envelope_adapter, mcp_tool
+from moneybin.mcp.decorator import mcp_tool
 from moneybin.privacy.introspection import PrivacyContractError
 from moneybin.privacy.payloads.accounts import AccountListPayload
 from moneybin.privacy.payloads.categories import CategoryDeletePayload
@@ -189,6 +188,7 @@ class TestMCPToolDecorator:
             return ResponseEnvelope(
                 summary=SummaryMeta(total_count=1, returned_count=1),
                 data=[{"value": 42}],
+                classes_returned=["aggregate"],
             )
 
         result = await my_tool()
@@ -210,30 +210,6 @@ class TestMCPToolDecorator:
                 dynamic_classification=True,
                 maximum_sensitivity=Sensitivity.HIGH,
             )(my_tool)
-
-
-@pytest.mark.unit
-async def test_internal_envelope_adapter_is_not_public_tool_metadata() -> None:
-    """Internal helpers stay awaitable without becoming MCP registry candidates."""
-
-    @internal_envelope_adapter(sensitivity=Sensitivity.MEDIUM)
-    def helper(*, fail: bool = False) -> ResponseEnvelope[Any]:
-        if fail:
-            raise UserError("declined", code="DECLINED")
-        return ResponseEnvelope(
-            summary=SummaryMeta(total_count=1, returned_count=1),
-            data=[{"value": 42}],
-        )
-
-    assert not any(name.startswith("_mcp_") for name in vars(helper))
-
-    success = await helper()
-    assert success.summary.sensitivity == "medium"
-
-    failure = await helper(fail=True)
-    assert failure.error is not None
-    assert failure.error.code == "DECLINED"
-    assert failure.summary.sensitivity == "low"
 
 
 @pytest.mark.unit
@@ -381,7 +357,9 @@ async def test_max_items_under_cap_passes() -> None:
         max_items=10,
     )
     def fn(items: list[str]) -> ResponseEnvelope[Any]:
-        return build_envelope(data={"count": len(items)})
+        return build_envelope(
+            data={"count": len(items)}, classes_returned=["aggregate"]
+        )
 
     result = await fn(items=["a", "b", "c"])
     assert result.error is None
@@ -400,7 +378,9 @@ async def test_max_items_over_cap_returns_error() -> None:
         max_items=2,
     )
     def fn(items: list[str]) -> ResponseEnvelope[Any]:
-        return build_envelope(data={"count": len(items)})
+        return build_envelope(
+            data={"count": len(items)}, classes_returned=["aggregate"]
+        )
 
     result = await fn(items=["a", "b", "c"])
     assert result.error is not None
@@ -423,7 +403,9 @@ async def test_max_items_empty_list_passes() -> None:
         max_items=2,
     )
     def fn(items: list[str]) -> ResponseEnvelope[Any]:
-        return build_envelope(data={"count": len(items)})
+        return build_envelope(
+            data={"count": len(items)}, classes_returned=["aggregate"]
+        )
 
     result = await fn(items=[])
     assert result.error is None
@@ -441,7 +423,9 @@ async def test_max_items_disabled_with_none() -> None:
         max_items=None,
     )
     def fn(items: list[str]) -> ResponseEnvelope[Any]:
-        return build_envelope(data={"count": len(items)})
+        return build_envelope(
+            data={"count": len(items)}, classes_returned=["aggregate"]
+        )
 
     result = await fn(items=["a"] * 10000)
     assert result.error is None
@@ -458,7 +442,9 @@ async def test_max_items_default_inherits_settings(
 
     @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.HIGH)
     def fn(items: list[str]) -> ResponseEnvelope[Any]:
-        return build_envelope(data={"count": len(items)})
+        return build_envelope(
+            data={"count": len(items)}, classes_returned=["aggregate"]
+        )
 
     # Patch the cap getter rather than mutating the frozen settings object.
     monkeypatch.setattr("moneybin.mcp.decorator._get_max_items", lambda: 3)
@@ -594,54 +580,6 @@ async def test_register_input_schema_extra_is_opt_in_and_validated() -> None:
 
 
 @pytest.mark.unit
-async def test_register_privacy_actor_override_preserves_default_actor() -> None:
-    """An explicit public actor changes only that registration's provenance."""
-    from fastmcp import Client, FastMCP
-
-    from moneybin.mcp._registration import register
-    from moneybin.protocol.envelope import build_envelope
-
-    captured: list[dict[str, Any]] = []
-
-    @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.HIGH)
-    def internal_default() -> ResponseEnvelope[Any]:
-        return build_envelope(
-            data={"ok": True},
-            classes_returned=["txn_type"],
-        )
-
-    @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.HIGH)
-    def internal_replacement() -> ResponseEnvelope[Any]:
-        return build_envelope(
-            data={"ok": True},
-            classes_returned=["txn_type"],
-        )
-
-    mcp = FastMCP("privacy-actor")
-    register(mcp, internal_default, "public_default", "Default provenance.")
-    register(
-        mcp,
-        internal_replacement,
-        "public_replacement",
-        "Replacement provenance.",
-        privacy_actor="public_replacement",
-    )
-
-    with patch(
-        "moneybin.mcp.decorator.write_privacy_event",
-        captured.append,
-    ):
-        async with Client(mcp) as client:
-            await client.call_tool("public_default", {})
-            await client.call_tool("public_replacement", {})
-
-    assert [event["actor"] for event in captured] == [
-        "mcp.internal_default",
-        "mcp.public_replacement",
-    ]
-
-
-@pytest.mark.unit
 async def test_registered_result_uses_one_canonical_wire_value() -> None:
     """Text and structured content use the same serialized envelope."""
     import json
@@ -658,6 +596,7 @@ async def test_registered_result_uses_one_canonical_wire_value() -> None:
         return ResponseEnvelope(
             summary=SummaryMeta(total_count=1, returned_count=1),
             data=[{"amount": Decimal("12.34")}],
+            classes_returned=["aggregate"],
             recovery_actions=[
                 RecoveryAction(
                     tool="sql_query",

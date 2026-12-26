@@ -16,12 +16,13 @@ from moneybin.privacy.authorization import VerifiedConnection
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.services.remote_access import control
 from moneybin.services.remote_access.models import GrantApproval
+from tests.moneybin.test_mcp.remote import SOCKET_ROOT
 
 
 @pytest.fixture
 def socket_path() -> Iterator[Path]:
     # macOS's sockaddr_un limit excludes pytest's long temporary roots.
-    with tempfile.TemporaryDirectory(prefix="mbctl-", dir="/private/tmp") as root:
+    with tempfile.TemporaryDirectory(prefix="mbctl-", dir=SOCKET_ROOT) as root:
         yield Path(root) / "control.sock"
 
 

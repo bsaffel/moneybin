@@ -32,6 +32,7 @@ from moneybin.adapters.pdf_disclosure_adapters import (
     remember_text,
     remembered_notice,
 )
+from moneybin.adapters.pdf_disclosure_audit import record_disclosure
 from moneybin.config import get_settings
 from moneybin.database import Database, get_database
 from moneybin.errors import RecoveryAction, UserError
@@ -215,34 +216,6 @@ def disclosure_binding(
 def _request_kind(pending: Sequence[AIAssistanceRequired]) -> str:
     kinds = sorted({p.request_kind for p in pending})
     return kinds[0] if len(kinds) == 1 else "+".join(kinds)
-
-
-def _record(
-    host: AIHost,
-    pending: Sequence[AIAssistanceRequired],
-    *,
-    outcome: Literal["approved", "declined", "timeout", "expired"],
-    approved_via: DisclosureApproval,
-    remembered: bool,
-    grant_id: str | None,
-    refusal_code: str | None = None,
-    binding_id: str | None = None,
-    released: bool = False,
-) -> None:
-    from moneybin.services.import_service import ImportService
-
-    with get_database(read_only=False) as db:
-        ImportService(db).record_disclosure_decision(
-            host=host,
-            outcome=outcome,
-            approved_via=approved_via,
-            remembered=remembered,
-            grant_id=grant_id,
-            pending=pending,
-            refusal_code=refusal_code,
-            binding_id=binding_id,
-            released=released,
-        )
 
 
 def _remember(host: AIHost, approved_via: DisclosureApproval, prompt: str) -> str:
@@ -560,7 +533,7 @@ async def _elicit(
             "timeout" if result is None else "declined"
         )
         await asyncio.to_thread(
-            _record,
+            record_disclosure,
             host,
             pending,
             outcome=reason,
@@ -627,7 +600,7 @@ def settle_disclosure_consent(obtained: ObtainedConsent, *, released: bool) -> N
         grant_id = _remember(
             consent.host, consent.approved_via, obtained.remember_prompt
         )
-    _record(
+    record_disclosure(
         consent.host,
         obtained.pending,
         outcome="approved",
@@ -688,7 +661,7 @@ async def _redeem(
             raise _revoked_error()
     except UserError as refused:
         await asyncio.to_thread(
-            _record,
+            record_disclosure,
             host,
             pending,
             outcome="expired",

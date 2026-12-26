@@ -22,29 +22,6 @@ from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import ACCOUNT_SETTINGS
 from moneybin.temporal import as_utc, format_utc, parse_utc
 
-_ACCOUNT_SETTINGS_COLUMNS = (
-    "account_id",
-    "official_name",
-    "last_four",
-    "account_subtype",
-    "holder_category",
-    "currency_code",
-    "credit_limit",
-    "archived",
-    "archived_at",
-    "include_in_net_worth",
-    "default_cost_basis_method",
-    "investment_source_type",
-    "investment_source_type_changed_at",
-    "archived_changed_at",
-    "currency_code_changed_at",
-    "default_cost_basis_method_changed_at",
-    "updated_at",
-    "account_type",
-    "account_type_changed_at",
-    "account_subtype_changed_at",
-)
-
 #: Each setting whose change moves rows downstream, the column recording when
 #: it last changed, and the setting's value on a default row. A change time
 #: never moves backwards, so a watermark that folds it never rewinds.
@@ -65,15 +42,32 @@ class AccountSettingsRepo(BaseRepo):
 
     table_ref = ACCOUNT_SETTINGS
     pk_columns = ("account_id",)
-
-    def _fetch_row(self, account_id: str) -> dict[str, Any] | None:
-        return self._fetch_one(
-            ACCOUNT_SETTINGS, _ACCOUNT_SETTINGS_COLUMNS, "account_id", account_id
-        )
+    columns = (
+        "account_id",
+        "official_name",
+        "last_four",
+        "account_subtype",
+        "holder_category",
+        "currency_code",
+        "credit_limit",
+        "archived",
+        "archived_at",
+        "include_in_net_worth",
+        "default_cost_basis_method",
+        "investment_source_type",
+        "investment_source_type_changed_at",
+        "archived_changed_at",
+        "currency_code_changed_at",
+        "default_cost_basis_method_changed_at",
+        "updated_at",
+        "account_type",
+        "account_type_changed_at",
+        "account_subtype_changed_at",
+    )
 
     def load(self, account_id: str) -> dict[str, Any] | None:
         """Read one account's settings row; ``None`` if absent."""
-        return self._fetch_row(account_id)
+        return self._read_row(account_id)
 
     def set(
         self,
@@ -119,7 +113,7 @@ class AccountSettingsRepo(BaseRepo):
         if archived_changed_at is not None:
             archived_changed_at = as_utc(archived_changed_at)
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._fetch_row(account_id)
+            before = self._read_row(account_id)
 
             values_by_column: dict[str, Any] = {
                 "account_id": account_id,
@@ -158,7 +152,7 @@ class AccountSettingsRepo(BaseRepo):
             update_sql = ", ".join(
                 f"{c} = excluded.{c}" for c in columns if c != "account_id"
             )
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 INSERT INTO {ACCOUNT_SETTINGS.full_name} ({col_sql})
                 VALUES ({placeholders})
@@ -167,13 +161,9 @@ class AccountSettingsRepo(BaseRepo):
                     updated_at = NOW()
                 """,  # noqa: S608  # TableRef + allowlisted literal column names + parameterized values
                 list(values_by_column.values()),
-            )
-            after = self._fetch_row(account_id)
-            return self._emit_audit(
+                key=account_id,
+                before=before,
                 action="account_settings.set",
-                target=(*self._audit_target, account_id),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
                 context=context,
@@ -246,7 +236,7 @@ class AccountSettingsRepo(BaseRepo):
         gains any change time it predates, so a redo restores over a full image.
         """
         if "account_type" not in row:
-            live = self._fetch_row(str(row["account_id"]))
+            live = self._read_row(str(row["account_id"]))
             row["account_type"] = live["account_type"] if live is not None else None
         if row.get("archived") is True and "archived_at" not in row:
             where, where_params = self._pk_where(row)
@@ -272,7 +262,7 @@ class AccountSettingsRepo(BaseRepo):
             moving = {c for s, c, d in _CHANGE_STAMPS if values[s] != d}
             if moving or any(values[c] is not None for _, c, _ in _CHANGE_STAMPS):
                 image = self._serialize_for_audit(
-                    self._fetch_row(str(row["account_id"]))
+                    self._read_row(str(row["account_id"]))
                 )
                 for column, value in (image or {}).items():
                     row.setdefault(column, value)
@@ -316,7 +306,7 @@ class AccountSettingsRepo(BaseRepo):
             f"SET {', '.join(assignments)} WHERE {where}",
             [*params, *where_params],
         )
-        after = self._fetch_row(str(row["account_id"]))
+        after = self._read_row(str(row["account_id"]))
         # undo_event reuses this dict as the audit after-image.
         return self._serialize_for_audit(after)
 
@@ -475,7 +465,7 @@ class AccountSettingsRepo(BaseRepo):
         """
         # Legacy omission preserves the live override; explicit null clears it.
         if "account_type" not in before:
-            live = self._fetch_row(str(locate["account_id"]))
+            live = self._read_row(str(locate["account_id"]))
             value = live["account_type"] if live is not None else None
             before["account_type"] = value
             locate["account_type"] = value
@@ -536,19 +526,12 @@ class AccountSettingsRepo(BaseRepo):
     ) -> AuditEvent | None:
         """Delete one account's settings; ``None`` when there's nothing to delete."""
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._fetch_row(account_id)
+            before = self._read_row(account_id)
             if before is None:
                 return None
-            self._db.execute(
-                f"DELETE FROM {ACCOUNT_SETTINGS.full_name} "  # noqa: S608  # TableRef + parameterized value
-                f"WHERE account_id = ?",
-                [account_id],
-            )
-            return self._emit_audit(
+            return self._audited_delete(
+                before,
                 action="account_settings.delete",
-                target=(*self._audit_target, account_id),
-                before=self._serialize_for_audit(before),
-                after=None,
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )

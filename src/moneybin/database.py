@@ -61,13 +61,20 @@ from moneybin.crypto_constants import (
 from moneybin.crypto_constants import (
     KEY_NAME as _KEY_NAME,
 )
+
+# Module-level on purpose: importing it records the migrations present at startup.
+from moneybin.migrations import MigrationRunner
 from moneybin.secrets import (
     SecretNotFoundError,
     SecretStorageUnavailableError,
     SecretStore,
     SecretUnavailableError,
 )
-from moneybin.services.request_lifetime import has_publication_authority
+from moneybin.services.request_lifetime import (
+    current_request_lifetime,
+    has_publication_authority,
+    publication_barrier,
+)
 from moneybin.tables import SCHEMA_MIGRATIONS, TableRef
 
 logger = logging.getLogger(__name__)
@@ -761,6 +768,13 @@ class Database:
                 stack.pop_all()
             return
 
+        is_new = not db_path.exists()
+        # One runner for the whole open, so the files checked are the files run.
+        runner = None if remote_request else MigrationRunner(self)
+        if runner is not None and is_new and not assume_initialized:
+            # Before the attach below, which creates the file.
+            runner.check_restart_required(fresh=True)
+
         # Ensure parent directory exists — parents=False so we don't
         # recreate a deleted profile's directory tree. The profile root
         # must already exist (created by ProfileService.create).
@@ -771,8 +785,6 @@ class Database:
         # without it. Keep both — exist_ok=True makes the second a no-op.
         if not remote_request:
             db_path.parent.mkdir(parents=False, exist_ok=True)
-
-        is_new = not db_path.exists()
 
         self._conn = duckdb.connect()
         # Construct-or-rollback: arm a cleanup that closes the conn we just
@@ -799,13 +811,16 @@ class Database:
             # Before init_schemas: an unsupported database must stay unmodified.
             if not fresh_contract:
                 self._check_baseline_support()
-
-            if remote_request:
+            if runner is None:
                 self._check_remote_readiness()
                 if sys.platform != "win32":
                     self._check_permissions(db_path)
                 stack.pop_all()
                 return
+
+            # Also before init_schemas, which reads newer SQL from disk.
+            if not is_new and not assume_initialized:
+                runner.check_restart_required(fresh=fresh_contract)
 
             if is_new and sys.platform != "win32":
                 try:
@@ -836,7 +851,6 @@ class Database:
 
             from moneybin.migrations import (
                 MigrationError,
-                MigrationRunner,
                 get_current_versions,
                 record_version,
                 stamp_alpha_baseline,
@@ -861,7 +875,6 @@ class Database:
             current_pkg_version = importlib.metadata.version(DISTRIBUTION_NAME)
             stored_versions = get_current_versions(self)
             stored_pkg_version = stored_versions.get("moneybin")
-            runner = MigrationRunner(self)
             if retry_failed_migrations and not skip_upgrade:
                 runner.clear_failures()
             pending = runner.pending()
@@ -1402,6 +1415,29 @@ class Database:
         """Roll back the current transaction."""
         self.conn.rollback()
 
+    @contextmanager
+    def transaction(self, *, join: bool = False) -> Generator[None]:
+        """Commit the block on success; roll it back on any exception.
+
+        Catches ``BaseException`` so Ctrl-C cannot leave a transaction open.
+
+        Args:
+            join: The caller already has a transaction open and owns its commit
+                and rollback, so run the block inside it. DuckDB has no nested
+                transactions: without ``join``, opening a second one raises.
+        """
+        if join:
+            yield
+            return
+        self.begin()
+        try:
+            yield
+            with publication_barrier(current_request_lifetime()):
+                self.commit()
+        except BaseException:
+            self.rollback()
+            raise
+
     def sql(self, query: str) -> duckdb.DuckDBPyRelation:
         """Execute a parameter-free SQL query.
 
@@ -1717,7 +1753,11 @@ def get_database(
             and not has_publication_authority()
             and _read_only_ladder_is_behind(db)
         ):
-            db.close()
+            try:
+                # Ahead of the no_auto_upgrade refusal, whose advice is wrong here.
+                MigrationRunner(db).check_restart_required()
+            finally:
+                db.close()
             db = _upgrade_then_reopen_read_only(
                 db_path=db_path, deadline=deadline, max_wait=max_wait
             )
@@ -1848,7 +1888,7 @@ def _read_only_ladder_is_behind(db: "Database") -> bool:
     when schema init never completed against this file. The escalation's write
     open re-runs ``init_schemas()`` and the migration ladder, which repairs it.
     """
-    from moneybin.migrations import MigrationRunner, get_current_versions
+    from moneybin.migrations import get_current_versions
 
     try:
         stored_pkg_version = get_current_versions(db).get("moneybin")

@@ -14,6 +14,7 @@ from moneybin.cli.output import (
 )
 from moneybin.cli.render import build_summary, compose_human_result
 from moneybin.cli.utils import get_terminal_policy, handle_cli_errors
+from moneybin.config import get_current_profile
 from moneybin.privacy.log import MAX_LOG_ROWS, read_privacy_events
 from moneybin.privacy.payloads.consent import PrivacyLogPayload, PrivacyLogRow
 from moneybin.protocol.envelope import build_envelope
@@ -31,6 +32,9 @@ def privacy_log(
     if actor is not None:
         filters["actor"] = actor
     with handle_cli_errors():
+        # Finding the log does not check the profile, so a missing one would
+        # read as an empty log.
+        get_current_profile()
         events = read_privacy_events(filters, max_rows=last)
     payload = PrivacyLogPayload(events=[PrivacyLogRow.from_event(e) for e in events])
     render_or_json(build_envelope(data=payload), output, cli_actor="privacy_log")

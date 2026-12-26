@@ -135,13 +135,13 @@ def categorize_pending(
                     for row in records or []
                 }
             else:
-                records = service.list_uncategorized_transactions(
+                records = service.queries.list_uncategorized_transactions(
                     limit=min(limit, 1000),
                     sort=cast(Literal["date", "impact"], sort),
                     min_amount=min_amount_dec,
                     account_id=account_id,
                 )
-                attempts = service.project_pending_review_attempts([
+                attempts = service.review_decisions.project_pending_attempts([
                     str(row["transaction_id"]) for row in records or []
                 ])
                 decision_ids = {
@@ -430,7 +430,7 @@ def categorize_commit(
     if items:
         with handle_cli_errors(cli_actor="categorize_commit"):
             with get_database(read_only=False) as db:
-                result = CategorizationService(db).categorize_items(items)
+                result = CategorizationService(db).orchestrator.categorize_items(items)
     else:
         result = CategorizationResult(applied=0, skipped=0, errors=0, error_details=[])
     result.merge_parse_errors(parse_errors)
@@ -588,7 +588,7 @@ def categorize_improve_ai(output: OutputFormat = output_option) -> None:
 
     with handle_cli_errors(cli_actor="categorize_improve_ai"):
         with get_database(read_only=False) as db:
-            count = CategorizationService(db).improve_ai_categories()
+            count = CategorizationService(db).orchestrator.improve_ai_categories()
 
     payload = ImproveAiPayload(upgraded_count=count)
     envelope = build_envelope(data=payload, sensitivity="low")
@@ -672,7 +672,7 @@ def categorize_assist(
         with get_database(read_only=True) as db:
             resolver = AccountService(db)
             account_ids = [resolver.resolve_account(a) for a in accounts] or None
-            redacted = CategorizationService(db).categorize_assist(
+            redacted = CategorizationService(db).assist.categorize_assist(
                 limit=limit,
                 account_filter=account_ids,
                 date_range=date_tuple,
@@ -755,7 +755,7 @@ def stats(
             # `stats()` rather than `categorization_stats()`: the typed result
             # already knows how to become the payload the MCP tool returns for
             # the same numbers, so both surfaces report one shape.
-            coverage = CategorizationService(db).stats()
+            coverage = CategorizationService(db).queries.stats()
 
     render_or_json(
         build_envelope(data=coverage.to_payload()),

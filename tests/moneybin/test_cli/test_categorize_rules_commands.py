@@ -143,7 +143,7 @@ def test_rules_apply_runs_only_the_rules_engine(
 
     assert result.exit_code == 0, result.output
     svc.categorize_run.assert_called_once_with(methods=["rules"])
-    svc.categorize_pending.assert_not_called()
+    svc.orchestrator.categorize_pending.assert_not_called()
 
 
 # --- rules resolve (MB-124) -------------------------------------------------
@@ -170,7 +170,7 @@ def test_rules_resolve_forwards_one_replace_decision(
 ) -> None:
     mock_get_db.return_value.__enter__.return_value = MagicMock()
     svc = mock_svc_cls.return_value
-    svc.resolve_rule_conflicts.return_value = [_resolution()]
+    svc.conflicts.decide.return_value = [_resolution()]
 
     result = runner.invoke(
         app,
@@ -185,7 +185,7 @@ def test_rules_resolve_forwards_one_replace_decision(
     )
 
     assert result.exit_code == 0, result.output
-    svc.resolve_rule_conflicts.assert_called_once_with(
+    svc.conflicts.decide.assert_called_once_with(
         [
             ConflictDecision(
                 conflict_id="conf_aaaaaaaaaaaaaaaa",
@@ -204,7 +204,7 @@ def test_rules_resolve_forwards_the_reprioritize_priority(
 ) -> None:
     mock_get_db.return_value.__enter__.return_value = MagicMock()
     svc = mock_svc_cls.return_value
-    svc.resolve_rule_conflicts.return_value = [_resolution(resolution="reprioritize")]
+    svc.conflicts.decide.return_value = [_resolution(resolution="reprioritize")]
 
     result = runner.invoke(
         app,
@@ -219,7 +219,7 @@ def test_rules_resolve_forwards_the_reprioritize_priority(
     )
 
     assert result.exit_code == 0, result.output
-    svc.resolve_rule_conflicts.assert_called_once_with(
+    svc.conflicts.decide.assert_called_once_with(
         [
             ConflictDecision(
                 conflict_id="conf_aaaaaaaaaaaaaaaa",
@@ -238,7 +238,7 @@ def test_rules_resolve_reads_a_batch_file(
 ) -> None:
     mock_get_db.return_value.__enter__.return_value = MagicMock()
     svc = mock_svc_cls.return_value
-    svc.resolve_rule_conflicts.return_value = [
+    svc.conflicts.decide.return_value = [
         _resolution(),
         _resolution("conf_bbbbbbbbbbbbbbbb", "cancel", None),
     ]
@@ -255,7 +255,7 @@ def test_rules_resolve_reads_a_batch_file(
     )
 
     assert result.exit_code == 0, result.output
-    svc.resolve_rule_conflicts.assert_called_once_with(
+    svc.conflicts.decide.assert_called_once_with(
         [
             ConflictDecision(
                 conflict_id="conf_aaaaaaaaaaaaaaaa",
@@ -285,7 +285,7 @@ def test_rules_resolve_refuses_two_resolutions(
     )
 
     assert result.exit_code == 2, result.output
-    mock_svc_cls.return_value.resolve_rule_conflicts.assert_not_called()
+    mock_svc_cls.return_value.conflicts.decide.assert_not_called()
 
 
 @patch("moneybin.services.categorization.CategorizationService")
@@ -298,7 +298,7 @@ def test_rules_resolve_refuses_no_resolution(
     result = runner.invoke(app, ["rules", "resolve", "conf_aaaaaaaaaaaaaaaa", "-y"])
 
     assert result.exit_code == 2, result.output
-    mock_svc_cls.return_value.resolve_rule_conflicts.assert_not_called()
+    mock_svc_cls.return_value.conflicts.decide.assert_not_called()
 
 
 @patch("moneybin.services.categorization.CategorizationService")
@@ -319,7 +319,7 @@ def test_rules_resolve_declined_confirmation_changes_nothing(
     assert result.exit_code == 0, result.output
     assert "Rule conflict resolution cancelled" in result.stdout
     assert "No rule conflicts were changed" in result.stdout
-    mock_svc_cls.return_value.resolve_rule_conflicts.assert_not_called()
+    mock_svc_cls.return_value.conflicts.decide.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -357,7 +357,7 @@ def test_rules_resolve_refuses_piped_confirmation_without_yes(
         body = json.loads(result.stdout)
         assert body["error"]["code"] == error_codes.MUTATION_CONFIRMATION_REQUIRED
         assert "Apply 1 rule-conflict" not in result.output
-    mock_svc_cls.return_value.resolve_rule_conflicts.assert_not_called()
+    mock_svc_cls.return_value.conflicts.decide.assert_not_called()
 
 
 @patch("moneybin.services.categorization.CategorizationService")
@@ -373,7 +373,7 @@ def test_rules_resolve_missing_batch_file_exits_two(
     )
 
     assert result.exit_code == 2, result.output
-    mock_svc_cls.return_value.resolve_rule_conflicts.assert_not_called()
+    mock_svc_cls.return_value.conflicts.decide.assert_not_called()
 
 
 @patch("moneybin.services.categorization.CategorizationService")
@@ -439,7 +439,7 @@ def test_list_conflicts_keeps_merchant_text_out_of_the_log(
     """The log pipeline persists to disk and cannot mask a merchant pattern."""
     monkeypatch.setenv("COLUMNS", "240")
     mock_get_db.return_value.__enter__.return_value = MagicMock()
-    mock_svc_cls.return_value.list_rule_conflicts.return_value = [_CONFLICT_ROW]
+    mock_svc_cls.return_value.conflicts.list_pending.return_value = [_CONFLICT_ROW]
 
     with caplog.at_level(logging.DEBUG):
         result = runner.invoke(app, ["rules", "list-conflicts", "--wide"])
@@ -837,7 +837,7 @@ def test_rules_resolve_refuses_a_negative_priority(
     )
 
     assert result.exit_code == 2, result.output
-    mock_svc_cls.return_value.resolve_rule_conflicts.assert_not_called()
+    mock_svc_cls.return_value.conflicts.decide.assert_not_called()
 
 
 @patch("moneybin.services.categorization.CategorizationService")
@@ -860,7 +860,7 @@ def test_rules_resolve_refuses_a_priority_above_the_ceiling(
     )
 
     assert result.exit_code == 2, result.output
-    mock_svc_cls.return_value.resolve_rule_conflicts.assert_not_called()
+    mock_svc_cls.return_value.conflicts.decide.assert_not_called()
 
 
 @patch("moneybin.services.categorization.CategorizationService")
@@ -885,7 +885,7 @@ def test_rules_resolve_batch_file_refuses_an_out_of_range_priority(
     )
 
     assert result.exit_code == 2, result.output
-    mock_svc_cls.return_value.resolve_rule_conflicts.assert_not_called()
+    mock_svc_cls.return_value.conflicts.decide.assert_not_called()
 
 
 @patch("moneybin.services.categorization.CategorizationService")
@@ -911,7 +911,7 @@ def test_rules_resolve_batch_file_refuses_a_boolean_priority(
     )
 
     assert result.exit_code == 2, result.output
-    mock_svc_cls.return_value.resolve_rule_conflicts.assert_not_called()
+    mock_svc_cls.return_value.conflicts.decide.assert_not_called()
 
 
 @patch("moneybin.services.categorization.CategorizationService")

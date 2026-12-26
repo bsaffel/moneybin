@@ -30,11 +30,12 @@ from moneybin.connectors.gsheet.errors import GSheetSignConfirmationRequiredErro
 from moneybin.connectors.gsheet.pull_service import PullResult
 from moneybin.errors import UserError
 from moneybin.mcp.tools.gsheet import (
-    gsheet_coarse,
-    gsheet_connect_coarse,
+    gsheet,
+    gsheet_connect,
+    gsheet_disconnect,
+    gsheet_pull,
     register_gsheet_tools,
 )
-from moneybin.protocol.envelope import build_error_envelope
 
 
 def _make_connection(
@@ -111,22 +112,9 @@ async def test_register_gsheet_tools_registers_expected_tools() -> None:
 
 
 @pytest.mark.unit
-async def test_register_gsheet_workflow_tools_excludes_fragmented_aliases() -> None:
-    srv = FastMCP("test")
-    gsheet_module.register_gsheet_workflow_tools(srv)
-
-    names = {t.name for t in await srv._list_tools()}  # pyright: ignore[reportPrivateUsage]
-
-    assert names == {"gsheet", "gsheet_connect", "gsheet_pull", "gsheet_disconnect"}
-    assert "gsheet_auth" not in names
-    assert "gsheet_status" not in names
-    assert "gsheet_reconnect" not in names
-
-
-@pytest.mark.unit
 async def test_gsheet_workflow_schemas_are_strict_and_target_state_based() -> None:
     srv = FastMCP("test")
-    gsheet_module.register_gsheet_workflow_tools(srv)
+    register_gsheet_tools(srv)
     tools = {t.name: t for t in await srv._list_tools()}  # pyright: ignore[reportPrivateUsage]
 
     connect = tools["gsheet_connect"]
@@ -179,7 +167,7 @@ async def test_gsheet_connect_auth_only_rejects_connection_arguments(
     argument: str,
     value: object,
 ) -> None:
-    response = await gsheet_connect_coarse(**{argument: value})  # type: ignore[arg-type]
+    response = await gsheet_connect(**{argument: value})  # type: ignore[arg-type]
 
     assert response.error is not None
     assert response.error.code == "gsheet_auth_argument_conflict"
@@ -187,15 +175,16 @@ async def test_gsheet_connect_auth_only_rejects_connection_arguments(
 
 @pytest.mark.unit
 @patch("moneybin.mcp.tools.gsheet._build_oauth_client")
-@patch("moneybin.mcp.tools.gsheet.gsheet_reconnect", new_callable=AsyncMock)
+@patch("moneybin.mcp.tools.gsheet._build_connection_service")
 async def test_gsheet_connect_force_reauth_offloads_oauth(
-    mock_reconnect: AsyncMock,
+    mock_service: MagicMock,
     mock_build: MagicMock,
 ) -> None:
     oauth = MagicMock()
     mock_build.return_value = oauth
-    mock_reconnect.return_value = build_error_envelope(
-        error=UserError("Reconnect unavailable.", code="GSHEET_RECONNECT_UNAVAILABLE")
+    service = mock_service.return_value.__enter__.return_value
+    service.reconnect.side_effect = UserError(
+        "Reconnect unavailable.", code="GSHEET_RECONNECT_UNAVAILABLE"
     )
 
     async def run_sync(
@@ -207,7 +196,7 @@ async def test_gsheet_connect_force_reauth_offloads_oauth(
 
     offload = AsyncMock(side_effect=run_sync)
     with patch.object(gsheet_module.asyncio, "to_thread", offload):
-        response = await gsheet_connect_coarse(
+        response = await gsheet_connect(
             connection_id="conn_1",
             force_reauth=True,
         )
@@ -215,7 +204,7 @@ async def test_gsheet_connect_force_reauth_offloads_oauth(
     assert response.error is not None
     assert response.error.code == "GSHEET_RECONNECT_UNAVAILABLE"
     assert offload.await_args_list[0].args == (oauth.authorize,)
-    mock_reconnect.assert_awaited_once_with(connection_id="conn_1", yes=False)
+    service.reconnect.assert_called_once()
 
 
 @pytest.mark.unit
@@ -244,7 +233,7 @@ async def test_gsheet_disconnected_write_runs_off_event_loop() -> None:
         "_build_connection_service",
         return_value=service_context,
     ):
-        response = await gsheet_module.gsheet_disconnect_coarse(
+        response = await gsheet_disconnect(
             connection_id="conn_abc",
             state="disconnected",
         )
@@ -308,7 +297,7 @@ async def test_gsheet_absent_plan_and_purge_run_off_event_loop() -> None:
         patch.object(gsheet_module, "get_settings") as settings,
     ):
         settings.return_value.profile = "default"
-        response = await gsheet_module.gsheet_disconnect_coarse(
+        response = await gsheet_disconnect(
             connection_id="conn_abc",
             state="absent",
         )
@@ -318,26 +307,6 @@ async def test_gsheet_absent_plan_and_purge_run_off_event_loop() -> None:
     assert len(worker_threads) == 2
     assert all(thread_id != loop_thread for thread_id in worker_threads)
     grant.verify.assert_called_once()
-
-
-def test_gsheet_workflow_registrar_uses_public_privacy_actor_names() -> None:
-    registered: list[tuple[str, str | None]] = []
-
-    def capture(
-        _mcp: object,
-        _callback: object,
-        name: str,
-        _description: str,
-        *,
-        privacy_actor: str | None = None,
-        **_kwargs: object,
-    ) -> None:
-        registered.append((name, privacy_actor))
-
-    with patch.object(gsheet_module, "register", capture):
-        gsheet_module.register_gsheet_workflow_tools(MagicMock())
-
-    assert registered == [(name, name) for name, _ in registered]
 
 
 @pytest.mark.unit
@@ -354,7 +323,7 @@ async def test_gsheet_replacement_actions_are_closed_over_isolated_cohort(
     service.list_connections.return_value = [drifted]
     mock_build.return_value.__enter__.return_value = service
 
-    response = await gsheet_coarse(view="status")
+    response = await gsheet(view="status")
     actions = " ".join(response.actions)
 
     assert "gsheet_reconnect" not in actions
@@ -390,23 +359,18 @@ async def test_gsheet_write_tool_schemas_hide_sign_confirmation_inputs() -> None
 @pytest.mark.unit
 def test_gsheet_write_tools_allow_human_confirmation_timeout() -> None:
     """The public mode-aware workflow owns the human decision window."""
-    from moneybin.mcp.tools.gsheet import (
-        gsheet_connect_coarse,
-        gsheet_disconnect_coarse,
-    )
-
-    assert gsheet_connect_coarse._mcp_timeout_seconds == 180.0  # type: ignore[attr-defined]
-    assert gsheet_disconnect_coarse._mcp_timeout_seconds == 180.0  # type: ignore[attr-defined]
+    assert gsheet_connect._mcp_timeout_seconds == 180.0  # type: ignore[attr-defined]
+    assert gsheet_disconnect._mcp_timeout_seconds == 180.0  # type: ignore[attr-defined]
 
 
 # ---------------------------------------------------------------------------
-# gsheet_auth — status string only → Tier.LOW
+# gsheet_connect without a target (sign in) — status string only → Tier.LOW
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.unit
 @patch("moneybin.mcp.tools.gsheet._build_oauth_client")
-async def test_gsheet_auth_short_circuits_when_already_authorized(
+async def test_gsheet_connect_sign_in_short_circuits_when_already_authorized(
     mock_build: MagicMock,
 ) -> None:
     """Already-authorized + no force → no browser flow, returns short-circuit envelope."""
@@ -414,9 +378,7 @@ async def test_gsheet_auth_short_circuits_when_already_authorized(
     oauth.is_authorized.return_value = True
     mock_build.return_value = oauth
 
-    from moneybin.mcp.tools.gsheet import gsheet_auth
-
-    envelope = await gsheet_auth()
+    envelope = await gsheet_connect()
     assert envelope.summary.sensitivity == "low"
     assert envelope.data.status == "already_authorized"
     oauth.authorize.assert_not_called()
@@ -424,7 +386,7 @@ async def test_gsheet_auth_short_circuits_when_already_authorized(
 
 @pytest.mark.unit
 @patch("moneybin.mcp.tools.gsheet._build_oauth_client")
-async def test_gsheet_auth_runs_authorize_when_not_authorized(
+async def test_gsheet_connect_sign_in_runs_authorize_when_not_authorized(
     mock_build: MagicMock,
 ) -> None:
     """Not-yet-authorized → authorize() runs, returns 'authorized' envelope."""
@@ -432,9 +394,7 @@ async def test_gsheet_auth_runs_authorize_when_not_authorized(
     oauth.is_authorized.return_value = False
     mock_build.return_value = oauth
 
-    from moneybin.mcp.tools.gsheet import gsheet_auth
-
-    envelope = await gsheet_auth()
+    envelope = await gsheet_connect()
     assert envelope.summary.sensitivity == "low"
     assert envelope.data.status == "authorized"
     oauth.authorize.assert_called_once()
@@ -442,7 +402,7 @@ async def test_gsheet_auth_runs_authorize_when_not_authorized(
 
 @pytest.mark.unit
 @patch("moneybin.mcp.tools.gsheet._build_oauth_client")
-async def test_gsheet_auth_force_reauth_runs_authorize_even_when_authorized(
+async def test_gsheet_connect_sign_in_force_reauth_runs_authorize_even_when_authorized(
     mock_build: MagicMock,
 ) -> None:
     """force_reauth=True bypasses the short-circuit even when a token exists."""
@@ -450,9 +410,7 @@ async def test_gsheet_auth_force_reauth_runs_authorize_even_when_authorized(
     oauth.is_authorized.return_value = True
     mock_build.return_value = oauth
 
-    from moneybin.mcp.tools.gsheet import gsheet_auth
-
-    envelope = await gsheet_auth(force_reauth=True)
+    envelope = await gsheet_connect(force_reauth=True)
     assert envelope.data.status == "authorized"
     oauth.authorize.assert_called_once()
 
@@ -476,8 +434,6 @@ async def test_gsheet_connect_returns_envelope_with_connection(
     )
     mock_build.return_value.__enter__.return_value = service
 
-    from moneybin.mcp.tools.gsheet import gsheet_connect
-
     envelope = await gsheet_connect(
         url="https://docs.google.com/spreadsheets/d/abc/edit#gid=0"
     )
@@ -487,6 +443,28 @@ async def test_gsheet_connect_returns_envelope_with_connection(
     assert envelope.data.initial_pull.rows_inserted == 10
     # Agent should see how to pull again and check status next
     assert any("gsheet_pull" in a for a in envelope.actions)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("status", "warned"), [("rate_limited", True), ("complete", False), (None, False)]
+)
+@patch("moneybin.mcp.tools.gsheet._build_connection_service")
+async def test_gsheet_connect_warns_only_when_the_first_load_did_not_complete(
+    mock_build: MagicMock, status: str | None, warned: bool
+) -> None:
+    mock_build.return_value.__enter__.return_value.connect.return_value = ConnectResult(
+        connection=_make_connection(),
+        detection=_make_detection(),
+        initial_pull=None,
+        initial_pull_status=status,
+    )
+
+    envelope = await gsheet_connect(
+        url="https://docs.google.com/spreadsheets/d/abc/edit#gid=0"
+    )
+
+    assert any("Initial pull returned" in a for a in envelope.actions) is warned
 
 
 @pytest.mark.unit
@@ -519,8 +497,6 @@ async def test_gsheet_connect_elicits_human_then_retries_sign_internally(
     ]
     mock_build.return_value.__enter__.return_value = service
 
-    from moneybin.mcp.tools.gsheet import gsheet_connect
-
     url = "https://docs.google.com/spreadsheets/d/sheet name/edit#gid=7"
     column_mapping = {
         "Merchant's Name": "description",
@@ -533,7 +509,7 @@ async def test_gsheet_connect_elicits_human_then_retries_sign_internally(
         new_account="Owner's Card",
         account="acct card",
         column_mapping=column_mapping,
-        yes=True,
+        confirm_mapping=True,
         accept_seed_fallback=True,
         no_initial_pull=True,
     )
@@ -596,14 +572,12 @@ async def test_gsheet_connect_split_debit_override_uses_private_human_retry(
     ]
     mock_build.return_value.__enter__.return_value = service
 
-    from moneybin.mcp.tools.gsheet import gsheet_connect
-
     await gsheet_connect(
         url="https://docs.google.com/spreadsheets/d/card/edit#gid=0",
         adapter="transactions",
         account="acct_card",
         column_mapping={"Debit": "amount"},
-        yes=True,
+        confirm_mapping=True,
     )
 
     first_request = service.connect.call_args_list[0].args[0]
@@ -643,11 +617,9 @@ async def test_gsheet_connect_yes_does_not_self_confirm_sign(
         code="mutation_confirmation_required",
     )
 
-    from moneybin.mcp.tools.gsheet import gsheet_connect
-
     envelope = await gsheet_connect(
         url="https://docs.google.com/spreadsheets/d/abc/edit#gid=0",
-        yes=True,
+        confirm_mapping=True,
     )
 
     assert envelope.error is not None
@@ -684,10 +656,8 @@ async def test_gsheet_pull_returns_status_per_connection(
     ]
     mock_build.return_value.__enter__.return_value = service
 
-    from moneybin.mcp.tools.gsheet import gsheet_pull
-
-    envelope = gsheet_pull()
-    assert envelope.summary.sensitivity == "low"
+    envelope = await gsheet_pull()
+    assert envelope.summary.sensitivity == "medium"
     pulls = envelope.data.pulls
     assert {p.connection_id for p in pulls} == {"conn_a", "conn_b"}
     by_id = {p.connection_id: p for p in pulls}
@@ -710,9 +680,7 @@ async def test_gsheet_pull_single_connection(mock_build: MagicMock) -> None:
     )
     mock_build.return_value.__enter__.return_value = service
 
-    from moneybin.mcp.tools.gsheet import gsheet_pull
-
-    envelope = gsheet_pull(connection_id="conn_a")
+    envelope = await gsheet_pull(connection_id="conn_a")
     service.pull_connection.assert_called_once_with("conn_a")
     service.pull_all_healthy.assert_not_called()
     pulls = envelope.data.pulls
@@ -741,7 +709,7 @@ async def test_gsheet_collection_returns_actions_on_drift(
     service.list_connections.return_value = [healthy, drifted]
     mock_build.return_value.__enter__.return_value = service
 
-    envelope = await gsheet_coarse()
+    envelope = await gsheet()
     assert envelope.summary.sensitivity == "medium"
     rows = envelope.data.connections
     assert len(rows) == 2
@@ -759,7 +727,7 @@ async def test_gsheet_coarse_connections_is_default_collection(
     service.list_connections.return_value = [_make_connection()]
     mock_build.return_value.__enter__.return_value = service
 
-    envelope = await gsheet_coarse()
+    envelope = await gsheet()
 
     assert envelope.data.kind == "connections"
     assert [row.connection_id for row in envelope.data.connections] == ["conn_abc"]
@@ -779,7 +747,7 @@ async def test_gsheet_coarse_status_supports_global_summary(
     ]
     mock_build.return_value.__enter__.return_value = service
 
-    envelope = await gsheet_coarse(view="status")
+    envelope = await gsheet(view="status")
 
     assert envelope.data.kind == "status"
     assert [row.connection_id for row in envelope.data.connections] == [
@@ -797,7 +765,7 @@ async def test_gsheet_coarse_status_supports_one_connection(
     service.get.return_value = _make_connection(connection_id="conn_a")
     mock_build.return_value.__enter__.return_value = service
 
-    envelope = await gsheet_coarse(view="status", connection_id="conn_a")
+    envelope = await gsheet(view="status", connection_id="conn_a")
 
     assert envelope.data.kind == "status"
     assert [row.connection_id for row in envelope.data.connections] == ["conn_a"]
@@ -807,7 +775,7 @@ async def test_gsheet_coarse_status_supports_one_connection(
 
 @pytest.mark.unit
 async def test_gsheet_coarse_connections_rejects_connection_id() -> None:
-    envelope = await gsheet_coarse(
+    envelope = await gsheet(
         view="connections",
         connection_id="secret-connection-id",
     )
@@ -826,7 +794,7 @@ async def test_gsheet_coarse_unknown_status_id_is_sanitized(
     service.get.return_value = None
     mock_build.return_value.__enter__.return_value = service
 
-    envelope = await gsheet_coarse(
+    envelope = await gsheet(
         view="status",
         connection_id="secret-connection-id",
     )
@@ -837,19 +805,14 @@ async def test_gsheet_coarse_unknown_status_id_is_sanitized(
 
 
 # ---------------------------------------------------------------------------
-# gsheet_status — connection rows' highest class is DESCRIPTION → Tier.MEDIUM
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# gsheet_reconnect — connection row's highest class is DESCRIPTION → Tier.MEDIUM
+# gsheet_connect(connection_id=...) (reconnect) — connection row's highest class is DESCRIPTION → Tier.MEDIUM
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.unit
 @patch("moneybin.mcp.tools.gsheet._build_connection_service")
 async def test_gsheet_reconnect_returns_envelope(mock_build: MagicMock) -> None:
-    """gsheet_reconnect returns a medium-sensitivity envelope with new detection."""
+    """Reconnecting returns a medium-sensitivity envelope with new detection."""
     healed = replace(_make_connection(), status="healthy")
     service = MagicMock()
     service.reconnect.return_value = ConnectResult(
@@ -859,12 +822,12 @@ async def test_gsheet_reconnect_returns_envelope(mock_build: MagicMock) -> None:
     )
     mock_build.return_value.__enter__.return_value = service
 
-    from moneybin.mcp.tools.gsheet import gsheet_reconnect
-
-    envelope = await gsheet_reconnect(connection_id="conn_abc", yes=True)
+    envelope = await gsheet_connect(connection_id="conn_abc", confirm_mapping=True)
     assert envelope.summary.sensitivity == "medium"
     assert envelope.data.connection.status == "healthy"
-    service.reconnect.assert_called_once_with("conn_abc", yes=True, actor="mcp")
+    service.reconnect.assert_called_once_with(
+        "conn_abc", yes=True, human_sign_confirmation=False, actor="mcp"
+    )
 
 
 @pytest.mark.unit
@@ -881,10 +844,10 @@ async def test_gsheet_reconnect_passes_yes_flag_through(
     )
     mock_build.return_value.__enter__.return_value = service
 
-    from moneybin.mcp.tools.gsheet import gsheet_reconnect
-
-    await gsheet_reconnect(connection_id="conn_abc")  # default yes=False
-    service.reconnect.assert_called_once_with("conn_abc", yes=False, actor="mcp")
+    await gsheet_connect(connection_id="conn_abc")  # default yes=False
+    service.reconnect.assert_called_once_with(
+        "conn_abc", yes=False, human_sign_confirmation=False, actor="mcp"
+    )
 
 
 @pytest.mark.unit
@@ -914,16 +877,14 @@ async def test_gsheet_reconnect_elicits_human_then_retries_sign_internally(
     ]
     mock_build.return_value.__enter__.return_value = service
 
-    from moneybin.mcp.tools.gsheet import gsheet_reconnect
-
-    envelope = await gsheet_reconnect(connection_id="conn_abc", yes=True)
+    envelope = await gsheet_connect(connection_id="conn_abc", confirm_mapping=True)
 
     assert envelope.data.connection.status == "healthy"
     assert "human_sign_confirmation" not in repr(envelope.to_dict())
     assert service.reconnect.call_args_list == [
         (
             ("conn_abc",),
-            {"yes": True, "actor": "mcp"},
+            {"yes": True, "human_sign_confirmation": False, "actor": "mcp"},
         ),
         (
             ("conn_abc",),
@@ -965,12 +926,13 @@ async def test_gsheet_reconnect_timeout_does_not_retry(
     mock_build.return_value.__enter__.return_value = service
     mock_confirm.side_effect = asyncio.TimeoutError
 
-    from moneybin.mcp.tools.gsheet import gsheet_reconnect
+    envelope = await gsheet_connect(connection_id="conn_abc")
 
-    with pytest.raises(asyncio.TimeoutError):
-        await gsheet_reconnect(connection_id="conn_abc")
+    assert envelope.error is not None
 
-    service.reconnect.assert_called_once_with("conn_abc", yes=False, actor="mcp")
+    service.reconnect.assert_called_once_with(
+        "conn_abc", yes=False, human_sign_confirmation=False, actor="mcp"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1003,9 +965,7 @@ async def test_gsheet_reconnect_surfaces_duplicate_header_note(
     )
     mock_build.return_value.__enter__.return_value = service
 
-    from moneybin.mcp.tools.gsheet import gsheet_reconnect
-
-    envelope = await gsheet_reconnect(connection_id="conn_abc", yes=True)
+    envelope = await gsheet_connect(connection_id="conn_abc", confirm_mapping=True)
 
     assert envelope.data.detection.detection_notes == [note]
 
@@ -1050,9 +1010,7 @@ async def test_the_purge_confirmation_quotes_every_row_it_deletes() -> None:
         patch.object(gsheet_module, "get_settings") as settings,
     ):
         settings.return_value.profile = "default"
-        await gsheet_module.gsheet_disconnect_coarse(
-            connection_id="conn_abc", state="absent"
-        )
+        await gsheet_disconnect(connection_id="conn_abc", state="absent")
 
     assert confirm.await_args is not None
     assert "all 4 raw rows" in confirm.await_args.kwargs["message"]

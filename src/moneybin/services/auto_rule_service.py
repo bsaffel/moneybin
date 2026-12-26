@@ -1,6 +1,6 @@
 """Auto-rule lifecycle service: pattern extraction, proposal tracking, override detection.
 
-Observes user/AI categorizations recorded via ``CategorizationService.categorize_items``,
+Observes user/AI categorizations recorded via ``CategorizationOrchestrator.categorize_items``,
 stages pattern → category proposals in ``app.proposed_rules``, promotes approved
 proposals into active rules in ``app.categorization_rules`` with
 ``created_by='auto_rule'``, and deactivates rules whose categories the user has
@@ -248,7 +248,7 @@ class AutoRuleService:
 
     All public methods are independent of ``CategorizationService``'s public
     surface; callers wire them up through their own command/tool layer (CLI,
-    MCP). Hooks called from ``CategorizationService.categorize_items`` use a
+    MCP). Hooks called from ``CategorizationOrchestrator.categorize_items`` use a
     lazy import on the categorization side to keep imports one-directional.
     """
 
@@ -555,8 +555,7 @@ class AutoRuleService:
         approve_set = set(accept or [])
         reject_set = set(reject or [])
         approve_set -= reject_set
-        self._db.begin()
-        try:
+        with self._db.transaction():
             a = self.approve(
                 sorted(approve_set),
                 actor=actor,
@@ -569,10 +568,6 @@ class AutoRuleService:
                 actor=actor,
                 in_outer_txn=True,
             )
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
         return AutoConfirmResult(
             approved=a.approved,
             rejected=r.rejected,
@@ -610,8 +605,7 @@ class AutoRuleService:
                 code=error_codes.MUTATION_INVALID_INPUT,
             )
 
-        self._db.begin()
-        try:
+        with self._db.transaction():
             before = self.proposal_statuses(expected)
             invalid = [
                 proposal_id
@@ -661,10 +655,6 @@ class AutoRuleService:
                 refused_broad=approved.refused_broad,
                 refused_unselective=approved.refused_unselective,
             )
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
         return AutoRuleDecisionResult(statuses=after, impact=impact)
 
     def approve(
@@ -782,9 +772,7 @@ class AutoRuleService:
             # write time (the proposed_rule's own category_id may have been NULL
             # during V014 backfill if the target category didn't yet exist).
             category_id = resolve_category_id(self._db, category, subcategory)
-            if not in_outer_txn:
-                self._db.begin()
-            try:
+            with self._db.transaction(join=in_outer_txn):
                 rule_event = self._rules.insert(
                     name=f"auto: {pattern}",
                     merchant_pattern=pattern,
@@ -815,12 +803,6 @@ class AutoRuleService:
                 newly = self._categorize_existing_with_rule(
                     rule_id, category, subcategory
                 )
-                if not in_outer_txn:
-                    self._db.commit()
-            except BaseException:
-                if not in_outer_txn:
-                    self._db.rollback()
-                raise
             result.approved += 1
             result.rule_ids.append(rule_id)
             result.newly_categorized += newly
@@ -1284,7 +1266,7 @@ class AutoRuleService:
     ) -> bool:
         """True when some active rule already matches this transaction with the same category.
 
-        Delegates to ``CategorizationService.find_matching_rule`` so dedup uses
+        Delegates to ``CategorizationMatcher.find_matching_rule`` so dedup uses
         canonical rule-engine semantics (contains/regex/exact + amount/account
         filters) instead of an exact-pattern string compare.
 
@@ -1303,7 +1285,7 @@ class AutoRuleService:
             if txn_row is not None
             else None
         )
-        match = self._categorization.find_matching_rule(
+        match = self._categorization.matcher.find_matching_rule(
             transaction_id,
             rules_override=rules_override,
             txn_row_override=txn_row_override,
@@ -1382,14 +1364,14 @@ class AutoRuleService:
     ) -> int:
         """Run the new rule against currently-uncategorized matching transactions. Returns count categorized.
 
-        Defers per-transaction matching to ``CategorizationService.match_first_rule``
+        Defers per-transaction matching to ``CategorizationMatcher.match_first_rule``
         against the full active-rule set so that a higher-priority user rule wins
         if both would match — without this, the auto-rule could permanently claim
         a transaction that should have been caught by the higher-priority rule
         (subsequent ``apply_rules`` runs use ``INSERT OR IGNORE`` and won't
         override). Only assigns when the priority winner is this rule.
         """
-        active_rules = self._categorization.fetch_active_rules()
+        active_rules = self._categorization.matcher.fetch_active_rules()
         scan_cap = get_settings().categorization.auto_rule_backfill_scan_cap
         rows = self._db.execute(
             f"""
@@ -1426,7 +1408,7 @@ class AutoRuleService:
             resolved_id = resolved_ids.get(str(txn_id))
             if resolved_id is None:
                 continue
-            winner = CategorizationService.match_first_rule(
+            winner = self._categorization.matcher.match_first_rule(
                 active_rules,
                 str(description) if description else "",
                 float(amount) if amount is not None else None,
@@ -1437,7 +1419,7 @@ class AutoRuleService:
                 continue
             if winner[0] != rule_id:
                 continue
-            outcome = self._categorization.write_categorization(
+            outcome = self._categorization.applier.write_categorization(
                 transaction_id=resolved_id,
                 category=category,
                 subcategory=subcategory,

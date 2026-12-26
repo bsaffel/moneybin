@@ -21,6 +21,7 @@ from moneybin.services.remote_access.control import (
 )
 from moneybin.services.remote_access.models import ProfileDeployment
 from moneybin.services.remote_access.supervisor import ProfileOwnership
+from tests.moneybin.test_mcp.remote import SOCKET_ROOT
 from tests.moneybin.test_mcp.remote.test_state import make_deployment
 
 pytestmark = pytest.mark.unit
@@ -33,7 +34,7 @@ def client(deployment: ProfileDeployment):
 
 @pytest.fixture
 def deployment() -> Iterator[ProfileDeployment]:
-    with tempfile.TemporaryDirectory(prefix="mb32-client-", dir="/private/tmp") as root:
+    with tempfile.TemporaryDirectory(prefix="mb32-client-", dir=SOCKET_ROOT) as root:
         yield make_deployment(Path(root))
 
 

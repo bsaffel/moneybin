@@ -69,6 +69,10 @@ ORIGINAL_CURRENCY_COLUMN = "original_currency_code"
 #: ``report_tier`` reads it; defined here beside the id grammar it belongs to.
 USER_NAMESPACE = "user"
 
+#: The class of a saved report's own parameters. Its author or caller typed each
+#: value, so, like a literal in its SQL, there is nothing to hide from them.
+SAVED_PARAMETER_CLASS = DataClass.AGGREGATE
+
 #: A saved report's ``name``. Both surfaces resolve a report by this string and
 #: ``ReportSpec.cli_name`` derives a Typer command name from it, so it is held to
 #: the same slug shape every shipped report's name already has.
@@ -501,11 +505,11 @@ class ReportSpec:
     Carries everything the dynamic registrars need to build the MCP tool, CLI
     command, and ``TableRef`` wiring without re-reading the source.
 
-    ``classes`` is the report's **declared** column→DataClass map — the privacy
-    contract. It is declared, not derived: SQLMesh deploys each report view as a
+    Each column's ``data_class`` is the report's **declared** privacy contract.
+    It is declared, not derived: SQLMesh deploys each report view as a
     ``SELECT * FROM <internal physical table>`` pointer, so lineage on the view
     body can't classify it (see ADR-013). ``redaction`` masks output columns by
-    this map; any column absent from it fails closed (see ``classify``).
+    ``classes``; any column absent from it fails closed (see ``classify``).
     """
 
     report_id: str
@@ -516,7 +520,6 @@ class ReportSpec:
     graph-backed. A user-created report is evaluated at query time and has no
     SQLMesh view, so it cannot be ``kind FULL`` or join scheduled refresh."""
     runner: Runner
-    classes: Mapping[str, DataClass]
     columns: tuple[OutputColumn, ...]
     semantics: ReportSemantics
     params: tuple[ParamSpec, ...] = ()
@@ -539,14 +542,29 @@ class ReportSpec:
     def __post_init__(self) -> None:
         if _REPORT_ID.fullmatch(self.report_id) is None:
             raise ValueError("report_id must use namespace:name")
-        declared = {column.name: column.data_class for column in self.columns}
-        if len(declared) != len(self.columns) or declared != dict(self.classes):
+        counts = Counter(column.name for column in self.columns)
+        repeated = sorted(name for name, count in counts.items() if count > 1)
+        if repeated:
             raise ValueError(
-                "columns and classes must declare the same output fields "
-                "with identical privacy classes"
+                f"columns names one output more than once: {', '.join(repeated)}"
             )
         validate_default_columns(self.default_columns, self.columns)
-        object.__setattr__(self, "classes", MappingProxyType(dict(self.classes)))
+
+    @property
+    def classes(self) -> Mapping[str, DataClass]:
+        """Column→DataClass, read off ``columns``."""
+        return MappingProxyType({
+            column.name: column.data_class for column in self.columns
+        })
+
+    @property
+    def is_saved(self) -> bool:
+        """Whether a user saved this report, rather than a package shipping it.
+
+        A saved report declares no ``columns``: its SQL runs against views that
+        already hide account numbers (``sql_query.mask_query``).
+        """
+        return self.report_id.startswith(f"{USER_NAMESPACE}:")
 
     @property
     def cli_name(self) -> str:
@@ -564,7 +582,6 @@ def report(
     report_id: str,
     name: str,
     view: TableRef,
-    classes: Mapping[str, DataClass],
     parameter_classes: Mapping[str, DataClass],
     columns: tuple[OutputColumn, ...],
     semantics: ReportSemantics,
@@ -584,14 +601,13 @@ def report(
             ``reports_<name>`` and the CLI command is ``<name>`` with
             underscores rendered as hyphens.
         view: The ``reports.*`` ``TableRef`` the runner reads.
-        classes: The declared output-column→DataClass map — the report's
-            privacy contract. Must cover every column the view exposes; an
-            undeclared column fails closed at redaction time. Declared (not
-            lineage-derived) because the deployed SQLMesh view is a
-            ``SELECT *`` pointer lineage can't classify (ADR-013).
         parameter_classes: Exact runner-parameter→DataClass map used to redact
             effective parameters before they enter result metadata.
-        columns: Ordered output column descriptions and privacy classes.
+        columns: Ordered output columns, each with its description and privacy
+            class. Must cover every column the view exposes; an undeclared
+            column fails closed at redaction time. Declared (not
+            lineage-derived) because the deployed SQLMesh view is a
+            ``SELECT *`` pointer lineage can't classify (ADR-013).
         semantics: Financial interpretation metadata for the report metrics.
         domain: Optional MCP namespace tag.
         class_downgrades: Column → reason, for every column whose declared
@@ -614,7 +630,6 @@ def report(
             report_id=report_id,
             name=name,
             view=view,
-            classes=classes,
             parameter_classes=parameter_classes,
             columns=columns,
             semantics=semantics,

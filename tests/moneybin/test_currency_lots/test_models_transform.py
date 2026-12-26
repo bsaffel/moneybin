@@ -175,7 +175,7 @@ def _seed_real_transform_inputs(db: Database) -> None:
     db.execute(
         """
         INSERT INTO raw.ofx_accounts (
-            account_id, account_type, source_file, extracted_at, loaded_at,
+            source_account_key, account_type, source_file, extracted_at, loaded_at,
             source_type, source_origin
         ) VALUES (
             'acct-gbp-average', 'CHECKING', 'currency-fixture.ofx',

@@ -14,7 +14,7 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import ANY, MagicMock, call, patch
 
 import pytest
 import typer
@@ -27,14 +27,13 @@ from moneybin.cli.output import CLI_MAX_ROWS
 from moneybin.cli.report_params import parse_parameter_value
 from moneybin.cli.terminal import TerminalPolicy, TerminalSymbols
 from moneybin.database import Database
-from moneybin.errors import UserError
 from moneybin.privacy.taxonomy import DataClass, Tier
 from moneybin.reports._framework.contract import DefaultColumns, ReportQuery
 from moneybin.reports._framework.execute import ReportResult
 from moneybin.reports._framework.explain import ColumnProvenance, ReportExplanation
 from moneybin.reports._framework.introspect import build_spec
 from moneybin.repositories.user_reports_repo import UNSET
-from moneybin.services.user_reports_service import ReclassifyOutcome, SaveOutcome
+from moneybin.services.user_reports_service import SaveOutcome
 from moneybin.tables import TableRef
 from tests.database_mocks import no_profile_database
 from tests.moneybin.test_reports._metadata import TEST_SEMANTICS, output_columns
@@ -44,9 +43,6 @@ runner = CliRunner()
 _ROW: dict[str, Any] = {
     "report_id": "user:rab12cd34ef56",
     "name": "my_accounts",
-    # `reclassify` reads this before it prompts and hands it back to the service,
-    # so the approval cannot land on a revision the user never saw.
-    "class_fingerprint": "fp-at-prompt-time",
 }
 
 
@@ -87,10 +83,6 @@ def _interactive_policy() -> TerminalPolicy:
 def _service(**attributes: Any) -> MagicMock:
     service = MagicMock()
     service.resolve.return_value = _ROW
-    # A real class, not a child mock: `reclassify` interpolates this into the
-    # confirmation prompt, and `<MagicMock id=...>` there would be a passing test
-    # describing an unreadable question.
-    service.derived_class.return_value = DataClass.TXN_AMOUNT
     for name, value in attributes.items():
         getattr(service, name).return_value = value
     return service
@@ -246,8 +238,8 @@ def test_list_empty_tier_action_removes_the_tier_filter() -> None:
     assert suggested.exit_code == 0, suggested.output
     assert "saved" in suggested.stdout
     assert to_payload.call_args_list == [
-        call(catalog, include_archived=False),
-        call(catalog, include_archived=True),
+        call(catalog, ANY, include_archived=False),
+        call(catalog, ANY, include_archived=True),
     ]
 
 
@@ -510,7 +502,6 @@ def _run_spec(default_columns: DefaultColumns | None):  # test helper
         report_id="test:run",
         name="run_report",
         view=TableRef("reports", "test_run"),
-        classes=_RUN_CLASSES,
         parameter_classes={},
         columns=output_columns(_RUN_CLASSES),
         semantics=TEST_SEMANTICS,
@@ -853,67 +844,24 @@ def test_create_declares_a_typed_parameter_with_a_default() -> None:
     assert declared.required is False
 
 
-def test_create_reports_unresolved_columns_as_a_warning_not_a_failure() -> None:
-    service = _service(create=_save_outcome(unresolved_columns=("mystery",)))
+def test_create_says_which_columns_the_report_will_see_hidden() -> None:
+    """Named while the author can still act on it, and never as a failure."""
+    service = _service(
+        create=_save_outcome(hidden_columns=("core.dim_accounts.routing_number",))
+    )
 
     with _patch_database(), _patch_service(service):
         result = runner.invoke(
-            app, ["reports", "create", "opaque", "--sql", "SELECT 1 AS mystery"]
+            app, ["reports", "create", "numbers", "--sql", "SELECT 1 AS n"]
         )
 
     assert result.exit_code == 0, result.output
-    assert "mystery" in result.output
+    flat = _flatten(result.output)
+    assert "core.dim_accounts.routing_number" in flat
+    assert "moneybin accounts resolve" in flat
 
 
-@pytest.mark.parametrize(
-    ("field", "alias"),
-    [
-        ("unresolved_columns", "amazon_spend"),
-        ("cleared_downgrades", "wholefoods_total"),
-    ],
-)
-def test_a_save_note_keeps_the_column_alias_out_of_the_durable_log(
-    field: str, alias: str
-) -> None:
-    """The alias reaches the terminal; the log keeps an id and a count.
-
-    A saved report's output alias is user-authored text — ``amazon_spend`` is as
-    plausible a merchant name as a column one. These notes are console presentation, so the detail
-    belongs in an echoed line and the durable record keeps only what identifies
-    the event.
-
-    The logger is replaced rather than read through ``caplog`` for a reason that
-    is itself the bug: the note is *only* a log call today, so the record and the
-    console line are the same string. Substituting the sink separates them — the
-    alias must survive in the output with logging silenced, which no assertion
-    over a shared string can require.
-
-    Parametrized over both notes rather than only the reviewed one: they are the
-    same defect twice, four lines apart, so fixing one and leaving the other is
-    how a second pattern for the same job survives beside the first.
-    """
-    service = _service(create=_save_outcome(**{field: (alias,)}))
-
-    with (
-        _patch_database(),
-        _patch_service(service),
-        patch.object(user_reports, "logger") as log,
-    ):
-        result = runner.invoke(
-            app,
-            ["reports", "create", "opaque", "--sql", f"SELECT 1 AS {alias}"],
-        )
-
-    assert result.exit_code == 0, result.output
-    # The user still learns which column the note is about.
-    assert alias in result.output
-    logged = [str(call.args[0]) for call in log.warning.call_args_list]
-    assert logged, "expected a durable record identifying the event"
-    assert not any(alias in message for message in logged)
-    assert any(_ROW["report_id"] in message for message in logged)
-
-
-def test_create_says_nothing_extra_when_every_column_resolved() -> None:
+def test_create_says_nothing_extra_when_no_column_is_hidden() -> None:
     """R3's other half: silence everywhere the inference was not uncertain.
 
     A confirm or note that fires on the clean path is the failure mode
@@ -930,7 +878,7 @@ def test_create_says_nothing_extra_when_every_column_resolved() -> None:
         )
 
     assert result.exit_code == 0, result.output
-    assert "⚠️" not in result.output
+    assert "Attention" not in result.output
 
 
 def test_create_rejects_an_unsupported_parameter_type() -> None:
@@ -1077,37 +1025,6 @@ def test_set_sends_an_empty_query_to_the_service_instead_of_dropping_it() -> Non
     assert service.update.call_args.kwargs["query_sql"] == ""
 
 
-def test_set_help_attributes_downgrade_clearing_to_the_sql_alone() -> None:
-    """The prose is the only place this rule is stated before the user acts.
-
-    ``--param`` re-derives but deliberately keeps an approved downgrade — the
-    behavioural half of this pair is
-    ``test_user_reports.py::test_a_params_only_update_keeps_an_approved_downgrade``.
-    Help that credits a parameter change with clearing it invites the opposite
-    belief about a masking floor, and this one is only ever read *before* the
-    mutation, so nothing downstream corrects it.
-    """
-    result = runner.invoke(app, ["reports", "set", "--help"])
-
-    assert result.exit_code == 0, result.output
-    flat = _flatten(result.output)
-    assert "re-derives the privacy contract" in flat
-    assert "only new SQL drops an approved classification downgrade" in flat
-
-
-def test_set_warns_when_a_query_change_cleared_an_approved_downgrade() -> None:
-    service = _service(update=_save_outcome(cleared_downgrades=("spend",)))
-
-    with _patch_database(), _patch_service(service):
-        result = runner.invoke(
-            app, ["reports", "set", "my_accounts", "--sql", "SELECT 1 AS spend"]
-        )
-
-    assert result.exit_code == 0, result.output
-    assert "spend" in result.output
-    assert "reclassify" in result.output
-
-
 # ---------------------------------------------------------------------------
 # delete
 # ---------------------------------------------------------------------------
@@ -1199,361 +1116,6 @@ def test_delete_refuses_piped_yes_without_elicitation() -> None:
     service.delete.assert_not_called()
 
 
-# ---------------------------------------------------------------------------
-# reclassify
-# ---------------------------------------------------------------------------
-
-
-def test_reclassify_rejects_an_unknown_privacy_class() -> None:
-    result = runner.invoke(
-        app,
-        [
-            "reports",
-            "reclassify",
-            "my_accounts",
-            "--column",
-            "spend",
-            "--to",
-            "harmless",
-            "--reason",
-            "It is fine.",
-        ],
-    )
-
-    assert result.exit_code == 2
-    assert "unknown privacy class" in result.output
-
-
-@pytest.mark.parametrize(
-    ("answer", "confirmed"),
-    [("y\n", True), ("n\n", False)],
-)
-def test_reclassify_passes_the_prompt_answer_through_to_the_service(
-    answer: str, confirmed: bool
-) -> None:
-    """The CLI never decides the downgrade — it relays what the human said.
-
-    Both directions matter: the service refuses an unconfirmed downgrade, so a
-    CLI that quietly turned "n" into ``True`` would defeat the only gate on the
-    one path that durably lowers a masking floor.
-    """
-    service = _service(
-        reclassify=ReclassifyOutcome(
-            report_id=_ROW["report_id"],
-            column="spend",
-            from_class=DataClass.TXN_AMOUNT,
-            to_class=DataClass.AGGREGATE,
-        )
-    )
-
-    with (
-        _patch_database(),
-        _patch_service(service),
-        patch(
-            "moneybin.cli.commands.reports.user_reports.get_terminal_policy",
-            return_value=_interactive_policy(),
-        ),
-    ):
-        runner.invoke(
-            app,
-            [
-                "reports",
-                "reclassify",
-                "my_accounts",
-                "--column",
-                "spend",
-                "--to",
-                "aggregate",
-                "--reason",
-                "A single total reveals no transaction amount.",
-            ],
-            input=answer,
-        )
-
-    assert service.reclassify.call_args.kwargs["confirmed"] is confirmed
-    assert service.reclassify.call_args.kwargs["confirmed_via"] == "prompt"
-    # The revision the prompt described. Read from the row resolved *before* the
-    # prompt: the write connection re-resolves, so a fingerprint fetched after
-    # the answer would pin the row to itself and guard nothing.
-    assert (
-        service.reclassify.call_args.kwargs["expected_fingerprint"]
-        == _ROW["class_fingerprint"]
-    )
-
-
-def test_reclassify_asks_about_the_class_derivation_produces_now() -> None:
-    """The prompt has to name the floor being waived, not just the target.
-
-    The stored fingerprint only moves on a *write*, so an upstream taxonomy change
-    that raised this column's class leaves it matching — and the old prompt named
-    only ``aggregate``, so a human approving what they read as
-    ``txn_amount → aggregate`` could be approving ``routing_number → aggregate``.
-    The class is derived fresh at the moment the fingerprint is read, shown, and
-    handed back as ``expected_from_class`` so the service refuses if it moved
-    again between the question and the write.
-    """
-    service = _service(
-        derived_class=DataClass.ROUTING_NUMBER,
-        reclassify=ReclassifyOutcome(
-            report_id=_ROW["report_id"],
-            column="spend",
-            from_class=DataClass.ROUTING_NUMBER,
-            to_class=DataClass.AGGREGATE,
-        ),
-    )
-
-    with (
-        _patch_database(),
-        _patch_service(service),
-        patch(
-            "moneybin.cli.commands.reports.user_reports.get_terminal_policy",
-            return_value=_interactive_policy(),
-        ),
-    ):
-        result = runner.invoke(
-            app,
-            [
-                "reports",
-                "reclassify",
-                "my_accounts",
-                "--column",
-                "spend",
-                "--to",
-                "aggregate",
-                "--reason",
-                "A single total reveals no transaction amount.",
-            ],
-            input="y\n",
-        )
-
-    assert result.exit_code == 0, result.output
-    # The question, not the receipt: the success line reports `from_class` too, so
-    # a bare `"routing_number" in output` would pass with the prompt unchanged.
-    assert "from routing_number to aggregate" in _flatten(result.output)
-    assert service.derived_class.call_args.kwargs["column"] == "spend"
-    # Read from the row resolved before the prompt, for the same reason the
-    # fingerprint is: a class derived after the answer would agree with itself.
-    assert service.derived_class.call_args.args[0] is _ROW
-    assert (
-        service.reclassify.call_args.kwargs["expected_from_class"]
-        is DataClass.ROUTING_NUMBER
-    )
-
-
-def test_reclassify_rejects_a_blank_reason_before_it_asks_anyone() -> None:
-    """A request that cannot be stored must not spend a human confirmation.
-
-    The service refuses a blank reason outright — it is the only durable record of
-    why a masking floor was lowered. Discovering that *after* the prompt would ask
-    someone to approve a downgrade that was never going to land.
-    """
-    service = _service()
-
-    with _patch_database(), _patch_service(service):
-        result = runner.invoke(
-            app,
-            [
-                "reports",
-                "reclassify",
-                "my_accounts",
-                "--column",
-                "spend",
-                "--to",
-                "aggregate",
-                "--reason",
-                "   ",
-            ],
-            input="y\n",
-        )
-
-    assert result.exit_code == 2
-    assert "reason" in _flatten(result.output).lower()
-    assert "Permanently lower" not in result.output
-    assert service.reclassify.call_count == 0
-
-
-def test_reclassify_reports_that_it_could_not_ask_rather_than_aborting() -> None:
-    """A piped invocation with no ``--yes`` has nobody to ask.
-
-    ``typer.confirm`` aborts on EOF, and an escaping abort spends the whole
-    interaction on the word "Aborted!" — no error code, no envelope, nothing
-    naming what was refused. ``None`` routes it through the service's ordinary
-    refusal instead, which is also what separates "could not ask" from "a human
-    said no" in the counter.
-    """
-    service = _service(
-        reclassify=ReclassifyOutcome(
-            report_id=_ROW["report_id"],
-            column="spend",
-            from_class=DataClass.TXN_AMOUNT,
-            to_class=DataClass.AGGREGATE,
-        )
-    )
-
-    with _patch_database(), _patch_service(service):
-        result = runner.invoke(
-            app,
-            [
-                "reports",
-                "reclassify",
-                "my_accounts",
-                "--column",
-                "spend",
-                "--to",
-                "aggregate",
-                "--reason",
-                "A single total reveals no transaction amount.",
-            ],
-            input="",
-        )
-
-    assert service.reclassify.call_args.kwargs["confirmed"] is None
-    # Still the prompt path: it was attempted and found nobody, which is not the
-    # same claim as "a flag stood in for the human."
-    assert service.reclassify.call_args.kwargs["confirmed_via"] == "prompt"
-    assert "Aborted" not in result.output
-
-
-def test_reclassify_piped_yes_keeps_no_elicitation_semantics() -> None:
-    """A hidden prompt passes None to the service instead of consuming input."""
-    service = _service(
-        reclassify=ReclassifyOutcome(
-            report_id=_ROW["report_id"],
-            column="spend",
-            from_class=DataClass.TXN_AMOUNT,
-            to_class=DataClass.AGGREGATE,
-        )
-    )
-
-    with (
-        _patch_database(),
-        _patch_service(service),
-        patch(
-            "moneybin.cli.commands.reports.user_reports.get_terminal_policy",
-            return_value=_noninteractive_policy(),
-        ),
-        patch("typer.confirm") as confirm,
-    ):
-        runner.invoke(
-            app,
-            [
-                "reports",
-                "reclassify",
-                "my_accounts",
-                "--column",
-                "spend",
-                "--to",
-                "aggregate",
-                "--reason",
-                "A single total reveals no transaction amount.",
-            ],
-            input="y\n",
-        )
-
-    assert service.reclassify.call_args.kwargs["confirmed"] is None
-    confirm.assert_not_called()
-
-
-def test_reclassify_routes_a_decline_through_the_service_not_an_early_exit() -> None:
-    """The decline reaches the service, unlike ``delete``'s exit-0 cancel.
-
-    Pinned as intent because the divergence looks like an oversight: every
-    sibling destructive confirm short-circuits on decline and exits 0. This one
-    must not, because the service owns the ``declined`` vs ``no_elicitation``
-    split, and it can only count them if it is handed the answer. A short-circuit
-    here would leave the one counter that distinguishes "users refuse downgrades"
-    from "our prompt never reached a human" reading zero forever, so the refusal
-    keeps the structured envelope and exit 1 that the unaskable case returns.
-    """
-    service = _service(
-        reclassify=ReclassifyOutcome(
-            report_id=_ROW["report_id"],
-            column="spend",
-            from_class=DataClass.TXN_AMOUNT,
-            to_class=DataClass.AGGREGATE,
-        )
-    )
-    service.reclassify.side_effect = UserError(
-        "A classification downgrade needs explicit confirmation.",
-        code=error_codes.REPORT_CLASS_CONFIRM_REQUIRED,
-    )
-
-    with (
-        _patch_database(),
-        _patch_service(service),
-        patch(
-            "moneybin.cli.commands.reports.user_reports.get_terminal_policy",
-            return_value=_interactive_policy(),
-        ),
-    ):
-        result = runner.invoke(
-            app,
-            [
-                "reports",
-                "reclassify",
-                "my_accounts",
-                "--column",
-                "spend",
-                "--to",
-                "aggregate",
-                "--reason",
-                "A single total reveals no transaction amount.",
-            ],
-            input="n\n",
-        )
-
-    assert service.reclassify.call_count == 1
-    assert service.reclassify.call_args.kwargs["confirmed"] is False
-    assert result.exit_code == 1
-
-
-def test_reclassify_treats_yes_as_the_confirmation() -> None:
-    """``--yes`` confirms, and says so — the flag is never recorded as a prompt.
-
-    The audit row is the only place a reviewer can see whether a human approved
-    a permanent masking downgrade or an assistant supplied the flag on their
-    behalf, so the CLI has to name which one it did.
-    """
-    service = _service(
-        reclassify=ReclassifyOutcome(
-            report_id=_ROW["report_id"],
-            column="spend",
-            from_class=DataClass.TXN_AMOUNT,
-            to_class=DataClass.AGGREGATE,
-        )
-    )
-
-    with _patch_database(), _patch_service(service):
-        result = runner.invoke(
-            app,
-            [
-                "reports",
-                "reclassify",
-                "my_accounts",
-                "--column",
-                "spend",
-                "--to",
-                "aggregate",
-                "--reason",
-                "A single total reveals no transaction amount.",
-                "--yes",
-            ],
-        )
-
-    assert result.exit_code == 0, result.output
-    assert service.reclassify.call_args.kwargs["confirmed"] is True
-    assert service.reclassify.call_args.kwargs["confirmed_via"] == "flag"
-    assert "txn_amount" in result.output
-
-
-def test_reclassify_help_states_the_confirmation_is_a_human_decision() -> None:
-    """An agent reads ``--help``, never the design rule that forbids self-accept."""
-    result = runner.invoke(app, ["reports", "reclassify", "--help"])
-
-    assert result.exit_code == 0, result.output
-    assert "human decision" in _flatten(result.output)
-
-
 def _flatten(output: str) -> str:
     """Join Typer's wrapped help text so a phrase can be matched across lines."""
     return " ".join(output.split())
@@ -1580,9 +1142,7 @@ def _explanation(**overrides: Any) -> ReportExplanation:
             ),
         ),
         "lineage": ("core.dim_accounts",),
-        "class_fingerprint": "abc123",
-        "drift_detected": False,
-        "drift_reason": None,
+        "degraded_reason": None,
         "updated_at": "2026-07-26T00:00:00.000000Z",
         "graduation": "eligible",
         "graduation_blockers": (),
@@ -1715,48 +1275,11 @@ def test_explain_reports_a_suppressed_executed_form_with_the_fix() -> None:
     assert "acct" in flat
 
 
-def test_explain_echoes_the_drift_reason_and_keeps_it_out_of_the_log() -> None:
-    """The drift reason names the columns that moved, so it is user-authored text.
-
-    Same shape as the save notes: routed through ``logger.warning`` it reached the
-    log file with the aliases and — because diagnostic logging is off the console
-    — never reached the reader who ran ``reports explain`` at all. The terminal
-    gets the reason; the record gets the report id.
-    """
-    explanation = _explanation(
-        drift_detected=True,
-        drift_reason="stale_classification: amazon_spend moved upward",
-    )
-    with (
-        _patch_database(),
-        patch(
-            "moneybin.reports._framework.catalog.get_report_catalog",
-            return_value=MagicMock(),
-        ),
-        patch("moneybin.cli.report_params.coerce_report_parameters", return_value={}),
-        _patch_explain(explanation),
-        patch.object(user_reports, "logger") as log,
-    ):
-        result = runner.invoke(app, ["reports", "explain", "my_accounts"])
-
-    assert result.exit_code == 0, result.output
-    # The substantive half: with logging substituted, the reason must still reach
-    # the reader. Before the fix the reason was *only* a log call, so this fails
-    # on the defect rather than passing vacuously alongside the guard below.
-    assert "amazon_spend" in _flatten(result.output)
-    # The guard. An empty record set satisfies it, and that is the intended state
-    # here — drift is logged in counts at its detection site, not re-logged by the
-    # renderer — so this fails only on a record that carries the alias back.
-    logged = [str(call.args[0]) for call in log.warning.call_args_list]
-    assert not any("amazon_spend" in message for message in logged)
-
-
-def test_explain_marks_graduation_blockers_and_drift_as_attention() -> None:
+def test_explain_marks_graduation_blockers_and_an_unreadable_row_as_attention() -> None:
     """Trust warnings need the same visible marker as report result disclosures."""
     explanation = _explanation(
         graduation_blockers=("joins are not portable",),
-        drift_detected=True,
-        drift_reason="stale_classification: spend moved upward",
+        degraded_reason="unreadable_row: ValueError",
     )
     with (
         _patch_database(),
@@ -1771,11 +1294,11 @@ def test_explain_marks_graduation_blockers_and_drift_as_attention() -> None:
 
     assert result.exit_code == 0, result.output
     assert "! joins are not portable" in _flatten(result.output)
-    assert "! stale_classification: spend moved upward" in _flatten(result.output)
+    assert "! unreadable_row: ValueError" in _flatten(result.output)
 
 
 def test_explain_json_carries_the_provenance_and_freshness() -> None:
-    explanation = _explanation(drift_detected=True, drift_reason="stale_classification")
+    explanation = _explanation(degraded_reason="unreadable_row")
     with (
         _patch_database(),
         patch(
@@ -1792,8 +1315,7 @@ def test_explain_json_carries_the_provenance_and_freshness() -> None:
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)["data"]
     assert payload["columns"][0]["upstream"] == "core.dim_accounts.account_id"
-    assert payload["class_fingerprint"] == "abc123"
-    assert payload["drift_detected"] is True
+    assert payload["degraded_reason"] == "unreadable_row"
     assert payload["graduation"] == "eligible"
     assert payload["withheld_parameters"] == ["rn"]
 
@@ -1860,7 +1382,6 @@ def test_declared_parameter_defaults_to_text() -> None:
 
     assert declared.annotation is str
     assert declared.required is True
-    assert declared.data_class is DataClass.UNRESOLVED
 
 
 def test_declared_parameter_rejects_an_empty_name() -> None:
@@ -1889,23 +1410,8 @@ def test_declared_parameter_coerces_its_default_to_the_declared_type() -> None:
         (["reports", "create", "r", "--sql", "SELECT 1"], "create"),
         (["reports", "set", "r", "--description", "d"], "update"),
         (["reports", "delete", "r", "--yes"], "delete"),
-        (
-            [
-                "reports",
-                "reclassify",
-                "r",
-                "--column",
-                "spend",
-                "--to",
-                "aggregate",
-                "--reason",
-                "monthly total",
-                "--yes",
-            ],
-            "reclassify",
-        ),
     ],
-    ids=["create", "set", "delete", "reclassify"],
+    ids=["create", "set", "delete"],
 )
 def test_a_lifecycle_response_records_the_classes_it_returned(
     argv: list[str], patches: str, monkeypatch: pytest.MonkeyPatch
@@ -1914,7 +1420,7 @@ def test_a_lifecycle_response_records_the_classes_it_returned(
 
     Every one of these responses names a report by its minted id and by the
     user-authored name the text render echoes. ``render_report_result`` in the
-    same feature passes its classes explicitly and says why; these four did not.
+    same feature passes its classes explicitly and says why.
     """
     captured: dict[str, object] = {}
     monkeypatch.setattr("moneybin.cli.output.write_privacy_event", captured.update)
@@ -1922,12 +1428,6 @@ def test_a_lifecycle_response_records_the_classes_it_returned(
         "create": _save_outcome(),
         "update": _save_outcome(),
         "delete": MagicMock(),
-        "reclassify": ReclassifyOutcome(
-            report_id=_ROW["report_id"],
-            column="spend",
-            from_class=DataClass.TXN_AMOUNT,
-            to_class=DataClass.AGGREGATE,
-        ),
     }
     with _patch_database(), _patch_service(_service(**{patches: outcomes[patches]})):
         result = runner.invoke(app, [*argv, "--output", "json"])
@@ -1986,33 +1486,12 @@ def test_the_explanation_records_the_classes_it_returned(
     assert captured["classes_returned"] == ["aggregate", "user_note"]
 
 
-@pytest.mark.parametrize(
-    "argv",
-    [
-        ["reports", "delete", "r"],
-        [
-            "reports",
-            "reclassify",
-            "r",
-            "--column",
-            "spend",
-            "--to",
-            "aggregate",
-            "--reason",
-            "monthly total",
-        ],
-    ],
-    ids=["delete", "reclassify"],
-)
-def test_a_confirm_prompt_is_never_held_open_over_the_writer_lock(
-    argv: list[str],
-) -> None:
+def test_a_confirm_prompt_is_never_held_open_over_the_writer_lock() -> None:
     """A write connection holds the exclusive DuckDB writer lock for its lifetime.
 
     Prompting inside one blocks every other writer — another CLI invocation, the
     MCP server, a scheduled refresh — for an unbounded human wait. Every sibling
-    confirm in the codebase prompts *above* its write connection; these two did
-    not. Declining is what makes the assertion possible: no write happens, so the
+    confirm in the codebase prompts *above* its write connection. Declining is what makes the assertion possible: no write happens, so the
     only connection the command may have opened by prompt time is read-only.
     """
     opened: list[bool] = []
@@ -2038,7 +1517,7 @@ def test_a_confirm_prompt_is_never_held_open_over_the_writer_lock(
             return_value=_interactive_policy(),
         ),
     ):
-        runner.invoke(app, argv)
+        runner.invoke(app, ["reports", "delete", "r"])
 
     assert at_prompt, "the command never prompted"
     assert all(read_only for read_only in at_prompt[0]), (
@@ -2126,7 +1605,6 @@ def _invoke_undeclared_run(report_id: str) -> Result:
         report_id=report_id,
         name="run_report",
         view=TableRef("reports", "test_run"),
-        classes=classes,
         parameter_classes={},
         columns=output_columns(classes),
         semantics=TEST_SEMANTICS,
@@ -2151,7 +1629,7 @@ def _invoke_undeclared_run(report_id: str) -> Result:
 
 
 def test_a_saved_report_formats_its_amounts_like_sql_query() -> None:
-    """A saved report declares nothing, so its derived classes decide."""
+    """A saved report declares nothing, so its traced classes decide."""
     result = _invoke_undeclared_run("user:coffee")
 
     assert result.exit_code == 0, result.output

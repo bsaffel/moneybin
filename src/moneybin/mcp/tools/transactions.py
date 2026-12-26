@@ -26,9 +26,10 @@ from moneybin.mcp.confirmation import (
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.direct_input import require_no_pending_input
 from moneybin.privacy.envelope_metadata import summary_disclosures
-from moneybin.privacy.introspection import PrivacyContractError, extract_data_classes
+from moneybin.privacy.introspection import PrivacyContractError
 from moneybin.privacy.metadata import (
     ClassifiedValue,
+    classified_text,
     classified_value,
     encoded_value,
     formatted_text,
@@ -45,12 +46,12 @@ from moneybin.privacy.payloads.transactions import (
     TransactionRow,
 )
 from moneybin.privacy.taxonomy import DataClass
-from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
+from moneybin.protocol.envelope import ResponseEnvelope, build_envelope, render_period
 from moneybin.protocol.pagination import (
     KeysetPosition,
     build_keyset_page,
-    decode_keyset_cursor,
     encode_keyset_cursor,
+    read_cursor,
 )
 from moneybin.protocol.write_contracts import AnnotationRequest
 from moneybin.services.account_service import AccountService
@@ -156,7 +157,7 @@ def _transaction_merchant_candidates(
             display_name=row.canonical_name,
             aliases=(row.raw_pattern,) if row.raw_pattern is not None else (),
         )
-        for row in service.list_merchants().merchants
+        for row in service.queries.list_merchants().merchants
     ]
 
 
@@ -166,19 +167,14 @@ def _transaction_position(
     filters: dict[str, object],
 ) -> KeysetPosition | None:
     """Decode a transaction keyset cursor and reject cross-filter reuse."""
-    if cursor is None:
-        return None
-    try:
-        return decode_keyset_cursor(
-            cursor,
-            namespace="transactions",
-            scope=filters,
-        )
-    except ValueError as exc:
-        raise UserError(
-            "Invalid pagination cursor.",
-            code=error_codes.TRANSACTION_CURSOR_INVALID,
-        ) from exc
+    return read_cursor(
+        cursor,
+        namespace="transactions",
+        scope=filters,
+        invalid=UserError(
+            "Invalid pagination cursor.", code=error_codes.TRANSACTION_CURSOR_INVALID
+        ),
+    )
 
 
 def _transaction_bounds(
@@ -194,17 +190,6 @@ def _transaction_bounds(
             "Invalid pagination cursor.",
             code=error_codes.TRANSACTION_CURSOR_INVALID,
         ) from exc
-
-
-def _transaction_period(start: date | None, end: date | None) -> str | None:
-    """Render the selected transaction date window."""
-    if start is not None and end is not None:
-        return f"{start.isoformat()} to {end.isoformat()}"
-    if start is not None:
-        return f"from {start.isoformat()}"
-    if end is not None:
-        return f"through {end.isoformat()}"
-    return None
 
 
 def _transaction_actions(
@@ -248,24 +233,14 @@ def _transaction_actions(
     return actions
 
 
-def _transaction_text_fact(value: str | None, source_contract: Any) -> ClassifiedValue:
-    """Retain the source class where the cursor contract represents it as text."""
-    classes = extract_data_classes(source_contract)
-    if len(classes) != 1:
-        raise PrivacyContractError("Transaction query source is ambiguous.")
-    return classified_value(
-        value, contract_type=Annotated[str | None, next(iter(classes))]
-    )
-
-
 def _account_query_fact(
     reference: str | None, resolved_id: str | None
 ) -> ClassifiedValue:
     fields = get_type_hints(AccountSummary, include_extras=True)
     if reference is None or reference == resolved_id:
-        return _transaction_text_fact(reference, fields["account_id"])
+        return classified_text(reference, fields["account_id"])
     # Current and former names resolve by handle, without a fuzzy search.
-    return _transaction_text_fact(reference, fields["account_name"])
+    return classified_text(reference, fields["account_name"])
 
 
 def _transaction_cursor_encoding(value: JsonValue) -> str:
@@ -304,10 +279,10 @@ def _transaction_read_metadata(
     try:
         facts = summary_disclosures(envelope.summary)
         row_types = get_type_hints(TransactionRow, include_extras=True)
-        start_fact = _transaction_text_fact(
+        start_fact = classified_text(
             start.isoformat() if start else None, row_types["transaction_date"]
         )
-        end_fact = _transaction_text_fact(
+        end_fact = classified_text(
             end.isoformat() if end else None, row_types["transaction_date"]
         )
         if envelope.summary.period is not None:
@@ -337,7 +312,7 @@ def _transaction_read_metadata(
                 )
             account_fact = _account_query_fact(account, account_id)
             merchant_types = get_type_hints(MerchantRow, include_extras=True)
-            merchant_fact = _transaction_text_fact(
+            merchant_fact = classified_text(
                 merchant,
                 merchant_types[
                     "merchant_id"
@@ -345,12 +320,12 @@ def _transaction_read_metadata(
                     else "canonical_name"
                 ],
             )
-            category_fact = _transaction_text_fact(category, row_types["category"])
-            text_fact = _transaction_text_fact(text, row_types["description"])
-            minimum = _transaction_text_fact(
+            category_fact = classified_text(category, row_types["category"])
+            text_fact = classified_text(text, row_types["description"])
+            minimum = classified_text(
                 str(min_amount) if min_amount is not None else None, row_types["amount"]
             )
-            maximum = _transaction_text_fact(
+            maximum = classified_text(
                 str(max_amount) if max_amount is not None else None, row_types["amount"]
             )
 
@@ -400,14 +375,14 @@ def _transaction_read_metadata(
             source = mapping_value({
                 "scope": scope,
                 "snapshot": sequence_value([
-                    _transaction_text_fact(snapshot[0], row_types["transaction_date"]),
-                    _transaction_text_fact(snapshot[1], row_types["transaction_id"]),
+                    classified_text(snapshot[0], row_types["transaction_date"]),
+                    classified_text(snapshot[1], row_types["transaction_id"]),
                 ]),
                 "after": sequence_value([
-                    _transaction_text_fact(
+                    classified_text(
                         rows[-1].transaction_date, row_types["transaction_date"]
                     ),
-                    _transaction_text_fact(
+                    classified_text(
                         rows[-1].transaction_id, row_types["transaction_id"]
                     ),
                 ]),
@@ -486,7 +461,7 @@ def _transaction_read_metadata(
 
 
 @mcp_tool(read_only=True)
-def transactions_coarse(
+def transactions(
     account: str | None = None,
     start: date | None = None,
     end: date | None = None,
@@ -569,7 +544,7 @@ def transactions_coarse(
         total_count=stable_total,
         returned_count=len(page_transactions),
         next_cursor=next_cursor,
-        period=_transaction_period(start, end),
+        period=render_period(start, end),
         actions=_transaction_actions(
             account=account,
             start=start,
@@ -607,20 +582,6 @@ def transactions_coarse(
         limit=limit,
         rows=page_transactions,
         snapshot=cursor_snapshot,
-    )
-
-
-def register_transaction_coarse_reads(mcp: FastMCP) -> None:
-    """Register the standard operational transaction read."""
-    register(
-        mcp,
-        transactions_coarse,
-        "transactions",
-        "Query operational transactions with exact cursor pagination. Filter "
-        "by resolved account or merchant, date, category, amount, or text. Amounts use "
-        "the accounting convention: negative = expense, positive = income; "
-        "transfers exempt. Currency is named by summary.display_currency.",
-        privacy_actor="transactions",
     )
 
 
@@ -688,7 +649,7 @@ def _apply_annotations(
 
 
 @mcp_tool(read_only=False, destructive=True, idempotent=False)
-async def transactions_annotate_coarse(
+async def transactions_annotate(
     requests: list[AnnotationRequest],
     confirmation_token: str | None = None,
 ) -> ResponseEnvelope[TransactionAnnotationBatchPayload]:
@@ -743,11 +704,20 @@ async def transactions_annotate_coarse(
     )
 
 
-def register_transaction_coarse_writes(mcp: FastMCP) -> None:
-    """Register the standard atomic transaction annotation batch."""
+def register_transactions_tools(mcp: FastMCP) -> None:
+    """Register the standard operational transaction boundaries."""
     register(
         mcp,
-        transactions_annotate_coarse,
+        transactions,
+        "transactions",
+        "Query operational transactions with exact cursor pagination. Filter "
+        "by resolved account or merchant, date, category, amount, or text. Amounts use "
+        "the accounting convention: negative = expense, positive = income; "
+        "transfers exempt. Currency is named by summary.display_currency.",
+    )
+    register(
+        mcp,
+        transactions_annotate,
         "transactions_annotate",
         "Atomically add, edit, or delete stable-ID notes; declare complete tag "
         "and split states; or rename one tag globally. Every request is "
@@ -755,11 +725,4 @@ def register_transaction_coarse_writes(mcp: FastMCP) -> None:
         "Deleting notes or existing target state requires confirmation. Results "
         "retain request order and share one operation_id for audit inspection or "
         "system_audit_undo recovery.",
-        privacy_actor="transactions_annotate",
     )
-
-
-def register_transactions_tools(mcp: FastMCP) -> None:
-    """Register the standard operational transaction boundaries."""
-    register_transaction_coarse_reads(mcp)
-    register_transaction_coarse_writes(mcp)

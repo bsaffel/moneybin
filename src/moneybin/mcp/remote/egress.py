@@ -12,12 +12,13 @@ from typing import Any, cast, get_args, get_type_hints
 
 from starlette.types import Message, Send
 
+from moneybin import error_codes
 from moneybin.config import RemoteMCPConfig
 from moneybin.mcp.remote.authority import RemoteAuthority, RemoteRequest
 from moneybin.mcp.remote.context import current_remote_context
 from moneybin.mcp.sharing_consent import SharingGate
 from moneybin.privacy.authorization import authorize_disclosure
-from moneybin.privacy.classified_envelope import classify
+from moneybin.privacy.classification import classify
 from moneybin.privacy.disclosure import AIHost
 from moneybin.privacy.metadata import ClassifiedValue
 from moneybin.privacy.taxonomy import DataClass
@@ -36,7 +37,7 @@ def refusal_envelope() -> ResponseEnvelope[Any]:
         data=[],
         error=ErrorDetail(
             message="Remote output is unavailable. The operation may have completed; inspect it locally.",
-            code="remote_output_denied",
+            code=error_codes.REMOTE_OUTPUT_DENIED,
         ),
     )
 
@@ -60,6 +61,15 @@ def authorize_known_floor(fn: Callable[..., Any]) -> frozenset[DataClass] | None
     classes = classify(args[0]).classes
     context.authorize_disclosure(classes)
     return classes
+
+
+def _require_reviewed_classes(classes: frozenset[object]) -> None:
+    if any(
+        not isinstance(item, DataClass)
+        or item in {DataClass.UNRESOLVED, DataClass.INTERNAL}
+        for item in classes
+    ):
+        raise RemoteEgressDeniedError("Remote output is not fully classified.")
 
 
 def authorize_envelope(
@@ -97,8 +107,7 @@ def authorize_envelope(
         envelope.to_dict(), envelope.metadata_disclosures
     )
     classes = classes | metadata_classes
-    if classes & {DataClass.UNRESOLVED, DataClass.INTERNAL}:
-        raise RemoteEgressDeniedError("Remote output is not fully classified.")
+    _require_reviewed_classes(classes)
     context.authorize_disclosure(classes)
     holder = _http_holder()
     if holder is not None:
@@ -448,8 +457,7 @@ def mark_authorized_output(
             cast(dict[str, Any], document), holder.metadata_facts
         )
         classes = classes | metadata_classes
-        if classes & {DataClass.UNRESOLVED, DataClass.INTERNAL}:
-            raise RemoteEgressDeniedError("Remote output is not fully classified.")
+        _require_reviewed_classes(classes)
         context = current_remote_context()
         if context is None or holder.request is not context.request:
             raise RemoteEgressDeniedError("Remote output belongs to another request.")

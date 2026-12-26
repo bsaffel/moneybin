@@ -56,19 +56,16 @@ from moneybin.cli.utils import (
 )
 from moneybin.database import get_database
 from moneybin.privacy.payloads.investments import (
+    InvestmentEventRow,
     InvestmentEventsPayload,
+    InvestmentGainRow,
     InvestmentGainsPayload,
+    InvestmentHoldingRow,
     InvestmentHoldingsPayload,
     InvestmentRecordPayload,
 )
 from moneybin.protocol.envelope import build_envelope
-from moneybin.services.investment_service import (
-    EventRow,
-    HoldingRow,
-    InvestmentService,
-    RealizedGainRow,
-    security_label,
-)
+from moneybin.services.investment_service import InvestmentService, security_label
 
 from . import lots, matches, prices, securities
 from ._reconciliation import with_reconciliation_column
@@ -194,7 +191,7 @@ def investments_add(
         typer.echo(f"{policy.symbols.success} Recorded {txn_id}")
 
 
-_EVENTS_COLUMNS: tuple[tuple[str, Callable[[EventRow], object]], ...] = (
+_EVENTS_COLUMNS: tuple[tuple[str, Callable[[InvestmentEventRow], object]], ...] = (
     ("date", lambda r: r.trade_date),
     ("type", lambda r: r.type),
     (
@@ -276,7 +273,7 @@ def investments_list(
     # (HIGH) fields; render_or_json derives the tier from the typed
     # payload's Annotated metadata — identical to the MCP tool.
     render_or_json(
-        build_envelope(data=InvestmentEventsPayload.from_result(result)),
+        build_envelope(data=result),
         output,
         cli_actor="investments_list",
     )
@@ -325,7 +322,7 @@ def investments_list(
 # Positions: holdings, gains
 # ---------------------------------------------------------------------------
 
-_HOLDINGS_COLUMNS: tuple[tuple[str, Callable[[HoldingRow], object]], ...] = (
+_HOLDINGS_COLUMNS: tuple[tuple[str, Callable[[InvestmentHoldingRow], object]], ...] = (
     (
         "security",
         lambda r: security_label(
@@ -552,7 +549,7 @@ def investments_holdings(
         )
 
 
-_GAINS_COLUMNS: tuple[tuple[str, Callable[[RealizedGainRow], object]], ...] = (
+_GAINS_COLUMNS: tuple[tuple[str, Callable[[InvestmentGainRow], object]], ...] = (
     ("disposed", lambda r: r.disposal_date),
     (
         "security",

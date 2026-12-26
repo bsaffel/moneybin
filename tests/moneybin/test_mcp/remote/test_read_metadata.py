@@ -19,7 +19,7 @@ from moneybin.mcp.remote.authority import RemoteAuthority
 from moneybin.mcp.remote.context import remote_request_scope
 from moneybin.mcp.remote.egress import RemoteEgressDeniedError, authorize_envelope
 from moneybin.mcp.tools.sql import sql_schema
-from moneybin.mcp.tools.taxonomy import taxonomy_coarse
+from moneybin.mcp.tools.taxonomy import taxonomy
 from moneybin.privacy.authorization import (
     DISCLOSURE_POLICY_VERSION,
     DisclosureDeniedError,
@@ -70,8 +70,8 @@ async def reader(
 def _seed(db: Database) -> None:
     create_core_tables(db)
     service = CategorizationService(db)
-    service.create_category("Synthetic Alpha", actor="fixture")
-    service.create_category("Synthetic Beta", actor="fixture")
+    service.applier.create_category("Synthetic Alpha", actor="fixture")
+    service.applier.create_category("Synthetic Beta", actor="fixture")
     for name in ("Alpha", "Beta"):
         service.create_merchant(
             f"SYNTHETIC {name.upper()}",
@@ -129,7 +129,7 @@ async def test_actual_taxonomy_read_metadata_keeps_wire_and_full_cursor_scope(
             "moneybin.mcp.tools.taxonomy.get_database", side_effect=preopened_database
         ),
     ):
-        response = await taxonomy_coarse(view=view, query=query, limit=limit)
+        response = await taxonomy(view=view, query=query, limit=limit)
         assert response.error is None
         wire = response.to_json()
         assert authorize_envelope(response, static_classes=None).to_json() == wire
@@ -177,7 +177,7 @@ async def test_merchant_query_metadata_alone_requires_merchant_approval(
     with patch(
         "moneybin.mcp.tools.taxonomy.get_database", side_effect=preopened_database
     ):
-        response = await taxonomy_coarse(view="merchants", query="Synthetic", limit=1)
+        response = await taxonomy(view="merchants", query="Synthetic", limit=1)
     assert response.error is None and response.next_cursor is not None
     assert response.metadata_disclosures is not None
     fact = response.metadata_disclosures[path]
@@ -228,7 +228,7 @@ async def test_critical_cursor_key_cannot_be_published_as_unmasked_base64(
     with patch(
         "moneybin.mcp.tools.taxonomy.get_database", side_effect=preopened_database
     ):
-        response = await taxonomy_coarse(view="categories", query="Synthetic", limit=1)
+        response = await taxonomy(view="categories", query="Synthetic", limit=1)
     assert response.error is None and response.next_cursor is not None
     # The established local cursor is unchanged; strict egress must refuse it.
     original = response.next_cursor
@@ -300,9 +300,9 @@ async def test_category_continuation_keeps_inactive_flag_and_original_query_repr
 ) -> None:
     create_core_tables(db)
     service = CategorizationService(db)
-    service.create_category("Synthetic 'Alpha'", actor="fixture")
-    second_id = service.create_category("Synthetic 'Beta'", actor="fixture")
-    service.toggle_category(second_id, is_active=False, actor="fixture")
+    service.applier.create_category("Synthetic 'Alpha'", actor="fixture")
+    second_id = service.applier.create_category("Synthetic 'Beta'", actor="fixture")
+    service.applier.toggle_category(second_id, is_active=False, actor="fixture")
     store, authority = reader
     request = await authority.register_request(
         make_connection(store.deployment), "taxonomy.read"
@@ -317,7 +317,7 @@ async def test_category_continuation_keeps_inactive_flag_and_original_query_repr
             "moneybin.mcp.tools.taxonomy.get_database", side_effect=preopened_database
         ),
     ):
-        first = await taxonomy_coarse(
+        first = await taxonomy(
             view="categories", include_inactive=True, query="'", limit=1
         )
         assert first.error is None and first.next_cursor is not None
@@ -330,7 +330,7 @@ async def test_category_continuation_keeps_inactive_flag_and_original_query_repr
             "include_inactive": True,
             "query": "'",
         }
-        second = await taxonomy_coarse(
+        second = await taxonomy(
             view="categories",
             include_inactive=True,
             query="'",
@@ -376,7 +376,7 @@ async def test_forged_merchant_snapshot_is_not_attested_as_a_minted_record_id(
     with patch(
         "moneybin.mcp.tools.taxonomy.get_database", side_effect=preopened_database
     ):
-        response = await taxonomy_coarse(
+        response = await taxonomy(
             view="merchants", query="Synthetic", limit=1, cursor=forged
         )
     assert response.error is None and response.next_cursor is not None
@@ -428,15 +428,15 @@ async def test_current_merchant_source_ids_allow_middle_page_continuation(
             "moneybin.mcp.tools.taxonomy.get_database", side_effect=preopened_database
         ),
     ):
-        first = await taxonomy_coarse(view="merchants", query="Synthetic", limit=1)
+        first = await taxonomy(view="merchants", query="Synthetic", limit=1)
         assert first.error is None and first.next_cursor is not None
         assert authorize_envelope(first, static_classes=None) is first
-        second = await taxonomy_coarse(
+        second = await taxonomy(
             view="merchants", query="Synthetic", limit=1, cursor=first.next_cursor
         )
         assert second.error is None and second.next_cursor is not None
         assert authorize_envelope(second, static_classes=None) is second
-        last = await taxonomy_coarse(
+        last = await taxonomy(
             view="merchants", query="Synthetic", limit=1, cursor=second.next_cursor
         )
         assert last.error is None and last.next_cursor is None

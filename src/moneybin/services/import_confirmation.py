@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from moneybin.extractors.confidence import Confidence, Tier
 from moneybin.extractors.tabular.formats import (
@@ -24,6 +24,9 @@ from moneybin.extractors.tabular.formats import (
 from moneybin.extractors.tabular.formats import SignConventionType as SignConventionType
 from moneybin.privacy.disclosure import AIHost
 from moneybin.services.account_resolution_types import AccountProposalDict
+
+if TYPE_CHECKING:
+    from moneybin.services.import_service import TabularRead
 
 Channel = Literal["tabular", "gsheet", "pdf", "ofx"]
 ActorKind = Literal["human", "agent"]
@@ -913,15 +916,19 @@ class ImportConfirmationRequiredError(Exception):
     """Raised when an import cannot proceed without explicit confirmation.
 
     Carries the ConfirmationRequired outcome so MCP/CLI surfaces can render
-    the proposal + actions[]. The data load did NOT happen.
+    the proposal + actions[]. The data load did NOT happen. ``held_read`` is a
+    spreadsheet's parse, so answering here need not parse the file again.
     """
 
-    def __init__(self, outcome: ConfirmationRequired) -> None:
+    def __init__(
+        self, outcome: ConfirmationRequired, *, held_read: TabularRead | None = None
+    ) -> None:
         """Wrap a ConfirmationRequired outcome as an exception."""
         super().__init__(
             f"{outcome.channel} import requires confirmation: {outcome.reason}"
         )
         self.outcome = outcome
+        self.held_read = held_read
 
 
 class MappingValidationError(ValueError):

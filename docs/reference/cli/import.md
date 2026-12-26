@@ -212,7 +212,9 @@ the statement extracts cleanly, how many rows it would yield, and any
 pending sign-convention confirmation. A statement that needs AI help sends
 nothing until the person consents (a terminal prompt, a remembered consent,
 or --allow-ai-disclosure); then it prints the redacted text for the AI app.
-Nothing is imported either way. --output json applies to PDFs only.
+Nothing is imported either way. Every preview names the outcome an import
+would report, and exits 1 when that is needs_help or unsupported. OFX/QFX/QBO
+files have no preview step and are refused with that prediction.
 
 Examples:
 

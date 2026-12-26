@@ -325,7 +325,11 @@ async def test_approval_rejects_unverified_or_unbounded_terms(
         approval = approval.model_copy(update={"operations": frozenset()})
     elif invalid in {"unresolved", "internal", "floored"}:
         approval = approval.model_copy(
-            update={"classes": frozenset({DataClass(invalid)})}
+            update={
+                "classes": frozenset({
+                    invalid if invalid == "floored" else DataClass(invalid)
+                })
+            }
         )
     elif invalid == "foreign":
         approval = approval.model_copy(

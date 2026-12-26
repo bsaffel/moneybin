@@ -45,7 +45,7 @@ from typer._click.globals import get_current_context
 
 from moneybin.cli.render import render_human_text
 from moneybin.errors import UserError
-from moneybin.privacy.classified_envelope import classify
+from moneybin.privacy.classification import classify
 from moneybin.privacy.log import build_tool_call_event, write_privacy_event
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.envelope import (

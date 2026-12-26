@@ -39,6 +39,7 @@ from moneybin.services.import_confirmation import (
     SignConventionProposal,
     TabularReadOptions,
 )
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import (
     BatchImportResult,
     BridgeApplyResult,
@@ -47,6 +48,7 @@ from moneybin.services.import_service import (
     PerFileResult,
 )
 from moneybin.services.ledger_overlap import LedgerOverlap
+from tests.import_helpers import sent_options
 
 runner = CliRunner()
 
@@ -102,6 +104,7 @@ def _make_import_result(**kwargs: Any) -> ImportResult:
         "file_type": "csv",
         "accounts": 1,
         "transactions": 5,
+        "outcome": "imported",
         "import_id": "abc123",
     }
     defaults.update(kwargs)
@@ -207,11 +210,13 @@ def test_pdf_sign_recoveries_keep_the_account_pin(prior_sign: str | None) -> Non
 
     actions = _sign_recovery_commands(  # type: ignore[reportPrivateUsage]  # testing CLI recovery helper
         "statement.pdf",
+        ImportRequest(
+            institution="Wells Fargo",
+            account="acc existing",
+            account_bindings={"@0": "new"},
+            account_metadata={"@0": {"account_name": "Owner's Card"}},
+        ),
         channel="pdf",
-        institution="Wells Fargo",
-        account="acc existing",
-        account_bindings={"@0": "new"},
-        account_metadata={"@0": {"account_name": "Owner's Card"}},
         proposed_sign="negative_is_income",
         prior_sign=prior_sign,
     )
@@ -253,12 +258,14 @@ def test_pdf_sign_recoveries_drop_a_raw_source_key_but_say_so(
 
     actions = _sign_recovery_commands(  # type: ignore[reportPrivateUsage]  # testing CLI recovery helper
         "statement.pdf",
+        ImportRequest(
+            institution=None,
+            account=None,
+            new_account=None,
+            account_bindings={"chase_1234": "new"},
+            account_metadata={"chase_1234": {"account_name": "Owner's Card"}},
+        ),
         channel="pdf",
-        institution=None,
-        account=None,
-        new_account=None,
-        account_bindings={"chase_1234": "new"},
-        account_metadata={"chase_1234": {"account_name": "Owner's Card"}},
         proposed_sign="negative_is_income",
         prior_sign=prior_sign,
     )
@@ -277,19 +284,20 @@ def test_tabular_sign_recoveries_preserve_confirmation_inputs() -> None:
 
     actions = _sign_recovery_commands(  # type: ignore[reportPrivateUsage]  # testing CLI recovery helper
         "Owner's card.csv",
+        ImportRequest(
+            overrides={"description": "Merchant Name"},
+            save_format=False,
+            account="acct explicit",
+            new_account="Owner's Card",
+            account_bindings={"settled key": "acct existing", "minted card": "new"},
+            account_metadata={
+                "minted card": {
+                    "account_name": "Owner's Card",
+                    "last_four": "1212",
+                }
+            },
+        ),
         channel="tabular",
-        accept=False,
-        mapping={"description": "Merchant Name"},
-        save_format=False,
-        account="acct explicit",
-        new_account="Owner's Card",
-        account_bindings={"settled key": "acct existing", "minted card": "new"},
-        account_metadata={
-            "minted card": {
-                "account_name": "Owner's Card",
-                "last_four": "1212",
-            }
-        },
     )
 
     assert len(actions) == 2
@@ -507,8 +515,7 @@ class TestImportFilesConfirmFlow:
         result = runner.invoke(app, ["files", str(path), "--no-refresh"])
         assert result.exit_code == 1, result.output
         assert isinstance(result.exception, SystemExit), repr(result.exception)
-        assert isinstance(prepared.spy_exception, ImportConfirmationRequiredError)
-        assert prepared.spy_exception.outcome.reason == "unreadable_date"
+        assert prepared.spy_return.confirmation.reason == "unreadable_date"
         assert "--date-format" in result.output
         assert "moneybin import preview" in result.output
         assert "Traceback" not in result.output
@@ -603,6 +610,9 @@ class TestImportFilesConfirmFlow:
             "moneybin.services.inbox_service.InboxService.for_active_profile_no_db",
             return_value=MagicMock(),
         )
+        from moneybin.extractors.tabular import readers
+
+        read = mocker.spy(readers, "read_file")
         observed: list[str] = []
 
         def choose(*args: Any, **kwargs: Any) -> str:
@@ -635,6 +645,8 @@ class TestImportFilesConfirmFlow:
         assert observed == (
             [] if saved_excel_format else ["mapping review", "import confirmation"]
         )
+        # Once to detect the layout, once to replay the reviewed plan.
+        assert read.call_count <= 2
         assert db.conn.execute(
             "SELECT description FROM raw.tabular_transactions"
         ).fetchall() == [("Selected row",)]
@@ -656,7 +668,7 @@ class TestImportFilesConfirmFlow:
         result = runner.invoke(app, ["files", str(path), "--no-refresh"])
         assert result.exit_code == 0, result.output
         snapshot.assert_not_called()
-        assert "source_bytes" not in mock_import_file.call_args.kwargs
+        assert mock_import_file.call_args.kwargs["source_bytes"] is None
 
     @pytest.mark.parametrize(
         "scenario", ["ofx_dat", "unsupported", "missing", "permission"]
@@ -696,7 +708,7 @@ class TestImportFilesConfirmFlow:
         elif scenario == "unsupported":
             assert "Unsupported file type" in result.output
         elif scenario == "missing":
-            assert "File not found" in caplog.text
+            assert "File not found" in result.output
         else:
             assert "denied" in result.output or "Permission" in result.output
 
@@ -1004,10 +1016,7 @@ class TestImportFilesConfirmFlow:
 
             fmt = next(iter(formats.values()))
             replay = ImportService(db).import_file(
-                path,
-                format_name=fmt.name,
-                refresh=False,
-                force=True,
+                path, ImportRequest(format_name=fmt.name, force=True), refresh=False
             )
             assert (
                 replay.field_mapping is not None
@@ -1226,7 +1235,7 @@ class TestImportFilesConfirmFlow:
             assert "memo" not in fmt.field_mapping
         assert "State" in fmt.header_signature
         rows = db.conn.execute(
-            "SELECT account_id, status FROM raw.tabular_transactions"
+            "SELECT source_account_key, status FROM raw.tabular_transactions"
         ).fetchall()
         assert len(rows) == 1
         assert rows[0][1] == ("WA" if restored else None)
@@ -1237,7 +1246,9 @@ class TestImportFilesConfirmFlow:
         ).fetchone()
         assert linked is not None
         replay = ImportService(db).import_file(
-            path, format_name=fmt.name, account=linked[0], refresh=False, force=True
+            path,
+            ImportRequest(format_name=fmt.name, account=linked[0], force=True),
+            refresh=False,
         )
         assert replay.field_mapping is not None
         assert ("status" in replay.field_mapping) is restored
@@ -1378,7 +1389,7 @@ class TestImportFilesConfirmFlow:
         )
         assert result.exit_code == 1, result.output
         assert mock_import_file.call_count == 1
-        assert mock_import_file.call_args.kwargs["overrides"] == overrides
+        assert sent_options(mock_import_file.call_args)["overrides"] == overrides
         assert "Accept proposed mapping" not in result.output
 
     @pytest.mark.parametrize(
@@ -1499,18 +1510,19 @@ class TestImportFilesConfirmFlow:
         if scenario == "exact_whitespace":
             expected_mapping["memo"] = "Memo"
 
-        def import_file(**kwargs: Any) -> ImportResult:
+        def import_file(
+            _path: Path, request: ImportRequest, **kwargs: Any
+        ) -> ImportResult:
             plan = kwargs.get("reviewed_plan")
             if plan is not None:
-                assert kwargs["overrides"] is None
+                assert request.overrides is None
                 assert kwargs["source_bytes"] == csv_file.read_bytes()
                 resolved = Resolved(plan.field_mapping, None, False)
             else:
                 resolved = None
-            overrides = kwargs["overrides"]
+            overrides = request.overrides
             if resolved is None:
-                assert isinstance(overrides, dict)
-                overrides = cast(dict[str, str], overrides)
+                assert overrides is not None
                 detected = map_columns(frame, overrides=overrides)
                 proposed = ProposedMapping(
                     detected.field_mapping,
@@ -1538,7 +1550,7 @@ class TestImportFilesConfirmFlow:
             assert isinstance(resolved, Resolved)
             assert plan is not None
             assert plan.field_mapping["description"] == selected_source
-            assert kwargs["save_format"] is True
+            assert request.save_format is True
             assert resolved.field_mapping == expected_mapping
             assert len(set(resolved.field_mapping.values())) == len(
                 resolved.field_mapping
@@ -1583,7 +1595,9 @@ class TestImportFilesConfirmFlow:
         )
         assert result.exit_code == 0, result.output
         if scenario == "claimed_source":
-            assert preparation.call_args.kwargs["omitted_fields"] == frozenset({"memo"})
+            assert sent_options(preparation.call_args)["omitted_fields"] == frozenset({
+                "memo"
+            })
         assert mock_import_file.call_count == 2
 
     @pytest.mark.parametrize(
@@ -1626,18 +1640,19 @@ class TestImportFilesConfirmFlow:
         })
         refusals: list[ConfirmationRequired] = []
 
-        def import_file(**kwargs: Any) -> ImportResult:
+        def import_file(
+            _path: Path, request: ImportRequest, **kwargs: Any
+        ) -> ImportResult:
             plan = kwargs.get("reviewed_plan")
             if plan is not None:
-                assert kwargs["overrides"] is None
+                assert request.overrides is None
                 assert kwargs["source_bytes"] == csv_file.read_bytes()
                 resolved = Resolved(plan.field_mapping, None, False)
             else:
                 resolved = None
-            overrides = kwargs["overrides"]
+            overrides = request.overrides
             if resolved is None:
-                assert isinstance(overrides, dict)
-                overrides = cast(dict[str, str], overrides)
+                assert overrides is not None
                 detected = map_columns(frame, overrides=overrides)
                 proposed = ProposedMapping(
                     detected.field_mapping,
@@ -2144,7 +2159,7 @@ class TestImportFilesConfirmFlow:
         result = runner.invoke(app, ["files", str(csv_file), *flags])
         assert result.exit_code == 0, result.output
         assert mock_import_file.call_args.kwargs["refresh"] is refresh
-        assert mock_import_file.call_args.kwargs["force"] is force
+        assert sent_options(mock_import_file.call_args)["force"] is force
 
     def test_yes_skips_the_interactive_mapping_review(
         self,
@@ -2229,7 +2244,7 @@ class TestImportFilesConfirmFlow:
         result = runner.invoke(app, ["files", str(csv_file)])
         assert result.exit_code == 0, result.output
         assert mock_import_file.call_count == 2
-        kwargs = mock_import_file.call_args.kwargs
+        kwargs = sent_options(mock_import_file.call_args)
         assert kwargs["confirm"] is True
         assert kwargs["overrides"] is None
         assert kwargs["source_bytes"] == csv_file.read_bytes()
@@ -2329,7 +2344,7 @@ class TestImportFilesConfirmFlow:
         result = runner.invoke(app, ["files", str(csv_file), "--confirm"])
 
         assert result.exit_code == 0
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["confirm"] is True
 
     def test_batch_receipt_keeps_confirmation_work_visible_and_nonzero(
@@ -2568,7 +2583,7 @@ class TestImportFilesConfirmFlow:
         result = runner.invoke(app, ["files", str(csv_file), "--new-account", "Chase"])
 
         assert result.exit_code == 0
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["confirm"] is False
 
     def test_account_name_on_ofx_is_refused_through_the_real_service_guard(
@@ -2612,7 +2627,7 @@ class TestImportFilesConfirmFlow:
         )
 
         assert result.exit_code == 0
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["overrides"] == {"description": "Memo"}
 
     def test_mapping_flag_multiple_overrides(
@@ -2638,7 +2653,7 @@ class TestImportFilesConfirmFlow:
         )
 
         assert result.exit_code == 0
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["overrides"] == {"description": "Memo", "date": "Date"}
 
     def test_existing_override_flag_still_works(
@@ -2657,7 +2672,7 @@ class TestImportFilesConfirmFlow:
         )
 
         assert result.exit_code == 0
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["overrides"] == {"description": "Memo"}
 
     def test_account_confirmation_envelope_carries_proposals_on_files(
@@ -3409,7 +3424,7 @@ class TestImportFilesConfirmFlow:
         rerun = runner.invoke(app, argv[1:])
 
         assert rerun.exit_code == 0, f"{channel}: {rerun.output}"
-        assert gated.call_args.kwargs["account_bindings"] == {"@0": "new"}
+        assert sent_options(gated.call_args)["account_bindings"] == {"@0": "new"}
 
     def test_the_account_recovery_carries_the_institution_it_was_given(
         self,
@@ -3466,10 +3481,10 @@ class TestImportFilesConfirmFlow:
         rerun = runner.invoke(app, argv[1:])
 
         assert rerun.exit_code == 0, rerun.output
-        assert gated.call_args.kwargs["institution"] == "chase"
+        assert sent_options(gated.call_args)["institution"] == "chase"
         # The printed command answers by ref, and the ref reaches the service
         # intact — the round trip is what proves the safe key is also usable.
-        assert gated.call_args.kwargs["account_bindings"] == {"@0": "new"}
+        assert sent_options(gated.call_args)["account_bindings"] == {"@0": "new"}
 
     def test_account_confirmation_tty_renders_proposals(
         self,
@@ -4272,7 +4287,7 @@ class TestImportFilesConfirmFlow:
         result = runner.invoke(app, ["files", str(csv_file), "--confirm"])
 
         assert result.exit_code == 0
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs.get("actor_kind") == "human"
 
     def test_confirm_sign_flag_is_forwarded_with_confirm(
@@ -4291,7 +4306,7 @@ class TestImportFilesConfirmFlow:
         )
 
         assert result.exit_code == 0
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["confirm"] is True
         assert call_kwargs["human_sign_confirmation"] is True
 
@@ -4349,7 +4364,7 @@ class TestImportConfirmCommand:
         result = runner.invoke(app, ["confirm", str(csv_file), "--accept"])
 
         assert result.exit_code == 0
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["confirm"] is True
         assert call_kwargs.get("actor_kind") == "human"
 
@@ -4387,7 +4402,7 @@ class TestImportConfirmCommand:
         )
 
         assert result.exit_code == 0, result.output
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["format_name"] == "chase_credit"
         assert call_kwargs["date_format"] == "%Y%m%d"
         assert call_kwargs["number_format"] == "european"
@@ -4439,7 +4454,7 @@ class TestImportConfirmCommand:
 
         assert result.exit_code == 0, result.output
         assert choose.call_args.kwargs["flag"] == "--account-binding"
-        assert mock_import_file.call_args_list[1].kwargs["account_bindings"] == {
+        assert sent_options(mock_import_file.call_args_list[1])["account_bindings"] == {
             "@0": "cand87654321"
         }
 
@@ -4464,7 +4479,9 @@ class TestImportConfirmCommand:
             ],
         )
         assert explicit.exit_code == 0, explicit.output
-        explicit_arguments: dict[str, Any] = dict(mock_import_file.call_args.kwargs)
+        explicit_arguments: dict[str, Any] = dict(
+            sent_options(mock_import_file.call_args)
+        )
 
         outcome = ConfirmationRequired(
             channel="tabular",
@@ -4500,7 +4517,7 @@ class TestImportConfirmCommand:
         prompted = runner.invoke(app, ["confirm", str(csv_file), "--accept"])
 
         assert prompted.exit_code == 0, prompted.output
-        assert mock_import_file.call_args_list[1].kwargs == explicit_arguments
+        assert sent_options(mock_import_file.call_args_list[1]) == explicit_arguments
 
     def test_confirm_json_account_gate_never_prompts(
         self,
@@ -4746,7 +4763,7 @@ class TestImportConfirmCommand:
         )
 
         assert result.exit_code == 0
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["overrides"] == {"description": "Memo"}
 
     def test_confirm_sign_is_distinct_from_mapping_accept(
@@ -4764,7 +4781,7 @@ class TestImportConfirmCommand:
         )
 
         assert result.exit_code == 0
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["confirm"] is True
         assert call_kwargs["human_sign_confirmation"] is True
 
@@ -4783,19 +4800,20 @@ class TestImportConfirmCommand:
         csv_file.write_text("Date,Amount,Memo\n2025-01-01,50.00,Coffee\n")
         actions = _sign_recovery_commands(  # type: ignore[reportPrivateUsage]  # testing CLI recovery helper
             str(csv_file),
+            ImportRequest(
+                overrides={"description": "Merchant Name"},
+                save_format=False,
+                account="acct explicit",
+                new_account="Owner's Card",
+                account_bindings={"settled key": "acct existing", "minted card": "new"},
+                account_metadata={
+                    "minted card": {
+                        "account_name": "Owner's Card",
+                        "last_four": "1212",
+                    }
+                },
+            ),
             channel="tabular",
-            accept=False,
-            mapping={"description": "Merchant Name"},
-            save_format=False,
-            account="acct explicit",
-            new_account="Owner's Card",
-            account_bindings={"settled key": "acct existing", "minted card": "new"},
-            account_metadata={
-                "minted card": {
-                    "account_name": "Owner's Card",
-                    "last_four": "1212",
-                }
-            },
         )
 
         for index, expected_sign in (
@@ -4807,7 +4825,7 @@ class TestImportConfirmCommand:
             result = runner.invoke(app, tokens[2:])
 
             assert result.exit_code == 0, result.output
-            call_kwargs = mock_import_file.call_args.kwargs
+            call_kwargs = sent_options(mock_import_file.call_args)
             assert call_kwargs["confirm"] is False
             assert call_kwargs["overrides"] == {"description": "Merchant Name"}
             assert call_kwargs["save_format"] is False
@@ -4827,7 +4845,7 @@ class TestImportConfirmCommand:
             if index == 0:
                 assert call_kwargs["human_sign_confirmation"] is True
             else:
-                assert "human_sign_confirmation" not in call_kwargs
+                assert call_kwargs["human_sign_confirmation"] is False
             mock_import_file.reset_mock()
 
     def test_confirm_sign_and_explicit_sign_are_mutually_exclusive(
@@ -4973,7 +4991,7 @@ class TestImportConfirmCommand:
         )
 
         assert result.exit_code == 0
-        assert apply.call_args.kwargs["confirm"] is True
+        assert sent_options(apply.call_args)["confirm"] is True
         assert apply.call_args.args[1] == {
             "recipe": {},
             "rows": [],
@@ -5035,7 +5053,7 @@ class TestImportConfirmCommand:
         result = runner.invoke(app, ["confirm", str(csv_file), "--accept", *flags])
         assert result.exit_code == 0, result.output
         assert mock_import_file.call_args.kwargs["refresh"] is refresh
-        assert mock_import_file.call_args.kwargs["force"] is force
+        assert sent_options(mock_import_file.call_args)["force"] is force
 
     def test_confirm_json_reports_the_refresh_it_ran(
         self, mock_db: MagicMock, mock_import_file: MagicMock, tmp_path: Path
@@ -5227,6 +5245,7 @@ class TestImportConfirmCommand:
             and "2" in result.stdout
             and "True" in result.stdout
         )
+        assert "needs_help, 0 transactions" in result.stdout
         apply.assert_called_once()
 
     def test_bridge_response_can_answer_the_account_gate_it_raises(
@@ -5277,7 +5296,7 @@ class TestImportConfirmCommand:
         )
 
         assert result.exit_code == 0, result.output
-        assert apply.call_args.kwargs["account_bindings"] == {"@0": "new"}
+        assert sent_options(apply.call_args)["account_bindings"] == {"@0": "new"}
 
     def test_bridge_account_gate_recovery_keeps_the_bridge_response(
         self, mock_db: MagicMock, mocker: Any, tmp_path: Path
@@ -5434,7 +5453,7 @@ class TestImportConfirmCommand:
         result = runner.invoke(app, ["confirm", str(ofx_file), "--accept"], input="\n")
 
         assert "Name for the new account [Example Checking]" in result.output
-        retried = service.call_args_list[1].kwargs
+        retried = sent_options(service.call_args_list[1])
         assert retried["account_bindings"] == {"@0": "new"}
         assert retried["account_metadata"] == {
             "@0": {"account_name": "Example Checking"}
@@ -5493,7 +5512,7 @@ class TestImportConfirmCommand:
         )
 
         assert "Another account in this file was given that name" in result.output
-        assert service.call_args_list[1].kwargs["account_metadata"] == {
+        assert sent_options(service.call_args_list[1])["account_metadata"] == {
             "@0": {"account_name": "Example Checking"},
             "@1": {"account_name": "Example Savings"},
         }
@@ -5550,7 +5569,7 @@ class TestImportConfirmCommand:
         )
 
         assert result.exit_code == 0, result.output
-        assert imported.call_args.kwargs["institution"] == "chase"
+        assert sent_options(imported.call_args)["institution"] == "chase"
 
     def test_bridge_response_refuses_the_institution_override(
         self, tmp_path: Path
@@ -5620,7 +5639,7 @@ class TestImportConfirmCommand:
         )
 
         assert result.exit_code == 0
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["save_format"] is False
 
     def test_confirm_json_output(
@@ -5668,7 +5687,7 @@ class TestImportConfirmCommand:
         )
 
         assert result.exit_code == 0
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["overrides"] == {"description": "Memo"}
         assert call_kwargs["confirm"] is True
 
@@ -5696,7 +5715,7 @@ class TestImportConfirmCommand:
         )
 
         assert result.exit_code == 0
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["account_bindings"] == {
             "wf-checking": "acct123456",
             "wf-savings": "new",
@@ -5725,7 +5744,9 @@ class TestImportConfirmCommand:
         )
 
         assert result.exit_code == 0
-        assert mock_import_file.call_args.kwargs["account_bindings"] == {"@0": "new"}
+        assert sent_options(mock_import_file.call_args)["account_bindings"] == {
+            "@0": "new"
+        }
 
     def test_account_meta_parsed_into_nested_map(
         self,
@@ -5753,7 +5774,7 @@ class TestImportConfirmCommand:
         )
 
         assert result.exit_code == 0
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["account_metadata"] == {
             "wf-checking": {"account_name": "WF Checking", "last_four": "1212"}
         }
@@ -6020,6 +6041,7 @@ class TestSignRecoveryDirection:
 
         return _sign_recovery_commands(  # type: ignore[reportPrivateUsage]  # testing CLI recovery helper
             "statement.pdf",
+            ImportRequest(),
             channel="pdf",
             **kwargs,  # type: ignore[arg-type]
         )

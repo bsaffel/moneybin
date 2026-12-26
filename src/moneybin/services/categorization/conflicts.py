@@ -492,13 +492,8 @@ class RuleConflictsService:
                     code=error_codes.MUTATION_INVALID_INPUT,
                 )
 
-        self._db.begin()
-        try:
+        with self._db.transaction():
             results = [self._apply_one(decision, actor=actor) for decision in decisions]
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
         for result in results:
             RULE_CONFLICT_RESOLVED_TOTAL.labels(resolution=result.resolution).inc()
         RuleConflictsRepo(self._db).refresh_pending_gauge()

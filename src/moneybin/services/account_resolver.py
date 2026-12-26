@@ -29,7 +29,6 @@ from moneybin.extractors.tabular.account_matching import AccountMatch, match_acc
 from moneybin.metrics.observations import MetricObservations, record_observation
 from moneybin.metrics.registry import (
     ACCOUNT_LINK_CONFIDENCE,
-    ACCOUNT_LINK_REVIEW_PENDING,
 )
 from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisionsRepo
 from moneybin.repositories.account_links_repo import AccountLinksRepo
@@ -42,7 +41,6 @@ from moneybin.services.account_resolution_types import (
 )
 from moneybin.services.ledger_overlap import fetch_ledger_spans, probe_ledger_overlap
 from moneybin.tables import (
-    ACCOUNT_LINK_DECISIONS,
     ACCOUNT_LINKS,
     ACCOUNT_NAMES,
     DIM_ACCOUNTS,
@@ -61,42 +59,6 @@ def new_account_id() -> str:
     while (account_id := uuid.uuid4().hex[:12]).isdigit():
         pass
     return account_id
-
-
-def refresh_account_link_pending_gauge(db: Database) -> None:
-    """Set ACCOUNT_LINK_REVIEW_PENDING from the live review-queue depth.
-
-    Called at the two sites that change the count: the resolver's candidate
-    pass (adds proposals) and ``AccountLinksService.set`` (accept/reject clears
-    them). Keeps the gauge honest in both directions rather than only counting
-    up. Counts DISTINCT provisional accounts — the review *unit* is the
-    provisional, not the raw decision row — so the gauge matches
-    ``AccountLinksService.count_pending`` and the queue users actually see.
-
-    Best-effort by construction. Two of its callers refresh this gauge in the
-    post-commit tail of an accepted merge, immediately before the rematch that
-    keeps that merge's newly co-resident duplicates from going unproposed
-    (``AccountLinksService.set`` and, on the batched path,
-    ``record_committed_outer_decisions``). Propagating a metrics failure there
-    would skip the rematch while the accept stayed committed — and an accepted
-    decision is refused on a retry, so the duplicates would wait for an
-    unrelated refresh with nothing reporting it. A stale gauge is the far
-    cheaper loss, so the gauge is what gives way.
-    """
-    try:
-        row = db.execute(
-            f"SELECT COUNT(DISTINCT provisional_account_id) "  # TableRef constant, no user input
-            f"FROM {ACCOUNT_LINK_DECISIONS.full_name} "
-            "WHERE status = 'pending' AND reversed_at IS NULL"
-        ).fetchone()
-        ACCOUNT_LINK_REVIEW_PENDING.set(int(row[0]) if row else 0)
-    except Exception as exc:  # telemetry must not abort its caller's tail
-        # Type, not message: this query names the profile database, so a DuckDB
-        # connection or encryption error can carry that path into the durable
-        # log.
-        logger.warning(
-            f"Could not refresh the account-link pending gauge: {type(exc).__name__}"
-        )
 
 
 def fetch_account_name(db: Database, account_id: str) -> str:
@@ -302,16 +264,8 @@ class AccountResolver:
         composes succeed today, proving no enclosing transaction), so the
         composed writes pass in_outer_txn=True to join this one.
         """
-        if in_outer_txn:
+        with self._db.transaction(join=in_outer_txn):
             return self._run_ladder(src)
-        self._db.begin()
-        try:
-            result = self._run_ladder(src)
-        except BaseException:
-            self._db.rollback()
-            raise
-        self._db.commit()
-        return result
 
     def _name_new_account(self, src: SourceAccount, account_id: str) -> str:
         """Store the account's first name, in the transaction that mints it."""
@@ -424,11 +378,9 @@ class AccountResolver:
             )
             pending_ids.append(decision_id)
         if self._observations is not None:
-            self._observations.callback(
-                lambda: refresh_account_link_pending_gauge(self._db)
-            )
+            self._observations.callback(self._decisions.refresh_pending_gauge)
         elif self._emit_metrics:
-            refresh_account_link_pending_gauge(self._db)
+            self._decisions.refresh_pending_gauge()
         return ResolvedAccount(
             account_id=account_id,
             is_new=True,
@@ -1273,7 +1225,7 @@ class AccountResolver:
                  AND links.ref_kind = 'source_native'
                  AND links.source_type = a.source_type
                  AND links.source_origin = a.source_origin
-                 AND links.ref_value = a.account_id
+                 AND links.ref_value = a.source_account_key
             )
             SELECT DISTINCT other.account_id
             FROM delivered AS own
@@ -1343,7 +1295,7 @@ class AccountResolver:
                 "ON link.status = 'accepted' AND link.ref_kind = 'source_native' "
                 "AND link.source_type = raw.source_type "
                 "AND link.source_origin = raw.source_origin "
-                "AND link.ref_value = raw.account_id "
+                "AND link.ref_value = raw.source_account_key "
                 "WHERE raw.source_type = 'pdf' AND link.account_id != ?",
                 [exclude_account_id],
             ).fetchall()
@@ -1409,7 +1361,7 @@ class AccountResolver:
             identifier_refs = {
                 (str(row[0]), str(row[1]))
                 for row in self._db.execute(
-                    f"SELECT DISTINCT source_origin, account_id, "  # TableRef only
+                    f"SELECT DISTINCT source_origin, source_account_key, "  # TableRef only
                     f"account_number_masked FROM {TABULAR_ACCOUNTS.full_name} "
                     "WHERE source_type = 'pdf' AND account_number_masked IS NOT NULL"
                 ).fetchall()
@@ -1422,7 +1374,7 @@ class AccountResolver:
             alias_refs = {
                 (str(row[0]), str(row[1]))
                 for row in self._db.execute(
-                    f"SELECT DISTINCT source_origin, account_id "  # TableRef only
+                    f"SELECT DISTINCT source_origin, source_account_key "  # TableRef only
                     f"FROM {TABULAR_ACCOUNTS.full_name} "
                     "WHERE source_type = 'pdf' AND account_number_masked IS NULL"
                 ).fetchall()
@@ -1449,7 +1401,7 @@ class AccountResolver:
                     {
                         (str(row[0]), str(row[1]))
                         for row in self._db.execute(
-                            f"SELECT DISTINCT source_origin, account_id "  # TableRef + parameterized source path
+                            f"SELECT DISTINCT source_origin, source_account_key "  # TableRef + parameterized source path
                             f"FROM {TABULAR_TRANSACTIONS.full_name} "
                             "WHERE source_type = 'pdf' AND source_file = ?",
                             [src.source_file],

@@ -857,7 +857,7 @@ def normalize_excel_date_columns_after_mapping(
     This is the ONLY function that ever mutates the frame that gets
     imported or shown as a post-render sample. Every one of the three
     ``read_file`` callers (``import_service.py``'s ``_import_tabular``, the
-    MCP ``import_preview_coarse`` tool, the CLI ``import preview`` command)
+    MCP ``import_preview`` tool, the CLI ``import preview`` command)
     calls this once column mapping and the effective date format are both
     fully resolved — never before. Because the real frame was never touched
     by ``normalize_excel_date_columns_for_detection`` (which only ever
@@ -955,6 +955,10 @@ def _fastexcel_sample_rows(
     rather than materializing the whole sheet and slicing afterward — the
     only difference between the two callers is what they pass for ``n``.
 
+    Blank rows are kept, leading ones included, because callers use a row's
+    position as the sheet's own row index: polars drops blank rows by default,
+    and calamine starts at the first used row unless ``skip_rows`` is explicit.
+
     Lets ``fastexcel.FastExcelError`` propagate uncaught: each caller wraps
     its own call in the same ``except``, so the real read further down
     still gets the chance to raise the actual, clean error rather than this
@@ -981,7 +985,9 @@ def _fastexcel_sample_rows(
         sheet_name=sheet_name,
         has_header=False,
         infer_schema_length=0,
-        read_options={"header_row": None, "n_rows": n},
+        drop_empty_rows=False,
+        drop_empty_cols=False,
+        read_options={"header_row": None, "skip_rows": 0, "n_rows": n},
     )
     return [
         [_fastexcel_probe_cell_text(v) if v is not None else "" for v in row]

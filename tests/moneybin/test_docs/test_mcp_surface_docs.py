@@ -207,7 +207,7 @@ HISTORICAL_RESOURCE_URIS = frozenset(
     str(uri) for uri in HISTORICAL_SURFACE["resource_uris"]
 )
 REGISTERED_RESOURCE_URIS = frozenset(
-    re.findall(r'@mcp\.resource\("([^"]+)"\)', RESOURCES.read_text())
+    re.findall(r'(?:@mcp|server)\.resource\("([^"]+)"\)', RESOURCES.read_text())
 )
 
 

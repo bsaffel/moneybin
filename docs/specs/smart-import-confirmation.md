@@ -121,8 +121,9 @@ first, implementing this shared shape rather than a PDF-only one.
    (subject to the replay/validation guard, Requirement 9).
 7. **`import_confirm` is the confirm step.** It consumes an unchanged
    `preview_id` and accepts only the staged-preview inputs: `account_bindings`,
-   `account_id`, `account_metadata`, `account_name`, `bridge_response`,
-   `confirmation_token`, `approved_sign_convention`, and `save_format`. It validates, saves the format when
+   `account`, `account_metadata`, `new_account`, `bridge_response`,
+   `confirmation_token`, `approved_sign_convention`, `force`, `refresh`, and
+   `save_format`. It validates, saves the format when
    requested, and loads. The CLI additionally accepts an explicit human-owned
    tabular `--sign` override. `--confirm-sign` approves the inferred
    `negative_is_income` inversion; `--sign negative_is_expense` rejects that
@@ -287,6 +288,20 @@ flowchart TD
   with `account_bindings`, keyed by each proposal's `proposal_ref` (`@0` is the
   file's first source account) or its raw `source_account_key` — one vocabulary
   across all three channels, and the ref is the half that survives MCP masking.
+  For multiple files, MCP `import_files` accepts `account_bindings_by_path`,
+  a map from each pending file's path to its own `proposal_ref` answers.
+  Before any import it rejects mixing the path map with `account_bindings`
+  or `account_metadata`, unknown paths, duplicate resolved paths and aliases.
+  Only the path selects a file. Each
+  file resolves its answers independently, including when two proposals
+  share the same last four digits or position. A batch reference must name
+  a position in that file, even if a raw source key has the same spelling.
+  An accepted native link remains in effect on a `"new"` answer.
+  A missing answer leaves the usual gate in
+  place and an invalid target fails that file. One refresh follows the
+  batch when enabled and needed. Sign approval and PDF disclosure remain
+  separate decisions.
+
   `gsheet` is absent from that list deliberately: it
   runs no account resolution at all, so its `Channel` value carries only the
   column-mapping facet. The column-mapping and account-binding facets ride

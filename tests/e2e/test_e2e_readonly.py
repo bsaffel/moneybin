@@ -130,6 +130,20 @@ class TestNoDBCommands:
         assert "Missing argument" in result.stderr
         assert "Welcome to MoneyBin" not in result.output
 
+    def test_json_usage_error_skips_wizard(self, tmp_path: Path) -> None:
+        """A failed command prints its one JSON document and nothing after it."""
+        result = run_cli(
+            *("transactions", "list", "--from", "2026-99-01", "-o", "json"),
+            env={"MONEYBIN_HOME": str(tmp_path)},
+        )
+        assert result.exit_code == 2, result.output
+        assert json.loads(result.stdout)["status"] == "error"
+        assert "Welcome to MoneyBin" not in result.output
+
+    def test_first_run_without_an_error_starts_the_wizard(self, tmp_path: Path) -> None:
+        result = run_cli("transactions", "list", env={"MONEYBIN_HOME": str(tmp_path)})
+        assert "Welcome to MoneyBin" in result.output
+
     def test_mcp_list_prompts(self) -> None:
         result = run_cli("mcp", "list-prompts")
         result.assert_success()
@@ -262,6 +276,21 @@ class TestStubCommands:
             f"stub {cmd} exited {result.exit_code}\noutput: {result.output}"
         )
         assert "not yet implemented" in result.output.lower()
+
+
+@pytest.mark.parametrize("operation", ["setup", "recover"])
+def test_sync_key_changes_refuse_noninteractive_before_effects(
+    operation: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A captured terminal cannot construct secret-changing key services."""
+    from moneybin.cli.commands import sync
+
+    def forbidden() -> None:
+        pytest.fail("noninteractive key command constructed a service")
+
+    monkeypatch.setattr(sync, "_build_sync_key_service", forbidden, raising=False)
+    result = _runner.invoke(app, ["sync", "key", operation])
+    assert result.exit_code == 1
 
 
 # ---------------------------------------------------------------------------

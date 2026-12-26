@@ -498,7 +498,9 @@ async def test_human_thinking_time_does_not_count_against_the_tool_cap(
             broker=ConfirmationBroker(ttl_seconds=300),
         )
         return ResponseEnvelope(
-            summary=SummaryMeta(total_count=0, returned_count=0), data=[]
+            summary=SummaryMeta(total_count=0, returned_count=0),
+            data=[],
+            classes_returned=["aggregate"],
         )
 
     result = await merge_tool()
@@ -544,7 +546,9 @@ async def test_the_cap_resumes_after_the_human_answers(
         )
         await asyncio.sleep(0.5)  # machine work, past the 0.3s cap on its own
         return ResponseEnvelope(
-            summary=SummaryMeta(total_count=0, returned_count=0), data=[]
+            summary=SummaryMeta(total_count=0, returned_count=0),
+            data=[],
+            classes_returned=["aggregate"],
         )
 
     result = await merge_tool()

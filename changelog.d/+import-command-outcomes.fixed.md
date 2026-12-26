@@ -1,0 +1,1 @@
+`import files`, `preview` and `confirm` (CLI and MCP) report an outcome with `row_count` and `row_kind`; a CSV, Excel or OFX file with no transactions is no longer reported as imported, and a result that is `needs_help` or `unsupported` exits 1. Unsupported file types now return `unsupported_file_type`, and `import preview --output json` works for tabular files.

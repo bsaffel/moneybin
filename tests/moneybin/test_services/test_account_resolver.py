@@ -441,7 +441,7 @@ def _seed_raw_pdf_account(
     )
     db.execute(
         "INSERT INTO raw.tabular_accounts "
-        "(account_id, account_name, account_number_masked, institution_name, "
+        "(source_account_key, account_name, account_number_masked, institution_name, "
         "source_file, source_type, source_origin, import_id) "
         "VALUES (?, 'Prior PDF account', ?, ?, '/prior.pdf', 'pdf', "
         "'document', 'prior_import')",
@@ -460,7 +460,7 @@ def _seed_legacy_pdf_identifier_evidence(
     """Seed raw metadata proving a pre-document PDF key came from an identifier."""
     db.execute(
         "INSERT INTO raw.tabular_accounts "
-        "(account_id, account_name, account_number_masked, institution_name, "
+        "(source_account_key, account_name, account_number_masked, institution_name, "
         "source_file, source_type, source_origin, import_id) "
         "VALUES (?, 'Legacy PDF account', ?, ?, '/legacy.pdf', 'pdf', ?, "
         "'legacy_import')",
@@ -1993,7 +1993,7 @@ def test_legacy_pdf_candidate_survives_issuer_detector_change(db: Database) -> N
     )
     db.execute(
         "INSERT INTO raw.tabular_transactions "
-        "(transaction_id, account_id, transaction_date, amount, source_file, "
+        "(transaction_id, source_account_key, transaction_date, amount, source_file, "
         "source_type, source_origin, import_id, row_number) VALUES "
         "('pdf_legacy', 'unknown_1234', '2024-01-01', 1, "
         "'/statements/chase.pdf', 'pdf', 'unknown', 'legacy_import', 1)"
@@ -2844,7 +2844,7 @@ def _seed_plaid_account(
 ) -> None:
     """One Plaid account as its last pull left it, linked and published in core."""
     db.execute(
-        "INSERT INTO raw.plaid_accounts (account_id, institution_name, name, mask, "
+        "INSERT INTO raw.plaid_accounts (source_account_key, institution_name, name, mask, "
         "source_file, source_origin) VALUES (?, 'Chase', ?, ?, ?, ?)",
         [f"plaid_{account_id}", name, last_four, f"sync_{pull}", connection],
     )

@@ -41,7 +41,6 @@ from moneybin.mcp.confirmation import (
 )
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.direct_input import require_no_pending_input
-from moneybin.privacy.classified_envelope import build_classified_envelope
 from moneybin.privacy.payloads.accounts import LinkHistoryRow, LinkPendingGroup
 from moneybin.privacy.payloads.categorize import (
     AutoAcceptPayload,
@@ -50,7 +49,6 @@ from moneybin.privacy.payloads.categorize import (
 )
 from moneybin.privacy.payloads.investments import (
     SecurityLinkHistoryRow,
-    SecurityLinkPendingGroup,
 )
 from moneybin.privacy.payloads.merchants import (
     MerchantLinkHistoryRow,
@@ -108,9 +106,10 @@ from moneybin.privacy.payloads.reviews import (
     SourceCategoryPendingDetails,
     SourceCategoryReviewRow,
 )
+from moneybin.privacy.redaction import redact_typed
 from moneybin.privacy.sensitivity import Sensitivity
 from moneybin.privacy.taxonomy import Tier
-from moneybin.protocol.envelope import UNSET, ResponseEnvelope, Unset, build_envelope
+from moneybin.protocol.envelope import UNSET, ResponseEnvelope, build_envelope
 from moneybin.protocol.pagination import (
     InvalidKeysetCursorError,
     KeysetPosition,
@@ -119,8 +118,8 @@ from moneybin.protocol.pagination import (
     canonical_iso_date,
     canonical_iso_timestamp,
     canonicalize_keyset_element,
-    decode_keyset_cursor,
     paginate_keyset,
+    read_cursor,
     reject_inverted_keyset,
     validate_keyset_shape,
 )
@@ -189,24 +188,24 @@ def _review_position(
     status: ReviewStatus,
 ) -> KeysetPosition | None:
     """Decode a keyset cursor and reject cross-queue or cross-status reuse."""
-    if cursor is None:
-        return None
     order = _review_order(kind, status)
-    try:
-        position = decode_keyset_cursor(
-            cursor,
-            namespace="reviews",
-            scope=_review_scope(kind, status),
-        )
+
+    def check(position: KeysetPosition) -> KeysetPosition:
         validate_keyset_shape(position, key_types=order.types)
         canonical = _canonical_review_position(position, order.leading)
         reject_inverted_keyset(canonical, order.directions)
-    except ValueError as exc:
-        raise UserError(
+        return canonical
+
+    return read_cursor(
+        cursor,
+        namespace="reviews",
+        scope=_review_scope(kind, status),
+        invalid=UserError(
             "Invalid review pagination cursor. Restart pagination without a cursor.",
             code=error_codes.REVIEW_CURSOR_INVALID,
-        ) from exc
-    return canonical
+        ),
+        check=check,
+    )
 
 
 def _canonical_review_position(
@@ -232,33 +231,6 @@ def _canonical_review_position(
         return value if value == "" else canonicalize(value)
 
     return canonicalize_keyset_element(position, index=0, canonicalize=normalize)
-
-
-def _review_envelope[T](
-    data: T,
-    *,
-    contract_type: type[Any],
-    total_count: int,
-    returned_count: int,
-    next_cursor: str | None = None,
-    actions: list[str] | None = None,
-    degraded: bool = False,
-    degraded_reason: str | None = None,
-    display_currency: str | None | Unset = UNSET,
-) -> ResponseEnvelope[T]:
-    """Build and redact a dynamically classified review envelope."""
-    return build_classified_envelope(
-        data,
-        contract_type=contract_type,
-        total_count=total_count,
-        returned_count=returned_count,
-        next_cursor=next_cursor,
-        actions=actions,
-        degraded=degraded,
-        degraded_reason=degraded_reason,
-        display_currency=display_currency,
-        has_more=next_cursor is not None,
-    )
 
 
 def _unavailable_queue(kind: ReviewQueueKind, exc: Exception) -> QueueUnavailable:
@@ -341,7 +313,7 @@ def _categorization_history_rows(
 ) -> list[CategorizationReviewRow]:
     """Project canonical categorization decisions into history rows."""
     result: list[CategorizationReviewRow] = []
-    for decision in service.list_review_decision_history():
+    for decision in service.review_decisions.history():
         transaction_id = str(decision["transaction_id"])
         category = cast(str | None, decision.get("category"))
         subcategory = cast(str | None, decision.get("subcategory"))
@@ -555,7 +527,7 @@ def _pending_rule_conflict_rows(
 ) -> list[RuleConflictReviewRow]:
     """Project rule conflicts still describing live rule state."""
     rows: list[RuleConflictReviewRow] = []
-    for row in service.list_rule_conflicts():
+    for row in service.conflicts.list_pending():
         existing = _conflict_label(
             str(row["existing_category"]), row["existing_subcategory"]
         )
@@ -598,7 +570,7 @@ def _rule_conflict_history_rows(
 ) -> list[RuleConflictReviewRow]:
     """Project settled rule conflicts."""
     rows: list[RuleConflictReviewRow] = []
-    for row in service.list_rule_conflict_history():
+    for row in service.conflicts.list_history():
         resolution = cast(
             Literal["replace", "reprioritize", "cancel"], row["resolution"]
         )
@@ -740,8 +712,7 @@ def _pending_security_link_rows(
         for row in service.history(limit=None)
     }
     result: list[SecurityLinkReviewRow] = []
-    for group in service.pending():
-        payload = SecurityLinkPendingGroup.from_domain(group)
+    for payload in service.pending():
         if not payload.candidates:
             continue
         decision_id = payload.candidates[0].decision_id
@@ -813,7 +784,7 @@ def _pending_source_category_rows(
                 suggestions=term.suggestions,
             ),
         )
-        for term in service.list_unmapped_source_terms()
+        for term in service.queries.list_unmapped_source_terms()
     ]
 
 
@@ -822,7 +793,7 @@ def _source_category_history_rows(
 ) -> list[SourceCategoryReviewRow]:
     """Project the curated imported-term mappings, mapped and ignored."""
     rows: list[SourceCategoryReviewRow] = []
-    for mapping in service.list_source_term_mappings():
+    for mapping in service.queries.list_source_term_mappings():
         label = _source_term_label(
             mapping.source_type,
             mapping.source_origin,
@@ -1252,7 +1223,7 @@ def _summary_actions() -> list[str]:
 # is a declared contract for documentation and admission review, so it has to
 # name the worst case this tool can actually return, not the common one.
 @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.CRITICAL)
-def reviews_coarse(
+def reviews(
     kind: Literal["summary", ReviewQueueKind] = "summary",
     status: ReviewStatus = "pending",
     limit: Annotated[int, Field(strict=True, ge=1)] = 100,
@@ -1301,9 +1272,8 @@ def reviews_coarse(
         degraded_reason = (
             " ".join(f"{entry.kind}: {entry.reason}" for entry in unavailable) or None
         )
-        return _review_envelope(
-            payload,
-            contract_type=ReviewsSummaryView,
+        return build_envelope(
+            data=payload,
             total_count=len(payload.counts),
             returned_count=len(payload.counts),
             actions=_summary_actions(),
@@ -1324,12 +1294,12 @@ def reviews_coarse(
         position=position,
     )
     payload = complete.model_copy(update={"rows": page})
-    return _review_envelope(
-        payload,
-        contract_type=type(complete),
+    return build_envelope(
+        data=payload,
         total_count=position.total if position is not None else len(rows),
         returned_count=len(page),
         next_cursor=next_cursor,
+        has_more=next_cursor is not None,
         actions=_review_actions(
             kind=queue_kind,
             status=status,
@@ -1344,28 +1314,6 @@ def reviews_coarse(
         )
         if queue_kind == "matches"
         else UNSET,
-    )
-
-
-def register_review_coarse_reads(mcp: FastMCP) -> None:
-    """Register the standard normalized review read."""
-    register(
-        mcp,
-        reviews_coarse,
-        "reviews",
-        "Return exact review counts or one normalized pending/history queue "
-        "with deterministic cursor pagination. kind='matches' pending rows hold "
-        "both transactions (account, date, amount, description; negative = "
-        "expense). kind='rule_conflicts' holds "
-        "categorization rules refused because an active rule already matches "
-        "the same transactions under a different category; each row names the "
-        "rule deciding today and the category the refused rule wanted. "
-        "kind='source_categories' holds category terms imported files carry: "
-        "pending terms have no mapping yet, history holds mapped and ignored "
-        "terms; resolve either with taxonomy_set kind='source_category'. "
-        "kind='account_names' holds accounts MoneyBin named itself; settle one "
-        "with accounts_set account_name, new or unchanged.",
-        privacy_actor="reviews",
     )
 
 
@@ -1414,7 +1362,7 @@ def _apply_review_decisions(
                     "atomic batches.",
                     code=error_codes.MUTATION_INVALID_INPUT,
                 )
-            resolutions = CategorizationService(db).resolve_rule_conflicts(
+            resolutions = CategorizationService(db).conflicts.decide(
                 [
                     ConflictDecision(
                         conflict_id=decision.decision_id,
@@ -1610,7 +1558,7 @@ def _investment_batch_message(plan: tuple[OrdinaryDecisionPlanItem, ...]) -> str
     for item in plan:
         if isinstance(item.request, InvestmentMatchDecisionRequest):
             details = InvestmentMatchDetails.model_validate(item.before_state)
-            masked = build_classified_envelope(details).data
+            masked = redact_typed(details, None)
             evidence.append({
                 "decision_id": item.request.decision_id,
                 "evidence": masked.model_dump(mode="json"),
@@ -1644,7 +1592,7 @@ def _investment_batch_message(plan: tuple[OrdinaryDecisionPlanItem, ...]) -> str
 
 
 @mcp_tool(read_only=False, idempotent=True, timeout_seconds=180.0, discloses=Tier.HIGH)
-async def reviews_decide_coarse(
+async def reviews_decide(
     decisions: list[ReviewDecisionRequest],
 ) -> ResponseEnvelope[ReviewsDecidePayload]:
     """Decide an atomic batch; investment decisions require a human prompt."""
@@ -1833,7 +1781,7 @@ def _apply_identity_decisions(
     # masked form does not raise the disclosure floor.
     discloses=Tier.MEDIUM,
 )
-async def identity_links_decide_coarse(
+async def identity_links_decide(
     decisions: list[IdentityDecisionRequest],
     confirmation_token: str | None = None,
 ) -> ResponseEnvelope[IdentityLinksDecidePayload]:
@@ -1932,11 +1880,28 @@ async def identity_links_decide_coarse(
     )
 
 
-def register_review_coarse_writes(mcp: FastMCP) -> None:
-    """Register the standard ordinary and identity decision batches."""
+def register_review_tools(mcp: FastMCP) -> None:
+    """Register the standard normalized review boundaries."""
     register(
         mcp,
-        reviews_decide_coarse,
+        reviews,
+        "reviews",
+        "Return exact review counts or one normalized pending/history queue "
+        "with deterministic cursor pagination. kind='matches' pending rows hold "
+        "both transactions (account, date, amount, description; negative = "
+        "expense). kind='rule_conflicts' holds "
+        "categorization rules refused because an active rule already matches "
+        "the same transactions under a different category; each row names the "
+        "rule deciding today and the category the refused rule wanted. "
+        "kind='source_categories' holds category terms imported files carry: "
+        "pending terms have no mapping yet, history holds mapped and ignored "
+        "terms; resolve either with taxonomy_set kind='source_category'. "
+        "kind='account_names' holds accounts MoneyBin named itself; settle one "
+        "with accounts_set account_name, new or unchanged.",
+    )
+    register(
+        mcp,
+        reviews_decide,
         "reviews_decide",
         "Accept or reject an atomic batch of transaction, match, or investment_match "
         "review decisions. Investment decisions require human Elicitation for the "
@@ -1949,11 +1914,10 @@ def register_review_coarse_writes(mcp: FastMCP) -> None:
         "an accepted transfer when one component holds both legs: transfers_retired counts "
         "those; each status reports what committed, including 'reversed' when an accept "
         "loses that tiebreak.",
-        privacy_actor="reviews_decide",
     )
     register(
         mcp,
-        identity_links_decide_coarse,
+        identity_links_decide,
         "identity_links_decide",
         "Atomically accept or reject account, merchant, and security identity "
         "link decisions. Accepting a security decision either merges two "
@@ -1969,11 +1933,4 @@ def register_review_coarse_writes(mcp: FastMCP) -> None:
         "reject-only batches do not prompt. An accepted account link takes the "
         "prompt only — it refuses confirmation_token, and refuses a client that "
         "cannot prompt rather than issue one.",
-        privacy_actor="identity_links_decide",
     )
-
-
-def register_review_tools(mcp: FastMCP) -> None:
-    """Register the standard normalized review boundaries."""
-    register_review_coarse_reads(mcp)
-    register_review_coarse_writes(mcp)

@@ -18,6 +18,7 @@ from moneybin.cli.main import app
 from moneybin.cli.terminal import TerminalPolicy, TerminalSymbols
 from moneybin.errors import UserError
 from moneybin.services.doctor_service import DoctorReport, InvariantResult
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.transaction_service import (
     Transaction,
     TransactionGetResult,
@@ -132,7 +133,9 @@ def test_root_profile_is_replayed_in_fx_import_and_gsheet_actions(
         ),
         "USD",
     )
-    import_actions = _sign_recovery_commands("statement.pdf", channel="pdf")
+    import_actions = _sign_recovery_commands(
+        "statement.pdf", ImportRequest(), channel="pdf"
+    )
     row = MagicMock(connection_id="conn_abc123", status="drift_detected")
     with patch("moneybin.cli.commands.gsheet.gsheet_connection_row", return_value=row):
         gsheet_actions = _connections_envelope([MagicMock()]).actions

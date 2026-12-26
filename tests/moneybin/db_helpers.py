@@ -8,21 +8,48 @@ minimal CREATE TABLE statements here.
 
 import uuid
 from collections.abc import Callable, Collection
+from contextlib import AbstractContextManager
 from datetime import datetime
+from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
 import duckdb
 import pytest
 import sqlglot
 from sqlglot import exp
 
+from moneybin import migrations
 from moneybin.database import SQLMESH_ROOT, Database
 from moneybin.tables import TableRef
+
+
+def mock_database() -> MagicMock:
+    """A mock ``Database`` whose ``transaction()`` calls its mocked begin/commit/rollback."""
+    db = MagicMock()
+
+    def transaction(*, join: bool = False) -> AbstractContextManager[None]:
+        return Database.transaction(db, join=join)
+
+    db.transaction = transaction
+    return db
+
 
 _MODEL_FRESHNESS_DDL = (
     "meta.model_freshness (model_name VARCHAR, last_changed_at TIMESTAMPTZ, "
     "last_applied_at TIMESTAMPTZ, last_executed_at TIMESTAMPTZ, model_kind VARCHAR)"
 )
+
+
+def start_with_migrations(monkeypatch: pytest.MonkeyPatch, directory: Path) -> None:
+    """Act as a process that started while *directory* held the migrations.
+
+    Call it again after changing the files to stand in for a restart.
+    """
+    monkeypatch.setattr(migrations, "_MIGRATIONS_DIR", directory)
+    monkeypatch.setattr(
+        migrations, "_startup_checksums", migrations.snapshot_checksums(directory)
+    )
 
 
 def record_sqlmesh_apply(db: Database, when: datetime) -> None:
@@ -966,20 +993,15 @@ def seed_pending_dedup_pair(db: Database) -> None:
 
 
 def install_prep_view(db: Database, name: str) -> None:
-    """Install one shipped ``prep`` model as a view, its SELECT parsed off disk."""
-    # Deferred: sqlmesh is heavy, and most importers of this module never call this.
-    from sqlglot import exp
-    from sqlmesh.core.dialect import parse
+    """Install one shipped ``prep`` model as a view, rendered off disk."""
+    from tests.moneybin.sqlmesh_model_helpers import rendered_model_sql
 
     if name == "stg_plaid__investment_transactions":
         install_prep_view(db, "stg_plaid__investment_revisions")
     db.execute("CREATE SCHEMA IF NOT EXISTS prep")
     path = SQLMESH_ROOT / "models" / "prep" / f"{name}.sql"
-    query = next(
-        node for node in parse(path.read_text()) if isinstance(node, exp.Select)
-    )
     db.execute(
-        f"CREATE OR REPLACE VIEW prep.{name} AS {query.sql(dialect='duckdb')}"  # shipped model name from a test, not user input
+        f"CREATE OR REPLACE VIEW prep.{name} AS {rendered_model_sql(path)}"  # shipped model name from a test, not user input
     )
 
 
@@ -1025,17 +1047,21 @@ def link_raw_accounts(db: Database, *, skip: frozenset[str] = frozenset()) -> No
         ).fetchall()
     ]
     union = " UNION ".join(
-        f"SELECT source_type, source_origin, account_id FROM {table}"  # noqa: S608  # catalog-sourced test tables
+        # Manual entry is the one raw table that stores the canonical id itself.
+        f"SELECT source_type, source_origin, "  # noqa: S608  # catalog-sourced test tables
+        f"{'account_id' if table == 'raw.manual_transactions' else 'source_account_key'}"
+        f" AS source_account_key FROM {table}"
         for table in tables
     )
     rows = db.execute(
         f"""
-        SELECT r.source_type, r.source_origin, r.account_id FROM ({union}) AS r
+        SELECT r.source_type, r.source_origin, r.source_account_key FROM ({union}) AS r
         WHERE r.source_origin IS NOT NULL AND NOT EXISTS (
             SELECT 1 FROM app.account_links AS l
             WHERE l.status = 'accepted' AND l.ref_kind = 'source_native'
               AND l.source_type = r.source_type
-              AND l.source_origin = r.source_origin AND l.ref_value = r.account_id
+              AND l.source_origin = r.source_origin
+              AND l.ref_value = r.source_account_key
         )
         """  # noqa: S608  # catalog-sourced test tables
     ).fetchall()

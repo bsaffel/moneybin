@@ -63,7 +63,7 @@ def categorize_export_uncategorized(
             )
             resolver = AccountService(db)
             account_ids = [resolver.resolve_account(a) for a in accounts] or None
-            rows = svc.categorize_assist(
+            rows = svc.assist.categorize_assist(
                 limit=effective_limit,
                 account_filter=account_ids,
             )

@@ -28,7 +28,7 @@ from moneybin.mcp.tools.exports import (
     _select_redaction_mode,  # pyright: ignore[reportPrivateUsage]  # exercise the choice without publishing
     register_export_tools,
 )
-from moneybin.mcp.tools.import_tools import register_import_workflow_tools
+from moneybin.mcp.tools.import_tools import register_import_tools
 from moneybin.privacy.disclosure import host_from_client_info
 from moneybin.privacy.sensitivity import Sensitivity
 from moneybin.protocol.envelope import ResponseEnvelope, SummaryMeta
@@ -61,7 +61,9 @@ def writes(server: FastMCP) -> list[str]:
             grant.verify(BINDING)
             saved.append("approved")
         return ResponseEnvelope(
-            summary=SummaryMeta(total_count=0, returned_count=0), data=[]
+            summary=SummaryMeta(total_count=0, returned_count=0),
+            data=[],
+            classes_returned=["aggregate"],
         )
 
     register(server, apply, "apply", "Synthetic test")
@@ -285,7 +287,7 @@ async def test_direct_pdf_asks_before_staging(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    register_import_workflow_tools(server)
+    register_import_tools(server)
     async with Client(server, elicitation_handler=AsyncMock()) as client:
         call = client.session.call_tool
         args = {"file_path": str(canary_pdf)}
@@ -315,7 +317,7 @@ async def test_direct_pdf_consent_bound_to_real_sdk_recipient(
 ) -> None:
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(Context, "transport", PropertyMock(return_value="stdio"))
-    register_import_workflow_tools(server)
+    register_import_tools(server)
     info = Implementation(name="claude-ai", version="1.0")
     args = {"file_path": str(canary_pdf)}
     async with Client(
@@ -365,7 +367,7 @@ async def test_direct_batch_stops_before_writing_siblings(
     siblings: bool,
 ) -> None:
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    register_import_workflow_tools(server)
+    register_import_tools(server)
     csv = tmp_path / "cash.csv"
     csv.write_text("Date,Description,Amount\n2026-07-01,Coffee,4.50\n")
     paths = [str(csv), str(canary_pdf)] if siblings else [str(canary_pdf)]

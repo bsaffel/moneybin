@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Generator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal
 
 from fastmcp import FastMCP
 
@@ -24,9 +24,7 @@ from moneybin.adapters.rematch_report import retired_transfers_action
 from moneybin.adapters.sync_adapters import (
     sync_account_label,
     sync_auth_view,
-    sync_link_envelope,
     sync_link_status_actions,
-    sync_link_status_envelope,
     sync_pull_envelope,
     sync_repair_actions,
     sync_status_envelope,
@@ -35,6 +33,7 @@ from moneybin.config import get_settings
 from moneybin.connectors.sync_auth import SyncAuthResult, SyncAuthService
 from moneybin.connectors.sync_models import (
     ConnectedInstitution,
+    LinkInitiateResponse,
     PullResult,
     SyncDisconnectResult,
 )
@@ -48,20 +47,16 @@ from moneybin.mcp.confirmation import (
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.direct_input import pending_input_since, require_no_pending_input
 from moneybin.metrics.registry import SYNC_SERVER_ADDRESS_OUTCOMES
-from moneybin.privacy.classified_envelope import build_classified_envelope
 from moneybin.privacy.payloads.sync import (
     SyncDisconnectCoarsePayload,
     SyncGlobalStatusView,
     SyncInstitutionDisconnectView,
     SyncInstitutionLinkView,
     SyncLinkCoarsePayload,
-    SyncLinkPayload,
-    SyncLinkStatusPayload,
     SyncLogoutView,
     SyncPullPayload,
     SyncSessionStatusView,
     SyncStatusCoarsePayload,
-    SyncStatusPayload,
 )
 from moneybin.privacy.sensitivity import Sensitivity
 from moneybin.protocol.envelope import (
@@ -70,6 +65,7 @@ from moneybin.protocol.envelope import (
 )
 from moneybin.services import sync_server_address
 from moneybin.services.sync_server_address import AddressPlan
+from moneybin.temporal import format_utc
 
 if TYPE_CHECKING:
     from moneybin.services.sync_service import SyncPurgePlan
@@ -118,69 +114,6 @@ def _build_sync_service(*, local_only: bool = False) -> Generator[Any, None, Non
     with get_database(read_only=False) as db:
         loader = PlaidExtractor(db)
         yield SyncService(client=client, db=db, loader=loader, consumer_id=consumer_id)
-
-
-def sync_pull(
-    institution: str | None = None,
-    force: bool = False,
-    refresh: bool = True,
-    provider: str | None = None,
-    connection_id: str | None = None,
-    history_start: str | None = None,
-    job_id: str | None = None,
-    local_only: bool = False,
-) -> ResponseEnvelope[SyncPullPayload]:
-    """Pull transactions, accounts, balances from connected institutions via moneybin-sync.
-
-    Amounts in loaded data follow MoneyBin accounting convention: negative = expense,
-    positive = income; the Plaid sign flip happens during ingestion. Returns per-institution
-    results including error_code for any failed institutions. Mutates raw.plaid_* tables and
-    propagates through SQLMesh to core; idempotent on re-run (transactions upsert by
-    (transaction_id, provider_item_id)).
-
-    When refresh=True (default) and the sync changes raw state, runs the post-load
-    refresh pipeline (matching + SQLMesh apply + categorization) so core.dim_accounts
-    and friends reflect the new data before returning. Pass refresh=False to defer
-    (raw rows still land durably; derived models become stale until the next refresh).
-    High-frequency callers should pass refresh=False and schedule refresh separately —
-    SQLMesh apply dominates pull latency (typically 5–30s).
-
-    A pull can partially fail while still returning: `security_resolution_error`
-    non-null means this pull's investment transactions were NOT attributed to
-    securities (cost basis is incomplete until a retry — the pull is idempotent),
-    and `transforms_error` non-null means raw rows landed but core.* is stale.
-    Report those to the user; do not summarize such a pull as a clean success.
-    `security_resolution` carries the per-outcome counts (adopted / auto_bound /
-    minted / proposed / pending); a non-zero proposed/pending count means
-    security identities are awaiting the user's review.
-    """
-    from moneybin.services.sync_service import validate_pull_selectors
-
-    history = validate_pull_selectors(
-        institution=institution,
-        provider=provider,
-        connection_id=connection_id,
-        history_start=history_start,
-        job_id=job_id,
-        local_only=local_only,
-        force=force,
-    )
-    with _build_sync_service(local_only=local_only) as service:
-        if job_id is not None:
-            result = service.recover(job_id, local_only=local_only, refresh=refresh)
-        else:
-            result = service.pull(
-                institution=institution,
-                provider=provider,
-                connection_id=connection_id,
-                history_start=history,
-                force=force,
-                refresh=refresh,
-            )
-    return sync_pull_envelope(
-        result,
-        actions=_pull_actions(result),
-    )
 
 
 def _pull_actions(result: PullResult) -> list[str]:
@@ -232,47 +165,14 @@ def _pull_actions(result: PullResult) -> list[str]:
     return actions
 
 
-def sync_status() -> ResponseEnvelope[SyncStatusPayload]:
-    """Connected institutions, last-sync times, and error-state guidance."""
+def _initiate_link(
+    institution: str | None, provider: str | None, connection_id: str | None
+) -> LinkInitiateResponse:
+    """Start a broker link session outside the MCP event loop."""
     with _build_sync_service() as service:
-        connections = service.list_connections()
-        recovery_jobs = service.recovery_jobs()
-    return sync_status_envelope(connections, actions=[], recovery_jobs=recovery_jobs)
-
-
-def sync_link(
-    institution: str | None = None,
-    provider: Literal["plaid", "simplefin"] | None = None,
-    connection_id: str | None = None,
-) -> ResponseEnvelope[SyncLinkPayload]:
-    """Start a browser-mediated provider link for a new or exact existing grant."""
-    with _build_sync_service() as service:
-        initiate = service.initiate_link(
+        return service.initiate_link(
             institution=institution, provider=provider, connection_id=connection_id
         )
-    return sync_link_envelope(
-        initiate,
-        actions=[
-            "Present link_url to the user and ask them to complete the connection in their browser.",
-            "Keep the SimpleFIN setup token in the broker browser form; never paste it into chat.",
-            f"After completion, call sync_status(session_id='{initiate.session_id}') to verify.",
-        ],
-    )
-
-
-def sync_link_status(
-    session_id: str,
-) -> ResponseEnvelope[SyncLinkStatusPayload]:
-    """Poll a sync_link session for completion (formerly: sync_connect_status).
-
-    Check whether a bank-connection session has completed. Call after the user
-    indicates they've finished the Plaid Link flow in their browser. Returns
-    linked, pending, or failed. Does NOT loop internally — the agent should
-    invoke this when the user signals completion, not poll repeatedly.
-    """
-    client = _build_sync_client()
-    status = client.get_link_status(session_id)
-    return sync_link_status_envelope(status, actions=sync_link_status_actions(status))
 
 
 @mcp_tool(
@@ -282,7 +182,7 @@ def sync_link_status(
     dynamic_classification=True,
     maximum_sensitivity=Sensitivity.MEDIUM,
 )
-def sync_status_coarse(
+def sync_status(
     session_id: str | None = None,
     auth_session_id: str | None = None,
 ) -> ResponseEnvelope[SyncStatusCoarsePayload]:
@@ -310,27 +210,32 @@ def sync_status_coarse(
                 "auth_session_id; terminal states are idempotent."
             ]
     elif session_id is None:
-        response = sync_status()
+        with _build_sync_service() as service:
+            status = sync_status_envelope(
+                service.list_connections(),
+                actions=[],
+                recovery_jobs=service.recovery_jobs(),
+            )
         data = SyncGlobalStatusView(
-            connections=response.data.connections,
-            recovery_jobs=response.data.recovery_jobs,
+            connections=status.data.connections,
+            recovery_jobs=status.data.recovery_jobs,
         )
-        actions = list(response.actions)
+        actions = list(status.actions)
     else:
-        response = sync_link_status(session_id=session_id)
+        link = _build_sync_client().get_link_status(session_id)
         data = SyncSessionStatusView(
-            provider=response.data.provider,
-            connection_id=response.data.connection_id,
-            action=response.data.action,
-            session_id=response.data.session_id,
-            status=response.data.status,
-            provider_item_id=response.data.provider_item_id,
-            institution_name=response.data.institution_name,
-            error=response.data.error,
-            expiration=response.data.expiration,
+            session_id=link.session_id,
+            provider=link.provider,
+            connection_id=link.connection_id,
+            action=link.action,
+            status=link.status,
+            provider_item_id=link.provider_item_id,
+            institution_name=link.institution_name,
+            error=link.error,
+            expiration=format_utc(link.expiration),
         )
-        actions = list(response.actions)
-    return build_classified_envelope(data, actions=actions)
+        actions = sync_link_status_actions(link)
+    return build_envelope(data=data, actions=actions)
 
 
 def _server_address_binding(plan: AddressPlan) -> ConfirmationBinding:
@@ -433,7 +338,7 @@ async def _begin_login_at(
 
 
 @mcp_tool(read_only=False, idempotent=False, open_world=True)
-async def sync_link_coarse(
+async def sync_link(
     institution: str | None = None,
     provider: Literal["plaid", "simplefin"] | None = None,
     connection_id: str | None = None,
@@ -478,31 +383,31 @@ async def sync_link_coarse(
                 "after the user completes authorization.",
             ],
         )
-    response = await asyncio.to_thread(
-        sync_link,
-        institution=institution,
-        provider=provider,
-        connection_id=connection_id,
+    initiate = await asyncio.to_thread(
+        _initiate_link, institution, provider, connection_id
     )
-    if response.error is not None:
-        return cast(ResponseEnvelope[SyncLinkCoarsePayload], response)
+    actions = [
+        "Present link_url to the user and ask them to complete the connection in their browser.",
+        f"After completion, call sync_status(session_id='{initiate.session_id}') to verify.",
+    ]
+    if initiate.link_type == "token_paste":
+        actions.insert(
+            1,
+            "Keep the SimpleFIN setup token in the broker browser form; never paste it into chat.",
+        )
     return build_envelope(
         data=SyncInstitutionLinkView(
-            session_id=response.data.session_id,
-            link_url=response.data.link_url,
-            expiration=response.data.expiration,
-            link_type=response.data.link_type,
+            session_id=initiate.session_id,
+            link_url=initiate.link_url,
+            expiration=format_utc(initiate.expiration),
+            link_type=initiate.link_type,
         ),
-        actions=[
-            "Present link_url to the user and ask them to complete the browser flow.",
-            f"Then call sync_status(session_id='{response.data.session_id}') to "
-            "check completion.",
-        ],
+        actions=actions,
     )
 
 
 @mcp_tool(read_only=False, idempotent=False, open_world=True, timeout_seconds=180.0)
-def sync_pull_coarse(
+def sync_pull(
     institution: str | None = None,
     provider: Literal["plaid", "simplefin"] | None = None,
     connection_id: str | None = None,
@@ -512,16 +417,56 @@ def sync_pull_coarse(
     job_id: str | None = None,
     local_only: bool = False,
 ) -> ResponseEnvelope[SyncPullPayload]:
-    """Pull while keeping recovery actions inside the isolated cohort."""
-    return sync_pull(
+    """Pull transactions, accounts, balances from connected institutions via moneybin-sync.
+
+    Amounts in loaded data follow MoneyBin accounting convention: negative = expense,
+    positive = income; the Plaid sign flip happens during ingestion. Returns per-institution
+    results including error_code for any failed institutions. Mutates raw.plaid_* tables and
+    propagates through SQLMesh to core; idempotent on re-run (transactions upsert by
+    (transaction_id, provider_item_id)).
+
+    When refresh=True (default) and the sync changes raw state, runs the post-load
+    refresh pipeline (matching + SQLMesh apply + categorization) so core.dim_accounts
+    and friends reflect the new data before returning. Pass refresh=False to defer
+    (raw rows still land durably; derived models become stale until the next refresh).
+    High-frequency callers should pass refresh=False and schedule refresh separately —
+    SQLMesh apply dominates pull latency (typically 5–30s).
+
+    A pull can partially fail while still returning: `security_resolution_error`
+    non-null means this pull's investment transactions were NOT attributed to
+    securities (cost basis is incomplete until a retry — the pull is idempotent),
+    and `transforms_error` non-null means raw rows landed but core.* is stale.
+    Report those to the user; do not summarize such a pull as a clean success.
+    `security_resolution` carries the per-outcome counts (adopted / auto_bound /
+    minted / proposed / pending); a non-zero proposed/pending count means
+    security identities are awaiting the user's review.
+    """
+    from moneybin.services.sync_service import validate_pull_selectors
+
+    history = validate_pull_selectors(
         institution=institution,
         provider=provider,
         connection_id=connection_id,
         history_start=history_start,
-        force=force,
-        refresh=refresh,
         job_id=job_id,
         local_only=local_only,
+        force=force,
+    )
+    with _build_sync_service(local_only=local_only) as service:
+        if job_id is not None:
+            result = service.recover(job_id, local_only=local_only, refresh=refresh)
+        else:
+            result = service.pull(
+                institution=institution,
+                provider=provider,
+                connection_id=connection_id,
+                history_start=history,
+                force=force,
+                refresh=refresh,
+            )
+    return sync_pull_envelope(
+        result,
+        actions=_pull_actions(result),
     )
 
 
@@ -894,11 +839,11 @@ async def _sync_disconnect_absent(
     )
 
 
-def register_sync_workflow_tools(mcp: FastMCP) -> None:
+def register_sync_tools(mcp: FastMCP) -> None:
     """Register the standard four-boundary sync workflow."""
     for callback, name, description in (
         (
-            sync_link_coarse,
+            sync_link,
             "sync_link",
             "Start a hosted institution-link or nonblocking device-login session. "
             "Returned link_url and user_code values are sensitive one-time "
@@ -912,12 +857,12 @@ def register_sync_workflow_tools(mcp: FastMCP) -> None:
             "previous server; log in with another address to change it back.",
         ),
         (
-            sync_status_coarse,
+            sync_status,
             "sync_status",
             "Read global health, one link session, or advance one device-login session.",
         ),
         (
-            sync_pull_coarse,
+            sync_pull,
             "sync_pull",
             "Pull connected financial data. The pull runs the refresh cascade, "
             "whose match step can reverse a transfer the user already accepted: "
@@ -944,15 +889,4 @@ def register_sync_workflow_tools(mcp: FastMCP) -> None:
             "confirmation cannot authorize purge. ",
         ),
     ):
-        register(
-            mcp,
-            callback,
-            name,
-            description,
-            privacy_actor=name,
-        )
-
-
-def register_sync_tools(mcp: FastMCP) -> None:
-    """Register the standard mediated-sync workflow."""
-    register_sync_workflow_tools(mcp)
+        register(mcp, callback, name, description)

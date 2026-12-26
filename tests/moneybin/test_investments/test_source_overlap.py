@@ -48,7 +48,7 @@ def _plaid_trade(
     db.execute(
         """
         INSERT INTO raw.plaid_investment_transactions (
-            investment_transaction_id, account_id, transaction_date,
+            investment_transaction_id, source_account_key, transaction_date,
             amount, observation_version, source_origin
         ) VALUES (?, ?, ?::DATE, 100, ?, ?)
         """,
@@ -114,7 +114,7 @@ def test_overlap_uses_current_receipt_after_account_correction(
         db.execute(
             """
             INSERT INTO raw.plaid_investment_transactions (
-                investment_transaction_id, account_id, transaction_date,
+                investment_transaction_id, source_account_key, transaction_date,
                 amount, observation_version, source_origin
             ) VALUES ('same_transaction', ?, '2026-01-01', 100, ?, 'item')
             """,
@@ -380,7 +380,7 @@ def test_holdings_only_plaid_evidence(db: Database) -> None:
     db.execute(
         """
         INSERT INTO raw.plaid_investment_holdings (
-            account_id, security_id, holdings_date, quantity,
+            source_account_key, security_id, holdings_date, quantity,
             transactions_window_start, source_file, source_origin
         ) VALUES ('native_x', 'sec_1', '2026-01-01', 5, '2026-01-01', 'sync_1',
                   'item')
@@ -400,7 +400,7 @@ def test_evidence_follows_the_current_receipt(db: Database) -> None:
     db.execute(
         """
         INSERT INTO raw.plaid_investment_transactions (
-            investment_transaction_id, account_id, transaction_date,
+            investment_transaction_id, source_account_key, transaction_date,
             amount, observation_version, source_origin
         ) VALUES ('same_txn', 'native_x', '2024-01-01', 100, 'v1', 'item'),
                  ('same_txn', 'native_x', '2024-02-02', 100, 'v2', 'item')

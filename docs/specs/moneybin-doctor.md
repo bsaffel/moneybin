@@ -28,9 +28,14 @@ Row-level invariants are defined as SQLMesh standalone named audits in `src/mone
 
 The runner accepts one file form only: an `AUDIT (...)` header that declares exactly `name` and `standalone TRUE`, then one `SELECT` with no SQLMesh macro or Jinja template. Any other file, or a name declared twice, raises `AuditDefinitionError` and stops the doctor run, because the files ship with MoneyBin and a broken one is a broken build. An audit whose query fails against the database is reported `skipped` on its own line and does not stop the others.
 
-Two additional checks that don't fit the "return violation rows" model (percentage thresholds, cross-layer counts) live as direct SQL in `DoctorService`.
+Checks that don't fit the "return violation rows" model (percentage thresholds, cross-layer counts) live as direct SQL in `DoctorService`.
 
-Adding a new invariant in the future: add a `.sql` file to `src/moneybin/sqlmesh/audits/` — `DoctorService` picks it up automatically with no Python changes.
+Adding an invariant:
+
+- A rule about the warehouse models is a `.sql` file in `src/moneybin/sqlmesh/audits/`; `DoctorService` picks it up with no Python changes.
+- A rule that is one query returning the offending rows, but needs a fixed message, a `warn` status, or relations that may not exist yet, is a `RowCheck` entry in `src/moneybin/services/doctor_checks.py`. The `app_*` foreign-key and bounds checks and most investment checks are entries there.
+- Audit coverage needs no entry. `DoctorService` checks the table of every repository class, using the `watermark_columns` and `target_id_columns` the class declares.
+- Anything else, such as a percentage threshold or several queries, is a method on `DoctorService`.
 
 ### Connection model
 
@@ -148,8 +153,8 @@ Remedy: `moneybin refresh --step match --step transform` proposes the pairs and 
 
 | Name | What it checks |
 |---|---|
-| `net_worth_unanchored_accounts` | `fail`. Accounts with a NULL `balance` and `in_net_worth` TRUE on the latest date of `core.fct_balances_daily` on which any account counts toward net worth — the date an unranged `reports.net_worth` read lands on: they count toward net worth on that date and hold value (a transaction, a trade, or a broker-reported position), but have no balance observation. Each one makes `reports.net_worth`'s total NULL. `affected_ids` are masked `account:<id>` entries. Sets the `moneybin_net_worth_unanchored_accounts` gauge. Clears after a rebuild (`moneybin refresh --step transform`, the command the remedy names — the same one the `accounts balance assert` receipt prints) once a balance is recorded, the account is excluded, or it is archived before a later date on which another account still counts. |
-| `net_worth_stale_balance` | `warn`. Accounts with `in_net_worth` TRUE and a known balance on that same latest counting date whose most recent observed balance is more than `doctor.balance_staleness_threshold_days` (default 30) days before today. Compares each account's own latest observed row, never a shared date. Warns only: the balance still counts toward the total. `affected_ids` are masked `account:<id>` entries. Sets the `moneybin_net_worth_stale_balance_accounts` gauge. |
+| `net_worth_unanchored_accounts` | `fail`. Accounts with a NULL `balance` and `in_net_worth` TRUE on the latest date of `core.fct_balances_daily` on which any account counts toward net worth — the date an unranged `reports.net_worth` read lands on: they count toward net worth on that date and hold value (a transaction, a trade, or a broker-reported position), but have no balance observation. Each one makes `reports.net_worth`'s total NULL. `account_ids` lists them. Sets the `moneybin_net_worth_unanchored_accounts` gauge. Clears after a rebuild (`moneybin refresh --step transform`, the command the remedy names — the same one the `accounts balance assert` receipt prints) once a balance is recorded, the account is excluded, or it is archived before a later date on which another account still counts. |
+| `net_worth_stale_balance` | `warn`. Accounts with `in_net_worth` TRUE and a known balance on that same latest counting date whose most recent observed balance is more than `doctor.balance_staleness_threshold_days` (default 30) days before today. Compares each account's own latest observed row, never a shared date. Warns only: the balance still counts toward the total. `account_ids` lists them. Sets the `moneybin_net_worth_stale_balance_accounts` gauge. |
 
 See [`net-worth-guard-on-daily-balances.md`](net-worth-guard-on-daily-balances.md) Requirement 7 for the derivation of both checks.
 
@@ -311,7 +316,8 @@ class InvariantResult:
     name: str
     status: Literal["pass", "fail", "warn", "skipped"]
     detail: str | None  # human-readable description; None on pass
-    affected_ids: list[str]  # populated only when verbose=True; empty otherwise
+    affected_ids: list[str]  # never holds an account id
+    account_ids: list[str]  # masked over MCP; readable in the local CLI
 
 
 @dataclass(frozen=True)
@@ -371,7 +377,11 @@ With `--verbose`, affected IDs appear under each failing line:
 }
 ```
 
-`affected_ids` is always `[]` unless `--verbose` is also passed.
+The SQLMesh audits fill `affected_ids` only when `--verbose` is also passed.
+
+An account id goes in `account_ids`, because on an older profile it can be a
+source's account number. A check about positions or account pairs puts the
+security, reason or overlap in `affected_ids`, in the same order.
 
 ## MCP Interface
 
@@ -379,7 +389,7 @@ With `--verbose`, affected IDs appear under each failing line:
 section of the standard system-status contract in `src/moneybin/mcp/tools/system.py`.
 
 ```python
-async def system_status_coarse(
+async def system_status(
     sections: list[Literal["overview", "doctor", "categorization"]] | None = None,
     detail: Literal["summary", "full"] = "summary",
 ) -> ResponseEnvelope:

@@ -852,7 +852,8 @@ def test_run_all_returns_expected_invariants(
     # + sync_completeness + sync_health + net_worth_stale_balance (MB-86).
     # + net_worth_unanchored_accounts (M2B.3).
     # + investment_event_members / investment_match_field_resolutions audit coverage.
-    assert len(report.invariants) == 73
+    # + audit coverage of the twelve repo tables that had none.
+    assert len(report.invariants) == 85
     names = [r.name for r in report.invariants]
     for name in (
         "sync_completeness",
@@ -900,64 +901,17 @@ def test_run_all_returns_expected_invariants(
     assert "account_archive_intent_ambiguous" in names
 
 
-_UNCOVERED_REPO_TABLES: Final = {
-    "app.ai_consent_grants": "watermark is GREATEST(granted_at, revoked_at)",
-    "app.categorization_decisions": (
-        "watermark spans proposed_at / decided_at / reversed_at"
-    ),
-    "app.category_source_map": "has updated_at; composite PK needs a pk_expr",
-    "app.export_destinations": "has updated_at",
-    "app.merchant_link_decisions": "watermark is GREATEST(decided_at, reversed_at)",
-    "app.merchant_links": "watermark is GREATEST(decided_at, reversed_at)",
-    "app.security_link_decisions": "watermark is GREATEST(decided_at, reversed_at)",
-    "app.security_links": "watermark is GREATEST(decided_at, reversed_at)",
-    "app.transaction_notes": "insert-shaped: created_at is the only timestamp",
-    "app.transaction_splits": "insert-shaped: created_at is the only timestamp",
-    "app.transaction_tags": "applied_at watermark; composite PK needs a pk_expr",
-    "raw.manual_investment_transactions": (
-        "raw.*, so the app_audit_coverage_* check name does not fit"
-    ),
-}
-"""Repos with no ``app_audit_coverage_*`` invariant — known gaps, not exemptions.
-
-Each reason names what closing it needs: 10 of the 12 lack the default
-``updated_at`` watermark, 5 need a new ``_ALLOWED_UPDATED_EXPRS`` entry, and the
-composite-PK ones need a ``pk_expr`` reconstructing exactly the ``target_id``
-their repo emits. That is a dozen independent correctness decisions, tracked as
-a follow-up rather than smuggled into an unrelated PR.
-"""
-
-
 @pytest.mark.unit
 def test_doctor_audit_coverage_matches_the_repo_registry(
     doctor_db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Every repo either has an audit-coverage invariant or an explicit reason.
-
-    The ``len(report.invariants)`` assertion above is one-sided: it fires
-    when you *add* an invariant and never when you *forget* one, so a new repo
-    could ship with its writes unverified and the suite would stay green. This
-    compares the live discovered repo set against the live invariant names.
-
-    Asserting set *equality* (not a subset) is what keeps
-    ``_UNCOVERED_REPO_TABLES`` from decaying into a permanent allowlist: wiring
-    a doctor call without deleting its entry fails here, and so does an entry
-    naming a repo that was renamed or removed.
-    """
+    """A full run reports each repository's audit coverage exactly once."""
     _use_audits(monkeypatch, _CLEAN_AUDITS)
     report = DoctorService(doctor_db).run_all()
 
-    covered = {r.name for r in report.invariants if r.name.startswith(_COVERAGE_PREFIX)}
-    uncovered = {
-        cls.table_ref.full_name
-        for cls in concrete_repo_classes()
-        if f"{_COVERAGE_PREFIX}{cls.table_ref.name}" not in covered
-    }
-
-    expected = set(_UNCOVERED_REPO_TABLES)
-    assert uncovered == expected, (
-        f"repos newly missing audit coverage: {sorted(uncovered - expected)}; "
-        f"stale _UNCOVERED_REPO_TABLES entries to delete: {sorted(expected - uncovered)}"
+    covered = [r.name for r in report.invariants if r.name.startswith(_COVERAGE_PREFIX)]
+    assert covered == sorted(
+        f"{_COVERAGE_PREFIX}{cls.table_ref.name}" for cls in concrete_repo_classes()
     )
 
 
@@ -1206,7 +1160,8 @@ def test_opening_lot_review_skips_a_manual_account(
     )
     warned = _investment_result(db, monkeypatch, "investment_opening_lot_review")
     assert warned.status == "warn"
-    assert warned.affected_ids == ["acc_open:sec2 (short_or_nonpositive)"]
+    assert warned.affected_ids == ["sec2 (short_or_nonpositive)"]
+    assert warned.account_ids == ["acc_open"]
 
 
 @pytest.mark.unit
@@ -1225,7 +1180,8 @@ def test_opening_lot_review_warn(db: Database, monkeypatch: pytest.MonkeyPatch) 
     result = _investment_result(db, monkeypatch, "investment_opening_lot_review")
     assert result.status == "warn"
     # A bound security_id wins over the provider key.
-    assert result.affected_ids == ["acc1:sec1 (short_or_nonpositive)"]
+    assert result.affected_ids == ["sec1 (short_or_nonpositive)"]
+    assert result.account_ids == ["acc1"]
 
 
 @pytest.mark.unit
@@ -1236,7 +1192,7 @@ def test_opening_lot_review_unbound_security_shows_provider_key(
 
     The view carries source_security_key precisely so the raw provider row
     stays addressable when the canonical id never resolved — the same
-    fallback ``_run_investment_unreported_holdings`` already applies.
+    fallback ``investment_unreported_holdings`` already applies.
     """
     create_core_tables(db)
     db.execute("CREATE SCHEMA IF NOT EXISTS prep")
@@ -1251,7 +1207,8 @@ def test_opening_lot_review_unbound_security_shows_provider_key(
     )
     result = _investment_result(db, monkeypatch, "investment_opening_lot_review")
     assert result.status == "warn"
-    assert result.affected_ids == ["acc1:plaid_sec_unbound (short_or_nonpositive)"]
+    assert result.affected_ids == ["plaid_sec_unbound (short_or_nonpositive)"]
+    assert result.account_ids == ["acc1"]
 
 
 def _drop_dim_source_choice_columns(db: Database) -> None:
@@ -1302,7 +1259,8 @@ def test_opening_lot_review_runs_on_a_dim_accounts_without_the_choice_column(
     )
     result = _investment_result(db, monkeypatch, "investment_opening_lot_review")
     assert result.status == "warn"
-    assert result.affected_ids == ["acc1:sec1 (short_or_nonpositive)"]
+    assert result.affected_ids == ["sec1 (short_or_nonpositive)"]
+    assert result.account_ids == ["acc1"]
 
 
 @pytest.mark.unit
@@ -1503,7 +1461,8 @@ def test_holdings_divergence_warn(
     )
     result = _investment_result(db, monkeypatch, "investment_holdings_divergence")
     assert result.status == "warn"
-    assert result.affected_ids == ["a:s_bad"]
+    assert result.affected_ids == ["s_bad"]
+    assert result.account_ids == ["a"]
 
 
 @pytest.mark.unit
@@ -1603,7 +1562,8 @@ def test_holdings_divergence_still_fires_beyond_relative_tolerance(
     )
     result = _investment_result(db, monkeypatch, "investment_holdings_divergence")
     assert result.status == "warn"
-    assert result.affected_ids == ["a:s_bad"]
+    assert result.affected_ids == ["s_bad"]
+    assert result.account_ids == ["a"]
 
 
 @pytest.mark.unit
@@ -1619,7 +1579,7 @@ def test_source_overlap_fails(db: Database, monkeypatch: pytest.MonkeyPatch) -> 
     db.execute(
         """
         INSERT INTO raw.plaid_investment_transactions (
-            investment_transaction_id, account_id, transaction_date, amount,
+            investment_transaction_id, source_account_key, transaction_date, amount,
             observation_version, source_origin
         ) VALUES ('p1', 'plaid_acc1', '2026-01-01', 100.00, 'plaid_fixture', 'item1')
         """  # test input, not user data
@@ -1662,7 +1622,7 @@ def _seed_overlap_account(db: Database, account_id: str) -> None:
     db.execute(
         """
         INSERT INTO raw.plaid_investment_transactions (
-            investment_transaction_id, account_id, transaction_date, amount,
+            investment_transaction_id, source_account_key, transaction_date, amount,
             observation_version, source_origin
         ) VALUES ('p1', 'plaid_acc1', '2026-01-01', 100.00, 'plaid_fixture', 'item1')
         """  # test input, not user data
@@ -1743,7 +1703,7 @@ def test_source_overlap_detects_holdings_before_bootstrap_transform(
 ) -> None:
     db.execute("""
         INSERT INTO raw.plaid_investment_holdings (
-            account_id, security_id, quantity, transactions_window_start,
+            source_account_key, security_id, quantity, transactions_window_start,
             source_file, source_origin
         ) VALUES ('native_holdings', 'native_security', 10, '2026-01-01',
                   'sync_holdings', 'item_holdings')
@@ -1776,7 +1736,7 @@ def test_source_overlap_pass_when_only_one_source(
     db.execute(
         """
         INSERT INTO raw.plaid_investment_transactions (
-            investment_transaction_id, account_id, transaction_date, amount,
+            investment_transaction_id, source_account_key, transaction_date, amount,
             observation_version, source_origin
         ) VALUES ('p1', 'plaid_acc1', '2026-01-01', 100.00, 'plaid_fixture', 'item1')
         """  # test input, not user data
@@ -2131,7 +2091,8 @@ def test_unreported_holdings_warn(
     # sec_known has a matching dim_holdings row — not flagged. The unbound
     # security (NULL canonical id) has none — flagged, displayed by its
     # provider key since it has no canonical id to show.
-    assert result.affected_ids == ["acc1:plaid_sec_unbound"]
+    assert result.affected_ids == ["plaid_sec_unbound"]
+    assert result.account_ids == ["acc1"]
 
 
 @pytest.mark.unit
@@ -2303,7 +2264,8 @@ def test_phantom_holdings_warn_when_once_reported_position_dropped(
     )
     result = _investment_result(db, monkeypatch, "investment_phantom_holdings")
     assert result.status == "warn"
-    assert result.affected_ids == ["acc1:sec_gone"]
+    assert result.affected_ids == ["sec_gone"]
+    assert result.account_ids == ["acc1"]
 
 
 @pytest.mark.unit
@@ -5801,7 +5763,8 @@ def test_duplicate_account_overlap_still_warns_after_standalone_decision(
     result = _overlap_result(doctor_db, monkeypatch)
 
     assert result.status == "warn"
-    assert result.affected_ids == ["DUP_A:DUP_B (100% overlap)"]
+    assert result.affected_ids == ["100% overlap"]
+    assert result.account_ids == ["DUP_A", "DUP_B"]
 
 
 @pytest.mark.unit
@@ -5904,7 +5867,8 @@ def test_mirrored_accounts_at_one_institution_warn(
     result = _overlap_result(doctor_db, monkeypatch)
 
     assert result.status == "warn"
-    assert result.affected_ids == ["DUP_A:DUP_B (100% overlap)"]
+    assert result.affected_ids == ["100% overlap"]
+    assert result.account_ids == ["DUP_A", "DUP_B"]
 
 
 @pytest.mark.unit
@@ -6198,7 +6162,8 @@ def test_cross_source_pair_with_no_decision_either_side_warns(
     result = _unproposed_result(doctor_db, monkeypatch)
 
     assert result.status == "warn"
-    assert result.affected_ids == ["ACC1 (up to 1 unreviewed pair)"]
+    assert result.affected_ids == ["up to 1 unreviewed pair"]
+    assert result.account_ids == ["ACC1"]
 
 
 @pytest.mark.unit
@@ -6228,7 +6193,8 @@ def test_a_fresh_three_way_cluster_reports_pairs_as_an_upper_bound(
 
     assert result.status == "warn"
     # 3 nodes with no persisted edge → all 3 pairwise combinations survive.
-    assert result.affected_ids == ["ACC1 (up to 3 unreviewed pairs)"]
+    assert result.affected_ids == ["up to 3 unreviewed pairs"]
+    assert result.account_ids == ["ACC1"]
     assert result.detail is not None
     assert "upper bound" in result.detail
 
@@ -6332,7 +6298,8 @@ def test_same_source_type_from_two_origins_warns(
     result = _unproposed_result(doctor_db, monkeypatch)
 
     assert result.status == "warn"
-    assert result.affected_ids == ["ACC1 (up to 1 unreviewed pair)"]
+    assert result.affected_ids == ["up to 1 unreviewed pair"]
+    assert result.account_ids == ["ACC1"]
 
 
 @pytest.mark.unit
@@ -6367,7 +6334,8 @@ def test_a_rejection_against_a_different_partner_does_not_suppress(
     result = _unproposed_result(doctor_db, monkeypatch)
 
     assert result.status == "warn"
-    assert result.affected_ids == ["ACC1 (up to 1 unreviewed pair)"]
+    assert result.affected_ids == ["up to 1 unreviewed pair"]
+    assert result.account_ids == ["ACC1"]
 
 
 @pytest.mark.unit
@@ -6441,7 +6409,8 @@ def test_an_accepted_decision_on_only_one_side_does_not_suppress(
     result = _unproposed_result(doctor_db, monkeypatch)
 
     assert result.status == "warn"
-    assert result.affected_ids == ["ACC1 (up to 1 unreviewed pair)"]
+    assert result.affected_ids == ["up to 1 unreviewed pair"]
+    assert result.account_ids == ["ACC1"]
 
 
 @pytest.mark.unit
@@ -6478,7 +6447,8 @@ def test_decisions_in_disjoint_components_do_not_suppress(
     result = _unproposed_result(doctor_db, monkeypatch)
 
     assert result.status == "warn"
-    assert result.affected_ids == ["ACC1 (up to 1 unreviewed pair)"]
+    assert result.affected_ids == ["up to 1 unreviewed pair"]
+    assert result.account_ids == ["ACC1"]
 
 
 @pytest.mark.unit
@@ -6623,7 +6593,8 @@ def test_a_shared_file_on_two_seed_only_rows_does_not_suppress(
     result = _unproposed_result(doctor_db, monkeypatch)
 
     assert result.status == "warn"
-    assert result.affected_ids == ["ACC1 (up to 1 unreviewed pair)"]
+    assert result.affected_ids == ["up to 1 unreviewed pair"]
+    assert result.account_ids == ["ACC1"]
 
 
 @pytest.mark.unit
@@ -6689,7 +6660,8 @@ def test_a_rejected_pairs_own_endpoints_register_no_source_guard(
     result = _unproposed_result(doctor_db, monkeypatch)
 
     assert result.status == "warn"
-    assert result.affected_ids == ["ACC1 (up to 1 unreviewed pair)"]
+    assert result.affected_ids == ["up to 1 unreviewed pair"]
+    assert result.account_ids == ["ACC1"]
 
 
 @pytest.mark.unit
@@ -6752,7 +6724,8 @@ def test_two_components_from_four_files_still_warn(
     result = _unproposed_result(doctor_db, monkeypatch)
 
     assert result.status == "warn"
-    assert result.affected_ids == ["ACC1 (up to 2 unreviewed pairs)"]
+    assert result.affected_ids == ["up to 2 unreviewed pairs"]
+    assert result.account_ids == ["ACC1"]
 
 
 @pytest.mark.unit
@@ -6786,7 +6759,8 @@ def test_a_transfer_decision_does_not_count_as_dedup_consideration(
     result = _unproposed_result(doctor_db, monkeypatch)
 
     assert result.status == "warn"
-    assert result.affected_ids == ["ACC1 (up to 1 unreviewed pair)"]
+    assert result.affected_ids == ["up to 1 unreviewed pair"]
+    assert result.account_ids == ["ACC1"]
 
 
 @pytest.mark.unit
@@ -6821,7 +6795,8 @@ def test_another_accounts_decision_on_the_same_native_id_does_not_suppress(
     result = _unproposed_result(doctor_db, monkeypatch)
 
     assert result.status == "warn"
-    assert result.affected_ids == ["ACC1 (up to 1 unreviewed pair)"]
+    assert result.affected_ids == ["up to 1 unreviewed pair"]
+    assert result.account_ids == ["ACC1"]
 
 
 @pytest.mark.unit

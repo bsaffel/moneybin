@@ -10,6 +10,7 @@ import pytest
 from moneybin.database import Database
 from moneybin.orchestration.refresh import RefreshResult
 from moneybin.repositories.import_log_repo import ImportLogRepo
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import ImportResult, ImportService
 from moneybin.services.transform_service import TransformFreshness, TransformService
 from moneybin.utils.file import file_sha256
@@ -34,12 +35,11 @@ def _load(
         return import_answering_gate(
             service,
             path,
+            ImportRequest(sign="negative_is_expense", force=force),
             refresh=False,
-            sign="negative_is_expense",
-            force=force,
         )
     return import_answering_gate(
-        service, path, refresh=False, confirm=True, force=force
+        service, path, ImportRequest(confirm=True, force=force), refresh=False
     )
 
 
@@ -87,7 +87,7 @@ def test_a_repeated_file_needs_no_read_options(db: Database, tmp_path: Path) -> 
     path.write_text((_FIXTURES / "tabular" / "standard.csv").read_text())
     service = ImportService(db)
     first = import_answering_gate(
-        service, path, refresh=False, confirm=True, delimiter=","
+        service, path, ImportRequest(confirm=True, delimiter=","), refresh=False
     )
 
     assert service.import_file(path, refresh=False).import_id == first.import_id
@@ -107,7 +107,7 @@ def test_each_sheet_of_a_workbook_imports_once(db: Database, tmp_path: Path) -> 
 
     def load(sheet: str | None) -> ImportResult:
         return import_answering_gate(
-            service, path, refresh=False, confirm=True, sheet=sheet
+            service, path, ImportRequest(confirm=True, sheet=sheet), refresh=False
         )
 
     largest = load(None)
@@ -117,7 +117,7 @@ def test_each_sheet_of_a_workbook_imports_once(db: Database, tmp_path: Path) -> 
 
     # Naming the default sheet, and leaving out the name, reach the same batch.
     for sheet, first in ((None, largest), ("Checking", largest), ("Savings", other)):
-        again = service.import_file(path, refresh=False, sheet=sheet)
+        again = service.import_file(path, ImportRequest(sheet=sheet), refresh=False)
         assert (again.already_imported, again.import_id) == (True, first.import_id)
 
 
@@ -203,7 +203,7 @@ def test_a_single_file_refresh_reports_its_duration(
         return_value=RefreshResult(applied=True, duration_seconds=2.5),
     ):
         result = import_answering_gate(
-            ImportService(db), path, refresh=True, confirm=True
+            ImportService(db), path, ImportRequest(confirm=True), refresh=True
         )
     assert result.core_tables_rebuilt is True
     assert result.transforms_duration_seconds == 2.5

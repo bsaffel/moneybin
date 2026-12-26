@@ -2,7 +2,7 @@
 
 ``list``, ``run``, and ``explain`` span all three registry tiers. The first two
 are the CLI twins of the shipped ``reports`` MCP catalog/runner; ``explain`` is
-R6's verify surface. ``create`` / ``set`` / ``delete`` / ``reclassify`` are the
+R6's verify surface. ``create`` / ``set`` / ``delete`` are the
 lifecycle capability over saved reports. Everything but ``list`` and ``run`` is
 CLI-only by design — ``reports-dynamic.md`` names no MCP identity for a lifecycle
 verb or for the verify surface.
@@ -24,7 +24,6 @@ from .user_reports import (
     reports_delete,
     reports_explain,
     reports_list,
-    reports_reclassify,
     reports_run,
     reports_set,
 )
@@ -40,5 +39,4 @@ app.command("explain")(reports_explain)
 app.command("create")(reports_create)
 app.command("set")(reports_set)
 app.command("delete")(reports_delete)
-app.command("reclassify")(reports_reclassify)
 register_reports_cli(ALL_REPORTS, app)

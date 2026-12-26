@@ -189,7 +189,7 @@ Concrete reference: `DoctorService` (`src/moneybin/services/doctor_service.py`) 
 
 ### Read-only vs. transactional services
 
-The same shape covers both. A read-only service (e.g., `DoctorService`) only reads from `core.*` / `reports.*`. A transactional service (e.g., `CategorizationService`, `AccountService`) reads from `core` / `reports` and writes to `app.*` (or, in the `import` family, to `raw.*`). Transactional services use `db.begin() / commit() / rollback()` for multi-statement units of work. Transactional services compose `*Repo` classes (`src/moneybin/repositories/`) for protected `app.*` writes; raw mutation SQL against a protected `app.*` table inside a service is a contract violation under [Invariant 10](#architecture-invariants).
+The same shape covers both. A read-only service (e.g., `DoctorService`) only reads from `core.*` / `reports.*`. A transactional service (e.g., `CategorizationService`, `AccountService`) reads from `core` / `reports` and writes to `app.*` (or, in the `import` family, to `raw.*`). Transactional services wrap a multi-statement unit of work in `with db.transaction():`; one that joins a transaction its caller opened passes `join=True`. Transactional services compose `*Repo` classes (`src/moneybin/repositories/`) for protected `app.*` writes; raw mutation SQL against a protected `app.*` table inside a service is a contract violation under [Invariant 10](#architecture-invariants).
 
 ## MCP/CLI/SQL Symmetry
 

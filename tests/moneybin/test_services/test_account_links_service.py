@@ -815,7 +815,7 @@ def test_a_failing_pending_gauge_does_not_abort_the_post_merge_rematch(
     # names the profile database, so a DuckDB error here is the likeliest way
     # a path reaches the durable log.
     mocker.patch(
-        "moneybin.services.account_resolver.ACCOUNT_LINK_REVIEW_PENDING.set",
+        "moneybin.metrics.registry.ACCOUNT_LINK_REVIEW_PENDING.set",
         side_effect=RuntimeError("/var/lib/some-profile/moneybin.duckdb unavailable"),
     )
 
@@ -823,7 +823,7 @@ def test_a_failing_pending_gauge_does_not_abort_the_post_merge_rematch(
         seeded.set(_DEC1, target_account_id=_CAND_A)
 
     rematch.assert_called_once()
-    assert "account-link pending gauge" in caplog.text
+    assert "account_link_decisions pending gauge" in caplog.text
     assert "RuntimeError" in caplog.text
     assert "moneybin.duckdb" not in caplog.text
 

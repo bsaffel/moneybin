@@ -1082,7 +1082,14 @@ def serve(
         )
         try:
             init_db()
-            mcp.add_middleware(FirstRunSetupMiddleware(verbose=verbose))
+            mcp.add_middleware(
+                FirstRunSetupMiddleware(
+                    verbose=verbose,
+                    # Unlike MONEYBIN_PROFILE, names a profile to create, and
+                    # only when none is configured.
+                    profile_name=os.environ.get("MONEYBIN_FIRST_PROFILE"),
+                )
+            )
             mcp.run(transport=validated_transport)
         except KeyboardInterrupt:
             logger.info("MCP server stopped by user")

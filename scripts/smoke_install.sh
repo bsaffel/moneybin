@@ -17,6 +17,9 @@
 #
 #   DIST_DIR   Directory holding exactly one built wheel. Default: ./dist
 #              (may also be passed as the DIST_DIR environment variable)
+#   INSTALLED_VENV
+#              Venv that already holds MoneyBin and keyrings.alt, such as the
+#              one Homebrew makes. Skips the install; DIST_DIR is not read.
 #   WORK_DIR   Scratch directory to install and run in. Must be outside the
 #              repo. Default: a fresh mktemp -d. CI passes $RUNNER_TEMP.
 #
@@ -29,37 +32,42 @@ set -euo pipefail
 DIST_DIR="${1:-${DIST_DIR:-dist}}"
 WORK_DIR="${WORK_DIR:-$(mktemp -d)}"
 
-# Resolve to an absolute path before leaving the repo, or the wheel becomes
-# unfindable the moment we cd away.
-DIST_DIR="$(cd "$DIST_DIR" && pwd)"
 mkdir -p "$WORK_DIR"
 WORK_DIR="$(cd "$WORK_DIR" && pwd)"
 
-shopt -s nullglob
-wheels=("$DIST_DIR"/*.whl)
-shopt -u nullglob
+if [ -n "${INSTALLED_VENV:-}" ]; then
+  VENV="$INSTALLED_VENV"
+else
+  # Resolve to an absolute path before leaving the repo, or the wheel becomes
+  # unfindable the moment we cd away.
+  DIST_DIR="$(cd "$DIST_DIR" && pwd)"
 
-if [ "${#wheels[@]}" -ne 1 ]; then
-  echo "Expected exactly one wheel in $DIST_DIR, found ${#wheels[@]}" >&2
-  printf '  %s\n' "${wheels[@]}" >&2
-  exit 1
+  shopt -s nullglob
+  wheels=("$DIST_DIR"/*.whl)
+  shopt -u nullglob
+
+  if [ "${#wheels[@]}" -ne 1 ]; then
+    echo "Expected exactly one wheel in $DIST_DIR, found ${#wheels[@]}" >&2
+    printf '  %s\n' "${wheels[@]}" >&2
+    exit 1
+  fi
+  WHEEL="${wheels[0]}"
+
+  VENV="$WORK_DIR/smoke-venv"
+  echo "==> Installing $(basename "$WHEEL") into a clean venv at $VENV"
+
+  # --seed provides pip: this venv stands in for a user's environment, so the
+  # wheel goes in with pip exactly as a real `pip install moneybin-finance` would. That
+  # is not a violation of the project's uv-only rule, which governs project
+  # tooling, not the simulated user.
+  uv venv --seed --clear "$VENV"
+
+  # keyrings.alt is the headless keyring backend. SecretStore.set_key raises
+  # SecretStorageUnavailableError when no OS keyring exists and its own error
+  # message names keyrings.alt as the fix, so this is the documented path for a
+  # machine with no desktop keyring — not a test-only shim.
+  "$VENV/bin/pip" install --quiet "$WHEEL" keyrings.alt
 fi
-WHEEL="${wheels[0]}"
-
-VENV="$WORK_DIR/smoke-venv"
-echo "==> Installing $(basename "$WHEEL") into a clean venv at $VENV"
-
-# --seed provides pip: this venv stands in for a user's environment, so the
-# wheel goes in with pip exactly as a real `pip install moneybin-finance` would. That
-# is not a violation of the project's uv-only rule, which governs project
-# tooling, not the simulated user.
-uv venv --seed --clear "$VENV"
-
-# keyrings.alt is the headless keyring backend. SecretStore.set_key raises
-# SecretStorageUnavailableError when no OS keyring exists and its own error
-# message names keyrings.alt as the fix, so this is the documented path for a
-# machine with no desktop keyring — not a test-only shim.
-"$VENV/bin/pip" install --quiet "$WHEEL" keyrings.alt
 
 MB="$VENV/bin/moneybin"
 

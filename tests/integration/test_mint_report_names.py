@@ -20,6 +20,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from moneybin.database import Database
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import ImportService
 
 _FIXTURES = Path(__file__).parent.parent / "fixtures"
@@ -78,10 +79,9 @@ def test_the_mint_report_names_the_account_the_way_dim_accounts_does(
     db = _build_db(tmp_path, monkeypatch)
     result = ImportService(db).import_file(
         make_file(tmp_path),
+        ImportRequest(confirm=True, **import_kwargs),
         refresh=True,
-        confirm=True,
         actor_kind="human",
-        **import_kwargs,
     )
     assert result.accounts_created, f"{channel}: minted nothing to compare"
     stored = {
@@ -134,10 +134,9 @@ def _import(db: Database, path: Path, **kwargs: Any) -> Any:
     return import_answering_gate(
         ImportService(db),
         path,
+        ImportRequest(confirm=True, **kwargs),
         refresh=True,
-        confirm=True,
         actor_kind="human",
-        **kwargs,
     )
 
 

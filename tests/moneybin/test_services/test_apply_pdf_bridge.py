@@ -16,6 +16,7 @@ test.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -25,6 +26,7 @@ import pytest
 from moneybin.database import Database
 from moneybin.extractors.pdf.ir import PdfDocument, PdfTable
 from moneybin.metrics.registry import PDF_BRIDGE_EGRESS_TOTAL, PDF_SIGN_GATE_TOTAL
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import BridgeApplyResult, ImportService
 from moneybin.tables import PDF_FORMATS, TABULAR_TRANSACTIONS
 from tests.moneybin.db_helpers import create_core_tables
@@ -142,7 +144,12 @@ def _pdf_path(tmp_path: Path) -> Path:
 
 
 def _apply_bridge(
-    db: Database, file_path: Path, bridge_response: dict[str, Any], **kwargs: Any
+    db: Database,
+    file_path: Path,
+    bridge_response: dict[str, Any],
+    *,
+    request: ImportRequest | None = None,
+    **kwargs: Any,
 ) -> BridgeApplyResult:
     """Apply a bridge response, answering the account gate for ``_standard_doc``.
 
@@ -154,7 +161,7 @@ def _apply_bridge(
     return ImportService(db).apply_pdf_bridge_response(
         file_path,
         bridge_response,
-        account_bindings={"@0": "new"},
+        replace(request or ImportRequest(), account_bindings={"@0": "new"}),
         **kwargs,
     )
 
@@ -249,7 +256,10 @@ def test_apply_save_format_false_skips_persist(
     db: Database, tmp_path: Path, stub_extract: list[PdfDocument]
 ) -> None:
     result = _apply_bridge(
-        db, _pdf_path(tmp_path), _bridge_response(), save_format=False
+        db,
+        _pdf_path(tmp_path),
+        _bridge_response(),
+        request=ImportRequest(save_format=False),
     )
 
     assert result.outcome == "applied"
@@ -296,7 +306,7 @@ def test_apply_inverted_recipe_loads_after_human_confirmation(
         db,
         _pdf_path(tmp_path),
         _bridge_response(recipe=recipe),
-        confirm=True,
+        request=ImportRequest(confirm=True),
     )
 
     assert result.outcome == "applied"
@@ -323,7 +333,10 @@ def test_marker_backed_inverted_recipe_keeps_polarity_guard_after_confirmation(
     recipe = {**_valid_recipe_dict(), "sign_convention": "negative_is_income"}
 
     result = _apply_bridge(
-        db, _pdf_path(tmp_path), _bridge_response(recipe=recipe), confirm=True
+        db,
+        _pdf_path(tmp_path),
+        _bridge_response(recipe=recipe),
+        request=ImportRequest(confirm=True),
     )
 
     assert result.format_name is not None
@@ -536,7 +549,9 @@ def test_apply_bumps_version_when_format_preexists(
     assert first.format_name is not None
     assert first.rows_loaded == 2  # happy-path load works (not silently failing)
 
-    second = _apply_bridge(db, _pdf_path(tmp_path), _bridge_response(), force=True)
+    second = _apply_bridge(
+        db, _pdf_path(tmp_path), _bridge_response(), request=ImportRequest(force=True)
+    )
     assert second.outcome == "applied"
     assert second.import_id is not None
     # The bump persisted a new recipe version, so format_name is reported (not
@@ -567,7 +582,10 @@ def test_apply_bump_updates_stored_recipe(
     corrected = _valid_recipe_dict()
     corrected["fields"][1]["pattern"] = r"\S.*"
     result = _apply_bridge(
-        db, _pdf_path(tmp_path), _bridge_response(recipe=corrected), force=True
+        db,
+        _pdf_path(tmp_path),
+        _bridge_response(recipe=corrected),
+        request=ImportRequest(force=True),
     )
     assert result.format_name is not None
 
@@ -689,7 +707,7 @@ def test_bridge_apply_gates_account_identity_before_begin_import(
 
     with pytest.raises(ImportConfirmationRequiredError) as exc:
         ImportService(db).apply_pdf_bridge_response(
-            _pdf_path(tmp_path), _bridge_response()
+            _pdf_path(tmp_path), _bridge_response(), ImportRequest()
         )
 
     outcome = exc.value.outcome
@@ -759,6 +777,8 @@ def test_a_repeated_bridge_response_is_a_no_op_until_forced(
     assert (repeat.outcome, repeat.rows_loaded) == ("already_imported", 0)
     assert repeat.import_id == first.import_id
 
-    forced = _apply_bridge(db, _pdf_path(tmp_path), _bridge_response(), force=True)
+    forced = _apply_bridge(
+        db, _pdf_path(tmp_path), _bridge_response(), request=ImportRequest(force=True)
+    )
     assert forced.outcome == "applied"
     assert forced.import_id != first.import_id

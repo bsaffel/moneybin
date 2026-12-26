@@ -26,27 +26,28 @@ from fastmcp import FastMCP
 
 from moneybin.database import get_database
 from moneybin.mcp.tools.investments import (
-    investments_coarse,
+    investments,
     investments_lots_select,
     investments_record,
     investments_securities_set,
-    register_investment_coarse_reads,
     register_investments_tools,
+)
+from moneybin.privacy.payloads.investments import (
+    InvestmentEventRow,
+    InvestmentEventsPayload,
+    InvestmentGainRow,
+    InvestmentHoldingRow,
+    InvestmentLotRow,
+    InvestmentSecuritiesPayload,
+    InvestmentSecurityRow,
 )
 from moneybin.protocol.pagination import encode_keyset_cursor
 from moneybin.repositories.securities_repo import SecuritiesRepo
 from moneybin.services.investment_service import (
-    EventRow,
-    EventsResult,
     GainsResult,
-    HoldingRow,
     HoldingsResult,
     InvestmentService,
-    LotRow,
     LotsResult,
-    RealizedGainRow,
-    SecuritiesResult,
-    SecurityRow,
 )
 from tests.moneybin.db_helpers import create_core_dim_stub_views
 from tests.moneybin.test_investments.comparison_helpers import seed_account_metadata
@@ -127,12 +128,18 @@ InvestmentView = Literal["events", "holdings", "lots", "gains", "securities"]
 def _investment_result(
     view: InvestmentView,
     ids: list[str],
-) -> EventsResult | HoldingsResult | LotsResult | GainsResult | SecuritiesResult:
+) -> (
+    InvestmentEventsPayload
+    | HoldingsResult
+    | LotsResult
+    | GainsResult
+    | InvestmentSecuritiesPayload
+):
     """Build minimal service rows whose immutable pagination keys use ``ids``."""
     if view == "events":
-        return EventsResult(
+        return InvestmentEventsPayload(
             rows=[
-                EventRow(
+                InvestmentEventRow(
                     investment_transaction_id=row_id,
                     account_id=_ACCOUNT,
                     security_id=None,
@@ -160,7 +167,7 @@ def _investment_result(
     if view == "holdings":
         return HoldingsResult(
             rows=[
-                HoldingRow(
+                InvestmentHoldingRow(
                     account_id=row_id,
                     security_id="security",
                     ticker=None,
@@ -186,7 +193,7 @@ def _investment_result(
     if view == "lots":
         return LotsResult(
             rows=[
-                LotRow(
+                InvestmentLotRow(
                     lot_id=row_id,
                     account_id=_ACCOUNT,
                     security_id="security",
@@ -213,7 +220,7 @@ def _investment_result(
     if view == "gains":
         return GainsResult(
             rows=[
-                RealizedGainRow(
+                InvestmentGainRow(
                     realized_gain_id=row_id,
                     account_id=_ACCOUNT,
                     security_id="security",
@@ -239,9 +246,9 @@ def _investment_result(
             ],
             warnings=[],
         )
-    return SecuritiesResult(
+    return InvestmentSecuritiesPayload(
         rows=[
-            SecurityRow(
+            InvestmentSecurityRow(
                 security_id=row_id,
                 name=row_id,
                 security_type="equity",
@@ -303,13 +310,6 @@ class TestRegistration:
             "investments_lots_select",
         }
 
-    @pytest.mark.unit
-    async def test_coarse_registrar_registers_only_replacement(self) -> None:
-        srv = FastMCP("test")
-        register_investment_coarse_reads(srv)
-        names = {t.name for t in await srv._list_tools()}  # pyright: ignore[reportPrivateUsage]
-        assert names == {"investments"}
-
 
 # ---------------------------------------------------------------------------
 # Read tools
@@ -326,7 +326,7 @@ async def test_investment_coarse_views_are_typed(
 ) -> None:
     _seed_investment_core()
 
-    response = await investments_coarse(view=view)  # pyright: ignore[reportArgumentType]
+    response = await investments(view=view)  # pyright: ignore[reportArgumentType]
 
     assert response.data.kind == view
 
@@ -352,7 +352,7 @@ async def test_investment_coarse_rejects_unused_arguments(
 ) -> None:
     _seed_investment_core()
 
-    response = await investments_coarse(  # pyright: ignore[reportArgumentType]
+    response = await investments(  # pyright: ignore[reportArgumentType]
         view=view,
         **arguments,
     )
@@ -373,7 +373,7 @@ async def test_investment_coarse_paginates_with_exact_counts(
         trade_date=date(2024, 1, 15),
     )
 
-    first = await investments_coarse(
+    first = await investments(
         view="events",
         account=_ACCOUNT,
         security="AAPL",
@@ -381,7 +381,7 @@ async def test_investment_coarse_paginates_with_exact_counts(
         end=date(2024, 12, 31),
         limit=1,
     )
-    second = await investments_coarse(
+    second = await investments(
         view="events",
         account=_ACCOUNT,
         security="AAPL",
@@ -433,8 +433,8 @@ async def test_investment_continuation_survives_first_page_removal(
             _investment_result(view, ["item-c"]),
         ],
     ):
-        first = await investments_coarse(view=view, limit=1)
-        second = await investments_coarse(
+        first = await investments(view=view, limit=1)
+        second = await investments(
             view=view,
             limit=1,
             cursor=first.next_cursor,
@@ -464,8 +464,8 @@ async def test_investment_continuation_excludes_prepended_row(
             _investment_result(view, ["item-a", "item-b", "item-c"]),
         ],
     ):
-        first = await investments_coarse(view=view, limit=1)
-        second = await investments_coarse(
+        first = await investments(view=view, limit=1)
+        second = await investments(
             view=view,
             limit=1,
             cursor=first.next_cursor,
@@ -495,8 +495,8 @@ async def test_investment_continuation_excludes_appended_row(
             _investment_result(view, ["item-b", "item-c", "item-z"]),
         ],
     ):
-        first = await investments_coarse(view=view, limit=1)
-        second = await investments_coarse(
+        first = await investments(view=view, limit=1)
+        second = await investments(
             view=view,
             limit=1,
             cursor=first.next_cursor,
@@ -534,7 +534,7 @@ async def test_investment_rejects_typed_key_shape_before_reading_live_rows(
     )
 
     with patch.object(InvestmentService, _investment_method(view)) as read:
-        response = await investments_coarse(view=view, cursor=cursor)
+        response = await investments(view=view, cursor=cursor)
 
     assert response.error is not None
     assert response.error.code == "investment_cursor_invalid"
@@ -558,7 +558,7 @@ async def test_investment_rejects_cursor_after_beyond_high_water() -> None:
     )
 
     with patch.object(InvestmentService, _investment_method("events")) as read:
-        response = await investments_coarse(view="events", cursor=cursor)
+        response = await investments(view="events", cursor=cursor)
 
     assert response.error is not None
     assert response.error.code == "investment_cursor_invalid"
@@ -576,9 +576,9 @@ async def test_investment_coarse_cursor_is_bound_to_filters(
         security_id=sec,
         trade_date=date(2024, 1, 16),
     )
-    first = await investments_coarse(view="events", limit=1)
+    first = await investments(view="events", limit=1)
 
-    response = await investments_coarse(
+    response = await investments(
         view="events",
         start=date(2024, 1, 16),
         limit=1,
@@ -609,7 +609,7 @@ async def test_investment_cursor_is_validated_before_reference_data_access() -> 
         "moneybin.mcp.tools.investments.get_database",
         side_effect=AssertionError("reference data accessed"),
     ):
-        response = await investments_coarse(
+        response = await investments(
             view="holdings",
             account="CHECKING",
             cursor=cursor,
@@ -630,9 +630,9 @@ async def test_investment_coarse_cursor_is_bound_to_view(
         security_id=sec,
         trade_date=date(2024, 1, 16),
     )
-    first = await investments_coarse(view="events", limit=1)
+    first = await investments(view="events", limit=1)
 
-    response = await investments_coarse(
+    response = await investments(
         view="gains",
         limit=1,
         cursor=first.next_cursor,
@@ -664,15 +664,15 @@ async def test_investment_lots_open_only_matches_the_cli_selector(
             ],
         )
 
-    open_lots = await investments_coarse(view="lots", open_only=True)
-    all_lots = await investments_coarse(view="lots", open_only=False, limit=1)
+    open_lots = await investments(view="lots", open_only=True)
+    all_lots = await investments(view="lots", open_only=False, limit=1)
 
     assert [row.lot_id for row in open_lots.data.rows] == ["lot_open"]
     assert all_lots.summary.total_count == 2
     assert all_lots.next_cursor is not None
     assert "open_only=False" in all_lots.actions[-1]
 
-    reused = await investments_coarse(
+    reused = await investments(
         view="lots",
         open_only=True,
         limit=1,
@@ -700,7 +700,7 @@ async def test_lots_view_degrades_on_an_unreconciled_lot(mcp_db: Path) -> None:
             [_ACCOUNT, sec],
         )
 
-    response = await investments_coarse(view="lots")
+    response = await investments(view="lots")
 
     assert response.data.rows[0].reconciliation_status == "unreconciled"
     assert response.data.rows[0].cost_basis_remaining == Decimal("1500")
@@ -730,7 +730,7 @@ async def test_gains_view_degrades_on_an_unreconciled_gain(mcp_db: Path) -> None
             [_ACCOUNT, sec],
         )
 
-    response = await investments_coarse(view="gains")
+    response = await investments(view="gains")
 
     assert response.data.rows[0].reconciliation_status == "unreconciled"
     assert response.data.rows[0].gain_loss == Decimal("200.00")
@@ -759,7 +759,7 @@ async def test_degraded_holdings_caveats_the_views_it_points_at(
         )
     ])
 
-    response = await investments_coarse(view="holdings")
+    response = await investments(view="holdings")
 
     pointers = [
         a for a in response.actions if "view='lots'" in a or "view='gains'" in a
@@ -776,7 +776,7 @@ async def test_undegraded_holdings_points_at_the_views_plainly(
     sec = _add_security()
     _replace_holdings_view([_Holding(_ACCOUNT, sec, valuation_status="unpriced")])
 
-    response = await investments_coarse(view="holdings")
+    response = await investments(view="holdings")
 
     assert response.actions[:2] == [
         "Use investments(view='lots') for per-lot basis",
@@ -791,7 +791,7 @@ async def test_investment_coarse_returns_sanitized_ambiguity(
     _add_security(security_id="sec_a", name="Shared Fund", ticker=None)
     _add_security(security_id="sec_b", name="Shared Fund", ticker=None)
 
-    response = await investments_coarse(
+    response = await investments(
         view="events",
         security="Shared Fund",
     )
@@ -809,7 +809,7 @@ async def test_investment_coarse_binds_resolved_security_id(
     sec = _add_security(security_id="sec_1", name="Indexed Fund", ticker="IDX")
     _insert_event(investment_transaction_id="evt_1", security_id=sec)
 
-    response = await investments_coarse(view="events", security="Indexed   Fund")
+    response = await investments(view="events", security="Indexed   Fund")
 
     assert response.error is None
     assert [row.investment_transaction_id for row in response.data.rows] == ["evt_1"]
@@ -820,7 +820,7 @@ async def test_the_securities_catalog_is_low_sensitivity(mcp_db: Path) -> None:
     _seed_investment_core()
     _add_security(name="Apple Inc.", ticker="AAPL", security_type="equity")
 
-    response = await investments_coarse(view="securities")
+    response = await investments(view="securities")
 
     assert response.summary.sensitivity == "low"
     assert len(response.data.rows) == 1
@@ -1253,12 +1253,12 @@ class TestInvestmentsRecord:
             "Use investments to view recorded events",
             "Use investments(view='holdings') to see updated positions",
         ]
-        events = await investments_coarse(view="events", account=_ACCOUNT)
+        events = await investments(view="events", account=_ACCOUNT)
         assert events.error is None
         assert [
             row["investment_transaction_id"] for row in events.to_dict()["data"]["rows"]
         ] == result.to_dict()["data"]["investment_transaction_ids"]
-        holdings = await investments_coarse(view="holdings", account=_ACCOUNT)
+        holdings = await investments(view="holdings", account=_ACCOUNT)
         assert holdings.error is None
         assert len(holdings.to_dict()["data"]["rows"]) == 1
 
@@ -1624,7 +1624,7 @@ class TestHoldingsValuation:
         self, mcp_db: Path
     ) -> None:
         _seed_investment_core()
-        result = await investments_coarse(view="holdings")
+        result = await investments(view="holdings")
         parsed = result.to_dict()
         assert parsed["summary"]["sensitivity"] == "high"
         assert parsed["data"]["warnings"] == []
@@ -1648,7 +1648,7 @@ class TestHoldingsValuation:
                 valuation_status="valued",
             ),
         ])
-        result = await investments_coarse(view="holdings")
+        result = await investments(view="holdings")
         rows = result.data.rows
         assert len(rows) == 1
         assert rows[0].quantity == Decimal("15")
@@ -1667,7 +1667,7 @@ class TestHoldingsValuation:
         _seed_investment_core()
         sec = _add_security()
         _replace_holdings_view([_Holding(_ACCOUNT, sec, valuation_status="withheld")])
-        result = await investments_coarse(view="holdings")
+        result = await investments(view="holdings")
         assert result.data.rows[0].market_value is None
         assert result.data.rows[0].unrealized_gain is None
         assert "1" in result.data.warnings[0]
@@ -1687,7 +1687,7 @@ class TestHoldingsValuation:
                        NULL::DECIMAL(28,10) AS vested_quantity
                 """  # test fixture view, minted test id
             )
-        result = await investments_coarse(view="holdings")
+        result = await investments(view="holdings")
         assert result.data.rows == []
         assert "with 0 shares" in result.data.warnings[0]
         assert "separate manual account" in result.data.warnings[0]
@@ -1708,7 +1708,7 @@ class TestHoldingsValuation:
                 reconciliation_status="unreconciled",
             )
         ])
-        result = await investments_coarse(view="holdings")
+        result = await investments(view="holdings")
 
         assert result.summary.degraded is True
         assert result.summary.degraded_reason is not None
@@ -1723,7 +1723,7 @@ class TestHoldingsValuation:
         _seed_investment_core()
         sec = _add_security()
         _replace_holdings_view([_Holding(_ACCOUNT, sec, valuation_status="unpriced")])
-        result = await investments_coarse(view="holdings")
+        result = await investments(view="holdings")
 
         assert result.summary.degraded is False
         assert result.summary.degraded_reason is None
@@ -1747,7 +1747,7 @@ class TestHoldingsValuation:
                 valuation_status="carried_forward",
             ),
         ])
-        result = await investments_coarse(view="holdings")
+        result = await investments(view="holdings")
         assert result.data.max_days_since_observed == 135
         assert result.data.warnings == []
 
@@ -1759,7 +1759,7 @@ class TestHoldingsValuation:
         _seed_investment_core()
         sec = _add_security()
         _replace_holdings_view([_Holding(_ACCOUNT, sec, valuation_status="unpriced")])
-        result = await investments_coarse(view="holdings")
+        result = await investments(view="holdings")
         assert result.data.max_days_since_observed is None
 
     @pytest.mark.unit
@@ -1794,7 +1794,7 @@ class TestHoldingsValuation:
                 valuation_status="valued",
             ),
         ])
-        result = await investments_coarse(view="holdings")
+        result = await investments(view="holdings")
         assert result.data.total_market_value == Decimal("2000.00")
         assert result.data.market_value_by_currency == {"USD": Decimal("2000.00")}
 
@@ -1830,7 +1830,7 @@ class TestHoldingsValuation:
                 valuation_status="valued",
             ),
         ])
-        result = await investments_coarse(view="holdings")
+        result = await investments(view="holdings")
         assert result.data.total_market_value is None
         assert result.data.market_value_by_currency == {
             "USD": Decimal("1200.00"),
@@ -1844,7 +1844,7 @@ class TestHoldingsDescription:
     @pytest.mark.unit
     async def test_description_explains_the_staleness_number(self) -> None:
         srv = FastMCP("test")
-        register_investment_coarse_reads(srv)
+        register_investments_tools(srv)
         tools = await srv._list_tools()  # pyright: ignore[reportPrivateUsage]
         tool = next(t for t in tools if t.name == "investments")
         assert tool.description is not None
@@ -1854,7 +1854,7 @@ class TestHoldingsDescription:
     async def test_description_scopes_currency_to_holdings_rows(self) -> None:
         """market_value is per-row; the coarse currency line must carve holdings out."""
         srv = FastMCP("test")
-        register_investment_coarse_reads(srv)
+        register_investments_tools(srv)
         tools = await srv._list_tools()  # pyright: ignore[reportPrivateUsage]
         tool = next(t for t in tools if t.name == "investments")
         assert tool.description is not None

@@ -13,11 +13,10 @@ Usage: `moneybin reports [OPTIONS] COMMAND [ARGS]...`
 |---|---|
 | [`moneybin reports list`](#moneybin-reports-list) | List every registered report — built-in, extension, and saved. |
 | [`moneybin reports run`](#moneybin-reports-run) | Run one registered report by ID or name. |
-| [`moneybin reports explain`](#moneybin-reports-explain) | Show a report's query, class map, lineage, freshness, and portability. |
+| [`moneybin reports explain`](#moneybin-reports-explain) | Show a report's query, columns, lineage, and portability. |
 | [`moneybin reports create`](#moneybin-reports-create) | Save a query as a durable report. |
 | [`moneybin reports set`](#moneybin-reports-set) | Update one saved report: rename, re-describe, re-query, archive, restore. |
 | [`moneybin reports delete`](#moneybin-reports-delete) | Delete one saved report permanently. |
-| [`moneybin reports reclassify`](#moneybin-reports-reclassify) | Lower one column's masking floor, permanently, for this report. |
 | [`moneybin reports spending-trend`](#moneybin-reports-spending-trend) | Monthly spending trend with MoM, YoY, and 3-month-trailing deltas. |
 | [`moneybin reports cash-flow`](#moneybin-reports-cash-flow) | Monthly cash flow rollup: inflow/outflow/net per account x category. |
 | [`moneybin reports recurring-subscriptions`](#moneybin-reports-recurring-subscriptions) | Likely-recurring subscription candidates with confidence scores. |
@@ -71,13 +70,11 @@ Usage: `moneybin reports run [OPTIONS] {handle}`
 
 ## moneybin reports explain
 
-Show a report's query, class map, lineage, freshness, and portability.
+Show a report's query, columns, lineage, and portability.
 
 Runs nothing. The query is returned in two forms: the executed form with
 parameters rendered as literals, and the stored template with placeholders
-intact. A parameter classed above the lowest tier keeps its placeholder in
-the executed form — rendering is not execution, so it never passes through
-the redaction the report's own rows do.
+intact. A built-in report's sensitive parameter keeps its placeholder in both.
 
 Usage: `moneybin reports explain [OPTIONS] {handle}`
 
@@ -100,7 +97,7 @@ Usage: `moneybin reports explain [OPTIONS] {handle}`
 
 Save a query as a durable report.
 
-Classification is derived from the SQL and stored; you never declare it.
+Its results hide account numbers the way `moneybin sql query` does.
 
 Usage: `moneybin reports create [OPTIONS] {name}`
 
@@ -124,11 +121,7 @@ Usage: `moneybin reports create [OPTIONS] {name}`
 
 Update one saved report: rename, re-describe, re-query, archive, restore.
 
-Changing the SQL or the parameters re-derives the privacy contract; only new
-SQL drops an approved classification downgrade. An approval covers one column
-of one query, so a rewrite voids it while a re-declared parameter leaves both
-unchanged — and an approval whose column now derives a different class stops
-applying on its own.
+Changing the SQL or the parameters checks the query again before saving.
 
 Usage: `moneybin reports set [OPTIONS] {handle}`
 
@@ -173,34 +166,6 @@ Usage: `moneybin reports delete [OPTIONS] {handle}`
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `--yes, -y` | flag |  | Delete without the confirmation prompt. |
-| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
-
-## moneybin reports reclassify
-
-Lower one column's masking floor, permanently, for this report.
-
-Derivation over-classifies computed columns — a z-score derives as an amount
-and masks. This is the escape hatch, and the only path that durably lowers
-what is masked, so it requires explicit confirmation and is audited. The
-downgrade must drop the sensitivity tier: a same-tier weakening (whole
-masking to partial) is refused whatever the reason.
-
-Usage: `moneybin reports reclassify [OPTIONS] {handle}`
-
-**Arguments**
-
-| Argument | Type | Required | Description |
-|---|---|---|---|
-| `handle` | text | yes | Report ID or name of a saved report. |
-
-**Options**
-
-| Option | Type | Default | Description |
-|---|---|---|---|
-| `--column` | text |  | Required. Output column to downgrade. |
-| `--to` | text |  | Required. The lower privacy class to apply. |
-| `--reason` | text |  | Required. Why this column reveals less than its derived class. |
-| `--yes, -y` | flag |  | Confirm the downgrade without the prompt. This is a human decision: an assistant driving this command must not supply it unasked. |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 
 ## moneybin reports spending-trend

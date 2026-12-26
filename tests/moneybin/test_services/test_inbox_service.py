@@ -11,6 +11,7 @@ import pytest
 from moneybin.config import ImportSettings, MoneyBinSettings
 from moneybin.database import Database
 from moneybin.orchestration.refresh import RefreshResult
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.inbox_service import InboxService
 from tests.moneybin.db_helpers import name_account
 
@@ -271,7 +272,9 @@ class TestSyncHappyPath:
             def __init__(self, db: object) -> None:
                 pass
 
-            def import_file(self, path: str, **kwargs: object) -> ImportResult:
+            def import_file(
+                self, path: str, request: ImportRequest, **kwargs: object
+            ) -> ImportResult:
                 captured.append({"path": path, **kwargs})
                 return ImportResult(
                     file_path=path,
@@ -330,7 +333,9 @@ class TestSyncHappyPath:
             def __init__(self, db: object) -> None:
                 pass
 
-            def import_file(self, path: str, **kwargs: object) -> ImportResult:
+            def import_file(
+                self, path: str, request: ImportRequest, **kwargs: object
+            ) -> ImportResult:
                 return ImportResult(
                     file_path=path,
                     outcome="imported",
@@ -375,7 +380,9 @@ class TestSyncHappyPath:
             def __init__(self, db: object) -> None:
                 pass
 
-            def import_file(self, path: str, **_kwargs: object) -> ImportResult:
+            def import_file(
+                self, path: str, request: ImportRequest, **_kwargs: object
+            ) -> ImportResult:
                 return ImportResult(
                     file_path=path,
                     file_type="pdf",
@@ -420,7 +427,9 @@ class TestSyncHappyPath:
             def __init__(self, db: object) -> None:
                 pass
 
-            def import_file(self, path: str, **_kwargs: object) -> ImportResult:
+            def import_file(
+                self, path: str, request: ImportRequest, **_kwargs: object
+            ) -> ImportResult:
                 return ImportResult(
                     file_path=path,
                     file_type="ofx",
@@ -472,7 +481,9 @@ class TestSyncHappyPath:
             def __init__(self, db: object) -> None:
                 pass
 
-            def import_file(self, path: str, **_kwargs: object) -> ImportResult:
+            def import_file(
+                self, path: str, request: ImportRequest, **_kwargs: object
+            ) -> ImportResult:
                 # Adopted an account that already existed: nothing minted.
                 return ImportResult(
                     file_path=path, outcome="imported", file_type="ofx", transactions=3
@@ -503,14 +514,16 @@ class TestSyncHappyPath:
         from moneybin.services import inbox_service as mod
         from moneybin.services.import_service import ImportResult
 
-        captured_kwargs: dict[str, object] = {}
+        requests: list[ImportRequest] = []
 
         class FakeImportService:
             def __init__(self, db: object) -> None:
                 pass
 
-            def import_file(self, path: str, **kwargs: object) -> ImportResult:
-                captured_kwargs.update(kwargs)
+            def import_file(
+                self, path: str, request: ImportRequest, **kwargs: object
+            ) -> ImportResult:
+                requests.append(request)
                 return ImportResult(
                     file_path=path, outcome="imported", file_type="tabular"
                 )
@@ -531,7 +544,7 @@ class TestSyncHappyPath:
 
         svc.sync(year_month="2026-05")
 
-        assert captured_kwargs["account_label"] == "chase-checking"
+        assert [request.account_label for request in requests] == ["chase-checking"]
 
     def test_an_unreadable_subfolder_file_fails_alone(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -553,7 +566,9 @@ class TestSyncHappyPath:
             def __init__(self, db: object) -> None:
                 pass
 
-            def import_file(self, path: str, **_kwargs: object) -> ImportResult:
+            def import_file(
+                self, path: str, request: ImportRequest, **_kwargs: object
+            ) -> ImportResult:
                 return ImportResult(
                     file_path=path, outcome="imported", file_type="ofx", transactions=1
                 )
@@ -620,12 +635,14 @@ class TestSyncHappyPath:
             def __init__(self, db: object) -> None:
                 pass
 
-            def import_file(self, path: str, **kwargs: object) -> ImportResult:
+            def import_file(
+                self, path: str, request: ImportRequest, **kwargs: object
+            ) -> ImportResult:
                 file_type = "pdf" if path.endswith(".pdf") else "ofx"
                 reject_unhonored_account_signals(
                     file_type,
-                    account=kwargs.get("account"),  # type: ignore[arg-type]
-                    new_account=kwargs.get("new_account"),  # type: ignore[arg-type]
+                    account=request.account,
+                    new_account=request.new_account,
                 )
                 return ImportResult(
                     file_path=path, outcome="imported", file_type=file_type
@@ -672,7 +689,9 @@ class TestSyncRefreshOnce:
             def __init__(self, db: object) -> None:
                 pass
 
-            def import_file(self, path: str, **kwargs: object) -> ImportResult:
+            def import_file(
+                self, path: str, request: ImportRequest, **kwargs: object
+            ) -> ImportResult:
                 per_file_kwargs.append(kwargs)
                 return ImportResult(
                     file_path=path,
@@ -722,7 +741,9 @@ class TestSyncRefreshOnce:
             def __init__(self, db: object) -> None:
                 pass
 
-            def import_file(self, path: str, **kwargs: object) -> object:
+            def import_file(
+                self, path: str, request: ImportRequest, **kwargs: object
+            ) -> object:
                 raise RuntimeError("boom")
 
         def fake_refresh(db: object) -> RefreshResult:
@@ -761,7 +782,9 @@ class TestSyncRefreshOnce:
             def __init__(self, db: object) -> None:
                 pass
 
-            def import_file(self, path: str, **kwargs: object) -> ImportResult:
+            def import_file(
+                self, path: str, request: ImportRequest, **kwargs: object
+            ) -> ImportResult:
                 return ImportResult(
                     file_path=path,
                     outcome="imported",
@@ -811,7 +834,9 @@ class TestSyncFailure:
             def __init__(self, db: object) -> None:
                 pass
 
-            def import_file(self, path: str, **kwargs: object) -> object:
+            def import_file(
+                self, path: str, request: ImportRequest, **kwargs: object
+            ) -> object:
                 raise ImportConfirmationRequiredError(
                     ConfirmationRequired(
                         channel="tabular",
@@ -883,7 +908,9 @@ class TestSyncFailure:
             def __init__(self, db: object) -> None:
                 pass
 
-            def import_file(self, path: str, **kwargs: object) -> object:
+            def import_file(
+                self, path: str, request: ImportRequest, **kwargs: object
+            ) -> object:
                 raise ImportConfirmationRequiredError(
                     ConfirmationRequired(
                         channel="tabular",
@@ -963,7 +990,9 @@ class TestSyncFailure:
             def __init__(self, db: object) -> None:
                 pass
 
-            def import_file(self, path: str, **kwargs: object) -> object:
+            def import_file(
+                self, path: str, request: ImportRequest, **kwargs: object
+            ) -> object:
                 raise ImportConfirmationRequiredError(
                     ConfirmationRequired(
                         channel="tabular",
@@ -1059,7 +1088,9 @@ class TestSyncFailure:
             def __init__(self, db: object) -> None:
                 pass
 
-            def import_file(self, path: str, **kwargs: object) -> object:
+            def import_file(
+                self, path: str, request: ImportRequest, **kwargs: object
+            ) -> object:
                 raise ImportConfirmationRequiredError(
                     ConfirmationRequired(
                         channel="tabular",
@@ -1119,7 +1150,9 @@ class TestSyncFailure:
             def __init__(self, db: object) -> None:
                 pass
 
-            def import_file(self, path: str, **kwargs: object) -> object:
+            def import_file(
+                self, path: str, request: ImportRequest, **kwargs: object
+            ) -> object:
                 raise ImportConfirmationRequiredError(
                     ConfirmationRequired(
                         channel="pdf",
@@ -1188,7 +1221,9 @@ class TestSyncFailure:
             def __init__(self, db: object) -> None:
                 pass
 
-            def import_file(self, path: str, **kwargs: object) -> object:
+            def import_file(
+                self, path: str, request: ImportRequest, **kwargs: object
+            ) -> object:
                 raise RuntimeError("disk full")
 
         monkeypatch.setattr(mod, "ImportService", FakeImportService)
@@ -1211,7 +1246,9 @@ class TestSyncFailure:
             def __init__(self, db: object) -> None:
                 pass
 
-            def import_file(self, path: str, **kwargs: object) -> object:
+            def import_file(
+                self, path: str, request: ImportRequest, **kwargs: object
+            ) -> object:
                 raise RuntimeError("something specific went wrong")
 
         monkeypatch.setattr(mod, "ImportService", FakeImportService)
@@ -1242,7 +1279,9 @@ class TestSyncFailure:
             def __init__(self, db: object) -> None:
                 pass
 
-            def import_file(self, path: str, **kwargs: object) -> object:
+            def import_file(
+                self, path: str, request: ImportRequest, **kwargs: object
+            ) -> object:
                 raise duckdb.BinderException(
                     "Referenced update column import_id not found in table!"
                 )
@@ -1278,7 +1317,9 @@ class TestSyncFailure:
             def __init__(self, db: object) -> None:
                 pass
 
-            def import_file(self, path: str, **kwargs: object) -> object:
+            def import_file(
+                self, path: str, request: ImportRequest, **kwargs: object
+            ) -> object:
                 Path(path).unlink()
                 raise duckdb.BinderException("import_id not found")
 
@@ -1315,7 +1356,9 @@ class TestSyncFailure:
                 def __init__(self, db: object) -> None:
                     pass
 
-                def import_file(self, path: str, **kwargs: object) -> object:
+                def import_file(
+                    self, path: str, request: ImportRequest, **kwargs: object
+                ) -> object:
                     raise error
 
             monkeypatch.setattr(mod, "ImportService", FakeImportService)
@@ -1361,7 +1404,9 @@ class TestSyncBusy:
             def __init__(self, db: object) -> None:
                 pass
 
-            def import_file(self, path: str, **kwargs: object) -> ImportResult:
+            def import_file(
+                self, path: str, request: ImportRequest, **kwargs: object
+            ) -> ImportResult:
                 return ImportResult(
                     file_path=path, outcome="imported", file_type="tabular"
                 )
@@ -1400,7 +1445,9 @@ class TestRecovery:
             def __init__(self, db: object) -> None:
                 pass
 
-            def import_file(self, path: str, **kwargs: object) -> ImportResult:
+            def import_file(
+                self, path: str, request: ImportRequest, **kwargs: object
+            ) -> ImportResult:
                 return ImportResult(
                     file_path=path, outcome="imported", file_type="tabular"
                 )
@@ -1524,7 +1571,9 @@ class TestSyncMoveRace:
             def __init__(self, db: object) -> None:
                 pass
 
-            def import_file(self, path: str, **kwargs: object) -> ImportResult:
+            def import_file(
+                self, path: str, request: ImportRequest, **kwargs: object
+            ) -> ImportResult:
                 # Import succeeds but external process removes file before move.
                 Path(path).unlink()
                 return ImportResult(
@@ -1573,7 +1622,9 @@ class TestSidecarPIIBudget:
             def __init__(self, db: object) -> None:
                 pass
 
-            def import_file(self, path: str, **kwargs: object) -> object:
+            def import_file(
+                self, path: str, request: ImportRequest, **kwargs: object
+            ) -> object:
                 raise RuntimeError(long_msg)
 
         monkeypatch.setattr(mod, "ImportService", FakeImportService)
@@ -2211,7 +2262,9 @@ class TestSyncVanishedSource:
             def __init__(self, db: object) -> None:
                 pass
 
-            def import_file(self, path: str, **kwargs: object) -> object:
+            def import_file(
+                self, path: str, request: ImportRequest, **kwargs: object
+            ) -> object:
                 # Delete the file then raise — simulates external mv during import.
                 Path(path).unlink()
                 raise RuntimeError("disk full")

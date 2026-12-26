@@ -225,7 +225,7 @@ def test_exact_connection_refuses_different_native_scope_before_writes(
     db.execute(
         """
         INSERT INTO raw.plaid_transactions
-            (transaction_id, account_id, amount, transaction_date,
+            (transaction_id, source_account_key, amount, transaction_date,
              source_file, source_origin)
         VALUES ('prior-other', 'other-account', 1, DATE '2026-09-01',
                 'prior', 'other-item')
@@ -336,7 +336,7 @@ def test_exact_item_removal_preserves_another_items_transaction(
     db.execute(
         """
         INSERT INTO raw.plaid_transactions
-            (transaction_id, account_id, amount, transaction_date,
+            (transaction_id, source_account_key, amount, transaction_date,
              source_file, source_origin)
         VALUES ('other-item-transaction', 'other-account', 1,
                 DATE '2026-09-01', 'prior', 'other-item')
@@ -404,7 +404,7 @@ def test_exact_item_removal_preserves_account_scope_through_pull(
     db.execute(
         """
         INSERT INTO raw.plaid_transactions
-            (transaction_id, account_id, amount, transaction_date,
+            (transaction_id, source_account_key, amount, transaction_date,
              source_file, source_origin)
         VALUES ('prior-transaction', 'plaid-account-1', 1,
                 DATE '2026-09-01', 'prior', 'plaid-item-1'),
@@ -424,7 +424,7 @@ def test_exact_item_removal_preserves_account_scope_through_pull(
     assert (
         db.execute(
             """
-        SELECT transaction_id, account_id FROM raw.plaid_transactions
+        SELECT transaction_id, source_account_key FROM raw.plaid_transactions
         WHERE transaction_id IN ('prior-transaction', 'unrelated-transaction')
         ORDER BY transaction_id
         """

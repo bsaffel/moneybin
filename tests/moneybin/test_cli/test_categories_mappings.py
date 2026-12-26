@@ -53,7 +53,7 @@ class TestMappingsPending:
 
     @patch("moneybin.cli.commands.categories.mappings.get_database")
     @patch(
-        "moneybin.services.categorization.CategorizationService.list_unmapped_source_terms"
+        "moneybin.services.categorization.queries.CategorizationQueries.list_unmapped_source_terms"
     )
     def test_pending_empty(self, mock_list: MagicMock, mock_get_db: MagicMock) -> None:
         """Empty queue exits 0 and says so rather than printing nothing."""
@@ -66,7 +66,7 @@ class TestMappingsPending:
 
     @patch("moneybin.cli.commands.categories.mappings.get_database")
     @patch(
-        "moneybin.services.categorization.CategorizationService.list_unmapped_source_terms"
+        "moneybin.services.categorization.queries.CategorizationQueries.list_unmapped_source_terms"
     )
     def test_pending_shows_namespace_and_category(
         self, mock_list: MagicMock, mock_get_db: MagicMock
@@ -93,7 +93,7 @@ class TestMappingsPending:
 
     @patch("moneybin.cli.commands.categories.mappings.get_database")
     @patch(
-        "moneybin.services.categorization.CategorizationService.list_unmapped_source_terms"
+        "moneybin.services.categorization.queries.CategorizationQueries.list_unmapped_source_terms"
     )
     def test_pending_json_output_shape(
         self, mock_list: MagicMock, mock_get_db: MagicMock
@@ -126,7 +126,7 @@ class TestMappingsPending:
 
     @patch("moneybin.cli.commands.categories.mappings.get_database")
     @patch(
-        "moneybin.services.categorization.CategorizationService.list_unmapped_source_terms"
+        "moneybin.services.categorization.queries.CategorizationQueries.list_unmapped_source_terms"
     )
     def test_pending_namespace_filter_forwarded(
         self, mock_list: MagicMock, mock_get_db: MagicMock

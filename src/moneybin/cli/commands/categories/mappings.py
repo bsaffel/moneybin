@@ -65,7 +65,7 @@ def mappings_pending(
 
     with handle_cli_errors():
         with get_database(read_only=True) as db:
-            terms = CategorizationService(db).list_unmapped_source_terms(
+            terms = CategorizationService(db).queries.list_unmapped_source_terms(
                 namespace=namespace
             )
 

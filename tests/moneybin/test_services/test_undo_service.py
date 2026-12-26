@@ -33,7 +33,6 @@ from moneybin.repositories.profile_settings_repo import ProfileSettingsRepo
 from moneybin.repositories.transaction_notes_repo import TransactionNotesRepo
 from moneybin.repositories.transaction_tags_repo import TransactionTagsRepo
 from moneybin.services.account_links_service import AccountLinksService
-from moneybin.services.account_resolver import refresh_account_link_pending_gauge
 from moneybin.services.audit_service import AuditService
 from moneybin.services.mutation_context import operation
 from moneybin.services.undo_service import UndoService
@@ -1272,7 +1271,7 @@ class TestUndoRefreshesPendingGauges:
         link_dim_accounts(db, "cand1")
         _insert_source_native_link(db, "prov1")
         _insert_pending_decision(db, "dec1", "prov1", "cand1")
-        refresh_account_link_pending_gauge(db)
+        AccountLinkDecisionsRepo(db).refresh_pending_gauge()
         assert _pending_gauge() == 1
 
         with operation() as op:

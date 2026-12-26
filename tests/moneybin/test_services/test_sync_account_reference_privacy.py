@@ -165,9 +165,9 @@ async def test_accepted_legacy_target_is_withheld_from_sync_public_history_and_o
             MagicMock(return_value=nullcontext(service)),
         )
         response = (
-            await mcp_sync.sync_status_coarse()
+            await mcp_sync.sync_status()
             if operation == "status"
-            else await mcp_sync.sync_pull_coarse(refresh=False)
+            else await mcp_sync.sync_pull(refresh=False)
         )
         body = response.to_dict()
     encoded = json.dumps(body)

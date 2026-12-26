@@ -897,13 +897,22 @@ async def test_unreviewed_class_blocks_the_whole_remote_result(
         "fastmcp.server.dependencies.get_http_request",
         lambda: SimpleNamespace(scope={HOLDER_SCOPE_KEY: holder}),
     )
-    classes = frozenset({DataClass.RECORD_ID, DataClass(blocked)})
+    # Simulate a stale sender retaining the retired class spelling.
+    unreviewed = (
+        cast(DataClass, blocked) if blocked == "floored" else DataClass(blocked)
+    )
+    classes = frozenset({DataClass.RECORD_ID, unreviewed})
     envelope = build_envelope(
         data={"record_id": "record-1", "unknown": "SENTINEL"},
         classes_returned=[DataClass.RECORD_ID.value, blocked],
     )
     with remote_request_scope(authority, request, profile_id="alpha"):
-        with pytest.raises(RemoteEgressDeniedError, match="not fully classified"):
+        reason = (
+            "unknown classes"
+            if blocked == "floored" and not at_send
+            else "not fully classified"
+        )
+        with pytest.raises(RemoteEgressDeniedError, match=reason):
             if at_send:
                 mark_authorized_output(envelope.to_json(), classes=classes)
             else:

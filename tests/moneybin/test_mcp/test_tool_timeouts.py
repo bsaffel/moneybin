@@ -21,6 +21,7 @@ def _ok_envelope() -> ResponseEnvelope[Any]:
     return ResponseEnvelope(
         summary=SummaryMeta(total_count=0, returned_count=0),
         data=[],
+        classes_returned=["aggregate"],
     )
 
 
@@ -660,6 +661,7 @@ async def test_back_to_back_call_after_timeout_succeeds(
         return ResponseEnvelope(
             summary=SummaryMeta(total_count=len(rows), returned_count=len(rows)),
             data=[{"x": rows[0][0]}],
+            classes_returned=["aggregate"],
         )
 
     first = await hang_tool()

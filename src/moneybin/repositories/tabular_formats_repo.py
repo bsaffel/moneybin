@@ -22,48 +22,6 @@ from moneybin.repositories.base import BaseRepo
 from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import TABULAR_FORMATS
 
-_TABULAR_FORMATS_COLUMNS = (
-    "name",
-    "institution_name",
-    "file_type",
-    "delimiter",
-    "encoding",
-    "skip_rows",
-    "sheet",
-    "header_signature",
-    "field_mapping",
-    "sign_convention",
-    "date_format",
-    "number_format",
-    "skip_trailing_patterns",
-    "multi_account",
-    "source",
-    "times_used",
-    "last_used_at",
-    "created_at",
-    "updated_at",
-)
-
-# Columns stored as JSON-encoded text. Reads decode them to Python objects so the
-# audit ``before``/``after`` payload carries nested JSON, not a doubly-encoded
-# string (``AuditService`` json.dumps the whole payload). Writes json.dumps once.
-_JSON_COLUMNS = frozenset({
-    "header_signature",
-    "field_mapping",
-    "skip_trailing_patterns",
-})
-
-
-def _decode_row(row: tuple[Any, ...]) -> dict[str, Any]:
-    """Map a fetched row to a column → value dict, decoding JSON columns."""
-    out: dict[str, Any] = {}
-    for col, val in zip(_TABULAR_FORMATS_COLUMNS, row, strict=True):
-        if col in _JSON_COLUMNS and isinstance(val, str):
-            out[col] = json.loads(val)
-        else:
-            out[col] = val
-    return out
-
 
 class TabularFormatsRepo(BaseRepo):
     """Audited upsert/delete over ``app.tabular_formats``."""
@@ -72,19 +30,36 @@ class TabularFormatsRepo(BaseRepo):
 
     table_ref = TABULAR_FORMATS
     pk_columns = ("name",)
-
-    def _fetch_row(self, name: str) -> dict[str, Any] | None:
-        return self._fetch_one(
-            TABULAR_FORMATS,
-            _TABULAR_FORMATS_COLUMNS,
-            "name",
-            name,
-            decode=_decode_row,
-        )
+    columns = (
+        "name",
+        "institution_name",
+        "file_type",
+        "delimiter",
+        "encoding",
+        "skip_rows",
+        "sheet",
+        "header_signature",
+        "field_mapping",
+        "sign_convention",
+        "date_format",
+        "number_format",
+        "skip_trailing_patterns",
+        "multi_account",
+        "source",
+        "times_used",
+        "last_used_at",
+        "created_at",
+        "updated_at",
+    )
+    json_columns = frozenset({
+        "header_signature",
+        "field_mapping",
+        "skip_trailing_patterns",
+    })
 
     def get(self, name: str) -> dict[str, Any] | None:
         """Return the complete saved-format row used for exact mutation planning."""
-        row = self._fetch_row(name)
+        row = self._read_row(name)
         return None if row is None else dict(row)
 
     def set(
@@ -123,8 +98,7 @@ class TabularFormatsRepo(BaseRepo):
         is set only in the INSERT and omitted from ``DO UPDATE SET``.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._fetch_row(name)
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 INSERT INTO {TABULAR_FORMATS.full_name} (
                     name, institution_name, file_type, delimiter, encoding,
@@ -179,13 +153,9 @@ class TabularFormatsRepo(BaseRepo):
                     times_used,
                     last_used_at,
                 ],
-            )
-            after = self._fetch_row(name)
-            return self._emit_audit(
+                key=name,
+                before=self._read_row(name),
                 action="tabular_format.set",
-                target=(*self._audit_target, name),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -204,18 +174,12 @@ class TabularFormatsRepo(BaseRepo):
         exists — the writer contract is lookup-or-noop, not assert-exists.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._fetch_row(name)
+            before = self._read_row(name)
             if before is None:
                 return None
-            self._db.execute(
-                f"DELETE FROM {TABULAR_FORMATS.full_name} WHERE name = ?",  # noqa: S608  # TableRef + parameterized value
-                [name],
-            )
-            return self._emit_audit(
+            return self._audited_delete(
+                before,
                 action="tabular_format.delete",
-                target=(*self._audit_target, name),
-                before=self._serialize_for_audit(before),
-                after=None,
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )

@@ -18,6 +18,7 @@ from moneybin.services.account_links_service import AccountLinksService
 from moneybin.services.balance_service import BalanceAssertionSnapshot, BalanceService
 from moneybin.services.categorization import CategorizationService
 from moneybin.services.doctor_service import DoctorService
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import ImportService
 from moneybin.services.mutation_context import operation
 from moneybin.services.transaction_service import TransactionService
@@ -38,7 +39,10 @@ def _import_account(db: Database, tmp_path: Path, number: str) -> str:
     path = tmp_path / f"{number}.ofx"
     path.write_text(_FIXTURE.read_text().replace("1111", number))
     ImportService(db).import_file(
-        path, refresh=False, account_bindings={"@0": "new"}, interactive=False
+        path,
+        ImportRequest(account_bindings={"@0": "new"}),
+        refresh=False,
+        interactive=False,
     )
     row = db.execute(
         "SELECT account_id FROM app.account_links WHERE ref_value = ?", [number]
@@ -124,7 +128,7 @@ def accounts(db: Database, tmp_path: Path) -> tuple[str, str, str]:
     service.add_tags(transaction_id, ["lunch"], actor="cli")
     for amount in ("-7.00", "-5.00"):
         service.add_split(transaction_id, Decimal(amount), actor="cli")
-    CategorizationService(db).set_category_in_active_txn(
+    CategorizationService(db).applier.set_category_in_active_txn(
         transaction_id, category="Food & Drink", subcategory=None, actor="cli"
     )
     _transform(db)

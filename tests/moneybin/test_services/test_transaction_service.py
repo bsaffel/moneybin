@@ -24,6 +24,7 @@ from moneybin.protocol.write_contracts import (
 from moneybin.services._validators import CATEGORY_NAME_MAX_LEN, InvalidSlugError
 from moneybin.services.audit_service import AuditService
 from moneybin.services.categorization import CategorizationService
+from moneybin.services.categorization.applier import MatchApplier
 from moneybin.services.transaction_service import (
     ManualBatchResult,
     ManualEntryRawResult,
@@ -1572,7 +1573,9 @@ class TestSplitsDualWrite:
         from tests.moneybin.db_helpers import seed_categories_view
 
         seed_categories_view(transaction_db)
-        cat_id = CategorizationService(transaction_db).create_category("Hobbies")
+        cat_id = CategorizationService(transaction_db).applier.create_category(
+            "Hobbies"
+        )
         split = txn_service.add_split(
             sample_transaction_id,
             Decimal("-15.00"),
@@ -1618,7 +1621,9 @@ class TestSplitsDualWrite:
         from tests.moneybin.db_helpers import seed_categories_view
 
         seed_categories_view(transaction_db)
-        cat_id = CategorizationService(transaction_db).create_category("Hobbies")
+        cat_id = CategorizationService(transaction_db).applier.create_category(
+            "Hobbies"
+        )
         result = txn_service.set_splits(
             sample_transaction_id,
             [
@@ -2203,7 +2208,7 @@ class TestInterruptedWrites:
         TestManualEntry._seed_account(transaction_db)  # pyright: ignore[reportPrivateUsage]
         _interrupt_after(
             monkeypatch,
-            CategorizationService,
+            MatchApplier,
             "set_category_in_active_txn",
             calls=1,
         )
@@ -2662,8 +2667,10 @@ class TestUnknownCategoryRefused:
         )
         link_dim_accounts(transaction_db)
         categories = CategorizationService(transaction_db)
-        categories.create_category("Food & Drink")
-        return categories.create_category("Food & Drink", subcategory="Groceries")
+        categories.applier.create_category("Food & Drink")
+        return categories.applier.create_category(
+            "Food & Drink", subcategory="Groceries"
+        )
 
     @staticmethod
     def _entry(**fields: object) -> dict[str, object]:
@@ -2734,7 +2741,7 @@ class TestUnknownCategoryRefused:
     def test_a_parent_with_no_row_of_its_own_suggests_its_children(
         self, transaction_db: Database, groceries_id: str
     ) -> None:
-        CategorizationService(transaction_db).create_category(
+        CategorizationService(transaction_db).applier.create_category(
             "Hobbies", subcategory="Chess"
         )
         with pytest.raises(UserError, match="Hobbies / Chess"):
@@ -2746,7 +2753,7 @@ class TestUnknownCategoryRefused:
     def test_an_inactive_category_is_refused(
         self, transaction_db: Database, groceries_id: str
     ) -> None:
-        CategorizationService(transaction_db).toggle_category(
+        CategorizationService(transaction_db).applier.toggle_category(
             groceries_id, is_active=False
         )
         with pytest.raises(UserError, match="inactive category") as exc:

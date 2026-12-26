@@ -171,14 +171,14 @@ def test_extract_accounts_data(
     assert len(accounts) >= 1
 
     # Check expected columns
-    assert "account_id" in accounts.columns
+    assert "source_account_key" in accounts.columns
     assert "routing_number" in accounts.columns
     assert "account_type" in accounts.columns
     assert "institution_org" in accounts.columns
 
     # Check values
     first_row = accounts.row(0, named=True)
-    assert first_row["account_id"] == "9876543210"
+    assert first_row["source_account_key"] == "9876543210"
     assert first_row["routing_number"] == "123456789"
     assert first_row["account_type"] == "CHECKING"
 
@@ -250,7 +250,7 @@ def test_extract_transactions_data(
     # Check expected columns
     expected_cols = [
         "source_transaction_id",
-        "account_id",
+        "source_account_key",
         "transaction_type",
         "date_posted",
         "amount",
@@ -291,13 +291,13 @@ def test_extract_balances_data(
     assert len(balances) >= 1
 
     # Check expected columns
-    assert "account_id" in balances.columns
+    assert "source_account_key" in balances.columns
     assert "ledger_balance" in balances.columns
     assert "available_balance" in balances.columns
 
     # Check values
     first_row = balances.row(0, named=True)
-    assert first_row["account_id"] == "9876543210"
+    assert first_row["source_account_key"] == "9876543210"
     assert first_row["ledger_balance"] == Decimal("5000.00")
     assert first_row["available_balance"] == Decimal("4800.00")
 
@@ -470,7 +470,7 @@ def _txn_row(
     """
     return {
         "source_transaction_id": source_transaction_id,
-        "account_id": account_id,
+        "source_account_key": account_id,
         "transaction_type": transaction_type,
         "date_posted": date_posted,
         "amount": Decimal(amount),
@@ -489,7 +489,7 @@ def test_extract_disambiguates_shared_fitid_within_file(
 
     Reproduces F1: Chase stamps a foreign purchase (-13.12) and its
     foreign-transaction-fee (-0.39) with one shared FITID on the same day. The
-    raw PK and every dedup layer key on ``(source_transaction_id, account_id)``,
+    raw PK and every dedup layer key on ``(source_transaction_id, source_account_key)``,
     so without repair one of the two distinct transactions is silently dropped.
     """
     fixture = FIXTURES_DIR / "ofx" / "duplicate_fitid_sample.ofx"
@@ -614,7 +614,7 @@ class TestDisambiguateCollidingFitids:
     def test_same_fitid_different_accounts_untouched(self) -> None:
         """Cross-account FITID reuse (F11) is not an in-account collision.
 
-        ``account_id`` is part of the key at every layer, so the same short
+        ``source_account_key`` is part of the key at every layer, so the same short
         FITID in two different accounts is already distinct — repairing it would
         be wrong. This is the boundary between F1 (in-account data loss, fixed
         here) and F11 (cross-account matching noise, handled elsewhere).

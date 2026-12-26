@@ -73,6 +73,8 @@ logger = logging.getLogger(__name__)
 #: class-derived so no two can collide on one name.
 _REDACTED_COLUMN_NAME: Final = "redacted_column"
 _REDACTED_PARAMETER_NAME: Final = "redacted_parameter"
+#: What a redacted export publishes for a saved report's parameter value.
+_WITHHELD_VALUE: Final = "*****"
 
 
 class _SheetsPublisher(Protocol):
@@ -647,6 +649,7 @@ class ExportService:
             # Artifact exports are complete-or-fail. Interactive MCP response
             # caps never limit durable export contents.
             limit=None,
+            hide_account_numbers=redaction_mode == "redacted",
         )
         # Only a saved report's names and SQL are the author's own text, and only a
         # redacted artifact has to withhold them. One predicate for both: they are
@@ -699,7 +702,10 @@ class ExportService:
             # its own class map, so an undeclared key is an invariant violation
             # here rather than a name that quietly keeps itself.
             snapshot_parameters = {
-                published_parameters[name]: value
+                # A saved report's parameter has no class to mask it by.
+                published_parameters[name]: _WITHHELD_VALUE
+                if withhold_authored
+                else value
                 for name, value in redact_report_parameters(
                     spec,
                     execution.parameters,
@@ -736,18 +742,11 @@ class ExportService:
             freshness=None,
             graduation_eligibility=None,
             semantics=cast(dict[str, object], asdict(execution.semantics)),
-            # Drift, unlike freshness, is already in hand: the catalog carries
-            # R4's verdict for every user-tier row it built.
             degraded=status.degraded or execution.degraded_reason is not None,
-            # The drift sentence names the columns that moved, and those are the
-            # author's own — the same text the header rename and the withheld SQL
-            # keep out of a redacted artifact. The code says a stale class map
-            # from an unreadable row without repeating any of them. The caveat
-            # the catalog attached beneath this call (#409) names no author text,
-            # so a durable artifact of an inflated total carries it either way.
+            # Neither reason names the author's own text, so a redacted artifact
+            # carries both.
             degraded_reason=merged_degraded_reason(
-                status.degraded_code if withhold_authored else status.degraded_reason,
-                execution.degraded_reason,
+                status.degraded_reason, execution.degraded_reason
             ),
         )
         tables = (table,)
@@ -771,6 +770,10 @@ class ExportService:
                 receipt=receipt.as_mapping(),
             ),
         )
+        if spec.is_saved:
+            # Its rows were masked as they were read, and its classes only label
+            # them: masking again would hide a count of account numbers.
+            return replace(snapshot, redaction_mode=redaction_mode)
         return apply_export_redaction(snapshot, redaction_mode)
 
 

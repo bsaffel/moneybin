@@ -97,7 +97,7 @@ def sql_query_command(
             classes = (
                 {}
                 if output == OutputFormat.JSON
-                else display_classes(db, query, result)
+                else display_classes(db, query, result.columns)
             )
         hint = (
             f"{STAND_IN_NOTE} To find an account by its number, run "

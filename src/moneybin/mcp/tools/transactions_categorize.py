@@ -22,7 +22,6 @@ from moneybin.mcp.confirmation import (
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.direct_input import require_no_pending_input
 from moneybin.privacy.payloads.categorize import (
-    AutoStatsPayload,
     CategorizationRulesCoarsePayload,
     CategorizationRulesCurrentView,
     CategorizationRulesHistoryView,
@@ -30,17 +29,15 @@ from moneybin.privacy.payloads.categorize import (
     CategorizationRuleStateResult,
     CategorizeCommitPayload,
     CategorizeRunPayload,
-    CategorizeStatsPayload,
-    CategorizeStatsWithAutoPayload,
     ImproveAiPayload,
 )
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
 from moneybin.protocol.write_contracts import CategorizationRuleTarget
 from moneybin.services.account_service import AccountService
-from moneybin.services.auto_rule_service import AutoRuleService
 from moneybin.services.categorization import (
     CategorizationResult,
     CategorizationService,
+    record_conflicts,
     validate_items,
 )
 from moneybin.services.categorization.applier import (
@@ -132,7 +129,7 @@ def _preview_rule_targets(rules: list[CategorizationRuleTarget]) -> RuleTargetPl
     """Validate target-state resolution without opening a mutation transaction."""
     with get_database(read_only=True) as db:
         accounts = AccountService(db)
-        return CategorizationService(db).plan_rule_targets([
+        return CategorizationService(db).applier.plan_rule_targets([
             _to_rule_state_target(rule, accounts) for rule in rules
         ])
 
@@ -158,7 +155,7 @@ def _apply_rule_targets(
                     code=error_codes.MUTATION_CONFIRMATION_MISMATCH,
                 )
 
-        result = service.apply_rule_targets(plan, actor="mcp", verify=verify)
+        result = service.applier.apply_rule_targets(plan, actor="mcp", verify=verify)
     return [
         CategorizationRuleStateResult(
             rule_id=item.rule_id,
@@ -177,7 +174,7 @@ def _refuse_rule_conflicts(plan: RuleTargetPlan) -> NoReturn:
     ``reviews(kind='rule_conflicts')`` can name what was refused.
     """
     with get_database(read_only=False) as db:
-        CategorizationService(db).record_rule_conflicts(plan.conflicts, actor="mcp")
+        record_conflicts(db, plan.conflicts, actor="mcp", surface="rule_targets")
     raise UserError(
         "A rule in this batch matches the same transactions as an "
         "active rule and assigns a different category.",
@@ -188,7 +185,7 @@ def _refuse_rule_conflicts(plan: RuleTargetPlan) -> NoReturn:
 
 
 @mcp_tool(domain="categorize", read_only=False, destructive=True, idempotent=True)
-async def transactions_categorize_rules_set_coarse(
+async def transactions_categorize_rules_set(
     rules: list[CategorizationRuleTarget],
     confirmation_token: str | None = None,
 ) -> ResponseEnvelope[CategorizationRulesSetPayload]:
@@ -249,7 +246,7 @@ async def transactions_categorize_rules_set_coarse(
 
 
 @mcp_tool(domain="categorize")
-def transactions_categorize_rules_coarse(
+def transactions_categorize_rules(
     view: Literal["active", "inactive", "history"] = "active",
 ) -> ResponseEnvelope[CategorizationRulesCoarsePayload]:
     """Read active, inactive, or complete historical categorization-rule states."""
@@ -263,117 +260,9 @@ def transactions_categorize_rules_coarse(
         else:
             payload = CategorizationRulesCurrentView(
                 kind=view,
-                rules=service.list_rule_snapshots(active=view == "active"),
+                rules=service.queries.list_rule_snapshots(active=view == "active"),
             )
     return build_envelope(data=payload)
-
-
-def register_categorization_coarse_reads(mcp: FastMCP) -> None:
-    """Register the standard categorization-rule read projection."""
-    register(
-        mcp,
-        transactions_categorize_rules_coarse,
-        "transactions_categorize_rules",
-        "Read active, inactive, or audit-backed historical categorization rules. "
-        "Use view='history' to include prior and deleted states; statistics "
-        "are available from system_status(sections=['categorization']).",
-        privacy_actor="transactions_categorize_rules",
-    )
-
-
-def register_categorization_coarse_writes(mcp: FastMCP) -> None:
-    """Register the standard declarative categorization-rule write."""
-    register(
-        mcp,
-        transactions_categorize_rules_set_coarse,
-        "transactions_categorize_rules_set",
-        "Atomically declare categorization rules present, inactive, or absent. "
-        "Present requires matcher, category, and priority; inactive and absent "
-        "require rule_id and forbid replacement fields. The tool advertises its "
-        "maximum destructive risk, but asks for exact payload-bound confirmation "
-        "only before a present rule is hard-deleted. Rule removal is recoverable "
-        "with system_audit_undo(operation_id=...). A target matching the same "
-        "transactions as an active rule under a different category fails the "
-        "whole batch with taxonomy_rule_conflict: nothing is written, and "
-        "error.details.conflict_ids names each refusal for "
-        "reviews(kind='rule_conflicts').",
-        privacy_actor="transactions_categorize_rules_set",
-    )
-
-
-def transactions_categorize_stats(
-    include_auto: bool = False,
-) -> ResponseEnvelope[CategorizeStatsPayload | CategorizeStatsWithAutoPayload]:
-    """Get categorization coverage statistics.
-
-    Returns total transactions, categorized count, uncategorized count,
-    percentage categorized, breakdown by categorization source, and
-    plaid_unmapped — the count of Plaid transactions whose PFC code has no
-    category-source-bridge mapping yet (omitted when no Plaid data is
-    present).
-
-    The coverage figures — everything except ``plaid_unmapped`` — cover the
-    transactions that need categorizing, not the whole ledger: confirmed
-    transfer legs, archived accounts, and transactions whose account never
-    resolved are excluded, matching is_categorizable. So
-    ``total_transactions`` is the size of that population rather than a count
-    of all transactions, ``uncategorized`` equals what reviews(kind=
-    'categorization') will hand back, and the three reconcile
-    (total = categorized + uncategorized).
-
-    ``plaid_unmapped`` is deliberately ledger-wide and sits outside that
-    reconciliation. It measures the category bridge, not this user's backlog —
-    whether a PFC code has a mapping does not depend on the transaction being
-    archived or a transfer leg — so it may legitimately exceed
-    ``total_transactions``. Do not subtract or compare it against the coverage
-    figures.
-
-    The source breakdown carries one bucket per persisted ``categorized_by``
-    value (``user``, ``rule``, ``auto_rule``, ``migration``, ``ml``,
-    ``provider_native``, ``ai``) plus one reporting-only bucket, and sums to
-    ``categorized``. Rows written via merchant-pattern matching are split out
-    of ``rule`` into ``merchant_map`` so the count reconciles with
-    transactions_categorize_rules' rule list, though the persisted
-    ``categorized_by`` value on those rows is still ``rule``. Category text a
-    source file supplied counts only once a mapping translates it, and then
-    falls in ``provider_native``.
-
-    Args:
-        include_auto: When True, also return auto-rule health metrics
-            (active auto-rules, pending proposals, transactions categorized
-            by auto-rules). The response ``data`` becomes a
-            ``CategorizeStatsWithAutoPayload`` (``{overall: {...}, auto: {...}}``)
-            instead of the flat ``CategorizeStatsPayload`` shape. Default
-            False returns the flat overall shape.
-    """
-    with get_database(read_only=True) as db:
-        overall = CategorizationService(db).stats()
-        if not include_auto:
-            return build_envelope(
-                data=overall.to_payload(),
-                actions=[
-                    "Use reviews(kind='categorization') for uncategorized transactions"
-                ],
-            )
-        auto_data = AutoRuleService(db).stats()
-    # include_auto=True: composite of overall coverage + auto-rule health, as a
-    # typed payload so the annotation matches the runtime shape and the privacy
-    # middleware derives the tier from real fields.
-    return build_envelope(
-        data=CategorizeStatsWithAutoPayload(
-            overall=overall.to_payload(),
-            auto=AutoStatsPayload(
-                active_auto_rules=auto_data.active_auto_rules,
-                pending_proposals=auto_data.pending_proposals,
-                transactions_categorized=auto_data.transactions_categorized,
-            ),
-        ),
-        actions=[
-            "Use reviews(kind='categorization') for uncategorized transactions",
-            "Use transactions_categorize_rules(view='history') to inspect "
-            "persisted rule state changes",
-        ],
-    )
 
 
 @mcp_tool(domain="categorize", read_only=False)
@@ -414,7 +303,7 @@ def transactions_categorize_commit(
 
     validated, parse_errors = validate_items(items)
     with get_database(read_only=False) as db:
-        result = CategorizationService(db).categorize_items(validated)
+        result = CategorizationService(db).orchestrator.categorize_items(validated)
     result.merge_parse_errors(parse_errors)
     return build_envelope(
         data=result.to_payload(),
@@ -455,7 +344,7 @@ def transactions_categorize_run(
                 code=error_codes.MUTATION_INVALID_INPUT,
             )
         with get_database(read_only=False) as db:
-            count = CategorizationService(db).improve_ai_categories()
+            count = CategorizationService(db).orchestrator.improve_ai_categories()
         return build_envelope(
             data=ImproveAiPayload(upgraded_count=count),
             sensitivity="low",
@@ -480,7 +369,14 @@ def transactions_categorize_run(
 
 def register_transactions_categorize_tools(mcp: FastMCP) -> None:
     """Register the standard categorization read and write boundaries."""
-    register_categorization_coarse_reads(mcp)
+    register(
+        mcp,
+        transactions_categorize_rules,
+        "transactions_categorize_rules",
+        "Read active, inactive, or audit-backed historical categorization rules. "
+        "Use view='history' to include prior and deleted states; statistics "
+        "are available from system_status(sections=['categorization']).",
+    )
     register(
         mcp,
         transactions_categorize_commit,
@@ -498,4 +394,18 @@ def register_transactions_categorize_tools(mcp: FastMCP) -> None:
         "methods; operation='improve_ai' forbids it. Amounts use the accounting "
         "convention: negative = expense, positive = income; transfers exempt.",
     )
-    register_categorization_coarse_writes(mcp)
+    register(
+        mcp,
+        transactions_categorize_rules_set,
+        "transactions_categorize_rules_set",
+        "Atomically declare categorization rules present, inactive, or absent. "
+        "Present requires matcher, category, and priority; inactive and absent "
+        "require rule_id and forbid replacement fields. The tool advertises its "
+        "maximum destructive risk, but asks for exact payload-bound confirmation "
+        "only before a present rule is hard-deleted. Rule removal is recoverable "
+        "with system_audit_undo(operation_id=...). A target matching the same "
+        "transactions as an active rule under a different category fails the "
+        "whole batch with taxonomy_rule_conflict: nothing is written, and "
+        "error.details.conflict_ids names each refusal for "
+        "reviews(kind='rule_conflicts').",
+    )

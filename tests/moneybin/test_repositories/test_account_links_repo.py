@@ -120,7 +120,7 @@ def test_insert_rejects_duplicate_accepted_strong_ref(db: Database, kind: str) -
     """One strong ref (full_number OR persistent_token) -> one canonical account."""
     repo = AccountLinksRepo(db)
     _insert(repo, link_id="l1", ref_kind=kind, ref_value="wells_fargo:123456")
-    with pytest.raises(UserError, match="strong"):
+    with pytest.raises(UserError, match="accepted binding already exists"):
         _insert(
             repo,
             link_id="l2",

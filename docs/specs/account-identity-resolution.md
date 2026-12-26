@@ -1545,7 +1545,7 @@ Four properties keep the user's work attached:
   left alone and a `manual` link translates the old value. The link is accepted,
   or reversed when the account was merged away before the repair: that account
   must not count as live again, and undoing the merge brings its rows back.
-  `raw.*.account_id` is a masked column. A bound sheet likewise keeps stamping
+  `source_account_key` is a masked column. A bound sheet likewise keeps stamping
   the key its link records.
 - **A PDF statement loaded before the repair is not counted twice.** A PDF
   transaction id does hash the account id of its day. The old id stays as the key
@@ -1604,7 +1604,7 @@ Per [`observability.md`](observability.md), mirror the `DEDUP_*` family
 
 - `ACCOUNT_LINK_OUTCOMES_TOTAL` — Counter, labels
   `result ∈ {adopted_strong, minted_new, pending_review, merged, rejected}`.
-- `ACCOUNT_LINK_REVIEW_PENDING` — Gauge, current pending-decision count.
+- `ACCOUNT_LINK_REVIEW_PENDING` — Gauge, provisional accounts awaiting review.
 - `ACCOUNT_IDS_REISSUED_TOTAL` — Counter, label `outcome ∈ {replaced, held}`,
   from `db reissue-account-ids`.
 - `ACCOUNT_LINK_CONFIDENCE` — Histogram of resolution confidence. Records the

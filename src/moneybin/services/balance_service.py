@@ -195,8 +195,7 @@ class BalanceService:
         ``verify`` checks the exact prior row inside the audited write transaction.
         """
         self._assert_account_exists(account_id)
-        self._db.begin()
-        try:
+        with self._db.transaction():
             if verify is not None:
                 verify(self._find_assertion_snapshot(account_id, assertion_date))
             self._assertions_repo.set(
@@ -207,10 +206,6 @@ class BalanceService:
                 actor=actor,
                 in_outer_txn=True,
             )
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
         # No account id: it can be a typed or legacy bank account number.
         logger.info(f"Asserted balance on {assertion_date}")
         self._restate()
@@ -238,8 +233,7 @@ class BalanceService:
         transaction begins and immediately before the repository delete. A
         raised exception rolls back without a mutation or audit row.
         """
-        self._db.begin()
-        try:
+        with self._db.transaction():
             assertion = self._find_assertion_snapshot(account_id, assertion_date)
             if assertion is not None:
                 if verify is not None:
@@ -251,10 +245,6 @@ class BalanceService:
                         actor=actor,
                         in_outer_txn=True,
                     )
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
 
         if assertion is None:
             logger.info(f"No balance assertion to delete on {assertion_date}")

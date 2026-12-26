@@ -25,7 +25,6 @@ from typing import TYPE_CHECKING, Any, cast, get_args, get_origin
 import typer
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
-from moneybin.privacy.taxonomy import DataClass
 from moneybin.reports._framework.contract import ParamSpec, ReportSpec
 
 if TYPE_CHECKING:
@@ -104,14 +103,11 @@ def parse_parameter_value(raw: str, annotation: object) -> JsonValue:
 def parse_parameter_declaration(raw: str) -> ParamSpec:
     """Read one ``name[:type][=default]`` declaration into a :class:`ParamSpec`.
 
-    ``data_class`` is deliberately ``UNRESOLVED`` here and ignored downstream: a
-    parameter's class is derived from the comparison it appears in, never
-    declared, so a user cannot widen their own masking floor by asserting one.
-
     An omitted type means ``str`` — a query parameter is text until its author
     says otherwise — and a parameter is required exactly when it declares no
     default, which is the same rule the stored ``params`` JSON round-trips.
     """
+    from moneybin.reports._framework.contract import SAVED_PARAMETER_CLASS
     from moneybin.reports._framework.derive import annotation_of
 
     head, has_default, default = raw.partition("=")
@@ -129,7 +125,7 @@ def parse_parameter_declaration(raw: str) -> ParamSpec:
         default=parse_parameter_value(default, annotation) if has_default else None,
         required=not has_default,
         help="",
-        data_class=DataClass.UNRESOLVED,
+        data_class=SAVED_PARAMETER_CLASS,
     )
 
 

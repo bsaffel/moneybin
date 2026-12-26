@@ -28,7 +28,7 @@ Cite PR numbers when known. Keep entries to one or two sentences each.
 
 **What does NOT need a CHANGELOG entry:**
 
-- Internal refactors with no behavior change (`/code-review` cleanup passes)
+- Internal refactors with no behavior change (`/simplify` cleanup passes)
 - CI tweaks
 - Code-style changes (formatting, lint rules)
 - Test-only PRs (unless they unblock something)
@@ -131,7 +131,7 @@ Two traps when checking whether a handoff is already tracked:
 
 ## Pre-Push Review Pass
 
-After implementation is complete and documentation is updated, run `/code-review medium --fix` **before the final commit and push**. At `medium` effort this surfaces high-confidence findings — correctness bugs alongside reuse, simplification, and efficiency cleanups — and applies the fixes. The goal is to catch copy-paste patterns, redundant state, missing validations, and other issues that accumulate during implementation before they land on `main`.
+After implementation is complete and documentation is updated, run `/code-review medium --fix` **before the final commit and push**. At `medium` effort this surfaces high-confidence findings — correctness bugs and broken CLAUDE.md rules — and applies the fixes. The goal is to catch missing validations and other defects that accumulate during implementation before they land on `main`.
 
 Keep this pass at `medium`: it stays in the high-confidence band, so auto-applying its fixes unattended is safe. Broader, lower-confidence review (`high`/`max`, or `/code-review ultra` for a deep cloud sweep) belongs **post-push**, where findings are triaged rather than blindly applied.
 

@@ -70,7 +70,7 @@ Configurable via the `matching.source_priority` setting; the live list is seeded
 
 ### `raw.*` — what loaders produce
 
-Owned by Python: every loader writes to a source-specific `raw` table via `Database.ingest_dataframe()` and records a row in `app.import_log` for re-import detection and revert. Data is preserved as it arrived, including columns SQLMesh won't end up reading. Re-importing the same OFX file is refused at the import log; a tabular or PDF repeat opens a new batch, and the raw table's primary key is what rejects the duplicate rows.
+Owned by Python: every loader writes to a source-specific `raw` table via `Database.ingest_dataframe()` and records a row in `app.import_log` for re-import detection and revert. Data is preserved as it arrived, including columns SQLMesh won't end up reading. After a finished import, repeating the same OFX, tabular, or PDF bytes loads nothing; [Re-importing and dedup](data-import.md#re-importing-and-dedup) lists the exceptions. `--force` opens a new batch, and the raw table's primary key keeps a same-path repeat from adding transaction rows.
 
 | Table | Source | Written by |
 |---|---|---|
@@ -194,7 +194,7 @@ One view per CLI/MCP report. Read-only by design; the privacy middleware enforce
 Trace a single transaction end to end, starting from a CSV row.
 
 1. **The CSV lands in the inbox or you run `moneybin import files`.** The tabular importer detects delimiter, header, and sign convention; matches columns against the alias dictionary; resolves the account.
-2. **The loader writes `raw.tabular_transactions`** via `Database.ingest_dataframe()`. Each row carries a content-hash `transaction_id` (SHA-256 of `date|amount|description|account_id`, truncated to 16 hex, prefixed by source — see `.claude/rules/identifiers.md`). A row also lands in `app.import_log` capturing the file hash, batch ID, and source path.
+2. **The loader writes `raw.tabular_transactions`** via `Database.ingest_dataframe()`. Each row carries a content-hash `transaction_id` (SHA-256 of `date|amount|description|source_account_key`, truncated to 16 hex, prefixed by source — see `.claude/rules/identifiers.md`). A row also lands in `app.import_log` capturing the file hash, batch ID, and source path.
 3. **`refresh` runs automatically after the import** (unless you passed `--no-refresh`). The cascade is gsheet → match → investment_match → transform → categorize → identity → rates, in that order.
 4. **`prep.stg_tabular__transactions`** projects the raw row into the canonical staging shape: casts types, trims strings, normalizes column names. Still one row per source row.
 5. **`prep.int_transactions__unioned`** unions OFX, tabular, manual, and Plaid staging views. The CSV row sits alongside any other source rows with their own source-specific `transaction_id`s.
@@ -274,7 +274,7 @@ The pipeline is built so re-running a loader against changed source data converg
 - **Plaid revisions.** When Plaid corrects an existing transaction, `/transactions/sync` returns it under `modified` with the same `transaction_id`. The Plaid loader upserts on `transaction_id`, so the row in `raw.plaid_transactions` is overwritten in place. After the next `refresh`, the gold record reflects the new fields.
 - **Plaid pending charges that post.** A posted transaction arrives as a new row with its own `transaction_id`, and its `pending_transaction_id` names the pending row it replaces. Plaid lists the pending id under `removed_transactions` in the same update. Your category, notes, tags, and splits move to the posted transaction on the next `refresh`.
 - **Plaid removals.** `removed_transactions` IDs are deleted from `raw.plaid_transactions`. The downstream gold row vanishes on the next refresh. An undecided match that names a removed ID is retired in the same sync, with the reason in the audit log; if the charge posted under a new ID, the next `refresh` compares the posted transaction afresh.
-- **CSV re-imports.** The tabular loader upserts on the content-hash `transaction_id` (SHA-256 of `date|amount|description|account_id`, truncated and prefixed). Re-importing a file with a *fixed* description, amount, or date produces a *new* `transaction_id` — so the corrected row lands alongside the original. Use `moneybin import revert <import-id>` to remove the prior import first if you want a clean swap.
+- **CSV re-imports.** The tabular loader upserts on the content-hash `transaction_id` (SHA-256 of `date|amount|description|source_account_key`, truncated and prefixed). Re-importing a file with a *fixed* description, amount, or date produces a *new* `transaction_id` — so the corrected row lands alongside the original. Use `moneybin import revert <import-id>` to remove the prior import first if you want a clean swap.
 - **Manual edits.** Manual entries live in `raw.manual_transactions` and have their own write paths; correcting one is a normal `transactions` update.
 
 The invariant: `raw.*` is the system of record. If you need to undo, revert the import; if you need to amend, re-run the loader (Plaid) or revert-then-reimport (tabular).

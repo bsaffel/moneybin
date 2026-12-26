@@ -212,8 +212,8 @@ def test_unchanged_plaid_redelivery_preserves_newer_job_and_resumes_phases(
     _service(db, newer_client).pull(refresh=False)
 
     queries = (
-        "SELECT account_id, name FROM raw.plaid_accounts ORDER BY account_id",
-        "SELECT account_id, current_balance FROM raw.plaid_balances ORDER BY account_id",
+        "SELECT source_account_key, name FROM raw.plaid_accounts ORDER BY source_account_key",
+        "SELECT source_account_key, current_balance FROM raw.plaid_balances ORDER BY source_account_key",
         "SELECT transaction_id, amount FROM raw.plaid_transactions ORDER BY transaction_id",
     )
     expected = [
@@ -846,7 +846,7 @@ def test_mixed_provider_late_failure_rolls_back_plaid_receipts_and_deletes(
         sync_models.PlaidRemovedTransaction(transaction_id="previous")
     ]
     db.execute(
-        "INSERT INTO raw.plaid_transactions (transaction_id, account_id, amount, transaction_date, source_file, source_origin) VALUES ('previous', 'account', 1, DATE '2026-09-01', 'prior', 'item_1')"
+        "INSERT INTO raw.plaid_transactions (transaction_id, source_account_key, amount, transaction_date, source_file, source_origin) VALUES ('previous', 'account', 1, DATE '2026-09-01', 'prior', 'item_1')"
     )
     plaid = PlaidSource.model_validate({
         "provider": "plaid",

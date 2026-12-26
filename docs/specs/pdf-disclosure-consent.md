@@ -244,7 +244,7 @@ release; the MCP preview path re-uses the snapshot bytes.
 | MCP, client supports elicitation | Elicitation prompt: risk statement, AI host, vendor terms, accept boolean + remember boolean. No token is issued on this path. | Offered when the host is identified | `prompt` |
 | MCP, tools-only client | Phase 1 returns the consent request + token. The agent shows the risk statement verbatim, gets a yes in chat, and repeats the call with the token. | **Never** (agent-carried); for an identified host the actions name `privacy grant --recipient` for the person to run | `agent_relay` |
 | CLI, interactive terminal (stdin, stdout and stderr are TTYs), host not identified | Typer prompt showing the same text. One-time only: no remember prompt exists, because an identified host never reaches this row (see below). | Never | `cli_prompt` |
-| CLI, non-interactive, or inside an identified agent shell | Without the flag: the content-free result (exit 0; JSON `status` is `ok` with `data.status = "ai_assistance_required"`), carrying a `request_id` and the flag in its hint. With `--allow-ai-disclosure <request_id>`: consent + disclosure. A bare flag is a usage error (exit 2); a non-matching id is refused (exit 1, `import_pdf_disclosure_request_mismatch`). | **Never** (agent-carried); for an identified host the result names `privacy grant --recipient` for the person to run | `cli_flag` |
+| CLI, non-interactive, or inside an identified agent shell | Without the flag: the content-free result (exit 1, outcome `needs_help` per [`smart-import-recovery.md`](smart-import-recovery.md); JSON `status` is `ok` with `data.status = "ai_assistance_required"`), carrying a `request_id` and the flag in its hint. With `--allow-ai-disclosure <request_id>`: consent + disclosure. A bare flag is a usage error (exit 2); a non-matching id is refused (exit 1, `import_pdf_disclosure_request_mismatch`). | **Never** (agent-carried); for an identified host the result names `privacy grant --recipient` for the person to run | `cli_flag` |
 | Remembered consent present | No prompt; disclosure carries a visible notice naming the grant and the revoke command | — | `remembered` |
 | Web UI (future) | A dialog equivalent to the elicitation prompt. No AI hand-off exists today. | Same rules | `web_prompt` |
 
@@ -414,8 +414,8 @@ and returns them as stored with it. A saved report over them always masks them.
 That sentence joined the consent text with redaction policy version 3.
 
 A saved report's stored definition is the person's own text and is not gated:
-its SQL and column map in `app.user_reports`, and their copies in the audit log,
-can name a PDF column.
+its SQL in `app.user_reports`, and its copies in the audit log, can name a PDF
+column.
 
 ### 6. Vendor terms summary
 

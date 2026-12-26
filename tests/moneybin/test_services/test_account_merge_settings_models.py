@@ -69,7 +69,7 @@ def _seed(db: Database) -> None:
         db.execute(
             """
             INSERT INTO raw.plaid_accounts
-                (account_id, account_type, account_subtype, institution_name,
+                (source_account_key, account_type, account_subtype, institution_name,
                  official_name, mask, source_file, source_type, source_origin,
                  extracted_at, loaded_at)
             VALUES (?, 'investment', 'brokerage', 'TestBank', 'Merge Brokerage',
@@ -93,7 +93,7 @@ def _seed(db: Database) -> None:
     db.execute(
         """
         INSERT INTO raw.plaid_investment_transactions (
-            investment_transaction_id, account_id, security_id,
+            investment_transaction_id, source_account_key, security_id,
             investment_transaction_type, investment_transaction_subtype,
             transaction_date, quantity, price, amount, fees, iso_currency_code,
             observation_version, source_type, source_origin

@@ -562,14 +562,9 @@ class InvestmentMembershipService:
 
     def reconcile(self, *, actor: str) -> MembershipReconciliationResult:
         """Register current complete standalone topology under one write transaction."""
-        self._db.begin()
-        try:
+        with self._db.transaction():
             result = self._reconcile(actor=actor)
-            self._db.commit()
             return result
-        except BaseException:
-            self._db.rollback()
-            raise
 
     def require_removable_sources(
         self,

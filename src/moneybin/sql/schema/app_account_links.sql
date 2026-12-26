@@ -3,8 +3,9 @@
    pending/provisional state lives here (that is app.account_link_decisions). Staging requires an
    accepted source_native mapping: a source account without one is left out of prep and core (and reported).
    Written only through AccountLinksRepo, which pairs every mutation with an app.audit_log row (Invariant 10). */
-/* Invariant: at most one accepted binding per (source_type, ref_kind, ref_value).
-   Enforced at the repository layer (AccountLinksRepo._guard_uniqueness) — DuckDB cannot
+/* Invariant: at most one accepted binding per source_native ref within (source_type, source_origin),
+   and per (ref_kind, ref_value) for persistent_token and full_number.
+   Enforced at the repository layer (LinksRepoBase._guard_uniqueness) — DuckDB cannot
    express a partial unique index (WHERE status='accepted') or a unique constraint
    on a generated column, so this cannot be a storage-level constraint. */
 CREATE TABLE IF NOT EXISTS app.account_links (

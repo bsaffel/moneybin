@@ -72,7 +72,6 @@ def build_spec(
     report_id: str,
     name: str,
     view: TableRef,
-    classes: Mapping[str, DataClass],
     parameter_classes: Mapping[str, DataClass],
     columns: tuple[OutputColumn, ...],
     semantics: ReportSemantics,
@@ -86,9 +85,9 @@ def build_spec(
     Raises:
         ValueError: if the runner has no docstring, its first parameter is not
             ``db``, any non-``db`` parameter is not keyword-only or collides with
-            one of the shared CLI options the registrar injects, ``classes`` is empty
+            one of the shared CLI options the registrar injects, ``columns`` is empty
             (every report must declare its column privacy contract), or
-            ``class_downgrades`` names a column absent from ``classes`` or
+            ``class_downgrades`` names a column absent from ``columns`` or
             carries an empty reason (a stale or unexplained downgrade).
     """
     if view.schema != "reports":
@@ -96,17 +95,18 @@ def build_spec(
             f"Report {name!r} view must be a reports.* table, got {view.full_name!r} "
             "(reports_* surfaces read from the reports schema)."
         )
-    if not classes:
+    if not columns:
         raise ValueError(
-            f"Report {name!r} must declare a non-empty `classes` map "
+            f"Report {name!r} must declare non-empty `columns` "
             "(the output-column privacy contract)."
         )
+    column_names = {column.name for column in columns}
     downgrades = dict(class_downgrades or {})
     for column, reason in downgrades.items():
-        if column not in classes:
+        if column not in column_names:
             raise ValueError(
                 f"Report {name!r} class_downgrades names {column!r}, which is "
-                "not in `classes` (a downgrade for a column that doesn't exist "
+                "not in `columns` (a downgrade for a column that doesn't exist "
                 "is stale — remove it)."
             )
         if not reason.strip():
@@ -172,7 +172,6 @@ def build_spec(
         description=summary,
         view=view,
         runner=fn,
-        classes=dict(classes),
         columns=columns,
         semantics=semantics,
         params=tuple(param_specs),

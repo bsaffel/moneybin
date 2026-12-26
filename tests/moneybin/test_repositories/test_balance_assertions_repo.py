@@ -15,8 +15,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from moneybin import error_codes
 from moneybin.database import Database
+from moneybin.errors import UserError
 from moneybin.repositories.balance_assertions_repo import BalanceAssertionsRepo
+from moneybin.services.undo_service import UndoService
 from tests.moneybin.test_repositories.conftest import audit_rows_for as _audit_rows_for
 from tests.moneybin.test_repositories.conftest import metric_for
 
@@ -130,3 +133,18 @@ def test_set_rolls_back_when_audit_raises(db: Database) -> None:
         "SELECT 1 FROM app.balance_assertions WHERE account_id = ?", ["ghost"]
     ).fetchall()
     assert rows == []
+
+
+def test_undoing_an_undo_will_not_clobber_a_later_balance(db: Database) -> None:
+    """Undoing the undo would write the 150 back over the later 250."""
+    repo = BalanceAssertionsRepo(db)
+    repo.set("acct_a", _DAY, balance=Decimal("100"), notes=None, actor="cli")
+    edit = repo.set("acct_a", _DAY, balance=Decimal("150"), notes=None, actor="cli")
+    undo = repo.undo_event(edit, actor="cli")
+    assert undo is not None
+    repo.set("acct_a", _DAY, balance=Decimal("250"), notes=None, actor="cli")
+
+    with pytest.raises(UserError) as caught:
+        UndoService(db).undo(undo.operation_id, actor="cli")
+
+    assert caught.value.code == error_codes.UNDO_CASCADE_BLOCKED

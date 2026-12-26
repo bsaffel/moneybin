@@ -249,7 +249,7 @@ class TestSetBudgetCategoryIdResolution:
     @pytest.mark.unit
     def test_known_category_resolves_to_category_id(self, budget_db: Database) -> None:
         seed_categories_view(budget_db)
-        cat_id = CategorizationService(budget_db).create_category("Hobbies")
+        cat_id = CategorizationService(budget_db).applier.create_category("Hobbies")
         BudgetService(budget_db).set_budget(
             "Hobbies", Decimal("100.00"), start_month="2026-05", actor="cli"
         )

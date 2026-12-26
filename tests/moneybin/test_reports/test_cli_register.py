@@ -77,7 +77,6 @@ def _spec():  # test helper
         report_id="test:balance_drift",
         name="balance_drift",
         view=_VIEW,
-        classes=_CLASSES,
         parameter_classes={"top": DataClass.AGGREGATE},
         columns=output_columns(_CLASSES),
         semantics=TEST_SEMANTICS,
@@ -245,7 +244,6 @@ def _windowed_app():  # test helper
         report_id="test:windowed",
         name="windowed",
         view=_VIEW,
-        classes=_CLASSES,
         parameter_classes={
             "from_month": DataClass.TXN_DATE,
             "to_month": DataClass.TXN_DATE,
@@ -336,7 +334,6 @@ def test_reserved_cli_params_match_what_the_registrar_injects() -> None:
         report_id="test:paramless",
         name="paramless",
         view=_VIEW,
-        classes=_CLASSES,
         parameter_classes={},
         columns=output_columns(_CLASSES),
         semantics=TEST_SEMANTICS,
@@ -419,7 +416,7 @@ def test_the_text_path_says_why_a_drifted_report_is_masked() -> None:
     drifted = replace(
         _result(),
         degraded=True,
-        degraded_reason="stale_classification: account_id moved upward",
+        degraded_reason="unreadable_row: ParseError",
     )
     with (
         patch(
@@ -432,7 +429,7 @@ def test_the_text_path_says_why_a_drifted_report_is_masked() -> None:
         result = _runner_cli.invoke(app, ["balance-drift", "--top", "5"])
 
     assert result.exit_code == 0, result.output
-    assert "stale_classification" in result.output
+    assert "unreadable_row" in result.output
 
 
 def test_the_text_path_says_when_rows_were_cut() -> None:
@@ -694,11 +691,6 @@ def _money_spec():  # test helper
         report_id="test:money",
         name="money",
         view=_VIEW,
-        classes={
-            "net": DataClass.TXN_AMOUNT,
-            "spend": DataClass.TXN_AMOUNT,
-            "txn_count": DataClass.AGGREGATE,
-        },
         parameter_classes={},
         columns=_MONEY_COLUMNS,
         semantics=TEST_SEMANTICS,
@@ -904,7 +896,6 @@ def test_a_reports_declared_percent_column_reaches_its_rendered_table() -> None:
         report_id="test:ratio",
         name="ratio",
         view=_VIEW,
-        classes={"yoy_pct": DataClass.AGGREGATE},
         parameter_classes={},
         columns=(
             OutputColumn(
@@ -1044,7 +1035,6 @@ def _wide_spec(  # test helper
         report_id="test:wide",
         name="wide",
         view=_VIEW,
-        classes=_WIDE_CLASSES,
         parameter_classes={"by": DataClass.TXN_TYPE},
         columns=output_columns(_WIDE_CLASSES),
         semantics=TEST_SEMANTICS,

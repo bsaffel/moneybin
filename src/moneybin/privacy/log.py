@@ -111,17 +111,22 @@ def build_remote_access_event(
 def _resolve_privacy_log_dir() -> Path:
     """Return the directory the privacy log lives in.
 
+    Reads the active or saved profile without resolving it. Every failed command
+    writes here, and resolving can start the first-run questions after the error.
+
     Indirected via this helper so tests can monkey-patch the location
     without touching the real profile dir.
     """
     from moneybin.config import get_base_dir, get_current_profile
+    from moneybin.utils.user_config import get_default_profile
 
     base = get_base_dir()
     try:
-        profile = get_current_profile()
+        profile = get_current_profile(auto_resolve=False)
     except RuntimeError:
-        # No profile resolved — fall back to base dir. Single-user
-        # bootstrap path before a profile is set.
+        profile = get_default_profile()
+    if profile is None:
+        # No profile exists yet; the base dir is the only place to record it.
         return base
     profile_dir = base / "profiles" / profile
     # Recovery surfaces can intentionally select a deleted profile without

@@ -56,20 +56,20 @@ def _scope_ctes() -> str:
             SELECT al.account_id,
                    p.is_trade, p.trade_date
             FROM (
-                SELECT t.account_id, t.source_origin,
+                SELECT t.source_account_key, t.source_origin,
                        t.transaction_date AS trade_date, TRUE AS is_trade
                 FROM {PLAID_INVESTMENT_TRANSACTIONS.full_name} AS t
                 JOIN current_receipts AS r
                     USING (investment_transaction_id, source_origin, observation_version)
                 UNION ALL
-                SELECT h.account_id, h.source_origin,
+                SELECT h.source_account_key, h.source_origin,
                        NULL::DATE AS trade_date, FALSE AS is_trade
                 FROM {PLAID_INVESTMENT_HOLDINGS.full_name} AS h
             ) AS p
             JOIN {ACCOUNT_LINKS.full_name} AS al
               ON al.status = 'accepted' AND al.ref_kind = 'source_native'
               AND al.source_type = 'plaid' AND al.source_origin = p.source_origin
-              AND al.ref_value = p.account_id
+              AND al.ref_value = p.source_account_key
         )
     """  # noqa: S608  # TableRef constants
 

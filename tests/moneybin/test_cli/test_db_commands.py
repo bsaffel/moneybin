@@ -20,6 +20,7 @@ from typer.testing import CliRunner
 
 from moneybin.cli.commands import db as db_commands
 from moneybin.cli.commands.db import app
+from moneybin.config import MCPConfig
 from moneybin.secrets import (
     SecretNotFoundError,
     SecretStorageUnavailableError,
@@ -52,6 +53,8 @@ def _make_settings_mock(db_path: Path, mocker: Any) -> MagicMock:
     """Create a mock settings object with a database.path set to db_path."""
     mock_settings = MagicMock()
     mock_settings.profile = "alice"
+    mock_settings.profile_dir = db_path.parent / "profiles" / "alice"
+    mock_settings.mcp = MCPConfig()
     mock_settings.database.path = db_path
     mock_settings.database.encryption_key_mode = "auto"
     mock_settings.database.model_fields_set = set()

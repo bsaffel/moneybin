@@ -1,0 +1,1 @@
+Undoing the reversal of an account or security link is now refused when its provider reference has since been linked to something else, instead of leaving one reference linked to two. Moving an account link in a merge now keeps who first decided it.

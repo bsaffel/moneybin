@@ -142,24 +142,24 @@ class TestDBInit:
         program = """
 import os
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from moneybin.cli.commands.db import app
+from moneybin.config import DatabaseConfig, MoneyBinSettings
 from moneybin.database import Database
 from moneybin.secrets import SecretNotFoundError
 
 db_path = Path(os.environ["MONEYBIN_TEST_DB_PATH"])
-settings = SimpleNamespace(
+settings = MoneyBinSettings(
     # No profile of this name is registered under the test home, so `db init`
     # records no key mode; that path is covered by the db-command unit tests.
     profile="passphrase-e2e",
-    database=SimpleNamespace(
+    database=DatabaseConfig(
         path=db_path,
         encryption_key_mode="passphrase",
         backup_path=db_path.parent / "backups",
         argon2_time_cost=1,
-        argon2_memory_cost=1024,
+        argon2_memory_cost=8192,
         argon2_parallelism=1,
         argon2_hash_len=32,
     ),
@@ -181,9 +181,9 @@ class Store:
 def invoke(args):
     app(args=args, prog_name="moneybin db", standalone_mode=False)
 
-with patch("moneybin.config.get_settings", return_value=settings), patch(
-    "moneybin.database.get_settings", return_value=settings
-), patch("moneybin.secrets.SecretStore", Store):
+with patch("moneybin.config._current_settings", settings), patch(
+    "moneybin.secrets.SecretStore", Store
+):
     invoke(["init", "--passphrase", "--yes"])
     with Database(
         db_path, secret_store=Store(), read_only=False, no_auto_upgrade=True
@@ -2141,7 +2141,7 @@ class TestPrivacyConsent:
 
 
 class TestUserReports:
-    """`moneybin reports create/list/run/reclassify/set/delete` over a real DB.
+    """`moneybin reports create/list/run/set/delete` over a real DB.
 
     The saved query reads ``app.user_reports`` itself. That is a real permitted
     read (``app`` is inside the save allowlist), needs no SQLMesh build, and
@@ -2180,9 +2180,7 @@ class TestUserReports:
         assert [entry["report_id"] for entry in entries] == [report_id]
         assert entries[0]["tier"] == "user"
 
-        # The report returns its own row: derived classes let `name` through
-        # (USER_NOTE is MEDIUM and passthrough), so this also proves the class map
-        # is not over-masking.
+        # The report returns its own row, with nothing in it hidden.
         ran = run_cli("reports", "run", report_id, "--output", "json", env=env)
         ran.assert_success()
         rows = json.loads(ran.stdout)["data"]
@@ -2232,8 +2230,7 @@ class TestUserReports:
         assert by_column["name"]["upstream"] == "app.user_reports.name"
         assert by_column["name"]["origin"] == "upstream"
         assert evidence["lineage"] == ["app.user_reports"]
-        assert evidence["class_fingerprint"]
-        assert evidence["drift_detected"] is False
+        assert evidence["degraded_reason"] is None
         # `app.*` has an independently authored CLASSIFICATION ground truth, so a
         # named projection over it clears both materialization rules. The blocked
         # cases (a `reports.*` read, a star projection) are unit-tested; this is
@@ -2251,64 +2248,6 @@ class TestUserReports:
         assert pending["sql"] is None
         assert pending["sql_suppressed_by"] == ["wanted"]
         assert "$wanted" in pending["sql_template"]
-
-        downgraded = run_cli(
-            "reports",
-            "reclassify",
-            report_id,
-            "--column",
-            "name",
-            "--to",
-            "aggregate",
-            "--reason",
-            "A report name I wrote reveals nothing about my finances.",
-            "--yes",
-            "--output",
-            "json",
-            env=env,
-        )
-        downgraded.assert_success()
-        assert json.loads(downgraded.stdout)["data"]["from"] == "user_note"
-
-        # The audit row has to say a flag supplied that confirmation, not a human.
-        # `actor` is "cli" either way, so this field is the only thing standing
-        # between an assistant self-accepting a permanent masking downgrade and a
-        # human approving one — and it has to survive the JSON round-trip through
-        # `context_json` and the privacy payload to be worth anything.
-        trail = run_cli(
-            "system",
-            "audit",
-            "list",
-            "--target-id",
-            report_id,
-            "--action",
-            "user_report.set",
-            "--output",
-            "json",
-            env=env,
-        )
-        trail.assert_success()
-        events = json.loads(trail.stdout)["data"]
-        assert [event["context_json"] for event in events] == [
-            {"confirmed_via": "flag"}
-        ]
-
-        # An equal-tier weakening is refused whatever the reason: report_id is
-        # RECORD_ID, so there is no lower tier to move it to.
-        refused = run_cli(
-            "reports",
-            "reclassify",
-            report_id,
-            "--column",
-            "report_id",
-            "--to",
-            "aggregate",
-            "--reason",
-            "Trying to weaken a class that is already LOW.",
-            "--yes",
-            env=env,
-        )
-        assert refused.exit_code == 1, refused.output
 
         run_cli("reports", "set", report_id, "--archive", env=env).assert_success()
         active = run_cli(

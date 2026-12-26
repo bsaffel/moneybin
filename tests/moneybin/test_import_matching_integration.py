@@ -161,7 +161,7 @@ class TestRefreshCategorizationProposalSummary:
 
         mock_apply.return_value = ApplyResult(applied=True, duration_seconds=0.0)
         cat = mock_cat_cls.return_value
-        cat.categorize_pending.return_value = {
+        cat.orchestrator.categorize_pending.return_value = {
             "total": 5,
             "merchant": 3,
             "rule": 2,
@@ -210,7 +210,7 @@ class TestRefreshCategorizationProposalSummary:
 
         mock_apply.return_value = ApplyResult(applied=True, duration_seconds=0.0)
         cat = mock_cat_cls.return_value
-        cat.categorize_pending.return_value = {
+        cat.orchestrator.categorize_pending.return_value = {
             "total": 1,
             "merchant": 1,
             "rule": 0,

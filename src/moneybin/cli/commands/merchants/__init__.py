@@ -36,7 +36,7 @@ def merchants_list(
 
     with handle_cli_errors():
         with get_database(read_only=True) as db:
-            payload = CategorizationService(db).list_merchants()
+            payload = CategorizationService(db).queries.list_merchants()
 
     envelope = build_envelope(data=payload, sensitivity="medium")
     render_or_json(envelope, output, cli_actor="merchants_list")

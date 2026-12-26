@@ -66,6 +66,16 @@ from moneybin.metrics.registry import (
     PRICE_STALENESS_DAYS,
     SECURITY_RESOLUTION_OUTCOMES_TOTAL,
 )
+from moneybin.privacy.payloads.investments import (
+    InvestmentEventRow,
+    InvestmentEventsPayload,
+    InvestmentGainRow,
+    InvestmentHoldingRow,
+    InvestmentLotRow,
+    InvestmentRecordPayload,
+    InvestmentSecuritiesPayload,
+    InvestmentSecurityRow,
+)
 from moneybin.repositories.import_log_repo import ImportLogRepo
 from moneybin.repositories.lot_selections_repo import LotSelectionsRepo
 from moneybin.repositories.profile_settings_repo import ProfileSettingsRepo
@@ -308,88 +318,7 @@ def security_label(
     return ticker or name or security_id or "-"
 
 
-# ── Read-path result shapes ───────────────────────────────────────────────
-# One row dataclass + one result wrapper per read method, mirroring
-# AccountSummary/AccountListPayload (privacy/payloads/accounts.py). No
-# Annotated[T, DataClass.X] privacy metadata here — that's applied when the
-# MCP/CLI surface wraps these in a payload at the boundary (not yet wired).
-
-
-@dataclass(frozen=True, slots=True)
-class EventRow:
-    """One row of the canonical investment-transaction ledger (Req 5/6 shape)."""
-
-    investment_transaction_id: str
-    account_id: str
-    security_id: str | None
-    ticker: str | None
-    security_name: str | None
-    exchange: str | None
-    ticker_shared: bool
-    trade_date: date
-    settlement_date: date | None
-    original_acquisition_date: date | None
-    type: str
-    subtype: str | None
-    event_group_id: str | None
-    quantity: Decimal | None
-    price: Decimal | None
-    amount: Decimal | None
-    fees: Decimal | None
-    currency_code: str | None
-    description: str | None
-
-
-@dataclass(frozen=True, slots=True)
-class EventsResult:
-    """Result of :meth:`InvestmentService.list_events`."""
-
-    rows: list[EventRow]
-    warnings: list[str]
-
-
-@dataclass(frozen=True, slots=True)
-class RecordEventsResult:
-    """Result of :meth:`InvestmentService.record_events` — the batch write.
-
-    ``investment_transaction_ids`` are the ids written (one per row; two for a
-    reinvest). ``error_details`` carries one ``{"index", "reason"}`` entry per
-    event soft-skipped for an unresolved/ambiguous security.
-    """
-
-    investment_transaction_ids: list[str]
-    error_details: list[dict[str, str]]
-
-
-@dataclass(frozen=True, slots=True)
-class HoldingRow:
-    """One current position — cost basis plus the Pillar-C valuation.
-
-    ``market_value``/``unrealized_gain`` are NULL — never zero — whenever
-    ``valuation_status`` is ``unpriced`` or ``withheld``; a zero is
-    indistinguishable from a worthless position. ``unrealized_gain`` is signed
-    (negative below cost); ``market_value`` is not. ``reconciliation_status``
-    is ``unreconciled`` when the account's ledger arrives from two sources; the
-    figures still publish and the read's ``degraded_reason`` carries the caveat.
-    """
-
-    account_id: str
-    security_id: str
-    ticker: str | None
-    security_name: str | None
-    exchange: str | None
-    ticker_shared: bool
-    quantity: Decimal
-    cost_basis: Decimal
-    average_cost: Decimal | None
-    reconciliation_status: str
-    currency_code: str | None
-    market_value: Decimal | None
-    unrealized_gain: Decimal | None
-    price_date: date | None
-    price_source: str | None
-    days_since_observed: int | None
-    valuation_status: str
+# ── Result shapes that carry more than a payload ──────────────────────────
 
 
 @dataclass(frozen=True, slots=True)
@@ -430,7 +359,7 @@ class HoldingsResult:
     agent reads "this answer is less than you asked for" without parsing prose.
     """
 
-    rows: list[HoldingRow]
+    rows: list[InvestmentHoldingRow]
     warnings: list[str]
     max_days_since_observed: int | None = None
     total_market_value: Decimal | None = None
@@ -438,30 +367,6 @@ class HoldingsResult:
     market_value_by_currency: dict[str, Decimal] = field(default_factory=dict)
     applied_rates: tuple[ResolvedRate, ...] = ()
     degraded_reason: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class LotRow:
-    """One tax lot (open or closed) produced by the cost-basis engine."""
-
-    lot_id: str
-    account_id: str
-    security_id: str
-    ticker: str | None
-    security_name: str | None
-    exchange: str | None
-    ticker_shared: bool
-    acquisition_date: date
-    acquisition_type: str
-    original_quantity: Decimal
-    remaining_quantity: Decimal
-    cost_basis_total: Decimal
-    cost_basis_remaining: Decimal
-    cost_basis_method: str
-    reconciliation_status: str
-    currency_code: str | None
-    is_open: bool
-    basis_incomplete: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -473,35 +378,9 @@ class LotsResult:
     computed from two interleaved ledgers, its quantity and basis double-count.
     """
 
-    rows: list[LotRow]
+    rows: list[InvestmentLotRow]
     warnings: list[str]
     degraded_reason: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class RealizedGainRow:
-    """One (disposal, consumed lot) realized gain/loss slice — the 1099-B grain."""
-
-    realized_gain_id: str
-    account_id: str
-    security_id: str
-    ticker: str | None
-    security_name: str | None
-    exchange: str | None
-    ticker_shared: bool
-    disposal_txn_id: str
-    lot_id: str
-    quantity: Decimal
-    acquisition_date: date
-    disposal_date: date
-    proceeds: Decimal
-    cost_basis: Decimal
-    gain_loss: Decimal
-    term: str
-    cost_basis_method: str
-    basis_incomplete: bool
-    reconciliation_status: str
-    currency_code: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -513,7 +392,7 @@ class GainsResult:
     proceeds, basis and gain are all computed from two interleaved ledgers.
     """
 
-    rows: list[RealizedGainRow]
+    rows: list[InvestmentGainRow]
     warnings: list[str]
     degraded_reason: str | None = None
 
@@ -531,35 +410,10 @@ class LotSelectionResult:
 
 
 @dataclass(frozen=True, slots=True)
-class SecurityRow:
-    """One catalog entry from ``core.dim_securities`` (projects ``app.securities``)."""
-
-    security_id: str
-    name: str
-    security_type: str
-    ticker: str | None
-    exchange: str | None
-    cusip: str | None
-    isin: str | None
-    figi: str | None
-    coingecko_id: str | None
-    is_cash_equivalent: bool | None
-    currency_code: str
-
-
-@dataclass(frozen=True, slots=True)
-class SecuritiesResult:
-    """Result of :meth:`InvestmentService.list_securities`."""
-
-    rows: list[SecurityRow]
-    warnings: list[str]
-
-
-@dataclass(frozen=True, slots=True)
 class _ExistingSecurity:
     """Full ``app.securities`` row — the merge base for ``set_security``.
 
-    Distinct from :class:`SecurityRow` (the ``core.dim_securities``
+    Distinct from :class:`InvestmentSecurityRow` (the ``core.dim_securities``
     read-projection shape, which omits ``cost_basis_method``) — private to
     this module, not a surface-crossing return type.
     """
@@ -1055,7 +909,7 @@ class InvestmentService:
 
     def record_events(
         self, events: list[dict[str, Any]], *, actor: str, created_by: str
-    ) -> RecordEventsResult:
+    ) -> InvestmentRecordPayload:
         """Record a batch of events atomically; return written ids + soft errors.
 
         The batch analogue of :meth:`record_event` for the MCP ``investments_record``
@@ -1139,7 +993,7 @@ class InvestmentService:
             groups.append((account_id, rows))
 
         written = self._write_batch(groups, actor=actor)
-        return RecordEventsResult(
+        return InvestmentRecordPayload(
             investment_transaction_ids=written, error_details=error_details
         )
 
@@ -1439,24 +1293,22 @@ class InvestmentService:
         )
 
         written: list[str] = []
-        self._db.begin()
         try:
-            for row in rows:
-                written.append(
-                    self._insert_event_row(
-                        import_id=import_id, account_id=account_id, row=row
+            with self._db.transaction():
+                for row in rows:
+                    written.append(
+                        self._insert_event_row(
+                            import_id=import_id, account_id=account_id, row=row
+                        )
                     )
+                self._audit.record_audit_event(
+                    action="investment.record",
+                    target=(*_AUDIT_TARGET, import_id),
+                    before=None,
+                    after={"row_count": len(written), "type": type_},
+                    actor=actor,
                 )
-            self._audit.record_audit_event(
-                action="investment.record",
-                target=(*_AUDIT_TARGET, import_id),
-                before=None,
-                after={"row_count": len(written), "type": type_},
-                actor=actor,
-            )
-            self._db.commit()
         except BaseException:
-            self._db.rollback()
             self._import_log.finalize_import(
                 import_id,
                 status="failed",
@@ -1513,25 +1365,23 @@ class InvestmentService:
         )
 
         written: list[str] = []
-        self._db.begin()
         try:
-            for account_id, rows in groups:
-                for row in rows:
-                    written.append(
-                        self._insert_event_row(
-                            import_id=import_id, account_id=account_id, row=row
+            with self._db.transaction():
+                for account_id, rows in groups:
+                    for row in rows:
+                        written.append(
+                            self._insert_event_row(
+                                import_id=import_id, account_id=account_id, row=row
+                            )
                         )
-                    )
-            self._audit.record_audit_event(
-                action="investment.record",
-                target=(*_AUDIT_TARGET, import_id),
-                before=None,
-                after={"row_count": len(written), "event_count": len(groups)},
-                actor=actor,
-            )
-            self._db.commit()
+                self._audit.record_audit_event(
+                    action="investment.record",
+                    target=(*_AUDIT_TARGET, import_id),
+                    before=None,
+                    after={"row_count": len(written), "event_count": len(groups)},
+                    actor=actor,
+                )
         except BaseException:
-            self._db.rollback()
             self._import_log.finalize_import(
                 import_id,
                 status="failed",
@@ -1909,7 +1759,9 @@ class InvestmentService:
         )
 
     def _unreconciled_degradation(
-        self, rows: Sequence[HoldingRow | LotRow | RealizedGainRow], noun: str
+        self,
+        rows: Sequence[InvestmentHoldingRow | InvestmentLotRow | InvestmentGainRow],
+        noun: str,
     ) -> str | None:
         """Return the reason when any RETURNED row is unreconciled.
 
@@ -1951,7 +1803,7 @@ class InvestmentService:
         type_filter: str | None = None,
         date_from: date | None = None,
         date_to: date | None = None,
-    ) -> EventsResult:
+    ) -> InvestmentEventsPayload:
         """List ledger events from ``core.fct_investment_transactions``.
 
         All filters are optional and AND-combined; ``account_ref``/
@@ -2001,9 +1853,9 @@ class InvestmentService:
             """,  # TableRef + parameterized values; where_sql built from literal fragments above
             params,
         ).fetchall()
-        return EventsResult(
+        return InvestmentEventsPayload(
             rows=[
-                EventRow(
+                InvestmentEventRow(
                     investment_transaction_id=str(r[0]),
                     account_id=str(r[1]),
                     security_id=r[2],
@@ -2084,7 +1936,7 @@ class InvestmentService:
             params,
         ).fetchall()
         holding_rows = [
-            HoldingRow(
+            InvestmentHoldingRow(
                 account_id=str(r[0]),
                 security_id=str(r[1]),
                 ticker=r[2],
@@ -2266,7 +2118,7 @@ class InvestmentService:
         return warnings
 
     def _portfolio_total(
-        self, rows: list[HoldingRow], by_currency: dict[str, Decimal]
+        self, rows: list[InvestmentHoldingRow], by_currency: dict[str, Decimal]
     ) -> tuple[Decimal | None, str | None, tuple[ResolvedRate, ...]]:
         """One figure for the portfolio, and the currency it is denominated in.
 
@@ -2405,7 +2257,7 @@ class InvestmentService:
             params,
         ).fetchall()
         lot_rows = [
-            LotRow(
+            InvestmentLotRow(
                 lot_id=str(r[0]),
                 account_id=str(r[1]),
                 security_id=str(r[2]),
@@ -2507,7 +2359,7 @@ class InvestmentService:
             params,
         ).fetchall()
         gain_rows = [
-            RealizedGainRow(
+            InvestmentGainRow(
                 realized_gain_id=str(r[0]),
                 account_id=str(r[1]),
                 security_id=str(r[2]),
@@ -2548,7 +2400,9 @@ class InvestmentService:
             rows=gain_rows, warnings=warnings, degraded_reason=degraded_reason
         )
 
-    def list_securities(self, *, security_type: str | None = None) -> SecuritiesResult:
+    def list_securities(
+        self, *, security_type: str | None = None
+    ) -> InvestmentSecuritiesPayload:
         """List the securities catalog from ``core.dim_securities``.
 
         Optional ``security_type`` filter; no mandatory warning.
@@ -2574,9 +2428,9 @@ class InvestmentService:
             """,  # TableRef + parameterized values; where_sql built from literal fragment above
             params,
         ).fetchall()
-        return SecuritiesResult(
+        return InvestmentSecuritiesPayload(
             rows=[
-                SecurityRow(
+                InvestmentSecurityRow(
                     security_id=str(r[0]),
                     name=str(r[1]),
                     security_type=str(r[2]),

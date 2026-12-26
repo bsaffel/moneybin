@@ -313,7 +313,7 @@ def test_transform_keys_each_row_by_its_own_account_when_unbound(
         _multi_account_df(), _unbound(sample_connection), in_memory_db
     )
 
-    assert transformed["account_id"].to_list() == [
+    assert transformed["source_account_key"].to_list() == [
         "everyday-checking",
         "everyday-checking",
         "rewards-card",
@@ -332,8 +332,8 @@ def test_load_registers_one_account_row_per_distinct_sheet_account(
     adapter.load(transformed, conn, in_memory_db, import_id="imp1", source_df=df)
 
     rows = in_memory_db.execute(
-        "SELECT account_id, account_name FROM raw.tabular_accounts "
-        "WHERE source_origin = ? ORDER BY account_id",
+        "SELECT source_account_key, account_name FROM raw.tabular_accounts "
+        "WHERE source_origin = ? ORDER BY source_account_key",
         [conn.connection_id],
     ).fetchall()
     assert rows == [
@@ -392,7 +392,7 @@ def test_blank_account_cells_never_key_a_row_to_the_empty_string(
         _blank_account_df(), _unbound(sample_connection), in_memory_db
     )
 
-    assert transformed["account_id"].to_list() == [
+    assert transformed["source_account_key"].to_list() == [
         "everyday-checking",
         "unknown",
         "unknown",
@@ -413,7 +413,7 @@ def test_accounts_named_in_a_non_latin_script_stay_distinct(
     adapter = TransactionsAdapter()
 
     keys = adapter.transform(df, _unbound(sample_connection), in_memory_db)[
-        "account_id"
+        "source_account_key"
     ].to_list()
 
     assert "" not in keys
@@ -443,12 +443,12 @@ def test_labels_that_derive_one_key_stay_separate_from_the_first_pull(
 
     pulled = adapter.transform(df, conn, in_memory_db)
     adapter.load(pulled, conn, in_memory_db, import_id="imp1", source_df=df)
-    keys = pulled["account_id"].to_list()
+    keys = pulled["source_account_key"].to_list()
     assert keys[0] == keys[2]
     assert keys[0] != keys[1]
     registered = in_memory_db.execute(
-        "SELECT account_id, account_name FROM raw.tabular_accounts "
-        "WHERE source_origin = ? ORDER BY account_id",
+        "SELECT source_account_key, account_name FROM raw.tabular_accounts "
+        "WHERE source_origin = ? ORDER BY source_account_key",
         [conn.connection_id],
     ).fetchall()
     assert registered == [(keys[0], first or "unknown"), (keys[1], second)]
@@ -475,8 +475,8 @@ def test_a_filler_label_is_not_recorded_as_an_authored_account_label(
     adapter.load(transformed, conn, in_memory_db, import_id="imp1", source_df=df)
 
     rows = in_memory_db.execute(
-        "SELECT account_id, account_label FROM raw.tabular_accounts "
-        "WHERE source_origin = ? ORDER BY account_id",
+        "SELECT source_account_key, account_label FROM raw.tabular_accounts "
+        "WHERE source_origin = ? ORDER BY source_account_key",
         [conn.connection_id],
     ).fetchall()
     assert rows == [
@@ -504,7 +504,7 @@ def test_an_authored_name_outranks_a_filler_that_reached_the_key_first(
     adapter.load(transformed, conn, in_memory_db, import_id="imp1", source_df=df)
 
     rows = in_memory_db.execute(
-        "SELECT account_id, account_name, account_label "
+        "SELECT source_account_key, account_name, account_label "
         "FROM raw.tabular_accounts WHERE source_origin = ?",
         [conn.connection_id],
     ).fetchall()
@@ -568,7 +568,7 @@ def test_load_does_not_mint_an_account_for_a_row_the_transform_dropped(
     adapter.load(transformed, conn, in_memory_db, import_id="imp1", source_df=df)
 
     rows = in_memory_db.execute(
-        "SELECT account_id FROM raw.tabular_accounts WHERE source_origin = ?",
+        "SELECT source_account_key FROM raw.tabular_accounts WHERE source_origin = ?",
         [conn.connection_id],
     ).fetchall()
     assert rows == [("everyday-checking",)]
@@ -664,7 +664,7 @@ def test_a_renamed_account_keeps_the_key_its_transactions_already_use(
 
     assert set(transformed_second["transaction_id"].to_list()) == ids_before
     assert result.rows_soft_deleted == 0
-    assert transformed_second["account_id"].to_list() == [
+    assert transformed_second["source_account_key"].to_list() == [
         "everyday-checking",
         "everyday-checking",
         "rewards-card",
@@ -697,8 +697,8 @@ def test_a_renamed_account_is_relabelled_rather_than_twinned(
     )
 
     rows = in_memory_db.execute(
-        "SELECT account_id, account_name FROM raw.tabular_accounts "
-        "WHERE source_origin = ? ORDER BY account_id",
+        "SELECT source_account_key, account_name FROM raw.tabular_accounts "
+        "WHERE source_origin = ? ORDER BY source_account_key",
         [conn.connection_id],
     ).fetchall()
     assert rows == [
@@ -736,7 +736,7 @@ def test_a_remembered_rename_survives_the_pull_after_it(
         transformed_third, conn, in_memory_db, "imp3", source_df=third
     )
 
-    assert transformed_third["account_id"].to_list() == [
+    assert transformed_third["source_account_key"].to_list() == [
         "everyday-checking",
         "everyday-checking",
         "rewards-card",
@@ -780,7 +780,9 @@ def test_two_accounts_renamed_in_one_pull_each_keep_their_own_key(
             ],
         )
     )
-    keys = adapter.transform(both_renamed, conn, in_memory_db)["account_id"].to_list()
+    keys = adapter.transform(both_renamed, conn, in_memory_db)[
+        "source_account_key"
+    ].to_list()
 
     assert keys == [
         "everyday-checking",
@@ -828,7 +830,7 @@ def test_a_closed_account_does_not_hand_its_key_to_a_newly_opened_one(
 
     transformed = adapter.transform(_swapped_account_df(), conn, in_memory_db)
 
-    assert transformed["account_id"].to_list() == [
+    assert transformed["source_account_key"].to_list() == [
         "everyday-checking",
         "everyday-checking",
         "travel-card",
@@ -846,8 +848,8 @@ def test_a_closed_accounts_transactions_stay_on_their_own_account(
     _loaded(adapter, conn, in_memory_db, _swapped_account_df(), "imp2")
 
     owners = in_memory_db.execute(
-        "SELECT account_id, COUNT(*) FROM raw.tabular_transactions "
-        "WHERE source_origin = ? GROUP BY account_id ORDER BY account_id",
+        "SELECT source_account_key, COUNT(*) FROM raw.tabular_transactions "
+        "WHERE source_origin = ? GROUP BY source_account_key ORDER BY source_account_key",
         [conn.connection_id],
     ).fetchall()
 
@@ -886,7 +888,9 @@ def test_one_shared_row_is_too_little_evidence_to_reuse_a_key(
         ],
         "Tags": ["", "", "", ""],
     })
-    keys = adapter.transform(coincidence, conn, in_memory_db)["account_id"].to_list()
+    keys = adapter.transform(coincidence, conn, in_memory_db)[
+        "source_account_key"
+    ].to_list()
 
     assert keys[2:] == ["travel-card", "travel-card"]
 
@@ -920,7 +924,9 @@ def test_a_few_shared_rows_cannot_claim_a_long_history(
         "Account": ["Travel Card"] * 4,
         "Tags": [""] * 4,
     })
-    keys = adapter.transform(mostly_new, conn, in_memory_db)["account_id"].to_list()
+    keys = adapter.transform(mostly_new, conn, in_memory_db)[
+        "source_account_key"
+    ].to_list()
 
     assert keys == ["travel-card"] * 4
 
@@ -935,7 +941,10 @@ def test_a_bound_connection_broadcasts_its_account_to_every_row(
         _multi_account_df(), sample_connection, in_memory_db
     )
 
-    assert transformed["account_id"].to_list() == [sample_connection.account_id] * 3
+    assert (
+        transformed["source_account_key"].to_list()
+        == [sample_connection.account_id] * 3
+    )
 
 
 def test_a_pull_never_soft_deletes_another_channels_rows(
@@ -954,7 +963,7 @@ def test_a_pull_never_soft_deletes_another_channels_rows(
     in_memory_db.execute(
         """
         INSERT INTO raw.tabular_transactions
-            (transaction_id, account_id, transaction_date, amount, source_file,
+            (transaction_id, source_account_key, transaction_date, amount, source_file,
              source_type, source_origin, import_id)
         VALUES ('csv-t1', 'csv-checking', DATE '2026-01-01', -1.00, '/tmp/x.csv',
                 'csv', ?, 'imp-csv')
@@ -1011,7 +1020,9 @@ def test_a_label_reused_after_an_absence_does_not_inherit_the_closed_account(
     _loaded(adapter, conn, in_memory_db, _checking_only_df(), "imp2")
 
     reopened = _reopened_card_df()
-    keys = adapter.transform(reopened, conn, in_memory_db)["account_id"].to_list()
+    keys = adapter.transform(reopened, conn, in_memory_db)[
+        "source_account_key"
+    ].to_list()
 
     assert keys[:2] == ["everyday-checking", "everyday-checking"]
     assert keys[2] == keys[3]
@@ -1033,7 +1044,7 @@ def test_a_closed_accounts_transactions_stay_put_when_its_label_is_reused(
     _loaded(adapter, conn, in_memory_db, _reopened_card_df(), "imp3")
 
     owners = in_memory_db.execute(
-        "SELECT description, account_id FROM raw.tabular_transactions "
+        "SELECT description, source_account_key FROM raw.tabular_transactions "
         "WHERE description IN ('Card payment', 'Groceries', 'Hotel', 'Flight') "
         "ORDER BY description"
     ).fetchall()
@@ -1060,7 +1071,9 @@ def test_a_dormant_account_returning_with_its_history_keeps_its_key(
     _loaded(adapter, conn, in_memory_db, _checking_only_df(), "imp2")
 
     returned = _account_history_df()
-    keys = adapter.transform(returned, conn, in_memory_db)["account_id"].to_list()
+    keys = adapter.transform(returned, conn, in_memory_db)[
+        "source_account_key"
+    ].to_list()
 
     assert keys == [
         "everyday-checking",

@@ -262,15 +262,14 @@ def test_show_all_tables_keeps_the_columns_of_other_tables() -> None:
     "breakage",
     [
         "DROP VIEW raw.pdf_statement",
-        """UPDATE app.user_reports SET classes = '{"Smith Family Holdings": "gone"}'""",
         "UPDATE app.user_reports SET query_sql = 'SELECT * FROM raw.pdf_statement WHERE'",
     ],
-    ids=["view-dropped", "class-undecodable", "sql-unparseable"],
+    ids=["view-dropped", "sql-unparseable"],
 )
-def test_a_broken_report_over_pdf_rows_still_withholds_its_columns(
+def test_a_broken_report_over_pdf_rows_shows_no_column_of_theirs(
     breakage: str,
 ) -> None:
-    """Neither a missing view nor an unreadable row hides where the columns came from."""
+    """Columns are read from the live schema, so a broken report has none to show."""
     with get_database(read_only=False) as db:
         db.execute(f'CREATE VIEW raw.pdf_statement AS SELECT 1 AS "{_HEADER}"')
     report_id = _save_report("SELECT * FROM raw.pdf_statement")
@@ -281,7 +280,5 @@ def test_a_broken_report_over_pdf_rows_still_withholds_its_columns(
     assert report_id in listing
     assert _HEADER not in listing
     refused = _run_report(report_id)
-    assert refused["error"]["code"] == error_codes.PRIVACY_PDF_CONSENT_REQUIRED
-
-    _grant()
-    assert _HEADER in asyncio.run(reports()).to_json()
+    assert refused["status"] == "error"
+    assert _HEADER not in json.dumps(refused)

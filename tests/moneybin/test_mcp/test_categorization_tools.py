@@ -17,15 +17,13 @@ from fastmcp import FastMCP
 
 from moneybin import error_codes
 from moneybin.database import get_database
+from moneybin.mcp.tools.system import system_status
 from moneybin.mcp.tools.taxonomy import register_taxonomy_tools
 from moneybin.mcp.tools.transactions_categorize import (
-    register_categorization_coarse_reads,
-    register_categorization_coarse_writes,
     register_transactions_categorize_tools,
     transactions_categorize_commit,
-    transactions_categorize_rules_coarse,
-    transactions_categorize_rules_set_coarse,
-    transactions_categorize_stats,
+    transactions_categorize_rules,
+    transactions_categorize_rules_set,
 )
 from moneybin.mcp.tools.transactions_categorize_assist import (
     register_transactions_categorize_assist_tools,
@@ -71,7 +69,7 @@ class TestCategorizeToolRegistration:
 
     @pytest.mark.unit
     async def test_categorize_stats_returns_envelope(self, mcp_db: object) -> None:
-        parsed = (transactions_categorize_stats()).to_dict()
+        parsed = (await system_status(sections=["categorization"])).to_dict()
         assert "summary" in parsed
         assert "data" in parsed
         assert parsed["summary"]["sensitivity"] == "low"
@@ -120,7 +118,7 @@ class TestTransactionsCategorizeRun:
         with patch(
             "moneybin.mcp.tools.transactions_categorize.CategorizationService"
         ) as service_cls:
-            service_cls.return_value.improve_ai_categories.return_value = 4
+            service_cls.return_value.orchestrator.improve_ai_categories.return_value = 4
             result = (
                 await transactions_categorize_run(operation="improve_ai")
             ).to_dict()
@@ -129,7 +127,7 @@ class TestTransactionsCategorizeRun:
             "kind": "improve_ai",
             "upgraded_count": 4,
         }
-        service_cls.return_value.improve_ai_categories.assert_called_once_with()
+        service_cls.return_value.orchestrator.improve_ai_categories.assert_called_once_with()
         service_cls.return_value.categorize_run.assert_not_called()
 
     @pytest.mark.unit
@@ -195,22 +193,24 @@ class TestTransactionsCategorizeCommit:
 
 
 class TestCategorizationStatsIncludeAuto:
-    """transactions_categorize_stats with include_auto=True returns both scopes."""
+    """The categorization section adds auto-rule health at full detail."""
 
     @pytest.mark.unit
     async def test_categorize_stats_include_auto_returns_both_scopes(
         self, mcp_db: object
     ) -> None:
-        result = (transactions_categorize_stats(include_auto=True)).to_dict()
-        assert "overall" in result["data"]
-        assert "auto" in result["data"]
+        result = (
+            await system_status(sections=["categorization"], detail="full")
+        ).to_dict()
+        assert "overall" in result["data"]["sections"][0]["statistics"]
+        assert "auto" in result["data"]["sections"][0]["statistics"]
 
     @pytest.mark.unit
     async def test_categorize_stats_default_no_auto(self, mcp_db: object) -> None:
-        result = (transactions_categorize_stats()).to_dict()
-        # Default (include_auto=False) returns flat stats, not nested overall/auto.
-        assert "total_transactions" in result["data"]
-        assert "auto" not in result["data"]
+        result = (await system_status(sections=["categorization"])).to_dict()
+        # The default summary returns flat stats, not nested overall/auto.
+        assert "total_transactions" in result["data"]["sections"][0]["statistics"]
+        assert "auto" not in result["data"]["sections"][0]["statistics"]
 
 
 def _rule_target(
@@ -249,12 +249,12 @@ class TestCategorizationRulesTargetState:
 
     @pytest.mark.unit
     async def test_present_creates_then_updates_a_rule(self, mcp_db: Path) -> None:
-        created = await transactions_categorize_rules_set_coarse(
+        created = await transactions_categorize_rules_set(
             rules=[_rule_target(state="present")]
         )
         rule_id = created.data.results[0].rule_id
 
-        updated = await transactions_categorize_rules_set_coarse(
+        updated = await transactions_categorize_rules_set(
             rules=[
                 CategorizationRuleTarget(
                     kind="rule",
@@ -279,12 +279,12 @@ class TestCategorizationRulesTargetState:
 
     @pytest.mark.unit
     async def test_inactive_is_an_idempotent_target_state(self, mcp_db: Path) -> None:
-        created = await transactions_categorize_rules_set_coarse(
+        created = await transactions_categorize_rules_set(
             rules=[_rule_target(state="present")]
         )
         rule_id = created.data.results[0].rule_id
 
-        response = await transactions_categorize_rules_set_coarse(
+        response = await transactions_categorize_rules_set(
             rules=[_rule_target(state="inactive", rule_id=rule_id)]
         )
 
@@ -295,7 +295,7 @@ class TestCategorizationRulesTargetState:
                 [rule_id],
             ).fetchone() == (False,)
 
-        repeated = await transactions_categorize_rules_set_coarse(
+        repeated = await transactions_categorize_rules_set(
             rules=[_rule_target(state="inactive", rule_id=rule_id)]
         )
         assert repeated.to_dict()["error"]["code"] == "mutation_nothing_to_do"
@@ -304,16 +304,16 @@ class TestCategorizationRulesTargetState:
     async def test_absent_requires_confirmation_for_a_present_rule(
         self, mcp_db: Path
     ) -> None:
-        created = await transactions_categorize_rules_set_coarse(
+        created = await transactions_categorize_rules_set(
             rules=[_rule_target(state="present")]
         )
         rule_id = created.data.results[0].rule_id
 
-        first = await transactions_categorize_rules_set_coarse(
+        first = await transactions_categorize_rules_set(
             rules=[_rule_target(state="absent", rule_id=rule_id)]
         )
         token = first.error.details["confirmation_token"]
-        removed = await transactions_categorize_rules_set_coarse(
+        removed = await transactions_categorize_rules_set(
             rules=[_rule_target(state="absent", rule_id=rule_id)],
             confirmation_token=token,
         )
@@ -335,9 +335,7 @@ class TestCategorizationRulesTargetState:
         valid = _rule_target(state="present")
         invalid = _rule_target(state="inactive", rule_id="missing_rule")
 
-        response = await transactions_categorize_rules_set_coarse(
-            rules=[valid, invalid]
-        )
+        response = await transactions_categorize_rules_set(rules=[valid, invalid])
 
         assert response.to_dict()["status"] == "error"
         with get_database(read_only=True) as db:
@@ -350,16 +348,6 @@ class TestCategorizationRulesTargetState:
             )
 
     @pytest.mark.unit
-    async def test_coarse_registrar_keeps_the_live_rule_tools_unchanged(
-        self, mcp_db: Path
-    ) -> None:
-        server = FastMCP("coarse-rules")
-        register_categorization_coarse_writes(server)
-
-        names = {tool.name for tool in await server._list_tools()}  # pyright: ignore[reportPrivateUsage]
-        assert names == {"transactions_categorize_rules_set"}
-
-    @pytest.mark.unit
     async def test_bounded_decimal_target_retries_by_natural_key_and_rule_id(
         self, mcp_db: Path
     ) -> None:
@@ -368,11 +356,11 @@ class TestCategorizationRulesTargetState:
             min_amount=Decimal("-19.99"),
             max_amount=Decimal("-0.10"),
         )
-        created = await transactions_categorize_rules_set_coarse(rules=[target])
+        created = await transactions_categorize_rules_set(rules=[target])
         rule_id = created.data.results[0].rule_id
 
-        natural_retry = await transactions_categorize_rules_set_coarse(rules=[target])
-        id_retry = await transactions_categorize_rules_set_coarse(
+        natural_retry = await transactions_categorize_rules_set(rules=[target])
+        id_retry = await transactions_categorize_rules_set(
             rules=[
                 _rule_target(
                     state="present",
@@ -382,7 +370,7 @@ class TestCategorizationRulesTargetState:
                 )
             ]
         )
-        active = await transactions_categorize_rules_coarse(view="active")
+        active = await transactions_categorize_rules(view="active")
 
         assert natural_retry.to_dict()["error"]["code"] == "mutation_nothing_to_do"
         assert id_retry.to_dict()["error"]["code"] == "mutation_nothing_to_do"
@@ -395,9 +383,9 @@ class TestCategorizationRulesTargetState:
                 "TIMESTAMPTZ '2025-11-02 01:31:00-04:00' WHERE rule_id = ?",
                 [rule_id],
             )
-        timestamps = (
-            await transactions_categorize_rules_coarse(view="active")
-        ).to_dict()["data"]["rules"][0]
+        timestamps = (await transactions_categorize_rules(view="active")).to_dict()[
+            "data"
+        ]["rules"][0]
         assert timestamps["created_at"] == "2025-11-02T05:30:00.123456Z"
         assert timestamps["updated_at"] == "2025-11-02T05:31:00.000000Z"
         with get_database(read_only=True) as db:
@@ -412,9 +400,7 @@ class TestCategorizationRulesTargetState:
     ) -> None:
         target = _rule_target(state="present")
 
-        response = await transactions_categorize_rules_set_coarse(
-            rules=[target, target]
-        )
+        response = await transactions_categorize_rules_set(rules=[target, target])
 
         assert response.to_dict()["error"]["code"] == "mutation_invalid_input"
         with get_database(read_only=True) as db:
@@ -428,11 +414,11 @@ class TestCategorizationRulesTargetState:
         self, mcp_db: Path
     ) -> None:
         """The refusal is an error, and the queued row must survive it."""
-        await transactions_categorize_rules_set_coarse(
+        await transactions_categorize_rules_set(
             rules=[_rule_target(state="present", category="Food")]
         )
 
-        response = await transactions_categorize_rules_set_coarse(
+        response = await transactions_categorize_rules_set(
             rules=[_rule_target(state="present", category="Travel")]
         )
 
@@ -456,7 +442,7 @@ class TestCategorizationRulesTargetState:
 
     @pytest.mark.unit
     async def test_unsafe_short_contains_target_is_rejected(self, mcp_db: Path) -> None:
-        response = await transactions_categorize_rules_set_coarse(
+        response = await transactions_categorize_rules_set(
             rules=[_rule_target(state="present", value="TO")]
         )
 
@@ -483,7 +469,7 @@ class TestCategorizationRulesTargetState:
 
         monkeypatch.setattr(CategorizationRulesRepo, "insert", fail_second_insert)
 
-        result = await transactions_categorize_rules_set_coarse(
+        result = await transactions_categorize_rules_set(
             rules=[
                 _rule_target(state="present", value="COFFEE"),
                 _rule_target(state="present", value="MARKET"),
@@ -506,11 +492,11 @@ class TestCategorizationRulesTargetState:
     async def test_confirmation_rejects_changed_live_rule_state(
         self, mcp_db: Path
     ) -> None:
-        created = await transactions_categorize_rules_set_coarse(
+        created = await transactions_categorize_rules_set(
             rules=[_rule_target(state="present")]
         )
         rule_id = created.data.results[0].rule_id
-        first = await transactions_categorize_rules_set_coarse(
+        first = await transactions_categorize_rules_set(
             rules=[_rule_target(state="absent", rule_id=rule_id)]
         )
         token = first.error.details["confirmation_token"]
@@ -520,7 +506,7 @@ class TestCategorizationRulesTargetState:
                 is not None
             )
 
-        response = await transactions_categorize_rules_set_coarse(
+        response = await transactions_categorize_rules_set(
             rules=[_rule_target(state="absent", rule_id=rule_id)],
             confirmation_token=token,
         )
@@ -542,21 +528,21 @@ class TestCategorizationRulesCoarseReads:
     ) -> None:
         created_ids: list[str] = []
         for value in ("ALPHA", "BRAVO", "CHARLIE", "DELTA"):
-            response = await transactions_categorize_rules_set_coarse(
+            response = await transactions_categorize_rules_set(
                 rules=[_rule_target(state="present", value=value)]
             )
             rule_id = response.data.results[0].rule_id
             assert rule_id is not None
             created_ids.append(rule_id)
         for rule_id in created_ids[2:]:
-            await transactions_categorize_rules_set_coarse(
+            await transactions_categorize_rules_set(
                 rules=[_rule_target(state="inactive", rule_id=rule_id)]
             )
-        deletion = await transactions_categorize_rules_set_coarse(
+        deletion = await transactions_categorize_rules_set(
             rules=[_rule_target(state="absent", rule_id=created_ids[3])]
         )
         token = deletion.error.details["confirmation_token"]
-        await transactions_categorize_rules_set_coarse(
+        await transactions_categorize_rules_set(
             rules=[_rule_target(state="absent", rule_id=created_ids[3])],
             confirmation_token=token,
         )
@@ -570,9 +556,9 @@ class TestCategorizationRulesCoarseReads:
                 "WHERE target_table = 'categorization_rules'"
             )
 
-        active = await transactions_categorize_rules_coarse(view="active")
-        inactive = await transactions_categorize_rules_coarse(view="inactive")
-        history = await transactions_categorize_rules_coarse(view="history")
+        active = await transactions_categorize_rules(view="active")
+        inactive = await transactions_categorize_rules(view="inactive")
+        history = await transactions_categorize_rules(view="history")
 
         assert active.data.kind == "active"
         assert [row.rule_id for row in active.data.rules] == sorted(created_ids[:2])
@@ -594,12 +580,7 @@ class TestCategorizationRulesCoarseReads:
         assert keys == expected
 
     @pytest.mark.unit
-    async def test_coarse_read_registrar_is_standard_and_exact(self) -> None:
-        server = FastMCP("coarse-rule-reads")
-        register_categorization_coarse_reads(server)
-
-        names = {tool.name for tool in await server._list_tools()}  # pyright: ignore[reportPrivateUsage]
-        assert names == {"transactions_categorize_rules"}
+    def test_rule_reads_are_high_sensitivity(self) -> None:
         assert derive_tier(CategorizationRulesCoarsePayload) is Tier.HIGH
 
 

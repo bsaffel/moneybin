@@ -342,8 +342,8 @@ def test_pull_files_multi_account_rows_under_their_own_accounts(
 
     assert result.status == "complete"
     rows = in_memory_db.execute(
-        "SELECT DISTINCT account_id FROM raw.tabular_transactions "
-        "WHERE source_origin = ? ORDER BY account_id",
+        "SELECT DISTINCT source_account_key FROM raw.tabular_transactions "
+        "WHERE source_origin = ? ORDER BY source_account_key",
         [cid],
     ).fetchall()
     assert [r[0] for r in rows] == ["everyday-checking", "rewards-card"]
@@ -358,8 +358,8 @@ def test_pull_registers_the_accounts_a_multi_account_sheet_names(
     pull_svc.pull_connection(cid)
 
     rows = in_memory_db.execute(
-        "SELECT account_id, account_name FROM raw.tabular_accounts "
-        "WHERE source_origin = ? ORDER BY account_id",
+        "SELECT source_account_key, account_name FROM raw.tabular_accounts "
+        "WHERE source_origin = ? ORDER BY source_account_key",
         [cid],
     ).fetchall()
     assert rows == [

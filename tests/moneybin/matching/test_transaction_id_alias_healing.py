@@ -20,7 +20,6 @@ without either mechanism working.
 from __future__ import annotations
 
 import hashlib
-import re
 import uuid
 from collections.abc import Generator
 from datetime import date, datetime
@@ -47,7 +46,6 @@ from moneybin.repositories.transaction_id_aliases_repo import TransactionIdAlias
 from moneybin.repositories.transaction_notes_repo import TransactionNotesRepo
 from moneybin.repositories.transaction_splits_repo import TransactionSplitsRepo
 from moneybin.repositories.transaction_tags_repo import TransactionTagsRepo
-from moneybin.services.doctor_service import DoctorService
 from moneybin.services.import_service import ImportService
 from moneybin.services.matching_service import MatchingService
 from tests.moneybin.db_helpers import (
@@ -56,6 +54,8 @@ from tests.moneybin.db_helpers import (
     CORE_DIM_CATEGORIES_STUB_DDL,
     CORE_DIM_MERCHANTS_STUB_DDL,
 )
+from tests.moneybin.doctor_helpers import run_row_check
+from tests.moneybin.sqlmesh_model_helpers import rendered_model_sql
 
 _ACCOUNT = "acct_canonical"
 _ORIGIN = "testbank"
@@ -90,13 +90,8 @@ _PREP_MODELS = (
 
 
 def _model_body(layer: str, name: str) -> str:
-    """Strip the ``MODEL()`` header off a shipped model file, leaving its query.
-
-    Anchored on the header rather than the file start: several models carry a
-    leading ``/* */`` table comment that SQLMesh reads and DuckDB will not parse.
-    """
-    raw = (SQLMESH_ROOT / "models" / layer / f"{name}.sql").read_text()
-    return re.sub(r"^.*?\bMODEL\s*\(.*?\)\s*;\s*", "", raw, flags=re.DOTALL).strip()
+    """One shipped model's query as DuckDB SQL, project macros expanded."""
+    return rendered_model_sql(SQLMESH_ROOT / "models" / layer / f"{name}.sql")
 
 
 def _identity_hash(
@@ -202,7 +197,7 @@ def _load_csv_row(
     db.execute(
         """
         INSERT INTO raw.tabular_transactions (
-            transaction_id, account_id, transaction_date, amount, description,
+            transaction_id, source_account_key, transaction_date, amount, description,
             currency, source_file, source_type, source_origin, import_id,
             row_number, extracted_at, loaded_at
         ) VALUES (?, ?, ?, ?, ?, 'USD', 'export.csv', 'csv', ?, ?, 1, ?, ?)
@@ -236,7 +231,7 @@ def _load_ofx_row(
     db.execute(
         """
         INSERT INTO raw.ofx_transactions (
-            source_transaction_id, account_id, transaction_type, date_posted,
+            source_transaction_id, source_account_key, transaction_type, date_posted,
             date_posted_source_date,
             amount, payee, source_file, extracted_at, loaded_at, import_id,
             source_type, source_origin, currency_code
@@ -272,7 +267,7 @@ def _load_plaid_row(
     db.execute(
         """
         INSERT INTO raw.plaid_transactions (
-            transaction_id, account_id, transaction_date, amount, description,
+            transaction_id, source_account_key, transaction_date, amount, description,
             iso_currency_code, pending, source_file, source_type, source_origin,
             extracted_at, loaded_at
         ) VALUES (?, ?, ?, ?, ?, 'USD', FALSE, 'sync_1', 'plaid', ?, ?, ?)
@@ -360,7 +355,7 @@ def _aliases(db: Database) -> dict[str, str]:
 
 def _categories_fk_status(db: Database) -> str:
     """The doctor's verdict on ``app_transaction_categories_fk``."""
-    return DoctorService(db)._run_transaction_categories_fk().status  # pyright: ignore[reportPrivateUsage]
+    return run_row_check(db, "app_transaction_categories_fk").status
 
 
 def _accept_dedup(
@@ -1083,7 +1078,7 @@ def _published_line_total(db: Database) -> Decimal:
 
 def _splits_fk_status(db: Database) -> str:
     """The doctor's verdict on ``app_transaction_splits_fk``."""
-    return DoctorService(db)._run_transaction_splits_fk().status  # pyright: ignore[reportPrivateUsage]
+    return run_row_check(db, "app_transaction_splits_fk").status
 
 
 class TestSplitsAreNeverMovedOntoAnAlreadySplitTransaction:

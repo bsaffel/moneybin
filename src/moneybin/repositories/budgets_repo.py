@@ -17,22 +17,10 @@ from __future__ import annotations
 
 import uuid
 from decimal import Decimal
-from typing import Any
 
 from moneybin.repositories.base import BaseRepo
 from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import BUDGETS
-
-_BUDGETS_COLUMNS = (
-    "budget_id",
-    "category",
-    "category_id",
-    "monthly_amount",
-    "start_month",
-    "end_month",
-    "created_at",
-    "updated_at",
-)
 
 
 class BudgetsRepo(BaseRepo):
@@ -42,12 +30,19 @@ class BudgetsRepo(BaseRepo):
 
     table_ref = BUDGETS
     pk_columns = ("budget_id",)
+    columns = (
+        "budget_id",
+        "category",
+        "category_id",
+        "monthly_amount",
+        "start_month",
+        "end_month",
+        "created_at",
+        "updated_at",
+    )
     # #517's blank-text rule; restore-path enforcement lives in
     # BaseRepo._require_admissible (#547). No subcategory column on this table.
     _CATEGORY_TEXT_COLUMNS = ("category",)
-
-    def _fetch_row(self, budget_id: str) -> dict[str, Any] | None:
-        return self._fetch_one(BUDGETS, _BUDGETS_COLUMNS, "budget_id", budget_id)
 
     def insert(
         self,
@@ -63,20 +58,16 @@ class BudgetsRepo(BaseRepo):
         """Insert a new budget target + audit (``budget.set``, ``before=None``)."""
         budget_id = uuid.uuid4().hex[:12]
         with self._transaction(in_outer_txn=in_outer_txn):
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 INSERT INTO {BUDGETS.full_name}
                     (budget_id, category, category_id, monthly_amount, start_month)
                 VALUES (?, ?, ?, ?, ?)
                 """,  # noqa: S608  # TableRef + parameterized values
                 [budget_id, category, category_id, monthly_amount, start_month],
-            )
-            after = self._fetch_row(budget_id)
-            return self._emit_audit(
-                action="budget.set",
-                target=(*self._audit_target, budget_id),
+                key=budget_id,
                 before=None,
-                after=self._serialize_for_audit(after),
+                action="budget.set",
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -98,12 +89,11 @@ class BudgetsRepo(BaseRepo):
         ``ValueError`` if no budget with this id exists (the before-image guard).
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._require(self._fetch_row(budget_id), "budget_id", budget_id)
             # `CURRENT_TIMESTAMP` is correct in this plain UPDATE. The sibling
             # repos use `NOW()` only because DuckDB parses `CURRENT_TIMESTAMP` as
             # an identifier inside `ON CONFLICT DO UPDATE SET` — that quirk does
             # not apply here, so do NOT cargo-cult `NOW()` onto this statement.
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 UPDATE {BUDGETS.full_name}
                 SET monthly_amount = ?,
@@ -112,13 +102,9 @@ class BudgetsRepo(BaseRepo):
                 WHERE budget_id = ?
                 """,  # noqa: S608  # TableRef + parameterized values
                 [monthly_amount, category_id, budget_id],
-            )
-            after = self._fetch_row(budget_id)
-            return self._emit_audit(
+                key=budget_id,
+                before=self._require_row(budget_id),
                 action="budget.set",
-                target=(*self._audit_target, budget_id),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -132,16 +118,9 @@ class BudgetsRepo(BaseRepo):
     ) -> AuditEvent:
         """Delete one budget with its full audit before-image."""
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._require(self._fetch_row(budget_id), "budget_id", budget_id)
-            self._db.execute(
-                f"DELETE FROM {BUDGETS.full_name} WHERE budget_id = ?",  # noqa: S608  # TableRef + parameterized value
-                [budget_id],
-            )
-            return self._emit_audit(
+            return self._audited_delete(
+                self._require_row(budget_id),
                 action="budget.delete",
-                target=(*self._audit_target, budget_id),
-                before=self._serialize_for_audit(before),
-                after=None,
                 actor=actor,
             )
 

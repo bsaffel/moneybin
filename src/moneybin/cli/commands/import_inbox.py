@@ -445,7 +445,7 @@ def inbox_default(
         # declarations rather than restated, so they move together.
         classes_returned: list[str] | None = None
         if any(p.get("account_proposals") for p in result.pending):
-            from moneybin.privacy.classified_envelope import classify
+            from moneybin.privacy.classification import classify
             from moneybin.privacy.payloads.imports import ImportConfirmationPayload
 
             # The shared classification primitive the audit path uses, rather

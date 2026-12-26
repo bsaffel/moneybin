@@ -31,6 +31,7 @@ from moneybin.services.remote_access.identity_setup import (
 from moneybin.services.remote_access.models import ProfileBootstrap
 from moneybin.services.remote_access.pocket import PocketOwnerSpec
 from moneybin.services.remote_access.supervisor import ProfileOwnership
+from tests.moneybin.test_mcp.remote import SOCKET_ROOT
 from tests.moneybin.test_mcp.remote.test_identity_setup import MemorySecrets
 from tests.moneybin.test_mcp.remote.test_pocket import (
     CLIENT,
@@ -48,7 +49,7 @@ ENCRYPTION = "synthetic-encryption-key"
 def isolated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[tuple[ProfileBootstrap, Path]]:
-    with tempfile.TemporaryDirectory(prefix="mb-one-", dir="/private/tmp") as name:
+    with tempfile.TemporaryDirectory(prefix="mb-one-", dir=SOCKET_ROOT) as name:
         root = Path(name)
         # Fixture output must not pollute the strict resumable provider namespace.
         (root / "diagnostics").mkdir(mode=0o700)

@@ -12,14 +12,6 @@ whatever came out of implementation. The goal is that a reader who isn't an
 expert on MoneyBin's internals gets exactly the answer they came for, in the
 voice and density appropriate to where they landed.
 
-## When this skill is the right tool
-
-- Finishing user-visible work (new CLI command, new MCP tool, new import format, behavior change)
-- Before opening a PR that adds capability — so the PR ships with its docs
-- When a milestone closes and the README status callout / roadmap needs to move
-- When the user asks whether the public docs reflect current state
-- When the user asks for a full doc reconciliation against current state ("clean from-scratch update," "everything")
-
 This skill has **two modes** — see [Modes](#modes) below. Default is
 incremental update against an in-flight code change. From-scratch
 reconciliation mode is opt-in and treats existing docs as reference,
@@ -180,9 +172,16 @@ would notice. Common mappings:
 
 If a change has no user-visible effect, say so in the report and move on.
 
-### 2. Dispatch one subagent per affected doc file, in parallel
+### 2. Decide who writes each affected doc file
 
-Dispatch them in a single message so they run concurrently.
+Write small incremental edits yourself; the steps below that say "subagent"
+then apply to you.
+
+Use one subagent per file when several files each need substantial,
+independent work, such as from-scratch mode across multiple docs. Each
+subagent rebuilds context and reports back, so the work has to be large
+enough to repay that. Dispatch them in a single message so they run
+concurrently.
 
 Each subagent receives a self-contained prompt with:
 
@@ -272,13 +271,8 @@ revisions, leave the stamp from step 3.
 
 ### 6. Run the shipping.md checklist for any newly-shipped feature
 
-Per `.claude/rules/shipping.md`:
-
-- **Changelog fragment** following `changelog.d/README.md`; release preparation assembles `CHANGELOG.md`. Follow the documented exemption for internal-only changes.
-- **`docs/roadmap.md`** — move the feature row from 📐 designed / 🗓️ planned to ✅ shipped. Update milestone status if a sub-milestone just closed.
-- **`docs/features.md`** — add or update the entry if it's a user-facing capability.
-- **`README.md`** status callout — update only if a milestone closed or a previously-promised feature now exists. Do not re-add an in-README roadmap matrix.
-- **Per-feature guides** — extend existing guides; only add new ones for substantial new capability.
+Follow `.claude/rules/shipping.md` → "When a Feature Ships" for the changelog
+fragment, roadmap, features, README, and guide updates.
 
 ### 7. Report
 
@@ -290,14 +284,7 @@ Per-file summary of edits, plus:
 - **Persona-review highlights** — for each persona-reviewed doc: the top 1–2 actionable critiques applied, plus any critiques deliberately not applied (with rationale). Helps the user see what the second pass changed and why.
 - **Stamps bumped** — list of docs whose `<!-- Last reviewed: -->` was updated and the new date. Surfaces drift if a doc was expected to be touched but wasn't.
 
-## What this skill will NOT do
+## Limits
 
-- Touch `docs/specs/`; their lifecycle belongs to planning and implementation,
-  not the public-doc refresh pass.
-- Touch `docs/decisions/` — ADRs are by hand.
-- Touch private strategy or coordination surfaces, including the legacy local
-  `private/` tree, Linear, or `bsaffel/moneybin-private`. <!-- retired-route-description-ok -->
-- Expand scope beyond what's needed for the in-scope change.
-- Reintroduce stored anti-patterns (in-README roadmap, feature inventories, License essays, Wave/Level terminology, private/ refs). <!-- retired-route-description-ok -->
-- Change the README tagline `Your finances, understood by AI.` without explicit user direction.
-- Add `Co-Authored-By: Claude` trailers to any commit.
+- Don't expand scope beyond what the in-scope change needs.
+- Don't edit anything listed under "OUT of scope" above.

@@ -29,6 +29,7 @@ import pytest
 
 from moneybin.database import Database, sqlmesh_context
 from moneybin.services.import_confirmation import ImportConfirmationRequiredError
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import ImportResult, ImportService
 from moneybin.services.transform_service import TransformService
 from moneybin.tables import FCT_SECURITY_PRICES
@@ -78,10 +79,13 @@ def _import_as_distinct_accounts(
     except ImportConfirmationRequiredError as exc:
         return svc.import_file(
             path,
+            ImportRequest(
+                account_bindings={
+                    p["source_account_key"]: "new"
+                    for p in exc.outcome.account_proposals
+                }
+            ),
             refresh=refresh,
-            account_bindings={
-                p["source_account_key"]: "new" for p in exc.outcome.account_proposals
-            },
         )
 
 

@@ -16,6 +16,7 @@ from moneybin.cli.terminal import TerminalPolicy, TerminalSymbols
 from moneybin.config import MCPConfig, MoneyBinSettings, RemoteMCPConfig
 from moneybin.services.remote_access.control import ControlReply, LocalControlError
 from moneybin.services.remote_access.models import ProfileDeployment
+from tests.moneybin.test_mcp.remote import SOCKET_ROOT
 
 runner = CliRunner()
 
@@ -387,7 +388,7 @@ async def test_status_over_real_private_control_socket(
     from moneybin.services.remote_access.supervisor import ProfileOwnership
 
     monkeypatch.setattr(control_client, "_exchange", operator["real_exchange"])
-    with tempfile.TemporaryDirectory(prefix="mb32-cli-", dir="/private/tmp") as root:
+    with tempfile.TemporaryDirectory(prefix="mb32-cli-", dir=SOCKET_ROOT) as root:
         deployment = operator["deployment"].model_copy(
             update={"state_dir": Path(root) / "state"}
         )

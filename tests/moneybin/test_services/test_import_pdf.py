@@ -11,6 +11,7 @@ from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.extractors.pdf.fingerprint import file_alias
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import ImportService
 from tests.moneybin.pdf_statement_fixtures import write_holdings_pdf
 
@@ -153,7 +154,7 @@ def test_revert_preserves_view_when_other_imports_remain(
 
     svc = ImportService(db)
     result_a = svc.import_file(a, refresh=False)
-    result_b = svc.import_file(b, refresh=False, force=True)
+    result_b = svc.import_file(b, ImportRequest(force=True), refresh=False)
     assert result_a.import_id is not None
     assert result_b.import_id is not None
 
@@ -193,7 +194,7 @@ def test_reimport_preserves_first_import_id_ownership(
         "SELECT import_id FROM raw.pdf_seeds WHERE alias = 'holdings'"
     ).fetchall()
 
-    result_b = svc.import_file(b, refresh=False, force=True)
+    result_b = svc.import_file(b, ImportRequest(force=True), refresh=False)
     assert result_b.import_id is not None
     rows_after_b = db.execute(
         "SELECT import_id FROM raw.pdf_seeds WHERE alias = 'holdings'"
@@ -235,7 +236,7 @@ def test_reimport_does_not_inflate_rows_imported(
 
     svc = ImportService(db)
     result_a = svc.import_file(a, refresh=False)
-    result_b = svc.import_file(b, refresh=False, force=True)
+    result_b = svc.import_file(b, ImportRequest(force=True), refresh=False)
     assert result_a.import_id is not None
     assert result_b.import_id is not None
 

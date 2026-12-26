@@ -41,9 +41,9 @@ under `src/moneybin/`; SQL transformations under `src/moneybin/sqlmesh/`; tests 
 - [`docs/architecture.md`](docs/architecture.md) — system shape and data layers.
 - [`docs/specs/INDEX.md`](docs/specs/INDEX.md) — every feature spec and its status.
 - [`.claude/rules/`](.claude/rules/) — 16 per-domain rule files: security,
-  database, MCP, CLI, testing, data-extraction, identifiers, documentation,
+  database, MCP, services, CLI, testing, data-extraction, identifiers, documentation,
   reports, shipping, surface-design, column-ordering, design-principles,
-  branching, sandboxing, agent-experience.
+  branching, agent-experience.
 
 ## Workflow
 

@@ -9,7 +9,7 @@ from fastmcp.server.elicitation import AcceptedElicitation
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.matching.persistence import get_match_decision
-from moneybin.mcp.tools.reviews import reviews_decide_coarse
+from moneybin.mcp.tools.reviews import reviews_decide
 from moneybin.protocol.write_contracts import (
     MatchDecisionRequest,
     OrdinaryReviewDecisionRequest,
@@ -155,7 +155,7 @@ async def test_mixed_batch_binds_only_effect_dependencies(
     monkeypatch.setattr("moneybin.mcp.confirmation._active_context", lambda: context)
     monkeypatch.setattr("moneybin.mcp.confirmation.supports_elicitation", supports)
     with operation() as op:
-        result = await reviews_decide_coarse(requests)
+        result = await reviews_decide(requests)
     if decision == "accept" and drift != "amount":
         assert result.error is not None
         assert result.error.code == error_codes.MUTATION_CONFIRMATION_MISMATCH
@@ -183,7 +183,7 @@ async def test_ordinary_cash_accept_keeps_existing_confirmation_behavior(
 ) -> None:
     use_decision_database(monkeypatch, comparison_db)
     _transfer(comparison_db, "ordinary-transfer")
-    result = await reviews_decide_coarse([
+    result = await reviews_decide([
         MatchDecisionRequest(
             kind="match", decision_id="ordinary-transfer", decision="accept"
         )

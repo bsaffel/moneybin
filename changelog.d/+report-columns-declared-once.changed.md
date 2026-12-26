@@ -1,0 +1,1 @@
+**Breaking for report extensions:** `@report` no longer accepts `classes=`. Each column's privacy class is read from its `OutputColumn` entry in `columns=`, so a report still passing `classes=` fails to load until that argument is removed. Built-in reports return and mask the same data as before.

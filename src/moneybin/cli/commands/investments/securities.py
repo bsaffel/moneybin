@@ -58,7 +58,7 @@ def investments_securities_list(
     # data only) instead of a hardcoded literal that bypasses the
     # audit-trail classes_returned walk (cli.md).
     render_or_json(
-        build_envelope(data=InvestmentSecuritiesPayload.from_result(result)),
+        build_envelope(data=result),
         output,
         cli_actor="investments_securities_list",
     )

@@ -17,13 +17,13 @@ from moneybin.config import RemoteMCPConfig
 from moneybin.mcp.remote.authority import RemoteAuthority, RemoteRequest
 from moneybin.mcp.remote.context import remote_request_scope
 from moneybin.mcp.remote.egress import RemoteEgressDeniedError, authorize_envelope
-from moneybin.mcp.tools.accounts import accounts_coarse
-from moneybin.mcp.tools.transactions import transactions_coarse
+from moneybin.mcp.tools.accounts import accounts
+from moneybin.mcp.tools.transactions import transactions
 from moneybin.privacy.authorization import (
     DISCLOSURE_POLICY_VERSION,
     DisclosureDeniedError,
 )
-from moneybin.privacy.classified_envelope import classify
+from moneybin.privacy.classification import classify
 from moneybin.privacy.metadata import ClassifiedValue
 from moneybin.privacy.payloads.accounts import (
     AccountDetail,
@@ -40,6 +40,7 @@ from moneybin.protocol.envelope import ResponseEnvelope
 from moneybin.protocol.pagination import encode_keyset_cursor
 from moneybin.services.account_service import AccountService
 from moneybin.services.categorization import CategorizationService
+from moneybin.services.categorization.queries import CategorizationQueries
 from moneybin.services.remote_access.state import RemoteStateStore
 from moneybin.services.transaction_service import (
     OperationalTransactionResult,
@@ -130,7 +131,8 @@ def sources() -> Generator[None]:
         3,
     )
     merchants = create_autospec(CategorizationService, instance=True)
-    merchants.list_merchants.return_value = MerchantsPayload([
+    merchants.queries = create_autospec(CategorizationQueries, instance=True)
+    merchants.queries.list_merchants.return_value = MerchantsPayload([
         MerchantRow(
             "merchant-a", "Synthetic Shop", "contains", "Synthetic Shop", "Food", None
         )
@@ -193,11 +195,12 @@ async def requester(
 
 
 async def accounts_read(**kwargs: Any) -> ResponseEnvelope[Any]:
-    return await inspect.unwrap(accounts_coarse)(**kwargs)
+    with patch("moneybin.mcp.decorator.write_privacy_event"):
+        return await accounts(**kwargs)
 
 
 def transactions_read(**kwargs: Any) -> ResponseEnvelope[Any]:
-    return inspect.unwrap(transactions_coarse)(**kwargs)
+    return inspect.unwrap(transactions)(**kwargs)
 
 
 @pytest.mark.usefixtures("sources")
@@ -214,12 +217,38 @@ async def test_account_views_have_exact_approved_metadata(
     arguments: dict[str, Any], requester: Any
 ) -> None:
     envelope = await accounts_read(**arguments)
+    assert envelope.error is None
+    assert envelope.classes_returned == classify(type(envelope.data)).classes_returned
     wire = envelope.to_json()
     authority, request = await requester(frozenset(DataClass))
     with remote_request_scope(authority, request, profile_id="alpha"):
         assert authorize_envelope(envelope, static_classes=None) is envelope
     assert envelope.to_json() == wire
     assert "metadata_disclosures" not in envelope.to_dict()
+
+
+@pytest.mark.usefixtures("sources")
+@pytest.mark.parametrize("last_four", [False, True])
+async def test_resolution_hints_have_exact_approved_metadata(
+    last_four: bool, requester: Any
+) -> None:
+    matches = (
+        [
+            AccountResolutionItem(
+                "account-a", "Synthetic", None, None, 1.0, matched_on="last_four"
+            )
+        ]
+        if last_four
+        else []
+    )
+    with patch("moneybin.mcp.tools.accounts.AccountService") as service:
+        service.return_value.resolve.return_value = AccountResolvePayload(matches)
+        envelope = await accounts_read(view="resolve", query="4321")
+    assert envelope.error is None
+    assert len(envelope.actions) == 1
+    authority, request = await requester(frozenset(DataClass))
+    with remote_request_scope(authority, request, profile_id="alpha"):
+        assert authorize_envelope(envelope, static_classes=None) is envelope
 
 
 @pytest.mark.usefixtures("sources")

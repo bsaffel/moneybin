@@ -16,6 +16,7 @@ from pydantic import SecretStr
 from moneybin.config import RemoteMCPConfig
 from moneybin.services.remote_access.models import ProfileBootstrap
 from moneybin.services.remote_access.supervisor import ProfileOwnership
+from tests.moneybin.test_mcp.remote import SOCKET_ROOT
 
 OWNER = "11111111-1111-4111-8111-111111111111"
 CLIENT = "22222222-2222-4222-8222-222222222222"
@@ -190,7 +191,7 @@ def _client() -> dict[str, Any]:
 
 @pytest.fixture
 async def backend() -> AsyncIterator[Backend]:
-    with tempfile.TemporaryDirectory(prefix="mb-pocket-", dir="/private/tmp") as root:
+    with tempfile.TemporaryDirectory(prefix="mb-pocket-", dir=SOCKET_ROOT) as root:
         bootstrap = ProfileBootstrap(
             profile_id="synthetic",
             resource_url="https://mcp-synthetic.example.test/mcp",

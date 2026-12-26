@@ -6,6 +6,8 @@ from unittest.mock import MagicMock
 import pytest
 from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
 
+from tests.moneybin.db_helpers import mock_database
+
 
 @pytest.fixture()
 def fresh_registry() -> CollectorRegistry:
@@ -38,7 +40,7 @@ def mock_db() -> MagicMock:
         )
     """)
 
-    db = MagicMock()
+    db = mock_database()
     db.conn = conn
     db.execute = conn.execute
     db.executemany = conn.executemany

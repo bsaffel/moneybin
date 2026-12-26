@@ -44,7 +44,7 @@ async def test_remote_recipient_withdrawal_binds_the_app_before_ledger_access(
     preview = Mock(side_effect=UserError("Locked", code="database_locked"))
     monkeypatch.setattr(privacy, "_preview_consent_targets", preview)
 
-    response = await privacy.privacy_consent_set_coarse(
+    response = await privacy.privacy_consent_set(
         categories=["mcp-data-sharing"], state="revoked", backend=" remote:claude-ai "
     )
 
@@ -71,7 +71,7 @@ async def test_owner_confirmation_precedes_withdrawal_and_database(
     preview = Mock(side_effect=AssertionError("Ledger opened before confirmation"))
     monkeypatch.setattr(privacy, "grant_confirmation_or_raise", confirm)
     monkeypatch.setattr(privacy, "_preview_consent_targets", preview)
-    response = await privacy.privacy_consent_set_coarse(
+    response = await privacy.privacy_consent_set(
         categories=["mcp-data-sharing"], state="revoked"
     )
     assert response.error is not None
@@ -96,7 +96,7 @@ async def test_withdrawal_failure_never_opens_ledger(
     monkeypatch.setattr(privacy, "withdraw_remote_access", withdraw, raising=False)
     preview = Mock(side_effect=AssertionError("Ledger opened after failed withdrawal"))
     monkeypatch.setattr(privacy, "_preview_consent_targets", preview)
-    response = await privacy.privacy_consent_set_coarse(
+    response = await privacy.privacy_consent_set(
         categories=["mcp-data-sharing"], state="revoked"
     )
     assert response.error is not None
@@ -124,7 +124,7 @@ async def test_database_failure_reports_remote_already_withdrawn(
         "_preview_consent_targets",
         Mock(side_effect=RuntimeError("sensitive backend failure")),
     )
-    response = await privacy.privacy_consent_set_coarse(
+    response = await privacy.privacy_consent_set(
         categories=["mcp-data-sharing"], state="revoked"
     )
     assert response.error is not None
@@ -157,7 +157,7 @@ async def test_ledger_confirmation_token_is_preserved_after_withdrawal(
             )
         ),
     )
-    response = await privacy.privacy_consent_set_coarse(
+    response = await privacy.privacy_consent_set(
         categories=["mcp-data-sharing"], state="revoked"
     )
     assert response.error is not None
@@ -187,7 +187,7 @@ async def test_timeout_preserves_withdrawal_outcome_and_cancellation(
 
     monkeypatch.setattr(privacy, "_set_consent_targets", ledger)
     monkeypatch.setattr("moneybin.mcp.decorator._get_timeout_seconds", lambda: 0.01)
-    result = await privacy.privacy_consent_set_coarse(
+    result = await privacy.privacy_consent_set(
         categories=["mcp-data-sharing"], state="revoked"
     )
     assert cancelled.is_set()
@@ -216,9 +216,7 @@ async def test_client_cancellation_after_withdrawal_still_propagates(
 
     monkeypatch.setattr(privacy, "_set_consent_targets", ledger)
     task = asyncio.create_task(
-        privacy.privacy_consent_set_coarse(
-            categories=["mcp-data-sharing"], state="revoked"
-        )
+        privacy.privacy_consent_set(categories=["mcp-data-sharing"], state="revoked")
     )
     await asyncio.wait_for(entered.wait(), timeout=1)
     task.cancel()
@@ -272,7 +270,7 @@ async def test_cleared_or_remapped_owner_refuses_before_ledger_or_auth_store(
                 await revoke_remote_access("alpha", remote)
             assert not (profile / "state-b" / "ownership.lock").exists()
         else:
-            response = await privacy.privacy_consent_set_coarse(
+            response = await privacy.privacy_consent_set(
                 categories=["mcp-data-sharing"], state="revoked"
             )
             assert response.error is not None

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from moneybin.database import Database
+from moneybin.services.import_request import ImportRequest
 from tests.import_helpers import import_answering_gate
 
 
@@ -20,10 +21,10 @@ def test_autosaved_format_does_not_store_account_name_as_institution(
     import_answering_gate(
         svc,
         csv,
-        new_account="WF Checking (...1212)",
-        confirm=True,
+        ImportRequest(
+            new_account="WF Checking (...1212)", confirm=True, save_format=True
+        ),
         actor_kind="human",
-        save_format=True,
         refresh=False,
     )
     row = db.execute("SELECT institution_name FROM app.tabular_formats").fetchone()
@@ -52,10 +53,8 @@ def test_explicit_account_name_overrides_saved_format_binding(
     import_answering_gate(
         svc,
         a,
-        new_account="WF Checking",
-        confirm=True,
+        ImportRequest(new_account="WF Checking", confirm=True, save_format=True),
         actor_kind="human",
-        save_format=True,
         refresh=False,
     )
     # Second import is structurally identical -> matches the saved format,
@@ -63,8 +62,7 @@ def test_explicit_account_name_overrides_saved_format_binding(
     import_answering_gate(
         svc,
         b,
-        new_account="WF Savings",
-        confirm=True,
+        ImportRequest(new_account="WF Savings", confirm=True),
         actor_kind="human",
         refresh=False,
     )
@@ -105,10 +103,8 @@ def test_autosaved_format_never_pins_a_header_position(
     result = import_answering_gate(
         svc,
         csv,
-        new_account="Checking",
-        confirm=True,
+        ImportRequest(new_account="Checking", confirm=True, save_format=True),
         actor_kind="human",
-        save_format=True,
         refresh=False,
     )
     # Load the two transactions and neither preamble line: this is what makes
@@ -140,10 +136,8 @@ def test_autosaved_format_records_resolved_institution(
     import_answering_gate(
         svc,
         csv,
-        new_account="Checking",
-        confirm=True,
+        ImportRequest(new_account="Checking", confirm=True, save_format=True),
         actor_kind="human",
-        save_format=True,
         refresh=False,
     )
     row = db.execute("SELECT institution_name FROM app.tabular_formats").fetchone()

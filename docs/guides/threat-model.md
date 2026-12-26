@@ -316,7 +316,7 @@ A reasonable question from someone migrating off a service that died: what happe
   protect, move, and delete them as deliberately as a bank statement. The
   encrypted DuckDB file remains the complete recovery path for internal state
   outside the portability catalog.
-- **Supply chain.** MoneyBin is solo-maintained today. Dependencies are pinned via `uv` with a checked-in `uv.lock`. There is no published PyPI release or container image at the time of this review — installation is from source. Release signing, reproducible builds, and container provenance are not in place yet; they will land alongside the first public release. The AGPL license means a fork is always possible regardless of what the upstream maintainer does next.
+- **Supply chain.** MoneyBin is solo-maintained today. Dependencies are pinned via `uv` with a checked-in `uv.lock`. There is no published release or container image at the time of this review — installation is from source. Release signing, reproducible builds, and container provenance are not in place yet; they will land alongside the first public release. The AGPL license means a fork is always possible regardless of what the upstream maintainer does next.
 
 For a side-by-side with hosted competitors on portability and exit, see [comparison](../comparison.md).
 

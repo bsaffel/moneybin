@@ -23,23 +23,6 @@ from moneybin.repositories.base import BaseRepo
 from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import PROPOSED_RULES
 
-_PROPOSED_RULES_COLUMNS = (
-    "proposed_rule_id",
-    "merchant_pattern",
-    "match_type",
-    "category",
-    "subcategory",
-    "category_id",
-    "rule_id",
-    "status",
-    "trigger_count",
-    "source",
-    "sample_txn_ids",
-    "proposed_at",
-    "decided_at",
-    "decided_by",
-)
-
 #: Lifecycle states a proposal can't transition out of — once approved or
 #: rejected, the row is settled (and ``approved`` carries a linked ``rule_id``).
 _TERMINAL_STATUSES = ("approved", "rejected")
@@ -65,17 +48,26 @@ class ProposedRulesRepo(BaseRepo):
 
     table_ref = PROPOSED_RULES
     pk_columns = ("proposed_rule_id",)
+    columns = (
+        "proposed_rule_id",
+        "merchant_pattern",
+        "match_type",
+        "category",
+        "subcategory",
+        "category_id",
+        "rule_id",
+        "status",
+        "trigger_count",
+        "source",
+        "sample_txn_ids",
+        "proposed_at",
+        "decided_at",
+        "decided_by",
+    )
+    watermark_columns = ("proposed_at",)
     # #517's blank-text rule; restore-path enforcement lives in
     # BaseRepo._require_admissible (#547).
     _CATEGORY_TEXT_COLUMNS = ("category", "subcategory")
-
-    def _fetch_row(self, proposed_rule_id: str) -> dict[str, Any] | None:
-        return self._fetch_one(
-            PROPOSED_RULES,
-            _PROPOSED_RULES_COLUMNS,
-            "proposed_rule_id",
-            proposed_rule_id,
-        )
 
     def insert(
         self,
@@ -96,7 +88,7 @@ class ProposedRulesRepo(BaseRepo):
         """Insert a new proposal + audit. ``target_id`` is the new proposal id."""
         proposed_rule_id = uuid.uuid4().hex[:12]
         with self._transaction(in_outer_txn=in_outer_txn):
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 INSERT INTO {PROPOSED_RULES.full_name}
                     (proposed_rule_id, merchant_pattern, match_type,
@@ -116,13 +108,9 @@ class ProposedRulesRepo(BaseRepo):
                     source,
                     list(sample_txn_ids),
                 ],
-            )
-            after = self._fetch_row(proposed_rule_id)
-            return self._emit_audit(
-                action="proposed_rule.insert",
-                target=(*self._audit_target, proposed_rule_id),
+                key=proposed_rule_id,
                 before=None,
-                after=self._serialize_for_audit(after),
+                action="proposed_rule.insert",
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -141,12 +129,7 @@ class ProposedRulesRepo(BaseRepo):
     ) -> AuditEvent:
         """Bump trigger-count/samples/status on a tracking proposal."""
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._require(
-                self._fetch_row(proposed_rule_id),
-                "proposed_rule_id",
-                proposed_rule_id,
-            )
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 UPDATE {PROPOSED_RULES.full_name}
                 SET trigger_count = ?, sample_txn_ids = ?, status = ?,
@@ -160,13 +143,9 @@ class ProposedRulesRepo(BaseRepo):
                     category_id,
                     proposed_rule_id,
                 ],
-            )
-            after = self._fetch_row(proposed_rule_id)
-            return self._emit_audit(
+                key=proposed_rule_id,
+                before=self._require_row(proposed_rule_id),
                 action="proposed_rule.reinforce",
-                target=(*self._audit_target, proposed_rule_id),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -205,15 +184,7 @@ class ProposedRulesRepo(BaseRepo):
         cascade (rule create → proposal approve) is one chain (Req 5).
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._reject_terminal(
-                self._require(
-                    self._fetch_row(proposed_rule_id),
-                    "proposed_rule_id",
-                    proposed_rule_id,
-                ),
-                proposed_rule_id,
-            )
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 UPDATE {PROPOSED_RULES.full_name}
                 SET status = 'approved', rule_id = ?,
@@ -221,13 +192,9 @@ class ProposedRulesRepo(BaseRepo):
                 WHERE proposed_rule_id = ?
                 """,  # noqa: S608  # TableRef + parameterized values
                 [rule_id, _decided_by(actor), proposed_rule_id],
-            )
-            after = self._fetch_row(proposed_rule_id)
-            return self._emit_audit(
+                key=proposed_rule_id,
+                before=self._require_open(proposed_rule_id),
                 action="proposed_rule.approve",
-                target=(*self._audit_target, proposed_rule_id),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -260,21 +227,9 @@ class ProposedRulesRepo(BaseRepo):
     ) -> AuditEvent:
         """Delete one proposed rule with its full audit before-image."""
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._require(
-                self._fetch_row(proposed_rule_id),
-                "proposed_rule_id",
-                proposed_rule_id,
-            )
-            self._db.execute(
-                f"DELETE FROM {PROPOSED_RULES.full_name} "  # noqa: S608  # TableRef + parameterized value
-                "WHERE proposed_rule_id = ?",
-                [proposed_rule_id],
-            )
-            return self._emit_audit(
+            return self._audited_delete(
+                self._require_row(proposed_rule_id),
                 action="proposed_rule.delete",
-                target=(*self._audit_target, proposed_rule_id),
-                before=self._serialize_for_audit(before),
-                after=None,
                 actor=actor,
             )
 
@@ -331,40 +286,26 @@ class ProposedRulesRepo(BaseRepo):
             params.append(_decided_by(actor))
         params.append(proposed_rule_id)
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._reject_terminal(
-                self._require(
-                    self._fetch_row(proposed_rule_id),
-                    "proposed_rule_id",
-                    proposed_rule_id,
-                ),
-                proposed_rule_id,
-            )
-            self._db.execute(
+            return self._audited_write(
                 f"UPDATE {PROPOSED_RULES.full_name} "  # noqa: S608  # TableRef + literal SET clause + parameterized values
                 f"SET {set_clause} WHERE proposed_rule_id = ?",
                 params,
-            )
-            after = self._fetch_row(proposed_rule_id)
-            return self._emit_audit(
+                key=proposed_rule_id,
+                before=self._require_open(proposed_rule_id),
                 action=action,
-                target=(*self._audit_target, proposed_rule_id),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
 
-    @staticmethod
-    def _reject_terminal(
-        before: dict[str, Any], proposed_rule_id: str
-    ) -> dict[str, Any]:
-        """Refuse to mutate an already-terminal proposal; return ``before`` if OK.
+    def _require_open(self, proposed_rule_id: str) -> dict[str, Any]:
+        """Read a proposal, refusing one that is already in a terminal state.
 
-        ``_require`` checks existence; this checks lifecycle position so a stale
+        ``_require_row`` checks existence; this checks lifecycle position so a stale
         caller can't, e.g., supersede an ``approved`` proposal — which would
         leave ``status='superseded'`` with a non-null ``rule_id``, an invalid
         state neither the schema nor the doctor's FK check detects.
         """
+        before = self._require_row(proposed_rule_id)
         if before["status"] in _TERMINAL_STATUSES:
             raise ValueError(
                 f"proposed_rule_id={proposed_rule_id!r} is already "

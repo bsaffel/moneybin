@@ -31,7 +31,6 @@ from moneybin.mcp.confirmation import (
 )
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.sharing_consent import refuse_grant_from_network_caller
-from moneybin.privacy.classified_envelope import build_classified_envelope
 from moneybin.privacy.consent import ConsentMode
 from moneybin.privacy.disclosure import known_host_names
 from moneybin.privacy.log import (
@@ -55,8 +54,8 @@ from moneybin.privacy.sensitivity import Sensitivity
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
 from moneybin.protocol.pagination import (
     KeysetPosition,
-    decode_keyset_cursor,
     encode_keyset_cursor,
+    read_cursor,
 )
 from moneybin.services.consent_service import (
     SHARING_CATEGORY,
@@ -70,59 +69,41 @@ from moneybin.temporal import format_utc
 from moneybin.vocabulary import ConsentFeatureCategory
 
 
+def _check_privacy_position(position: KeysetPosition) -> KeysetPosition:
+    """Reject a position that is not a pair of event ids over one log digest."""
+    if len(position.snapshot) != 2 or not all(
+        isinstance(value, str) for value in (*position.snapshot, *position.after)
+    ):
+        raise ValueError("invalid privacy keyset shape")
+    snapshot = cast(str, position.snapshot[0])
+    after = cast(str, position.after[0])
+    snapshot_digest = cast(str, position.snapshot[1])
+    after_digest = cast(str, position.after[1])
+    if (
+        len(snapshot) != 32
+        or len(after) != 32
+        or any(character not in "0123456789abcdef" for character in snapshot)
+        or any(character not in "0123456789abcdef" for character in after)
+        or after > snapshot
+        or len(snapshot_digest) != 64
+        or snapshot_digest != after_digest
+        or any(character not in "0123456789abcdef" for character in snapshot_digest)
+    ):
+        raise ValueError("invalid privacy event identity")
+    return position
+
+
 def _privacy_position(cursor: str | None) -> KeysetPosition | None:
     """Decode and type-check one log-view cursor before reading JSONL data."""
-    if cursor is None:
-        return None
-    try:
-        position = decode_keyset_cursor(
-            cursor,
-            namespace="privacy.log",
-            scope={"filters": {}, "view": "log"},
-        )
-        if len(position.snapshot) != 2 or not all(
-            isinstance(value, str) for value in (*position.snapshot, *position.after)
-        ):
-            raise ValueError("invalid privacy keyset shape")
-        snapshot = cast(str, position.snapshot[0])
-        after = cast(str, position.after[0])
-        snapshot_digest = cast(str, position.snapshot[1])
-        after_digest = cast(str, position.after[1])
-        if (
-            len(snapshot) != 32
-            or len(after) != 32
-            or any(character not in "0123456789abcdef" for character in snapshot)
-            or any(character not in "0123456789abcdef" for character in after)
-            or after > snapshot
-            or len(snapshot_digest) != 64
-            or snapshot_digest != after_digest
-            or any(character not in "0123456789abcdef" for character in snapshot_digest)
-        ):
-            raise ValueError("invalid privacy event identity")
-        return position
-    except ValueError as exc:
-        raise UserError(
+    return read_cursor(
+        cursor,
+        namespace="privacy.log",
+        scope={"filters": {}, "view": "log"},
+        invalid=UserError(
             "Invalid privacy pagination cursor.",
             code=error_codes.PRIVACY_CURSOR_INVALID,
-        ) from exc
-
-
-def _privacy_coarse_envelope(
-    data: PrivacyStatusView | PrivacyLogView,
-    *,
-    total_count: int,
-    returned_count: int,
-    next_cursor: str | None = None,
-    actions: list[str] | None = None,
-) -> ResponseEnvelope[PrivacyCoarsePayload]:
-    """Build and redact one dynamically classified privacy view."""
-    return build_classified_envelope(
-        data,
-        total_count=total_count,
-        returned_count=returned_count,
-        next_cursor=next_cursor,
-        actions=actions,
-        has_more=next_cursor is not None,
+        ),
+        check=_check_privacy_position,
     )
 
 
@@ -131,7 +112,7 @@ def _privacy_coarse_envelope(
     dynamic_classification=True,
     maximum_sensitivity=Sensitivity.LOW,
 )
-def privacy_coarse(
+def privacy(
     view: Literal["status", "log"] = "status",
     limit: Annotated[int, Field(strict=True, ge=1, le=MAX_LOG_ROWS)] = 100,
     cursor: str | None = None,
@@ -161,8 +142,8 @@ def privacy_coarse(
                 for grant in status.active_grants
             ],
         )
-        return _privacy_coarse_envelope(
-            data,
+        return build_envelope(
+            data=data,
             total_count=len(data.active_grants),
             returned_count=len(data.active_grants),
             actions=["Use privacy_consent_set(state='granted') to add consent"],
@@ -209,24 +190,13 @@ def privacy_coarse(
         if next_cursor is not None
         else []
     )
-    return _privacy_coarse_envelope(
-        PrivacyLogView(events=rows),
+    return build_envelope(
+        data=PrivacyLogView(events=rows),
         total_count=page.total_count,
         returned_count=len(rows),
         next_cursor=next_cursor,
+        has_more=next_cursor is not None,
         actions=actions,
-    )
-
-
-def register_privacy_coarse_reads(mcp: FastMCP) -> None:
-    """Register the standard privacy read."""
-    register(
-        mcp,
-        privacy_coarse,
-        "privacy",
-        "Read active AI consent status or exact, cursor-paginated privacy log "
-        "events. Privacy status does not accept pagination arguments.",
-        privacy_actor="privacy",
     )
 
 
@@ -321,7 +291,7 @@ def _apply_consent_targets(
     destructive=True,
     idempotent=True,
 )
-async def privacy_consent_set_coarse(
+async def privacy_consent_set(
     categories: list[ConsentFeatureCategory],
     state: Literal["granted", "revoked"],
     backend: str | None = None,
@@ -505,16 +475,22 @@ async def _set_consent_targets(
     )
 
 
-def register_privacy_coarse_writes(mcp: FastMCP) -> None:
-    """Register the standard declarative consent batch."""
+def register_privacy_tools(mcp: FastMCP) -> None:
+    """Register the standard privacy read and consent boundaries."""
     register(
         mcp,
-        privacy_consent_set_coarse,
+        privacy,
+        "privacy",
+        "Read active AI consent status or exact, cursor-paginated privacy log "
+        "events. Privacy status does not accept pagination arguments.",
+    )
+    register(
+        mcp,
+        privacy_consent_set,
         "privacy_consent_set",
         "Atomically grant or revoke consent for one or more feature categories. "
         "Grant is runtime non-destructive and idempotent; revoke confirms the "
         "exact normalized category set, backend, actor, profile, and live grants.",
-        privacy_actor="privacy_consent_set",
         input_schema_extra={
             "allOf": [
                 {
@@ -540,9 +516,3 @@ def register_privacy_coarse_writes(mcp: FastMCP) -> None:
             ]
         },
     )
-
-
-def register_privacy_tools(mcp: FastMCP) -> None:
-    """Register the standard privacy read and consent boundaries."""
-    register_privacy_coarse_reads(mcp)
-    register_privacy_coarse_writes(mcp)

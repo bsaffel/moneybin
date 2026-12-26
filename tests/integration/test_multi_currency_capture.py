@@ -113,7 +113,7 @@ def test_tabular_currency_case_and_whitespace_variants_are_one_currency(
         db.execute(
             """
             INSERT INTO raw.tabular_accounts
-                (account_id, account_name, currency, source_file, source_type,
+                (source_account_key, account_name, currency, source_file, source_type,
                  source_origin, import_id, extracted_at, loaded_at)
             VALUES (?, ?, ?, '/tmp/variants.csv', 'csv', 'variant_bank',
                     'imp-variants', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
@@ -123,7 +123,7 @@ def test_tabular_currency_case_and_whitespace_variants_are_one_currency(
         db.execute(
             """
             INSERT INTO raw.tabular_transactions
-                (transaction_id, account_id, transaction_date, amount, description,
+                (transaction_id, source_account_key, transaction_date, amount, description,
                  currency, source_file, source_type, source_origin, import_id,
                  extracted_at, loaded_at)
             VALUES (?, ?, '2026-01-15', -10.00, 'Variant purchase', ?,
@@ -167,7 +167,7 @@ def test_plaid_account_currency_falls_back_to_the_unofficial_code(
         db.execute(
             """
             INSERT INTO raw.plaid_accounts
-                (account_id, account_type, account_subtype, institution_name,
+                (source_account_key, account_type, account_subtype, institution_name,
                  source_file, source_type, source_origin, extracted_at, loaded_at)
             VALUES (?, 'depository', 'checking', 'Test Bank', 'sync_1', 'plaid',
                     'item_currency', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
@@ -177,7 +177,7 @@ def test_plaid_account_currency_falls_back_to_the_unofficial_code(
         db.execute(
             """
             INSERT INTO raw.plaid_balances
-                (account_id, balance_date, current_balance, iso_currency_code,
+                (source_account_key, balance_date, current_balance, iso_currency_code,
                  unofficial_currency_code, source_file, source_type, source_origin,
                  extracted_at, loaded_at)
             VALUES (?, '2026-01-15', 100.00, ?, ?, 'sync_1', 'plaid',

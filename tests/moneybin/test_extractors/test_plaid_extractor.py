@@ -41,8 +41,8 @@ def test_loader_writes_accounts(db: Database, sync_data: PlaidSyncDataResponse) 
 
     rows = db.execute(
         """
-        SELECT account_id, institution_name, mask, source_file, source_type, source_origin
-        FROM raw.plaid_accounts ORDER BY account_id
+        SELECT source_account_key, institution_name, mask, source_file, source_type, source_origin
+        FROM raw.plaid_accounts ORDER BY source_account_key
         """
     ).fetchall()
     assert len(rows) == 2
@@ -87,8 +87,8 @@ def test_loader_writes_persistent_account_id_and_name(
 
     rows = db.execute(
         """
-        SELECT account_id, persistent_account_id, name, official_name
-        FROM raw.plaid_accounts ORDER BY account_id
+        SELECT source_account_key, persistent_account_id, name, official_name
+        FROM raw.plaid_accounts ORDER BY source_account_key
         """
     ).fetchall()
     assert rows == [
@@ -208,8 +208,8 @@ def test_loader_writes_balances(db: Database, sync_data: PlaidSyncDataResponse) 
 
     rows = db.execute(
         """
-        SELECT account_id, current_balance, available_balance
-        FROM raw.plaid_balances ORDER BY account_id
+        SELECT source_account_key, current_balance, available_balance
+        FROM raw.plaid_balances ORDER BY source_account_key
         """
     ).fetchall()
     assert len(rows) == 2
@@ -257,7 +257,7 @@ def test_loader_writes_the_balance_fields_the_client_used_to_drop(
     row = db.execute(
         """
         SELECT balance_limit, margin_loan_amount, last_updated_datetime
-        FROM raw.plaid_balances WHERE account_id = 'acc_chase_check'
+        FROM raw.plaid_balances WHERE source_account_key = 'acc_chase_check'
         """
     ).fetchone()
     assert row == (
@@ -287,7 +287,7 @@ def test_balance_as_of_time_preserves_instant_in_a_non_utc_session(
     row = db.execute(
         """
         SELECT last_updated_datetime
-        FROM raw.plaid_balances WHERE account_id = 'acc_chase_check'
+        FROM raw.plaid_balances WHERE source_account_key = 'acc_chase_check'
         """
     ).fetchone()
     assert row == (instant,)
@@ -332,7 +332,7 @@ def test_removed_transactions_are_scoped_to_reported_items(
     db.execute(
         """
         INSERT INTO raw.plaid_transactions
-            (transaction_id, account_id, amount, transaction_date,
+            (transaction_id, source_account_key, amount, transaction_date,
              source_file, source_origin)
         VALUES ('txn_001', 'other-account', 1, DATE '2026-09-01',
                 'prior', 'other-item')
@@ -368,7 +368,7 @@ def test_removed_transactions_match_account_within_item(
     db.execute(
         """
         INSERT INTO raw.plaid_transactions
-            (transaction_id, account_id, amount, transaction_date,
+            (transaction_id, source_account_key, amount, transaction_date,
              source_file, source_origin)
         VALUES ('unrelated-transaction', 'other-account', 1, DATE '2026-09-01',
                 'prior', 'item_chase_abc'),
@@ -395,7 +395,7 @@ def test_removed_transactions_match_account_within_item(
     assert (
         db.execute(
             """
-        SELECT transaction_id, account_id, source_origin FROM raw.plaid_transactions
+        SELECT transaction_id, source_account_key, source_origin FROM raw.plaid_transactions
         WHERE transaction_id IN ('txn_001', 'unrelated-transaction')
         ORDER BY transaction_id, source_origin
         """
@@ -425,14 +425,14 @@ def test_loader_writes_balance_currency(
     loader.load(payload, job_id=payload.metadata.job_id)
 
     row = db.execute(
-        "SELECT iso_currency_code FROM raw.plaid_balances WHERE account_id = 'acc_chase_check'"
+        "SELECT iso_currency_code FROM raw.plaid_balances WHERE source_account_key = 'acc_chase_check'"
     ).fetchone()
     assert row is not None
     assert row[0] == "EUR"
 
     # The untouched fixture row has no currency captured -> NULL, not a guess.
     other = db.execute(
-        "SELECT iso_currency_code FROM raw.plaid_balances WHERE account_id = 'acc_chase_save'"
+        "SELECT iso_currency_code FROM raw.plaid_balances WHERE source_account_key = 'acc_chase_save'"
     ).fetchone()
     assert other is not None
     assert other[0] is None
@@ -466,7 +466,7 @@ def test_loader_writes_balance_unofficial_currency(
 
     raw_row = db.execute(
         "SELECT iso_currency_code, unofficial_currency_code FROM raw.plaid_balances "
-        "WHERE account_id = 'acc_chase_check'"
+        "WHERE source_account_key = 'acc_chase_check'"
     ).fetchone()
     assert raw_row is not None
     assert raw_row == (None, "USDC")

@@ -28,24 +28,6 @@ from moneybin.repositories.base import BaseRepo
 from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import AUDIT_LOG, SECURITIES
 
-_SECURITIES_COLUMNS = (
-    "security_id",
-    "name",
-    "security_type",
-    "ticker",
-    "exchange",
-    "cusip",
-    "isin",
-    "figi",
-    "coingecko_id",
-    "is_cash_equivalent",
-    "cost_basis_method",
-    "currency_code",
-    "created_by",
-    "created_at",
-    "updated_at",
-)
-
 
 class SecuritiesRepo(BaseRepo):
     """Audited mint/refresh/delete over ``app.securities`` (security catalog)."""
@@ -54,11 +36,23 @@ class SecuritiesRepo(BaseRepo):
 
     table_ref = SECURITIES
     pk_columns = ("security_id",)
-
-    def _fetch_row(self, security_id: str) -> dict[str, Any] | None:
-        return self._fetch_one(
-            SECURITIES, _SECURITIES_COLUMNS, "security_id", security_id
-        )
+    columns = (
+        "security_id",
+        "name",
+        "security_type",
+        "ticker",
+        "exchange",
+        "cusip",
+        "isin",
+        "figi",
+        "coingecko_id",
+        "is_cash_equivalent",
+        "cost_basis_method",
+        "currency_code",
+        "created_by",
+        "created_at",
+        "updated_at",
+    )
 
     def upsert(
         self,
@@ -101,8 +95,7 @@ class SecuritiesRepo(BaseRepo):
         """
         resolved_id = security_id if security_id is not None else uuid.uuid4().hex[:12]
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._fetch_row(resolved_id)
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 INSERT INTO {SECURITIES.full_name} (
                     security_id, name, security_type, ticker, exchange,
@@ -138,13 +131,9 @@ class SecuritiesRepo(BaseRepo):
                     currency_code,
                     created_by,
                 ],
-            )
-            after = self._fetch_row(resolved_id)
-            return self._emit_audit(
+                key=resolved_id,
+                before=self._read_row(resolved_id),
                 action="securities.upsert",
-                target=(*self._audit_target, resolved_id),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -194,7 +183,7 @@ class SecuritiesRepo(BaseRepo):
         layer even if a future refactor moves or fast-paths that fetch.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._fetch_row(security_id)
+            before = self._read_row(security_id)
             if before is None or before.get("created_by") != "plaid":
                 return None
             merged = self._merge_provider_attributes(
@@ -204,7 +193,7 @@ class SecuritiesRepo(BaseRepo):
             )
             if all(before[field] == value for field, value in merged.items()):
                 return None
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 UPDATE {SECURITIES.full_name}
                 SET name = ?, security_type = ?, ticker = ?, updated_at = NOW()
@@ -216,13 +205,9 @@ class SecuritiesRepo(BaseRepo):
                     merged["ticker"],
                     security_id,
                 ],
-            )
-            after = self._fetch_row(security_id)
-            return self._emit_audit(
+                key=security_id,
+                before=before,
                 action="securities.refresh",
-                target=(*self._audit_target, security_id),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -309,26 +294,15 @@ class SecuritiesRepo(BaseRepo):
         layer even if a future refactor moves or fast-paths that fetch.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._require(
-                self._fetch_row(security_id), "security_id", security_id
-            )
+            before = self._require_row(security_id)
             if before.get("created_by") != "plaid":
                 raise ValueError(
                     f"securities.delete: {security_id} is user-authored; only "
                     "provider-minted (created_by='plaid') rows are deletable"
                 )
-            self._db.execute(
-                f"""
-                DELETE FROM {SECURITIES.full_name}
-                WHERE security_id = ? AND created_by = 'plaid'
-                """,  # noqa: S608  # TableRef + parameterized value
-                [security_id],
-            )
-            return self._emit_audit(
+            return self._audited_delete(
+                before,
                 action="securities.delete",
-                target=(*self._audit_target, security_id),
-                before=self._serialize_for_audit(before),
-                after=None,
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )

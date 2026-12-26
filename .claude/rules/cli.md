@@ -80,7 +80,7 @@ still surfaces as a failure. `typer.Exit` passes through untouched.
   or `parse_cli_decimal`**, before opening the database. Each names the argument,
   exits 2 and honors `--output json`.
   `test_date_and_amount_arguments.py` lists every such argument.
-- Exit codes: 0 = success, 1 = general error, 2+ = command-specific.
+- Exit codes: 0 = success, 1 = runtime error, 2 = usage error. See "Exit Codes & stderr" below.
 
 ## Secrets in Error Output
 

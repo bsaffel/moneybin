@@ -13,18 +13,9 @@ on an absent tag raises ``LookupError``; the service guarantees existence first.
 
 from __future__ import annotations
 
-from typing import Any
-
-from moneybin.repositories.base import BaseRepo, quote_ident
+from moneybin.repositories.base import BaseRepo
 from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import TRANSACTION_TAGS
-
-_TAGS_COLUMNS = (
-    "transaction_id",
-    "tag",
-    "applied_at",
-    "applied_by",
-)
 
 
 class TransactionTagsRepo(BaseRepo):
@@ -34,31 +25,14 @@ class TransactionTagsRepo(BaseRepo):
 
     table_ref = TRANSACTION_TAGS
     pk_columns = ("transaction_id", "tag")
-
-    def _row_target_id(self, row: dict[str, Any]) -> str:
-        """Composite ``target_id`` for a tag row: ``transaction_id:tag``.
-
-        Mirrors the forward mutations' ``f"{transaction_id}:{tag}"`` so undo rows
-        scope to the same row — critical for rename, where the undo lands on the
-        old tag key.
-        """
-        return f"{row['transaction_id']}:{row['tag']}"
-
-    def _fetch_tag(self, transaction_id: str, tag: str) -> dict[str, Any] | None:
-        """Read one (transaction_id, tag) row as a full dict, or ``None``.
-
-        The base ``_fetch_one`` keys on a single column; tags use a composite
-        PK, so this reads on both. Columns are code constants, quoted defensively.
-        """
-        cols = ", ".join(quote_ident(c) for c in _TAGS_COLUMNS)
-        row = self._db.execute(
-            f"SELECT {cols} FROM {TRANSACTION_TAGS.full_name} "  # noqa: S608  # TableRef + quoted constant columns
-            f"WHERE transaction_id = ? AND tag = ?",
-            [transaction_id, tag],
-        ).fetchone()
-        if row is None:
-            return None
-        return dict(zip(_TAGS_COLUMNS, row, strict=True))
+    columns = (
+        "transaction_id",
+        "tag",
+        "applied_at",
+        "applied_by",
+    )
+    target_id_separator = ":"
+    watermark_columns = ("applied_at",)
 
     def add(
         self,
@@ -74,20 +48,16 @@ class TransactionTagsRepo(BaseRepo):
         The caller (service) guarantees the tag is not already present.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 INSERT INTO {TRANSACTION_TAGS.full_name}
                     (transaction_id, tag, applied_by)
                 VALUES (?, ?, ?)
                 """,  # noqa: S608  # TableRef + parameterized values
                 [transaction_id, tag, actor],
-            )
-            after = self._fetch_tag(transaction_id, tag)
-            return self._emit_audit(
-                action="tag.add",
-                target=(*self._audit_target, f"{transaction_id}:{tag}"),
+                key=(transaction_id, tag),
                 before=None,
-                after=self._serialize_for_audit(after),
+                action="tag.add",
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -106,21 +76,14 @@ class TransactionTagsRepo(BaseRepo):
         Raises ``LookupError`` if the (transaction_id, tag) row is absent.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._fetch_tag(transaction_id, tag)
+            before = self._read_row((transaction_id, tag))
             if before is None:
                 raise LookupError(
                     f"tag={tag!r} not found on transaction_id={transaction_id}"
                 )
-            self._db.execute(
-                f"DELETE FROM {TRANSACTION_TAGS.full_name} "  # noqa: S608  # TableRef + parameterized values
-                f"WHERE transaction_id = ? AND tag = ?",
-                [transaction_id, tag],
-            )
-            return self._emit_audit(
+            return self._audited_delete(
+                before,
                 action="tag.remove",
-                target=(*self._audit_target, f"{transaction_id}:{tag}"),
-                before=self._serialize_for_audit(before),
-                after=None,
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -142,24 +105,18 @@ class TransactionTagsRepo(BaseRepo):
         ``LookupError`` if the (transaction_id, old_tag) row is absent.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._fetch_tag(transaction_id, old_tag)
+            before = self._read_row((transaction_id, old_tag))
             if before is None:
                 raise LookupError(
                     f"tag={old_tag!r} not found on transaction_id={transaction_id}"
                 )
-            self._db.execute(
+            return self._audited_write(
                 f"UPDATE {TRANSACTION_TAGS.full_name} SET tag = ? "  # noqa: S608  # TableRef + parameterized values
                 f"WHERE transaction_id = ? AND tag = ?",
                 [new_tag, transaction_id, old_tag],
-            )
-            after = self._fetch_tag(transaction_id, new_tag)
-            return self._emit_audit(
+                key=(transaction_id, new_tag),
+                before=before,
                 action="tag.rename_row",
-                # Row identity is the (current) renamed tag — the after-image PK
-                # the undo locates by, so cascade scoping matches the live row.
-                target=(*self._audit_target, f"{transaction_id}:{new_tag}"),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -197,10 +154,10 @@ class TransactionTagsRepo(BaseRepo):
             ]
             events: list[AuditEvent] = []
             for tag in tags:
-                before = self._fetch_tag(old_transaction_id, tag)
+                before = self._read_row((old_transaction_id, tag))
                 if before is None:  # pragma: no cover — read inside the same txn
                     continue
-                if self._fetch_tag(new_transaction_id, tag) is None:
+                if self._read_row((new_transaction_id, tag)) is None:
                     self._db.execute(
                         f"UPDATE {TRANSACTION_TAGS.full_name} SET transaction_id = ? "  # noqa: S608  # TableRef + parameterized values
                         f"WHERE transaction_id = ? AND tag = ?",
@@ -217,7 +174,7 @@ class TransactionTagsRepo(BaseRepo):
                         (
                             f"{new_transaction_id}:{tag}",
                             None,
-                            self._fetch_tag(new_transaction_id, tag),
+                            self._read_row((new_transaction_id, tag)),
                         ),
                     ]
                 else:

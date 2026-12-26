@@ -246,75 +246,75 @@ class UndoService:
         # None, e.g. the tag.rename parent) carry no single-row mutation, so they
         # are skipped — only the per-row children are inverted.
         with operation() as undo_op:
-            self._db.begin()
             try:
-                from moneybin.investments.dependency_publication import (
-                    dependency_publication,
-                )
+                with self._db.transaction():
+                    from moneybin.investments.dependency_publication import (
+                        dependency_publication,
+                    )
 
-                with dependency_publication(self._db):
-                    if expected_audit_ids is not None:
-                        current_audit_ids = tuple(
-                            event.audit_id
-                            for event in self._audit.events_for_operation(operation_id)
-                        )
-                        if current_audit_ids != expected_audit_ids:
-                            raise UserError(
-                                "The operation changed after the displayed preview. "
-                                "Inspect it again before undoing.",
-                                code=error_codes.MUTATION_CONFIRMATION_MISMATCH,
-                                recovery_actions=[_undo_action(operation_id)],
+                    with dependency_publication(self._db):
+                        if expected_audit_ids is not None:
+                            current_audit_ids = tuple(
+                                event.audit_id
+                                for event in self._audit.events_for_operation(
+                                    operation_id
+                                )
                             )
-                    undone: list[AuditEvent] = []
-                    touched: dict[str, BaseRepo] = {}
-                    self._validate_identity_selections(row_events)
-                    from moneybin.repositories.manual_investment_transactions_repo import (
-                        ManualInvestmentTransactionsRepo,
-                    )
-
-                    for event in row_events:
-                        if (
-                            event.target_schema == "raw"
-                            and event.target_table == "manual_investment_transactions"
-                        ):
-                            ManualInvestmentTransactionsRepo(
-                                self._db, audit=self._audit
-                            ).validate_legacy_event(event)
-                    investment_events = undo_investment_operation(
-                        row_events, self._db, actor=actor
-                    )
-                    for event in reversed(row_events):
-                        if event.audit_id in investment_events:
-                            continue
-                        repo = repo_for(
-                            event.target_schema or "",
-                            event.target_table or "",
-                            self._db,
-                            audit=self._audit,
+                            if current_audit_ids != expected_audit_ids:
+                                raise UserError(
+                                    "The operation changed after the displayed preview. "
+                                    "Inspect it again before undoing.",
+                                    code=error_codes.MUTATION_CONFIRMATION_MISMATCH,
+                                    recovery_actions=[_undo_action(operation_id)],
+                                )
+                        undone: list[AuditEvent] = []
+                        touched: dict[str, BaseRepo] = {}
+                        self._validate_identity_selections(row_events)
+                        from moneybin.repositories.manual_investment_transactions_repo import (
+                            ManualInvestmentTransactionsRepo,
                         )
-                        touched.setdefault(type(repo).__name__, repo)
-                        inverse = repo.undo_event(event, actor=actor, in_outer_txn=True)
-                        if inverse is not None:
-                            undone.append(inverse)
-                    # Legacy Raw recovery can emit two Link inverses for one event.
-                undone = self._audit.events_for_operation(undo_op)
-                self._db.commit()
+
+                        for event in row_events:
+                            if (
+                                event.target_schema == "raw"
+                                and event.target_table
+                                == "manual_investment_transactions"
+                            ):
+                                ManualInvestmentTransactionsRepo(
+                                    self._db, audit=self._audit
+                                ).validate_legacy_event(event)
+                        investment_events = undo_investment_operation(
+                            row_events, self._db, actor=actor
+                        )
+                        for event in reversed(row_events):
+                            if event.audit_id in investment_events:
+                                continue
+                            repo = repo_for(
+                                event.target_schema or "",
+                                event.target_table or "",
+                                self._db,
+                                audit=self._audit,
+                            )
+                            touched.setdefault(type(repo).__name__, repo)
+                            inverse = repo.undo_event(
+                                event, actor=actor, in_outer_txn=True
+                            )
+                            if inverse is not None:
+                                undone.append(inverse)
+                        # Legacy Raw recovery can emit two Link inverses for one event.
+                    undone = self._audit.events_for_operation(undo_op)
             except UserError as e:
                 # _require_capture can raise RECOVERY_NO_PATH, and
                 # _require_admissible can raise UNDO_VALUE_INADMISSIBLE, mid-loop
                 # (a legacy partial-capture or now-inadmissible row). Record the
                 # outcome like the pre-loop refusals do, rather than letting it
                 # vanish from metrics.
-                self._db.rollback()
                 if e.code == error_codes.RECOVERY_NO_PATH:
                     audit_undo_total.labels(outcome="no_path").inc()
                 elif e.code == error_codes.UNDO_VALUE_INADMISSIBLE:
                     audit_undo_total.labels(outcome="value_inadmissible").inc()
                 elif e.code == error_codes.MUTATION_CONFIRMATION_MISMATCH:
                     audit_undo_total.labels(outcome="confirmation_mismatch").inc()
-                raise
-            except BaseException:
-                self._db.rollback()
                 raise
         if not undone:
             # Every row event was a no-op (before == after) — e.g. legacy

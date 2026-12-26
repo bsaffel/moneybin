@@ -304,7 +304,7 @@ def did_you_mean(
 
 
 class CategorizationItem(BaseModel):
-    """One row of input for ``CategorizationService.categorize_items``.
+    """One row of input for ``CategorizationOrchestrator.categorize_items``.
 
     Validated at every boundary (CLI, MCP). The service refuses untyped dicts.
     """
