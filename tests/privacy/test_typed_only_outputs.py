@@ -209,6 +209,24 @@ _SNAPSHOT = snapshot_from_columns((
             [True],
         ),
         ("SELECT FORMAT('private', account_id) AS x FROM core.dim_accounts", [True]),
+        # Each function has its own field grammar.
+        (
+            "SELECT FORMAT('private 5% x', account_id) AS x FROM core.dim_accounts",
+            [True],
+        ),
+        (
+            "SELECT PRINTF('private {x}', account_id) AS x FROM core.dim_accounts",
+            [True],
+        ),
+        # An argument that stores nothing leaves the format string on its own.
+        (
+            "SELECT FORMAT('private{0}', 1, account_id) AS x FROM core.dim_accounts",
+            [True],
+        ),
+        (
+            "SELECT REGEXP_EXTRACT_ALL($acct, account_id) AS x FROM core.dim_accounts",
+            [True],
+        ),
         (
             "SELECT FORMAT('{1}', account_id, t.p) AS x FROM core.dim_accounts "
             "CROSS JOIN (SELECT 'private' AS p) AS t",
@@ -404,6 +422,10 @@ _SNAPSHOT = snapshot_from_columns((
             [False],
         ),
         ("SELECT 1000.5 AS rate", [False]),
+        (
+            "SELECT PRINTF('%s / %s', account_id, routing_number) AS x FROM core.dim_accounts",
+            [False],
+        ),
         (
             "SELECT FORMAT('{} / {}', account_id, routing_number) AS x FROM core.dim_accounts",
             [False],

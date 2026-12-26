@@ -1606,6 +1606,7 @@ def _value_nodes(inner: exp.Expr) -> list[exp.Expr]:
                 exp.RegexpSplit,
                 exp.SplitPart,
                 exp.RegexpExtract,
+                exp.RegexpExtractAll,
                 exp.Trim,
             ),
         ):
@@ -1795,7 +1796,23 @@ def _reads_generated_source(col: exp.Column, scope: Scope | None) -> bool:
 
 
 _FORMAT_FUNCTIONS = ("printf", "format")
-_FORMAT_PLACEHOLDER = re.compile(r"\{[^{}]*\}|%[^%]")
+_FORMAT_FIELD = re.compile(r"\{[^{}]*\}")
+_PRINTF_CONVERSION = re.compile(r"%[-+ #0-9.*$]*[a-zA-Z]")
+
+# Modelled functions that return some of a list's elements, not all of them.
+_ELEMENT_PICKERS: tuple[type[exp.Expr], ...] = tuple(
+    cast("type[exp.Expr]", getattr(exp, name))
+    for name in (
+        "ArrayAny",
+        "ArrayFilter",
+        "ArrayFirst",
+        "ArrayLast",
+        "ArrayMax",
+        "ArrayMin",
+        "ArraySlice",
+    )
+    if hasattr(exp, name)
+)
 
 
 def _is_unmodelled_function(node: exp.Expr) -> bool:
@@ -1810,31 +1827,42 @@ def _is_unmodelled_function(node: exp.Expr) -> bool:
 
 
 def _formats_typed_argument(
-    node: exp.Expr, scope: Scope | None, ctx: _ResolveCtx
+    node: exp.Expr, inner: exp.Expr, scope: Scope | None, ctx: _ResolveCtx
 ) -> bool:
     """True if ``node`` formats arguments and may return typed text alone.
 
     The format string decides which arguments appear, and this does not read
-    which. One with a placeholder is not counted as typed text itself, so
-    ``format('{:.2f}', amount)`` stays clear; one without is all the result is.
+    which, so a call is cleared only when every argument is stored and none is
+    typed. A format string with a field for its own function is not counted as
+    typed text, so ``format('{:.2f}', amount)`` stays clear; one without a field
+    is all the result is.
     """
     if isinstance(node, exp.Format):
-        template, arguments = node.this, node.expressions
+        printf, template, arguments = False, node.this, node.expressions
     elif isinstance(node, exp.Anonymous) and node.name.lower() in _FORMAT_FUNCTIONS:
         if not node.expressions:
-            return False
+            return True
+        printf = node.name.lower() == "printf"
         template, arguments = node.expressions[0], node.expressions[1:]
     else:
         return False
-    if not (
-        isinstance(template, exp.Literal)
-        and template.is_string
-        and _FORMAT_PLACEHOLDER.search(
-            template.name.replace("{{", "").replace("%%", "")
-        )
-    ):
+    if not (isinstance(template, exp.Literal) and template.is_string) or not arguments:
         return True
-    return any(_typed_and_stored(argument, scope, ctx)[0] for argument in arguments)
+    text = template.name
+    field = (
+        _PRINTF_CONVERSION.search(text.replace("%%", ""))
+        if printf
+        else _FORMAT_FIELD.search(text.replace("{{", "").replace("}}", ""))
+    )
+    if field is None or (node is not inner and _under(node, inner, (exp.Select,))):
+        # No field, or a nested query whose scope this does not have.
+        return True
+    return any(
+        typed or not stored
+        for typed, stored in (
+            _typed_and_stored(argument, scope, ctx) for argument in arguments
+        )
+    )
 
 
 def _reads_only_tables(scope: Scope | None) -> bool:
@@ -1953,7 +1981,8 @@ def _typed_and_stored(
                 exp.JSONValue,
             ),
         )
-        or _formats_typed_argument(node, scope, ctx)
+        or isinstance(node, _ELEMENT_PICKERS)
+        or _formats_typed_argument(node, inner, scope, ctx)
         or _is_unmodelled_function(node)
         for node in _value_nodes(inner)
     ):
