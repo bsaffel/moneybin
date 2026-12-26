@@ -10,7 +10,6 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Literal, cast
 
 import duckdb
-from sqlglot import exp
 
 from moneybin.audits import recipes as recipe_registry
 from moneybin.audits.runner import run_standalone_audits
@@ -35,8 +34,13 @@ from moneybin.metrics.registry import (
     RECONCILIATION_UNRECONCILED_ACCOUNTS,
     UNKNOWN_CURRENCY_ROWS,
 )
-from moneybin.services.account_service import INCLUDE_DECISION_MARKER
+from moneybin.repositories.base import BaseRepo, quote_ident
 from moneybin.services.categorization import CategorizationService
+from moneybin.services.doctor_checks import (
+    APP_ROW_CHECKS,
+    INVESTMENT_ROW_CHECKS,
+    RowCheck,
+)
 from moneybin.services.profile_settings_service import ProfileSettingsService
 from moneybin.services.withheld_accounts import (
     withheld_accounts,
@@ -51,108 +55,37 @@ from moneybin.staleness import (
 from moneybin.tables import (
     ACCOUNT_LINK_DECISIONS,
     ACCOUNT_LINKS,
-    ACCOUNT_NAME_REVIEWS,
-    ACCOUNT_NAMES,
     ACCOUNT_SETTINGS,
     AUDIT_LOG,
-    BALANCE_ASSERTIONS,
-    BUDGETS,
-    CATEGORIES,
-    CATEGORIZATION_RULES,
-    CATEGORY_OVERRIDES,
     DIM_ACCOUNTS,
     DIM_HOLDINGS,
     DIM_SECURITIES,
-    EXCHANGE_RATE_OVERRIDES,
     FCT_BALANCES,
     FCT_BALANCES_DAILY,
     FCT_EXCHANGE_RATES_DAILY,
-    FCT_INVESTMENT_TRANSACTIONS,
     FCT_TRANSACTIONS,
-    GSHEET_CONNECTIONS,
-    IMPORT_PREVIEWS,
-    IMPORTS,
-    INT_BALANCE_ASSERTIONS_MERGED,
     INT_TRANSACTIONS_MATCHED,
     INT_TRANSACTIONS_UNIONED,
     INVESTMENT_EVENT_LEGS,
     INVESTMENT_EVENT_MEMBERS,
-    INVESTMENT_MATCH_DECISIONS,
-    INVESTMENT_MATCH_FIELD_RESOLUTIONS,
-    LOT_SELECTIONS,
     MANUAL_TRANSACTIONS,
     MATCH_DECISIONS,
     PDF_FORMATS,
-    PLAID_SECURITIES,
-    PROFILE_SETTINGS,
-    PROPOSED_RULES,
     REPORTS_NET_WORTH,
-    RULE_CONFLICTS,
     SECURITIES,
-    SECURITY_LINKS,
     SECURITY_PRICE_OVERRIDES,
-    SECURITY_PRICES,
-    STG_PLAID_INVESTMENT_HOLDINGS,
-    STG_PLAID_INVESTMENT_HOLDINGS_SNAPSHOTS,
     STG_PLAID_INVESTMENT_TRANSACTIONS,
     STG_PLAID_OPENING_LOT_REVIEW,
     STG_SECURITY_PRICES,
-    TABULAR_FORMATS,
     TRANSACTION_CATEGORIES,
-    TRANSACTION_ID_ALIASES,
     TRANSACTION_NOTES,
-    TRANSACTION_SPLITS,
     TRANSACTION_TAGS,
     USER_CATEGORIES,
     USER_MERCHANTS,
-    USER_REPORTS,
-    TableRef,
 )
 from moneybin.vocabulary import MEDIATED_SYNC_SOURCE_TYPES
 
 logger = logging.getLogger(__name__)
-
-# Composite-PK projection for app.balance_assertions audit coverage. Must match
-# BalanceAssertionsRepo's `target_id` ("{account_id}|{assertion_date ISO}"):
-# DuckDB casts a DATE to the same YYYY-MM-DD string date.isoformat() produces.
-_BALANCE_ASSERTIONS_PK_EXPR = (
-    f"{exp.to_identifier('account_id', quoted=True).sql('duckdb')} || '|' || "
-    f"CAST({exp.to_identifier('assertion_date', quoted=True).sql('duckdb')} AS VARCHAR)"
-)
-
-# app.security_price_overrides keys on (security_id, price_date, quote_currency);
-# mirrors SecurityPriceRepo._target_id.
-_SECURITY_PRICE_OVERRIDES_PK_EXPR = (
-    f"{exp.to_identifier('security_id', quoted=True).sql('duckdb')} || '|' || "
-    f"CAST({exp.to_identifier('price_date', quoted=True).sql('duckdb')} AS VARCHAR)"
-    f" || '|' || {exp.to_identifier('quote_currency', quoted=True).sql('duckdb')}"
-)
-
-# app.exchange_rate_overrides keys on (from_currency, to_currency, rate_date);
-# mirrors ExchangeRateOverridesRepo._target_id.
-_EXCHANGE_RATE_OVERRIDES_PK_EXPR = (
-    f"{exp.to_identifier('from_currency', quoted=True).sql('duckdb')} || '|' || "
-    f"{exp.to_identifier('to_currency', quoted=True).sql('duckdb')} || '|' || "
-    f"CAST({exp.to_identifier('rate_date', quoted=True).sql('duckdb')} AS VARCHAR)"
-)
-
-# Raw-interpolated SQL expressions allowed in `_run_app_audit_coverage`. Both
-# `updated_expr` and `pk_expr` are spliced into SQL unsanitized (a multi-column
-# expression can't be sqlglot-quoted as a single identifier), so each must be a
-# hard-coded constant from these sets — a runtime guard that enforces the
-# code-supplied-literal contract per `.claude/rules/security.md` (allowlist
-# dynamic SQL), closing the door before a future caller passes a tainted value.
-_ALLOWED_UPDATED_EXPRS = frozenset({
-    "GREATEST(created_at, retired_at)",
-    "GREATEST(decided_at, reversed_at)",
-    "GREATEST(detected_at, resolved_at)",
-    "GREATEST(opened_at, decided_at)",
-})
-_ALLOWED_PK_EXPRS = frozenset({
-    _BALANCE_ASSERTIONS_PK_EXPR,
-    _SECURITY_PRICE_OVERRIDES_PK_EXPR,
-    _EXCHANGE_RATE_OVERRIDES_PK_EXPR,
-})
 
 _FINGERPRINT_KEYS = frozenset({"issuer", "headers", "page_bucket"})
 
@@ -580,21 +513,13 @@ class DoctorService:
         currency_integrity = self._run_currency_integrity()
         app_integrity = self._run_app_integrity(full=full)
         orphan_app_state = self._run_orphan_app_state()
-        archive_intent = self._run_account_archive_intent_ambiguous()
         investment_checks = [
             self._run_investment_staging_rejects(),
             self._run_opening_lot_review(),
-            self._run_investment_unmodeled_legs(),
-            self._run_holdings_snapshot_divergence(),
             self._run_investment_source_overlap(),
             self._run_investment_unresolved_securities(),
-            self._run_investment_conflicting_security_refs(),
-            self._run_investment_unreported_holdings(),
-            self._run_investment_phantom_holdings(),
             self._run_investment_price_disagreement(),
-            self._run_investment_unpriced_holdings(),
             self._run_investment_stale_prices(),
-            self._run_investment_unmapped_price_source(),
         ]
         raw_invariants = [
             *sqlmesh_results,
@@ -604,10 +529,8 @@ class DoctorService:
             unproposed_duplicates,
             categorization,
             currency_integrity,
-            self._run_dim_accounts_current_name(),
             *app_integrity,
             orphan_app_state,
-            archive_intent,
             self._run_withheld_accounts(),
             self._run_account_ids_issued(),
             self._run_sync_completeness(),
@@ -615,6 +538,7 @@ class DoctorService:
             self._run_net_worth_unanchored_accounts(),
             self._run_net_worth_stale_balance(),
             *investment_checks,
+            *(self._run_row_check(check) for check in INVESTMENT_ROW_CHECKS),
         ]
         invariants = [self._apply_recipe(r) for r in raw_invariants]
         return DoctorReport(invariants=invariants, transaction_count=transaction_count)
@@ -977,254 +901,80 @@ class DoctorService:
         )
 
     def _run_app_integrity(self, *, full: bool) -> list[InvariantResult]:
-        """Per-table integrity checks for protected ``app.*`` tables (Invariant 10).
+        """Audit coverage of every repository's table, then the app-state checks.
 
-        Covers ``user_categories``, ``category_overrides``, ``gsheet_connections``,
-        ``user_merchants``, ``categorization_rules``, ``proposed_rules``,
-        ``rule_conflicts``,
-        ``transaction_categories``, ``account_settings``, ``balance_assertions``,
-        ``budgets``, ``profile_settings``, plus the edge writers
-        ``tabular_formats``, ``match_decisions``, ``imports``, the
-        account-identity tables ``account_links``, ``account_link_decisions``,
-        ``transaction_id_aliases``, and the investments tables ``securities``,
-        ``lot_selections``, ``security_price_overrides``, and the multi-currency
-        table ``exchange_rate_overrides``); later repository PRs
-        append one coverage call per
-        newly-wrapped table plus that table's FK/orphan specifics.
-
-        This is **not** yet every repo-wrapped table: twelve tables have a repo
-        but no coverage call here. That gap is pinned by equality in
-        ``test_every_repo_table_has_audit_coverage_or_a_named_exemption``, so it
-        can shrink but never grow silently — a new repo without a coverage call
-        fails that test. Closing the twelve is planned, not scheduled here.
-
-        Tables without an ``updated_at`` column pass their natural watermark:
-        ``proposed_rules`` → ``proposed_at``, ``transaction_categories`` →
-        ``categorized_at``, ``rule_conflicts`` →
-        ``GREATEST(detected_at, resolved_at)``, ``match_decisions`` →
-        ``GREATEST(decided_at, reversed_at)`` (the latest of any mutation, so a
-        bypass insert, status update, *or* reversal is caught) — the
-        ``account_links`` / ``account_link_decisions`` link tables use the same
-        expression, while the append-only ``transaction_id_aliases`` uses
-        ``created_at``. ``balance_assertions``,
-        ``security_price_overrides``, and ``exchange_rate_overrides`` have
-        composite PKs, so each passes ``pk_expr`` to project the same composite
-        ``target_id`` its repo emits. Those watermarks catch bypass mutations that
-        advance the watermark; other bypass UPDATEs that don't are the lint rule's
-        job — the heuristic limitation the helper documents.
+        The tables come from the repository classes, so a new one is covered
+        without an entry here.
         """
+        from moneybin.repositories import concrete_repo_classes
+
+        repos = sorted(concrete_repo_classes(), key=lambda repo: repo.table_ref.name)
         return [
-            self._run_app_audit_coverage(
-                INVESTMENT_EVENT_MEMBERS,
-                "membership_id",
-                updated_col="projection_changed_at",
-                full=full,
-            ),
-            self._run_app_audit_coverage(
-                INVESTMENT_MATCH_FIELD_RESOLUTIONS,
-                "resolution_id",
-                updated_expr="GREATEST(created_at, retired_at)",
-                full=full,
-            ),
-            self._run_app_audit_coverage(
-                INVESTMENT_MATCH_DECISIONS, "proposal_id", full=full
-            ),
-            self._run_app_audit_coverage(USER_CATEGORIES, "category_id", full=full),
-            self._run_app_audit_coverage(CATEGORY_OVERRIDES, "category_id", full=full),
-            self._run_app_audit_coverage(
-                GSHEET_CONNECTIONS, "connection_id", full=full
-            ),
-            self._run_app_audit_coverage(USER_MERCHANTS, "merchant_id", full=full),
-            self._run_app_audit_coverage(CATEGORIZATION_RULES, "rule_id", full=full),
-            self._run_app_audit_coverage(
-                PROPOSED_RULES,
-                "proposed_rule_id",
-                updated_col="proposed_at",
-                full=full,
-            ),
-            self._run_app_audit_coverage(
-                RULE_CONFLICTS,
-                "conflict_id",
-                updated_expr="GREATEST(detected_at, resolved_at)",
-                full=full,
-            ),
-            self._run_app_audit_coverage(
-                TRANSACTION_CATEGORIES,
-                "transaction_id",
-                updated_col="categorized_at",
-                full=full,
-            ),
-            self._run_app_audit_coverage(ACCOUNT_SETTINGS, "account_id", full=full),
-            self._run_app_audit_coverage(ACCOUNT_NAMES, "handle", full=full),
-            self._run_app_audit_coverage(
-                ACCOUNT_NAME_REVIEWS,
-                "account_id",
-                updated_expr="GREATEST(opened_at, decided_at)",
-                full=full,
-            ),
-            self._run_app_audit_coverage(
-                BALANCE_ASSERTIONS,
-                "account_id",
-                pk_expr=_BALANCE_ASSERTIONS_PK_EXPR,
-                full=full,
-            ),
-            self._run_app_audit_coverage(
-                SECURITY_PRICE_OVERRIDES,
-                "security_id",
-                pk_expr=_SECURITY_PRICE_OVERRIDES_PK_EXPR,
-                full=full,
-            ),
-            self._run_app_audit_coverage(
-                EXCHANGE_RATE_OVERRIDES,
-                "from_currency",
-                pk_expr=_EXCHANGE_RATE_OVERRIDES_PK_EXPR,
-                full=full,
-            ),
-            self._run_app_audit_coverage(BUDGETS, "budget_id", full=full),
-            self._run_app_audit_coverage(TABULAR_FORMATS, "name", full=full),
-            self._run_app_audit_coverage(
-                MATCH_DECISIONS,
-                "match_id",
-                updated_expr="GREATEST(decided_at, reversed_at)",
-                full=full,
-            ),
-            self._run_app_audit_coverage(IMPORTS, "import_id", full=full),
-            self._run_app_audit_coverage(
-                IMPORT_PREVIEWS,
-                "preview_id",
-                full=full,
-            ),
-            self._run_app_audit_coverage(PDF_FORMATS, "name", full=full),
-            self._run_app_audit_coverage(
-                ACCOUNT_LINKS,
-                "link_id",
-                updated_expr="GREATEST(decided_at, reversed_at)",
-                full=full,
-            ),
-            self._run_app_audit_coverage(
-                ACCOUNT_LINK_DECISIONS,
-                "decision_id",
-                updated_expr="GREATEST(decided_at, reversed_at)",
-                full=full,
-            ),
-            self._run_app_audit_coverage(
-                TRANSACTION_ID_ALIASES,
-                "old_transaction_id",
-                updated_col="created_at",
-                full=full,
-            ),
-            self._run_app_audit_coverage(SECURITIES, "security_id", full=full),
-            # lot_selections.set audits the whole disposal as ONE collection-shaped
-            # row (LotSelectionsRepo), not one row per (investment_transaction_id,
-            # lot_id) — key on investment_transaction_id alone to match, and use
-            # created_at (rows are DELETE+INSERT replaced, never updated in place).
-            self._run_app_audit_coverage(
-                LOT_SELECTIONS,
-                "investment_transaction_id",
-                updated_col="created_at",
-                full=full,
-            ),
-            self._run_app_audit_coverage(USER_REPORTS, "report_id", full=full),
-            # Singleton table: `scope` is a constant PK, so coverage checks the
-            # one row's watermark against its audit trail.
-            self._run_app_audit_coverage(PROFILE_SETTINGS, "scope", full=full),
+            *(self._run_app_audit_coverage(repo, full=full) for repo in repos),
             self._run_pdf_formats_recipe_validity(),
-            self._run_pdf_formats_bounds(),
             self._run_pdf_formats_fingerprint_shape(),
             self._run_user_categories_uniqueness(),
             self._run_user_merchants_orphans(),
-            self._run_proposed_rules_rule_fk(),
-            self._run_transaction_categories_fk(),
-            self._run_transaction_splits_fk(),
-            self._run_account_settings_account_fk(),
-            self._run_balance_assertions_account_fk(),
-            self._run_budgets_category_fk(),
-            self._run_match_decisions_account_fk(),
+            *(self._run_row_check(check) for check in APP_ROW_CHECKS),
         ]
 
+    def _run_row_check(self, check: RowCheck) -> InvariantResult:
+        """Run one query and report the rows it returns."""
+        try:
+            rows = self._db.execute(check.sql, list(check.params)).fetchall()
+        except Exception as e:  # its relations may not exist yet
+            return _query_failed(check.name, check.subject, e)
+        if not rows:
+            return _passed(check.name)
+        ids = [":".join(str(value) for value in row) for row in rows]
+        return InvariantResult(
+            name=check.name,
+            status=check.status,
+            detail=check.detail.format(count=len(rows)),
+            affected_ids=[] if check.names_accounts else ids,
+            account_ids=_publishable_account_ids(ids) if check.names_accounts else [],
+        )
+
     def _run_app_audit_coverage(
-        self,
-        table_ref: TableRef,
-        pk_col: str,
-        *,
-        updated_col: str = "updated_at",
-        updated_expr: str | None = None,
-        pk_expr: str | None = None,
-        full: bool = False,
+        self, repo: type[BaseRepo], *, full: bool = False
     ) -> InvariantResult:
         """Flag rows mutated without a paired ``app.audit_log`` row (Req 9).
 
-        Sampled by default: only rows whose mutation watermark falls within
+        Sampled by default: only rows whose watermark falls within
         ``doctor.audit_coverage_lookback_days`` are checked, capped at
-        ``doctor.audit_coverage_sample_cap``. ``full=True`` scans every row.
-        ``updated_col`` names the watermark column — ``updated_at`` for most
-        protected tables, but tables without one pass their natural mutation
-        timestamp (e.g. ``proposed_rules`` → ``proposed_at``,
-        ``transaction_categories`` → ``categorized_at``). ``updated_expr`` (a
-        code-supplied SQL expression) overrides ``updated_col`` when a single
-        column can't express the latest-mutation watermark — e.g.
-        ``match_decisions`` uses ``GREATEST(decided_at, reversed_at)`` (DuckDB's
-        ``GREATEST`` ignores NULL, so this is the later of the two timestamps, or
-        ``decided_at`` when never reversed) so a raw bypass that bumps *either*
-        column is flagged. ``updated_expr`` and ``pk_expr`` are interpolated raw
-        (not sanitized), so each must be a hard-coded constant — enforced at
-        runtime against ``_ALLOWED_UPDATED_EXPRS`` / ``_ALLOWED_PK_EXPRS`` so a
-        future caller can't splice in a tainted value (``.claude/rules/security.md``).
-
-        ``pk_expr`` overrides how the row's ``target_id`` is projected: most
-        tables key on a single ``pk_col``, but a composite-PK table (e.g.
-        ``balance_assertions``) passes a code-supplied SQL expression that
-        reconstructs the same composite ``target_id`` its repo emits. The check
-        name always derives from ``table_ref.name``; ``pk_col`` is only the
-        single-column projection fallback, used when ``pk_expr`` is ``None`` (and
-        otherwise ignored).
+        ``doctor.audit_coverage_sample_cap``. ``full=True`` scans every row. The
+        repository declares its table's watermark and audit ``target_id``.
 
         Limitations (by design — this is a sampled runtime *heuristic*, not a
         proof): it scans rows that currently exist and keys on the watermark, so
         a raw bypass that (a) deletes a row, or (b) mutates without bumping the
-        watermark, leaves nothing for the scan to flag. The *structural* guard
-        against raw bypass writes is the lint rule (rejects raw
-        ``INSERT``/``UPDATE``/``DELETE`` against protected tables outside
-        ``*_repo.py``); content-based coverage is a hosted-tier follow-up.
-        ``pk_col`` and ``updated_col`` are code-supplied constants, quoted
-        defensively per ``.claude/rules/security.md``.
+        watermark, leaves nothing for the scan to flag. (b) covers every edit of
+        a table that keeps only a creation time, such as notes, splits and tags.
+        The *structural* guard against raw bypass writes is the lint rule
+        (rejects raw ``INSERT``/``UPDATE``/``DELETE`` against protected tables
+        outside ``*_repo.py``); content-based coverage is a hosted-tier
+        follow-up.
         """
-        # Defense-in-depth: both raw-interpolated expressions must be code-supplied
-        # constants from their allowlists (the SQL below splices them unsanitized).
-        if updated_expr is not None and updated_expr not in _ALLOWED_UPDATED_EXPRS:
-            raise ValueError(f"updated_expr not in allowlist: {updated_expr!r}")
-        if pk_expr is not None and pk_expr not in _ALLOWED_PK_EXPRS:
-            raise ValueError(f"pk_expr not in allowlist: {pk_expr!r}")
+        table_ref = repo.table_ref
         name = f"app_audit_coverage_{table_ref.name}"
         settings = get_settings().doctor
-        # `pk_expr` (a code-supplied composite-key expression) wins over the
-        # single-column projection when present; both are code constants.
-        safe_pk = (
-            pk_expr
-            if pk_expr is not None
-            else exp.to_identifier(pk_col, quoted=True).sql("duckdb")
+        target_id_sql = f" || '{repo.target_id_separator}' || ".join(
+            f"CAST({quote_ident(column)} AS VARCHAR)"
+            for column in repo.target_id_columns
         )
-        # The watermark SQL is either a code-supplied expression (`updated_expr`,
-        # used raw — a trusted constant, NOT a sanitized value) or a single
-        # sqlglot-quoted column (`updated_col`). Named `watermark_sql`, not
-        # `safe_*`, precisely because the expr branch is unsanitized by design.
+        # GREATEST ignores NULL, so a column that is not set yet has no effect.
         watermark_sql = (
-            updated_expr
-            if updated_expr is not None
-            else exp.to_identifier(updated_col, quoted=True).sql("duckdb")
+            f"GREATEST({', '.join(quote_ident(c) for c in repo.watermark_columns)})"
         )
-        if full:
-            sampled_sql = (
-                f"SELECT {safe_pk} AS pk, {watermark_sql} AS updated_at "  # TableRef + sqlglot-quoted pk + trusted watermark_sql
-                f"FROM {table_ref.full_name}"
-            )
-            sample_params: list[object] = []
-        else:
-            sampled_sql = (
-                f"SELECT {safe_pk} AS pk, {watermark_sql} AS updated_at "  # TableRef + sqlglot-quoted pk + trusted watermark_sql
-                f"FROM {table_ref.full_name} "
-                f"WHERE {watermark_sql} >= (now()::TIMESTAMPTZ - (? * INTERVAL 1 DAY)) "
-                f"ORDER BY {watermark_sql} DESC LIMIT ?"
+        sampled_sql = (
+            f"SELECT {target_id_sql} AS target_id, {watermark_sql} AS changed_at "  # TableRef + quoted code-supplied columns
+            f"FROM {table_ref.full_name}"
+        )
+        sample_params: list[object] = []
+        if not full:
+            sampled_sql += (
+                " WHERE changed_at >= (now()::TIMESTAMPTZ - (? * INTERVAL 1 DAY))"
+                " ORDER BY changed_at DESC LIMIT ?"
             )
             sample_params = [
                 settings.audit_coverage_lookback_days,
@@ -1232,25 +982,25 @@ class DoctorService:
             ]
         # Match (schema, table, id) — target_table alone collides across schemas —
         # AND require an audit at-or-after the row's latest mutation. A row audited
-        # once then mutated again by a raw bypass advances updated_at past every
-        # existing audit row, so "any audit exists" would false-pass; comparing
-        # against updated_at catches it. Repo writes set the row's updated_at and
-        # the audit's occurred_at from CURRENT_TIMESTAMP in one transaction (equal
-        # in DuckDB), so legitimate mutations satisfy occurred_at >= updated_at.
+        # once then mutated again by a raw bypass advances its watermark past every
+        # existing audit row, so "any audit exists" would false-pass. Repo writes
+        # set the watermark and the audit's occurred_at from CURRENT_TIMESTAMP in
+        # one transaction (equal in DuckDB), so legitimate mutations satisfy
+        # occurred_at >= changed_at.
         try:
             rows = self._db.execute(
                 f"""
                 WITH sampled AS ({sampled_sql})
-                SELECT s.pk
+                SELECT s.target_id
                 FROM sampled s
                 WHERE NOT EXISTS (
                     SELECT 1 FROM {AUDIT_LOG.full_name} a
                     WHERE a.target_schema = ?
                       AND a.target_table = ?
-                      AND a.target_id = s.pk
-                      AND a.occurred_at >= s.updated_at
+                      AND a.target_id = s.target_id
+                      AND a.occurred_at >= s.changed_at
                 )
-                ORDER BY s.pk
+                ORDER BY s.target_id
                 """,  # TableRef constants, parameterized values
                 [*sample_params, table_ref.schema, table_ref.name],
             ).fetchall()
@@ -1316,33 +1066,25 @@ class DoctorService:
         the audit lookback window so freshly-created merchants not yet fanned out
         to transactions are not flagged.
         """
-        name = "app_user_merchants_orphans"
-        settings = get_settings().doctor
-        try:
-            rows = self._db.execute(
-                f"""
-                SELECT m.merchant_id
-                FROM {USER_MERCHANTS.full_name} m
-                WHERE m.updated_at < (now()::TIMESTAMPTZ - (? * INTERVAL 1 DAY))
-                  AND NOT EXISTS (
-                    SELECT 1 FROM {TRANSACTION_CATEGORIES.full_name} c
-                    WHERE c.merchant_id = m.merchant_id
-                  )
-                ORDER BY m.merchant_id
-                """,  # TableRef constants, parameterized value
-                [settings.audit_coverage_lookback_days],
-            ).fetchall()
-        except Exception as e:  # table may not exist before first write
-            return _query_failed(name, "orphan check", e)
-        if rows:
-            affected = [str(r[0]) for r in rows]
-            return InvariantResult(
-                name=name,
+        return self._run_row_check(
+            RowCheck(
+                name="app_user_merchants_orphans",
+                subject="orphan check",
+                sql=f"""
+                    SELECT m.merchant_id
+                    FROM {USER_MERCHANTS.full_name} m
+                    WHERE m.updated_at < (now()::TIMESTAMPTZ - (? * INTERVAL 1 DAY))
+                      AND NOT EXISTS (
+                        SELECT 1 FROM {TRANSACTION_CATEGORIES.full_name} c
+                        WHERE c.merchant_id = m.merchant_id
+                      )
+                    ORDER BY m.merchant_id
+                    """,
+                params=(get_settings().doctor.audit_coverage_lookback_days,),
                 status="warn",
-                detail=f"{len(affected)} merchant(s) referenced by no categorization",
-                affected_ids=affected,
+                detail="{count} merchant(s) referenced by no categorization",
             )
-        return _passed(name)
+        )
 
     def _run_orphan_app_state(self) -> InvariantResult:
         """Flag orphan ``app.transaction_notes`` / ``app.transaction_tags`` rows.
@@ -1439,108 +1181,6 @@ class DoctorService:
             )
         return _passed(name)
 
-    def _run_account_archive_intent_ambiguous(self) -> InvariantResult:
-        """Accounts excluded from net worth by the retired archive cascade, maybe.
-
-        The pre-V063 cascade forced ``include_in_net_worth = FALSE`` in the same
-        write as ``archived = TRUE``, and its audit image is byte-identical to a
-        caller who archived *and* excluded in one call, so V063 left the flag as
-        stored. Evidence is a pre-V063 archive image (no ``archived_at`` key)
-        that flipped include from TRUE (or absent) to FALSE, since a later
-        archive cannot be the cascade. This names every such account until a
-        later audit row proves a decision: the
-        ``confirms_include_in_net_worth`` marker, or a pre-marker forward write
-        that excluded without archiving, either one not since undone. Reads
-        ``app.*`` directly, not ``core.dim_accounts``, so a fresh ``accounts
-        set`` clears it without a transform. See
-        reports-net-worth-sql-surface.md §Prerequisites.
-        """
-        name = "account_archive_intent_ambiguous"
-        try:
-            rows = self._db.execute(
-                f"""
-                WITH evidence AS (
-                    SELECT a.target_id, a.occurred_at, a.rowid AS rid
-                    FROM {AUDIT_LOG.full_name} AS a
-                    WHERE a.target_schema = 'app'
-                      AND a.target_table = 'account_settings'
-                      AND a.action LIKE 'account_settings.set%'
-                      -- this write itself flipped include TRUE (or absent) -> FALSE
-                      AND (
-                          a.before_value IS NULL
-                          OR json_extract_string(
-                              a.before_value, '$.include_in_net_worth'
-                          ) = 'true'
-                      )
-                      AND json_extract_string(
-                          a.after_value, '$.include_in_net_worth'
-                      ) = 'false'
-                      AND json_extract_string(a.after_value, '$.archived') = 'true'
-                      -- pre-V063 image: post-V063 writes always carry the key
-                      AND NOT json_exists(a.after_value, '$.archived_at')
-                )
-                SELECT s.account_id
-                FROM {ACCOUNT_SETTINGS.full_name} AS s
-                WHERE NOT s.include_in_net_worth
-                  AND EXISTS (
-                      SELECT 1 FROM evidence AS e WHERE e.target_id = s.account_id
-                  )
-                  AND NOT EXISTS (
-                      SELECT 1 FROM {AUDIT_LOG.full_name} AS a
-                      WHERE a.target_schema = 'app'
-                        AND a.target_table = 'account_settings'
-                        AND a.target_id = s.account_id
-                        AND a.action = 'account_settings.set'
-                        AND NOT EXISTS (
-                            SELECT 1 FROM {AUDIT_LOG.full_name} AS u
-                            WHERE u.undoes_operation_id = a.operation_id
-                        )
-                        -- a later cascade overwrote the decision; rowid breaks
-                        -- occurred_at ties within one transaction, as in V063
-                        AND NOT EXISTS (
-                            SELECT 1 FROM evidence AS e
-                            WHERE e.target_id = s.account_id
-                              AND (e.occurred_at, e.rid) > (a.occurred_at, a.rowid)
-                        )
-                        AND (
-                            json_extract_string(a.context_json, ?) = 'true'
-                            OR (
-                                (
-                                    a.before_value IS NULL
-                                    OR json_extract_string(
-                                        a.before_value, '$.include_in_net_worth'
-                                    ) = 'true'
-                                )
-                                AND json_extract_string(
-                                    a.after_value, '$.include_in_net_worth'
-                                ) = 'false'
-                                AND json_extract_string(
-                                    a.after_value, '$.archived'
-                                ) = 'false'
-                            )
-                        )
-                  )
-                ORDER BY s.account_id
-                """,  # TableRef constants; the marker path is a bound parameter
-                [f"$.{INCLUDE_DECISION_MARKER}"],
-            ).fetchall()
-        except Exception as e:  # table may not exist before first write
-            return _query_failed(name, "account settings or audit log", e)
-        if rows:
-            return InvariantResult(
-                name=name,
-                status="warn",
-                detail=(
-                    f"{len(rows)} account(s) are left out of net worth by a flag "
-                    "the retired archive cascade may have written, not one you "
-                    "chose. Run `moneybin accounts set <account> --include` to "
-                    "count one, or `--exclude` to confirm it stays out"
-                ),
-                affected_ids=[],
-                account_ids=_publishable_account_ids(str(r[0]) for r in rows),
-            )
-        return _passed(name)
-
     def _unchosen_plaid_filter(self, *, keep_split_rejects: bool = False) -> str:
         """Predicate dropping staging rows (alias ``s``) in a non-Plaid account.
 
@@ -1612,7 +1252,7 @@ class DoctorService:
         unknown quantities, splits, and unreconciled share activity require
         review, including disposals with no holdings snapshot for the position.
         ``security_id`` falls back to ``source_security_key`` (the same
-        fallback ``_run_investment_unreported_holdings`` uses) — an unbound
+        fallback ``investment_unreported_holdings`` uses) — an unbound
         security is exactly the kind of gap this check exists to surface, and
         a bare ``security_id`` would render it as an unactionable ``None``.
         Skips Plaid rows in an account whose investment source is set to
@@ -1645,124 +1285,6 @@ class DoctorService:
                     "before relying on their cost basis."
                 ),
                 affected_ids=[f"{r[0]}:{r[1]} ({r[2]})" for r in rows],
-            )
-        return _passed(name)
-
-    def _run_investment_unmodeled_legs(self) -> InvariantResult:
-        """Legs recorded in the ledger but stripped of lot-affecting quantity.
-
-        Staging maps three families of ``provider_subtype`` to
-        ``type = 'other'`` with ``ledger_quantity`` forced to NULL: short
-        legs (``buy to cover``/``sell short``), option legs
-        (``assignment``/``exercise``/``expire``), and catch-all events
-        (``adjustment``/``loan payment``/``rebalance``) —
-        ``stg_plaid__investment_transactions.sql``'s own comment groups all
-        three under "never carry a ledger quantity." All of them carry
-        ``ledger_include = TRUE`` and ``review_reason = NULL`` (not staging
-        rejects), so this check is the only place they surface; it keys on
-        ``provider_subtype`` for exactly that reason. The risk is not
-        theoretical for the option-leg family: an ``assignment`` that
-        exercises away a covered-call position disposes of real shares, but
-        with no ledger quantity to consume, the held lot never closes — a
-        phantom position that overstates net worth until reconciled.
-
-        Matched on ``LOWER(provider_subtype)`` because staging classifies on
-        ``LOWER(COALESCE(subtype, ''))`` while preserving the provider's raw
-        casing in ``provider_subtype``: a case-sensitive list here would miss
-        an ``'Assignment'`` that staging still routed to NULL-quantity
-        ``other``, and the check would report ``pass`` on exactly the row it
-        exists to surface. Normalize identically on both sides. Reads the
-        ledger, which already excludes rows an account's investment source
-        choice leaves out.
-        """
-        name = "investment_unmodeled_legs"
-        try:
-            rows = self._db.execute(
-                f"""
-                SELECT investment_transaction_id
-                FROM {FCT_INVESTMENT_TRANSACTIONS.full_name}
-                WHERE LOWER(provider_subtype) IN (
-                    'buy to cover', 'sell short',
-                    'assignment', 'exercise', 'expire',
-                    'adjustment', 'loan payment', 'rebalance'
-                )
-                ORDER BY investment_transaction_id
-                """  # TableRef constant
-            ).fetchall()
-        except Exception as e:  # core view absent before first transform
-            return _query_failed(name, "ledger", e)
-        if rows:
-            return InvariantResult(
-                name=name,
-                status="warn",
-                detail=(
-                    f"{len(rows)} leg(s) recorded but kept out of the "
-                    "long-only lot engine — short positions, option "
-                    "assignment/exercise/expiration, and other catch-all "
-                    "events (adjustment/loan payment/rebalance) carry no "
-                    "lot-affecting quantity; if one of these disposed of "
-                    "shares (e.g. a covered call exercised away), the "
-                    "position may never close in MoneyBin — cross-check "
-                    "against your broker statement and track it outside "
-                    "MoneyBin until short/option accounting ships"
-                ),
-                affected_ids=[str(r[0]) for r in rows],
-            )
-        return _passed(name)
-
-    def _run_holdings_snapshot_divergence(self) -> InvariantResult:
-        """Engine-derived held lots diverging from the broker's newest snapshot.
-
-        ``core.dim_holdings`` is ``positions LEFT JOIN provider_reported`` — a
-        broker-reported position MoneyBin has no lot for produces no row at
-        all here (the more dangerous direction; not this check's job — see
-        ``prep.stg_plaid__investment_holdings`` for that). This check only
-        catches divergence on positions MoneyBin DOES hold a lot for.
-
-        The cost-basis leg is gated on ``provider_reported_cost_basis IS NOT
-        NULL``, mirroring the quantity leg's own ``provider_reported_quantity
-        IS NOT NULL`` gate above: the raw DDL declares ``cost_basis``
-        nullable and brokers routinely omit it, so ``COALESCE(..., 0)`` on
-        that column alone would read "the broker didn't say" as "the broker
-        says $0" and fire on every quantity-matched position whose
-        connection doesn't report basis. The tolerance itself is relative,
-        not a flat cent: ``GREATEST(0.01, 1bp of the reported basis)`` so
-        many small DRIP/reinvest lots accumulating sub-cent rounding on a
-        large position don't cross a fixed absolute floor.
-        """
-        name = "investment_holdings_divergence"
-        try:
-            rows = self._db.execute(
-                f"""
-                SELECT account_id, security_id
-                FROM {DIM_HOLDINGS.full_name}
-                WHERE provider_reported_quantity IS NOT NULL
-                  AND (
-                    quantity <> provider_reported_quantity
-                    OR (
-                      provider_reported_cost_basis IS NOT NULL
-                      AND ABS(
-                        COALESCE(cost_basis, 0) - provider_reported_cost_basis
-                      ) > GREATEST(0.01, ABS(provider_reported_cost_basis) * 0.0001)
-                    )
-                  )
-                ORDER BY account_id, security_id
-                """  # TableRef constant
-            ).fetchall()
-        except Exception as e:  # view absent before first transform
-            return _query_failed(name, "dim_holdings", e)
-        if rows:
-            return InvariantResult(
-                name=name,
-                status="warn",
-                detail=(
-                    f"{len(rows)} position(s) where engine-derived held lots "
-                    "diverge from the broker snapshot (method mismatch or "
-                    "pre-window sell) — the broker snapshot is authoritative "
-                    "for the held position; MoneyBin's quantity/cost_basis for "
-                    "these should not be trusted until the divergence clears"
-                ),
-                affected_ids=[f"{r[0]}:{r[1]}" for r in rows],
             )
         return _passed(name)
 
@@ -1894,204 +1416,6 @@ class DoctorService:
             )
         return _passed(name)
 
-    def _run_investment_conflicting_security_refs(self) -> InvariantResult:
-        """One provider security, bound to two different canonical securities.
-
-        A Plaid security row carries several refs (its plaid_security_id plus an
-        institution ref per institution holding it). They describe ONE instrument,
-        so they must resolve to one security. When they don't, MoneyBin is holding
-        the same instrument as two — its lots and gains are split across both, and
-        every report understates each.
-
-        The resolver refuses to repoint either binding on its own: a repoint is a
-        reviewed merge, never a sync-time side effect, and rewriting the wrong one
-        fuses two real instruments' tax lots irreversibly. So it logs and moves on
-        — which made the conflict invisible to everyone not reading server logs.
-        This is that missing surface.
-
-        Deliberately NOT filed into the security-link review queue: accepting such
-        a decision merges the bound security away, and that path refuses a
-        user-authored row outright — it would enqueue a decision the user cannot
-        action. The conflict needs a human to decide which security is real, so
-        report it and name both.
-        """
-        name = "investment_conflicting_security_refs"
-        try:
-            # Reconstruct each provider row's refs exactly as SecurityResolver
-            # binds them (plaid_security_id, plus one namespaced institution ref
-            # per institution reporting it), then ask how many securities they
-            # landed on. A single (ref_kind, ref_value) can only be bound once —
-            # the conflict is BETWEEN a row's own refs, so it is invisible to any
-            # query that doesn't group them back together.
-            rows = self._db.execute(
-                f"""
-                WITH provider_refs AS (
-                    SELECT security_id AS provider_key,
-                           'plaid_security_id' AS ref_kind,
-                           security_id AS ref_value
-                    FROM {PLAID_SECURITIES.full_name}
-                    UNION
-                    SELECT security_id,
-                           'institution_security_id',
-                           institution_id || ':' || institution_security_id
-                    FROM {PLAID_SECURITIES.full_name}
-                    WHERE institution_id IS NOT NULL
-                      AND institution_security_id IS NOT NULL
-                )
-                SELECT r.provider_key
-                FROM provider_refs AS r
-                JOIN {SECURITY_LINKS.full_name} AS l
-                  ON l.ref_kind = r.ref_kind
-                 AND l.ref_value = r.ref_value
-                 AND l.source_type = 'plaid'
-                 AND l.status = 'accepted'
-                GROUP BY r.provider_key
-                HAVING COUNT(DISTINCT l.security_id) > 1
-                ORDER BY r.provider_key
-                """  # TableRef constants, no user input
-            ).fetchall()
-        except Exception as e:  # raw/app tables absent before first sync
-            return _query_failed(name, "security links", e)
-        if rows:
-            return InvariantResult(
-                name=name,
-                status="warn",
-                detail=(
-                    f"{len(rows)} provider security row(s) have refs bound to more "
-                    "than one canonical security — the same instrument is held as "
-                    "two, so its lots and gains are split across both and each is "
-                    "understated; decide which security is real and merge the "
-                    "other away"
-                ),
-                affected_ids=[str(r[0]) for r in rows],
-            )
-        return _passed(name)
-
-    def _run_investment_unreported_holdings(self) -> InvariantResult:
-        """Broker-reported positions with no matching ``core.dim_holdings`` row.
-
-        ``core.dim_holdings`` is ``positions LEFT JOIN provider_reported`` — a
-        position the broker's newest snapshot reports that MoneyBin has no
-        open lot for produces NO row there at all (unlike a divergence, which
-        at least produces a row to compare). That makes this the more
-        dangerous direction: a position the user may hold without MoneyBin
-        knowing it, caused by an unbound security, a declined opening-lot
-        bootstrap, or a holdings snapshot that landed before its
-        transactions. Checked directly against the staging view — the only
-        place this direction is visible — scoped to each item's newest
-        snapshot (mirrors ``dim_holdings.sql``'s own scoping) so a position
-        the broker has since stopped reporting (sold, disconnected) is not
-        flagged as a live gap. A known zero alone is a closed position.
-        This check requires positive evidence of shares held. Opening-lot
-        review handles unknown quantities, shorts, splits, and unreconciled
-        share activity at the first snapshot.
-        """
-        name = "investment_unreported_holdings"
-        try:
-            rows = self._db.execute(
-                f"""
-                SELECT DISTINCT h.account_id,
-                       COALESCE(h.security_id, h.source_security_key) AS security_key
-                FROM {STG_PLAID_INVESTMENT_HOLDINGS.full_name} AS h
-                JOIN {STG_PLAID_INVESTMENT_HOLDINGS_SNAPSHOTS.full_name} AS ns
-                  ON ns.source_file = h.source_file
-                  AND ns.source_origin = h.source_origin
-                  AND ns.is_newest
-                LEFT JOIN {DIM_HOLDINGS.full_name} AS d
-                  ON d.account_id = h.account_id AND d.security_id = h.security_id
-                WHERE d.account_id IS NULL
-                  AND COALESCE(h.quantity, 0) > 0
-                ORDER BY h.account_id, security_key
-                """  # TableRef constants, no user input
-            ).fetchall()
-        except Exception as e:  # staging/core view absent before first transform
-            return _query_failed(name, "holdings staging/core view", e)
-        if rows:
-            return InvariantResult(
-                name=name,
-                status="warn",
-                detail=(
-                    f"{len(rows)} position(s) the broker's newest snapshot "
-                    "reports holding that MoneyBin has no open lot for at all "
-                    "— you may hold this position without MoneyBin knowing it "
-                    "(an unresolved security, a declined opening-lot "
-                    "bootstrap, or a snapshot that arrived before its "
-                    "transactions); cross-check against your broker statement "
-                    "and resolve any pending securities via "
-                    "`moneybin investments securities links pending`"
-                ),
-                affected_ids=[f"{r[0]}:{r[1]}" for r in rows],
-            )
-        return _passed(name)
-
-    def _run_investment_phantom_holdings(self) -> InvariantResult:
-        """Open lots the broker once reported but its newest snapshot no longer does.
-
-        The mirror image of ``_run_investment_unreported_holdings``, and the more
-        dangerous direction: MoneyBin claiming a position the broker's current
-        data disagrees with OVERSTATES net worth, rather than understating it.
-        ``core.dim_holdings.provider_reported_quantity`` is already NULL exactly
-        when the broker's newest snapshot omits a position MoneyBin holds a lot for
-        (``dim_holdings.sql`` — "that NULL is itself the signal"); this check reads
-        it, scoped to phantoms.
-
-        Scoped to positions the broker ONCE reported — ``ever_reported_positions``,
-        the same position-level gate ``dim_holdings.sql`` withholds on. A position
-        that never appears in any holdings snapshot is a manual holding, not a
-        phantom, and flagging it would tell the user their share count is wrong when
-        it is not — the false alarm this scope exists to avoid. "The broker stopped
-        reporting this" is only meaningful for a position it once reported, and a
-        holdings row exists only for a broker-covered account, so this one gate
-        subsumes the older account-level coverage scope.
-
-        A row surfaced here is a lot the ledger never closed against a once-reported
-        position: an option assignment/exercise mapped to ``other`` with no ledger
-        quantity (see ``_run_investment_unmodeled_legs``), an early sale the ledger
-        never recorded, or a lot the engine otherwise failed to close.
-
-        Known limitation: a Plaid security id that churned across a corporate action
-        — old id bound and reported, new id unbound — still resolves to the same
-        canonical id and surfaces here; that case wants the new id bound, not a
-        reconciliation. Matches ``dim_holdings.sql``'s ``ever_reported_positions``.
-        """
-        name = "investment_phantom_holdings"
-        try:
-            rows = self._db.execute(
-                f"""
-                WITH ever_reported_positions AS (
-                    SELECT DISTINCT account_id, security_id
-                    FROM {STG_PLAID_INVESTMENT_HOLDINGS.full_name}
-                    WHERE NOT security_id IS NULL
-                )
-                SELECT d.account_id, d.security_id
-                FROM {DIM_HOLDINGS.full_name} AS d
-                JOIN ever_reported_positions AS erp
-                  ON erp.account_id = d.account_id
-                  AND erp.security_id = d.security_id
-                WHERE d.provider_reported_quantity IS NULL
-                ORDER BY d.account_id, d.security_id
-                """  # TableRef constants, no user input
-            ).fetchall()
-        except Exception as e:  # staging/core view absent before first transform
-            return _query_failed(name, "holdings staging/core view", e)
-        if rows:
-            return InvariantResult(
-                name=name,
-                status="warn",
-                detail=(
-                    f"{len(rows)} position(s) MoneyBin holds an open lot for "
-                    "that the broker's newest (live) snapshot no longer "
-                    "reports for the account — you likely do NOT hold this "
-                    "position (an option assignment/exercise, an early sale "
-                    "the ledger never recorded, or a lot the engine failed "
-                    "to close); this overstates net worth until reconciled "
-                    "— cross-check against your broker statement and record "
-                    "the missing disposal"
-                ),
-                affected_ids=[f"{r[0]}:{r[1]}" for r in rows],
-            )
-        return _passed(name)
-
     def _run_investment_price_disagreement(self) -> InvariantResult:
         """Two provider feeds holding materially different closes for one security-date.
 
@@ -2123,11 +1447,12 @@ class DoctorService:
         the security: a mark settles the date it names, and silencing a security
         outright would hide the wrong-key binding this check exists to catch.
         """
-        name = "investment_price_disagreement"
-        tolerance = get_settings().investments.price_disagreement_tolerance_pct / 100
-        try:
-            rows = self._db.execute(
-                f"""
+        pct = get_settings().investments.price_disagreement_tolerance_pct
+        return self._run_row_check(
+            RowCheck(
+                name="investment_price_disagreement",
+                subject="price staging view",
+                sql=f"""
                 SELECT DISTINCT a.security_id
                 FROM {STG_SECURITY_PRICES.full_name} AS a
                 JOIN {STG_SECURITY_PRICES.full_name} AS b
@@ -2144,18 +1469,11 @@ class DoctorService:
                       AND o.quote_currency = a.quote_currency
                   )
                 ORDER BY a.security_id
-                """,  # TableRef constants + bound parameter, no user input
-                [tolerance],
-            ).fetchall()
-        except Exception as e:  # staging view absent before first transform
-            return _query_failed(name, "price staging view", e)
-        if rows:
-            pct = get_settings().investments.price_disagreement_tolerance_pct
-            return InvariantResult(
-                name=name,
+                """,
+                params=(pct / 100,),
                 status="warn",
                 detail=(
-                    f"{len(rows)} security(s) have two price feeds disagreeing "
+                    f"{{count}} security(s) have two price feeds disagreeing "
                     f"by more than {pct}% on the same date and currency — one "
                     "of them is wrong, and valuation picks a winner by source "
                     "rank without flagging the conflict; compare the competing "
@@ -2169,62 +1487,13 @@ class DoctorService:
                     "feed is the wrong one, which settles that date and drops it "
                     "from this check"
                 ),
-                affected_ids=[str(r[0]) for r in rows],
             )
-        return _passed(name)
-
-    def _run_investment_unpriced_holdings(self) -> InvariantResult:
-        """Open positions carrying no usable price on the current valuation date.
-
-        ``valuation_status`` already records this per position, but only where
-        someone is already looking at that position — nothing surfaces it in the
-        place users go to ask "is anything wrong with my data?". A position whose
-        feed key never bound simply reads blank forever.
-
-        Scoped to ``unpriced`` alone. ``withheld`` also publishes no value, but
-        its remedy is reconciling a share count — not adding a price source —
-        and routing it here would send the user to fix something that was never
-        broken. Mixed-source accounts publish a priced figure marked
-        unreconciled. ``carried_forward`` has a usable price whose age the
-        staleness surface carries.
-
-        Reported per security rather than per position: the remedy — bind a feed
-        key or record a mark — applies to the security, so one holding in three
-        accounts is one piece of work, not three.
-        """
-        name = "investment_unpriced_holdings"
-        try:
-            rows = self._db.execute(
-                f"""
-                SELECT DISTINCT security_id
-                FROM {DIM_HOLDINGS.full_name}
-                WHERE valuation_status = 'unpriced'
-                ORDER BY security_id
-                """  # TableRef constant, no user input
-            ).fetchall()
-        except Exception as e:  # core view absent before first transform
-            return _query_failed(name, "holdings view", e)
-        if rows:
-            return InvariantResult(
-                name=name,
-                status="warn",
-                detail=(
-                    f"{len(rows)} held security(s) have no usable price, so "
-                    "their positions report no market value at all and are "
-                    "absent from every total that sums one — no provider "
-                    "covers them, or their feed key never bound; run "
-                    "`moneybin investments prices pull` and review anything it "
-                    "queues, or record a valuation with "
-                    "`moneybin investments prices set`"
-                ),
-                affected_ids=[str(r[0]) for r in rows],
-            )
-        return _passed(name)
+        )
 
     def _run_investment_stale_prices(self) -> InvariantResult:
         """Positions valued from a close older than its security type allows.
 
-        The surface ``_run_investment_unpriced_holdings`` defers to when it skips
+        The surface ``investment_unpriced_holdings`` defers to when it skips
         ``carried_forward``. Without it a feedless position keeps its last
         observed close indefinitely — a years-old ``trade_implied`` purchase
         price — and is summed into portfolio totals as though it were current.
@@ -2293,76 +1562,6 @@ class DoctorService:
             )
         return _passed(name)
 
-    def _run_investment_unmapped_price_source(self) -> InvariantResult:
-        """Price rows whose ``source_type`` the staging view cannot resolve.
-
-        ``prep.stg_security_prices`` takes each ``source_type``'s ``ref_kind``
-        from ``seeds.price_source_map``, then INNER JOINs on the result. A source
-        absent from that registry — or carrying no ``ref_kind`` — matches
-        nothing, and the join drops the row silently and permanently: unlike an
-        unresolved binding, no number of later accepted bindings will ever
-        surface it, because the failure is in the registry rather than the
-        binding. C.2 shipped a writer one commit ahead of its mapping and every
-        row it wrote in between was discarded this way, which is why this check
-        exists. Declaring a source now declares both halves at once, so this
-        covers the rows already written and a registry row someone deletes.
-
-        The accepted-binding join is what separates the two conditions without
-        parsing the model's SQL. A row reaching this query already has an
-        accepted binding whose ``source_type`` and ``ref_value`` match the
-        staging join exactly, so ``ref_kind`` is the only remaining condition
-        that can be failing. Without that clause the check would fire on every
-        ordinary first pull, since the Plaid extractor writes prices during
-        ingestion, before the resolver has minted a canonical security.
-
-        The staging test asks whether the SOURCE stages at all, not whether this
-        row did. An unmapped ``source_type`` is a property of the registry, so it
-        costs the source every row it will ever write. Correlating row-by-row
-        instead read a second, unrelated exclusion as the same failure:
-        ``prep.stg_security_prices`` also bounds each key to the interval its
-        current link owns, so a close predating a key's handover to a new owner
-        — or postdating an automatic retirement — is absent from staging by
-        design, and the row-wise form reported its source as unmapped when the
-        registry row exists and is correct. What that costs: a mapped source whose
-        entire staging output is empty for some other reason still reports here.
-        """
-        name = "investment_unmapped_price_source"
-        try:
-            rows = self._db.execute(
-                f"""
-                SELECT DISTINCT p.source_type
-                FROM {SECURITY_PRICES.full_name} AS p
-                JOIN {SECURITY_LINKS.full_name} AS l
-                  ON l.status = 'accepted'
-                  AND l.source_type = p.source_type
-                  AND l.ref_value = p.provider_security_key
-                WHERE NOT EXISTS (
-                    SELECT 1
-                    FROM {STG_SECURITY_PRICES.full_name} AS s
-                    WHERE s.source_type = p.source_type
-                )
-                ORDER BY p.source_type
-                """  # TableRef constants + fixed view name, no user input
-            ).fetchall()
-        except Exception as e:  # staging view absent before first transform
-            return _query_failed(name, "price staging view", e)
-        if rows:
-            return InvariantResult(
-                name=name,
-                status="warn",
-                detail=(
-                    f"{len(rows)} price source(s) write rows that resolve to "
-                    "nothing: their securities are bound, but "
-                    "prep.stg_security_prices has no ref_kind mapping for the "
-                    "source, so every observation is discarded and no holding "
-                    "is valued from it — this cannot be fixed by accepting "
-                    "bindings and needs the source given a ref_kind in the "
-                    "seeds.price_source_map registry"
-                ),
-                affected_ids=[str(r[0]) for r in rows],
-            )
-        return _passed(name)
-
     def _run_net_worth_unanchored_accounts(self) -> InvariantResult:
         """Accounts in net worth holding value with no balance observation.
 
@@ -2407,316 +1606,6 @@ class DoctorService:
                 ),
                 affected_ids=[],
                 account_ids=_publishable_account_ids(unanchored),
-            )
-        return _passed(name)
-
-    def _run_proposed_rules_rule_fk(self) -> InvariantResult:
-        """Flag ``proposed_rules.rule_id`` that doesn't resolve in ``categorization_rules``.
-
-        ``rule_id`` is NULL until a proposal is approved and links to its
-        promoted rule; a non-NULL value that names no existing rule is a
-        dangling FK (V016 replaced the text-keyed linkage with this id). NULL is
-        not a violation — only set-but-unresolved ids are flagged.
-        """
-        name = "app_proposed_rules_rule_fk"
-        try:
-            rows = self._db.execute(
-                f"""
-                SELECT p.proposed_rule_id
-                FROM {PROPOSED_RULES.full_name} p
-                WHERE p.rule_id IS NOT NULL
-                  AND NOT EXISTS (
-                    SELECT 1 FROM {CATEGORIZATION_RULES.full_name} r
-                    WHERE r.rule_id = p.rule_id
-                  )
-                ORDER BY p.proposed_rule_id
-                """  # TableRef constants, no user input
-            ).fetchall()
-        except Exception as e:  # table may not exist before first write
-            return _query_failed(name, "FK check", e)
-        if rows:
-            affected = [str(r[0]) for r in rows]
-            return InvariantResult(
-                name=name,
-                status="fail",
-                detail=(
-                    f"{len(affected)} proposed_rules row(s) reference a "
-                    "categorization_rules.rule_id that does not exist"
-                ),
-                affected_ids=affected,
-            )
-        return _passed(name)
-
-    def _run_transaction_categories_fk(self) -> InvariantResult:
-        """Flag ``transaction_categories`` rows with no ``core.fct_transactions`` row.
-
-        ``transaction_id`` is a 1:1 FK to the canonical transaction; a
-        categorization referencing a transaction that no longer exists (e.g. a
-        re-import dropped it) is an orphan. Skipped before the first transform
-        builds ``core.fct_transactions``.
-        """
-        name = "app_transaction_categories_fk"
-        try:
-            rows = self._db.execute(
-                f"""
-                -- Anti-join against a once-materialized id set, NOT a correlated
-                -- NOT EXISTS. core.fct_transactions is an expensive view (the full
-                -- merge/dedup/categorization pipeline); a correlated subquery
-                -- re-evaluates it per app.transaction_categories row — O(N × view) —
-                -- which wedges the doctor once this table is populated and the
-                -- optimizer can't decorrelate the view.
-                SELECT c.transaction_id
-                FROM {TRANSACTION_CATEGORIES.full_name} c
-                LEFT JOIN (
-                    SELECT DISTINCT transaction_id FROM {FCT_TRANSACTIONS.full_name}
-                ) t ON t.transaction_id = c.transaction_id
-                WHERE t.transaction_id IS NULL
-                ORDER BY c.transaction_id
-                """  # TableRef constants, no user input
-            ).fetchall()
-        except Exception as e:  # core.fct_transactions may not exist yet
-            return _query_failed(name, "FK check", e)
-        if rows:
-            affected = [str(r[0]) for r in rows]
-            return InvariantResult(
-                name=name,
-                status="fail",
-                detail=(
-                    f"{len(affected)} transaction_categories row(s) reference a "
-                    "transaction_id absent from core.fct_transactions"
-                ),
-                affected_ids=affected,
-            )
-        return _passed(name)
-
-    def _run_transaction_splits_fk(self) -> InvariantResult:
-        """Flag ``transaction_splits`` rows with no ``core.fct_transactions`` row.
-
-        Same anti-join as ``app_transaction_categories_fk``, and it exists for
-        the same reason plus one of its own:
-        ``TransactionSplitsRepo.repoint_transaction`` deliberately leaves an
-        allocation on a superseded id when the surviving transaction is already
-        split, because moving it would publish double the real amount through
-        ``core.fct_transaction_lines``. That refusal is the right call and it is
-        invisible everywhere else — this is where the user is told the splits
-        exist. Skipped before the first transform builds ``core.fct_transactions``.
-        """
-        name = "app_transaction_splits_fk"
-        try:
-            rows = self._db.execute(
-                f"""
-                -- Anti-join against a once-materialized id set, NOT a correlated
-                -- NOT EXISTS — core.fct_transactions is an expensive view; see
-                -- _run_transaction_categories_fk for the full reasoning.
-                SELECT s.split_id
-                FROM {TRANSACTION_SPLITS.full_name} s
-                LEFT JOIN (
-                    SELECT DISTINCT transaction_id FROM {FCT_TRANSACTIONS.full_name}
-                ) t ON t.transaction_id = s.transaction_id
-                WHERE t.transaction_id IS NULL
-                ORDER BY s.split_id
-                """  # TableRef constants, no user input
-            ).fetchall()
-        except Exception as e:  # core.fct_transactions may not exist yet
-            return _query_failed(name, "FK check", e)
-        if rows:
-            affected = [str(r[0]) for r in rows]
-            return InvariantResult(
-                name=name,
-                status="fail",
-                detail=(
-                    f"{len(affected)} transaction_splits row(s) reference a "
-                    "transaction_id absent from core.fct_transactions"
-                ),
-                affected_ids=affected,
-            )
-        return _passed(name)
-
-    def _run_match_decisions_account_fk(self) -> InvariantResult:
-        """Flag ``match_decisions`` whose account references are absent from ``dim_accounts``.
-
-        ``match_decisions`` stores *source-native* transaction ids
-        (``source_transaction_id_a``/``_b`` + type + origin), which resolve in the
-        staging layer, not in ``core.fct_transactions`` — so there is no clean
-        transaction FK here (see the spec's Batch D reconciliation note). But
-        ``account_id`` IS the gold account key, and ``account_id_b`` is the
-        transfer counterparty (NULL for dedup); an account referenced by a
-        decision but missing from ``core.dim_accounts`` means a re-import dropped
-        the account while leaving its decisions (orphan). Skipped before the first
-        transform builds ``core.dim_accounts``.
-        """
-        name = "app_match_decisions_account_fk"
-        try:
-            rows = self._db.execute(
-                f"""
-                SELECT m.match_id
-                FROM {MATCH_DECISIONS.full_name} m
-                WHERE NOT EXISTS (
-                        SELECT 1 FROM {DIM_ACCOUNTS.full_name} a
-                        WHERE a.account_id = m.account_id
-                      )
-                   OR (m.account_id_b IS NOT NULL AND NOT EXISTS (
-                        SELECT 1 FROM {DIM_ACCOUNTS.full_name} a
-                        WHERE a.account_id = m.account_id_b
-                      ))
-                ORDER BY m.match_id
-                """  # TableRef constants, no user input
-            ).fetchall()
-        except Exception as e:  # core.dim_accounts may not exist yet
-            return _query_failed(name, "FK check", e)
-        if rows:
-            affected = [str(r[0]) for r in rows]
-            return InvariantResult(
-                name=name,
-                status="fail",
-                detail=(
-                    f"{len(affected)} match_decisions row(s) reference an "
-                    "account_id absent from core.dim_accounts"
-                ),
-                affected_ids=affected,
-            )
-        return _passed(name)
-
-    def _run_account_settings_account_fk(self) -> InvariantResult:
-        """Flag ``account_settings.account_id`` with no ``core.dim_accounts`` row.
-
-        ``account_id`` is the NOT-NULL PK and a 1:1 FK to the canonical account;
-        a settings row for an account that no longer exists (e.g. a re-import
-        dropped it) is an orphan. Skipped before the first transform builds
-        ``core.dim_accounts``.
-        """
-        name = "app_account_settings_account_fk"
-        try:
-            rows = self._db.execute(
-                f"""
-                SELECT s.account_id
-                FROM {ACCOUNT_SETTINGS.full_name} s
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM {DIM_ACCOUNTS.full_name} a
-                    WHERE a.account_id = s.account_id
-                )
-                ORDER BY s.account_id
-                """  # TableRef constants, no user input
-            ).fetchall()
-        except Exception as e:  # core.dim_accounts may not exist yet
-            return _query_failed(name, "FK check", e)
-        if rows:
-            affected = [str(r[0]) for r in rows]
-            return InvariantResult(
-                name=name,
-                status="fail",
-                detail=(
-                    f"{len(affected)} account_settings row(s) reference an "
-                    "account_id absent from core.dim_accounts"
-                ),
-                affected_ids=affected,
-            )
-        return _passed(name)
-
-    def _run_dim_accounts_current_name(self) -> InvariantResult:
-        """Flag accounts without exactly one current ``app.account_names`` row.
-
-        Every account is named when it is created, and a refresh names any that
-        an upgrade or an undo left without one.
-        """
-        name = "dim_accounts_current_name"
-        try:
-            rows = self._db.execute(
-                f"""
-                SELECT a.account_id
-                FROM {DIM_ACCOUNTS.full_name} AS a
-                LEFT JOIN {ACCOUNT_NAMES.full_name} AS n
-                  ON n.account_id = a.account_id AND n.is_current
-                GROUP BY a.account_id
-                HAVING COUNT(n.handle) <> 1
-                ORDER BY a.account_id
-                """  # TableRef constants, no user input
-            ).fetchall()
-        except Exception as e:  # core.dim_accounts may not exist yet
-            return _query_failed(name, "current-name check", e)
-        if rows:
-            affected = [str(row[0]) for row in rows]
-            return InvariantResult(
-                name=name,
-                status="fail",
-                detail=(
-                    f"{len(affected)} account(s) do not have exactly one current "
-                    "name. Run `moneybin refresh` to name them, or `moneybin "
-                    "accounts set <account> --account-name <name>`."
-                ),
-                affected_ids=[],
-                account_ids=_publishable_account_ids(affected),
-            )
-        return _passed(name)
-
-    def _run_balance_assertions_account_fk(self) -> InvariantResult:
-        """Flag ``balance_assertions.account_id`` with no ``core.dim_accounts`` row.
-
-        Reports distinct violating ``account_id`` values (one account may have
-        assertions across many dates). An assertion on a merged account counts
-        under the survivor. Skipped before the first transform.
-        """
-        name = "app_balance_assertions_account_fk"
-        try:
-            rows = self._db.execute(
-                f"""
-                SELECT DISTINCT b.account_id
-                FROM {INT_BALANCE_ASSERTIONS_MERGED.full_name} b
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM {DIM_ACCOUNTS.full_name} a
-                    WHERE a.account_id = b.account_id
-                )
-                ORDER BY b.account_id
-                """  # TableRef constants, no user input
-            ).fetchall()
-        except Exception as e:  # the views may not exist yet
-            return _query_failed(name, "FK check", e)
-        if rows:
-            affected = [str(r[0]) for r in rows]
-            return InvariantResult(
-                name=name,
-                status="fail",
-                detail=(
-                    f"{len(affected)} account(s) with balance_assertions reference an "
-                    "account_id absent from core.dim_accounts"
-                ),
-                affected_ids=affected,
-            )
-        return _passed(name)
-
-    def _run_budgets_category_fk(self) -> InvariantResult:
-        """Flag ``budgets.category_id`` that doesn't resolve in ``core.dim_categories``.
-
-        ``category_id`` is nullable (NULL for orphaned legacy rows from V014's
-        dual-write backfill); NULL is not a violation, so only set-but-unresolved
-        ids are flagged. Skipped before ``core.dim_categories`` exists.
-        """
-        name = "app_budgets_category_fk"
-        try:
-            rows = self._db.execute(
-                f"""
-                SELECT b.budget_id
-                FROM {BUDGETS.full_name} b
-                WHERE b.category_id IS NOT NULL
-                  AND NOT EXISTS (
-                    SELECT 1 FROM {CATEGORIES.full_name} c
-                    WHERE c.category_id = b.category_id
-                  )
-                ORDER BY b.budget_id
-                """  # TableRef constants, no user input
-            ).fetchall()
-        except Exception as e:  # core.dim_categories may not exist yet
-            return _query_failed(name, "FK check", e)
-        if rows:
-            affected = [str(r[0]) for r in rows]
-            return InvariantResult(
-                name=name,
-                status="fail",
-                detail=(
-                    f"{len(affected)} budgets row(s) reference a "
-                    "category_id absent from core.dim_categories"
-                ),
-                affected_ids=affected,
             )
         return _passed(name)
 
@@ -2767,48 +1656,6 @@ class DoctorService:
                     "that no longer validates against Recipe"
                 ),
                 affected_ids=bad,
-            )
-        return _passed(name)
-
-    def _run_pdf_formats_bounds(self) -> InvariantResult:
-        """Flag ``app.pdf_formats`` rows that violate numeric/temporal bounds.
-
-        Three invariants the schema cannot express as cheap CHECK constraints
-        (``last_used_at >= created_at`` cuts across two columns, and a CHECK
-        on a defaulted INTEGER doesn't catch raw bypass writes that supply an
-        explicit out-of-range value):
-
-        - ``version >= 1`` — ``save_new`` inserts at 1; ``bump_version`` only
-          increments. A row at 0 or negative is corruption.
-        - ``times_used >= 0`` — monotonically incremented by ``record_use``.
-          Negative counts are corruption.
-        - ``last_used_at >= created_at`` when ``last_used_at`` is set —
-          last-use can never precede creation by the table's own clock.
-        """
-        name = "app_pdf_formats_bounds"
-        try:
-            rows = self._db.execute(
-                f"""
-                SELECT name
-                FROM {PDF_FORMATS.full_name}
-                WHERE version < 1
-                   OR times_used < 0
-                   OR (last_used_at IS NOT NULL AND last_used_at < created_at)
-                ORDER BY name
-                """  # TableRef constant, no user input
-            ).fetchall()
-        except Exception as e:  # table may not exist before first write
-            return _query_failed(name, "bounds check", e)
-        if rows:
-            affected = [str(r[0]) for r in rows]
-            return InvariantResult(
-                name=name,
-                status="fail",
-                detail=(
-                    f"{len(affected)} pdf_formats row(s) violate version/"
-                    "times_used/timestamp ordering bounds"
-                ),
-                affected_ids=affected,
             )
         return _passed(name)
 
@@ -4472,7 +3319,7 @@ class DoctorService:
         work ``moneybin review`` will actually offer.
         """
         try:
-            coverage = CategorizationService(self._db).coverage()
+            coverage = CategorizationService(self._db).queries.coverage()
         except Exception:  # core schema may not exist before first transform
             # DEPRECATED: doctor-skip-on-any-exception
             return InvariantResult(

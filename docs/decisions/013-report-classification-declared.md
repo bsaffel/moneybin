@@ -44,9 +44,10 @@ both unreliable (1) and unnecessary (you can declare it once).
 
 ## Decision
 
-A report **declares** its output-column→`DataClass` map on the `@report`
-decorator (`classes=`); `ReportSpec.classes` carries it, and
-`classify_columns` masks output columns by it. An undeclared column **fails
+A report **declares** each output column's `DataClass` on that column's
+`OutputColumn` in the `@report` decorator; `ReportSpec.classes` reads them off
+`columns`, and `classify_columns` masks output columns by it. (Until MB-391 a
+separate `classes=` map repeated them.) An undeclared column **fails
 closed** (masked). The declaration is the report's privacy contract, on the
 same footing as the `CLASSIFICATION` registry that declares `core`/`app`
 base truth.

@@ -10,9 +10,10 @@ import pytest
 from pydantic import ValidationError
 
 from moneybin.connectors.sync_models import SyncMetadata
-from moneybin.database import Database
+from moneybin.database import SQLMESH_ROOT, Database
 from moneybin.services.transform_service import TransformService
 from tests.moneybin.db_helpers import link_raw_accounts
+from tests.moneybin.sqlmesh_model_helpers import rendered_model_sql
 
 
 @pytest.fixture(params=["UTC", "America/New_York", "Asia/Tokyo"])
@@ -186,8 +187,6 @@ def test_bulk_ingestion_normalizes_offset_strings_and_preserves_nulls(
 def test_ofx_business_dates_preserve_source_date_in_non_utc_session(
     db: Database, host_zone: str, model: str, date_columns: list[str]
 ) -> None:
-    from sqlmesh.core.dialect import parse
-
     instant = datetime(2025, 1, 2, tzinfo=UTC)
     db.execute(
         "INSERT INTO raw.ofx_transactions "
@@ -211,10 +210,9 @@ def test_ofx_business_dates_preserve_source_date_in_non_utc_session(
     )
     link_raw_accounts(db)
     db.execute("SET TimeZone = 'America/Los_Angeles'")
-    source = Path(f"src/moneybin/sqlmesh/models/prep/{model}.sql").read_text()
-    query = parse(source, default_dialect="duckdb")[-1]
-    assert query is not None
-    result = db.execute(query.sql(dialect="duckdb"))
+    result = db.execute(
+        rendered_model_sql(SQLMESH_ROOT / "models" / "prep" / f"{model}.sql")
+    )
     values = result.fetchone()
     assert values is not None
     row = dict(zip([column[0] for column in result.description], values, strict=True))
@@ -233,8 +231,6 @@ def test_ofx_business_dates_preserve_source_date_in_non_utc_session(
 def test_ofx_source_dates_reach_raw_prep_and_import_summary(
     db: Database, tmp_path: Path, host_zone: str, source_time: str, instant: datetime
 ) -> None:
-    from sqlmesh.core.dialect import parse
-
     from moneybin.services.import_service import ImportService
     from tests.import_helpers import import_answering_gate
 
@@ -266,12 +262,9 @@ def test_ofx_source_dates_reach_raw_prep_and_import_summary(
             ["statement_start_date", "statement_end_date", "ledger_balance_date"],
         ),
     ):
-        query = parse(
-            Path(f"src/moneybin/sqlmesh/models/prep/{model}.sql").read_text(),
-            default_dialect="duckdb",
-        )[-1]
-        assert query is not None
-        result = db.execute(query.sql(dialect="duckdb"))
+        result = db.execute(
+            rendered_model_sql(SQLMESH_ROOT / "models" / "prep" / f"{model}.sql")
+        )
         names = [column[0] for column in result.description]
         for values in result.fetchall():
             row = dict(zip(names, values, strict=True))

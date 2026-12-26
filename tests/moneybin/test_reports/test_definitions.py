@@ -1253,7 +1253,7 @@ def test_an_empty_balance_drift_offers_an_assertion_not_a_narrower_filter(
     spec = spec_of(balance_drift)
 
     def reasons(**params: Any) -> set[str]:
-        result = execute_catalog_report(spec, db, max_rows=10, **params)
+        result = execute_catalog_report(spec, db, max_rows=10, parameters=params)
         redacted = redact_catalog_execution(spec, result)
         return {a.reason for a in redacted.actions if isinstance(a, NextStep)}
 

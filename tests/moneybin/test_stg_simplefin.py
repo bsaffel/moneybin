@@ -579,13 +579,13 @@ def test_archive_refresh_changes_simplefin_categorization_without_losing_history
             WHERE t.account_id='canonical' AND t.source_type='simplefin'
                 AND t.amount = r.amount""").fetchone() == (1,)
 
-        queue = categories.list_uncategorized_transactions(limit=None)
+        queue = categories.queries.list_uncategorized_transactions(limit=None)
         assert queue is not None and len(queue) == pending
         if pending:
             assert queue[0]["account_id"] == "canonical"
             assert queue[0]["amount"] == Decimal("-12.30")
-        assert categories.count_uncategorized() == pending
-        coverage = categories.coverage()
+        assert categories.queries.count_uncategorized() == pending
+        coverage = categories.queries.coverage()
         assert (
             coverage.categorizable,
             coverage.uncategorized,

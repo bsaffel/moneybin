@@ -584,8 +584,7 @@ async def test_reviews_kind_reads_persisted_evidence(
     # resolved canonical id happen to collide on the literal 'account'. Both
     # are ACCOUNT_IDENTIFIER regardless of which case produced them (the
     # field is classified by worst case, not per row), so both must arrive
-    # masked here — reviews_coarse's dynamic_classification=True still
-    # redacts via build_classified_envelope.
+    # masked here, by the decorator.
     assert manual_leg["account_id"] == "****ount"
     assert plaid_leg["account_id"] == "****ount"
     # P2 regression: repo storage stringifies Decimal via

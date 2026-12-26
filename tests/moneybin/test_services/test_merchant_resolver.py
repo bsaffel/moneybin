@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
 
 from moneybin.database import Database
+from moneybin.repositories.merchant_link_decisions_repo import MerchantLinkDecisionsRepo
+from moneybin.repositories.merchant_links_repo import MerchantLinksRepo
 from moneybin.services.audit_service import AuditService
 from moneybin.services.categorization.applier import MatchApplier
+from moneybin.services.merchant_links_service import MerchantLinksService
 from moneybin.services.merchant_resolver import (
     HarvestResult,
     MerchantResolution,
     MerchantResolver,
 )
+from moneybin.services.mutation_context import operation
+from moneybin.services.undo_service import UndoService
 
 
 @pytest.fixture()
@@ -1294,3 +1301,148 @@ def test_harvest_binds_from_core_bridge_without_prep(db: Database) -> None:
     result = MerchantResolver(db).harvest()
 
     assert result == HarvestResult(bound=1, conflicts=0)
+
+
+# ---------------------------------------------------------------------------
+# An undone link is asked about, not remade (MB-398)
+# ---------------------------------------------------------------------------
+
+
+def _seed_categorized_entity(db: Database) -> None:
+    """One categorized transaction carrying entity ``ent_u`` for merchant ``mU``."""
+    _setup_bridge_table_with_entity(db)
+    db.execute(
+        "INSERT INTO core.bridge_merchant_entities "
+        "VALUES ('txn_u', 'ent_u', 'plaid', 'Example Shop')"
+    )
+    db.execute(
+        "INSERT INTO app.transaction_categories (transaction_id, category, merchant_id) "
+        "VALUES ('txn_u', 'Shopping', 'mU')"
+    )
+    db.execute(
+        "INSERT INTO app.user_merchants (merchant_id, canonical_name, match_type, created_by) "
+        "VALUES ('mU', 'Example Shop', 'oneOf', 'user')"
+    )
+
+
+def _link_by_harvest(db: Database, applier: MatchApplier) -> None:
+    MerchantResolver(db).harvest()
+
+
+def _link_by_exact_name(db: Database, applier: MatchApplier) -> None:
+    r = MerchantResolver(db)
+    res = r.resolve(
+        merchant_entity_id="ent_u",
+        source_type="plaid",
+        provider_merchant_name="Example Shop",
+        name_match={"merchant_id": "mU", "strength": "exact"},
+        bindings=r.load_bindings(),
+        rejected=r.load_rejected(),
+        pending=r.load_pending(),
+        applier=applier,
+    )
+    # The transaction keeps its merchant whether or not the id is linked.
+    assert res.merchant_id == "mU"
+
+
+def _linked_to(db: Database) -> str | None:
+    return MerchantLinksRepo(db).lookup("plaid", "ent_u")
+
+
+def _pending(db: Database) -> list[tuple[str, str]]:
+    return [
+        (row["candidate_merchant_id"], row["match_reason"])
+        for row in MerchantLinkDecisionsRepo(db).list_pending()
+    ]
+
+
+_LINKERS = pytest.mark.parametrize(
+    "link", [_link_by_harvest, _link_by_exact_name], ids=["harvest", "exact-name"]
+)
+
+
+def _link_and_undo(
+    db: Database,
+    applier: MatchApplier,
+    link: Callable[[Database, MatchApplier], None],
+) -> str:
+    """Link automatically, undo it, and return the undo's operation id."""
+    _seed_categorized_entity(db)
+    with operation() as linking:
+        link(db, applier)
+    assert _linked_to(db) == "mU"
+    undo = UndoService(db).undo(linking, actor="cli")
+    assert _linked_to(db) is None
+    return undo.undo_operation_id
+
+
+@_LINKERS
+def test_undone_link_is_queued_once_instead_of_remade(
+    db: Database,
+    applier: MatchApplier,
+    link: Callable[[Database, MatchApplier], None],
+) -> None:
+    _link_and_undo(db, applier, link)
+
+    for run in (link, link, _link_by_harvest, _link_by_exact_name):
+        run(db, applier)
+
+    assert _linked_to(db) is None
+    assert _pending(db) == [("mU", "link_was_undone")]
+
+
+@_LINKERS
+def test_undone_link_can_be_accepted_from_the_queue(
+    db: Database,
+    applier: MatchApplier,
+    link: Callable[[Database, MatchApplier], None],
+) -> None:
+    _link_and_undo(db, applier, link)
+    link(db, applier)
+    [decision] = MerchantLinkDecisionsRepo(db).list_pending()
+
+    MerchantLinksService(db).set(decision["decision_id"], target_merchant_id="mU")
+    link(db, applier)
+
+    assert _linked_to(db) == "mU"
+    assert _pending(db) == []
+
+
+def test_undone_link_rejected_from_the_queue_is_not_asked_again(
+    db: Database, applier: MatchApplier
+) -> None:
+    _link_and_undo(db, applier, _link_by_harvest)
+    _link_by_harvest(db, applier)
+    [decision] = MerchantLinkDecisionsRepo(db).list_pending()
+
+    MerchantLinksService(db).set(decision["decision_id"], target_merchant_id=None)
+    _link_by_harvest(db, applier)
+
+    assert _linked_to(db) is None
+    assert _pending(db) == []
+
+
+@_LINKERS
+def test_undoing_the_undo_restores_the_link_for_good(
+    db: Database,
+    applier: MatchApplier,
+    link: Callable[[Database, MatchApplier], None],
+) -> None:
+    undo_operation = _link_and_undo(db, applier, link)
+
+    UndoService(db).undo(undo_operation, actor="cli")
+    link(db, applier)
+
+    assert _linked_to(db) == "mU"
+    assert _pending(db) == []
+
+
+def test_undone_link_does_not_stop_a_different_merchant(
+    db: Database, applier: MatchApplier
+) -> None:
+    _link_and_undo(db, applier, _link_by_harvest)
+    db.execute("UPDATE app.transaction_categories SET merchant_id = 'mOther'")
+
+    _link_by_harvest(db, applier)
+
+    assert _linked_to(db) == "mOther"

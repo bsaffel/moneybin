@@ -343,7 +343,7 @@ On first contact with a tabular format, an inference of `negative_is_income` blo
 
 **Number formats.** Specify with `--number-format` when needed: `us` (`1,234.56`), `european` (`1.234,56`), `swiss_french` (`1'234.56`), `zero_decimal` (`123456` cents).
 
-**Preview before committing.** `moneybin import preview` runs detection and column-mapping without writing to the database — use it to inspect a new layout's proposed mapping before deciding whether to `--confirm` or `--override` it:
+**Preview before committing.** `moneybin import preview` runs detection and column-mapping without writing to the database, names the [outcome](#outcomes) an import would report, and takes `--output json` — use it to inspect a new layout's proposed mapping before deciding whether to `--confirm` or `--override` it:
 
 ```bash
 moneybin import preview ~/Downloads/transactions.csv
@@ -375,8 +375,8 @@ A statement with credit card disclosures (minimum payment, credit limit, APR) ca
 
 - **Transaction-shaped PDFs** (statements with a date / description / amount table) land in `raw.tabular_transactions` (`source_type='pdf'`) and flow through the SQLMesh pipeline to `core.fct_transactions` like any other source. Categorization, search, reports — all work the same. *Caveat for inbox-routed PDFs:* `moneybin import inbox` does not yet trigger the SQLMesh refresh for `file_type='pdf'`, so raw rows land but core/reports won't see them until a `moneybin transform apply` runs. Inbox-routed OFX and tabular files refresh automatically; the inbox refresh gate will be extended to PDFs in a follow-up.
 - **PDFs that are not statements**, such as a holdings summary, take the seed path: the extracted tables land as queryable JSON in `raw.pdf_seeds` with an auto-generated typed view (`raw.pdf_<alias>`). The rows do not flow to `core.fct_transactions`. Read the view with `moneybin db query`, `db shell`, `moneybin sql query`, or the `sql_query` MCP tool — every one shows the rows as stored, with nothing masked. The MCP tool, and a saved report run through MCP, refuse these rows until you have remembered consent for that AI app to receive PDF content: answer the consent prompt with the remember choice, or run `moneybin privacy grant smart-import-parsing --recipient <host>` in your terminal. See [`sql_query` rules](sql-access.md#sql_query-rules-mcp-tool-and-moneybin-sql-query-cli).
-- **Statements MoneyBin can't read** import nothing, on every surface, and are never stored as tables. `moneybin import files` reports the file as failed with the code `import_pdf_needs_help`; `moneybin import inbox` moves it to `failed/` with a sidecar carrying `error_code: needs_extraction` and the `route_reason`. `import history` shows the attempt as `failed` with zero rows. The hint says what can help: AI help with `moneybin import preview <file>` (with your consent) or a connected AI agent, or a CSV or OFX download from the institution where AI help can't fix it.
-- **PDFs with no transactions and no tables** fail with the code `import_pdf_no_tables`: there is nothing to load or store.
+- **Statements MoneyBin can't read** import nothing, on every surface, and are never stored as tables. `moneybin import files` reports the file as `needs_help` with the code `import_pdf_needs_help`; `moneybin import inbox` moves it to `failed/` with a sidecar carrying `error_code: needs_extraction` and the `route_reason`. `import history` shows the attempt as `failed` with zero rows. The hint says what can help: AI help with `moneybin import preview <file>` (with your consent) or a connected AI agent, or a CSV or OFX download from the institution where AI help can't fix it.
+- **PDFs with no transactions and no tables** are `unsupported`, with the code `import_pdf_no_tables`: there is nothing to load or store.
 
 **When a statement fails** (any one of):
 
@@ -389,7 +389,7 @@ A statement with credit card disclosures (minimum payment, credit limit, APR) ca
 
 In every failed case the recipe is NOT saved — MoneyBin only persists recipes that round-trip cleanly. Re-imports of the same statement either replay the saved recipe (no derivation cost) or fail again as described above.
 
-**Preview before committing.** `moneybin import preview <path>.pdf` runs the same deterministic-recipe rung without importing — no `raw.*` rows, no `app.import_log` entry — and reports whether the statement would extract cleanly, how many rows, and any pending sign-convention confirmation, the same way `import preview` does for tabular files. One exception to "no writes": a bridge-eligible layout escalates during the preview and writes its `smart_import_parse` audit row, so the preview opens the database writable. See [Privacy posture](#pdf-native-text) below.
+**Preview before committing.** `moneybin import preview <path>.pdf` runs the same deterministic-recipe rung without importing — no `raw.*` rows, no `app.import_log` entry — and reports whether the statement would extract cleanly, how many rows, and any pending sign-convention confirmation, the same way `import preview` does for tabular files. A layout that needs AI help is `needs_help`, so the preview exits 1 even when it prints a consent request. One exception to "no writes": a bridge-eligible layout escalates during the preview and writes its `smart_import_parse` audit row, so the preview opens the database writable. See [Privacy posture](#pdf-native-text) below.
 
 **Privacy posture.** The deterministic recipe ladder runs entirely on your machine — no network egress, no model call — and handles the column shapes statements typically use. A layout it can't crack escalates to the LLM agent you're already driving MoneyBin with, on MCP clients that support it, rather than silently storing the statement as tables.
 
@@ -704,6 +704,25 @@ user-saved format with
 destructive tool rejects built-ins and records the deletion in the audit log.
 Set a batch's full label state with `import_labels_set(import_id=..., labels=[...])`.
 
+## Outcomes
+
+Every result from `import files`, `import preview` and `import confirm`, on the CLI and over MCP, carries an outcome, a `row_count` and a `row_kind`. A file has one of five outcomes; a repeat of a file the import log already holds is reported as `already_imported`.
+
+| Outcome | Meaning | CLI exit |
+|---|---|---|
+| `imported` | Transactions loaded | `0` |
+| `already_imported` | The import log already holds this file; nothing was loaded or logged | `0` |
+| `kept_as_tables` | A PDF that is not a statement; its tables are queryable | `0` |
+| `needs_decision` | The file was read; a person must answer something first | `1` from `files`; see below |
+| `needs_help` | It looks like a statement or export but could not be read, or holds no transactions | `1` |
+| `unsupported` | Nothing readable: an unknown file type, a scan with no text, a PDF with no tables and no statement text | `1` |
+
+`row_count` counts rows saved by this run, so it is `0` for `already_imported`, `needs_decision`, `needs_help` and `unsupported`. `row_kind` is `table_rows` for `kept_as_tables` and `transactions` otherwise. A batch continues past a file that fails and ends with a count per outcome (`data.outcome_counts`). On an error response the three fields are in `error.details`. A path that does not exist is `needs_help` with the code `infra_file_not_found`.
+
+`import preview` saves nothing and words its answer as a prediction ("Would import: imported, 12 transactions"). It exits `1` for `needs_help` and `unsupported`. It does not check whether the file was imported before. OFX, QFX and QBO files have no preview step: the command is refused, and the refusal carries the prediction.
+
+`import confirm` exits `0` when it imports. When it still needs an answer, it exits `1` with a text receipt and `0` with `--output json`, where the response is the next question.
+
 ## For scripts and agents
 
 `moneybin import` is designed to drive from cron, CI, or an agent loop. The contract:
@@ -717,6 +736,49 @@ Set a batch's full label state with `import_labels_set(import_id=..., labels=[..
 - `--output json` puts the [standard response envelope](cli-reference.md#output-envelopes) on stdout and nothing else; diagnostics go to stderr, so redirecting stderr leaves stdout parseable as one JSON document.
 
 `moneybin import confirm <path>` is the recovery command for a `confirmation_required` response — pass `--accept`, `--mapping <field>=<column>` (repeatable), `--confirm-sign`, or `--account-binding` depending on what's pending; see its `--help` for the full set. Mapping and sign proposals are tabular; an **account** confirmation reaches it from any of the three channels — tabular, OFX, or PDF. Carry `--institution` back when the original `import files` call needed one: institution resolution runs before the account gate, so an OFX whose issuer is underivable never reaches the gate on a re-run without it. `import confirm` also accepts the same eight file-reading options as `import files` — `--format`, `--date-format`, `--number-format`, `--sheet`, `--delimiter`, `--encoding`, `--no-row-limit`, `--no-size-limit` — and so does `import preview`, so all three read a file the same way. The last two carry the most weight on the files that need them: a file above the row or size threshold reaches a confirmation only because the caller lifted the limit, so a retry that drops the flag is refused before it reaches the confirmation it answers. MoneyBin's own printed recovery commands always carry whichever of these the original call used, which is what makes a copy-pasted retry — or a copy-pasted preview — agree with the import it came from. A **PDF** sign-ratification proposal takes a different path: `import confirm` accepts `--confirm` only alongside `--bridge-response`, so re-run `moneybin import files <path>.pdf --confirm` to ratify one.
+
+### Answering account questions over MCP
+
+When `import_files` returns `confirmation_required` with reason
+`account_confirmation`, ask the person which account each proposal belongs to.
+Use the full `data.files[].path` and that file's `proposal_ref` values.
+For example, these two files have the same name and each has a first account
+called `@0`. The person chose an existing account for one and a new account
+for the other.
+
+```json
+{
+  "paths": ["/home/example/a/jan.ofx", "/home/example/b/jan.ofx"],
+  "account_bindings_by_path": {
+    "/home/example/a/jan.ofx": {"@0": "ACC001"},
+    "/home/example/b/jan.ofx": {"@0": "new"}
+  }
+}
+```
+
+Identify an existing account by name, handle or ID. Matching last four digits
+alone cannot establish identity. Use the same account twice only when the
+person confirms both files belong to that account. Use `"new"` to keep
+an unresolved account separate. If MoneyBin
+already has an accepted link for that source account, it reuses the link
+even with `"new"`. For one file you can still use
+`account_bindings={"@0": "ACC001"}`. To name a new account, use
+`account_bindings={"@0": "new"}` with `account_metadata` for that file alone.
+Combining either single-file argument with the path map, naming a file
+outside `paths`, or listing the same file twice under different paths with
+batch answers stops the call before any file loads.
+
+Retry only pending files, repeating every answer for those files. If a file
+changed, request fresh proposals first. An invalid target fails that file.
+Other files can load, with one refresh at the end by default. Check
+`import_status` after a lost response. Already imported bytes return
+`already_imported` with the original import ID. A retry applies no new
+binding to those bytes. Use `force=true` only for an intentional reload.
+See [Re-importing and dedup](#re-importing-and-dedup).
+On direct-input connections, handle PDFs individually with `import_preview`
+so a disclosure prompt cannot replay a batch.
+For an account question on a staged preview, use `import_confirm` with the
+same `preview_id` and `account_bindings`.
 
 ### Approving import signs over MCP
 
@@ -746,8 +808,8 @@ import consumes its preview.
 
 ### Exit codes for `moneybin import files`
 
-- `0` — every file imported and (when refresh is enabled) the post-load refresh succeeded.
-- `1` — at least one file failed, needs confirmation, or the refresh pipeline failed. Per-file failures and confirmation-required files do **not** abort the batch (the rest still import); the non-zero exit signals "look at the envelope."
+- `0` — every file is `imported`, `already_imported` or `kept_as_tables` and (when refresh is enabled) the post-load refresh succeeded.
+- `1` — at least one file is `needs_decision`, `needs_help` or `unsupported`, or the refresh pipeline failed. Per-file failures and confirmation-required files do **not** abort the batch (the rest still import); the non-zero exit signals "look at the envelope."
 - `2` — usage error (missing arg, bad flag).
 
 A `confirmation_required` result makes the command exit `1` in both text and
@@ -779,8 +841,12 @@ $ moneybin import files savings.ofx broken.txt --force --output json 2>/dev/null
     "failed_count": 1,
     "confirmation_required_count": 0,
     "total_count": 2,
+    "outcome_counts": {
+      "imported": 1,
+      "needs_help": 1
+    },
     "transforms_applied": true,
-    "transforms_duration_seconds": 12.755282929999794,
+    "transforms_duration_seconds": 8.201288791955449,
     "transfers_retired": 0,
     "files": [
       {
@@ -788,10 +854,19 @@ $ moneybin import files savings.ofx broken.txt --force --output json 2>/dev/null
         "status": "imported",
         "source_type": "ofx",
         "rows_loaded": 3,
-        "import_id": "b9d2980d-e862-45b4-8964-4a5525940745",
+        "import_id": "679ffc4b-b9ce-4e74-858d-21c61930ee2e",
+        "outcome": "imported",
+        "row_count": 3,
+        "row_kind": "transactions",
         "sign_correction_suggested": false,
         "sign_assumed": null,
-        "sign_override_replayed": false
+        "sign_override_replayed": false,
+        "accounts_created": [
+          {
+            "account_id": "a0b2c128eb6e",
+            "account_name": "Test Bank Checking"
+          }
+        ]
       },
       {
         "path": "broken.txt",
@@ -799,6 +874,9 @@ $ moneybin import files savings.ofx broken.txt --force --output json 2>/dev/null
         "source_type": null,
         "rows_loaded": 0,
         "import_id": null,
+        "outcome": "needs_help",
+        "row_count": 0,
+        "row_kind": "transactions",
         "sign_correction_suggested": false,
         "sign_assumed": null,
         "sign_override_replayed": false,
@@ -817,7 +895,7 @@ $ moneybin import files savings.ofx broken.txt --force --output json 2>/dev/null
 
 `data.stages`, dropped by the filter, is seven `{step, ran, counts, error}` objects, one per refresh step (`gsheet`, `match`, `investment_match`, `transform`, `categorize`, `identity`, `rates`). Note `"status": "ok"` on a batch that lost a file — top-level `status` flips to `error` only when every file fails. The exit code is stricter: any failed or confirmation-required file makes the batch exit nonzero. `summary.total_count` counts envelope payloads, not files; `data.total_count` counts files.
 
-`transforms_error` is set on the envelope when refresh failed; non-zero exit follows. Each file entry carries `sign_correction_suggested`, `sign_assumed`, and `sign_override_replayed` (see [Sign conventions](#csv--tsv--excel--parquet--feather)), and a `confirmation_payload` object when `status` is `"confirmation_required"`. Full schema: [cli-reference.md](cli-reference.md#output-envelopes).
+`transforms_error` is set on the envelope when refresh failed; non-zero exit follows. Each file entry carries `outcome`, `row_count` and `row_kind` (see [Outcomes](#outcomes)), `sign_correction_suggested`, `sign_assumed`, and `sign_override_replayed` (see [Sign conventions](#csv--tsv--excel--parquet--feather)), and a `confirmation_payload` object when `status` is `"confirmation_required"`. Full schema: [cli-reference.md](cli-reference.md#output-envelopes).
 
 **Concurrency.** The inbox lockfile serializes inbox drains within a profile. There is no equivalent lock around bare `moneybin import files` — two parallel invocations against the same profile race on the import log. The supported pattern is: serialize at the caller (one cron job, one agent worker), or drop files in the inbox and let the inbox lock handle ordering.
 

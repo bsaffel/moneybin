@@ -71,7 +71,7 @@ class CategoryMappingsPendingPayload:
     def from_domain(
         cls, terms: Iterable[UnmappedSourceTerm]
     ) -> CategoryMappingsPendingPayload:
-        """Build the pending payload from ``CategorizationService.list_unmapped_source_terms``."""
+        """Build the pending payload from ``CategorizationQueries.list_unmapped_source_terms``."""
         return cls(terms=[UnmappedSourceTermRow.from_domain(t) for t in terms])
 
 

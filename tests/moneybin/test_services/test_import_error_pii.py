@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import ImportService, per_file_failure
 from tests.import_helpers import import_answering_gate
 
@@ -64,9 +65,8 @@ def test_transform_failure_does_not_put_polars_text_on_the_wire(
         import_answering_gate(
             ImportService(db),
             csv,
+            ImportRequest(new_account="Checking", confirm=True),
             refresh=False,
-            new_account="Checking",
-            confirm=True,
         )
 
     message, _code, _hint, _details = per_file_failure(raised.value)
@@ -106,7 +106,7 @@ def test_empty_binding_value_does_not_echo_the_files_account_number(
 
     with pytest.raises(ValueError) as raised:
         ImportService(db).import_file(
-            ofx, refresh=False, account_bindings={"@0": "   "}
+            ofx, ImportRequest(account_bindings={"@0": "   "}), refresh=False
         )
 
     message, _code, _hint, _details = per_file_failure(raised.value)
@@ -155,7 +155,9 @@ def test_a_minted_accounts_name_drops_every_account_number_shape(
         f"Date,Description,Amount,Account\n2024-01-15,Coffee,-4.50,{label}\n"
     )
 
-    result = import_answering_gate(ImportService(db), csv, refresh=False, confirm=True)
+    result = import_answering_gate(
+        ImportService(db), csv, ImportRequest(confirm=True), refresh=False
+    )
 
     created = result.accounts_created
     assert len(created) == 1, created
@@ -179,10 +181,12 @@ def test_unknown_account_metadata_key_does_not_list_the_real_keys(
         import_answering_gate(
             ImportService(db),
             csv,
+            ImportRequest(
+                new_account=f"Checking {ACCTID}",
+                confirm=True,
+                account_metadata={"mistyped-key": {"account_name": "Joint"}},
+            ),
             refresh=False,
-            new_account=f"Checking {ACCTID}",
-            confirm=True,
-            account_metadata={"mistyped-key": {"account_name": "Joint"}},
         )
 
     message, _code, hint, _details = per_file_failure(raised.value)

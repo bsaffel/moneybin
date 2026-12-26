@@ -1,15 +1,13 @@
 """Report classification completeness, against the REAL SQLMesh-built views.
 
-ADR-013: a report declares its output-column→DataClass map on ``@report`` and
-redaction masks by that map. SQLMesh deploys each ``reports.*`` view as a
+ADR-013: a report declares each output column's DataClass on ``@report`` and
+redaction masks by it. SQLMesh deploys each ``reports.*`` view as a
 ``SELECT * FROM <internal physical table>`` pointer, so lineage on the view body
 can't classify it — declared classes are the contract. ``sql_query`` allows the
 whole ``reports`` schema, so this scenario enumerates every DEPLOYED
-``reports.*`` view (not just the ``@report`` runners — some views predate a
-runner or have none yet) and asserts **completeness**: every column the
-deployed view exposes is declared in ``reports_class_map()`` (a runner's
-declared classes OR the generated ``reports/definitions/_derived_classes.py``
-module), so no column hits the fail-closed fallback at runtime.
+``reports.*`` view, whether or not an ``@report`` runner declares it, and
+asserts **completeness**: every column the deployed view exposes is declared in
+``reports_class_map()``, so no column hits the fail-closed fallback at runtime.
 
 This does not additionally require ``account_id`` to be declared
 ``ACCOUNT_IDENTIFIER``: it is a deliberately opaque minted surrogate
@@ -51,8 +49,7 @@ def _classification_assertions(db: Database) -> list[AssertionResult]:
 
     class_map = reports_class_map()
     results: list[AssertionResult] = []
-    # Every DEPLOYED reports.* view must be covered by reports_class_map (a
-    # runner's declared classes OR the generated _derived_classes.py module).
+    # Every DEPLOYED reports.* view must be covered by reports_class_map.
     # sql_query allows the whole reports schema, so an uncovered view leaks
     # via the fallback.
     deployed = [

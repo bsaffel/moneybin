@@ -41,7 +41,6 @@ from moneybin.mcp.confirmation import (
 )
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.direct_input import require_no_pending_input
-from moneybin.privacy.classified_envelope import build_classified_envelope
 from moneybin.privacy.payloads.accounts import LinkHistoryRow, LinkPendingGroup
 from moneybin.privacy.payloads.categorize import (
     AutoAcceptPayload,
@@ -108,9 +107,10 @@ from moneybin.privacy.payloads.reviews import (
     SourceCategoryPendingDetails,
     SourceCategoryReviewRow,
 )
+from moneybin.privacy.redaction import redact_typed
 from moneybin.privacy.sensitivity import Sensitivity
 from moneybin.privacy.taxonomy import Tier
-from moneybin.protocol.envelope import UNSET, ResponseEnvelope, Unset, build_envelope
+from moneybin.protocol.envelope import UNSET, ResponseEnvelope, build_envelope
 from moneybin.protocol.pagination import (
     InvalidKeysetCursorError,
     KeysetPosition,
@@ -119,8 +119,8 @@ from moneybin.protocol.pagination import (
     canonical_iso_date,
     canonical_iso_timestamp,
     canonicalize_keyset_element,
-    decode_keyset_cursor,
     paginate_keyset,
+    read_cursor,
     reject_inverted_keyset,
     validate_keyset_shape,
 )
@@ -189,24 +189,24 @@ def _review_position(
     status: ReviewStatus,
 ) -> KeysetPosition | None:
     """Decode a keyset cursor and reject cross-queue or cross-status reuse."""
-    if cursor is None:
-        return None
     order = _review_order(kind, status)
-    try:
-        position = decode_keyset_cursor(
-            cursor,
-            namespace="reviews",
-            scope=_review_scope(kind, status),
-        )
+
+    def check(position: KeysetPosition) -> KeysetPosition:
         validate_keyset_shape(position, key_types=order.types)
         canonical = _canonical_review_position(position, order.leading)
         reject_inverted_keyset(canonical, order.directions)
-    except ValueError as exc:
-        raise UserError(
+        return canonical
+
+    return read_cursor(
+        cursor,
+        namespace="reviews",
+        scope=_review_scope(kind, status),
+        invalid=UserError(
             "Invalid review pagination cursor. Restart pagination without a cursor.",
             code=error_codes.REVIEW_CURSOR_INVALID,
-        ) from exc
-    return canonical
+        ),
+        check=check,
+    )
 
 
 def _canonical_review_position(
@@ -232,33 +232,6 @@ def _canonical_review_position(
         return value if value == "" else canonicalize(value)
 
     return canonicalize_keyset_element(position, index=0, canonicalize=normalize)
-
-
-def _review_envelope[T](
-    data: T,
-    *,
-    contract_type: type[Any],
-    total_count: int,
-    returned_count: int,
-    next_cursor: str | None = None,
-    actions: list[str] | None = None,
-    degraded: bool = False,
-    degraded_reason: str | None = None,
-    display_currency: str | None | Unset = UNSET,
-) -> ResponseEnvelope[T]:
-    """Build and redact a dynamically classified review envelope."""
-    return build_classified_envelope(
-        data,
-        contract_type=contract_type,
-        total_count=total_count,
-        returned_count=returned_count,
-        next_cursor=next_cursor,
-        actions=actions,
-        degraded=degraded,
-        degraded_reason=degraded_reason,
-        display_currency=display_currency,
-        has_more=next_cursor is not None,
-    )
 
 
 def _unavailable_queue(kind: ReviewQueueKind, exc: Exception) -> QueueUnavailable:
@@ -341,7 +314,7 @@ def _categorization_history_rows(
 ) -> list[CategorizationReviewRow]:
     """Project canonical categorization decisions into history rows."""
     result: list[CategorizationReviewRow] = []
-    for decision in service.list_review_decision_history():
+    for decision in service.review_decisions.history():
         transaction_id = str(decision["transaction_id"])
         category = cast(str | None, decision.get("category"))
         subcategory = cast(str | None, decision.get("subcategory"))
@@ -555,7 +528,7 @@ def _pending_rule_conflict_rows(
 ) -> list[RuleConflictReviewRow]:
     """Project rule conflicts still describing live rule state."""
     rows: list[RuleConflictReviewRow] = []
-    for row in service.list_rule_conflicts():
+    for row in service.conflicts.list_pending():
         existing = _conflict_label(
             str(row["existing_category"]), row["existing_subcategory"]
         )
@@ -598,7 +571,7 @@ def _rule_conflict_history_rows(
 ) -> list[RuleConflictReviewRow]:
     """Project settled rule conflicts."""
     rows: list[RuleConflictReviewRow] = []
-    for row in service.list_rule_conflict_history():
+    for row in service.conflicts.list_history():
         resolution = cast(
             Literal["replace", "reprioritize", "cancel"], row["resolution"]
         )
@@ -813,7 +786,7 @@ def _pending_source_category_rows(
                 suggestions=term.suggestions,
             ),
         )
-        for term in service.list_unmapped_source_terms()
+        for term in service.queries.list_unmapped_source_terms()
     ]
 
 
@@ -822,7 +795,7 @@ def _source_category_history_rows(
 ) -> list[SourceCategoryReviewRow]:
     """Project the curated imported-term mappings, mapped and ignored."""
     rows: list[SourceCategoryReviewRow] = []
-    for mapping in service.list_source_term_mappings():
+    for mapping in service.queries.list_source_term_mappings():
         label = _source_term_label(
             mapping.source_type,
             mapping.source_origin,
@@ -1301,9 +1274,8 @@ def reviews_coarse(
         degraded_reason = (
             " ".join(f"{entry.kind}: {entry.reason}" for entry in unavailable) or None
         )
-        return _review_envelope(
-            payload,
-            contract_type=ReviewsSummaryView,
+        return build_envelope(
+            data=payload,
             total_count=len(payload.counts),
             returned_count=len(payload.counts),
             actions=_summary_actions(),
@@ -1324,12 +1296,12 @@ def reviews_coarse(
         position=position,
     )
     payload = complete.model_copy(update={"rows": page})
-    return _review_envelope(
-        payload,
-        contract_type=type(complete),
+    return build_envelope(
+        data=payload,
         total_count=position.total if position is not None else len(rows),
         returned_count=len(page),
         next_cursor=next_cursor,
+        has_more=next_cursor is not None,
         actions=_review_actions(
             kind=queue_kind,
             status=status,
@@ -1414,7 +1386,7 @@ def _apply_review_decisions(
                     "atomic batches.",
                     code=error_codes.MUTATION_INVALID_INPUT,
                 )
-            resolutions = CategorizationService(db).resolve_rule_conflicts(
+            resolutions = CategorizationService(db).conflicts.decide(
                 [
                     ConflictDecision(
                         conflict_id=decision.decision_id,
@@ -1610,7 +1582,7 @@ def _investment_batch_message(plan: tuple[OrdinaryDecisionPlanItem, ...]) -> str
     for item in plan:
         if isinstance(item.request, InvestmentMatchDecisionRequest):
             details = InvestmentMatchDetails.model_validate(item.before_state)
-            masked = build_classified_envelope(details).data
+            masked = redact_typed(details, None)
             evidence.append({
                 "decision_id": item.request.decision_id,
                 "evidence": masked.model_dump(mode="json"),

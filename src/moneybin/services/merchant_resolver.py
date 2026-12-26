@@ -2,6 +2,7 @@
 
 Adopt-or-mint ladder, mirroring AccountResolver:
   1 adopt bound id  2 auto-bind exact name  3 propose fuzzy (review)  4 mint plaid merchant.
+A link the user undid is proposed for review instead of being made again.
 Runs at categorization time; never writes app.transaction_categories (the orchestrator does).
 """
 
@@ -17,7 +18,6 @@ import duckdb
 from moneybin.database import Database
 from moneybin.metrics.registry import (
     MERCHANT_LINK_CONFIDENCE,
-    MERCHANT_LINK_REVIEW_PENDING,
 )
 from moneybin.repositories.merchant_link_decisions_repo import MerchantLinkDecisionsRepo
 from moneybin.repositories.merchant_links_repo import MerchantLinksRepo
@@ -31,33 +31,7 @@ from moneybin.tables import (
 logger = logging.getLogger(__name__)
 _FUZZY_CONFIDENCE = 0.5
 _EXACT_CONFIDENCE = 1.0
-
-
-def count_pending_merchant_link_decisions(db: Database) -> int:
-    """Distinct (source_type, provider entity id) pairs with pending, non-reversed decisions.
-
-    Single source of truth for the review-queue count, shared by
-    ``refresh_merchant_link_pending_gauge`` (observability) and
-    ``MerchantLinksService.count_pending`` (surface). Counts the composite
-    ``(source_type, ref_value)`` pair — the same review unit as ``pending()``
-    — so two providers sharing one opaque ``ref_value`` count as two. Returns
-    0 when the table does not yet exist (``CatalogException`` guard) so a fresh
-    DB reports an empty queue rather than raising.
-    """
-    try:
-        row = db.execute(
-            f"SELECT COUNT(*) FROM (SELECT DISTINCT source_type, ref_value "  # TableRef constant
-            f"FROM {MERCHANT_LINK_DECISIONS.full_name} "
-            "WHERE status = 'pending' AND reversed_at IS NULL)"
-        ).fetchone()
-    except duckdb.CatalogException:
-        return 0
-    return int(row[0]) if row else 0
-
-
-def refresh_merchant_link_pending_gauge(db: Database) -> None:
-    """Set MERCHANT_LINK_REVIEW_PENDING from the live queue depth (distinct provider ids)."""
-    MERCHANT_LINK_REVIEW_PENDING.set(count_pending_merchant_link_decisions(db))
+_UNDONE_REASON = "link_was_undone"
 
 
 @dataclass(frozen=True)
@@ -170,15 +144,20 @@ class MerchantResolver:
                 # Only auto-bind when the entity is NOT under review; if it is,
                 # fall through to the _propose path (dedup-guarded) so the
                 # existing pending decision retains control.
-                if name_match.get("strength") == "exact" and not under_review:
+                is_exact = name_match.get("strength") == "exact"
+                undone = is_exact and self._was_undone(
+                    merchant_entity_id, source_type, mid
+                )
+                if is_exact and not under_review and not undone:
                     self._bind(merchant_entity_id, source_type, mid, decided_by="auto")
                     bindings[(source_type, merchant_entity_id)] = mid
                     return MerchantResolution(merchant_id=mid, outcome="auto_bound")
-                # Fuzzy / ambiguous, OR exact but under review → propose, do NOT bind.
+                # Fuzzy / ambiguous, OR exact but under review or undone → propose,
+                # do NOT bind.
                 # Categorization still uses mid.
                 # _propose's return (newly-inserted vs already-pending) is not needed here —
                 # categorization always uses mid; only harvest() counts queued conflicts.
-                is_exact = name_match.get("strength") == "exact"
+                match_reason = "exact_name" if is_exact else "fuzzy_name"
                 self._propose(
                     merchant_entity_id,
                     source_type,
@@ -187,7 +166,7 @@ class MerchantResolver:
                     confidence_score=_EXACT_CONFIDENCE
                     if is_exact
                     else _FUZZY_CONFIDENCE,
-                    match_reason="exact_name" if is_exact else "fuzzy_name",
+                    match_reason=_UNDONE_REASON if undone else match_reason,
                 )
                 # Keep the in-batch cache consistent: a later transaction in this batch
                 # with the same entity id must see it as under review (so it won't mint),
@@ -234,6 +213,16 @@ class MerchantResolver:
             source_type=source_type,
             decided_by=decided_by,
             actor=self._actor,
+        )
+
+    def _was_undone(self, ref_value: str, source_type: str, merchant_id: str) -> bool:
+        return self._links.was_undone(
+            merchant_id,
+            {
+                "ref_kind": "merchant_entity_id",
+                "ref_value": ref_value,
+                "source_type": source_type,
+            },
         )
 
     def _decision_blocks_propose(
@@ -306,7 +295,8 @@ class MerchantResolver:
     def harvest(self) -> HarvestResult:
         """Bind established (provider id -> assigned merchant) facts from existing categorizations.
 
-        Routes one-id-many-merchants conflicts to the review queue without binding.
+        Routes one-id-many-merchants conflicts, and links the user undid, to the
+        review queue without binding.
         Idempotent: already-bound entity ids are skipped at the harvest-loop
         level via the `existing` snapshot (a re-bind would otherwise raise in
         `_guard_uniqueness`).
@@ -368,7 +358,10 @@ class MerchantResolver:
                 continue  # every observed merchant was rejected → leave unbound; the
                 # next categorization pass mints a new merchant for the id
             merchants = {mid for mid, _ in live_pairs}
-            if len(merchants) == 1:
+            undone = len(merchants) == 1 and self._was_undone(
+                ent, source_type, live_pairs[0][0]
+            )
+            if len(merchants) == 1 and not undone:
                 self._bind(ent, source_type, next(iter(merchants)), decided_by="system")
                 bound += 1
             else:
@@ -378,17 +371,17 @@ class MerchantResolver:
                 dominant = max(live_pairs, key=lambda p: (p[1], p[0]))[0]
                 # Count only conflicts actually queued — _propose returns False when an
                 # existing pending/rejected decision already blocks re-proposal.
-                # Harvest conflicts are always fuzzy (one-id-many-merchants signal);
-                # reclassifying them is a separate concern — intentionally preserved.
+                # Conflicts are fuzzy (one id, many merchants); an undone link had one
+                # merchant and is only here because the user took it back.
                 if self._propose(
                     ent,
                     source_type,
                     names.get((source_type, ent)),
                     dominant,
-                    confidence_score=_FUZZY_CONFIDENCE,
-                    match_reason="fuzzy_name",
+                    confidence_score=_EXACT_CONFIDENCE if undone else _FUZZY_CONFIDENCE,
+                    match_reason=_UNDONE_REASON if undone else "fuzzy_name",
                 ):
                     conflicts += 1
         if conflicts:
-            refresh_merchant_link_pending_gauge(self._db)
+            self._decisions.refresh_pending_gauge()
         return HarvestResult(bound=bound, conflicts=conflicts)

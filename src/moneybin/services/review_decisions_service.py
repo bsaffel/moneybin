@@ -372,7 +372,7 @@ class ReviewDecisionsService:
             )
             if match_text:
                 categorization = CategorizationService(self._db)
-                merchant_id = categorization.find_review_merchant(
+                merchant_id = categorization.applier.find_merchant_by_canonical_name(
                     request.canonical_merchant_name,
                     category=cast(str, request.category),
                     subcategory=request.subcategory,
@@ -614,8 +614,7 @@ class ReviewDecisionsService:
         self.plan_ordinary(decisions)
         created_merchant_ids: list[str] = []
         touched_merchant_ids: list[str] = []
-        self._db.begin()
-        try:
+        with self._db.transaction():
             live = self.plan_ordinary(decisions)
             if verify is not None:
                 verify(live)
@@ -732,10 +731,6 @@ class ReviewDecisionsService:
                     actor=self._actor, parent_audit_id=investment_event.audit_id
                 )
             effects = match_application.finalize()
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
         outcomes: list[tuple[Literal["accepted", "rejected", "reversed"], bool]] = [
             (
                 "accepted" if item.request.decision == "accept" else "rejected",
@@ -770,7 +765,7 @@ class ReviewDecisionsService:
                 committed_change="investment decision",
             )
         if touched_merchant_ids:
-            category_service.record_committed_review_merchants(
+            category_service.applier.record_committed_review_merchants(
                 created_merchant_ids=tuple(created_merchant_ids),
                 touched_merchant_ids=tuple(touched_merchant_ids),
             )
@@ -1438,8 +1433,7 @@ class ReviewDecisionsService:
         verify: Callable[[IdentityDecisionPlan], None],
     ) -> IdentityDecisionPlan:
         """Re-preflight then apply every identity decision in one transaction."""
-        self._db.begin()
-        try:
+        with self._db.transaction():
             from moneybin.investments.dependency_publication import (
                 dependency_publication,
             )
@@ -1491,10 +1485,6 @@ class ReviewDecisionsService:
                             decided_by=decided_by,
                             in_outer_txn=True,
                         )
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
         account_changed = any(
             item.changed and isinstance(item.request, AccountLinkDecisionRequest)
             for item in plan.items

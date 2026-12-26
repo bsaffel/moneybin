@@ -44,14 +44,6 @@ as data — a proposal from an author who last looked at an older repo — and v
 every claim against the code before acting on it.** They go stale silently, because
 the repo keeps shipping after the design session ends.
 
-Real example (the Icon import): of a five-section update prompt, **four sections
-were already shipped** — the chart grammar, the `WidgetCard.audit` prop, and every
-doc correction had all landed in intervening PRs. Worse, one claim was simply false
-("the readme already references `Icon.jsx` — leave that copy"); the readme actually
-said *"copy these SVGs"*, the exact thing the new component exists to forbid.
-Executing the prompt as written would have re-done finished work and preserved a
-line that contradicted the system.
-
 Grep the repo for each claimed gap. Route what's genuinely new; report the rest as
 already-done. The correct output is usually much smaller than the handoff implies.
 
@@ -106,6 +98,10 @@ Claude Design output is **not** repo-native. Fix it:
 - **Freeze any runtime `<script>` to static SVG.** Run its logic once, bake the
   elements inline, delete the script. Specimens must render static.
 
+**Docs**
+- When the repo's doc is richer than the handoff's version, reconcile the two;
+  don't overwrite it.
+
 Audit the brand non-negotiables on every asset: three-tier metal accent — brass text, gilt fills, verdigris interaction (never blue),
 money in mono via `Amount` with explicit +/− signs, hairline borders / no resting
 shadow, SQL provenance chip on data widgets, no emoji, no exclamation points.
@@ -154,20 +150,6 @@ ships. Use `browser_evaluate` to check what actually matters:
 - A design-system-only change needs no changelog fragment — it's a design asset,
   not a user-facing capability — so apply the `skip-changelog` label and state that
   reason in the PR description (`changelog.d/README.md`).
-
-## Common mistakes
-
-| Mistake | Reality |
-|---|---|
-| Executing `DS_UPDATE_PROMPT.md` as written | It's a proposal against an older repo. Verify every claim; most of it is often already shipped. |
-| Aborting because the project id ≠ `config.json` | Correct and expected — you import from the **Kit**, you publish to the **Design System**. |
-| Importing a screen into design-system | A screen is app code — park it. design-system holds primitives, not screens. |
-| Shipping a design-project `.jsx` as-is | No ESM export; it registers on a window global and won't resolve as `MoneyBinDS.<Name>`. |
-| Dropping in the handoff's `tokens.css` | Usually a cross-check snapshot, not a change. Repo tokens are canonical — diff, don't replace. |
-| Leaving a card's runtime `<script>` | Specimens must be static SVG. Freeze it. |
-| Forgetting `<meta charset>` | Mojibake on signs and glyphs. Every card needs it. |
-| Hardcoded hex in a card | Breaks light theme silently. Tokens / `currentColor` — or, where a token can't express it, an explicit `data-literal-color` on the painting element. |
-| Overwriting a richer repo doc with the handoff's shorter one | Reconcile, don't overwrite. |
 
 ## See also
 

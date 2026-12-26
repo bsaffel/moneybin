@@ -52,7 +52,6 @@ from moneybin.mcp.confirmation import (
     grant_confirmation_or_raise,
 )
 from moneybin.mcp.decorator import internal_envelope_adapter, mcp_tool
-from moneybin.privacy.classified_envelope import build_classified_envelope
 from moneybin.privacy.payloads.gsheet import (
     GsheetAuthPayload,
     GsheetCoarsePayload,
@@ -337,15 +336,13 @@ def gsheet_pull(
 def _gsheet_coarse_envelope(
     data: GsheetConnectionsView | GsheetStatusView,
 ) -> ResponseEnvelope[GsheetCoarsePayload]:
-    """Build and redact a dynamically classified Google Sheets view."""
-    # Counts and the drift hint read `connection_id` and `status` before the
-    # builder redacts, which is identical to the redacted copy this used to read
-    # only while both classes pass through. That matters because `actions[]`
-    # sits outside the redaction walk and still reaches the wire, so
-    # `test_connection_drift_hint_reads_only_passthrough_classes` measures the
-    # invariant from `_TRANSFORMS` rather than leaving it to this comment.
-    return build_classified_envelope(
-        data,
+    """Build a Google Sheets view with its counts and drift hint."""
+    # The hint reads `connection_id` and `status` before the decorator masks the
+    # payload, and `actions[]` is never masked. That is safe only while both
+    # classes pass through, which
+    # `test_connection_drift_hint_reads_only_passthrough_classes` pins.
+    return build_envelope(
+        data=data,
         total_count=len(data.connections),
         returned_count=len(data.connections),
         actions=[
@@ -512,8 +509,8 @@ async def gsheet_connect_coarse(
         response = await gsheet_auth(force_reauth=bool(force_reauth))
         if response.error is not None:
             return cast(ResponseEnvelope[GsheetConnectCoarsePayload], response)
-        return _gsheet_connect_envelope(
-            GsheetConnectAuthView(status=response.data.status),
+        return build_envelope(
+            data=GsheetConnectAuthView(status=response.data.status),
             actions=[
                 "Use gsheet_connect(url=...) to create a connection when ready.",
             ],
@@ -535,8 +532,8 @@ async def gsheet_connect_coarse(
         )
         if response.error is not None:
             return cast(ResponseEnvelope[GsheetConnectCoarsePayload], response)
-        return _gsheet_connect_envelope(
-            GsheetConnectBindingView(
+        return build_envelope(
+            data=GsheetConnectBindingView(
                 kind="new",
                 connection=response.data.connection,
                 detection=response.data.detection,
@@ -568,8 +565,8 @@ async def gsheet_connect_coarse(
     )
     if response.error is not None:
         return cast(ResponseEnvelope[GsheetConnectCoarsePayload], response)
-    return _gsheet_connect_envelope(
-        GsheetConnectBindingView(
+    return build_envelope(
+        data=GsheetConnectBindingView(
             kind="reconnect",
             connection=response.data.connection,
             detection=response.data.detection,
@@ -579,15 +576,6 @@ async def gsheet_connect_coarse(
             "Use gsheet(view='status', connection_id=...) to verify the connection.",
         ],
     )
-
-
-def _gsheet_connect_envelope(
-    data: GsheetConnectAuthView | GsheetConnectBindingView,
-    *,
-    actions: list[str],
-) -> ResponseEnvelope[GsheetConnectCoarsePayload]:
-    """Build a typed, redacted, mode-specific consolidated connect result."""
-    return build_classified_envelope(data, actions=actions)
 
 
 def _json_value(value: object) -> JsonValue:
@@ -663,8 +651,8 @@ async def gsheet_disconnect_coarse(
                 code=error_codes.GSHEET_CONFIRMATION_NOT_ALLOWED,
             )
         await asyncio.to_thread(_disconnect_gsheet, connection_id)
-        return build_classified_envelope(
-            GsheetDisconnectCoarsePayload(
+        return build_envelope(
+            data=GsheetDisconnectCoarsePayload(
                 kind="disconnected",
                 connection_id=connection_id,
                 status="disconnected",
@@ -687,8 +675,8 @@ async def gsheet_disconnect_coarse(
     )
     await asyncio.to_thread(_purge_gsheet_confirmed, connection_id, grant)
     before = plan.connection_before_state
-    return build_classified_envelope(
-        GsheetDisconnectCoarsePayload(
+    return build_envelope(
+        data=GsheetDisconnectCoarsePayload(
             kind="absent",
             connection_id=connection_id,
             status="purged",

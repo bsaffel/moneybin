@@ -44,7 +44,7 @@ def test_commit_routes_preserve_canonical_merchant_name(
 
     class RecordingService:
         def __init__(self, _db: object) -> None:
-            pass
+            self.orchestrator = self
 
         def categorize_items(
             self, items: list[CategorizationItem]
@@ -111,7 +111,7 @@ def test_commit_from_file_reports_invalid_merchant_names_per_row(
 
     class RecordingService:
         def __init__(self, _db: object) -> None:
-            pass
+            self.orchestrator = self
 
         def categorize_items(
             self, items: list[CategorizationItem]
@@ -157,7 +157,7 @@ def test_commit_from_file_text_reports_created_merchant_mappings(
 
     class RecordingService:
         def __init__(self, _db: object) -> None:
-            pass
+            self.orchestrator = self
 
         def categorize_items(
             self, _items: list[CategorizationItem]
@@ -200,7 +200,7 @@ def test_commit_from_file_partial_receipt_keeps_saved_and_failed_scope(
 
     class PartiallyFailingService:
         def __init__(self, _db: object) -> None:
-            pass
+            self.orchestrator = self
 
         def categorize_items(
             self, _items: list[CategorizationItem]

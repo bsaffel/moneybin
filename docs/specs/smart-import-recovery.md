@@ -333,6 +333,7 @@ files by question and state how many files one answer covers.
 Each step ships on its own, in this order:
 
 1. **No junk.** Requirements 1 to 3. Statements stop being seeded everywhere.
+   Delivered on `import files`, `preview`, `confirm` and `inbox`.
 2. **Reasons and choices.** Requirements 7 and 12 to 16.
 3. **One question per layout.** Requirements 8 to 11.
 4. **More local strategies.** Requirements 4 to 6.

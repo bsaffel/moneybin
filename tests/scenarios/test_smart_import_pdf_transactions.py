@@ -18,6 +18,7 @@ import pytest
 import yaml
 
 from moneybin.database import Database
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import ImportService
 from tests.import_helpers import apply_bridge_answering_gate, import_answering_gate
 from tests.scenarios._runner import scenario_env
@@ -193,7 +194,9 @@ def test_chase_checking_second_import_replays_recipe(tmp_path: Path) -> None:
             side_effect=_capturing_route,
         ):
             result_first = svc.import_file(pdf_first, refresh=False)
-            result_second = svc.import_file(pdf_second, refresh=False, force=True)
+            result_second = svc.import_file(
+                pdf_second, ImportRequest(force=True), refresh=False
+            )
 
         assert len(result_first.accounts_created) == 1, (
             "First contact with this card should have minted one account"
@@ -384,7 +387,7 @@ def test_bridge_apply_round_trip_persists_and_replays(tmp_path: Path) -> None:
             side_effect=_capturing,
         ):
             replay_result = import_answering_gate(
-                svc, pdf_replay, refresh=False, force=True
+                svc, pdf_replay, ImportRequest(force=True), refresh=False
             )
 
         assert replay_result.import_id is not None
@@ -489,7 +492,9 @@ def test_chase_card_unruled_wrapped_header_and_mmdd_dates(tmp_path: Path) -> Non
     with scenario_env(_minimal_scenario("chase-card-unruled")) as (db, _tmp, _env):
         svc = ImportService(db)
         # confirm=True ratifies the proposed card sign inversion.
-        result = import_answering_gate(svc, pdf_copy, refresh=False, confirm=True)
+        result = import_answering_gate(
+            svc, pdf_copy, ImportRequest(confirm=True), refresh=False
+        )
 
         assert result.transactions == len(expected), (
             f"Card statement extracted {result.transactions} transactions, "

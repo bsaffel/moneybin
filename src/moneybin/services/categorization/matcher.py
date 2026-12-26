@@ -296,7 +296,7 @@ class CategorizationMatcher:
     def fetch_uncategorized_rows(self) -> list[UncategorizedRow] | None:
         """Return rows for uncategorized transactions with a non-empty description, memo, or entity id.
 
-        Single scan shared between the facade's :meth:`apply_rules` and
+        Single scan shared between the orchestrator's ``apply_rules`` and
         :meth:`apply_merchant_categories` when called from
         :meth:`categorize_pending`. Returns ``None`` if the source tables don't
         exist (DB pre-migration); returns ``[]`` when there are no pending rows.
@@ -391,7 +391,7 @@ class CategorizationMatcher:
         """Return the same :class:`UncategorizedRow` projection for an explicit id list.
 
         Id-filtered counterpart to :meth:`fetch_uncategorized_rows`, used by
-        the facade's batch ``categorize_items`` path (``_categorize_items_inner``)
+        the orchestrator's batch ``categorize_items`` path (``_categorize_items_inner``)
         to pre-load rows for a caller-supplied set of transactions rather than a
         "pending" scan — the caller already chose these transactions, so no
         ``pending``/text-content predicate applies here. Same ``with_entity`` /
@@ -507,7 +507,7 @@ class CategorizationMatcher:
         """Return the first active rule matching this transaction, or ``None``.
 
         Result tuple is ``(rule_id, category, subcategory, created_by)``.
-        Single-transaction variant of the facade's :meth:`apply_rules`; lets
+        Single-transaction variant of the orchestrator's ``apply_rules``; lets
         callers (e.g., the auto-rule proposal pipeline) ask "is this transaction
         already covered by an existing rule?" using the canonical match
         semantics instead of re-implementing them.

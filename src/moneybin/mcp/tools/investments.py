@@ -29,7 +29,6 @@ from moneybin.database import get_database
 from moneybin.errors import UserError
 from moneybin.mcp._registration import register
 from moneybin.mcp.decorator import mcp_tool
-from moneybin.privacy.classified_envelope import build_classified_envelope
 from moneybin.privacy.payloads.investments import (
     InvestmentEventsPayload,
     InvestmentGainsPayload,
@@ -48,11 +47,12 @@ from moneybin.privacy.payloads.investments import (
     InvestmentsSecuritiesView,
 )
 from moneybin.privacy.sensitivity import Sensitivity
-from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
+from moneybin.protocol.envelope import ResponseEnvelope, build_envelope, render_period
 from moneybin.protocol.pagination import (
     KeysetPosition,
-    decode_keyset_cursor,
-    encode_keyset_cursor,
+    paginate_keyset_from_tail,
+    read_cursor,
+    validate_tail_position,
 )
 from moneybin.services.account_service import AccountService
 from moneybin.services.entity_reference import (
@@ -424,33 +424,17 @@ def _investment_position(
     filters: dict[str, object],
 ) -> KeysetPosition | None:
     """Decode and type-check a stable-identity investment cursor."""
-    if cursor is None:
-        return None
-    try:
-        position = decode_keyset_cursor(
-            cursor,
-            namespace="investments",
-            scope=_investment_scope(view, filters),
-        )
-        key_length = 2 if view == "holdings" else 1
-        if (
-            len(position.snapshot) != key_length
-            or len(position.after) != key_length
-            or not all(
-                type(value) is str for value in (*position.snapshot, *position.after)
-            )
-        ):
-            raise ValueError("invalid investment key")
-        snapshot = cast(tuple[str, ...], position.snapshot)
-        after = cast(tuple[str, ...], position.after)
-        if after > snapshot:
-            raise ValueError("invalid investment key order")
-        return position
-    except ValueError as exc:
-        raise UserError(
-            "Invalid pagination cursor.",
-            code=error_codes.INVESTMENT_CURSOR_INVALID,
-        ) from exc
+    return read_cursor(
+        cursor,
+        namespace="investments",
+        scope=_investment_scope(view, filters),
+        invalid=UserError(
+            "Invalid pagination cursor.", code=error_codes.INVESTMENT_CURSOR_INVALID
+        ),
+        check=lambda position: validate_tail_position(
+            position, key_length=2 if view == "holdings" else 1
+        ),
+    )
 
 
 def _investment_row_key(
@@ -467,54 +451,6 @@ def _investment_row_key(
     if view == "gains":
         return (str(row.realized_gain_id),)
     return (str(row.security_id),)
-
-
-def _investment_page[T](
-    rows: list[T],
-    *,
-    view: Literal["events", "holdings", "lots", "gains", "securities"],
-    filters: dict[str, object],
-    limit: int,
-    position: KeysetPosition | None,
-) -> tuple[list[T], str | None, int]:
-    """Page immutable identities within the initial high-water boundary."""
-    ordered = sorted(rows, key=lambda row: _investment_row_key(view, row))
-    if position is None:
-        eligible = ordered
-        total_count = len(ordered)
-        snapshot = _investment_row_key(view, ordered[-1]) if ordered else None
-    else:
-        snapshot = cast(tuple[str, ...], position.snapshot)
-        after = cast(tuple[str, ...], position.after)
-        eligible = [
-            row for row in ordered if after < _investment_row_key(view, row) <= snapshot
-        ]
-        total_count = position.total
-    page = eligible[:limit]
-    if len(eligible) <= limit or not page or snapshot is None:
-        return page, None, total_count
-    return (
-        page,
-        encode_keyset_cursor(
-            namespace="investments",
-            scope=_investment_scope(view, filters),
-            snapshot=snapshot,
-            after=_investment_row_key(view, page[-1]),
-            total=total_count,
-        ),
-        total_count,
-    )
-
-
-def _investment_period(start: _date | None, end: _date | None) -> str | None:
-    """Render the selected investment date window."""
-    if start is not None and end is not None:
-        return f"{start.isoformat()} to {end.isoformat()}"
-    if start is not None:
-        return f"from {start.isoformat()}"
-    if end is not None:
-        return f"through {end.isoformat()}"
-    return None
 
 
 def _holdings_pointers(degraded_reason: str | None) -> list[str]:
@@ -581,29 +517,6 @@ def _investment_actions(
         arguments.extend((f"limit={limit}", f"cursor={next_cursor!r}"))
         actions.append(f"Continue with investments({', '.join(arguments)})")
     return actions
-
-
-def _investment_coarse_envelope(
-    data: InvestmentsCoarsePayload,
-    *,
-    total_count: int,
-    next_cursor: str | None,
-    period: str | None,
-    actions: list[str],
-    degraded_reason: str | None = None,
-) -> ResponseEnvelope[InvestmentsCoarsePayload]:
-    """Build a runtime-classified investment envelope."""
-    return build_classified_envelope(
-        data,
-        total_count=total_count,
-        returned_count=len(data.rows),
-        next_cursor=next_cursor,
-        period=period,
-        actions=actions,
-        degraded=degraded_reason is not None,
-        degraded_reason=degraded_reason,
-        has_more=next_cursor is not None,
-    )
 
 
 @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.HIGH)
@@ -708,11 +621,12 @@ def investments_coarse(
                 rows=filtered_rows,
                 warnings=all_rows.warnings,
             )
-        page, next_cursor, total_count = _investment_page(
+        page, next_cursor, total_count = paginate_keyset_from_tail(
             cast(list[Any], all_rows.rows),
-            view=view,
-            filters=filters,
             limit=limit,
+            key_of=lambda row: _investment_row_key(view, row),
+            namespace="investments",
+            scope=_investment_scope(view, filters),
             position=position,
         )
         if view == "events":
@@ -747,11 +661,14 @@ def investments_coarse(
                 warnings=all_rows.warnings,
             )
 
-    return _investment_coarse_envelope(
-        data,
+    return build_envelope(
+        data=data,
         total_count=total_count,
+        returned_count=len(data.rows),
         next_cursor=next_cursor,
-        period=_investment_period(start, end),
+        has_more=next_cursor is not None,
+        period=render_period(start, end),
+        degraded=degraded_reason is not None,
         degraded_reason=degraded_reason,
         actions=_investment_actions(
             view,

@@ -1456,13 +1456,13 @@
   ]
  },
  "sql/schema/app_account_links.sql": {
-  "sha256": "f6882ba8d29c80cd897cfc5785b87f086d97b8a7510e3879bedfcf3a53725e92",
+  "sha256": "c12725c998d81a163956a914231989d0e0c14209077cf7f76051c61d5ae78fe4",
   "plan": [
    {
     "schema_name": "app",
     "table_name": "account_links",
     "table_sql": "app.account_links",
-    "table_comment": "Invariant: at most one accepted binding per (source_type, ref_kind, ref_value).\n   Enforced at the repository layer (AccountLinksRepo._guard_uniqueness) — DuckDB cannot\n   express a partial unique index (WHERE status='accepted') or a unique constraint\n   on a generated column, so this cannot be a storage-level constraint.",
+    "table_comment": "Invariant: at most one accepted binding per source_native ref within (source_type, source_origin),\n   and per (ref_kind, ref_value) for persistent_token and full_number.\n   Enforced at the repository layer (LinksRepoBase._guard_uniqueness) — DuckDB cannot\n   express a partial unique index (WHERE status='accepted') or a unique constraint\n   on a generated column, so this cannot be a storage-level constraint.",
     "column_comments": [
      [
       "link_id",
@@ -2880,13 +2880,13 @@
   ]
  },
  "sql/schema/app_merchant_links.sql": {
-  "sha256": "fa1b5467b57392e29a7aeed719f3a890a58e27e389fe54209120a74802322c3a",
+  "sha256": "09a3437a93fe55de23c9b6b97768f6ee2f20c58ff0f9dd2834bb0323ab40be50",
   "plan": [
    {
     "schema_name": "app",
     "table_name": "merchant_links",
     "table_sql": "app.merchant_links",
-    "table_comment": "Invariant: at most one accepted binding per (source_type, ref_kind, ref_value).\n   Enforced at the repository layer (MerchantLinksRepo._guard_uniqueness) — DuckDB cannot\n   express a partial unique index (WHERE status='accepted') or a unique constraint\n   on a generated column, so this cannot be a storage-level constraint.",
+    "table_comment": "Invariant: at most one accepted binding per (source_type, ref_kind, ref_value).\n   Enforced at the repository layer (LinksRepoBase._guard_uniqueness) — DuckDB cannot\n   express a partial unique index (WHERE status='accepted') or a unique constraint\n   on a generated column, so this cannot be a storage-level constraint.",
     "column_comments": [
      [
       "link_id",
@@ -3405,13 +3405,13 @@
   ]
  },
  "sql/schema/app_security_links.sql": {
-  "sha256": "a4e62460756c5139461b01fba112a42cab99c888e1bf08dbbe9424b9aa2cc544",
+  "sha256": "301172c32996e22cbaa7f6a77cfedbd84e7ad4e665f93b3a08c36980a714c160",
   "plan": [
    {
     "schema_name": "app",
     "table_name": "security_links",
     "table_sql": "app.security_links",
-    "table_comment": "Invariant: at most one accepted binding per (source_type, ref_kind, ref_value).\n   Enforced at the repository layer (SecurityLinksRepo._guard_uniqueness) — DuckDB\n   cannot express a partial unique index (WHERE status='accepted'), so this cannot\n   be a storage-level constraint.",
+    "table_comment": "Invariant: at most one accepted binding per (source_type, ref_kind, ref_value).\n   Enforced at the repository layer (LinksRepoBase._guard_uniqueness) — DuckDB\n   cannot express a partial unique index (WHERE status='accepted'), so this cannot\n   be a storage-level constraint.",
     "column_comments": [
      [
       "link_id",
@@ -3860,7 +3860,7 @@
   ]
  },
  "sql/schema/app_user_reports.sql": {
-  "sha256": "d292e8197545cd3dde877e6d679c1f9656e29703f87878cb4e8274ee5b5b053b",
+  "sha256": "d63743c4b96bad1321a073dab382937e05c00ec5f649d3d7f8a00b7008c92664",
   "plan": [
    {
     "schema_name": "app",
@@ -3886,23 +3886,11 @@
      ],
      [
       "params",
-      "Declared ParamSpec list; data_class is derived at save, never declared by the author"
-     ],
-     [
-      "classes",
-      "Derived output-column privacy map, keyed by DuckDB result column name"
+      "Declared ParamSpec list: name, annotation, optional default and help"
      ],
      [
       "semantics",
       "ReportSemantics fields, explicitly unknown for an arbitrary user query"
-     ],
-     [
-      "class_downgrades",
-      "Approved downgrades as {column: {from, to, reason}}; 'from' is the derived class the approval was granted against"
-     ],
-     [
-      "class_fingerprint",
-      "Hash over the derivation inputs; a mismatch forces re-resolution before the run rather than trusting the stored map"
      ],
      [
       "is_active",

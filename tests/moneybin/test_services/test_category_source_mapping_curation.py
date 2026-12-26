@@ -1,6 +1,6 @@
 """Tests for the imported-category-source-map curation surface (MB-180 PR2).
 
-Covers ``CategorizationService.list_unmapped_source_terms`` (enumeration of
+Covers ``CategorizationQueries.list_unmapped_source_terms`` (enumeration of
 distinct unmapped imported vocabulary terms) and
 ``CategorizationService.resolve_source_term`` (mapping one term to an
 existing or newly-created MoneyBin category). Mirrors the fixture style of
@@ -142,7 +142,7 @@ def _carry_term(
 
 
 class TestListUnmappedSourceTerms:
-    """Tests for CategorizationService.list_unmapped_source_terms."""
+    """Tests for CategorizationQueries.list_unmapped_source_terms."""
 
     @pytest.mark.unit
     def test_term_with_no_bridge_row_appears(self, db: Database) -> None:
@@ -156,7 +156,7 @@ class TestListUnmappedSourceTerms:
             subcategory=None,
         )
 
-        terms = CategorizationService(db).list_unmapped_source_terms()
+        terms = CategorizationService(db).queries.list_unmapped_source_terms()
 
         assert len(terms) == 1
         assert terms[0].source_type == "csv"
@@ -185,7 +185,7 @@ class TestListUnmappedSourceTerms:
             subcategory=None,
         )
 
-        terms = CategorizationService(db).list_unmapped_source_terms()
+        terms = CategorizationService(db).queries.list_unmapped_source_terms()
 
         assert terms == []
 
@@ -212,7 +212,7 @@ class TestListUnmappedSourceTerms:
             subcategory="",
         )
 
-        terms = CategorizationService(db).list_unmapped_source_terms()
+        terms = CategorizationService(db).queries.list_unmapped_source_terms()
 
         assert len(terms) == 1, "NULL and '' subcategory must collapse to one term"
         assert terms[0].subcategory is None
@@ -233,7 +233,7 @@ class TestListUnmappedSourceTerms:
                 subcategory=None,
             )
 
-        terms = CategorizationService(db).list_unmapped_source_terms()
+        terms = CategorizationService(db).queries.list_unmapped_source_terms()
 
         assert len(terms) == 1
         assert terms[0].transaction_count == 3
@@ -259,7 +259,7 @@ class TestListUnmappedSourceTerms:
                 subcategory=None,
             )
 
-        terms = CategorizationService(db).list_unmapped_source_terms()
+        terms = CategorizationService(db).queries.list_unmapped_source_terms()
 
         assert [t.category for t in terms] == ["Big Category", "Small Category"]
 
@@ -283,7 +283,7 @@ class TestListUnmappedSourceTerms:
             subcategory=None,
         )
 
-        terms = CategorizationService(db).list_unmapped_source_terms()
+        terms = CategorizationService(db).queries.list_unmapped_source_terms()
 
         assert terms == []
 
@@ -300,7 +300,7 @@ class TestListUnmappedSourceTerms:
             subcategory=None,
         )
 
-        terms = CategorizationService(db).list_unmapped_source_terms()
+        terms = CategorizationService(db).queries.list_unmapped_source_terms()
 
         assert len(terms) == 1
         assert "Groceries" in terms[0].suggestions
@@ -325,7 +325,7 @@ class TestListUnmappedSourceTerms:
             subcategory=None,
         )
 
-        terms = CategorizationService(db).list_unmapped_source_terms(
+        terms = CategorizationService(db).queries.list_unmapped_source_terms(
             namespace="amex_gold"
         )
 
@@ -337,7 +337,7 @@ class TestListUnmappedSourceTerms:
     def test_no_prep_table_degrades_to_empty(self, db: Database) -> None:
         """No prep.int_transactions__matched materialized yet -> empty, not raise."""
         refresh_views(db)
-        terms = CategorizationService(db).list_unmapped_source_terms()
+        terms = CategorizationService(db).queries.list_unmapped_source_terms()
         assert terms == []
 
     @pytest.mark.unit
@@ -368,7 +368,7 @@ class TestListUnmappedSourceTerms:
             "('t_only_done', 'Shopping', 'rule', 'r_1', NULL)"
         )
 
-        terms = CategorizationService(db).list_unmapped_source_terms()
+        terms = CategorizationService(db).queries.list_unmapped_source_terms()
 
         assert [(t.category, t.transaction_count) for t in terms] == [
             ("Partly Done", 1)
@@ -389,7 +389,7 @@ class TestListUnmappedSourceTerms:
                 source_transaction_id=source_transaction_id,
             )
 
-        terms = CategorizationService(db).list_unmapped_source_terms()
+        terms = CategorizationService(db).queries.list_unmapped_source_terms()
 
         assert len(terms) == 1
         assert terms[0].transaction_count == 1
@@ -435,7 +435,7 @@ class TestListUnmappedSourceTerms:
             subcategory=None,
         )
 
-        terms = CategorizationService(db).list_unmapped_source_terms()
+        terms = CategorizationService(db).queries.list_unmapped_source_terms()
 
         assert [(t.source_origin, t.category, t.transaction_count) for t in terms] == [
             ("amex_gold", "Unmapped Twin", 1)
@@ -454,7 +454,7 @@ class TestResolveSourceTerm:
     def test_map_to_existing_writes_the_row(self, db: Database) -> None:
         refresh_views(db)
         _carry_term(db, "chase_credit", "Some Imported Text")
-        category_id = CategorizationService(db).create_category(
+        category_id = CategorizationService(db).applier.create_category(
             "Test Existing Category", actor="test"
         )
 
@@ -509,7 +509,7 @@ class TestResolveSourceTerm:
     def test_subcategory_normalized_to_empty_sentinel(self, db: Database) -> None:
         refresh_views(db)
         _carry_term(db, "user", "Rent", source_type="manual")
-        category_id = CategorizationService(db).create_category(
+        category_id = CategorizationService(db).applier.create_category(
             "Test Sentinel Category", actor="test"
         )
 
@@ -543,7 +543,7 @@ class TestResolveSourceTerm:
     @pytest.mark.unit
     def test_both_category_id_and_new_category_raises(self, db: Database) -> None:
         refresh_views(db)
-        category_id = CategorizationService(db).create_category(
+        category_id = CategorizationService(db).applier.create_category(
             "Test Both Category", actor="test"
         )
         with pytest.raises(UserError) as exc_info:
@@ -577,8 +577,8 @@ class TestResolveSourceTerm:
         refresh_views(db)
         _carry_term(db, "chase_credit", "Whatever")
         service = CategorizationService(db)
-        category_id = service.create_category("Retired Category", actor="test")
-        service.toggle_category(category_id, is_active=False, actor="test")
+        category_id = service.applier.create_category("Retired Category", actor="test")
+        service.applier.toggle_category(category_id, is_active=False, actor="test")
 
         with pytest.raises(UserError) as exc_info:
             service.resolve_source_term(
@@ -646,7 +646,7 @@ class TestResolveSourceTerm:
     ) -> None:
         """Staging NULLs a blank, so a blank key would store and never match."""
         refresh_views(db)
-        category_id = CategorizationService(db).create_category(
+        category_id = CategorizationService(db).applier.create_category(
             "Refusal Target", actor="test"
         )
 
@@ -687,7 +687,7 @@ class TestResolveSourceTerm:
         refresh_views(db)
         _carry_term(db, "chase_credit", "Groceries")
         _carry_term(db, "chase_credit", "Auto", "Gas")
-        category_id = CategorizationService(db).create_category(
+        category_id = CategorizationService(db).applier.create_category(
             "Unreached Target", actor="test"
         )
 
@@ -709,7 +709,7 @@ class TestResolveSourceTerm:
     def test_nothing_imported_yet_refuses_every_term(self, db: Database) -> None:
         """No prep.int_transactions__matched yet -> refused, not a raw catalog error."""
         refresh_views(db)
-        category_id = CategorizationService(db).create_category(
+        category_id = CategorizationService(db).applier.create_category(
             "Early Target", actor="test"
         )
 
@@ -730,7 +730,7 @@ class TestResolveSourceTerm:
         refresh_views(db)
         origin, category, subcategory = "o" * 80, "c" * 150, "s" * 150
         _carry_term(db, origin, category, subcategory)
-        category_id = CategorizationService(db).create_category(
+        category_id = CategorizationService(db).applier.create_category(
             "Long Term Target", actor="test"
         )
 
@@ -751,8 +751,8 @@ class TestResolveSourceTerm:
         refresh_views(db)
         _carry_term(db, "chase_credit", "Groceries")
         service = CategorizationService(db)
-        first = service.create_category("Before Revert", actor="test")
-        second = service.create_category("After Revert", actor="test")
+        first = service.applier.create_category("Before Revert", actor="test")
+        second = service.applier.create_category("After Revert", actor="test")
         service.resolve_source_term(
             source_origin="chase_credit",
             category="Groceries",
@@ -776,7 +776,7 @@ class TestResolveSourceTerm:
     def test_padded_term_is_stored_as_staging_trims_it(self, db: Database) -> None:
         refresh_views(db)
         _carry_term(db, "chase_credit", "Groceries", "Produce")
-        category_id = CategorizationService(db).create_category(
+        category_id = CategorizationService(db).applier.create_category(
             "Trim Target", actor="test"
         )
 
@@ -801,7 +801,7 @@ class TestResolveSourceTerm:
     ) -> None:
         refresh_views(db)
         _carry_term(db, "chase_credit", "Dining")
-        category_id = CategorizationService(db).create_category(
+        category_id = CategorizationService(db).applier.create_category(
             "Origin Trim Target", actor="test"
         )
 
@@ -825,8 +825,8 @@ class TestResolveSourceTerm:
         refresh_views(db)
         _carry_term(db, "chase_credit", "Counted Term")
         service = CategorizationService(db)
-        first = service.create_category("Counter First", actor="test")
-        second = service.create_category("Counter Second", actor="test")
+        first = service.applier.create_category("Counter First", actor="test")
+        second = service.applier.create_category("Counter Second", actor="test")
         added_before = _mapping_outcomes("added")
         updated_before = _mapping_outcomes("updated")
 
@@ -940,7 +940,7 @@ class TestSourceTypeAndOriginKeying:
         _carry_term(db, "plaid", "FOOD_AND_DRINK", source_type="csv")
         # `set` sweeps at once, so the imported row needs its gold transaction.
         _seed_gold_transaction(db, "t_csv_plaid_FOOD_AND_DRINK_None")
-        category_id = CategorizationService(db).create_category(
+        category_id = CategorizationService(db).applier.create_category(
             "Imported Plaid Collision", actor="test"
         )
         CategorizationService(db).resolve_source_term(
@@ -952,7 +952,7 @@ class TestSourceTypeAndOriginKeying:
         )
 
         service = CategorizationService(db)
-        service.apply_plaid_categories()
+        service.orchestrator.apply_plaid_categories()
 
         assert _categorized_by(db, "t_plaid") == ("cat-plaid-food", "plaid")
 
@@ -983,7 +983,7 @@ class TestSourceTypeAndOriginKeying:
         _seed_gold_transaction(db, "t_csv")
 
         service = CategorizationService(db)
-        assert service.apply_source_category_map() == 0
+        assert service.orchestrator.apply_source_category_map() == 0
         assert _categorized_by(db, "t_csv") is None
 
     @pytest.mark.unit
@@ -1010,10 +1010,10 @@ class TestSourceTypeAndOriginKeying:
             _seed_gold_transaction(db, transaction_id)
 
         service = CategorizationService(db)
-        assert service.apply_source_category_map() == 1
+        assert service.orchestrator.apply_source_category_map() == 1
         assert _categorized_by(db, "t_csv") == ("cat-coffee", "csv")
         assert _categorized_by(db, "t_xlsx") is None
-        terms = CategorizationService(db).list_unmapped_source_terms()
+        terms = CategorizationService(db).queries.list_unmapped_source_terms()
         assert [(t.source_type, t.source_origin) for t in terms] == [
             ("excel", "chase_credit")
         ]
@@ -1024,7 +1024,7 @@ class TestSourceTypeAndOriginKeying:
         _carry_term(db, "chase_credit", "Coffee Shops", source_type="csv")
         _carry_term(db, "chase_credit", "Coffee Shops", source_type="excel")
 
-        terms = CategorizationService(db).list_unmapped_source_terms()
+        terms = CategorizationService(db).queries.list_unmapped_source_terms()
 
         assert sorted((t.source_type, t.source_origin) for t in terms) == [
             ("csv", "chase_credit"),
@@ -1039,7 +1039,7 @@ class TestSourceTypeDerivation:
     def test_unique_type_is_derived(self, db: Database) -> None:
         refresh_views(db)
         _carry_term(db, "chase_credit", "Coffee Shops", source_type="excel")
-        category_id = CategorizationService(db).create_category(
+        category_id = CategorizationService(db).applier.create_category(
             "Derived Target", actor="test"
         )
 
@@ -1061,7 +1061,7 @@ class TestSourceTypeDerivation:
         refresh_views(db)
         _carry_term(db, "chase_credit", "Coffee Shops", source_type="csv")
         _carry_term(db, "chase_credit", "Coffee Shops", source_type="excel")
-        category_id = CategorizationService(db).create_category(
+        category_id = CategorizationService(db).applier.create_category(
             "Ambiguous Target", actor="test"
         )
 
@@ -1094,7 +1094,7 @@ class TestSourceTypeDerivation:
             source_type="csv",
         )
         _carry_term(db, "chase_credit", "Coffee Shops", source_type="excel")
-        category_id = CategorizationService(db).create_category(
+        category_id = CategorizationService(db).applier.create_category(
             "Mapped Candidate Target", actor="test"
         )
 
@@ -1114,7 +1114,7 @@ class TestSourceTypeDerivation:
         refresh_views(db)
         _carry_term(db, "chase_credit", "Coffee Shops", source_type="csv")
         _carry_term(db, "chase_credit", "Coffee Shops", source_type="excel")
-        category_id = CategorizationService(db).create_category(
+        category_id = CategorizationService(db).applier.create_category(
             "Explicit Target", actor="test"
         )
 
@@ -1136,7 +1136,7 @@ class TestSourceTypeDerivation:
     def test_explicit_type_must_carry_the_term(self, db: Database) -> None:
         refresh_views(db)
         _carry_term(db, "chase_credit", "Coffee Shops", source_type="csv")
-        category_id = CategorizationService(db).create_category(
+        category_id = CategorizationService(db).applier.create_category(
             "Wrong Type Target", actor="test"
         )
 
@@ -1169,7 +1169,7 @@ class TestSourceTypeDerivation:
             category="FOOD_AND_DRINK",
             subcategory=None,
         )
-        category_id = CategorizationService(db).create_category(
+        category_id = CategorizationService(db).applier.create_category(
             "Plaid Refusal Target", actor="test"
         )
 
@@ -1205,9 +1205,11 @@ class TestSourceTypeDerivation:
         service = CategorizationService(db)
         assert [
             (t.source_type, t.source_origin)
-            for t in service.list_unmapped_source_terms()
+            for t in service.queries.list_unmapped_source_terms()
         ] == [("csv", "")]
-        category_id = service.create_category("Empty Origin Target", actor="test")
+        category_id = service.applier.create_category(
+            "Empty Origin Target", actor="test"
+        )
 
         mapping = service.resolve_source_term(
             source_origin="",
@@ -1218,7 +1220,7 @@ class TestSourceTypeDerivation:
         )
 
         assert (mapping.source_type, mapping.source_origin) == ("csv", "")
-        assert service.list_unmapped_source_terms() == []
+        assert service.queries.list_unmapped_source_terms() == []
         # `set` swept at once: the imported row took the mapping, and the
         # Plaid row kept Plaid's own translation.
         assert mapping.categorized == 1
@@ -1293,13 +1295,13 @@ class TestIgnoreSourceTerm:
         refresh_views(db)
         _import_rows(db, "t1", "t2")
         service = CategorizationService(db)
-        assert len(service.list_unmapped_source_terms()) == 1
+        assert len(service.queries.list_unmapped_source_terms()) == 1
 
         mapping = service.resolve_source_term(**_TERM, ignore=True, actor="test")
 
-        assert service.list_unmapped_source_terms() == []
+        assert service.queries.list_unmapped_source_terms() == []
         assert (mapping.categorized, mapping.recategorized) == (0, 0)
-        assert service.apply_source_category_map() == 0
+        assert service.orchestrator.apply_source_category_map() == 0
         assert _categorizations(db) == []
 
     @pytest.mark.unit
@@ -1484,7 +1486,7 @@ class TestMappingFollowsThrough:
 
         assert (mapping.categorized, mapping.recategorized) == (0, 2)
         assert _categorizations(db) == []
-        assert service.list_unmapped_source_terms() == []
+        assert service.queries.list_unmapped_source_terms() == []
 
     @pytest.mark.unit
     def test_setting_the_same_category_again_withdraws_nothing(
@@ -1691,7 +1693,7 @@ class TestMappingFollowsThrough:
         def _fail() -> dict[str, int]:
             raise failure
 
-        monkeypatch.setattr(service, "categorize_pending", _fail)
+        monkeypatch.setattr(service.orchestrator, "categorize_pending", _fail)
 
         with pytest.raises(UserError) as exc_info:
             service.resolve_source_term(**_TERM, ignore=True, actor="test")
@@ -1753,7 +1755,7 @@ class TestRemoveSourceTerm:
         assert db.execute(
             "SELECT COUNT(*) FROM app.category_source_map"
         ).fetchone() == (0,)
-        assert [t.category for t in service.list_unmapped_source_terms()] == [
+        assert [t.category for t in service.queries.list_unmapped_source_terms()] == [
             "Coffee Shops"
         ]
         assert _audit_count(db, "category_source_map.delete") == 1
@@ -1769,7 +1771,7 @@ class TestRemoveSourceTerm:
         mapping = service.remove_source_term(**_TERM, actor="test")
 
         assert mapping.recategorized == 0
-        assert len(service.list_unmapped_source_terms()) == 1
+        assert len(service.queries.list_unmapped_source_terms()) == 1
 
     @pytest.mark.unit
     def test_removing_an_unmapped_term_is_refused(self, db: Database) -> None:
@@ -1819,7 +1821,7 @@ class TestListSourceTermMappings:
             actor="test",
         )
 
-        rows = service.list_source_term_mappings()
+        rows = service.queries.list_source_term_mappings()
 
         assert [
             (r.source_type, r.category, r.category_id, r.mapped_category) for r in rows
@@ -1889,7 +1891,7 @@ class TestSourceCategoryTaxonomyTargets:
         _import_rows(db, "t1")
 
         with pytest.raises(UserError) as exc_info:
-            CategorizationService(db).plan_taxonomy_targets([
+            CategorizationService(db).applier.plan_taxonomy_targets([
                 _source_target(category="Nowhere")
             ])
 
@@ -1900,10 +1902,10 @@ class TestSourceCategoryTaxonomyTargets:
         refresh_views(db)
         _import_rows(db, "t1")
         service = CategorizationService(db)
-        category_id = service.create_category("Coffee", actor="test")
+        category_id = service.applier.create_category("Coffee", actor="test")
 
         with pytest.raises(UserError) as exc_info:
-            service.plan_taxonomy_targets([
+            service.applier.plan_taxonomy_targets([
                 CategoryStateTarget(state="absent", category_id=category_id),
                 _source_target(category_id=category_id),
             ])
@@ -1918,8 +1920,8 @@ class TestSourceCategoryTaxonomyTargets:
         refresh_views(db)
         _import_rows(db, "t1")
         service = CategorizationService(db)
-        category_id = service.create_category("Coffee", actor="test")
-        service.toggle_category(category_id, is_active=False, actor="test")
+        category_id = service.applier.create_category("Coffee", actor="test")
+        service.applier.toggle_category(category_id, is_active=False, actor="test")
         reference: dict[str, Any] = (
             {"category_id": category_id} if by == "id" else {"category": "Coffee"}
         )
@@ -1943,13 +1945,13 @@ class TestSourceCategoryTaxonomyTargets:
         refresh_views(db)
         _import_rows(db, "t1")
         service = CategorizationService(db)
-        category_id = service.create_category("Coffee", actor="test")
+        category_id = service.applier.create_category("Coffee", actor="test")
         reference: dict[str, Any] = (
             {"category_id": category_id} if by == "id" else {"category": "Coffee"}
         )
 
         with pytest.raises(UserError) as exc_info:
-            service.plan_taxonomy_targets([
+            service.applier.plan_taxonomy_targets([
                 CategoryStateTarget(state="inactive", category_id=category_id),
                 _source_target(**reference),
             ])
@@ -1965,7 +1967,9 @@ class TestSourceCategoryTaxonomyTargets:
         service = CategorizationService(db)
 
         def action(**fields: Any) -> str:
-            (item,) = service.plan_taxonomy_targets([_source_target(**fields)]).items
+            (item,) = service.applier.plan_taxonomy_targets([
+                _source_target(**fields)
+            ]).items
             return item.action
 
         assert action(category_id="cat-a") == "create"
@@ -1974,7 +1978,7 @@ class TestSourceCategoryTaxonomyTargets:
         assert action(category_id="cat-a") == "noop"
         assert action(state="ignored") == "update"
         assert action(state="absent") == "delete"
-        plan = service.plan_taxonomy_targets([_source_target(state="absent")])
+        plan = service.applier.plan_taxonomy_targets([_source_target(state="absent")])
         assert plan.destructive
 
     @pytest.mark.unit
@@ -1992,7 +1996,7 @@ class TestSourceCategoryTaxonomyTargets:
         assert result.source_mapping is not None
         assert result.source_mapping.recategorized == 1
         assert _categorizations(db) == []
-        assert len(service.list_unmapped_source_terms()) == 1
+        assert len(service.queries.list_unmapped_source_terms()) == 1
 
     @pytest.mark.unit
     def test_duplicate_term_in_one_batch_is_refused(self, db: Database) -> None:
@@ -2001,7 +2005,7 @@ class TestSourceCategoryTaxonomyTargets:
         _import_rows(db, "t1")
 
         with pytest.raises(UserError) as exc_info:
-            CategorizationService(db).plan_taxonomy_targets([
+            CategorizationService(db).applier.plan_taxonomy_targets([
                 _source_target(category_id="cat-a"),
                 _source_target(state="ignored", source_category_code=" Coffee Shops "),
             ])
@@ -2014,7 +2018,7 @@ class TestSourceCategoryTaxonomyTargets:
         _seed_active_category(db, "cat-a", "Category A")
 
         with pytest.raises(UserError) as exc_info:
-            CategorizationService(db).plan_taxonomy_targets([
+            CategorizationService(db).applier.plan_taxonomy_targets([
                 _source_target(
                     source_type="plaid",
                     source_origin="",
@@ -2032,7 +2036,7 @@ class TestSourceCategoryTaxonomyTargets:
         _import_rows(db, "t1")
 
         with pytest.raises(UserError) as exc_info:
-            CategorizationService(db).plan_taxonomy_targets([
+            CategorizationService(db).applier.plan_taxonomy_targets([
                 _source_target(
                     source_type="csv",
                     source_category_code="Never Imported",

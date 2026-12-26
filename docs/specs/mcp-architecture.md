@@ -398,15 +398,19 @@ Every tool is classified through one of two live paths. Static tools derive a
 sensitivity floor from the data classes on their typed response payload.
 Tools whose projection varies by request declare `dynamic_classification=True`,
 classify the returned payload, and advertise a `maximum_sensitivity` ceiling.
-Such a tool classifies from one of two sources. Most read the classes off a
-declared contract type, and every one of those builds its response through
-`build_classified_envelope` (`src/moneybin/privacy/classified_envelope.py`),
-which derives the classes, takes the max tier across them, redacts, and reports
-the classes for the audit row — one home for those four steps, so a change to
-the classification contract is one edit rather than one per tool. The rest
-carry their own `tier` and `classes_returned` into `build_envelope`, because no
-declared type can describe a per-call row set — but they derive those values
-three different ways. `sql_query` classifies from SQL lineage, where the classes
+The `@mcp_tool` decorator masks the payload of every tool, static or dynamic, by
+the classes its fields declare, so a tool that does no privacy work cannot return
+an account number from a typed payload. For a dynamic tool the decorator also
+reads the classes and their max tier off the returned payload's own type, and
+refuses a payload that declares none. Masking a masked value changes nothing, so
+a payload stored masked can pass through again.
+
+Five dynamic tools name their own `sensitivity` and `classes_returned`, and
+`test_one_shared_privacy_step.py` holds that list. `system_status` and
+`import_status` name the classes of the sections a call asked for, because the
+payload's type spans every section. The other three return rows no declared type
+can describe. The decorator has nothing to mask those rows by, so they are masked
+before they reach it. `sql_query` classifies from SQL lineage, where the classes
 come from the columns a particular query actually projected. `sql_schema`
 returns catalog metadata rather than user rows, so each branch declares a fixed
 `low` / `["aggregate"]`. `reports` reads the `@report` contract's own

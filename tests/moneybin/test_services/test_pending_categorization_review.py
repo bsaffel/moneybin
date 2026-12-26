@@ -79,7 +79,7 @@ def test_status_counts_pending_attempts_instead_of_rejected_inventory(
     _reject(db, "rejected")
     service = CategorizationService(db)
     status = ReviewService(db).status()
-    assert service.count_uncategorized() == 2
+    assert service.queries.count_uncategorized() == 2
     assert status.counts["categorization"] == 1
     assert status.total == 1
 
@@ -316,14 +316,14 @@ def test_pending_read_preserves_no_import_and_missing_schema_distinction(
 
     service = CategorizationService(db)
     assert service.list_pending_review_transactions(limit=1) is None
-    assert service.count_pending_review() == 0
+    assert service.queries.count_pending_review() == 0
     create_core_tables(db)
     _transaction(db, "schema-drift")
     simulate_pre_refresh_fct_transactions(db)
     with pytest.raises(UserError) as missing_list:
         service.list_pending_review_transactions(limit=1)
     with pytest.raises(UserError) as missing_count:
-        service.count_pending_review()
+        service.queries.count_pending_review()
     assert missing_list.value.code == error_codes.INFRA_SCHEMA_DRIFT
     assert missing_count.value.code == error_codes.INFRA_SCHEMA_DRIFT
 
@@ -358,7 +358,7 @@ async def test_mcp_pending_summary_counts_without_materializing_rows(
     counts = {count.kind: count for count in data.counts if count.status == "pending"}
     assert counts["categorization"].count == 1
     assert sizes == []
-    assert CategorizationService(db).count_uncategorized() == 2
+    assert CategorizationService(db).queries.count_uncategorized() == 2
 
 
 def test_pending_count_is_zero_for_empty_fact_before_column_is_built(
@@ -369,7 +369,7 @@ def test_pending_count_is_zero_for_empty_fact_before_column_is_built(
     create_core_tables(db)
     simulate_pre_refresh_fct_transactions(db)
     service = CategorizationService(db)
-    assert service.count_pending_review() == 0
+    assert service.queries.count_pending_review() == 0
     # Listing still requires the canonical column, even on empty inventory.
     with pytest.raises(UserError):
         service.list_pending_review_transactions(limit=1)
@@ -396,8 +396,8 @@ def test_pending_attempts_use_canonical_categorizable_population(db: Database) -
     )
     derive_is_categorizable(db)
     service = CategorizationService(db)
-    assert service.count_uncategorized() == 2
-    assert service.count_pending_review() == 1
+    assert service.queries.count_uncategorized() == 2
+    assert service.queries.count_pending_review() == 1
     rows = service.list_pending_review_transactions(limit=1)
     assert rows is not None and [row["transaction_id"] for row in rows] == ["open"]
 
@@ -413,14 +413,14 @@ def test_interactive_category_selection_preserves_exact_taxonomy_target(
     _queue(db)
     _transaction(db, "category-target")
     service = CategorizationService(db)
-    selected_id = service.create_category(
+    selected_id = service.applier.create_category(
         "Synthetic target", subcategory=None, actor="test"
     )
 
     def choose(*_args: Any, **_kwargs: Any) -> str:
         if change == "recreated":
-            service.delete_category(selected_id, actor="test")
-            replacement = service.create_category(
+            service.applier.delete_category(selected_id, actor="test")
+            replacement = service.applier.create_category(
                 "Synthetic target", subcategory=None, actor="test"
             )
             assert replacement != selected_id

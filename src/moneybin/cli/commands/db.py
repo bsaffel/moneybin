@@ -34,6 +34,7 @@ from moneybin.cli.render import (
     render_rows,
 )
 from moneybin.cli.utils import (
+    abort_cli_error,
     emit_cli_commentary,
     emit_cli_outcome,
     format_cli_attention,
@@ -209,6 +210,7 @@ def db_init(
     """
     from moneybin.config import get_settings
     from moneybin.database import init_db
+    from moneybin.migrations import MigrationRestartRequiredError
     from moneybin.secrets import SecretStore
 
     settings = get_settings()
@@ -249,6 +251,9 @@ def db_init(
             argon2_parallelism=db_cfg.argon2_parallelism,
             argon2_hash_len=db_cfg.argon2_hash_len,
         )
+    except MigrationRestartRequiredError as e:
+        # The database is healthy; the advice below would have it deleted.
+        abort_cli_error(e, output=OutputFormat.TEXT, exit_code=1)
     except Exception as e:  # duckdb raises untyped errors on key/file issues
         logger.error(format_cli_failure(f"Failed to initialize database: {e}"))
         if db_path.exists():

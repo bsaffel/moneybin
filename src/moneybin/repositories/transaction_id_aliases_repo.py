@@ -13,17 +13,9 @@ is internal, so that is a two-way door.
 
 from __future__ import annotations
 
-from typing import Any
-
 from moneybin.repositories.base import BaseRepo
 from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import TRANSACTION_ID_ALIASES
-
-_TRANSACTION_ID_ALIASES_COLUMNS = (
-    "old_transaction_id",
-    "new_transaction_id",
-    "created_at",
-)
 
 
 class TransactionIdAliasesRepo(BaseRepo):
@@ -33,6 +25,12 @@ class TransactionIdAliasesRepo(BaseRepo):
 
     table_ref = TRANSACTION_ID_ALIASES
     pk_columns = ("old_transaction_id",)
+    columns = (
+        "old_transaction_id",
+        "new_transaction_id",
+        "created_at",
+    )
+    watermark_columns = ("created_at",)
 
     def undo_event(
         self,
@@ -55,14 +53,6 @@ class TransactionIdAliasesRepo(BaseRepo):
             "forward through it)"
         )
 
-    def _fetch_row(self, old_transaction_id: str) -> dict[str, Any] | None:
-        return self._fetch_one(
-            TRANSACTION_ID_ALIASES,
-            _TRANSACTION_ID_ALIASES_COLUMNS,
-            "old_transaction_id",
-            old_transaction_id,
-        )
-
     def insert(
         self,
         *,
@@ -79,25 +69,21 @@ class TransactionIdAliasesRepo(BaseRepo):
         conflicting re-alias can't silently overwrite an existing pointer.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            if self._fetch_row(old_transaction_id) is not None:
+            if self._read_row(old_transaction_id) is not None:
                 raise ValueError(
                     f"transaction_id_aliases: {old_transaction_id} is already "
                     "aliased (append-only)"
                 )
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 INSERT INTO {TRANSACTION_ID_ALIASES.full_name} (
                     old_transaction_id, new_transaction_id, created_at
                 ) VALUES (?, ?, CURRENT_TIMESTAMP)
                 """,  # noqa: S608  # TableRef + parameterized values
                 [old_transaction_id, new_transaction_id],
-            )
-            after = self._fetch_row(old_transaction_id)
-            return self._emit_audit(
-                action="transaction_id_alias.insert",
-                target=(*self._audit_target, old_transaction_id),
+                key=old_transaction_id,
                 before=None,
-                after=self._serialize_for_audit(after),
+                action="transaction_id_alias.insert",
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
