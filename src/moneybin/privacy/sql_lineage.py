@@ -1580,6 +1580,9 @@ def _value_nodes(inner: exp.Expr) -> list[exp.Expr]:
                 exp.Left,
                 exp.Right,
                 exp.Repeat,
+                exp.SplitPart,
+                exp.RegexpExtract,
+                exp.Trim,
             ),
         ):
             # The later arguments rank, test, count or cut; the first comes back.
