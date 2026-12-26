@@ -523,12 +523,20 @@ class InboxService:
             if "files_waiting" not in entry or "sidecar" not in entry:
                 continue
             sidecar = self.root / str(entry["sidecar"])
-            payload = yaml.safe_load(sidecar.read_text())
-            payload["layout_key"] = entry["layout_key"]
-            payload["files_waiting"] = entry["files_waiting"]
-            if question := files_waiting_sentence(entry["files_waiting"]):
-                payload["question"] = question
-            sidecar.write_text(yaml.safe_dump(payload, sort_keys=False))
+            try:
+                payload = yaml.safe_load(sidecar.read_text())
+                payload["layout_key"] = entry["layout_key"]
+                payload["files_waiting"] = entry["files_waiting"]
+                if question := files_waiting_sentence(entry["files_waiting"]):
+                    payload["question"] = question
+                sidecar.write_text(yaml.safe_dump(payload, sort_keys=False))
+            except (OSError, yaml.YAMLError) as e:
+                # The files have already moved; the drain must still report them.
+                # Type only: a YAML error message quotes the file.
+                logger.warning(
+                    f"Could not record the waiting-file count on a pending "
+                    f"sidecar: {type(e).__name__}"
+                )
 
     def _sync_one(
         self,

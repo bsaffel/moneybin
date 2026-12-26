@@ -975,3 +975,46 @@ def test_inbox_drain_asks_one_sign_question_without_accept(
     assert "3 files are waiting on this same question" in " ".join(
         result.stdout.split()
     )
+
+
+def test_inbox_drain_keeps_the_title_on_an_ungrouped_sign_question(
+    runner: CliRunner, patch_inbox: MagicMock
+) -> None:
+    patch_inbox.root = Path("/inbox-root")
+    patch_inbox.sync.return_value = InboxSyncResult(pending=_sign_entries(1))
+
+    result = runner.invoke(app, ["import", "inbox"])
+
+    assert "Sign convention needs a decision" in result.stdout
+
+
+def test_inbox_drain_explains_a_sign_path_it_cannot_print(
+    runner: CliRunner, patch_inbox: MagicMock
+) -> None:
+    patch_inbox.root = Path("/inbox-root")
+    entry = _sign_entries(1)[0]
+    entry["moved_to"] = "pending/2026-05/card\x1b[2J.pdf"
+    patch_inbox.sync.return_value = InboxSyncResult(pending=[entry])
+
+    result = runner.invoke(app, ["import", "inbox"])
+
+    text = " ".join(result.stdout.split())
+    assert "Manual recovery required" in text
+    assert "moneybin import files" not in text
+    assert "\x1b" not in result.stdout
+
+
+def test_inbox_drain_same_as_line_cannot_be_split_by_a_filename(
+    runner: CliRunner, patch_inbox: MagicMock
+) -> None:
+    patch_inbox.root = Path("/inbox-root")
+    entries = _sign_entries(2)
+    entries[0]["filename"] = "a\x1b[31m\r\nforged.pdf"
+    patch_inbox.sync.return_value = InboxSyncResult(pending=entries)
+
+    result = runner.invoke(app, ["import", "inbox"])
+
+    assert "Same as aforged.pdf" in " ".join(
+        line for line in result.stdout.splitlines() if "Same as" in line
+    )
+    assert "\x1b" not in result.stdout

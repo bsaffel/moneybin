@@ -103,19 +103,22 @@ def _add_recovery_command(
         parts.append(_copyable_recovery())
         recovery_commands.append(command)
         return
-    parts.append(
-        build_summary(
-            [
-                (
-                    "Recovery",
-                    "The pending path contains terminal control characters, so no "
-                    "shell command was printed. For scripted drains, use moneybin "
-                    "import inbox --output json and preserve pending[].moved_to in "
-                    "tooling that keeps the exact path.",
-                )
-            ],
-            title="Manual recovery required",
-        )
+    parts.append(_manual_recovery())
+
+
+def _manual_recovery() -> object:
+    """Why a path with control characters gets no printed command."""
+    return build_summary(
+        [
+            (
+                "Recovery",
+                "The pending path contains terminal control characters, so no "
+                "shell command was printed. For scripted drains, use moneybin "
+                "import inbox --output json and preserve pending[].moved_to in "
+                "tooling that keeps the exact path.",
+            )
+        ],
+        title="Manual recovery required",
     )
 
 
@@ -165,6 +168,7 @@ def _sync_text_result(
         _sign_recovery_commands,  # pyright: ignore[reportPrivateUsage]  # one sign rendering per surface
         format_account_candidate,
     )
+    from moneybin.cli.utils import terminal_safe_line
     from moneybin.services.import_confirmation import (
         files_waiting_sentence,
         group_sign_questions,
@@ -284,7 +288,12 @@ def _sync_text_result(
             if (group := sign_groups.get(index)) is None:
                 parts.append(
                     build_summary(
-                        [("Question", f"Same as {first_asking[index]}")],
+                        [
+                            (
+                                "Question",
+                                f"Same as {terminal_safe_line(first_asking[index])}",
+                            )
+                        ],
                         title="Sign convention needs a decision",
                     )
                 )
@@ -293,10 +302,13 @@ def _sync_text_result(
             path = str(inbox_root / str(item.get("moved_to") or f"inbox/{moved_to}"))
             prior = item.get("sign_prior_convention")
             proposed = item.get("sign_convention")
-            question = files_waiting_sentence(len(group))
+            # A title renders only above at least one pair.
+            question = files_waiting_sentence(len(group)) or (
+                "Which sign convention does this statement use?"
+            )
             parts.append(
                 build_summary(
-                    [("Question", question)] if question else [],
+                    [("Question", question)],
                     title="Sign convention needs a decision",
                 )
             )
@@ -311,6 +323,8 @@ def _sync_text_result(
                         prior_sign=prior if isinstance(prior, str) else None,
                     )
                 )
+            else:
+                parts.append(_manual_recovery())
         elif reason == "header_position_ambiguous":
             raw_rows: Any = item.get("header_position_ambiguous_rows")
             rows: list[dict[str, str]] = (

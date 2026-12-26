@@ -46,6 +46,7 @@ from moneybin.cli.utils import (
     generated_cli_command,
     get_terminal_policy,
     handle_cli_errors,
+    terminal_safe_line,
     warn_refresh_steps,
     warn_transfers_retired,
 )
@@ -1174,7 +1175,8 @@ def _batch_sign_questions(
         path = str(files_list[group[0]]["path"])
         payload = cast("dict[str, Any]", payloads[group[0]])
         count = files_waiting_sentence(len(group))
-        question = f"{count} {path} needs a sign decision.".strip()
+        # Echoed without a renderer, so the filename is sanitized here.
+        question = f"{count} {terminal_safe_line(path)} needs a sign decision.".strip()
         commands = (
             _sign_recovery_commands(
                 path,
@@ -1705,6 +1707,8 @@ def _sign_recovery_commands(
     both conventions and what each does.
     """
     if channel == "tabular":
+        # `import confirm` is a usage error without --accept or --mapping.
+        request = replace(request, confirm=request.confirm or not request.overrides)
         approve = replace(request, human_sign_confirmation=True, sign=None)
         approve_command = generated_cli_command(
             *approve.confirm_command_args(file_path_str)

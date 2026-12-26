@@ -418,7 +418,10 @@ def files_waiting_sentence(count: object) -> str:
     """The count a grouped question states; empty for a file asking alone."""
     if not isinstance(count, int) or count < 2:
         return ""
-    return f"{count} files are waiting on this same question (same statement layout)."
+    return (
+        f"{count} files are waiting on this same question (same statement layout). "
+        "Answering loads only the file the command names."
+    )
 
 
 def confirmation_payload_dict(outcome: ConfirmationRequired) -> dict[str, object]:

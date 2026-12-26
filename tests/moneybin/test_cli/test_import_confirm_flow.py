@@ -23,6 +23,7 @@ import typer
 from typer.testing import CliRunner
 
 from moneybin.cli.commands.import_cmd import app
+from moneybin.cli.commands.import_inbox import app as import_inbox_app
 from moneybin.cli.utils import get_terminal_policy
 from moneybin.database import Database
 from moneybin.extractors.confidence import Confidence
@@ -47,6 +48,7 @@ from moneybin.services.import_service import (
     ImportResult,
     PerFileResult,
 )
+from moneybin.services.inbox_service import InboxSyncResult
 from moneybin.services.ledger_overlap import LedgerOverlap
 from tests.import_helpers import sent_options
 
@@ -4891,6 +4893,148 @@ class TestImportConfirmCommand:
             else:
                 assert call_kwargs["human_sign_confirmation"] is False
             mock_import_file.reset_mock()
+
+    @staticmethod
+    def _run_printed_confirms(text: str, mock_import_file: MagicMock) -> None:
+        """Run each printed ``import confirm`` command through the real parser."""
+        commands = [
+            line[line.index("moneybin import confirm") :]
+            for line in text.splitlines()
+            if "moneybin import confirm" in line
+        ]
+        assert len(commands) == 2
+        for command, confirm_sign, sign in zip(
+            commands, (True, False), (None, "negative_is_expense"), strict=True
+        ):
+            result = runner.invoke(app, shlex.split(command)[2:])
+
+            assert result.exit_code == 0, result.output
+            call_kwargs = sent_options(mock_import_file.call_args)
+            assert call_kwargs["confirm"] is True
+            assert call_kwargs["human_sign_confirmation"] is confirm_sign
+            assert call_kwargs.get("sign") == sign
+            mock_import_file.reset_mock()
+
+    def test_batch_tabular_sign_commands_are_accepted_by_the_parser(
+        self,
+        mock_db: MagicMock,
+        mock_import_file: MagicMock,
+        mocker: Any,
+        tmp_path: Path,
+    ) -> None:
+        """The batch's printed tabular sign commands are not usage errors."""
+        paths = [tmp_path / "card-a.csv", tmp_path / "card-b.csv"]
+        for path in paths:
+            path.write_text("Date,Amount,Memo\n2025-01-01,50.00,Coffee\n")
+        mocker.patch(
+            "moneybin.services.import_service.ImportService.import_files",
+            return_value=BatchImportResult(
+                per_file=[
+                    PerFileResult(
+                        path=str(paths[0]),
+                        status="confirmation_required",
+                        source_type=None,
+                        confirmation_payload={
+                            "channel": "tabular",
+                            "reason": "sign_convention",
+                            "sign_convention": "negative_is_income",
+                            "sign_prior_convention": None,
+                        },
+                    )
+                ],
+                transforms_applied=False,
+                transforms_duration_seconds=None,
+            ),
+        )
+
+        batch = runner.invoke(app, ["files", *map(str, paths)])
+
+        self._run_printed_confirms(batch.stdout, mock_import_file)
+
+    def test_inbox_tabular_sign_commands_are_accepted_by_the_parser(
+        self,
+        mock_db: MagicMock,
+        mock_import_file: MagicMock,
+        mocker: Any,
+        tmp_path: Path,
+    ) -> None:
+        """The drain's printed tabular sign commands are not usage errors."""
+        pending = tmp_path / "pending" / "card.csv"
+        pending.parent.mkdir()
+        pending.write_text("Date,Amount,Memo\n2025-01-01,50.00,Coffee\n")
+        service = MagicMock()
+        service.root = tmp_path
+        service.sync.return_value = InboxSyncResult(
+            pending=[
+                {
+                    "filename": "card.csv",
+                    "channel": "tabular",
+                    "tier": "high",
+                    "reason": "sign_convention",
+                    "moved_to": "pending/card.csv",
+                    "sign_convention": "negative_is_income",
+                    "sign_prior_convention": None,
+                }
+            ]
+        )
+        mocker.patch(
+            "moneybin.cli.commands.import_inbox.InboxService",
+            MagicMock(return_value=service),
+        )
+        mocker.patch("moneybin.config.get_settings", return_value=MagicMock())
+
+        drain = runner.invoke(import_inbox_app, [])
+
+        self._run_printed_confirms(drain.stdout, mock_import_file)
+
+    def test_batch_sign_question_never_writes_control_characters(
+        self, mock_db: MagicMock, mocker: Any, tmp_path: Path
+    ) -> None:
+        """A hostile filename cannot drive the terminal or forge a command line."""
+        hostile = str(tmp_path / "a\x1b]0;x\x07\x1b[2J\x9b\r\nmoneybin forged.pdf")
+        mocker.patch(
+            "moneybin.services.import_service.ImportService.import_files",
+            return_value=BatchImportResult(
+                per_file=[
+                    PerFileResult(
+                        path=hostile,
+                        status="confirmation_required",
+                        source_type=None,
+                        confirmation_payload={
+                            "channel": "pdf",
+                            "reason": "sign_convention",
+                            "sign_convention": "negative_is_income",
+                            "sign_prior_convention": None,
+                        },
+                    )
+                ],
+                transforms_applied=False,
+                transforms_duration_seconds=None,
+            ),
+        )
+        from moneybin.cli.commands.import_cmd import (
+            _batch_sign_questions,  # type: ignore[reportPrivateUsage]  # the raw echo's source
+        )
+
+        ((question, commands),) = _batch_sign_questions(
+            [
+                {
+                    "path": hostile,
+                    "confirmation_payload": {
+                        "channel": "pdf",
+                        "reason": "sign_convention",
+                    },
+                }
+            ],
+            ImportRequest(),
+        )
+        assert question.isprintable()
+        assert commands == []
+
+        result = runner.invoke(app, ["files", hostile, hostile])
+
+        assert question in result.stdout.splitlines()
+        assert "\x1b" not in result.stdout
 
     def test_confirm_sign_and_explicit_sign_are_mutually_exclusive(
         self,

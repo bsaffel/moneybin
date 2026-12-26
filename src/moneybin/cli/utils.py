@@ -51,6 +51,11 @@ def terminal_safe_text(value: object) -> str:
     return _TERMINAL_CONTROL.sub("", _TERMINAL_ESCAPE.sub("", str(value)))
 
 
+def terminal_safe_line(value: object) -> str:
+    """``terminal_safe_text`` for one line: nothing in it can start a new one."""
+    return "".join(c for c in terminal_safe_text(value) if c.isprintable())
+
+
 def format_cli_failure(message: object, *, policy: TerminalPolicy | None = None) -> str:
     """Prefix a terminal-safe error with the active policy's failure marker."""
     terminal = policy or get_terminal_policy()

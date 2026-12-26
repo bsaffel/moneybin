@@ -2499,8 +2499,31 @@ def test_pending_sidecars_state_how_many_files_wait_on_the_question(
     assert grouped["files_waiting"] == 35
     assert grouped["layout_key"] == "layout-a"
     assert grouped["question"] == (
-        "35 files are waiting on this same question (same statement layout)."
+        "35 files are waiting on this same question (same statement layout). "
+        "Answering loads only the file the command names."
     )
     alone = yaml.safe_load((pending_dir / "other-sign.pdf.pending.yml").read_text())
     assert alone["files_waiting"] == 1
     assert "question" not in alone
+
+
+def test_an_unreadable_sidecar_does_not_abort_the_file_count(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The files have already moved, so one bad sidecar must not stop the drain."""
+    import yaml
+
+    svc = InboxService(db=MagicMock(spec=Database), settings=_make_settings(tmp_path))
+    svc.ensure_layout()
+    (svc.root / "bad.yml").write_text("actions: [unclosed\n")
+    (svc.root / "good.yml").write_text("reason: sign_convention\n")
+    pending: list[dict[str, object]] = [
+        {"reason": "sign_convention", "layout_key": "a", "sidecar": name}
+        for name in ("missing.yml", "bad.yml", "good.yml")
+    ]
+
+    svc._record_files_waiting(pending)  # pyright: ignore[reportPrivateUsage]  # the sidecar rewrite alone
+
+    assert yaml.safe_load((svc.root / "good.yml").read_text())["files_waiting"] == 3
+    assert caplog.text.count("Could not record the waiting-file count") == 2
+    assert "unclosed" not in caplog.text
