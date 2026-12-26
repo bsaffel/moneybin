@@ -156,6 +156,14 @@ def compute_fingerprint(doc: PdfDocument) -> dict[str, Any]:
     }
 
 
+def is_saveable_layout(doc: PdfDocument, fp: dict[str, Any]) -> bool:
+    """False when *fp* could match another issuer's layout, so it is not saved."""
+    from moneybin.extractors.pdf.auto_derive import prints_transaction_headers
+
+    # Not fp["headers"]: that can hold another table's or synthesized headers.
+    return fp["issuer"] != "unknown" or prints_transaction_headers(doc)
+
+
 def match_format(fp: dict[str, Any], repo: PdfFormatsRepo) -> PdfFormat | None:
     """Look up a saved format by fingerprint; return None on miss."""
     return repo.get_by_fingerprint(fp)

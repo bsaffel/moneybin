@@ -60,7 +60,11 @@ from moneybin.extractors.account_identity import (
 from moneybin.extractors.confidence import Confidence
 from moneybin.extractors.institution_resolution import resolve_institution_tabular
 from moneybin.extractors.pdf.confidence import sign_row_counts, sign_sample_rows
-from moneybin.extractors.pdf.fingerprint import file_alias, pdf_format_name
+from moneybin.extractors.pdf.fingerprint import (
+    file_alias,
+    is_saveable_layout,
+    pdf_format_name,
+)
 from moneybin.extractors.pdf.identity import (
     PdfAccountIdentity,
     derive_pdf_source_account,
@@ -500,8 +504,9 @@ class ImportResult:
     name an account the user can never find."""
     pdf_format_name: str | None = None
     """Name a PDF recipe was actually persisted under, or None if not saved
-    (save_format off, or save_new skipped/failed). Set only on a confirmed
-    save_new so apply_pdf_bridge_response never claims a save that didn't land."""
+    (save_format off, unsaveable layout, or save_new skipped/failed). Set only on a
+    confirmed save_new so apply_pdf_bridge_response never claims a save that didn't
+    land."""
     field_mapping: dict[str, str] | None = None
     """Authoritative destination → source column mapping the load used.
 
@@ -5756,7 +5761,8 @@ class ImportService:
           routing reason, and the egress metric records ``invalid``.
         - **Persist the recipe, load the re-executed rows.** On pass, save the
           recipe to ``app.pdf_formats`` (first contact → ``save_new``; audited,
-          Invariant 10) unless ``save_format=False``, then load the re-executed
+          Invariant 10) unless ``save_format=False`` or the layout is not
+          saveable (``is_saveable_layout``), then load the re-executed
           rows to ``raw.tabular_transactions`` (``source_type='pdf'``) with a
           reversible ``app.import_log`` row (Req 17).
         - **Verify expectation vs actual.** If the agent's row count differs
@@ -6007,7 +6013,8 @@ class ImportService:
             )
 
         # Report the name _import_pdf_transactions actually persisted (set only
-        # on a confirmed save_new). None when save_format is off, when save_new
+        # on a confirmed save_new). None when save_format is off, when the layout
+        # is unsaveable (is_saveable_layout), when save_new
         # skipped a pre-existing fingerprint (the replay-failure bridge case —
         # stale recipe untouched until #40's bump_version), or when the save
         # failed for any other reason — so the result never claims a save that
@@ -7408,6 +7415,7 @@ class ImportService:
         # with apply_pdf_bridge_response via pdf_format_name so the two paths
         # can never drift on the naming scheme — see that helper.
         first_contact_format_name = pdf_format_name(fp)
+        saveable_layout = is_saveable_layout(doc, fp)
 
         # Backfill format columns on app.import_log now that routing has
         # decided. Tabular knows its format before begin_import; PDFs only
@@ -7417,7 +7425,7 @@ class ImportService:
         if decision.matched_format_name is not None:
             resolved_format_name: str | None = decision.matched_format_name
             pdf_format_source = "saved"
-        elif save_format:
+        elif save_format and saveable_layout:
             resolved_format_name = first_contact_format_name
             pdf_format_source = "detected"
         else:
@@ -7482,6 +7490,11 @@ class ImportService:
                 f"PDF first-contact recipe save suppressed by save_format=False "
                 f"(import_id={import_id[:8]}...) — layout will be re-derived "
                 f"on every future import of this format"
+            )
+        elif not saveable_layout:
+            logger.info(
+                f"PDF recipe not saved: unknown issuer and no "
+                f"transaction headers (import_id={import_id[:8]}...)"
             )
         else:
             # First-contact auto-derive: persist the recipe under the
