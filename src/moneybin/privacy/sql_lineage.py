@@ -1481,8 +1481,10 @@ def _combined_source(candidates: Sequence[ProjectionSource]) -> ProjectionSource
     )
 
 
-# Arithmetic returns a number its operands only fed: ``100.0 * n / total``.
+# Arithmetic and comparison return a result their operands only fed:
+# ``100.0 * n / total``, ``COUNT(*) >= 1000``.
 _ARITHMETIC_NODES: tuple[type[exp.Expr], ...] = (
+    exp.Predicate,
     exp.Add,
     exp.Sub,
     exp.Mul,
@@ -1497,7 +1499,7 @@ _IDENTIFIER_DIGITS = 4
 
 
 def _under_arithmetic(node: exp.Expr, inner: exp.Expr) -> bool:
-    """True if arithmetic within ``inner`` consumes ``node``."""
+    """True if arithmetic or a comparison within ``inner`` consumes ``node``."""
     parent = node.parent
     while parent is not None:
         if isinstance(parent, _ARITHMETIC_NODES):
@@ -1591,6 +1593,17 @@ def _values_names(node: exp.Values) -> list[str] | None:
     return names + [f"col{position}" for position in range(len(names), width)]
 
 
+def _cell_typed_only(cell: exp.Expr, *, numbers: bool) -> bool:
+    """True if one ``VALUES`` cell holds typed text and reads no column."""
+    nodes = _value_nodes(cell)
+    if any(isinstance(n, exp.SetOperation) for n in nodes):
+        # Its branches are not followed from here, and one of them can be typed.
+        return True
+    return _states_typed_text(cell, numbers=numbers) and not any(
+        isinstance(n, exp.Column) for n in nodes
+    )
+
+
 def _values_typed_only(node: exp.Values, index: int, *, numbers: bool = True) -> bool:
     """True if some row of ``node`` fills position ``index`` with typed text alone.
 
@@ -1600,12 +1613,7 @@ def _values_typed_only(node: exp.Values, index: int, *, numbers: bool = True) ->
     return any(
         not isinstance(row, exp.Tuple)
         or index >= len(row.expressions)
-        or (
-            _states_typed_text(row.expressions[index], numbers=numbers)
-            and not any(
-                isinstance(n, exp.Column) for n in _value_nodes(row.expressions[index])
-            )
-        )
+        or _cell_typed_only(row.expressions[index], numbers=numbers)
         for row in node.expressions
     )
 
@@ -1682,7 +1690,9 @@ def _typed_and_stored(
             if name.lower() == col.name.lower()
         ]
         if not answers:
-            stored = True
+            # The source is known and the column is not in it: nothing says the
+            # value is stored.
+            typed = True
         for source_typed, source_stored in answers:
             typed = typed or source_typed
             stored = stored or source_stored
@@ -1726,9 +1736,9 @@ def _output_names(node: exp.Expr) -> list[str] | None:
         # Only a name the author wrote. sqlglot derives one for an expression
         # (`CAST($acct AS VARCHAR)` reads as `acct`) that DuckDB does not use.
         return [
-            proj.alias_or_name
-            if isinstance(proj, (exp.Alias, exp.Column)) and proj.alias_or_name
-            else f"?_{position}"
+            proj.alias
+            or (proj.name if isinstance(proj, exp.Column) else "")
+            or f"?_{position}"
             for position, proj in enumerate(node.selects)
         ]
     if not isinstance(node, exp.SetOperation):
@@ -1805,6 +1815,21 @@ def _typed_and_stored_at(
     )
 
 
+def _by_name_over_unnamed(written: exp.Expr) -> bool:
+    """True if a ``BY NAME`` set operation has a projection the author left unnamed.
+
+    DuckDB aligns such a column by a name it derives, which this cannot predict.
+    """
+    for operation in written.find_all(exp.SetOperation):
+        if not operation.args.get("by_name"):
+            continue
+        for side in (operation.left, operation.right):
+            names = _output_names(side)
+            if names is None or any(name.startswith("?_") for name in names):
+                return True
+    return False
+
+
 def typed_only_outputs(
     tree: exp.Expr, snapshot: SchemaSnapshot, *, written: exp.Expr | None = None
 ) -> list[tuple[str, bool]]:
@@ -1834,6 +1859,8 @@ def typed_only_outputs(
         return []
     names = _output_names(tree)
     if root is None or names is None:
+        return []
+    if written is not None and _by_name_over_unnamed(written):
         return []
     as_written = _output_names(written) if written is not None else None
     if as_written is None or len(as_written) != len(names):

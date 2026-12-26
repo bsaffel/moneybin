@@ -129,6 +129,22 @@ _SNAPSHOT = snapshot_from_columns((
             "UNION ALL SELECT 'private' LIMIT 1) AS x",
             [True],
         ),
+        # An aliased scalar subquery keeps its name for the query reading it.
+        (
+            "SELECT s.x FROM (SELECT (SELECT $acct) AS x) AS s",
+            [True],
+        ),
+        # A set operation in a VALUES cell is not followed, so it is withheld.
+        (
+            "SELECT v.x FROM (VALUES "
+            "((SELECT $acct UNION ALL SELECT $acct LIMIT 1))) AS v(x)",
+            [True],
+        ),
+        (
+            "SELECT v.x FROM (VALUES ((SELECT account_id FROM core.dim_accounts "
+            "UNION ALL SELECT $acct LIMIT 1))) AS v(x)",
+            [True],
+        ),
         # A parenthesised left operand is still the first branch.
         (
             "(SELECT account_id AS x FROM core.dim_accounts "
@@ -162,6 +178,10 @@ _SNAPSHOT = snapshot_from_columns((
             [False],
         ),
         ("SELECT 1000.5 AS rate", [False]),
+        (
+            "SELECT COUNT(*) >= 1000 AS reached_minimum FROM core.dim_accounts",
+            [False],
+        ),
         (
             "SELECT (SELECT account_id FROM core.dim_accounts "
             "UNION ALL SELECT routing_number FROM core.dim_accounts LIMIT 1) AS x",
@@ -224,3 +244,14 @@ def test_typed_only_outputs(sql: str, expected: list[bool]) -> None:
     outputs = typed_only_outputs(parse_cached(sql), _SNAPSHOT)
 
     assert [typed for _, typed in outputs] == expected
+
+
+def test_by_name_over_an_unnamed_projection_cannot_be_read() -> None:
+    """DuckDB derives the name BY NAME aligns on, so no column can be cleared."""
+    sql = (
+        "SELECT account_id AS a FROM core.dim_accounts "
+        "UNION ALL BY NAME SELECT CAST($acct AS VARCHAR)"
+    )
+    tree = parse_cached(sql)
+
+    assert typed_only_outputs(tree, _SNAPSHOT, written=tree) == []
