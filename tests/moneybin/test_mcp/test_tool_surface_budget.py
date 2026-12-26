@@ -230,59 +230,6 @@ _CANONICAL_CARRYING_WEIGHT_BYTES = {
     "privacy_consent_set": (1_248, 2_190),
 }
 
-_STANDARD_CALLBACK_NAMES = {
-    "system_status": "system_status",
-    "system_audit": "system_audit",
-    "system_audit_undo": "system_audit_undo",
-    "profile": "profile",
-    "profile_set": "profile_set",
-    "reports": "reports",
-    "accounts": "accounts",
-    "accounts_set": "accounts_set",
-    "accounts_balances": "accounts_balances",
-    "accounts_balance_assert": "accounts_balance_assert",
-    "accounts_links_run": "accounts_links_run",
-    "investments": "investments",
-    "investments_record": "investments_record",
-    "investments_securities_set": "investments_securities_set",
-    "investments_lots_select": "investments_lots_select",
-    "transactions": "transactions",
-    "transactions_create": "transactions_create",
-    "transactions_annotate": "transactions_annotate",
-    "transactions_categorize_assist": "transactions_categorize_assist",
-    "transactions_categorize_commit": "transactions_categorize_commit",
-    "transactions_categorize_run": "transactions_categorize_run",
-    "transactions_categorize_rules": "transactions_categorize_rules",
-    "transactions_categorize_rules_set": ("transactions_categorize_rules_set"),
-    "reviews": "reviews",
-    "reviews_decide": "reviews_decide",
-    "identity_links_decide": "identity_links_decide",
-    "taxonomy": "taxonomy",
-    "taxonomy_set": "taxonomy_set",
-    "import_files": "import_files_coarse",
-    "import_preview": "import_preview_coarse",
-    "import_confirm": "import_confirm_coarse",
-    "import_status": "import_status_coarse",
-    "import_revert": "import_revert_coarse",
-    "import_inbox_sync": "import_inbox_sync_coarse",
-    "import_labels_set": "import_labels_set_coarse",
-    "sync_link": "sync_link",
-    "sync_status": "sync_status",
-    "sync_pull": "sync_pull",
-    "sync_disconnect": "sync_disconnect",
-    "gsheet": "gsheet",
-    "gsheet_connect": "gsheet_connect",
-    "gsheet_pull": "gsheet_pull",
-    "gsheet_disconnect": "gsheet_disconnect",
-    "export_run": "export_run",
-    "exports_set": "exports_set",
-    "privacy": "privacy",
-    "privacy_consent_set": "privacy_consent_set",
-    "refresh_run": "refresh_run",
-    "sql_query": "sql_query",
-    "sql_schema": "sql_schema",
-}
-
 # The declared counts live in `moneybin.mcp.surface` because `mcp install` cites them
 # in its Windsurf warning and cannot afford to boot the server to compute them. This
 # module is what keeps that declaration honest against the live registry — bump it
@@ -528,9 +475,8 @@ async def test_live_tools_preserve_callback_schema_annotation_and_actor_identity
         callback = closure["fn"]
         callbacks.append(callback)
 
-        assert callback.__name__ == _STANDARD_CALLBACK_NAMES[name]
-        actor = closure["privacy_actor"] or callback.__name__
-        assert actor == name
+        # The function name is the audit actor, so it must be the tool name.
+        assert callback.__name__ == name
         assert set(tool.parameters["properties"]) == set(
             inspect.signature(callback).parameters
         )

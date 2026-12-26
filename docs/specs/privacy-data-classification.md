@@ -682,7 +682,7 @@ by its decorator, and its report-derived result supplies the per-call tier.
 |---|---|---|---|
 | `transactions` | `TransactionService.get(limit=100)` | high (static) | ~100-row list |
 | `reports(report_id="core:spending_trend")` | Actual report route with terminal row redaction and audit bypassed only in the test raw path, vs the unchanged protected route | high | transaction-amount aggregates |
-| `accounts(view="list", limit=100)` | Registered `accounts_coarse` route; raw bypasses only the decorator's redaction and audit | dynamic, up to critical | ~4-row list (critical fields masked) |
+| `accounts(view="list", limit=100)` | Registered `accounts` route; raw bypasses only the decorator's redaction and audit | dynamic, up to critical | ~4-row list (critical fields masked) |
 | Budget status (test-only synthetic egress) | `BudgetService.status()` under `@mcp_tool`; setup creates one active `Housing & Utilities` budget through `BudgetService.set_budget()` | high | aggregate + nonempty per-budget rows; no public route is added |
 | `reports(report_id="core:net_worth_currencies")` | Actual report route with terminal row redaction and audit bypassed only in the test raw path, vs the unchanged protected route | high | balance time-series |
 

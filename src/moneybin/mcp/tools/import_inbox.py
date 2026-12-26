@@ -14,6 +14,7 @@ from moneybin.adapters.refresh_adapters import (
 )
 from moneybin.adapters.rematch_report import retired_transfers_action
 from moneybin.database import get_database
+from moneybin.mcp.decorator import mcp_tool
 from moneybin.privacy.payloads.imports import (
     ImportInboxFailedEntry,
     ImportInboxPendingEntry,
@@ -68,15 +69,12 @@ def _tier_of(pending_entry: dict[str, object]) -> str:
     return tier if isinstance(tier, str) else "low"
 
 
+@mcp_tool(read_only=False, idempotent=False, timeout_seconds=180.0)
 def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncPayload]:
     """Drain the active profile's import inbox.
 
-    Args:
-        refresh: When True (default), run the post-load refresh pipeline
-            (matching + SQLMesh apply + categorization) once after all files
-            have been imported. Set to False to defer — useful when chaining
-            several writes before invoking ``refresh_run`` or refresh
-            explicitly.
+    ``refresh=False`` defers the one closing refresh, for a caller chaining
+    several writes before ``refresh_run``.
     """
     from moneybin.config import get_settings
 
@@ -185,6 +183,10 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
             "transactions_categorize_assist for AI-assisted categorization, or "
             "`moneybin transactions categorize export-uncategorized` for the CLI bridge"
         )
+    actions.append(
+        "Use import_status(sections=['inbox', 'imports']) to inspect the "
+        "result and any remaining pending files."
+    )
 
     return build_envelope(
         # The service returns loosely-typed per-file dicts; declaring their shape
@@ -207,7 +209,7 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
             transfers_retired=sync_result.transfers_retired,
             **refresh_steps_fields(sync_result.refresh_steps),
         ),
-        actions=actions,
+        actions=list(dict.fromkeys(actions)),
         # `or None` to omit the key when empty, matching `refresh_envelope`.
         recovery_actions=refresh_step_actions(
             sync_result.refresh_steps,

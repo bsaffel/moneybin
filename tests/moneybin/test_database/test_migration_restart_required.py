@@ -22,7 +22,7 @@ from moneybin.database import Database, get_database, init_db
 from moneybin.errors import classify_user_error
 from moneybin.mcp.server import check_schema_at_boot
 from moneybin.mcp.tools.accounts import accounts
-from moneybin.mcp.tools.import_tools import import_status_coarse
+from moneybin.mcp.tools.import_tools import import_status
 from moneybin.migrations import MigrationRestartRequiredError, short_hash
 from moneybin.orchestration.model_rebuild import rebuild_outdated_models
 from moneybin.secrets import SecretNotFoundError
@@ -319,7 +319,7 @@ async def test_mcp_format_list_reports_restart_instead_of_only_built_ins(
     db_path: Path, ladder: Path
 ) -> None:
     (ladder / _FILENAME).write_text(_WORKS)
-    response = import_status_coarse(sections=["formats"])
+    response = import_status(sections=["formats"])
     error = (await response).to_dict()["error"]
     assert error["code"] == "infra_restart_required"
 

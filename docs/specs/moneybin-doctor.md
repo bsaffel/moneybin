@@ -384,7 +384,7 @@ With `--verbose`, affected IDs appear under each failing line:
 section of the standard system-status contract in `src/moneybin/mcp/tools/system.py`.
 
 ```python
-async def system_status_coarse(
+async def system_status(
     sections: list[Literal["overview", "doctor", "categorization"]] | None = None,
     detail: Literal["summary", "full"] = "summary",
 ) -> ResponseEnvelope:

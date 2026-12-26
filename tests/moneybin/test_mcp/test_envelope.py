@@ -590,7 +590,7 @@ def test_utc_output_matches_dict_json_and_exports(instant: str, expected: str) -
 async def test_utc_audit_import_rows_share_public_wire_contract(mcp_db: object) -> None:
     """Real warehouse rows reach public dict and JSON with identical UTC strings."""
     from moneybin.database import get_database
-    from moneybin.mcp.tools.import_tools import import_status_coarse
+    from moneybin.mcp.tools.import_tools import import_status
     from moneybin.mcp.tools.system import system_audit
     from moneybin.repositories.import_log_repo import ImportLogRepo
     from moneybin.services.audit_service import AuditService
@@ -634,7 +634,7 @@ async def test_utc_audit_import_rows_share_public_wire_contract(mcp_db: object) 
         assert stored.after_value == {"business_date": "2026-10-01"}
 
     audit = await system_audit(view="detail", audit_id=event.audit_id)
-    imports = await import_status_coarse(sections=["imports"])
+    imports = await import_status(sections=["imports"])
     assert audit.error is None
     assert imports.error is None
     for payload in (audit.to_dict(), json.loads(audit.to_json())):

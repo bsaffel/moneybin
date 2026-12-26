@@ -591,7 +591,6 @@ def register_export_tools(mcp: FastMCP) -> None:
         "of that receipt in app.audit_log for later system_audit() recovery — "
         "recording can fail after a successful publish, so treat this response "
         "as the only certain copy; the artifact is permanent — no revert.",
-        privacy_actor="export_run",
     )
     register(
         mcp,
@@ -603,5 +602,4 @@ def register_export_tools(mcp: FastMCP) -> None:
         "Writes app.export_destinations through its audited repository; revert "
         "with system_audit_undo(operation_id=...). Read readiness with "
         "system_status(sections=['exports']).",
-        privacy_actor="exports_set",
     )

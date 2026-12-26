@@ -1,9 +1,7 @@
 """Typed payload dataclasses for the import surface.
 
-Covers: import_files, import_preview, import_status, import_revert,
-import_formats, import_inbox_sync, import_inbox_pending,
-import_labels_set (curation tool migrated from batch 4 stopgap),
-and import_confirm_coarse (registered as ``import_confirm``).
+Covers: import_files, import_preview, import_confirm, import_status,
+import_revert, import_inbox_sync, and import_labels_set.
 
 Each field carries ``Annotated[T, DataClass.X]`` metadata so the Phase 6
 middleware can derive sensitivity via ``derive_tier`` without inspecting

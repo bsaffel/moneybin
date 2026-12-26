@@ -24,9 +24,9 @@ from moneybin import error_codes
 from moneybin.cli.commands.import_cmd import app
 from moneybin.database import get_database
 from moneybin.mcp.tools.import_tools import (
-    import_confirm_coarse,
-    import_files_coarse,
-    import_preview_coarse,
+    import_confirm,
+    import_files,
+    import_preview,
 )
 from moneybin.privacy.disclosure import host_for_recipient_name
 from moneybin.protocol.envelope import ResponseEnvelope
@@ -158,7 +158,7 @@ async def test_mcp_import_preview_is_content_free(
 ) -> None:
     use_mcp_host(monkeypatch, None)
 
-    env = await import_preview_coarse(file_path=str(sweep))
+    env = await import_preview(file_path=str(sweep))
 
     assert json.loads(env.to_json())["data"]["status"] == "ai_assistance_required"
     _assert_sinks_clean(
@@ -180,7 +180,7 @@ async def test_mcp_import_preview_deterministic_fingerprint_is_redacted(
     use_mcp_host(monkeypatch, None)
     deterministic = write_canary_deterministic_pdf(tmp_path)
 
-    env = await import_preview_coarse(file_path=str(deterministic))
+    env = await import_preview(file_path=str(deterministic))
 
     data = json.loads(env.to_json())["data"]
     assert data.get("fingerprint"), data  # deterministic path reached a fingerprint
@@ -205,7 +205,7 @@ async def test_mcp_declined_elicitation_is_content_free(
     elicit = AsyncMock(return_value=DeclinedElicitation())
     use_mcp_host(monkeypatch, mcp_host_ctx(elicit=elicit), elicits=True)
 
-    env = await import_preview_coarse(file_path=str(sweep))
+    env = await import_preview(file_path=str(sweep))
 
     _assert_sinks_clean(
         _envelope_text(env),
@@ -224,7 +224,7 @@ async def test_mcp_import_files_single_is_content_free(
 ) -> None:
     use_mcp_host(monkeypatch, None)
 
-    env = await import_files_coarse(paths=[str(sweep)], refresh=False)
+    env = await import_files(paths=[str(sweep)], refresh=False)
 
     _assert_sinks_clean(
         _envelope_text(env),
@@ -245,7 +245,7 @@ async def test_mcp_import_files_batch_is_content_free(
     twin = tmp_path / "canary_statement_copy.pdf"
     shutil.copy(sweep, twin)
 
-    env = await import_files_coarse(paths=[str(sweep), str(twin)], refresh=False)
+    env = await import_files(paths=[str(sweep), str(twin)], refresh=False)
 
     _assert_sinks_clean(
         _envelope_text(env),
@@ -264,12 +264,12 @@ async def test_mcp_recipe_replay_failure_is_content_free(
 ) -> None:
     """A saved recipe that no longer reconciles escalates without leaking content."""
     use_mcp_host(monkeypatch, None)
-    first = await import_preview_coarse(file_path=str(sweep))
-    released = await import_preview_coarse(
+    first = await import_preview(file_path=str(sweep))
+    released = await import_preview(
         file_path=str(sweep), confirmation_token=_relay_token(first)
     )
     preview_id = json.loads(released.to_json())["data"]["preview_id"]
-    confirmed = await import_confirm_coarse(
+    confirmed = await import_confirm(
         preview_id=preview_id,
         bridge_response={"recipe": CANARY_RECIPE, "rows": CANARY_ROWS},
         account_bindings={"@0": "new"},
@@ -279,7 +279,7 @@ async def test_mcp_recipe_replay_failure_is_content_free(
     audit_before = len(_audit_rows())
     changed = write_canary_replay_failure_pdf(tmp_path)
 
-    env = await import_preview_coarse(file_path=str(changed))
+    env = await import_preview(file_path=str(changed))
 
     data = json.loads(env.to_json())["data"]
     assert data["status"] == "ai_assistance_required", data
@@ -405,9 +405,9 @@ async def test_mcp_post_consent_release_is_redacted(
     verbose_file_logging: Path,
 ) -> None:
     use_mcp_host(monkeypatch, None)
-    first = await import_preview_coarse(file_path=str(sweep))
+    first = await import_preview(file_path=str(sweep))
 
-    released = await import_preview_coarse(
+    released = await import_preview(
         file_path=str(sweep), confirmation_token=_relay_token(first)
     )
 

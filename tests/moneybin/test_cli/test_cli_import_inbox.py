@@ -848,7 +848,7 @@ def _outcome_drain() -> InboxSyncResult:
     )
 
 
-def test_cli_json_and_mcp_report_the_same_outcomes(
+async def test_cli_json_and_mcp_report_the_same_outcomes(
     runner: CliRunner, patch_inbox: MagicMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from moneybin.mcp.tools import import_inbox as mcp_tool
@@ -858,10 +858,11 @@ def test_cli_json_and_mcp_report_the_same_outcomes(
     monkeypatch.setattr(mcp_tool, "get_database", _fake_get_database)
     settings = MagicMock()
     settings.categorization.assist_offer_threshold = 10
+    settings.mcp.tool_timeout_seconds = 30.0
     monkeypatch.setattr("moneybin.config.get_settings", lambda: settings)
 
     cli = json.loads(runner.invoke(app, ["import", "inbox", "--output", "json"]).stdout)
-    mcp = json.loads(mcp_tool.import_inbox_sync().to_json())
+    mcp = json.loads((await mcp_tool.import_inbox_sync()).to_json())
 
     for bucket in ("processed", "failed", "pending"):
         assert cli["data"][bucket] == mcp["data"][bucket], bucket

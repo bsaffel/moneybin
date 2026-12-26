@@ -216,8 +216,8 @@ def _embedded_envelopes(
     monkeypatch.setattr(import_inbox, "_uncategorized_count", lambda: 0)
     return [
         asyncio.run(sync.sync_pull()),
-        import_tools.import_files(["a.csv", "b.csv"]),
-        import_inbox.import_inbox_sync(),
+        asyncio.run(import_tools.import_files(["a.csv", "b.csv"])),
+        asyncio.run(import_inbox.import_inbox_sync()),
     ]
 
 
@@ -569,7 +569,7 @@ def test_actual_single_file_import_preserves_blocked_planner_stage(
         monkeypatch.setattr(import_tools, "get_database", database_context)
         monkeypatch.setattr(import_tools, "_validate_file_path", validated_path)
         monkeypatch.setattr("moneybin.orchestration.refresh.refresh", scoped_refresh)
-        envelope = import_tools.import_files([str(source)]).to_dict()
+        envelope = asyncio.run(import_tools.import_files([str(source)])).to_dict()
     assert envelope["data"]["imported_count"] == 1
     assert envelope["data"]["files"][0]["import_id"] == "import-test"
     assert envelope["data"].get("transforms_error") is None
