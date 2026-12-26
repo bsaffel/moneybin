@@ -281,6 +281,12 @@ _SNAPSHOT = snapshot_from_columns((
             "SELECT COUNT(COLUMNS('account_id')) || $acct AS x FROM core.dim_accounts",
             [True],
         ),
+        # A REPLACE inside COLUMNS supplies the value it returns.
+        (
+            "SELECT COLUMNS(* REPLACE ('private' AS account_id)) "
+            "FROM core.dim_accounts",
+            [True],
+        ),
         # COLUMNS over a source that is not a table could match typed text.
         ("WITH t AS (SELECT $acct AS p) SELECT COLUMNS('p') FROM t", [True]),
         (

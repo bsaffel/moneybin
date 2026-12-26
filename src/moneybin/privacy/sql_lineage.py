@@ -1800,6 +1800,14 @@ def _typed_and_stored(
             return True, False
         beside = inner.copy()
         for opaque in list(beside.find_all(exp.Columns)):
+            pattern = opaque.this
+            if not (
+                isinstance(pattern, exp.Literal)
+                or (isinstance(pattern, exp.Star) and not pattern.args.get("replace"))
+            ):
+                # Anything but a name pattern or a bare star can supply values,
+                # as `* REPLACE ('x' AS col)` does.
+                return True, False
             if opaque is beside:
                 return False, True
             # Its own pattern argument is not typed text it returns.
