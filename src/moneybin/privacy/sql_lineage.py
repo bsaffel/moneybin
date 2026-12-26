@@ -1570,6 +1570,11 @@ def _value_nodes(inner: exp.Expr) -> list[exp.Expr]:
             stack.append(node.this)
             if node.args.get("replacement") is not None:
                 stack.append(cast(exp.Expr, node.args["replacement"]))
+        elif isinstance(node, exp.Pad):
+            # The width cuts or fills; the text and its padding come back.
+            stack.append(node.this)
+            if node.args.get("fill_pattern") is not None:
+                stack.append(cast(exp.Expr, node.args["fill_pattern"]))
         elif isinstance(node, (exp.Lead, exp.Lag)):
             # The offset picks a row; the value and the default come back.
             stack.append(node.this)
@@ -1879,12 +1884,21 @@ def _typed_and_stored(
             stored = stored or source_stored
     if typed and any(
         isinstance(
-            node, (exp.Unnest, exp.Explode, exp.StructExtract, exp.Bracket, exp.Dot)
+            node,
+            (
+                exp.Unnest,
+                exp.Explode,
+                exp.StructExtract,
+                exp.Bracket,
+                exp.Dot,
+                exp.Lambda,
+            ),
         )
         for node in _value_nodes(inner)
     ):
         # A list spread over rows, or one field or element picked out of a
-        # written value: the typed part can come back alone.
+        # written value, or a lambda that may ignore its input: the typed part
+        # can come back alone.
         return True, False
     return typed, stored
 
