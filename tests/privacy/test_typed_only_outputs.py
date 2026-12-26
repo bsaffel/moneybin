@@ -209,6 +209,20 @@ _SNAPSHOT = snapshot_from_columns((
             [True],
         ),
         ("SELECT FORMAT('private', account_id) AS x FROM core.dim_accounts", [True]),
+        # A field that prints none of its argument leaves the string alone.
+        (
+            "SELECT PRINTF('private%.0s', account_id) AS x FROM core.dim_accounts",
+            [True],
+        ),
+        (
+            "SELECT FORMAT('private{:.0}', account_id) AS x FROM core.dim_accounts",
+            [True],
+        ),
+        (
+            "SELECT ARRAY_INTERSECT([$acct, account_id], [$acct]) AS x "
+            "FROM core.dim_accounts",
+            [True],
+        ),
         # Each function has its own field grammar.
         (
             "SELECT FORMAT('private 5% x', account_id) AS x FROM core.dim_accounts",
@@ -257,6 +271,10 @@ _SNAPSHOT = snapshot_from_columns((
             [True],
         ),
         ("SELECT CONCAT_WS(account_id, $acct) AS x FROM core.dim_accounts", [True]),
+        (
+            "SELECT ARRAY_TO_STRING([$acct], account_id) AS x FROM core.dim_accounts",
+            [True],
+        ),
         (
             "SELECT CONCAT_WS($acct, (*COLUMNS('account_id|routing_number'))) AS x "
             "FROM core.dim_accounts",
@@ -422,6 +440,10 @@ _SNAPSHOT = snapshot_from_columns((
             [False],
         ),
         ("SELECT 1000.5 AS rate", [False]),
+        (
+            "SELECT FORMAT('{:.2f}', routing_number) AS x FROM core.dim_accounts",
+            [False],
+        ),
         (
             "SELECT PRINTF('%s / %s', account_id, routing_number) AS x FROM core.dim_accounts",
             [False],

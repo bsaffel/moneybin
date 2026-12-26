@@ -1796,20 +1796,39 @@ def _reads_generated_source(col: exp.Column, scope: Scope | None) -> bool:
 
 
 _FORMAT_FUNCTIONS = ("printf", "format")
-_FORMAT_FIELD = re.compile(r"\{[^{}]*\}")
-_PRINTF_CONVERSION = re.compile(r"%[-+ #0-9.*$]*[a-zA-Z]")
+# The field shapes known to print their whole argument. Anything else, such as
+# a zero or dynamic precision, may print none of it.
+_FORMAT_FIELD = re.compile(r"\{\d*(:,?(\.\d+f)?)?\}")
+_PRINTF_CONVERSION = re.compile(r"%(\d+\$)?(s|d|\.\d+f)")
+
+
+def _prints_every_field(text: str, *, printf: bool) -> bool:
+    """True if ``text`` has a field and every field prints its whole argument."""
+    if printf:
+        text, pattern, marks = text.replace("%%", ""), _PRINTF_CONVERSION, "%"
+    else:
+        text = text.replace("{{", "").replace("}}", "")
+        pattern, marks = _FORMAT_FIELD, "{}"
+    rest, fields = pattern.subn("", text)
+    return fields > 0 and not any(mark in rest for mark in marks)
+
 
 # Modelled functions that return some of a list's elements, not all of them.
 _ELEMENT_PICKERS: tuple[type[exp.Expr], ...] = tuple(
     cast("type[exp.Expr]", getattr(exp, name))
     for name in (
         "ArrayAny",
+        "ArrayExcept",
         "ArrayFilter",
         "ArrayFirst",
+        "ArrayIntersect",
         "ArrayLast",
         "ArrayMax",
         "ArrayMin",
+        "ArrayRemove",
         "ArraySlice",
+        # Joins by a separator a single element never uses.
+        "ArrayToString",
     )
     if hasattr(exp, name)
 )
@@ -1848,14 +1867,11 @@ def _formats_typed_argument(
         return False
     if not (isinstance(template, exp.Literal) and template.is_string) or not arguments:
         return True
-    text = template.name
-    field = (
-        _PRINTF_CONVERSION.search(text.replace("%%", ""))
-        if printf
-        else _FORMAT_FIELD.search(text.replace("{{", "").replace("}}", ""))
-    )
-    if field is None or (node is not inner and _under(node, inner, (exp.Select,))):
-        # No field, or a nested query whose scope this does not have.
+    if not _prints_every_field(template.name, printf=printf) or (
+        node is not inner and _under(node, inner, (exp.Select,))
+    ):
+        # A field that may print nothing, or a nested query whose scope this
+        # does not have.
         return True
     return any(
         typed or not stored
