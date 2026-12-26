@@ -1952,10 +1952,16 @@ def _formats_typed_argument(
         # A field that may print nothing, or a nested query whose scope this
         # does not have.
         return True
+    # Words in the string beside a count alone would be typed text on its own.
+    wordless = _says_nothing(node) is not None
     for argument in arguments:
         typed, stored = _typed_and_stored(argument, scope, ctx)
         # A count stores nothing and is no constant either: it is an answer.
-        if typed or not (stored or argument.find(exp.Count) is not None):
+        # Only when it is the whole argument; one beneath a constant is not.
+        whole = argument
+        while isinstance(whole, (exp.Paren, exp.Cast)):
+            whole = whole.this
+        if typed or not (stored or (wordless and _is_count(whole))):
             return True
     return False
 
@@ -2061,6 +2067,12 @@ def _typed_and_stored(
         for source_typed, source_stored in answers:
             typed = typed or source_typed
             stored = stored or source_stored
+    if any(
+        _formats_typed_argument(node, inner, scope, ctx) for node in _value_nodes(inner)
+    ):
+        # A format string may use one argument and not another, so a constant
+        # or typed argument can be all that comes back.
+        return True, False
     if typed and any(
         isinstance(
             node,
@@ -2078,13 +2090,11 @@ def _typed_and_stored(
         )
         or isinstance(node, _ELEMENT_PICKERS)
         or _formats_no_date_part(node)
-        or _formats_typed_argument(node, inner, scope, ctx)
         or _is_unmodelled_function(node)
         for node in _value_nodes(inner)
     ):
         # A list spread over rows, or one field or element picked out of a
-        # written value, or a lambda that may ignore its input, or a format
-        # string that may use one argument and not another, or a function
+        # written value, or a lambda that may ignore its input, or a function
         # the parser does not model: the typed part can come back alone.
         return True, False
     return typed, stored

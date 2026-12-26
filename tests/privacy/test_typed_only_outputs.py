@@ -249,6 +249,21 @@ _SNAPSHOT = snapshot_from_columns((
             "FROM core.dim_accounts",
             [True],
         ),
+        # A count beneath a constant does not make the constant an answer.
+        (
+            "SELECT FORMAT('{}', CASE WHEN COUNT(*) > 0 THEN 6789 END) AS x "
+            "FROM core.dim_accounts",
+            [True],
+        ),
+        (
+            "SELECT FORMAT('{}', COUNT(*) * 0 + 123456789) AS x FROM core.dim_accounts",
+            [True],
+        ),
+        (
+            "SELECT FORMAT('private {0}', COUNT(*), MAX(account_id)) AS x "
+            "FROM core.dim_accounts",
+            [True],
+        ),
         # Words beside the field are still typed text.
         ("SELECT FORMAT('private {}', COUNT(*)) AS n FROM core.dim_accounts", [True]),
         # Each function has its own field grammar.
