@@ -210,6 +210,11 @@ _SNAPSHOT = snapshot_from_columns((
         ),
         ("SELECT FORMAT('private', account_id) AS x FROM core.dim_accounts", [True]),
         (
+            "SELECT FORMAT('{1}', account_id, t.p) AS x FROM core.dim_accounts "
+            "CROSS JOIN (SELECT 'private' AS p) AS t",
+            [True],
+        ),
+        (
             "SELECT STRING_SPLIT_REGEX('private', account_id) AS x "
             "FROM core.dim_accounts",
             [True],
