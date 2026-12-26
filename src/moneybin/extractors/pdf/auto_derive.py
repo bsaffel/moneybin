@@ -1097,6 +1097,19 @@ def transaction_headers(doc: PdfDocument) -> list[str] | None:
     return None
 
 
+def prints_transaction_headers(doc: PdfDocument) -> bool:
+    """True when the headers the fingerprint uses are printed in the document."""
+    headers = transaction_headers(doc)
+    if headers is None:
+        return False
+    # Not row counts: stray lines can leave a shape table bigger than the named one.
+    return any(t.header == headers for t in doc.tables) or any(
+        _re.split(_ROW_SPLIT, line.strip()) == headers
+        for line in doc.text_lines
+        if line.strip()
+    )
+
+
 # ---------------------------------------------------------------------------
 # Sign convention
 # ---------------------------------------------------------------------------

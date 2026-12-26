@@ -493,6 +493,68 @@ def test_pdf_first_contact_routes_to_transactions_and_saves_format(
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize(
+    ("headers_visible", "side_box", "sub_header"),
+    [
+        (True, False, False),
+        (False, False, False),
+        (False, True, False),
+        (True, False, True),
+    ],
+)
+def test_pdf_first_contact_saves_unknown_issuer_only_with_headers(
+    db: Database,
+    tmp_path: Path,
+    headers_visible: bool,
+    side_box: bool,
+    sub_header: bool,
+) -> None:
+    """Direct path: an unknown issuer with no headers loads but saves nothing."""
+    text_lines = [
+        line.replace("Chase", "Example Credit Union") for line in _standard_text_lines()
+    ]
+    if not headers_visible:
+        # A wrapped column header: the only headers are synthesized from row shape.
+        at = text_lines.index(_ROW_REGION_START)
+        text_lines[at : at + 1] = [
+            "Date of",
+            "Transaction          Merchant Name or Description $ Amount",
+        ]
+    tables = [_standard_table()] if headers_visible else []
+    if side_box:
+        # A named box smaller than the transaction table must not vouch for it.
+        tables = [
+            PdfTable(
+                page=1,
+                header=["Date", "Memo", "Amount"],
+                rows=[["01/25/2024", "Autopay scheduled", "25.00"]],
+            )
+        ]
+    if sub_header:
+        # Unruled statement: a stray line splits the text-named run in two.
+        at = text_lines.index(_ROW_REGION_START)
+        text_lines.insert(at + 2, "DEPOSITS")
+        tables = []
+    doc = _make_doc(text_lines=text_lines, tables=tables)
+    svc, fake_pdf = _service_with_fake_pdf(db, doc, tmp_path)
+
+    with patch(
+        "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
+        return_value=doc,
+    ):
+        result = import_answering_gate(svc, fake_pdf, refresh=False)
+
+    assert result.transactions == 2
+    assert _count(db, "SELECT COUNT(*) FROM app.pdf_formats") == int(headers_visible)
+    row = db.execute(
+        "SELECT format_name FROM app.import_log WHERE import_id = ?",
+        [result.import_id],
+    ).fetchone()
+    assert row is not None
+    assert (row[0] is not None) is headers_visible
+
+
+@pytest.mark.integration
 def test_pdf_import_extracts_supplied_immutable_bytes(
     db: Database,
     tmp_path: Path,

@@ -378,6 +378,16 @@ What follows from that:
 - **An unredacted export reads the real tables** (`hide_account_numbers=False`).
   It is the one path that does, and the person asks for it by flag. A redacted
   export's rows come from the views and are not masked again.
+- **A redacted export withholds authored text from the receipt, not from the
+  rows.** For a saved report the receipt leaves out the SQL and writes each
+  parameter value as `*****`. A column that returns a parameter or a literal
+  (`$account AS echoed`) still carries that text in every row. This is a
+  stated limit: that text is what the person typed, and
+  [`privacy-and-ai-trust.md`](privacy-and-ai-trust.md#what-moneybin-guarantees-when-data-leaves-the-machine)
+  masks declared Critical fields, never a value inferred from the query's
+  shape. Working out from SQL which columns hold only typed text was tried and
+  dropped: each function is its own case, and the rule also masked ordinary
+  label columns.
 - **Tier and `classes_returned` describe what the query read**, filters included,
   as `sql_query`'s do. The class shown per column is traced for reading and
   number formatting only; `unresolved` there means untraced, not hidden.

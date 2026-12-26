@@ -117,9 +117,14 @@ unexplained lines separately, and why the sign confirmation stays.
 10. **Show representative rows.** A sign preview contains positive and negative
     rows when both exist, includes a payment row when one is recognized, and
     gives the count of each.
-11. **Do not save a layout that could match another issuer.** A fingerprint with
-    an unknown issuer and no transaction headers is not saved. The file can still
-    load.
+11. **Do not save a layout that could match another issuer.** A fingerprint
+    with an unknown issuer and no printed transaction headers is not saved.
+    Printed means the fingerprint's headers appear as written in the document,
+    so headers MoneyBin synthesizes under different names (for example, from a
+    wrapped header) do not count. The file can still load, with no format
+    name. A format saved for such a layout before this rule still replays, but
+    first contact never overwrites it, even with a corrected bridge recipe,
+    because the failing statement may belong to another issuer.
 
 ### Diagnosis
 
