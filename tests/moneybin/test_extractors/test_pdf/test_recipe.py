@@ -727,6 +727,9 @@ _AMOUNT = _make_field("amount", r"-?\d+(?:\.\d{2})?", "decimal")
         ([_DATE, _AMOUNT, _DESC], "06/15  (9.00)  Lost"),
         ([_DATE, _AMOUNT, _DESC], "06/15  9.00 CR  Lost"),
         ([_DATE, _AMOUNT, _DESC], "13/45  US$9  Lost"),
+        ([_DATE, _AMOUNT, _DESC], "13/45  USD9.00  Lost"),
+        ([_DATE, _AMOUNT, _DESC], "13/45  eur9.00  Lost"),
+        ([_DATE, _AMOUNT, _DESC], "06/15  USD9.00  Lost"),
     ],
 )
 def test_a_row_refused_only_for_its_date_need_not_end_in_an_amount(
