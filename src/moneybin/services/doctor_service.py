@@ -403,6 +403,9 @@ class InvariantResult:
     this from per-audit recipes registered in ``moneybin.audits.recipes``.
     ``None`` for pass/skipped results and for audits without a registered
     recipe.
+
+    An account id goes in ``account_ids``, never in ``affected_ids``. A check
+    about an account's positions or pairs lists both in the same order.
     """
 
     name: str
@@ -926,13 +929,15 @@ class DoctorService:
             return _query_failed(check.name, check.subject, e)
         if not rows:
             return _passed(check.name)
-        ids = [":".join(str(value) for value in row) for row in rows]
+        records = [row[1:] for row in rows] if check.names_accounts else rows
         return InvariantResult(
             name=check.name,
             status=check.status,
             detail=check.detail.format(count=len(rows)),
-            affected_ids=[] if check.names_accounts else ids,
-            account_ids=_publishable_account_ids(ids) if check.names_accounts else [],
+            affected_ids=[":".join(map(str, record)) for record in records if record],
+            account_ids=_publishable_account_ids(str(row[0]) for row in rows)
+            if check.names_accounts
+            else [],
         )
 
     def _run_app_audit_coverage(
@@ -1008,14 +1013,28 @@ class DoctorService:
             return _query_failed(name, "coverage check", e)
         if rows:
             affected = [str(r[0]) for r in rows]
+            accounts: list[str] = []
+            if repo.target_id_columns[0] == "account_id":
+                other_columns = len(repo.target_id_columns) - 1
+                split = [
+                    target.rsplit(repo.target_id_separator, other_columns)
+                    if other_columns
+                    else [target]
+                    for target in affected
+                ]
+                accounts = [account_id for account_id, *_ in split]
+                affected = [
+                    repo.target_id_separator.join(rest) for _, *rest in split if rest
+                ]
             return InvariantResult(
                 name=name,
                 status="fail",
                 detail=(
-                    f"{len(affected)} {table_ref.name} row(s) mutated without a "
+                    f"{len(rows)} {table_ref.name} row(s) mutated without a "
                     "paired app.audit_log row"
                 ),
                 affected_ids=affected,
+                account_ids=_publishable_account_ids(accounts),
             )
         return _passed(name)
 
@@ -1284,7 +1303,8 @@ class DoctorService:
                     "positions and disposals against your broker records "
                     "before relying on their cost basis."
                 ),
-                affected_ids=[f"{r[0]}:{r[1]} ({r[2]})" for r in rows],
+                affected_ids=[f"{r[1]} ({r[2]})" for r in rows],
+                account_ids=_publishable_account_ids(str(r[0]) for r in rows),
             )
         return _passed(name)
 
@@ -2247,9 +2267,11 @@ class DoctorService:
                     "queues the same reviewable proposal from the ids above"
                 ),
                 affected_ids=[
-                    f"{a}:{b} ({round(float(ratio) * 100)}% overlap)"
-                    for a, b, ratio in rows
+                    f"{round(float(ratio) * 100)}% overlap" for *_, ratio in rows
                 ],
+                account_ids=_publishable_account_ids(
+                    account_id for a, b, _ in rows for account_id in (a, b)
+                ),
             )
         return _passed(name)
 
@@ -2617,10 +2639,12 @@ class DoctorService:
                     "ever proposed"
                 ),
                 affected_ids=[
-                    f"{account_id} (up to {pairs} unreviewed "
-                    f"pair{'' if pairs == 1 else 's'})"
-                    for account_id, pairs in rows
+                    f"up to {pairs} unreviewed pair{'' if pairs == 1 else 's'}"
+                    for _, pairs in rows
                 ],
+                account_ids=_publishable_account_ids(
+                    account_id for account_id, _ in rows
+                ),
             )
         return _passed(name)
 

@@ -1927,9 +1927,13 @@ def test_closed_and_unknown_opening_positions(
     assert rows == ([] if reason is None else [(reason,)])
     result = DoctorService(bootstrap_cases)._run_opening_lot_review()  # pyright: ignore[reportPrivateUsage]
     affected = [
-        row for row in result.affected_ids if row.startswith(f"acc_1:{security_key} (")
+        (account, row)
+        for account, row in zip(result.account_ids, result.affected_ids, strict=True)
+        if row.startswith(f"{security_key} (")
     ]
-    assert affected == ([] if reason is None else [f"acc_1:{security_key} ({reason})"])
+    assert affected == (
+        [] if reason is None else [("acc_1", f"{security_key} ({reason})")]
+    )
 
 
 @pytest.mark.slow
@@ -2359,7 +2363,8 @@ def test_item_reporting_zero_holdings_nulls_the_claim_and_surfaces_the_phantom(
 
     result = run_row_check(core_ledger, "investment_phantom_holdings")
     assert result.status == "warn"
-    assert result.affected_ids == ["mb21_zero_account:cat0000000d4"]
+    assert result.affected_ids == ["cat0000000d4"]
+    assert result.account_ids == ["mb21_zero_account"]
 
 
 @pytest.mark.slow
