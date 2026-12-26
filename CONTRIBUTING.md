@@ -1,14 +1,18 @@
-<!-- Last reviewed: 2026-09-04 -->
+<!-- Last reviewed: 2026-12-26 -->
 # Contributing to MoneyBin
 
 Thanks for helping out. This file gets you to a landed change without a reading
 detour. For project conventions and the bigger picture, see [`AGENTS.md`](AGENTS.md).
 
-MoneyBin is pre-v1. Public surfaces — CLI commands, MCP (Model Context
-Protocol — the protocol your AI assistant speaks to local tools) tools, and
-the DuckDB schema — may rename or break between merges; the `CHANGELOG.md`
-records every rename. If you're touching one of those surfaces, expect a
-review turnaround on the order of days, not hours.
+MoneyBin is pre-v1. Three public surfaces may rename or break between merges:
+
+- CLI commands
+- MCP tools (Model Context Protocol, the protocol your AI assistant speaks to
+  local tools)
+- the DuckDB schema
+
+The `CHANGELOG.md` records every rename. If you're touching one of those
+surfaces, expect a review turnaround on the order of days, not hours.
 
 ## Quick start
 
@@ -25,10 +29,12 @@ If `make test` is green, your environment is good.
 
 **No external accounts required for the dev loop.** `make test` runs without
 Plaid credentials, without an unlocked profile keychain, and without network
-access — it uses synthetic fixtures and a per-worker `MONEYBIN_HOME` tempdir
-(see `tests/conftest.py`). `make test-all` adds the integration, e2e, and
-scenario tiers, which spin up real DuckDB + SQLMesh against synthetic data
-but still need no external services.
+access. It uses synthetic fixtures and a per-worker `MONEYBIN_HOME` tempdir
+(see `tests/conftest.py`).
+
+`make test-all` adds the integration, e2e, and scenario tiers. They spin up
+real DuckDB + SQLMesh against synthetic data but still need no external
+services.
 
 ## Project shape
 
@@ -62,10 +68,12 @@ Example: `feat/plaid-incremental-sync`.
 ### 2. Decide whether you need a spec
 
 If your change **adds or renames a CLI command, MCP tool, or schema column**,
-write a one-page spec first under `docs/specs/<name>.md`, register it in
-[`docs/specs/INDEX.md`](docs/specs/INDEX.md) as `draft`, and link it from the
-PR description. Existing specs in `docs/specs/` are the format reference —
-one page is enough for most cases.
+write a one-page spec first:
+
+1. Write it under `docs/specs/<name>.md`. Existing specs in `docs/specs/` are
+   the format reference; one page is enough for most cases.
+2. Register it in [`docs/specs/INDEX.md`](docs/specs/INDEX.md) as `draft`.
+3. Link it from the PR description.
 
 Bug fixes, internal refactors, doc updates, and test additions don't need a
 spec. Open the PR directly.
@@ -96,12 +104,14 @@ domain and match it.
    `src/moneybin/services/` returning a typed dataclass. The tool is a thin
    wrapper around the service.
 3. **Decorate the tool.** Start with
-   `@mcp_tool(domain="<domain>", read_only=<bool>)`. Static sensitivity is
-   derived from the typed response payload. Use `dynamic_classification=True`
-   with `maximum_sensitivity=<tier>` only when the returned projection varies
-   by request. A new registered name also needs admission against the bounded
-   registry, its governing spec, and the frozen surface snapshot. The full
-   contract is in [`.claude/rules/mcp.md`](.claude/rules/mcp.md).
+   `@mcp_tool(domain="<domain>", read_only=<bool>)`. The full contract is in
+   [`.claude/rules/mcp.md`](.claude/rules/mcp.md).
+    - **Sensitivity.** Static sensitivity is derived from the typed response
+      payload. Use `dynamic_classification=True` with
+      `maximum_sensitivity=<tier>` only when the returned projection varies by
+      request.
+    - **Admission.** A new registered name also needs admission against the
+      bounded registry, its governing spec, and the frozen surface snapshot.
 4. **Return a `ResponseEnvelope`.** Use the helpers in
    `src/moneybin/protocol/envelope.py`. Never return a bare dict.
 5. **Add a CLI peer.** Every MCP tool needs a CLI command that produces the
@@ -120,8 +130,8 @@ domain and match it.
 1. **Pick a command group.** `src/moneybin/cli/commands/<group>/`. Match the
    naming convention in [`.claude/rules/cli.md`](.claude/rules/cli.md) —
    subgroup commands are `<group>_<verb>`.
-2. **Use the standard flags and exit codes.** `--output [text|json]` for any
-   command that returns data; the JSON envelope contract is the same one
+2. **Use the standard flags and exit codes.** Use `--output [text|json]` for
+   any command that returns data. The JSON envelope contract is the same one
    MCP tools use.
 3. **Tests:** unit test argument parsing and exit codes; E2E subprocess test
    in the appropriate tier file (see [`.claude/rules/testing.md`](.claude/rules/testing.md)
@@ -143,26 +153,33 @@ The full rule is in [`.claude/rules/testing.md`](.claude/rules/testing.md).
 
 ### 5. Pre-commit gate
 
-Size the gate to what the change can reach. A `.py` diff runs:
+Size the gate to what the change can reach. The full rule is under
+"Pre-commit gate" in [`AGENTS.md`](AGENTS.md).
+
+A `.py` diff runs:
 
 ```bash
 make check
 uv run pytest <tests for the changed code and what imports it>
 ```
 
-Ruff format, Ruff lint, Pyright, and the tests closest to the change. CI runs
-every tier — unit, integration, e2e, and scenarios — on each push to a pull
-request, so open the PR and let it run them rather than running the broad
-`make test-*` targets locally; the AI review runs alongside CI. Open a draft
-only for work that is visibly incomplete, since a draft skips the AI review
-until you mark it ready. A `.sql` diff runs `make format-sql` and the tests
-that read the changed model. Any other diff runs its layer's gate instead —
-docs and agent instructions take
-`uv run pytest tests/test_documentation_policy.py`. A diff that changes a CLI
-command, an MCP tool description, or a setting also runs `make generate-docs`
-and commits the rewritten pages under `docs/reference/`; that same policy test
-fails while they are stale. The full rule is under
-"Pre-commit gate" in [`AGENTS.md`](AGENTS.md).
+That covers Ruff format, Ruff lint, Pyright, and the tests closest to the
+change. Other diffs run their own gate:
+
+- **A `.sql` diff** runs `make format-sql` and the tests that read the changed
+  model.
+- **Any other diff** runs its layer's gate instead. Docs and agent instructions
+  take `uv run pytest tests/test_documentation_policy.py`.
+- **A diff that changes a CLI command, an MCP tool description, or a setting**
+  also runs `make generate-docs` and commits the rewritten pages under
+  `docs/reference/`. That same policy test fails while they are stale.
+
+CI runs every tier (unit, integration, e2e, and scenarios) on each push to a
+pull request. Open the PR and let it run them rather than running the broad
+`make test-*` targets locally. The AI review runs alongside CI.
+
+Open a draft only for work that is visibly incomplete, since a draft skips the
+AI review until you mark it ready.
 
 ### 6. Commit and PR
 
@@ -183,32 +200,32 @@ force-pushes during review are fine for fixups.
 ### Reading the AI review
 
 After you open a PR, the `AI Code Review` workflow posts inline comments
-and a summary. Every finding starts with one of three tier markers — the
-tier signals what gates merge vs what's worth doing vs what's polish:
+and a summary. Every finding starts with one of three tier markers. The tier
+signals what gates merge vs what's worth doing vs what's polish:
 
-- 🔴 **MUST FIX** — correctness bugs, security findings, breaking
-  changes, missing tests for new code paths, violations of explicit
-  project rules. Address before merge. If you genuinely need to defer
-  one, file a followup and call out the override in the PR description.
-- 🟡 **CONSIDER** — substantive quality: design, refactoring, potential
-  bugs, missing edge cases. Your call per finding: fix in this PR (when
-  bounded) or defer as a follow-up noted in the PR (when fixing would
-  meaningfully expand scope). Either resolution closes the PR cleanly.
-- 🔵 **NIT** — small consistency issues: docstring formatting, naming
-  drift, minor style. Worth fixing on early iterations to keep the
-  codebase coherent. On later iterations (after main feedback is
-  addressed), the `fix-review` skill auto-defers nits to followups so
-  the loop doesn't churn rewording docstrings after the substance is
-  done.
+| Tier | Covers | What to do |
+|---|---|---|
+| 🔴 **MUST FIX** | Correctness bugs, security findings, breaking changes, missing tests for new code paths, violations of explicit project rules | Address before merge |
+| 🟡 **CONSIDER** | Substantive quality: design, refactoring, potential bugs, missing edge cases | Your call per finding |
+| 🔵 **NIT** | Small consistency issues: docstring formatting, naming drift, minor style | Worth fixing on early iterations to keep the codebase coherent |
+
+- **Deferring a MUST FIX.** If you genuinely need to defer one, file a followup
+  and call out the override in the PR description.
+- **Resolving a CONSIDER.** Fix it in this PR when bounded. When fixing would
+  meaningfully expand scope, defer it as a follow-up noted in the PR. Either
+  resolution closes the PR cleanly.
+- **Late nits.** On later iterations, after main feedback is addressed, the
+  `fix-review` skill auto-defers nits to followups. The loop then doesn't churn
+  rewording docstrings after the substance is done.
 
 Re-running the reviewer (`@claude` in a PR comment) re-evaluates against
 the current code and auto-resolves threads whose issues are now fixed.
 
-To skip the automated review on a specific push — for instance, the final
-nit-fix commit on an already-approved PR you're about to merge — put
-`[skip-review]` (or `[skip review]`) in that commit's message. Only that
-push is skipped; later pushes are reviewed normally, and `@claude` always
-re-summons a review on demand.
+To skip the automated review on a specific push, put `[skip-review]` (or
+`[skip review]`) in that commit's message. An example is the final nit-fix
+commit on an already-approved PR you're about to merge. Only that push is
+skipped. Later pushes are reviewed normally, and `@claude` always re-summons a
+review on demand.
 
 ### 7. After it ships
 
