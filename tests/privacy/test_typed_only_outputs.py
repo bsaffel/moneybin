@@ -223,6 +223,16 @@ _SNAPSHOT = snapshot_from_columns((
             "FROM core.dim_accounts",
             [True],
         ),
+        (
+            "SELECT STRFTIME(CAST(amount AS DATE), 'private') AS x "
+            "FROM core.fct_transactions",
+            [True],
+        ),
+        (
+            "SELECT JSON_KEYS(JSON_OBJECT('private', account_id)) AS x "
+            "FROM core.dim_accounts",
+            [True],
+        ),
         # Each function has its own field grammar.
         (
             "SELECT FORMAT('private 5% x', account_id) AS x FROM core.dim_accounts",
@@ -440,6 +450,11 @@ _SNAPSHOT = snapshot_from_columns((
             [False],
         ),
         ("SELECT 1000.5 AS rate", [False]),
+        (
+            "SELECT STRFTIME(CAST(amount AS DATE), '%Y-%m') AS x "
+            "FROM core.fct_transactions",
+            [False],
+        ),
         (
             "SELECT FORMAT('{:.2f}', routing_number) AS x FROM core.dim_accounts",
             [False],

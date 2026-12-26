@@ -1829,9 +1829,23 @@ _ELEMENT_PICKERS: tuple[type[exp.Expr], ...] = tuple(
         "ArraySlice",
         # Joins by a separator a single element never uses.
         "ArrayToString",
+        # Returns the keys and drops the values.
+        "JSONKeys",
     )
     if hasattr(exp, name)
 )
+
+
+def _formats_no_date_part(node: exp.Expr) -> bool:
+    """True if ``node`` formats a date with a string that prints none of it."""
+    if not isinstance(node, exp.TimeToStr):
+        return False
+    template = node.args.get("format")
+    return not (
+        isinstance(template, exp.Literal)
+        and template.is_string
+        and re.search(r"%[a-zA-Z]", template.name.replace("%%", ""))
+    )
 
 
 def _is_unmodelled_function(node: exp.Expr) -> bool:
@@ -1998,6 +2012,7 @@ def _typed_and_stored(
             ),
         )
         or isinstance(node, _ELEMENT_PICKERS)
+        or _formats_no_date_part(node)
         or _formats_typed_argument(node, inner, scope, ctx)
         or _is_unmodelled_function(node)
         for node in _value_nodes(inner)
