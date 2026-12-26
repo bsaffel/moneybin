@@ -21,7 +21,7 @@ from moneybin.cli.utils import handle_cli_errors
 from moneybin.database import Database, get_database, init_db
 from moneybin.errors import classify_user_error
 from moneybin.mcp.server import check_schema_at_boot
-from moneybin.mcp.tools.accounts import accounts_coarse
+from moneybin.mcp.tools.accounts import accounts
 from moneybin.mcp.tools.import_tools import import_status_coarse
 from moneybin.migrations import MigrationRestartRequiredError, short_hash
 from moneybin.orchestration.model_rebuild import rebuild_outdated_models
@@ -364,7 +364,7 @@ async def test_mcp_tool_reports_restart_after_a_clean_boot(
     check_schema_at_boot()
     (ladder / _FILENAME).write_text(_WORKS)
 
-    error = (await accounts_coarse()).to_dict()["error"]
+    error = (await accounts()).to_dict()["error"]
 
     assert error["code"] == "infra_restart_required"
     _assert_restart_advice(json.dumps(error))

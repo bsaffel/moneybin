@@ -148,13 +148,13 @@ CategorizationRulesCoarsePayload = (
 
 
 # ---------------------------------------------------------------------------
-# transactions_categorize_stats
+# categorization coverage (system_status, `transactions categorize stats`)
 # ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
 class CategorizeStatsPayload:
-    """Payload for transactions_categorize_stats — aggregate counts only.
+    """Categorization coverage — aggregate counts only.
 
     The coverage counts — ``total_transactions``, ``categorized``,
     ``uncategorized``, ``percent_categorized``, ``by_source`` — cover the
@@ -184,7 +184,7 @@ class CategorizeStatsPayload:
 
 @dataclass(frozen=True, slots=True)
 class CategorizeStatsWithAutoPayload:
-    """Payload for transactions_categorize_stats(include_auto=True).
+    """Categorization coverage plus auto-rule health.
 
     Composite of the overall coverage stats plus auto-rule health metrics.
     A distinct type (not a bare dict) so the declared return annotation

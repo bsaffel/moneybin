@@ -554,7 +554,7 @@ def test_cli_run_uses_same_bounded_planner(
 async def test_reviews_kind_reads_persisted_evidence(
     comparison_db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from moneybin.mcp.tools.reviews import reviews_coarse
+    from moneybin.mcp.tools.reviews import reviews
 
     _seed(comparison_db)
     refresh(comparison_db, steps=["investment_match"])
@@ -566,7 +566,7 @@ async def test_reviews_kind_reads_persisted_evidence(
         yield comparison_db
 
     monkeypatch.setattr("moneybin.mcp.tools.reviews.get_database", database_context)
-    response = await reviews_coarse(kind="investment_matches")
+    response = await reviews(kind="investment_matches")
     assert response.data is not None
     payload = response.data.model_dump()
     assert payload["kind"] == "investment_matches"

@@ -53,7 +53,7 @@ NAMES_ITS_OWN_CLASSES: dict[tuple[str, str], str] = {
     ("sql.py", "sql_query"): "Columns vary by query.",
     ("sql.py", "sql_schema"): "Catalog metadata as plain dicts, no user rows.",
     ("sql.py", "_live_schema_listing"): "Catalog metadata, for sql_schema.",
-    ("system.py", "system_status_coarse"): "Holds only the requested sections.",
+    ("system.py", "system_status"): "Holds only the requested sections.",
     ("import_tools.py", "import_status_coarse"): "Holds only the requested sections.",
 }
 

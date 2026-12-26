@@ -1225,7 +1225,7 @@ def _summary_actions() -> list[str]:
 # is a declared contract for documentation and admission review, so it has to
 # name the worst case this tool can actually return, not the common one.
 @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.CRITICAL)
-def reviews_coarse(
+def reviews(
     kind: Literal["summary", ReviewQueueKind] = "summary",
     status: ReviewStatus = "pending",
     limit: Annotated[int, Field(strict=True, ge=1)] = 100,
@@ -1316,28 +1316,6 @@ def reviews_coarse(
         )
         if queue_kind == "matches"
         else UNSET,
-    )
-
-
-def register_review_coarse_reads(mcp: FastMCP) -> None:
-    """Register the standard normalized review read."""
-    register(
-        mcp,
-        reviews_coarse,
-        "reviews",
-        "Return exact review counts or one normalized pending/history queue "
-        "with deterministic cursor pagination. kind='matches' pending rows hold "
-        "both transactions (account, date, amount, description; negative = "
-        "expense). kind='rule_conflicts' holds "
-        "categorization rules refused because an active rule already matches "
-        "the same transactions under a different category; each row names the "
-        "rule deciding today and the category the refused rule wanted. "
-        "kind='source_categories' holds category terms imported files carry: "
-        "pending terms have no mapping yet, history holds mapped and ignored "
-        "terms; resolve either with taxonomy_set kind='source_category'. "
-        "kind='account_names' holds accounts MoneyBin named itself; settle one "
-        "with accounts_set account_name, new or unchanged.",
-        privacy_actor="reviews",
     )
 
 
@@ -1616,7 +1594,7 @@ def _investment_batch_message(plan: tuple[OrdinaryDecisionPlanItem, ...]) -> str
 
 
 @mcp_tool(read_only=False, idempotent=True, timeout_seconds=180.0, discloses=Tier.HIGH)
-async def reviews_decide_coarse(
+async def reviews_decide(
     decisions: list[ReviewDecisionRequest],
 ) -> ResponseEnvelope[ReviewsDecidePayload]:
     """Decide an atomic batch; investment decisions require a human prompt."""
@@ -1805,7 +1783,7 @@ def _apply_identity_decisions(
     # masked form does not raise the disclosure floor.
     discloses=Tier.MEDIUM,
 )
-async def identity_links_decide_coarse(
+async def identity_links_decide(
     decisions: list[IdentityDecisionRequest],
     confirmation_token: str | None = None,
 ) -> ResponseEnvelope[IdentityLinksDecidePayload]:
@@ -1904,11 +1882,28 @@ async def identity_links_decide_coarse(
     )
 
 
-def register_review_coarse_writes(mcp: FastMCP) -> None:
-    """Register the standard ordinary and identity decision batches."""
+def register_review_tools(mcp: FastMCP) -> None:
+    """Register the standard normalized review boundaries."""
     register(
         mcp,
-        reviews_decide_coarse,
+        reviews,
+        "reviews",
+        "Return exact review counts or one normalized pending/history queue "
+        "with deterministic cursor pagination. kind='matches' pending rows hold "
+        "both transactions (account, date, amount, description; negative = "
+        "expense). kind='rule_conflicts' holds "
+        "categorization rules refused because an active rule already matches "
+        "the same transactions under a different category; each row names the "
+        "rule deciding today and the category the refused rule wanted. "
+        "kind='source_categories' holds category terms imported files carry: "
+        "pending terms have no mapping yet, history holds mapped and ignored "
+        "terms; resolve either with taxonomy_set kind='source_category'. "
+        "kind='account_names' holds accounts MoneyBin named itself; settle one "
+        "with accounts_set account_name, new or unchanged.",
+    )
+    register(
+        mcp,
+        reviews_decide,
         "reviews_decide",
         "Accept or reject an atomic batch of transaction, match, or investment_match "
         "review decisions. Investment decisions require human Elicitation for the "
@@ -1921,11 +1916,10 @@ def register_review_coarse_writes(mcp: FastMCP) -> None:
         "an accepted transfer when one component holds both legs: transfers_retired counts "
         "those; each status reports what committed, including 'reversed' when an accept "
         "loses that tiebreak.",
-        privacy_actor="reviews_decide",
     )
     register(
         mcp,
-        identity_links_decide_coarse,
+        identity_links_decide,
         "identity_links_decide",
         "Atomically accept or reject account, merchant, and security identity "
         "link decisions. Accepting a security decision either merges two "
@@ -1941,11 +1935,4 @@ def register_review_coarse_writes(mcp: FastMCP) -> None:
         "reject-only batches do not prompt. An accepted account link takes the "
         "prompt only — it refuses confirmation_token, and refuses a client that "
         "cannot prompt rather than issue one.",
-        privacy_actor="identity_links_decide",
     )
-
-
-def register_review_tools(mcp: FastMCP) -> None:
-    """Register the standard normalized review boundaries."""
-    register_review_coarse_reads(mcp)
-    register_review_coarse_writes(mcp)

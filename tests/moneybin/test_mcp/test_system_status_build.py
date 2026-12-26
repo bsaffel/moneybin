@@ -18,7 +18,7 @@ import pytest
 
 from moneybin import DISTRIBUTION_NAME
 from moneybin.database import DatabaseLockError
-from moneybin.mcp.tools.system import system_status, system_status_coarse
+from moneybin.mcp.tools.system import system_status
 
 
 @pytest.mark.unit
@@ -26,7 +26,9 @@ async def test_system_status_names_the_running_package_version(
     mcp_db: object,
 ) -> None:
     """The envelope carries the installed distribution version, not a placeholder."""
-    data = system_status().to_dict()["data"]
+    data = (await system_status(sections=["overview"])).to_dict()["data"]["sections"][
+        0
+    ]["overview"]
 
     assert data["build"]["version"] == version(DISTRIBUTION_NAME)
 
@@ -47,10 +49,12 @@ async def test_locked_database_still_names_the_build(
 
     monkeypatch.setattr("moneybin.database.get_database", _locked)
 
-    envelope = system_status().to_dict()
+    envelope = (await system_status(sections=["overview"])).to_dict()
 
     assert envelope["summary"]["degraded"] is True
-    assert envelope["data"]["build"]["version"] == version(DISTRIBUTION_NAME)
+    assert envelope["data"]["sections"][0]["overview"]["build"]["version"] == version(
+        DISTRIBUTION_NAME
+    )
 
 
 @pytest.mark.unit
@@ -70,7 +74,9 @@ async def test_source_checkout_reports_the_commit_it_is_running(
         check=True,
     ).stdout.strip()
 
-    data = system_status().to_dict()["data"]
+    data = (await system_status(sections=["overview"])).to_dict()["data"]["sections"][
+        0
+    ]["overview"]
 
     assert data["build"]["revision"] == head
 
@@ -79,12 +85,12 @@ async def test_source_checkout_reports_the_commit_it_is_running(
 async def test_the_registered_tool_surfaces_the_build(mcp_db: object) -> None:
     """The build reaches the agent through the tool it actually calls.
 
-    ``system_status`` is registered as ``system_status_coarse``; the block above
+    ``system_status`` is registered as ``system_status``; the block above
     tests the inner overview builder, which is not the surface an agent drives.
     A projection that dropped the field on the way out would leave every test
     above green while the stamp never reached a caller.
     """
-    response = await system_status_coarse(sections=["overview"])
+    response = await system_status(sections=["overview"])
 
     overview = next(
         section

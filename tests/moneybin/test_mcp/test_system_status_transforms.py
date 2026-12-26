@@ -58,8 +58,8 @@ def _seed_apply_after_everything() -> None:
 @pytest.mark.unit
 async def test_system_status_envelope_has_transforms_block(mcp_db: object) -> None:
     """Envelope.data exposes transforms.{pending,last_apply_at}."""
-    env = system_status()
-    data = env.to_dict()["data"]
+    env = await system_status(sections=["overview"])
+    data = env.to_dict()["data"]["sections"][0]["overview"]
     assert "transforms" in data
     transforms = data["transforms"]
     assert "pending" in transforms
@@ -73,9 +73,9 @@ async def test_pending_state_adds_action_hint(
     """When pending=True, actions includes a refresh_run hint."""
     declare_only_models("core.dim_accounts")
     _seed_pending_import()
-    env = system_status()
+    env = await system_status(sections=["overview"])
     parsed = env.to_dict()
-    assert parsed["data"]["transforms"]["pending"] is True
+    assert parsed["data"]["sections"][0]["overview"]["transforms"]["pending"] is True
     assert any("refresh_run" in a for a in parsed["actions"])
 
 
@@ -86,17 +86,17 @@ async def test_not_pending_omits_action_hint(
     """Nothing landed since the last apply → no refresh_run hint."""
     declare_only_models("core.dim_accounts")
     _seed_apply_after_everything()
-    env = system_status()
+    env = await system_status(sections=["overview"])
     parsed = env.to_dict()
-    assert parsed["data"]["transforms"]["pending"] is False
+    assert parsed["data"]["sections"][0]["overview"]["transforms"]["pending"] is False
     assert not any("refresh_run" in a for a in parsed["actions"])
 
 
 @pytest.mark.unit
 async def test_system_status_omits_schema_drift_when_healthy(mcp_db: object) -> None:
     """No schema_drift key when all core tables match EXPECTED_CORE_COLUMNS."""
-    env = system_status()
-    data = env.to_dict()["data"]
+    env = await system_status(sections=["overview"])
+    data = env.to_dict()["data"]["sections"][0]["overview"]
     assert data.get("schema_drift") is None
 
 
@@ -107,8 +107,8 @@ async def test_system_status_surfaces_schema_drift_when_columns_missing(
     """schema_drift block lists missing columns when drift is detected."""
     with get_database(read_only=False) as db:
         db.execute("ALTER TABLE core.dim_accounts DROP COLUMN account_name")
-    env = system_status()
-    data = env.to_dict()["data"]
+    env = await system_status(sections=["overview"])
+    data = env.to_dict()["data"]["sections"][0]["overview"]
     assert data.get("schema_drift") is not None
     tables = data["schema_drift"]["tables"]
     entry = next(t for t in tables if t["name"] == "core.dim_accounts")
@@ -121,7 +121,7 @@ async def test_system_status_action_hint_for_schema_drift(mcp_db: object) -> Non
     """Actions array includes a refresh remediation hint when drift detected."""
     with get_database(read_only=False) as db:
         db.execute("ALTER TABLE core.dim_accounts DROP COLUMN account_name")
-    env = system_status()
+    env = await system_status(sections=["overview"])
     actions = env.to_dict()["actions"]
     assert any("drifted" in a for a in actions)
 
@@ -218,7 +218,9 @@ async def test_missing_models_survives_to_the_wire_payload(
         db.execute("CREATE SCHEMA IF NOT EXISTS prep")
         db.execute("CREATE VIEW prep.stg_probe AS SELECT 1 AS x")
 
-    transforms = system_status().to_dict()["data"]["transforms"]
+    transforms = (await system_status(sections=["overview"])).to_dict()["data"][
+        "sections"
+    ][0]["overview"]["transforms"]
 
     assert transforms["missing_models"] == ["core.definitely_not_built"]
     assert transforms["pending"] is True

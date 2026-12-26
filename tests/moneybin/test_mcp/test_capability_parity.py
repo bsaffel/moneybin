@@ -25,16 +25,16 @@ from moneybin.connectors.sync_auth import SyncAuthService
 from moneybin.connectors.sync_models import DeviceAuthorizationChallenge
 from moneybin.database import get_database
 from moneybin.mcp.surface import STANDARD_TOOL_NAMES
-from moneybin.mcp.tools.accounts import accounts_balances_coarse
+from moneybin.mcp.tools.accounts import accounts_balances
 from moneybin.mcp.tools.import_tools import import_files_coarse, import_revert_coarse
-from moneybin.mcp.tools.investments import investments_coarse
-from moneybin.mcp.tools.privacy import privacy_consent_set_coarse
+from moneybin.mcp.tools.investments import investments
+from moneybin.mcp.tools.privacy import privacy_consent_set
 from moneybin.mcp.tools.refresh import refresh_run
 from moneybin.mcp.tools.reports import reports
 from moneybin.mcp.tools.sql import sql_query
 from moneybin.mcp.tools.sync import sync_disconnect
-from moneybin.mcp.tools.taxonomy import taxonomy_coarse, taxonomy_set_coarse
-from moneybin.mcp.tools.transactions import transactions_annotate_coarse
+from moneybin.mcp.tools.taxonomy import taxonomy, taxonomy_set
+from moneybin.mcp.tools.transactions import transactions_annotate
 from moneybin.protocol.write_contracts import (
     CategoryStateRequest,
     MerchantStateRequest,
@@ -786,12 +786,12 @@ async def test_balance_as_of_and_reconciliation_have_same_rows(
     assert cli_show.exit_code == cli_reconcile.exit_code == 0
 
     _select_database(mcp_path)
-    mcp_show = await accounts_balances_coarse(
+    mcp_show = await accounts_balances(
         view="latest",
         account="ACC001",
         as_of=date(2026, 6, 29),
     )
-    mcp_reconcile = await accounts_balances_coarse(
+    mcp_reconcile = await accounts_balances(
         view="reconcile",
         account="ACC001",
         threshold=Decimal("20"),
@@ -828,8 +828,8 @@ async def test_investment_lot_open_and_all_have_same_rows(
     assert cli_open.exit_code == cli_all.exit_code == 0
 
     _select_database(mcp_path)
-    mcp_open = await investments_coarse(view="lots", open_only=True)
-    mcp_all = await investments_coarse(view="lots", open_only=False)
+    mcp_open = await investments(view="lots", open_only=True)
+    mcp_all = await investments(view="lots", open_only=False)
 
     assert (
         json.loads(cli_open.stdout)["data"]["rows"]
@@ -866,7 +866,7 @@ async def test_annotation_writes_same_complete_tag_state(
     assert cli.exit_code == 0, cli.output
 
     _select_database(mcp_path)
-    await transactions_annotate_coarse(
+    await transactions_annotate(
         requests=[
             TagsSet(
                 kind="tags_set",
@@ -907,7 +907,7 @@ async def test_taxonomy_writes_same_category_state(
     assert cli_merchant.exit_code == 0, cli_merchant.output
 
     _select_database(mcp_path)
-    await taxonomy_set_coarse(
+    await taxonomy_set(
         items=[
             CategoryStateRequest(
                 kind="category",
@@ -932,7 +932,7 @@ async def test_taxonomy_writes_same_category_state(
         """,
     )[0][0]
     _select_database(mcp_path)
-    await taxonomy_set_coarse(
+    await taxonomy_set(
         items=[
             CategoryStateRequest(
                 kind="category",
@@ -972,9 +972,9 @@ async def test_taxonomy_writes_same_category_state(
     assert cli_categories.exit_code == cli_merchants.exit_code == 0
     _select_database(mcp_path)
     mcp_categories = (
-        await taxonomy_coarse(view="categories", include_inactive=True)
+        await taxonomy(view="categories", include_inactive=True)
     ).to_dict()
-    mcp_merchants = (await taxonomy_coarse(view="merchants")).to_dict()
+    mcp_merchants = (await taxonomy(view="merchants")).to_dict()
     assert len(json.loads(cli_categories.stdout)["data"]["categories"]) == len(
         mcp_categories["data"]["rows"]
     )
@@ -1004,7 +1004,7 @@ async def test_consent_writes_same_effective_grant(
     assert cli.exit_code == 0, cli.output
 
     _select_database(mcp_path)
-    await privacy_consent_set_coarse(
+    await privacy_consent_set(
         categories=["mcp-data-sharing"],
         state="granted",
         backend="parity",

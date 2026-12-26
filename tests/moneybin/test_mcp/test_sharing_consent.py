@@ -21,7 +21,7 @@ from moneybin.errors import UserError
 from moneybin.mcp import sharing_consent
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.sharing_consent import VerifiedCaller
-from moneybin.mcp.tools.privacy import privacy_coarse, privacy_consent_set_coarse
+from moneybin.mcp.tools.privacy import privacy, privacy_consent_set
 from moneybin.mcp.tools.reports import reports
 from moneybin.mcp.tools.sql import sql_query, sql_schema
 from moneybin.metrics.registry import MCP_SHARING_CONSENT_TOTAL
@@ -413,7 +413,7 @@ def test_consent_withdrawn_during_a_write_reports_it_finished() -> None:
 
 def test_a_network_app_cannot_grant_itself_consent() -> None:
     body = _call(
-        privacy_consent_set_coarse,
+        privacy_consent_set,
         categories=[SHARING_CATEGORY],
         state="granted",
         backend="anthropic",
@@ -425,7 +425,7 @@ def test_a_network_app_cannot_grant_itself_consent() -> None:
 
 
 def test_status_stays_readable_so_the_person_can_be_told() -> None:
-    assert _call(privacy_coarse)["status"] == "ok"
+    assert _call(privacy)["status"] == "ok"
 
 
 def test_the_privacy_log_records_each_decision(tmp_path: Path) -> None:
@@ -433,7 +433,7 @@ def test_the_privacy_log_records_each_decision(tmp_path: Path) -> None:
     _call(_read_amounts)
     _grant()
     _call(_read_amounts)
-    _call(privacy_coarse)
+    _call(privacy)
 
     calls = [e for e in _events(tmp_path) if e["action"] == "tool_call"]
 

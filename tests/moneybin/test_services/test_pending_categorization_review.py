@@ -331,7 +331,7 @@ def test_pending_read_preserves_no_import_and_missing_schema_distinction(
 async def test_mcp_pending_summary_counts_without_materializing_rows(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from moneybin.mcp.tools.reviews import reviews_coarse
+    from moneybin.mcp.tools.reviews import reviews
 
     _queue(db)
     _transaction(db, "closed")
@@ -349,7 +349,7 @@ async def test_mcp_pending_summary_counts_without_materializing_rows(
 
     monkeypatch.setattr(db, "execute", measured_execute)
     with patch("moneybin.mcp.tools.reviews.get_database", return_value=nullcontext(db)):
-        result = await reviews_coarse(kind="summary", status="pending")
+        result = await reviews(kind="summary", status="pending")
     data = result.data
     assert data is not None
     from moneybin.privacy.payloads.reviews import ReviewsSummaryView

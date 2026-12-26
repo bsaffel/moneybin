@@ -462,7 +462,7 @@ async def test_mcp_acceptance_requires_exact_same_prompt_and_effects(
 
     from moneybin import error_codes
     from moneybin.investments.cost_basis import compute_lot_id
-    from moneybin.mcp.tools.reviews import reviews_decide_coarse
+    from moneybin.mcp.tools.reviews import reviews_decide
     from moneybin.protocol.write_contracts import (
         InvestmentMatchDecisionRequest,
     )
@@ -517,7 +517,7 @@ async def test_mcp_acceptance_requires_exact_same_prompt_and_effects(
         kind="investment_match", decision_id=proposal_id, decision="accept"
     )
     with operation() as op:
-        result = await reviews_decide_coarse([request])
+        result = await reviews_decide([request])
     assert len(messages) == 1 and proposal_id in messages[0]
     if response == "accept":
         assert result.data is not None and result.data.applied_count == 1

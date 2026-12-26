@@ -833,7 +833,7 @@ class SyncClient:
     def get_link_status(self, session_id: str) -> LinkStatusResponse:
         """Single-shot GET /sync/link/status — returns whatever state the server holds.
 
-        Used by CLI `sync link-status` and MCP `sync_link_status`; both are
+        Used by CLI `sync link-status` and MCP `sync_status`; both are
         event-driven (caller decides when to check) rather than blocking. Use
         `poll_link_status` instead when the caller needs to block until a
         terminal state.

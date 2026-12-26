@@ -56,9 +56,9 @@ from moneybin.database import Database, DatabaseNotInitializedError, get_databas
 from moneybin.investments.freshness import require_current_query
 from moneybin.mcp import decorator as mcp_decorator
 from moneybin.mcp.decorator import mcp_tool
-from moneybin.mcp.tools.accounts import accounts_coarse
+from moneybin.mcp.tools.accounts import accounts
 from moneybin.mcp.tools.reports import reports
-from moneybin.mcp.tools.transactions import transactions_coarse
+from moneybin.mcp.tools.transactions import transactions
 from moneybin.privacy.payloads.accounts import AccountsCoarsePayload
 from moneybin.privacy.payloads.budget import BudgetStatusPayload
 from moneybin.privacy.payloads.transactions import TransactionGetPayload
@@ -121,7 +121,7 @@ def _run_static_raw(runner: asyncio.Runner, raw: Callable[[], object]) -> object
 
 async def _accounts_perf_call() -> ResponseEnvelope[AccountsCoarsePayload]:
     """Invoke the registered accounts list route used by the MCP surface."""
-    return await accounts_coarse(view="list", limit=100)
+    return await accounts(view="list", limit=100)
 
 
 def _log_timing_summary(
@@ -209,7 +209,7 @@ def test_privacy_middleware_within_budget() -> None:
     # functools.wraps keeps the undecorated tool body on the registered callable.
     transactions_body = cast(
         Callable[..., ResponseEnvelope[TransactionGetPayload]],
-        transactions_coarse.__wrapped__,  # pyright: ignore[reportFunctionMemberAccess]
+        transactions.__wrapped__,  # pyright: ignore[reportFunctionMemberAccess]
     )
 
     def _transactions_raw() -> ResponseEnvelope[TransactionGetPayload]:
@@ -252,7 +252,7 @@ def test_privacy_middleware_within_budget() -> None:
     def _spending_protected() -> ResponseEnvelope[object]:
         return _spending_call(report_redact_records, write_privacy_event)
 
-    # accounts_coarse is the registered dynamic route. The decorator masks its
+    # accounts is the registered dynamic route. The decorator masks its
     # payload and then writes the audit event, so raw samples bypass exactly those two privacy operations while
     # retaining the real route's validation, paging, classification, and shape.
     accounts_redact_typed = mcp_decorator.redact_typed

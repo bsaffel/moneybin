@@ -15,7 +15,7 @@ from typer.testing import CliRunner
 
 from moneybin.cli.main import app
 from moneybin.database import get_database
-from moneybin.mcp.tools.transactions import transactions_coarse
+from moneybin.mcp.tools.transactions import transactions
 
 pytestmark = pytest.mark.usefixtures("mcp_db")
 
@@ -85,7 +85,7 @@ async def test_total_count_means_total_matching_rows_on_both_surfaces(
     """
     _insert_transactions()
 
-    mcp_summary = (await transactions_coarse(limit=1)).to_dict()["summary"]
+    mcp_summary = (await transactions(limit=1)).to_dict()["summary"]
     cli_summary = _cli_envelope("transactions", "list", "--limit", "1")["summary"]
 
     assert isinstance(cli_summary, dict)

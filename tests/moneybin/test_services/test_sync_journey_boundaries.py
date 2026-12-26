@@ -74,7 +74,7 @@ async def test_actions_distinguish_terminal_retrieval_from_local_repair(
         assert response.exit_code == 1, response.output
         body = json.loads(response.stdout)
     else:
-        body = (await mcp_sync.sync_pull_coarse(job_id=str(JOB))).to_dict()
+        body = (await mcp_sync.sync_pull(job_id=str(JOB))).to_dict()
     actions = " ".join(body["actions"])
     assert body["data"]["ingestion_state"] == "committed"
     if obligation == "local":

@@ -170,7 +170,7 @@ def _taxonomy_actions(
 
 
 @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.MEDIUM)
-def taxonomy_coarse(
+def taxonomy(
     view: Literal["categories", "merchants"] = "categories",
     include_inactive: StrictBool = False,
     query: str | None = None,
@@ -232,18 +232,6 @@ def taxonomy_coarse(
             limit=limit,
             next_cursor=next_cursor,
         ),
-    )
-
-
-def register_taxonomy_coarse_reads(mcp: FastMCP) -> None:
-    """Register the standard normalized taxonomy read."""
-    register(
-        mcp,
-        taxonomy_coarse,
-        "taxonomy",
-        "Read categories or merchant mappings with deterministic filtering and "
-        "exact cursor pagination.",
-        privacy_actor="taxonomy",
     )
 
 
@@ -407,7 +395,7 @@ def _apply_taxonomy_targets(
 
 
 @mcp_tool(read_only=False, destructive=True, idempotent=True)
-async def taxonomy_set_coarse(
+async def taxonomy_set(
     items: list[TaxonomyStateRequest],
     confirmation_token: str | None = None,
 ) -> ResponseEnvelope[TaxonomySetPayload]:
@@ -459,11 +447,18 @@ async def taxonomy_set_coarse(
     )
 
 
-def register_taxonomy_coarse_writes(mcp: FastMCP) -> None:
-    """Register the standard taxonomy target-state batch."""
+def register_taxonomy_tools(mcp: FastMCP) -> None:
+    """Register the standard taxonomy read and target-state boundaries."""
     register(
         mcp,
-        taxonomy_set_coarse,
+        taxonomy,
+        "taxonomy",
+        "Read categories or merchant mappings with deterministic filtering and "
+        "exact cursor pagination.",
+    )
+    register(
+        mcp,
+        taxonomy_set,
         "taxonomy_set",
         "Atomically declare category, merchant, and imported category-term "
         "target states. Categories are present, inactive, or absent; merchant "
@@ -476,11 +471,4 @@ def register_taxonomy_coarse_writes(mcp: FastMCP) -> None:
         "system_audit_undo(operation_id=...). "
         "The tool advertises maximum destructive risk and confirms only batches "
         "containing a resolved hard delete.",
-        privacy_actor="taxonomy_set",
     )
-
-
-def register_taxonomy_tools(mcp: FastMCP) -> None:
-    """Register the standard taxonomy read and target-state boundaries."""
-    register_taxonomy_coarse_reads(mcp)
-    register_taxonomy_coarse_writes(mcp)

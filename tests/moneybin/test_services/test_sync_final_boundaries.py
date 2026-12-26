@@ -293,7 +293,7 @@ async def test_status_discovers_older_unfinished_job_after_reopen_without_curren
             "_build_sync_service",
             MagicMock(return_value=nullcontext(service)),
         )
-        response = await mcp_sync.sync_status_coarse()
+        response = await mcp_sync.sync_status()
         payload = response.to_dict()
         jobs = payload["data"]["recovery_jobs"]
         assert [job["job_id"] for job in jobs] == [str(JOB)]

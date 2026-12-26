@@ -102,7 +102,7 @@ def _privacy_position(cursor: str | None) -> KeysetPosition | None:
     dynamic_classification=True,
     maximum_sensitivity=Sensitivity.LOW,
 )
-def privacy_coarse(
+def privacy(
     view: Literal["status", "log"] = "status",
     limit: Annotated[int, Field(strict=True, ge=1, le=MAX_LOG_ROWS)] = 100,
     cursor: str | None = None,
@@ -187,18 +187,6 @@ def privacy_coarse(
         next_cursor=next_cursor,
         has_more=next_cursor is not None,
         actions=actions,
-    )
-
-
-def register_privacy_coarse_reads(mcp: FastMCP) -> None:
-    """Register the standard privacy read."""
-    register(
-        mcp,
-        privacy_coarse,
-        "privacy",
-        "Read active AI consent status or exact, cursor-paginated privacy log "
-        "events. Privacy status does not accept pagination arguments.",
-        privacy_actor="privacy",
     )
 
 
@@ -293,7 +281,7 @@ def _apply_consent_targets(
     destructive=True,
     idempotent=True,
 )
-async def privacy_consent_set_coarse(
+async def privacy_consent_set(
     categories: list[ConsentFeatureCategory],
     state: Literal["granted", "revoked"],
     backend: str | None = None,
@@ -359,16 +347,22 @@ async def privacy_consent_set_coarse(
     )
 
 
-def register_privacy_coarse_writes(mcp: FastMCP) -> None:
-    """Register the standard declarative consent batch."""
+def register_privacy_tools(mcp: FastMCP) -> None:
+    """Register the standard privacy read and consent boundaries."""
     register(
         mcp,
-        privacy_consent_set_coarse,
+        privacy,
+        "privacy",
+        "Read active AI consent status or exact, cursor-paginated privacy log "
+        "events. Privacy status does not accept pagination arguments.",
+    )
+    register(
+        mcp,
+        privacy_consent_set,
         "privacy_consent_set",
         "Atomically grant or revoke consent for one or more feature categories. "
         "Grant is runtime non-destructive and idempotent; revoke confirms the "
         "exact normalized category set, backend, actor, profile, and live grants.",
-        privacy_actor="privacy_consent_set",
         input_schema_extra={
             "allOf": [
                 {
@@ -394,9 +388,3 @@ def register_privacy_coarse_writes(mcp: FastMCP) -> None:
             ]
         },
     )
-
-
-def register_privacy_tools(mcp: FastMCP) -> None:
-    """Register the standard privacy read and consent boundaries."""
-    register_privacy_coarse_reads(mcp)
-    register_privacy_coarse_writes(mcp)

@@ -255,21 +255,6 @@ def _check_envelope(fn_name: str, result: Any) -> ResponseEnvelope[Any]:
     return result
 
 
-def _classify_or_raise(fn_name: str, exc: Exception) -> ResponseEnvelope[Any]:
-    """Convert a classified domain exception to an error envelope, else re-raise.
-
-    Retained for helpers composed *beneath* the public tool boundary
-    (``internal_envelope_adapter``), where the outer ``mcp_tool`` wrapper is
-    still there to catch and classify. The public boundary itself uses
-    ``_classify_or_envelope``, which must never re-raise.
-    """
-    classified = classify_user_error(exc)
-    if classified is None:
-        raise exc
-    logger.error(f"Tool {fn_name} raised {type(exc).__name__}: {classified.code}")
-    return build_error_envelope(error=classified, sensitivity="low")
-
-
 def _classify_or_envelope(fn_name: str, exc: Exception) -> ResponseEnvelope[Any]:
     """Convert any exception to an error envelope, classified where possible.
 
@@ -385,43 +370,6 @@ def _classify_payload(envelope: ResponseEnvelope[Any]) -> ResponseEnvelope[Any]:
         _stamp_envelope_sensitivity(envelope, Sensitivity(classification.sensitivity)),
         classes_returned=classification.classes_returned,
     )
-
-
-def internal_envelope_adapter(
-    *, sensitivity: Sensitivity
-) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-    """Normalize an internal helper without publishing MCP tool metadata.
-
-    Coarse registered tools own timeout, privacy, redaction, and audit behavior.
-    This adapter only preserves the awaitable/error-envelope contract of helpers
-    composed beneath that public boundary.
-    """
-
-    def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
-        is_coro = inspect.iscoroutinefunction(fn)
-        if inspect.isasyncgenfunction(fn) or inspect.isgeneratorfunction(fn):
-            raise TypeError(
-                f"{fn.__name__} is a generator — envelope helpers must return directly"
-            )
-
-        @functools.wraps(fn)
-        async def wrapper(*args: Any, **kwargs: Any) -> ResponseEnvelope[Any]:
-            try:
-                if is_coro:
-                    result = await fn(*args, **kwargs)
-                else:
-                    result = await asyncio.to_thread(fn, *args, **kwargs)
-            except Exception as exc:
-                envelope = _classify_or_raise(fn.__name__, exc)
-            else:
-                envelope = _check_envelope(fn.__name__, result)
-            if envelope.error is None:
-                return _stamp_envelope_sensitivity(envelope, sensitivity)
-            return envelope
-
-        return wrapper
-
-    return decorator
 
 
 def mcp_tool(
