@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
@@ -1602,6 +1603,7 @@ def _value_nodes(inner: exp.Expr) -> list[exp.Expr]:
                 exp.Right,
                 exp.Repeat,
                 exp.Split,
+                exp.RegexpSplit,
                 exp.SplitPart,
                 exp.RegexpExtract,
                 exp.Trim,
@@ -1792,19 +1794,47 @@ def _reads_generated_source(col: exp.Column, scope: Scope | None) -> bool:
     )
 
 
-def _formats_typed_argument(node: exp.Expr) -> bool:
-    """True if ``node`` formats arguments and one of them is typed text.
+_FORMAT_FUNCTIONS = ("printf", "format")
+_FORMAT_PLACEHOLDER = re.compile(r"\{[^{}]*\}|%[^%]")
 
-    The format string decides which arguments appear, and this does not read it.
-    The string itself is not counted: ``format('{:.2f}', amount)`` stays clear.
+
+def _is_unmodelled_function(node: exp.Expr) -> bool:
+    """True if ``node`` calls a function sqlglot has no class for.
+
+    ``list_select``, ``json_value`` and their kin pick by arguments the walk
+    does not tell from the values, so typed text beside one is withheld.
+    """
+    return (
+        isinstance(node, exp.Anonymous) and node.name.lower() not in _FORMAT_FUNCTIONS
+    )
+
+
+def _formats_typed_argument(
+    node: exp.Expr, scope: Scope | None, ctx: _ResolveCtx
+) -> bool:
+    """True if ``node`` formats arguments and may return typed text alone.
+
+    The format string decides which arguments appear, and this does not read
+    which. One with a placeholder is not counted as typed text itself, so
+    ``format('{:.2f}', amount)`` stays clear; one without is all the result is.
     """
     if isinstance(node, exp.Format):
-        arguments = node.expressions
-    elif isinstance(node, exp.Anonymous) and node.name.lower() in ("printf", "format"):
-        arguments = node.expressions[1:]
+        template, arguments = node.this, node.expressions
+    elif isinstance(node, exp.Anonymous) and node.name.lower() in _FORMAT_FUNCTIONS:
+        if not node.expressions:
+            return False
+        template, arguments = node.expressions[0], node.expressions[1:]
     else:
         return False
-    return any(_states_typed_text(argument) for argument in arguments)
+    if not (
+        isinstance(template, exp.Literal)
+        and template.is_string
+        and _FORMAT_PLACEHOLDER.search(
+            template.name.replace("{{", "").replace("%%", "")
+        )
+    ):
+        return True
+    return any(_typed_and_stored(argument, scope, ctx)[0] for argument in arguments)
 
 
 def _reads_only_tables(scope: Scope | None) -> bool:
@@ -1920,15 +1950,17 @@ def _typed_and_stored(
                 exp.Lambda,
                 exp.JSONExtract,
                 exp.JSONExtractScalar,
+                exp.JSONValue,
             ),
         )
-        or _formats_typed_argument(node)
+        or _formats_typed_argument(node, scope, ctx)
+        or _is_unmodelled_function(node)
         for node in _value_nodes(inner)
     ):
         # A list spread over rows, or one field or element picked out of a
         # written value, or a lambda that may ignore its input, or a format
-        # string that may use one argument and not another: the typed part can
-        # come back alone.
+        # string that may use one argument and not another, or a function
+        # the parser does not model: the typed part can come back alone.
         return True, False
     return typed, stored
 

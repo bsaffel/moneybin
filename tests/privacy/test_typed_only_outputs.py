@@ -204,6 +204,22 @@ _SNAPSHOT = snapshot_from_columns((
         ("SELECT MIN_BY($acct, account_id) AS x FROM core.dim_accounts", [True]),
         ("SELECT NULLIF($acct, account_id) AS x FROM core.dim_accounts", [True]),
         (
+            "WITH t AS (SELECT $acct AS p, account_id AS a FROM core.dim_accounts) "
+            "SELECT FORMAT('{1}', a, p) AS x FROM t",
+            [True],
+        ),
+        ("SELECT FORMAT('private', account_id) AS x FROM core.dim_accounts", [True]),
+        (
+            "SELECT STRING_SPLIT_REGEX('private', account_id) AS x "
+            "FROM core.dim_accounts",
+            [True],
+        ),
+        (
+            "SELECT LIST_SELECT(['private'], [LENGTH(account_id) * 0 + 1]) AS x "
+            "FROM core.dim_accounts",
+            [True],
+        ),
+        (
             "SELECT STRING_SPLIT('private', account_id) AS x FROM core.dim_accounts",
             [True],
         ),
