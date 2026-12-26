@@ -2,6 +2,7 @@
 
 import datetime
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -63,6 +64,7 @@ def test_reviewed_worksheet_roundtrip_applies_exact_data(
         source_bytes=source,
     )
     assert prepared.confirmation is None
+    assert prepared.plan is not None
     encoded = json.loads(json.dumps(prepared.plan.to_dict()))
     if legacy:
         # Old staged MCP previews had no explicit worksheet input: replaying
@@ -126,6 +128,7 @@ def test_prepare_tabular_import_is_read_only_and_retains_exact_decision(
         ),
         source_bytes=path.read_bytes(),
     )
+    assert prepared.plan is not None
     assert "status" not in prepared.plan.field_mapping
     assert prepared.confirmation is not None
     assert prepared.confirmation.reason == (
@@ -152,6 +155,98 @@ def test_prepare_tabular_import_is_read_only_and_retains_exact_decision(
     assert row is not None and row[0] == 0
     row = db.conn.execute("SELECT count(*) FROM app.import_log").fetchone()
     assert row is not None and row[0] == 0
+
+
+def _every_row(db: Database) -> dict[str, list[tuple[object, ...]]]:
+    """Every row of every table, so no write can go unnoticed."""
+    tables = db.conn.execute(
+        "SELECT schema_name, table_name FROM duckdb_tables() WHERE NOT internal"
+    ).fetchall()
+    return {
+        f"{schema}.{table}": sorted(
+            db.conn.execute(f'SELECT * FROM "{schema}"."{table}"').fetchall(),  # noqa: S608  # names from the catalog, test only
+            key=repr,
+        )
+        for schema, table in tables
+    }
+
+
+@pytest.mark.parametrize(
+    ("text", "request_", "reason"),
+    [
+        ("Date,Amount,Description\n2026-01-01,-2,Coffee\n", {}, "unknown_layout"),
+        (
+            "Date,Amount,Description\nsoon,-2,Coffee\n",
+            {"confirm": True},
+            "unreadable_date",
+        ),
+        (
+            "Date,Transaction Credit,Description\n2026-01-01,-2,Coffee\n",
+            {"confirm": True},
+            "sign_convention",
+        ),
+        (
+            "Date,Amount,Description\n2026-01-01,-2,Coffee\n",
+            {"confirm": True},
+            "account_confirmation",
+        ),
+        (
+            "Date,Amount,Description\n2026-01-01,-2,Coffee\n",
+            {"confirm": True, "new_account": "Checking"},
+            None,
+        ),
+    ],
+)
+def test_preparing_writes_nothing_and_returns_a_plan_or_a_question(
+    db: Database,
+    tmp_path: Path,
+    text: str,
+    request_: dict[str, Any],
+    reason: str | None,
+) -> None:
+    from moneybin.services.import_service import ImportService
+
+    path = tmp_path / "statement.csv"
+    path.write_text(text)
+    before = _every_row(db)
+
+    prepared = ImportService(db).prepare_tabular_import(
+        path, ImportRequest(**request_), source_bytes=path.read_bytes()
+    )
+
+    assert _every_row(db) == before
+    question = prepared.confirmation
+    assert (question.reason if question else None) == reason
+    assert (prepared.load is None) == (reason is not None)
+
+
+def test_preparing_again_reuses_a_read_only_while_it_still_fits(
+    db: Database, tmp_path: Path, mocker: MockerFixture
+) -> None:
+    from moneybin.extractors.tabular import readers
+    from moneybin.services.import_service import ImportService
+
+    path = tmp_path / "statement.csv"
+    path.write_text("Date,Amount,Description\n2026-01-01,-2,Coffee\n")
+    service = ImportService(db)
+    read = mocker.spy(readers, "read_file")
+    asked = service.prepare_tabular_import(
+        path, ImportRequest(confirm=True), source_bytes=path.read_bytes()
+    )
+    answer = ImportRequest(confirm=True, account_bindings={"@0": "new"})
+
+    answered = service.prepare_tabular_import(
+        path, answer, source_bytes=path.read_bytes(), held_read=asked.read
+    )
+    assert answered.importable_rows == 1
+    assert read.call_count == 1
+
+    path.write_text("Date,Amount,Description\n2026-01-01,-2,Coffee\n2026-01-02,3,Tea\n")
+    changed = service.prepare_tabular_import(
+        path, answer, source_bytes=path.read_bytes(), held_read=asked.read
+    )
+    assert changed.importable_rows == 2
+    assert read.call_count == 2
 
 
 @pytest.mark.parametrize(

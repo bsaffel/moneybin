@@ -24,6 +24,7 @@ from jsonschema import validate as validate_json_schema
 from jsonschema.exceptions import ValidationError as JSONSchemaValidationError
 from mcp.types import ClientCapabilities
 from pytest import MonkeyPatch
+from pytest_mock import MockerFixture
 
 import moneybin.mcp.tools.import_tools as import_tools_module
 from moneybin import error_codes
@@ -2606,6 +2607,19 @@ async def test_import_confirm_sign_revalidation_rolls_back_all_raw_rows(
         f"moneybin.services.import_service.ImportService.{method}",
         apply,
     )
+
+    def prepare(*_args: object, **_kwargs: object) -> object:
+        nonlocal calls
+        calls += 1
+        changed = _coarse_sign_error(
+            proposal_channel, evidence=("proposal changed after approval",)
+        )
+        return SimpleNamespace(
+            read=None,
+            confirmation=changed.outcome if proposal_state == "changed" else None,
+        )
+
+    monkeypatch.setattr(ImportService, "prepare_tabular_import", prepare)
     args: dict[str, Any] = {
         "preview_id": preview_id,
         "bridge_response": {"recipe": {"version": 1}, "rows": [{}]}
@@ -2671,9 +2685,15 @@ async def test_import_confirm_coarse_revalidates_tabular_sign_inside_write_attem
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     preview = await import_preview_coarse(file_path=str(csv))
     proposal = _coarse_sign_error("tabular")
+    prepare = MagicMock(
+        return_value=SimpleNamespace(read=object(), confirmation=proposal.outcome)
+    )
+    monkeypatch.setattr(
+        "moneybin.services.import_service.ImportService.prepare_tabular_import",
+        prepare,
+    )
     apply = MagicMock(
         side_effect=[
-            proposal,
             proposal,
             ImportResult(
                 outcome="imported",
@@ -2701,7 +2721,51 @@ async def test_import_confirm_coarse_revalidates_tabular_sign_inside_write_attem
     assert response.error is None
     assert [
         sent_options(call)["human_sign_confirmation"] for call in apply.call_args_list
-    ] == [False, False, True]
+    ] == [False, True]
+    prepare.assert_called_once()
+    assert not sent_options(prepare.call_args)["human_sign_confirmation"]
+    assert apply.call_args.kwargs["held_read"] is prepare.return_value.read
+
+
+async def test_confirming_a_tabular_sign_change_reads_the_file_twice(
+    mcp_db: object,
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+    mocker: MockerFixture,
+) -> None:
+    """Once to find the question, once to check the answer still fits and load."""
+    from moneybin.extractors.tabular import readers
+
+    csv = tmp_path / "card.csv"
+    csv.write_text(
+        "Date,Transaction Credit,Description\n"
+        "2026-07-01,-2.00,Coffee\n2026-07-02,5.00,Payment\n"
+    )
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    preview = await import_preview_coarse(
+        file_path=str(csv),
+        mapping={
+            "transaction_date": "Date",
+            "amount": "Transaction Credit",
+            "description": "Description",
+        },
+    )
+    monkeypatch.setattr(
+        "moneybin.mcp.tools.import_tools.grant_confirmation_or_raise",
+        AsyncMock(return_value=MagicMock()),
+    )
+    read = mocker.spy(readers, "read_file")
+
+    response = await import_confirm_coarse(
+        preview_id=preview.data.preview_id,
+        new_account="Credit card",
+        account_bindings={"@0": "new"},
+        refresh=False,
+    )
+
+    assert response.error is None
+    assert response.data.rows_loaded == 2
+    assert read.call_count == 2
 
 
 async def test_import_confirm_coarse_names_the_account_it_created(
