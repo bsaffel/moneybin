@@ -233,6 +233,16 @@ _SNAPSHOT = snapshot_from_columns((
             "FROM core.dim_accounts",
             [True],
         ),
+        (
+            "SELECT STRFTIME(CAST(amount AS DATE), 'private%Z') AS x "
+            "FROM core.fct_transactions",
+            [True],
+        ),
+        (
+            "SELECT MAP_KEYS(MAP(['private'], [account_id])) AS x "
+            "FROM core.dim_accounts",
+            [True],
+        ),
         # Each function has its own field grammar.
         (
             "SELECT FORMAT('private 5% x', account_id) AS x FROM core.dim_accounts",

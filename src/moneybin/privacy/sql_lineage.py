@@ -1831,9 +1831,19 @@ _ELEMENT_PICKERS: tuple[type[exp.Expr], ...] = tuple(
         "ArrayToString",
         # Returns the keys and drops the values.
         "JSONKeys",
+        "JSONKeysAtDepth",
+        "JSONRemove",
+        "MapDelete",
+        "MapKeys",
+        "MapPick",
     )
     if hasattr(exp, name)
 )
+
+
+# Specifiers that print a part of the date itself. A time zone or a time of
+# day is the same for every date, so it prints nothing stored.
+_DATE_PART = re.compile(r"%-?[YymdjBbAaUWuwGVxc]")
 
 
 def _formats_no_date_part(node: exp.Expr) -> bool:
@@ -1844,7 +1854,7 @@ def _formats_no_date_part(node: exp.Expr) -> bool:
     return not (
         isinstance(template, exp.Literal)
         and template.is_string
-        and re.search(r"%[a-zA-Z]", template.name.replace("%%", ""))
+        and _DATE_PART.search(template.name.replace("%%", ""))
     )
 
 
