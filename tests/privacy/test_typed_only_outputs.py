@@ -113,6 +113,16 @@ _SNAPSHOT = snapshot_from_columns((
             "SELECT b FROM t",
             [True],
         ),
+        # EXCEPT and INTERSECT are followed through a derived table too.
+        (
+            "SELECT t.x FROM (SELECT 'private' AS x EXCEPT SELECT 'other') AS t",
+            [True],
+        ),
+        (
+            "SELECT t.x FROM (SELECT 'private' AS x INTERSECT "
+            "SELECT account_id FROM core.dim_accounts) AS t",
+            [True],
+        ),
         # A parenthesised left operand is still the first branch.
         (
             "(SELECT account_id AS x FROM core.dim_accounts "
