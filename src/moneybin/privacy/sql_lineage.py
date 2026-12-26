@@ -1564,6 +1564,10 @@ def _value_nodes(inner: exp.Expr) -> list[exp.Expr]:
             continue
         if isinstance(node, exp.Select):
             stack.extend(node.selects)
+        elif isinstance(node, (exp.Window, exp.Filter)):
+            # The partition, order and filter choose rows; only the function's
+            # own argument is returned.
+            stack.append(node.this)
         else:
             stack.extend(node.iter_expressions())
     return found
@@ -1645,6 +1649,14 @@ def _reads_values(
     if binding is None:
         return None
     node = binding.selected_sources[col.table][0]
+    if isinstance(node, exp.Unnest) and ctx.depth > 0:
+        # A list written in the query is typed text spread over rows.
+        return _merged([
+            _typed_and_stored(
+                item, binding, replace(ctx, depth=ctx.depth - 1), numbers=numbers
+            )
+            for item in node.expressions
+        ])
     if not isinstance(node, exp.Values) or node.args.get("pivots"):
         return None
     names = _values_names(node)

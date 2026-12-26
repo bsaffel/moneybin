@@ -175,6 +175,21 @@ _SNAPSHOT = snapshot_from_columns((
             "UNION ALL VALUES ((SELECT x FROM t))) AS s",
             [True],
         ),
+        ("SELECT v.x || $acct AS x FROM (VALUES (1)) AS v(x)", [True]),
+        # A list written in the query, spread over rows.
+        ("SELECT u.x FROM UNNEST(['private']) AS u(x)", [True]),
+        ("SELECT u.x FROM UNNEST([$acct]) AS u(x)", [True]),
+        # A window or filter chooses rows; it is not what the function returns.
+        (
+            "SELECT MAX($acct) OVER (PARTITION BY account_id) AS x "
+            "FROM core.dim_accounts",
+            [True],
+        ),
+        (
+            "SELECT MAX($acct) FILTER (WHERE account_id IS NOT NULL) AS x "
+            "FROM core.dim_accounts",
+            [True],
+        ),
         # A parenthesised left operand is still the first branch.
         (
             "(SELECT account_id AS x FROM core.dim_accounts "
@@ -208,6 +223,11 @@ _SNAPSHOT = snapshot_from_columns((
             [False],
         ),
         ("SELECT 1000.5 AS rate", [False]),
+        (
+            "SELECT MAX(routing_number) OVER (PARTITION BY $acct) AS x "
+            "FROM core.dim_accounts",
+            [False],
+        ),
         ("SELECT $acct IS NOT NULL AS has_account", [False]),
         (
             "SELECT COUNT(*) > CAST('1000' AS INTEGER) AS over FROM core.dim_accounts",
