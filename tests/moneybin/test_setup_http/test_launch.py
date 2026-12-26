@@ -339,6 +339,7 @@ async def test_review_requires_current_ready_session(browser: Browser) -> None:
         const ready = {phase: 'ready', handoff: 'claude-desktop', checks: [{code: 'profile'}]};
         async function exercise(outcome) {
           const elements = {};
+          let releaseCheck;
           const page = {
             location: {hash: '#synthetic'}, history: {replaceState() {}},
             crypto: require('node:crypto'),
@@ -354,7 +355,10 @@ async def test_review_requires_current_ready_session(browser: Browser) -> None:
               if (path.endsWith('/setup-sessions')) {
                 return new Response(null, {status: 201, headers: {Location: '/session', ETag: '"1"'}});
               }
-              if (path === '/session/checks') return Response.json(ready, {headers: {ETag: '"2"'}});
+              if (path === '/session/checks') {
+                await new Promise(resolve => {releaseCheck = resolve;});
+                return Response.json(ready, {headers: {ETag: '"2"'}});
+              }
               if (outcome === 'closed') throw new TypeError('listener stopped');
               if (path !== '/session' || method !== 'GET' || headers['X-MoneyBin-Proof'] !== 'private') {
                 throw new Error();
@@ -365,7 +369,14 @@ async def test_review_requires_current_ready_session(browser: Browser) -> None:
           };
           await require('node:vm').runInNewContext(script, page);
           await elements.next.click();
-          await elements.next.click();
+          const checking = elements.next.click();
+          await new Promise(setImmediate);
+          assert.equal(typeof releaseCheck, 'function');
+          assert.equal(elements.cancel.disabled, true);
+          assert.match(elements.status.textContent, /checking registration/i);
+          releaseCheck();
+          await checking;
+          assert.equal(elements.cancel.disabled, false);
           assert.equal(elements.next.textContent, 'Review next steps');
           await elements.next.click();
           if (outcome === 'ready') assert.match(

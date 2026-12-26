@@ -75,7 +75,7 @@ label { display: flex; align-items: center; gap: 12px; font-weight: 600; }
 label, button, summary { cursor: pointer; }
 label:hover, button:hover { background: var(--bg-raised); }
 label:has(:checked) { border-color: var(--accent-verdigris); }
-label:has(:disabled) { cursor: not-allowed; color: var(--text-secondary); background: transparent; }
+label:has(:disabled), button:disabled { cursor: not-allowed; color: var(--text-secondary); background: transparent; }
 input { margin: 0; width: 18px; height: 18px; flex: none; accent-color: var(--accent-verdigris); }
 small { display: block; font-size: .9rem; font-weight: 400; color: var(--text-secondary); }
 summary, #status { color: var(--text-secondary); }

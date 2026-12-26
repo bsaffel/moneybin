@@ -4,6 +4,7 @@
   const byId = id => document.getElementById(id);
   const status = byId("status");
   const next = byId("next");
+  const cancel = byId("cancel");
   const root = "/api/v1/admin/setup-sessions";
   const options = {
     mode: "same-origin", redirect: "error", cache: "no-store",
@@ -62,7 +63,7 @@
     show("assistant", "Continue");
 
     async function check() {
-      status.textContent = "Checking registration…";
+      status.textContent = "Checking registration… Cancel setup is unavailable during the check.";
       const response = await request(path + "/checks", "POST");
       if (response.status === 503) {
         revision = null;
@@ -84,6 +85,7 @@
     }
 
     async function review() {
+      status.textContent = "Verifying the current setup session…";
       const response = await request(path, "GET");
       if (!response.ok || !tag || response.headers.get("ETag") !== tag) return restart();
       const current = await response.json();
@@ -103,8 +105,8 @@
     function onClick(button, run) {
       byId(button).addEventListener("click", async () => {
         if (busy) return;
-        busy = true;
-        try { await run(); } catch { restart(); } finally { busy = false; }
+        cancel.disabled = busy = true;
+        try { await run(); } catch { restart(); } finally { cancel.disabled = busy = false; }
       });
     }
     const choice = name => document.querySelector(`input[name="${name}"]:checked`).value;
@@ -118,6 +120,7 @@
         byId("selection").textContent = byId("recipient").textContent +
           (mode === "local" ? " · Local assistant" : " · Snapshot export");
         show("checks", "Checking…", "checked");
+        status.textContent = "Starting the profile check…";
         const created = await request(root, "POST", {assistant, mode});
         if (created.status !== 201) return restart();
         path = created.headers.get("Location");
@@ -127,6 +130,7 @@
         if (revision?.phase === "ready") await review();
         else await check();
       } else {
+        status.textContent = "Finishing the review…";
         const response = await request(path + "/finish", "POST");
         if (!response.ok || (await response.json()).phase !== "completed") return restart();
         close("Review complete. Nothing installed, exported or shared. You can close this tab.");
@@ -138,6 +142,7 @@
       else show("assistant", "Continue", "choose");
     });
     onClick("cancel", async () => {
+      status.textContent = "Cancelling setup…";
       const response = await request(path, "DELETE");
       if (!response.ok) return restart();
       close("Setup cancelled. You can close this tab.");

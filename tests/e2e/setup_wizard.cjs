@@ -14,6 +14,8 @@ async function exercise(browser) {
   });
   page.setDefaultTimeout(4000);
   const requests = [];
+  let releaseCheck;
+  const pendingCheck = new Promise(resolve => { releaseCheck = resolve; });
   let violations = 0;
   page.on("pageerror", () => violations++);
   page.on("console", msg => { if (/Content Security Policy/i.test(msg.text())) violations++; });
@@ -26,6 +28,7 @@ async function exercise(browser) {
     }
     requests.push(request);
     if (target.pathname.endsWith("/checks") && requests.filter(r => r.url().endsWith("/checks")).length === 1) {
+      await pendingCheck;
       return route.fulfill({status: 503, json: {code: "unavailable", next_action: "retry"}});
     }
     return route.continue();
@@ -58,7 +61,17 @@ async function exercise(browser) {
   } else {
     stage = "retrying a temporary failure";
     if (mode === "snapshot") await page.getByRole("radio", {name: /Snapshot/}).press("Space");
+    const started = page.waitForRequest("**/checks");
     await button("Check profile").press("Enter");
+    await started;
+    const cancel = button("Cancel setup");
+    assert(await cancel.isDisabled());
+    assert.match(await page.getByRole("status").innerText(), /checking registration/i);
+    assert(await page.evaluate(() => document.activeElement.id === "checked"));
+    releaseCheck();
+    await button("Retry check").waitFor();
+    assert(await cancel.isEnabled());
+    assert(await page.evaluate(() => document.activeElement.id === "checked"));
     await button("Retry check").press("Enter");
     await button("Review next steps").press("Enter");
     stage = "reviewing the selected handoff";
