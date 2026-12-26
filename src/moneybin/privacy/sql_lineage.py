@@ -1544,6 +1544,9 @@ def _value_nodes(inner: exp.Expr) -> list[exp.Expr]:
         if _is_count(node):
             continue
         found.append(node)
+        if isinstance(node, exp.SetOperation):
+            # Its branches each fill the value: the caller merges them as such.
+            continue
         if isinstance(node, exp.Select):
             stack.extend(node.selects)
         else:
@@ -1645,6 +1648,18 @@ def _typed_and_stored(
         if scope is not None and inner.find(exp.Select) is not None
         else {}
     )
+    for node in _value_nodes(inner):
+        if not isinstance(node, exp.SetOperation):
+            continue
+        # A scalar subquery over a set operation: one typed branch can be the value.
+        nested = subscopes.get(id(node))
+        nested_typed, nested_stored = (
+            _typed_and_stored_at(nested, 0, ctx, numbers=numbers)
+            if nested is not None
+            else (True, False)
+        )
+        typed = typed or nested_typed
+        stored = stored or nested_stored
     # The same walk the typed text takes, so a nested query's filter is no output.
     for col in (n for n in _value_nodes(inner) if isinstance(n, exp.Column)):
         # A scalar subquery's column reads that subquery's own sources.

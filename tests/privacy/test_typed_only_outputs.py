@@ -123,6 +123,12 @@ _SNAPSHOT = snapshot_from_columns((
             "SELECT account_id FROM core.dim_accounts) AS t",
             [True],
         ),
+        # A scalar subquery over a set operation merges branch by branch.
+        (
+            "SELECT (SELECT account_id FROM core.dim_accounts "
+            "UNION ALL SELECT 'private' LIMIT 1) AS x",
+            [True],
+        ),
         # A parenthesised left operand is still the first branch.
         (
             "(SELECT account_id AS x FROM core.dim_accounts "
@@ -156,6 +162,11 @@ _SNAPSHOT = snapshot_from_columns((
             [False],
         ),
         ("SELECT 1000.5 AS rate", [False]),
+        (
+            "SELECT (SELECT account_id FROM core.dim_accounts "
+            "UNION ALL SELECT routing_number FROM core.dim_accounts LIMIT 1) AS x",
+            [False],
+        ),
         (
             "SELECT (SELECT MAX(routing_number) FROM core.dim_accounts) AS x",
             [False],
