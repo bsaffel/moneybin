@@ -276,14 +276,13 @@ Honest current state — what exists today, what doesn't.
 - **Dependency pinning: `uv.lock`** pins every direct and transitive
   dep to a specific version and hash. `uv sync --frozen` installs
   exactly the locked versions.
-- **No PyPI release yet.** A `release.yml` workflow publishes to PyPI via
-  Trusted Publishing (OIDC, no API token) with PEP 740 attestations on tag
-  push, but no version tag has been pushed and no release has fired.
-  Installation is from source.
+- **No release yet.** On a version tag, `release.yml` drafts a GitHub Release
+  for a maintainer to publish. No version tag has been pushed, so installation
+  is from source. MoneyBin does not publish to PyPI.
 - **No container image** today; no GHCR or Docker Hub publish workflow.
-- **No release signing has fired yet.** The same PyPI publish step generates
-  Sigstore-backed PEP 740 attestations automatically through Trusted
-  Publishing — but that step has never run, so no artifact carries one.
+- **No release signing has fired yet.** `release.yml` writes checksums
+  and a Sigstore-backed build provenance attestation for every release file,
+  but it has never run on a tag, so no artifact carries one.
   GPG-signed release tags aren't part of the workflow. (Individual
   maintainer commits may be signed; that is separate from release signing.)
 - **No SBOM** published today; `uv.lock` can be transformed into

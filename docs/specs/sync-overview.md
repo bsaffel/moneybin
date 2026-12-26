@@ -435,7 +435,8 @@ Two homes with the same profile name must remain independent.
 
 Generated invocations pin the absolute executable, absolute `--home`, and
 explicit `--profile`. Reuse the installed-versus-checkout launch-resolution
-precedent used by MCP installation. An installed job binds the existing console
+precedent used by MCP installation. An installed job binds either Homebrew's
+`opt/moneybin` launcher, which survives an upgrade, or the existing console
 entrypoint in the current persistent uv tool environment, verified through uv's
 tool directory and the loaded installation. It never resolves a package through
 `uv tool run` at execution time. Cache-only and unrecognized environments refuse

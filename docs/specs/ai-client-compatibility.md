@@ -159,7 +159,7 @@ Stale guidance found during the review; all are routine fixes:
 ## Packaging ladder (what we ship, in order)
 
 **The ladder splits on one line: does the channel require a human-review
-workflow?** Self-serve channels (rungs 1–4, plus the Homebrew tap) are
+workflow?** Self-serve channels (rungs 1–4) are
 **tester-distribution-eligible now** — they put MoneyBin in testers' hands with
 no external gatekeeper. The human-reviewed app directories (rung 7) are **held
 until the first public release is validated** (founder directive 2026-07-11;
@@ -171,24 +171,48 @@ so it lives at rung 7's gate, not rung 2's.
 
 | Rung | Artifact | Reaches | Review gate | Address |
 |---|---|---|---|---|
-| 1 | **PyPI + `uvx --from moneybin-finance moneybin`** as the canonical config command (repo-checkout `uv run` stays the dev path) | every stdio client | none (quiet publish) | M3B — **tester-eligible** |
+| 1 | **Homebrew formula** in a MoneyBin-owned tap, installing files from the GitHub Release (repo-checkout `uv run` stays the dev path) | every stdio client on Apple silicon macOS and Linux | none (self-hosted tap) | M3B — **tester-eligible** |
 | 2 | **`.mcpb` bundle** via `server.type="uv"` (manifest ≥0.2 w/ privacy policy, so it's directory-submittable later) | Claude Desktop one-click; Claude Code; MCP for Windows | none (self-install) | M3B — **tester-eligible** |
 | 3 | **Claude Code plugin + self-hosted marketplace** (`.claude-plugin/marketplace.json` in a MoneyBin repo; bundles the MCP server now, skills later) | all Claude Code users, `/plugin install` | none (self-hosted marketplace needs no Anthropic approval) | M3B — **tester-eligible** |
-| 4 | **Official MCP Registry publish** (`server.json`, `pypi` registryType, namespace via GitHub OIDC or DNS) → aggregators (Smithery, Glama) pick it up; **install deep-link badges** (Cursor, VS Code) in README | discovery everywhere | none (self-serve namespace verification, like PyPI) | M3B — **tester-eligible** |
+| 4 | **Official MCP Registry publish** (`server.json`, `mcpb` registryType pointing at the released bundle, namespace via GitHub OIDC or DNS) → aggregators (Smithery, Glama) pick it up; **install deep-link badges** (Cursor, VS Code) in README | discovery everywhere | none (self-serve namespace verification) | M3B — **tester-eligible** |
 | 5 | **Docker image**; Docker MCP Catalog when demand justifies (Gateway is invite-only — catalog listing alone is fine) | self-host crowd; Docker Desktop users | catalog submission is reviewed → treat as gated | M3B (later) / gated |
 | 6 | **Hosted remote MCP + OAuth** | claude.ai, ChatGPT web/mobile, Cowork remote, mobile | n/a (our own infra) | **M3D** |
 | 7 | **Directory listings** (Claude Connectors Directory; ChatGPT Apps SDK → "Plugins"; `.mcpb` directory submission) | ordinary consumer users | **human review** | **M3O — gated on the first public release** |
 
-### Rung 1 (PyPI / `uvx`) — build state and durable decisions
+### Rung 1 (Homebrew) — build state and durable decisions
 
-The rung-1 release machinery has **merged but not yet published** (#316): the
-wheel builds with every runtime resource, and a Trusted-Publishing pipeline
-publishes on a tagged release, gated by a clean-install smoke test (macOS + Linux
-× Python 3.12/3.13) and a post-publish install-from-the-real-index check. Rung 1
-stays **in progress** until the first tag lands on PyPI — "shipped" here means
-merged *and* released, not merged alone.
+The release machinery has **merged but not yet published**. A version tag builds
+the files once, tests them, and drafts a GitHub Release; a maintainer publishes
+the draft. Rung 1 stays **in progress** until the first release is published and
+the tap carries its formula.
 
-Two one-way-door decisions were locked getting the wheel installable. Both apply
+**Release files live on GitHub Releases, not PyPI** (2026-12-26). The `moneybin`
+name on PyPI belongs to an unrelated party, and users are not expected to
+install with pip. Each release holds the wheel, the sdist, a hash-locked
+dependency list, the Homebrew formula, the `.mcpb` bundle, `SHA256SUMS`, and a
+build provenance attestation. The distribution keeps its `moneybin-finance`
+name, so a local install can't be confused with the PyPI placeholder.
+Dependencies still download from PyPI, each pinned by hash.
+
+**The formula installs prebuilt dependency wheels from a self-hosted tap.**
+
+| Approach | Why it was or wasn't chosen |
+|---|---|
+| Formula that installs the locked wheels (chosen) | One dependency graph, the one CI tests; installs in minutes |
+| Formula with one source `resource` per dependency | homebrew/core requires it, but it compiles DuckDB, Arrow, and Polars on the user's machine |
+| Cask with a self-contained binary | Needs Apple signing and notarization, and a second build of MoneyBin |
+
+- The formula supports Apple silicon macOS and Linux. Locked dependencies
+  publish no Intel macOS wheels.
+- `scripts/smoke_homebrew.sh` is the acceptance test: install, first run, demo,
+  MCP config, scheduled-sync launcher, and uninstall. CI runs it on macOS and
+  Linux when packaging changes, and every release runs it before drafting and
+  again after publishing.
+- `mcp install` writes Homebrew's `bin/moneybin` link and `sync schedule` binds
+  its `opt/moneybin` link. Both survive an upgrade; the versioned Cellar path
+  does not.
+
+Two earlier one-way-door decisions were locked getting the wheel installable. Both apply
 existing patterns, so they live here rather than in a new spec:
 
 - **The SQLMesh project ships inside the package** (`src/moneybin/sqlmesh/`), not
@@ -303,7 +327,6 @@ client or transport.
 
 - The first-run wizard / in-product onboarding (M3A, M3N — already specced).
 - MCP Apps interactive UI (M3M — paused on upstream host rendering).
-- Homebrew formula (already in M3B, unchanged by this review).
 - REST API surface (future, `.claude/rules/surface-design.md` §REST).
 
 ## Decisions (resolved 2026-07-11)
