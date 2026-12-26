@@ -1729,14 +1729,12 @@ def _reads_generated_source(col: exp.Column, scope: Scope | None) -> bool:
             # under the source's own alias.
             walk: Scope | None = scope
             while walk is not None:
-                for node, source in walk.selected_sources.values():
+                for node, _ in walk.selected_sources.values():
                     if any(
                         pivot.alias == col.table
                         for pivot in cast(list[exp.Expr], node.args.get("pivots") or [])
                     ):
-                        return isinstance(source, Scope) or not isinstance(
-                            node, exp.Table
-                        )
+                        return True
                 walk = walk.parent
             return False
         node, source = binding.selected_sources[col.table]
@@ -1744,7 +1742,12 @@ def _reads_generated_source(col: exp.Column, scope: Scope | None) -> bool:
         node, source = next(iter(scope.selected_sources.values()))
     else:
         return False
-    return isinstance(source, Scope) or not isinstance(node, exp.Table)
+    # A pivot or unpivot makes columns, labels among them, even over a table.
+    return (
+        isinstance(source, Scope)
+        or not isinstance(node, exp.Table)
+        or bool(node.args.get("pivots"))
+    )
 
 
 def _reads_only_tables(scope: Scope | None) -> bool:
@@ -1841,9 +1844,13 @@ def _typed_and_stored(
             typed = typed or source_typed
             stored = stored or source_stored
     if typed and any(
-        isinstance(node, (exp.Unnest, exp.Explode)) for node in _value_nodes(inner)
+        isinstance(
+            node, (exp.Unnest, exp.Explode, exp.StructExtract, exp.Bracket, exp.Dot)
+        )
+        for node in _value_nodes(inner)
     ):
-        # A list spread over rows: one of them can be the typed element alone.
+        # A list spread over rows, or one field or element picked out of a
+        # written value: the typed part can come back alone.
         return True, False
     return typed, stored
 

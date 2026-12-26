@@ -203,6 +203,19 @@ _SNAPSHOT = snapshot_from_columns((
         ("SELECT ARG_MAX($acct, account_id) AS x FROM core.dim_accounts", [True]),
         ("SELECT MIN_BY($acct, account_id) AS x FROM core.dim_accounts", [True]),
         ("SELECT NULLIF($acct, account_id) AS x FROM core.dim_accounts", [True]),
+        # A label an unpivot writes is typed text, even over a table.
+        (
+            "SELECT label FROM core.dim_accounts "
+            "UNPIVOT (v FOR label IN (account_id AS 'private'))",
+            [True],
+        ),
+        # One field picked out of a written struct can be the typed one.
+        (
+            "SELECT STRUCT_EXTRACT({'a': $acct, 'b': account_id}, 'a') AS x "
+            "FROM core.dim_accounts",
+            [True],
+        ),
+        ("SELECT [$acct, account_id][1] AS x FROM core.dim_accounts", [True]),
         # A condition chooses a branch; it is not what the branch returns.
         (
             "SELECT CASE WHEN account_id IS NOT NULL THEN $acct ELSE $acct END AS x "
