@@ -682,10 +682,15 @@ class ExportService:
             tuple(record[name] for name in execution.columns)
             for record in execution.records
         )
-        if withhold_authored and execution.sql is not None:
+        if withhold_authored:
             # The receipt below withholds the SQL and the parameter values, so a
-            # column holding only that typed text is withheld with them.
-            typed = _typed_only_positions(self._db, execution.sql, execution.columns)
+            # column holding only that typed text is withheld with them. With no
+            # SQL to read, nothing can be cleared.
+            typed = (
+                _typed_only_positions(self._db, execution.sql, execution.columns)
+                if execution.sql is not None
+                else frozenset(range(len(columns)))
+            )
             columns = tuple(
                 replace(column, duckdb_type="VARCHAR") if position in typed else column
                 for position, column in enumerate(columns)

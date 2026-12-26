@@ -203,6 +203,11 @@ _SNAPSHOT = snapshot_from_columns((
         ("SELECT ARG_MAX($acct, account_id) AS x FROM core.dim_accounts", [True]),
         ("SELECT MIN_BY($acct, account_id) AS x FROM core.dim_accounts", [True]),
         ("SELECT NULLIF($acct, account_id) AS x FROM core.dim_accounts", [True]),
+        ("SELECT REPLACE($acct, account_id, '') AS x FROM core.dim_accounts", [True]),
+        (
+            "SELECT REGEXP_REPLACE($acct, account_id, '') AS x FROM core.dim_accounts",
+            [True],
+        ),
         ("SELECT SPLIT_PART($acct, account_id, 1) AS x FROM core.dim_accounts", [True]),
         ("SELECT TRIM($acct, account_id) AS x FROM core.dim_accounts", [True]),
         (
@@ -332,6 +337,10 @@ _SNAPSHOT = snapshot_from_columns((
             [False],
         ),
         ("SELECT 1000.5 AS rate", [False]),
+        (
+            "SELECT REPLACE($acct, 'a', routing_number) AS x FROM core.dim_accounts",
+            [False],
+        ),
         (
             "SELECT SPLIT_PART(routing_number, '-', 1) AS x FROM core.dim_accounts",
             [False],

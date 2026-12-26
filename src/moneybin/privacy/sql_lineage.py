@@ -1564,6 +1564,12 @@ def _value_nodes(inner: exp.Expr) -> list[exp.Expr]:
             continue
         if isinstance(node, exp.Select):
             stack.extend(node.selects)
+        elif isinstance(node, (exp.Replace, exp.RegexpReplace)):
+            # The pattern finds what to change; the text and its replacement
+            # come back.
+            stack.append(node.this)
+            if node.args.get("replacement") is not None:
+                stack.append(cast(exp.Expr, node.args["replacement"]))
         elif isinstance(node, (exp.Lead, exp.Lag)):
             # The offset picks a row; the value and the default come back.
             stack.append(node.this)
