@@ -490,6 +490,28 @@ async def test_gsheet_connect_returns_envelope_with_connection(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    ("status", "warned"), [("rate_limited", True), ("complete", False), (None, False)]
+)
+@patch("moneybin.mcp.tools.gsheet._build_connection_service")
+async def test_gsheet_connect_warns_only_when_the_first_load_did_not_complete(
+    mock_build: MagicMock, status: str | None, warned: bool
+) -> None:
+    mock_build.return_value.__enter__.return_value.connect.return_value = ConnectResult(
+        connection=_make_connection(),
+        detection=_make_detection(),
+        initial_pull=None,
+        initial_pull_status=status,
+    )
+
+    envelope = await gsheet_connect_coarse(
+        url="https://docs.google.com/spreadsheets/d/abc/edit#gid=0"
+    )
+
+    assert any("Initial pull returned" in a for a in envelope.actions) is warned
+
+
+@pytest.mark.unit
 @patch(
     "moneybin.mcp.elicitation.confirm_or_raise",
     new_callable=AsyncMock,

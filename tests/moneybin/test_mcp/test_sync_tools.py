@@ -235,6 +235,30 @@ def test_sync_workflow_registrar_uses_public_privacy_actor_names() -> None:
     assert registered == [(name, name) for name, _ in registered]
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("link_type", "warned"), [("token_paste", True), ("widget_flow", False)]
+)
+@patch("moneybin.mcp.tools.sync._build_sync_service")
+async def test_sync_link_warns_against_pasting_a_simplefin_token(
+    mock_build: MagicMock,
+    link_type: Literal["token_paste", "widget_flow"],
+    warned: bool,
+) -> None:
+    service = mock_build.return_value.__enter__.return_value
+    service.initiate_link.return_value = LinkInitiateResponse(
+        session_id="sess_abc",
+        link_url="https://broker.example/link",
+        link_type=link_type,
+        expiration=datetime(2026, 7, 19, tzinfo=UTC),
+    )
+
+    envelope = await sync_module.sync_link_coarse()
+
+    assert any("never paste it into chat" in a for a in envelope.actions) is warned
+    assert any("sync_status(session_id='sess_abc')" in a for a in envelope.actions)
+
+
 # --- sync_link(mode="login", server_url=...) --------------------------------
 
 _SERVER = "https://sync.example.test"
