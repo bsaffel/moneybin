@@ -205,6 +205,11 @@ _SNAPSHOT = snapshot_from_columns((
         ("SELECT NULLIF($acct, account_id) AS x FROM core.dim_accounts", [True]),
         ("SELECT CONCAT_WS(account_id, $acct) AS x FROM core.dim_accounts", [True]),
         (
+            "SELECT CONCAT_WS($acct, *COLUMNS('account_id|routing_number')) AS x "
+            "FROM core.dim_accounts",
+            [True],
+        ),
+        (
             "SELECT LPAD($acct, CAST(LENGTH(account_id) AS INTEGER), '') AS x "
             "FROM core.dim_accounts",
             [True],
