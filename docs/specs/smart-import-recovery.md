@@ -120,7 +120,9 @@ unexplained lines separately, and why the sign confirmation stays.
 11. **Do not save a layout that could match another issuer.** A fingerprint with
     an unknown issuer and no transaction headers is not saved. Headers MoneyBin
     synthesizes from row shape do not count. The file can still load, with no
-    format name.
+    format name. A format saved for such a layout before this rule still
+    replays, but first contact never overwrites it, even with a corrected bridge
+    recipe, because the failing statement may belong to another issuer.
 
 ### Diagnosis
 

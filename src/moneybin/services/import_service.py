@@ -504,7 +504,7 @@ class ImportResult:
     name an account the user can never find."""
     pdf_format_name: str | None = None
     """Name a PDF recipe was actually persisted under, or None if not saved
-    (save_format off, or save_new skipped/failed). Set only on a confirmed
+    (save_format off, unsaveable layout, or save_new skipped/failed). Set only on a confirmed
     save_new so apply_pdf_bridge_response never claims a save that didn't land."""
     field_mapping: dict[str, str] | None = None
     """Authoritative destination → source column mapping the load used.
@@ -6012,7 +6012,8 @@ class ImportService:
             )
 
         # Report the name _import_pdf_transactions actually persisted (set only
-        # on a confirmed save_new). None when save_format is off, when save_new
+        # on a confirmed save_new). None when save_format is off, when the layout
+        # is unsaveable (is_saveable_layout), when save_new
         # skipped a pre-existing fingerprint (the replay-failure bridge case —
         # stale recipe untouched until #40's bump_version), or when the save
         # failed for any other reason — so the result never claims a save that
@@ -7491,7 +7492,7 @@ class ImportService:
             )
         elif not saveable_layout:
             logger.info(
-                f"PDF first-contact recipe not saved: unknown issuer and no "
+                f"PDF recipe not saved: unknown issuer and no "
                 f"transaction headers (import_id={import_id[:8]}...)"
             )
         else:

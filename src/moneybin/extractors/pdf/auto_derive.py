@@ -1099,9 +1099,12 @@ def transaction_headers(doc: PdfDocument) -> list[str] | None:
 
 def prints_transaction_headers(doc: PdfDocument) -> bool:
     """True when the document names its columns, not headers synthesized from row shape."""
+    # Judge the table ``transaction_headers`` uses; a side box must not vouch for it.
+    table = _select_transaction_table(doc)
+    if table is not None:
+        return table in _named_transaction_tables(doc)
     return (
-        bool(_named_transaction_tables(doc))
-        or _select_loose_transaction_table(doc) is not None
+        _select_loose_transaction_table(doc) is not None
         or _text_transaction_candidate(doc) is not None
     )
 

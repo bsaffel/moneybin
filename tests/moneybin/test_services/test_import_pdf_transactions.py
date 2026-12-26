@@ -493,9 +493,11 @@ def test_pdf_first_contact_routes_to_transactions_and_saves_format(
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("headers_visible", [True, False])
+@pytest.mark.parametrize(
+    ("headers_visible", "side_box"), [(True, False), (False, False), (False, True)]
+)
 def test_pdf_first_contact_saves_unknown_issuer_only_with_headers(
-    db: Database, tmp_path: Path, headers_visible: bool
+    db: Database, tmp_path: Path, headers_visible: bool, side_box: bool
 ) -> None:
     """Direct path: an unknown issuer with no headers loads but saves nothing."""
     text_lines = [
@@ -508,10 +510,17 @@ def test_pdf_first_contact_saves_unknown_issuer_only_with_headers(
             "Date of",
             "Transaction          Merchant Name or Description $ Amount",
         ]
-    doc = _make_doc(
-        text_lines=text_lines,
-        tables=[_standard_table()] if headers_visible else [],
-    )
+    tables = [_standard_table()] if headers_visible else []
+    if side_box:
+        # A named box smaller than the transaction table must not vouch for it.
+        tables = [
+            PdfTable(
+                page=1,
+                header=["Date", "Memo", "Amount"],
+                rows=[["01/25/2024", "Autopay scheduled", "25.00"]],
+            )
+        ]
+    doc = _make_doc(text_lines=text_lines, tables=tables)
     svc, fake_pdf = _service_with_fake_pdf(db, doc, tmp_path)
 
     with patch(

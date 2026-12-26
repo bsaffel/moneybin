@@ -24,8 +24,10 @@ from unittest.mock import patch
 import pytest
 
 from moneybin.database import Database
+from moneybin.extractors.pdf.fingerprint import compute_fingerprint, pdf_format_name
 from moneybin.extractors.pdf.ir import PdfDocument, PdfTable
 from moneybin.metrics.registry import PDF_BRIDGE_EGRESS_TOTAL, PDF_SIGN_GATE_TOTAL
+from moneybin.repositories.pdf_formats_repo import PdfFormatsRepo
 from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import BridgeApplyResult, ImportService
 from moneybin.tables import PDF_FORMATS, TABULAR_TRANSACTIONS
@@ -325,6 +327,46 @@ def test_apply_known_issuer_without_headers_still_saves(
     assert db.conn.execute(
         f"SELECT name FROM {PDF_FORMATS.full_name}"  # noqa: S608  # TableRef constant, not user input
     ).fetchone() == (result.format_name,)
+
+
+def test_apply_weak_layout_does_not_overwrite_an_earlier_format(
+    db: Database, tmp_path: Path, stub_extract: list[PdfDocument]
+) -> None:
+    """A format saved before the rule: this statement may be another issuer's."""
+    doc = _headerless_doc("Example Credit Union Statement")
+    stub_extract[0] = doc
+    fp = compute_fingerprint(doc)
+    name = pdf_format_name(fp)
+    PdfFormatsRepo(db).save_new(
+        name=name,
+        recipe=_headerless_response()["recipe"],
+        fingerprint=fp,
+        institution_name=fp["issuer"],
+        document_kind="transactions",
+        front_end="pdfplumber",
+        routing="transactions",
+        sign_convention="negative_is_expense",
+        date_format=None,
+        number_format="us",
+        source="bridge",
+        actor="system",
+    )
+    corrected = _headerless_response()
+    corrected["recipe"]["fields"][1]["pattern"] = r"\S.*"
+    before = db.conn.execute(
+        f"SELECT version, extraction_recipe FROM {PDF_FORMATS.full_name}"  # noqa: S608  # TableRef constant, not user input
+    ).fetchall()
+
+    result = _apply_bridge(db, _pdf_path(tmp_path), corrected)
+
+    assert (result.outcome, result.format_name) == ("applied", None)
+    assert (
+        db.conn.execute(
+            f"SELECT version, extraction_recipe FROM {PDF_FORMATS.full_name}"  # noqa: S608  # TableRef constant, not user input
+        ).fetchall()
+        == before
+    )
+    assert PdfFormatsRepo(db).get_by_fingerprint(fp) is not None
 
 
 def test_apply_inverted_recipe_requires_human_confirmation(
