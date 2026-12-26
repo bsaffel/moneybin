@@ -2264,7 +2264,6 @@ class TestTabularConfirmationFlow:
                     save_format=False,
                 ),
                 refresh=False,
-                emit_metrics=False,
                 observations=observations,
             )
         # The disposition the real MCP caller uses on this path: it wraps the
@@ -3036,7 +3035,6 @@ class TestTabularConfirmationFlow:
                 save_format=False,
             ),
             refresh=False,
-            emit_metrics=False,
             observations=observations,
         )
         observations.flush("commit")
@@ -3078,7 +3076,6 @@ class TestTabularConfirmationFlow:
                 _STANDARD_CSV,
                 ImportRequest(new_account="test", confirm=True),
                 refresh=False,
-                emit_metrics=False,
                 observations=observations,
             )
 
@@ -3373,7 +3370,6 @@ class TestTabularConfirmationFlow:
                 _STANDARD_CSV,
                 ImportRequest(new_account="test", confirm=True),
                 refresh=False,
-                emit_metrics=False,
                 observations=observations,
             )
 

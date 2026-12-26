@@ -250,7 +250,6 @@ def test_pdf_transaction_import_joins_outer_transaction_and_buffers_metrics(
                 fake_pdf,
                 refresh=False,
                 in_outer_txn=True,
-                emit_metrics=False,
                 observations=observations,
             )
         assert result.transactions == 2
@@ -293,7 +292,6 @@ def test_pdf_seed_import_joins_outer_transaction_and_buffers_metrics(
                 fake_pdf,
                 refresh=False,
                 in_outer_txn=True,
-                emit_metrics=False,
                 observations=observations,
             )
         assert result.details["seed_rows"] == 2
@@ -333,7 +331,6 @@ def test_pdf_extraction_failure_metric_can_be_buffered(
             svc,
             fake_pdf,
             refresh=False,
-            emit_metrics=False,
             observations=observations,
         )
 
@@ -378,7 +375,6 @@ def test_pdf_sign_proposal_metric_is_buffered_once(
             write_card_statement_pdf(tmp_path),
             ImportRequest(save_format=False),
             refresh=False,
-            emit_metrics=False,
             observations=observations,
         )
 
@@ -1028,7 +1024,6 @@ def test_pdf_resolver_failure_finalizes_import_and_records_the_failure_metric(
             svc,
             fake_pdf,
             refresh=False,
-            emit_metrics=False,
             observations=observations,
         )
 
