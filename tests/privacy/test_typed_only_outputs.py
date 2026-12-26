@@ -176,9 +176,20 @@ _SNAPSHOT = snapshot_from_columns((
             [True],
         ),
         ("SELECT v.x || $acct AS x FROM (VALUES (1)) AS v(x)", [True]),
+        # One row of constants is a row where the typed text stands alone.
+        (
+            "SELECT v.x || $acct AS x FROM (VALUES (1), "
+            "((SELECT MAX(routing_number) FROM core.dim_accounts))) AS v(x)",
+            [True],
+        ),
         # A list written in the query, spread over rows.
         ("SELECT u.x FROM UNNEST(['private']) AS u(x)", [True]),
         ("SELECT u.x FROM UNNEST([$acct]) AS u(x)", [True]),
+        (
+            "SELECT u.x FROM UNNEST([$acct, "
+            "(SELECT MAX(routing_number) FROM core.dim_accounts)]) AS u(x)",
+            [True],
+        ),
         # A window or filter chooses rows; it is not what the function returns.
         (
             "SELECT MAX($acct) OVER (PARTITION BY account_id) AS x "
@@ -223,6 +234,11 @@ _SNAPSHOT = snapshot_from_columns((
             [False],
         ),
         ("SELECT 1000.5 AS rate", [False]),
+        (
+            "SELECT u.x FROM UNNEST(["
+            "(SELECT MAX(routing_number) FROM core.dim_accounts)]) AS u(x)",
+            [False],
+        ),
         (
             "SELECT MAX(routing_number) OVER (PARTITION BY $acct) AS x "
             "FROM core.dim_accounts",

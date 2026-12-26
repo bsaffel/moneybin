@@ -1637,6 +1637,26 @@ def _values_typed_and_stored(
     ])
 
 
+def _list_item(
+    item: exp.Expr, scope: Scope, ctx: _ResolveCtx, *, numbers: bool
+) -> tuple[bool, bool]:
+    """:func:`_typed_and_stored` for one ``UNNEST`` argument, element by element.
+
+    Each element of a written list becomes its own row, so they merge as rows
+    do. Anything else that builds a list is read whole, and typed text anywhere
+    in it wins: nothing here says which element a row gets.
+    """
+    while isinstance(item, (exp.Paren, exp.Cast)):
+        item = item.this
+    if isinstance(item, exp.Array):
+        return _merged([
+            _list_item(element, scope, ctx, numbers=numbers)
+            for element in item.expressions
+        ])
+    typed, stored = _typed_and_stored(item, scope, ctx, numbers=numbers)
+    return typed, stored and not typed
+
+
 def _reads_values(
     col: exp.Column, scope: Scope | None, ctx: _ResolveCtx, *, numbers: bool = True
 ) -> tuple[bool, bool] | None:
@@ -1649,12 +1669,13 @@ def _reads_values(
     if binding is None:
         return None
     node = binding.selected_sources[col.table][0]
-    if isinstance(node, exp.Unnest) and ctx.depth > 0:
+    if isinstance(node, exp.Unnest):
+        if ctx.depth <= 0:
+            return True, False
         # A list written in the query is typed text spread over rows.
+        inner_ctx = replace(ctx, depth=ctx.depth - 1)
         return _merged([
-            _typed_and_stored(
-                item, binding, replace(ctx, depth=ctx.depth - 1), numbers=numbers
-            )
+            _list_item(item, binding, inner_ctx, numbers=numbers)
             for item in node.expressions
         ])
     if not isinstance(node, exp.Values) or node.args.get("pivots"):
@@ -1745,12 +1766,23 @@ def _typed_and_stored(
     return typed, stored
 
 
+# A BY NAME branch that does not carry the column asked for. Compared by identity.
+_ABSENT: tuple[bool, bool] = (False, False)
+
+
 def _merged(branches: Sequence[tuple[bool, bool]]) -> tuple[bool, bool]:
-    """One output position's answer across the branches that fill it."""
-    # One branch of typed text is enough to put it in the column.
-    if any(typed and not stored for typed, stored in branches):
-        return True, False
-    return any(typed for typed, _ in branches), any(stored for _, stored in branches)
+    """One output position's answer across the branches that fill it.
+
+    Stored only when every branch is: a single row of constants is a row where
+    typed text joined to the column stands alone.
+    """
+    filling = [branch for branch in branches if branch is not _ABSENT]
+    if not filling:
+        return False, True
+    return (
+        any(typed for typed, _ in filling),
+        all(stored for _, stored in filling),
+    )
 
 
 def _unwrapped(node: exp.Expr) -> exp.Expr:
@@ -1838,8 +1870,7 @@ def _typed_and_stored_at(
         if position is None:
             return False, True
         if position < 0:
-            # This branch does not fill the column.
-            return False, False
+            return _ABSENT
         index, name = position, None
     if source.union_scopes:
         # EXCEPT returns its left side's values alone.
