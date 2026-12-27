@@ -270,34 +270,97 @@ _CREDITS_FIRST_ROWS = (
 )
 
 
-def write_credits_first_card_statement_pdf(tmp_path: Path) -> Path:
-    """A card statement that prints every credit before its first charge."""
+def write_credits_first_card_statement_pdf(
+    tmp_path: Path,
+    *,
+    name: str = "credits_first_card",
+    account_number: str = "1234",
+    month: str = "01",
+    unplaced_row: bool = False,
+) -> Path:
+    """A card statement that prints every credit before its first charge.
+
+    ``month`` must have 31 days. Every variant shares one layout fingerprint.
+    ``unplaced_row`` adds a transaction with one column too many below the table;
+    the printed balances still match without it.
+    """
     lines = [
         (72.0, 740.0, "Fernhollow Example Cooperative"),
-        (72.0, 724.0, "Account Number: 1234"),
-        (72.0, 708.0, "Statement Period: 01/01/2024 to 01/31/2024"),
+        (72.0, 724.0, f"Account Number: {account_number}"),
+        (72.0, 708.0, f"Statement Period: {month}/01/2024 to {month}/31/2024"),
         (72.0, 692.0, "Beginning Balance: $0.00"),
         (72.0, 676.0, "Ending Balance: $100.00"),
         (72.0, 660.0, "Minimum Payment Due: $25.00"),
         (72.0, 644.0, "Credit Limit: $10,000"),
     ]
-    rows = (("Date", "Description", "Amount"), *_CREDITS_FIRST_ROWS)
+    rows = (
+        ("Date", "Description", "Amount"),
+        *((f"{month}{day[2:]}", text, amt) for day, text, amt in _CREDITS_FIRST_ROWS),
+    )
     for index, row in enumerate(rows):
         y = 600.0 - 16 * index
         lines.extend(
             (x, y, text) for x, text in zip((74.0, 170.0, 362.0), row, strict=True)
         )
     rule_ys = tuple(612 - 16 * i for i in range(len(rows) + 1))
-    lines.append((
-        72.0,
-        float(rule_ys[-1] - 20),
-        f"Total Transactions: {len(rows) - 1}",
-    ))
-    dest = tmp_path / "credits_first_card.pdf"
+    below = float(rule_ys[-1] - 20)
+    if unplaced_row:
+        extra = (f"{month}/15/2024", "ANNUAL FEE", "73.19", "173.19")
+        lines.extend(
+            (x, below, text)
+            for x, text in zip((74.0, 170.0, 362.0, 470.0), extra, strict=True)
+        )
+        below -= 16
+    lines.append((72.0, below, f"Total Transactions: {len(rows) - 1}"))
+    dest = tmp_path / f"{name}.pdf"
     dest.write_bytes(
         _minimal_pdf(tuple(lines), rule_xs=(72, 168, 360, 456), rule_ys=rule_ys)
     )
     return dest
+
+
+def credits_first_card_bridge_response() -> dict[str, Any]:
+    """An AI-authored recipe and rows for the default credits-first statement."""
+    balance = r"Balance:\s+\$([\d,]+\.\d{2})"
+    period = {"cast": "date", "date_format": "%m/%d/%Y"}
+    return {
+        "recipe": {
+            **CANARY_RECIPE,
+            "metadata_anchors": [
+                {
+                    "name": "account_id",
+                    "pattern": r"Account\s+Number:\s+(\d{4})",
+                    "cast": "str",
+                },
+                {
+                    "name": "period_start",
+                    "pattern": r"Statement\s+Period:\s+(\d{2}/\d{2}/\d{4})",
+                    **period,
+                },
+                {
+                    "name": "period_end",
+                    "pattern": r"to\s+(\d{2}/\d{2}/\d{4})",
+                    **period,
+                },
+                {
+                    "name": "opening_balance",
+                    "pattern": rf"Beginning\s+{balance}",
+                    "cast": "decimal",
+                },
+                {
+                    "name": "closing_balance",
+                    "pattern": rf"Ending\s+{balance}",
+                    "cast": "decimal",
+                },
+            ],
+            "row_region": {"start_anchor": "Date", "end_anchor": "Total Transactions"},
+            "sign_convention": "negative_is_income",
+        },
+        "rows": [
+            {"date": day, "description": text, "amount": amount}
+            for day, text, amount in _CREDITS_FIRST_ROWS
+        ],
+    }
 
 
 _EUROPEAN_LINES: tuple[tuple[float, float, str], ...] = (

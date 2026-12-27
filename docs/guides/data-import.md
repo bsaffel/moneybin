@@ -740,7 +740,38 @@ Every result from `import files`, `import preview` and `import confirm`, on the 
 - `--force` / `-F` reaches OFX, tabular, and PDF files; see [Re-importing and dedup](#re-importing-and-dedup).
 - `--output json` puts the [standard response envelope](cli-reference.md#output-envelopes) on stdout and nothing else; diagnostics go to stderr, so redirecting stderr leaves stdout parseable as one JSON document.
 
-`moneybin import confirm <path>` is the recovery command for a `confirmation_required` response — pass `--accept`, `--mapping <field>=<column>` (repeatable), `--confirm-sign`, or `--account-binding` depending on what's pending; see its `--help` for the full set. Mapping and sign proposals are tabular; an **account** confirmation reaches it from any of the three channels — tabular, OFX, or PDF. Carry `--institution` back when the original `import files` call needed one: institution resolution runs before the account gate, so an OFX whose issuer is underivable never reaches the gate on a re-run without it. `import confirm` also accepts the same eight file-reading options as `import files` — `--format`, `--date-format`, `--number-format`, `--sheet`, `--delimiter`, `--encoding`, `--no-row-limit`, `--no-size-limit` — and so does `import preview`, so all three read a file the same way. The last two carry the most weight on the files that need them: a file above the row or size threshold reaches a confirmation only because the caller lifted the limit, so a retry that drops the flag is refused before it reaches the confirmation it answers. MoneyBin's own printed recovery commands always carry whichever of these the original call used, which is what makes a copy-pasted retry — or a copy-pasted preview — agree with the import it came from. A **PDF** sign-ratification proposal takes a different path: `import confirm` accepts `--confirm` only alongside `--bridge-response`, so re-run `moneybin import files <path>.pdf --confirm` to ratify one.
+`moneybin import confirm <path>` is the recovery command for a `confirmation_required` response — pass `--accept`, `--mapping <field>=<column>` (repeatable), `--confirm-sign`, or `--account-binding` depending on what's pending; see its `--help` for the full set. Mapping and sign proposals are tabular; an **account** confirmation reaches it from any of the three channels — tabular, OFX, or PDF. Carry `--institution` back when the original `import files` call needed one: institution resolution runs before the account gate, so an OFX whose issuer is underivable never reaches the gate on a re-run without it. `import confirm` also accepts the same eight file-reading options as `import files` — `--format`, `--date-format`, `--number-format`, `--sheet`, `--delimiter`, `--encoding`, `--no-row-limit`, `--no-size-limit` — and so does `import preview`, so all three read a file the same way. The last two carry the most weight on the files that need them: a file above the row or size threshold reaches a confirmation only because the caller lifted the limit, so a retry that drops the flag is refused before it reaches the confirmation it answers. MoneyBin's own printed recovery commands always carry whichever of these the original call used, which is what makes a copy-pasted retry — or a copy-pasted preview — agree with the import it came from. For a **PDF** sign question, name the direction with `--sign`: `moneybin import confirm <path>.pdf --accept --sign negative_is_income` for a credit card, or `--sign negative_is_expense` to record amounts as printed.
+
+### Import the other statements waiting on a PDF layout
+
+Answer a PDF layout's sign question once, and MoneyBin also retries the inbox
+files waiting on the same question. Confirm any one of them by its path in
+`pending/`. For a credit card statement:
+
+```bash
+moneybin import confirm <path>.pdf --accept --sign negative_is_income
+```
+
+If it is not a credit card, use `--sign negative_is_expense`, which records
+amounts exactly as printed.
+
+The receipt lists each file retried and where it is now:
+
+- **Imported** files move to `processed/`. One refresh covers them all.
+- **Files with another question**, such as which account they belong to, stay in
+  `pending/`.
+- **Failed** files move to `failed/` with an error sidecar.
+- **Still waiting** files were not reached, because another inbox run was in
+  progress, an MCP call ran out of time, or the retry hit an error. Import any one
+  of them to finish the rest.
+
+This works for `import confirm`, for `import files` with one path, and for the
+same two tools over MCP. It needs the layout to be saved, so `--no-save-format`
+retries nothing. Files outside `pending/` are never retried.
+
+With `--output json`, read `data.retried_files` and `data.files_still_waiting`;
+both are absent when nothing was waiting. The exit status covers the file you
+named and the refresh, not the retried files. Check each retried file's `status`.
 
 ### Answering account questions over MCP
 
@@ -802,6 +833,13 @@ Approving PDF disclosure for AI assistance is a separate decision.
   `sign_convention`. The token expires after `expires_in_seconds`. MoneyBin
   checks the exact proposal and arguments. It relies on the agent to relay
   the person's answer honestly.
+
+For a PDF, one approval can cover more than one file. The question states how
+many inbox files are waiting on the same layout and names up to ten. If that set
+changes before the import, MoneyBin refuses the approval; ask the person again.
+The result lists them in `retried_files`. Retries stop starting 60 seconds into
+the call, and `files_still_waiting` counts the rest. See
+[Import the other statements waiting on a PDF layout](#import-the-other-statements-waiting-on-a-pdf-layout).
 
 With `save_format=true` (the default), MoneyBin tries to save the layout.
 Recognizing it on a later file can spare the person another sign question.
