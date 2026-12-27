@@ -187,7 +187,7 @@ SQL reads the same database through several paths. `sql_query` and `moneybin sql
 - **`moneybin db shell` and any DuckDB-compatible client** given the profile's encryption key reach every schema.
 - **The `sql_query` MCP tool and `moneybin sql query`** admit five: `core`, `app`, `reports`, `raw`, and `prep`. They refuse `meta` and `seeds`.
 
-`sql_query` and `moneybin sql query` mask `raw`/`prep` through 68 hand-written CRITICAL declarations and return every other value as stored. A `raw` or `prep` column without a declaration therefore comes back unmasked.
+`sql_query` and `moneybin sql query` mask `raw`/`prep` through 69 hand-written CRITICAL declarations and return every other value as stored. A `raw` or `prep` column without a declaration therefore comes back unmasked.
 
 External clients (DBeaver, Datasette, the plain `duckdb` CLI, Python/R notebooks) need the encryption key. `moneybin db key show` prints it for the current profile. → [`sql-access.md`](../guides/sql-access.md)
 
