@@ -328,8 +328,17 @@ async def test_startup_and_provider_failures_reap_exact_child_keep_journal(
 
 async def test_cancel_during_provision_stops_and_reaps_before_propagating(
     isolated: tuple[ProfileBootstrap, Path],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     bootstrap, executable = isolated
+    entered = asyncio.Event()
+    provision = PreparedIdentitySetup.provision
+
+    async def observe_provision(self: PreparedIdentitySetup, **kwargs: Any) -> Any:
+        entered.set()
+        return await provision(self, **kwargs)
+
+    monkeypatch.setattr(PreparedIdentitySetup, "provision", observe_provision)
     with create_identity_setup(
         bootstrap=bootstrap, owner_id=OWNER, client_id=CLIENT
     ) as (owner, prepared):
@@ -343,9 +352,8 @@ async def test_cancel_during_provision_stops_and_reaps_before_propagating(
             )
         )
         async with asyncio.timeout(10):
-            while not (bootstrap.state_dir / "pocket.sock").exists():
-                await asyncio.sleep(0.01)
-            await asyncio.sleep(0.05)
+            await entered.wait()
+        assert not task.done()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
