@@ -140,7 +140,7 @@ The migration question that matters: **what carries over from your old tool, and
 
 **A few specifics to set expectations:**
 
-- **Source category text from a file is preserved verbatim** in `prep.int_transactions__merged`, not in `core.fct_transactions.category`. Until you map a term, that text categorizes nothing. `moneybin categories mappings pending` lists each distinct term, and `moneybin categories mappings set` maps one to a MoneyBin category. See the [categorization guide](categorization.md).
+- **Source category text from a file is preserved verbatim** in `prep.int_transactions__merged`, not in `core.fct_transactions.category`. Until you map a term, that text categorizes nothing. `moneybin review list --type source-categories` lists each distinct term, and `moneybin review decide --type source-categories` maps one to a MoneyBin category. See the [categorization guide](categorization.md).
 - **YNAB envelope state** (budgeted-but-unspent, Age of Money, scheduled transactions) does not survive — MoneyBin's budgeting surface is on the roadmap, not shipped.
 - **Splits** in the source file are not parsed as separate child rows on import. The parent row's amount lands intact; you rebuild splits via `moneybin transactions splits add` if you want them broken out.
 - **Transfers** are detected *after* import by the matching pipeline (`core.bridge_transfers`), not from any source column. Two rows on opposite sides of the same transfer collapse into one logical event after refresh, whether they came from one file or two different sources.
