@@ -1904,7 +1904,7 @@ def test_unresolved_securities_warn_without_holdings_or_golden_rows(
     result = _investment_result(db, monkeypatch, "investment_unresolved_securities")
     assert result.status == "warn"
     assert result.affected_ids == ["unresolved_buy", "unresolved_sell"]
-    assert "securities links pending" in (result.detail or "")
+    assert "review list --type security-links" in (result.detail or "")
 
 
 @pytest.mark.unit
@@ -4318,7 +4318,7 @@ def test_currency_integrity_standalone_decision_lifts_the_overlap_gate(
 ) -> None:
     """A user who followed the check's own ``--standalone`` guidance gets relief.
 
-    ``accounts links set --standalone`` records a ``rejected``, non-reversed
+    Rejecting the merge records a ``rejected``, non-reversed
     decision for the pair. Once that decision exists, DUP_A and DUP_B are no
     longer an unresolved overlap — the two accounts really are distinct, so
     admitting DUP_B's rows into every total is correct — and the check must
@@ -4972,7 +4972,7 @@ def test_currency_integrity_publishes_a_runnable_command_for_a_dashed_id(
     # real `-12-34` is published instead of a placeholder and this reds.
     assert "links run -12-34" not in detail, detail
     # Scoped to `links run` rather than the whole detail: the sibling
-    # `accounts links set <decision_id> --into <account>` cannot go through
+    # `review decide <decision_id> accept --into <account>` cannot go through
     # this helper at all, because filtering its placeholders leaves `--into` to
     # swallow the `--help` the helper appends. That is a gap in the helper, not
     # in this message.
@@ -5052,7 +5052,7 @@ def test_currency_integrity_mixed_branches_enumerate_the_same_accounts(
     # Both branches populated on one result — the case nothing else covered.
     assert "Separately, 1 pair(s)" in detail, detail
     # Scoped rather than whole-detail: the review_pairs branch's own sibling
-    # `accounts links set <decision_id> --into <account>` cannot go
+    # `review decide <decision_id> accept --into <account>` cannot go
     # through the helper at all (see test_currency_integrity_publishes_a_
     # runnable_command_for_a_dashed_id).
     assert_published_commands_resolve("`moneybin accounts links run MIX_V MIX_W`")
@@ -5628,13 +5628,13 @@ def test_currency_integrity_pending_pair_routes_away_from_dead_end_command(
     assert "`moneybin accounts links run DUP_B DUP_A`" not in detail, detail
     assert "1 pair(s) already have a pending account-link decision" in detail, detail
     assert "DUP_A:DUP_B" in detail or "DUP_B:DUP_A" in detail, detail
-    assert "moneybin accounts links set <decision_id> --into <account>" in detail, (
+    assert "moneybin review decide <decision_id> accept --into <account>" in detail, (
         detail
     )
-    # `accounts links set <decision_id> --into <account>` cannot go
+    # `review decide <decision_id> accept --into <account>` cannot go
     # through the helper (see test_currency_integrity_publishes_a_runnable_
-    # command_for_a_dashed_id) — scoped to `accounts links pending`, which can.
-    assert_published_commands_resolve("`moneybin accounts links pending`")
+    # command_for_a_dashed_id) — scoped to `review list`, which can.
+    assert_published_commands_resolve("`moneybin review list --type account-links`")
 
 
 @pytest.mark.unit
@@ -5688,8 +5688,8 @@ def test_currency_integrity_pending_pair_names_the_pair_when_mixed_with_review(
     # ... and must be named and routed, not silently dropped.
     assert "already have a pending account-link decision" in detail, detail
     assert "PEND_A:PEND_B" in detail or "PEND_B:PEND_A" in detail, detail
-    assert "moneybin accounts links pending" in detail, detail
-    assert "moneybin accounts links set <decision_id> --into <account>" in detail, (
+    assert "moneybin review list --type account-links" in detail, detail
+    assert "moneybin review decide <decision_id> accept --into <account>" in detail, (
         detail
     )
 

@@ -6,7 +6,7 @@ MODEL (
 /* category and subcategory are nulled out when blank for the reason
    stg_plaid__accounts states for its own free-text columns: '' passes a NULL
    check while rendering as a malformed label. Here the NULL check that matters
-   is the one `categories mappings pending` applies before offering a term: a
+   is the one `review --type source-categories` applies before offering a term: a
    category of spaces would be offered as a term nobody can read.
 
    The regex matches stg_tabular__transactions, which carries the full note on

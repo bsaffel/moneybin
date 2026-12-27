@@ -311,9 +311,7 @@ The comparison leaves out payee fuzzy match, because description similarity does
 Two things decide: the score, and whether the two [descriptions agree](#when-two-descriptions-agree).
 
 - **Auto-accept.** The score is `>= high_confidence_threshold` (default `0.95`) **and descriptions agree**. The match is written to `app.match_decisions` with `match_status = 'accepted'`.
-- **Anything else, cross-source.** The candidate goes to the review queue. No cross-source candidate is discarded for scoring low.
-    - `moneybin transactions matches pending` lists the queue.
-    - `moneybin review --type matches --status` reports the count.
+- **Anything else, cross-source.** The candidate goes to the review queue, which `moneybin review list --type matches` lists. No cross-source candidate is discarded for scoring low.
 - **Anything else, within one source.** The rows are not merged. Both stay in the ledger, since that tier has no review queue.
 
 `review_threshold` (default `0.70`) no longer admits or discards a duplicate candidate. It bounds the scoring weights and is validated against `high_confidence_threshold`. Tuning it will not move a pair between auto-merge and review. Transfer detection uses `transfer_review_threshold` instead.
@@ -332,40 +330,37 @@ A match may end mid-word, as a truncating source produces, only when a whole wor
 
 ### Read the review queue
 
-`transactions matches pending` shows both transactions of each match, one above the other. Compare the dates, accounts, amounts, and descriptions directly.
+`review list --type matches` lists the queue with both transactions of each match, one above the other. Compare the dates, accounts, amounts, and descriptions directly.
 
-The queue holds duplicate and transfer matches together. The three shown here are transfers, which pair an outflow with an inflow; see [Transfers vs dedup](#transfers-vs-dedup). Add `--type dedup` to list duplicates only.
+The queue holds duplicate and transfer matches together. The three shown here are transfers, which pair an outflow with an inflow; see [Transfers vs dedup](#transfers-vs-dedup).
 
 ```console
-$ uv run moneybin transactions matches pending
-Pending matches
-Scope: Showing 50 of 108 pending matches
-┏━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃ match id     ┃ type     ┃ score ┃ source ┃ date       ┃ account                ┃        amount ┃ description               ┃
-┡━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
-│ 03b448af2913 │ transfer │  0.92 │ ofx    │ 2023-05-20 │ Chase Bank Checking    │   −659.55 USD │ ONLINE PAYMENT CITI       │
-│              │          │       │ csv    │ 2023-05-20 │ Citi Credit Card       │   +659.55 USD │ ONLINE PAYMENT CITI       │
-│ 042f5985c2c4 │ transfer │  0.92 │ ofx    │ 2024-11-22 │ Chase Bank Checking    │   −453.10 USD │ ONLINE PAYMENT CHASE CARD │
-│              │          │       │ csv    │ 2024-11-22 │ Chase Bank Credit Card │   +453.10 USD │ ONLINE PAYMENT CHASE CARD │
-│ 0628cc25b752 │ transfer │  0.92 │ ofx    │ 2023-11-05 │ Chase Bank Checking    │   −500.00 USD │ TRANSFER TO SAVINGS       │
-│              │          │       │ ofx    │ 2023-11-05 │ Ally Bank Savings      │   +500.00 USD │ TRANSFER TO SAVINGS       │
-└──────────────┴──────────┴───────┴────────┴────────────┴────────────────────────┴───────────────┴───────────────────────────┘
-More pending matches remain; raise --limit to review them.
-Use 'moneybin transactions matches set <match-id> --status accepted|rejected' to decide a match.
+$ uv run moneybin review list --type matches --limit 3
+matches: waiting
+Items: 3 of 36
+┏━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ id           ┃ type     ┃ score ┃ source ┃ date       ┃ account                 ┃      amount ┃ description                ┃
+┡━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ 0362eabcb306 │ transfer │  0.92 │ ofx    │ 2023-09-20 │ Chase Bank Checking     │ −537.53 USD │ ONLINE PAYMENT CAPITAL ONE │
+│              │          │       │ csv    │ 2023-09-20 │ Capital One Credit Card │ +537.53 USD │ ONLINE PAYMENT CAPITAL ONE │
+│ 055c732fbd91 │ transfer │  0.92 │ ofx    │ 2023-04-20 │ Chase Bank Checking     │ −353.85 USD │ ONLINE PAYMENT CAPITAL ONE │
+│              │          │       │ csv    │ 2023-04-20 │ Capital One Credit Card │ +353.85 USD │ ONLINE PAYMENT CAPITAL ONE │
+│ 07dcaa569876 │ transfer │  0.92 │ ofx    │ 2024-04-20 │ Chase Bank Checking     │ −631.08 USD │ ONLINE PAYMENT CAPITAL ONE │
+│              │          │       │ csv    │ 2024-04-20 │ Capital One Credit Card │ +631.08 USD │ ONLINE PAYMENT CAPITAL ONE │
+└──────────────┴──────────┴───────┴────────┴────────────┴─────────────────────────┴─────────────┴────────────────────────────┘
+More: moneybin review list --type matches --limit 3 --cursor <token>
+Next: moneybin review decide --type matches <id> accept | reject
 ```
-
-The table above is cut to its first three matches.
 
 What to notice:
 
-- **Limit.** `--limit` defaults to 50, so this run reads the first 50 of 108 pending matches on this profile. The `Scope:` line says so. Raise `--limit` to read the rest of the queue.
+- **Limit.** `--limit` defaults to 50. This run asks for the first 3 of 36 pending matches on the demo profile, and the `Items:` line says so.
+- **The rest of the queue.** Raise `--limit`, or run the `More:` command. The cursor token is shortened here.
 - **Narrow terminals.** `source`, then `score`, then `type` are left out, and a line under the table says so. `--output json` carries the same details for each side.
 - **Several possible copies.** When one transaction has several, those matches are kept together. A `Possible copies of one transaction` row says how many there are.
 - **Unloaded transactions.** A pending match is left out while either of its transactions is not loaded, for example after `import revert`. It returns when you import the file again.
 
-To decide a match, run `moneybin transactions matches set <match-id> --status accepted`, or `--status rejected`. Accepting rebuilds the tables that read the decision. Rejecting a pending match changes nothing in `core.*`.
-
-`moneybin review --type matches --confirm <match_id>` records the same acceptance.
+To decide a match, run `moneybin review decide <id> accept --type matches`, or `reject` in place of `accept`. Accepting rebuilds the tables that read the decision. Rejecting a pending match changes nothing in `core.*`.
 
 ## Amendments and corrections
 
@@ -620,13 +615,13 @@ Run `moneybin refresh`. The import probably ran with `--no-refresh`.
 
 Find the pending match and accept it. Two sources contributed without being matched.
 
-1. Run `moneybin transactions matches pending` to list the candidates.
-2. Accept the duplicate with `moneybin transactions matches set <match-id> --status accepted`.
+1. Run `moneybin review list --type matches` to list the candidates.
+2. Accept the duplicate with `moneybin review decide <id> accept --type matches`.
 3. Run `moneybin refresh`.
 
-`moneybin review --type matches --confirm <match_id>` also accepts one match. `--confirm-all` in its place accepts pending matches in bulk, transfers included, so read the full queue first.
+`moneybin review decide --all accept --type matches` accepts every waiting match, transfers included, so read the full queue first.
 
-The bare `moneybin review --type matches` reports the count. `moneybin review --interactive --type matches` walks the pending matches in a terminal, showing source evidence before each decision.
+`moneybin review --interactive --type matches` walks the pending matches in a terminal, showing source evidence before each decision.
 
 ### A row is missing entirely after a successful import
 

@@ -7,7 +7,7 @@ columns: ``''`` passes a NULL check while rendering as a malformed label.
 holding only spaces survived as a term. A source's category text stops at
 ``prep.int_transactions__merged`` — ``core.fct_transactions.category`` takes
 only MoneyBin's categorizations — so these assert there, where the text is the
-term ``categories mappings pending`` offers and a mapping matches.
+term the ``source-categories`` queue offers and a mapping matches.
 
 Seeds ``raw.*`` directly (mirrors ``test_int_unioned_currency.py``) to isolate
 the staging SQL from the importer path.
@@ -86,7 +86,7 @@ def test_a_whitespace_category_from_a_csv_is_absent_as_a_term(
 ) -> None:
     """A CSV cell holding only spaces is not a category a person wrote.
 
-    Left raw, it would reach ``categories mappings pending`` as a term of
+    Left raw, it would reach the ``source-categories`` queue as a term of
     spaces — one nobody can read, offered for a mapping nobody wants.
     """
     _insert_tabular_transaction(db, txn_id="csv_blank", category="   ")
