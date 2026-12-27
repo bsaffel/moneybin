@@ -644,7 +644,7 @@ It covers all three tiers and is CLI-only. No MCP tool name was admitted for it.
 ✅ Shipped: AI clients can read `reports.*`, `raw`, and `prep` through `sql_query`. Spec: [`queryable-internal-schemas.md`](specs/queryable-internal-schemas.md).
 
 - **Phase 1** — `reports.*` is readable through `sql_query`. Each column's `DataClass` comes from its declaration on `@report` (ADR-013), so masking matches the typed report tools.
-- **Phase 2** — `raw` and `prep` are readable too, behind 68 CRITICAL-column declarations. Every other value is returned as stored. `raw.pdf_*` rows are gated on consent.
+- **Phase 2** — `raw` and `prep` are readable too, behind 69 CRITICAL-column declarations. Every other value is returned as stored. `raw.pdf_*` rows are gated on consent.
 
 Saved reports read the same five schemas.
 
