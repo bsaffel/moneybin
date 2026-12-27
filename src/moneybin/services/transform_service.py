@@ -58,6 +58,7 @@ _RAW_LANDING_COLUMNS: dict[str, str] = {
     "ofx_accounts": "loaded_at",
     "ofx_balances": "loaded_at",
     "ofx_transactions": "loaded_at",
+    "pdf_balances": "loaded_at",
     "plaid_accounts": "loaded_at",
     "plaid_balances": "loaded_at",
     "plaid_investment_holding_lots": "loaded_at",
@@ -112,6 +113,7 @@ _RAW_IMPORT_SCOPED: frozenset[str] = frozenset({
     "ofx_accounts",
     "ofx_balances",
     "ofx_transactions",
+    "pdf_balances",
     "tabular_accounts",
     "tabular_transactions",
 })

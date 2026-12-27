@@ -1512,6 +1512,9 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
         # The file's bare id stays readable in `source_transaction_id`.
         "transaction_id": DataClass.ACCOUNT_IDENTIFIER,
     },
+    ("prep", "stg_pdf__balances"): {
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+    },
     ("prep", "stg_tabular__accounts"): {
         "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
         "account_name": DataClass.ACCOUNT_IDENTIFIER,

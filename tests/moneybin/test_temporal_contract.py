@@ -107,6 +107,7 @@ _DERIVED_INSTANTS = {
     "prep.stg_manual__transactions": "created_at",
     "prep.stg_ofx__accounts": "extracted_at loaded_at",
     "prep.stg_ofx__balances": "extracted_at loaded_at",
+    "prep.stg_pdf__balances": "extracted_at loaded_at",
     "prep.stg_ofx__transactions": "extracted_at loaded_at",
     "prep.stg_plaid__accounts": "extracted_at loaded_at",
     "prep.stg_plaid__balances": "last_updated_datetime extracted_at loaded_at",

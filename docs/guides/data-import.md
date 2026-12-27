@@ -411,6 +411,10 @@ PDF format names are `{issuer_slug}_{12-char SHA-256 hex of the layout fingerpri
 
 Each transaction's `transaction_id` is a content hash over the statement period, transaction date, raw amount, description, and account. Row position is excluded, so a recipe change that shifts row order doesn't renumber later rows.
 
+**Statement balances.** A statement that loads also records its opening and closing balances, which feed daily balances and net worth. A balance MoneyBin cannot date or sign is skipped. A typed-in, OFX, Plaid or SimpleFIN balance for the same date wins.
+
+A statement imported before MoneyBin recorded balances has none. To add them, find its ID with `moneybin import history`, [revert it](#reverting-an-import), and import the PDF again. Your notes, tags and categories stay on its transactions. The exception: if the first import read the wrong end date, its transactions get new IDs without them.
+
 **Self-healing recipes.** If a saved recipe stops reconciling (for example, after an extraction fix ships), MoneyBin re-derives it from the document on the next import and keeps the repair only if the fresh recipe clears the same ±1¢ gate a first-contact recipe must clear — persisted as a new recipe version, audited and reversible. Two cases still ask a person: a recipe you or the agent bridge authored is never auto-rewritten this way, and a repair that would change the sign convention (income ↔ expense) needs the same confirmation as a first-contact card detection. Otherwise the statement fails, same as first contact.
 
 **Reverting.** Every PDF import — transactions or seed path — is reversible by `import_id`:

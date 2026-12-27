@@ -74,7 +74,7 @@ c3.setFont("Courier", 10)
 # Header lines — text patterns chosen to match DEFAULT_ANCHORS exactly:
 #   account_id:       Account\s+Number[:\s]+(\S+)  → captures "1234"
 #   period_start:     Statement\s+Period:\s+(\d{2}/\d{2}/\d{4}) → captures "01/01/2024"
-#   period_end:       (?:through|to|–|-)\s+(\d{2}/\d{2}/\d{4})\s*$ → captures "01/31/2024"
+#   period_end:       Statement\s+Period:\s+<date> to (\d{2}/\d{2}/\d{4}) → captures "01/31/2024"
 #   opening_balance:  Beginning\s+Balance[:\s]+\$?([\d,]+\.\d{2}) → captures "1000.00"
 #   closing_balance:  Ending\s+Balance[:\s]+\$?([\d,]+\.\d{2}) → captures "1126.29"
 c3.drawString(72, 740, "Chase Bank")

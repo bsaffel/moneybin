@@ -17,7 +17,7 @@ Schema is stable but not yet frozen — see [`docs/architecture.md`](../architec
 | `seeds` | Reference data shipped with MoneyBin — six registries: categories, provider-category map, account types, exchange MICs, institutions, price sources. | CSV-backed tables | **Refused** | SQLMesh |
 | `reports` | Curated presentation views, one per CLI/MCP report. | Views | Yes | **Blocked** |
 
-"Read?" answers for the agent-safe SQL surface — the `sql_query` MCP tool and `moneybin sql query`. Those admit `core`, `app`, `reports`, `raw`, and `prep`, and refuse `meta` and `seeds` by `DESCRIBE` as by `SELECT`. `raw` and `prep` are an inspection exception, not a widening of the analysis contract: their shapes change without notice, and they carry 69 column declarations with every other value returned as stored. `moneybin db shell` and `moneybin db query` are raw operator access with no privacy middleware; they read every schema and mask nothing.
+"Read?" answers for the agent-safe SQL surface — the `sql_query` MCP tool and `moneybin sql query`. Those admit `core`, `app`, `reports`, `raw`, and `prep`, and refuse `meta` and `seeds` by `DESCRIBE` as by `SELECT`. `raw` and `prep` are an inspection exception, not a widening of the analysis contract: their shapes change without notice, and they carry 70 column declarations with every other value returned as stored. `moneybin db shell` and `moneybin db query` are raw operator access with no privacy middleware; they read every schema and mask nothing.
 
 Mutations use service-backed MCP or CLI write paths for `app.*` and loader-only `raw.*`. The general MCP SQL surface is read-only.
 
@@ -263,17 +263,17 @@ Logical grain key: `(transaction_id, line_id)`.
 
 ### `core.fct_balances`
 
-Observation-grain balance view: OFX statement balances, tabular running balances, and user-entered assertions, unioned. `VIEW`.
+Observation-grain balance view: OFX, PDF, Plaid, SimpleFIN, tabular running and user-asserted balances, unioned. `VIEW`.
 
-The opening and closing balances a PDF statement prints are stored in `raw.pdf_balances`, which this view does not read yet.
+A PDF statement contributes its printed opening and closing balances, one per account and date. On a shared date, a closing balance wins over an opening one.
 
 | Column | Type | Description |
 |---|---|---|
 | `account_id` | VARCHAR | Source-system account identifier. |
 | `balance_date` | DATE | Date the balance was observed (institution-local). |
-| `balance` | DECIMAL(18,2) | Observed balance. **Liabilities negative.** OFX and tabular sources arrive pre-signed from the institution; Plaid's `current_balance` (always reported positive) is negated at ingest for `credit` / `loan` account types. A Plaid row whose account type can't be resolved is dropped rather than defaulted positive. |
-| `source_type` | VARCHAR | `ofx` \| `tabular` \| `assertion` \| `plaid`. |
-| `source_ref` | VARCHAR | File path (ofx/tabular), `'user'` for assertions, or the Plaid item id. |
+| `balance` | DECIMAL(18,2) | Observed balance. **Liabilities negative.** OFX and tabular sources arrive pre-signed from the institution; PDF balances are signed by the statement's sign convention, so an amount owed is negative; Plaid's `current_balance` (always reported positive) is negated at ingest for `credit` / `loan` account types. A Plaid row whose account type can't be resolved is dropped rather than defaulted positive. |
+| `source_type` | VARCHAR | `ofx` \| `pdf` \| `tabular` \| `assertion` \| `plaid` \| `simplefin`. |
+| `source_ref` | VARCHAR | File path (ofx/pdf/tabular/simplefin), `'user'` for assertions, or the Plaid item id. |
 | `updated_at` | TIMESTAMP | Underlying observation's `loaded_at` / `created_at` (UTC). |
 | `currency_code` | VARCHAR | ISO 4217; the observation's own captured currency, else inherited from `core.dim_accounts.currency_code`. |
 
@@ -281,7 +281,7 @@ The opening and closing balances a PDF statement prints are stored in `raw.pdf_b
 
 Per-account daily balance spine. Grain: one row per `(account_id, balance_date)` from each account's first observation (or, for an account with no observation, its first evidence of holding value) to the newest evidence date in the profile. `FULL` Python model.
 
-Observed days use the most authoritative source (per-day precedence: `user assertion > {ofx, plaid} > tabular`; `ofx` and `plaid` tie and are broken by freshest `updated_at`, then `source_type` ascending). Gaps are filled by carrying the last balance forward, adjusted by intervening transactions from `core.fct_transactions`.
+Observed days use the most authoritative source (per-day precedence: `user assertion > {ofx, plaid, simplefin} > pdf > tabular`; `ofx`, `plaid` and `simplefin` tie and are broken by freshest `updated_at`, then `source_type` ascending). Gaps are filled by carrying the last balance forward, adjusted by intervening transactions from `core.fct_transactions`.
 
 Only transactions denominated in the **currency being carried** adjust the balance. A transaction in any other currency is left out rather than added as though the units matched. This spine converts nothing: exchange rates live in `raw.exchange_rates` and conversion runs at the report layer, after `core` is built, so no rate reaches this model. The excluded movement is not lost: it appears in the next observation's `reconciliation_delta`, and therefore as drift in `reports.balance_drift`. `moneybin system doctor` warns whenever a profile holds more than one currency and names this consequence.
 
@@ -294,7 +294,7 @@ An account that holds value (a transaction, a trade, or a broker-reported positi
 | `balance` | DECIMAL(18,2) | End-of-day balance; NULL when the account holds value (a transaction, a trade, or a broker-reported position) but has no balance observation. Count those rows before trusting a SUM: `SUM()` skips them silently. |
 | `is_observed` | BOOLEAN | TRUE if an authoritative observation exists for this date. |
 | `in_net_worth` | BOOLEAN | TRUE when this account counts toward net worth on this date: included in net worth, and not archived or archived on or after this date. Recomputed from the account's settings on every rebuild, and rebuilt whenever an archive or net-worth setting changes. |
-| `observation_source` | VARCHAR | Winning observation's source (`ofx`, `tabular`, `assertion`, `plaid`); NULL when interpolated or the account has no balance observation. |
+| `observation_source` | VARCHAR | Winning observation's source (`ofx`, `pdf`, `tabular`, `assertion`, `plaid`, `simplefin`); NULL when interpolated or the account has no balance observation. |
 | `reconciliation_delta` | DECIMAL(18,2) | `observed_balance − transaction_derived_balance`. Positive when the observed balance exceeds what transactions alone would predict; negative when below. NULL on interpolated days, on the first observation, when the account has no balance observation, and whenever the observed currency differs from the one carried into that day — the prior balance is then in another unit, and this model converts nothing, so no comparison is defined. |
 | `currency_code` | VARCHAR | ISO 4217; carried forward from the winning observation (or its interpolated predecessor) on each day; `core.dim_accounts.currency_code` when the account has no balance observation. |
 

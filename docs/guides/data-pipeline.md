@@ -112,7 +112,8 @@ After a finished import, repeating the same OFX, tabular, or PDF bytes loads not
 | `raw.ofx_transactions` | OFX/QFX/QBO transactions | `import files` |
 | `raw.ofx_balances` | OFX/QFX/QBO balance snapshots | `import files` |
 | `raw.tabular_accounts` | CSV/TSV/Excel/Parquet/Feather account columns | `import files` |
-| `raw.tabular_transactions` | CSV/TSV/Excel/Parquet/Feather and Google Sheets transaction rows | `import files`, `gsheet pull` |
+| `raw.tabular_transactions` | CSV/TSV/Excel/Parquet/Feather, PDF and Google Sheets transaction rows | `import files`, `gsheet pull` |
+| `raw.pdf_balances` | PDF statement opening and closing balances | `import files` |
 | `raw.plaid_accounts` | Plaid `/accounts/get` | `sync pull` |
 | `raw.plaid_transactions` | Plaid `/transactions/sync` | `sync pull` |
 | `raw.plaid_balances` | Plaid balance snapshots | `sync pull` |
@@ -134,6 +135,7 @@ SQLMesh owns `prep`. All of it is views, all recomputed on each transform. Two n
 | `prep.stg_ofx__balances` | Normalize OFX balance snapshots |
 | `prep.stg_tabular__accounts` | Normalize tabular account rows |
 | `prep.stg_tabular__transactions` | Normalize tabular transaction rows |
+| `prep.stg_pdf__balances` | One PDF statement balance per account and date |
 | `prep.stg_plaid__accounts` | Normalize Plaid account rows |
 | `prep.stg_plaid__transactions` | Normalize Plaid transactions; carry `merchant_name` and `plaid_category` |
 | `prep.stg_plaid__balances` | Normalize Plaid balance snapshots |

@@ -225,6 +225,36 @@ def test_chase_period_end() -> None:
     assert meta.period_end == date(2024, 1, 31)
 
 
+@pytest.mark.parametrize(
+    "unrelated",
+    [
+        "Promotional rate effective through 12/31/2026",
+        "Payment - 12/15/2024",
+        "Autopay scheduled to 02/15/2025",
+    ],
+)
+def test_period_end_ignores_an_unrelated_line_ending_in_a_date(unrelated: str) -> None:
+    text = f"{unrelated}\nStatement Period: 01/01/2025 through 01/31/2025\n"
+    assert capture_metadata(text).period_end == date(2025, 1, 31)
+    assert capture_metadata(f"{unrelated}\n").period_end is None
+
+
+def test_statement_period_line_beats_an_earlier_date_range() -> None:
+    text = (
+        "Introductory offer 01/01/2025 - 06/30/2025\n"
+        "Statement Period: 01/01/2025 - 01/31/2025   Page 1 of 3\n"
+    )
+    assert capture_metadata(text).period_end == date(2025, 1, 31)
+
+
+def test_card_closing_date_label_beats_an_earlier_date_range() -> None:
+    text = (
+        "Introductory offer 01/01/2025 - 06/30/2025\n"
+        "Opening/Closing Date 12/23/24 - 01/22/25\n"
+    )
+    assert capture_metadata(text).period_end == date(2025, 1, 22)
+
+
 def test_amex_period_start() -> None:
     meta = capture_metadata(_AMEX_TEXT)
     assert meta.period_start == date(2024, 2, 1)
