@@ -75,6 +75,8 @@ MoneyBin adopts the account silently when the record carries a strong key. A str
 
 A weak match always asks you to confirm. **MoneyBin never merges two accounts on a weak signal.** It *proposes* and waits. Weak signals collide: two Wells Fargo accounts can both end in `1212`.
 
+One approval can answer for several PDF statements of one card; see [the import gate](#when-moneybin-asks-you-the-import-gate).
+
 There are two weak signals:
 
 - **Shared last 4 digits.** A shared **institution** corroborates the match when both sides name one. The match is dropped outright when they name two different ones.
@@ -255,6 +257,12 @@ An agent gets the same account gate as you do. Both are gated: rows don't land u
 ### What the gate does not ask
 
 The gate does not ask about a file that names an account nothing in your book resembles. That has one possible answer, so the file loads and reports the account it created (rung 4). Stopping there charged one confirm per file on a first import, each with a single legal answer.
+
+### One approval, several statements of one card
+
+When you confirm a PDF, waiting statements with the same layout can join its account without asking again. They must print the same recognized institution and last four, and match no other account by number or name. A longer printed number, letters included, must be the one the confirmed statement prints. A printed account name that is neither on the confirmed statement nor the account's own also keeps the question.
+
+See [Import the other statements waiting on a PDF layout](../guides/data-import.md#import-the-other-statements-waiting-on-a-pdf-layout).
 
 ## Cross-source twins found later: the review queue
 

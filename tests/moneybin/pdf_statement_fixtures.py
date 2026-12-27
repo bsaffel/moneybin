@@ -274,28 +274,39 @@ def write_credits_first_card_statement_pdf(
     tmp_path: Path,
     *,
     name: str = "credits_first_card",
-    account_number: str = "1234",
+    account_number: str | None = "1234",
     month: str = "01",
+    year: str = "2024",
+    institution: str = "Fernhollow Example Cooperative",
+    extra_line: str | None = None,
     unplaced_row: bool = False,
 ) -> Path:
     """A card statement that prints every credit before its first charge.
 
     ``month`` must have 31 days. Every variant shares one layout fingerprint.
+    ``account_number=None`` prints no account line. ``extra_line`` is printed
+    above the table.
     ``unplaced_row`` adds a transaction with one column too many below the table;
     the printed balances still match without it.
     """
     lines = [
-        (72.0, 740.0, "Fernhollow Example Cooperative"),
-        (72.0, 724.0, f"Account Number: {account_number}"),
-        (72.0, 708.0, f"Statement Period: {month}/01/2024 to {month}/31/2024"),
+        (72.0, 740.0, institution),
+        (72.0, 708.0, f"Statement Period: {month}/01/{year} to {month}/31/{year}"),
         (72.0, 692.0, "Beginning Balance: $0.00"),
         (72.0, 676.0, "Ending Balance: $100.00"),
         (72.0, 660.0, "Minimum Payment Due: $25.00"),
         (72.0, 644.0, "Credit Limit: $10,000"),
     ]
+    if account_number is not None:
+        lines.insert(1, (72.0, 724.0, f"Account Number: {account_number}"))
+    if extra_line is not None:
+        lines.append((72.0, 628.0, extra_line))
     rows = (
         ("Date", "Description", "Amount"),
-        *((f"{month}{day[2:]}", text, amt) for day, text, amt in _CREDITS_FIRST_ROWS),
+        *(
+            (f"{month}{day[2:6]}{year}", text, amt)
+            for day, text, amt in _CREDITS_FIRST_ROWS
+        ),
     )
     for index, row in enumerate(rows):
         y = 600.0 - 16 * index
@@ -305,7 +316,7 @@ def write_credits_first_card_statement_pdf(
     rule_ys = tuple(612 - 16 * i for i in range(len(rows) + 1))
     below = float(rule_ys[-1] - 20)
     if unplaced_row:
-        extra = (f"{month}/15/2024", "ANNUAL FEE", "73.19", "173.19")
+        extra = (f"{month}/15/{year}", "ANNUAL FEE", "73.19", "173.19")
         lines.extend(
             (x, below, text)
             for x, text in zip((74.0, 170.0, 362.0, 470.0), extra, strict=True)
