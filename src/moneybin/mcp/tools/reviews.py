@@ -590,17 +590,17 @@ async def reviews_decide(
             confirmation_token=None,
             elicitation_only=True,
             cli_equivalent=(
-                "moneybin review --type investment-matches "
+                "moneybin review decide <review-id> "
                 + (
-                    "--confirm"
+                    "accept"
                     if any(
                         isinstance(item, InvestmentMatchDecisionRequest)
                         and item.decision == "accept"
                         for item in decisions
                     )
-                    else "--reject"
+                    else "reject"
                 )
-                + " <review-id>"
+                + " --type investment-matches"
             ),
             cli_note="The CLI command decides one Proposal; review every remaining batch item separately.",
         )
@@ -819,7 +819,10 @@ async def identity_links_decide(
             # takes the prompt or nothing. Merchant- and security-only batches
             # keep the fallback: neither re-keys a transaction.
             elicitation_only="account_link" in preview.kinds,
-            cli_equivalent="moneybin accounts links set",
+            cli_equivalent=(
+                "moneybin review decide <decision-id> accept --into <account-id> "
+                "--type account-links"
+            ),
             cli_note=_identity_remainder_note(preview.plan),
         )
     require_no_pending_input()

@@ -44,9 +44,7 @@ def test_cli_investment_status_reads_its_queue(
     def connection(*args: Any, **kwargs: Any) -> Generator[Database, None, None]:
         yield comparison_db
 
-    monkeypatch.setattr(
-        "moneybin.cli.commands.transactions.review.get_database", connection
-    )
+    monkeypatch.setattr("moneybin.cli.commands.review.get_database", connection)
     args = ["review", "--type", "investment-matches", "--status"]
     if output == "json":
         args += ["--output", "json"]

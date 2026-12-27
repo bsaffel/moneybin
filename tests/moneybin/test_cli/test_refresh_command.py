@@ -585,7 +585,7 @@ def test_refresh_warns_when_the_match_step_retired_an_accepted_transfer(
 ) -> None:
     """Reversing a decision the user made is never a silent ✅.
 
-    ``accounts links set`` already warns on this; a plain ``moneybin refresh``
+    accepting an account link already warns on this; a plain ``moneybin refresh``
     reaches the same reconciliation through the match step and reported a clean
     success.
     """

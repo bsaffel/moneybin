@@ -298,9 +298,9 @@ _ASSIGN_ONCE_CLEAR = (
 #: pair-description placement; only this fixed tail is common.
 _PENDING_DECISION_ROUTING = (
     " — `accounts links run` would refuse to re-propose it. Decide it "
-    "first: `moneybin accounts links pending` to see the decision, then "
-    "`moneybin accounts links set <decision_id> --into <account>` (or "
-    "`--standalone`) to resolve it."
+    "first: `moneybin review list --type account-links` to see the decision, "
+    "then `moneybin review decide <decision_id> accept --into <account> "
+    "--type account-links` (or `reject`) to resolve it."
 )
 
 
@@ -1440,7 +1440,7 @@ class DoctorService:
                     "security reference not bound to a canonical security — "
                     "these events are withheld from the investment ledger and "
                     "cost-basis calculations; run "
-                    "`moneybin investments securities links pending` to review "
+                    "`moneybin review list --type security-links` to review "
                     "and resolve them"
                 ),
                 affected_ids=[str(r[0]) for r in rows],
@@ -2269,9 +2269,9 @@ class DoctorService:
                     "double-counts its balance and its spending; the transaction "
                     "matcher blocks on account_id and cannot see across the "
                     "split. Try `moneybin accounts links run`, then "
-                    "`accounts links pending`; decide a proposal with "
-                    "`accounts links set <decision_id> --into <account>`, or "
-                    "`--standalone` if the accounts are genuinely distinct and "
+                    "`moneybin review list --type account-links`; decide a proposal "
+                    "with `moneybin review decide <decision_id> accept --into "
+                    "<account> --type account-links`, or `reject` if the accounts are genuinely distinct and "
                     "this should stay a warning. Note that identity resolution "
                     "matches on institution+last-four and name similarity, not "
                     "on the transaction overlap this check measures, so a pair "
@@ -2650,7 +2650,7 @@ class DoctorService:
                     "proposals, because the matcher links them into one "
                     "component as it goes. Run `moneybin refresh --step match "
                     "--step transform` to propose them, then "
-                    "`moneybin review --type matches` to decide. Note that "
+                    "`moneybin review list --type matches` to decide. Note that "
                     "`doctor`'s dedup reconciliation cannot see this — its "
                     "staging counts balance whether or not a duplicate was "
                     "ever proposed"
@@ -2680,8 +2680,7 @@ class DoctorService:
           currency to a duplicate would admit its rows into every total
           (GH #410), so an overlapping or unconfirmed pair sequences account
           identity resolution ahead of the currency fix instead. A pair the
-          user already declared genuinely distinct via ``accounts links set
-          --standalone`` is excluded from that gate — see
+          user already declared genuinely distinct via rejecting its account link is excluded from that gate — see
           ``_query_distinctness_decided_pairs``, which also excludes a
           rejection that is merely a merge's stale-sibling auto-reject rather
           than an actual distinctness declaration, and a rejection a later
@@ -2898,7 +2897,7 @@ class DoctorService:
                             or b in overlapping_unknown_accounts
                         ]
                         # A user who followed this check's own guidance and ran
-                        # `accounts links set --standalone` declared the pair
+                        # rejected the account link declared the pair
                         # genuinely distinct — admitting those rows into every
                         # total is then the CORRECT outcome, not a convenience
                         # override, so honor it here rather than re-detecting
@@ -3126,8 +3125,8 @@ class DoctorService:
                         "the only thing holding those duplicate rows out of "
                         "every total, so resolve account identity FIRST: run "
                         "`moneybin accounts links run`, then decide with "
-                        "`moneybin accounts links set <decision_id> --into "
-                        "<account>` (or `--standalone` if they are "
+                        "`moneybin review decide <decision_id> accept --into "
+                        "<account> --type account-links` (or `reject` if they are "
                         "genuinely distinct). Identity resolution matches on "
                         "institution+last-four and name similarity, not the "
                         "transaction overlap this check measures, so any "
@@ -3140,7 +3139,7 @@ class DoctorService:
                         "each queuing the same reviewable proposal from its "
                         "own ids. The order named here is a best-effort hint, "
                         "not a guarantee — the merge preview shown by "
-                        "`accounts links set` names the actual absorbed and "
+                        "`moneybin review decide` names the actual absorbed and "
                         "surviving accounts, and that is what to check before "
                         f"confirming.{transform_note}{masked_note}{closing}"
                     ),

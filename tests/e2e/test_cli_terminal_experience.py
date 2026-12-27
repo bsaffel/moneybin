@@ -168,7 +168,7 @@ def test_registration_inventory_keeps_generated_reports_aliases_and_no_assets_le
     root = get_command(app)
     leaves = set(_leaves(root))
 
-    assert len(leaves) == 224
+    assert len(leaves) == 203
     assert ("assets",) not in leaves
     assert {
         ("sync", "connect"),
@@ -217,8 +217,6 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
         ("accounts", "balance", "history"),
         ("accounts", "balance", "list"),
         ("accounts", "balance", "reconcile"),
-        ("accounts", "links", "pending"),
-        ("accounts", "links", "history"),
         ("reports", "list"),
         ("reports", "run"),
         ("reports", "explain"),
@@ -234,33 +232,22 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
         ("reports", "realized-fx"),
         ("transactions", "list"),
         ("transactions", "audit"),
-        ("transactions", "matches", "pending"),
-        ("transactions", "matches", "history"),
         ("transactions", "notes", "list"),
         ("transactions", "tags", "list"),
         ("transactions", "splits", "list"),
         ("transactions", "categorize", "pending"),
         ("transactions", "categorize", "stats"),
-        ("transactions", "categorize", "auto", "review"),
         ("transactions", "categorize", "auto", "stats"),
         ("transactions", "categorize", "auto", "rules"),
         ("transactions", "categorize", "rules", "list"),
-        ("transactions", "categorize", "rules", "list-conflicts"),
         ("investments", "list"),
         ("investments", "holdings"),
         ("investments", "gains"),
         ("investments", "lots", "list"),
         ("investments", "prices", "list"),
         ("investments", "securities", "list"),
-        ("investments", "securities", "links", "pending"),
-        ("investments", "securities", "links", "history"),
-        ("investments", "matches", "pending"),
-        ("investments", "matches", "history"),
         ("categories", "list"),
-        ("categories", "mappings", "pending"),
         ("merchants", "list"),
-        ("merchants", "links", "pending"),
-        ("merchants", "links", "history"),
         ("privacy", "status"),
         ("privacy", "log"),
         ("fx", "list"),
@@ -351,12 +338,10 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
             accounts balance assert
             accounts balance assertion-delete
             accounts links run
-            accounts links set
             accounts set
             categories create
             categories delete
             categories mappings remove
-            categories mappings set
             categories set
             db init
             db key rotate
@@ -391,7 +376,6 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
             investments prices set
             investments prices token
             investments securities add
-            investments securities links set
             investments securities set
             mcp remote disable
             mcp remote lock
@@ -399,7 +383,6 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
             mcp remote unlock
             merchants create
             merchants links run
-            merchants links set
             privacy grant
             privacy revoke
             privacy revoke-all
@@ -430,24 +413,20 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
             system audit show
             system audit undo
             transactions categorize assist
-            transactions categorize auto accept
             transactions categorize commit
             transactions categorize commit-from-file
             transactions categorize improve-ai
             transactions categorize rules apply
             transactions categorize rules create
             transactions categorize rules delete
-            transactions categorize rules resolve
             transactions categorize run
             transactions create
             transactions matches backfill
             transactions matches run
-            transactions matches set
             transactions matches undo
             transactions notes add
             transactions notes delete
             transactions notes edit
-            transactions review
             transactions splits add
             transactions splits clear
             transactions splits remove

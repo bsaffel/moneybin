@@ -190,7 +190,7 @@ Commands: [`reference/cli/system.md`](../reference/cli/system.md).
 
 What needs your attention, across every queue that holds a pending decision.
 A bare `moneybin review` prints the counts for every queue: matches,
-investment-matches, uncategorized, account-links, merchant-links,
+investment-matches, categorize, account-links, merchant-links,
 security-links, account-names, auto-rules, rule-conflicts,
 source-categories. The total covers the items that need you; suggested automatic
 rules are optional and counted separately. `--type` narrows to one queue.
@@ -324,8 +324,8 @@ and uncategorized state; its `--cursor` takes the `next_cursor` from a previous
 `--output json` response — treat it as opaque and restart from page one if it
 is rejected. `transactions create <amount> <description>` records a manual
 transaction with no upstream source. `transactions audit <transaction-id>`
-shows one transaction's audit chain. `transactions review` is a deprecated
-alias for the top-level `review`, removed after one minor release. Commands:
+shows one transaction's audit chain. Pending
+matches are answered in [`review`](#review). Commands:
 [`reference/cli/transactions.md`](../reference/cli/transactions.md).
 
 ### `transactions notes`
@@ -373,11 +373,9 @@ by source).
 
 `rules create <name>` takes a single pattern or `--from-file <path>` for a
 batch; `rules apply` applies only active rules to uncategorized transactions;
-`rules delete` can `--reapply` afterwards. `auto review` lists pending auto-rule
-proposals with sample transactions; `auto accept` accepts or rejects proposals
-by id or every pending one at once, and refuses a proposal that would match
-broadly unless `--allow-broad` is passed; `auto rules` and `auto stats` show
-the rules created from proposals and the activity summary. The `ml` commands
+`rules delete` can `--reapply` afterwards. `auto rules` and `auto stats` show
+the rules created from proposals and the activity summary. Suggested rules and
+rule conflicts are answered in [`review`](#review). The `ml` commands
 are stubs hidden from `--help`.
 
 **Related guides:** [`categorization.md`](categorization.md).
@@ -389,22 +387,16 @@ are stubs hidden from `--help`.
 Category taxonomy: list, create (with `--parent`), set, delete. Default
 (seeded) categories cannot be deleted — disable them with `set --inactive`.
 `delete` refuses a category that is still referenced unless `--force` is
-passed. `mappings pending` lists distinct imported category-source vocabulary
-terms with no curated mapping (grouped by term, not by transaction) with
-`did_you_mean` suggestions; `mappings set` maps one term via
-`--into <category_id>` or `--new <name>`, or ignores it with `--ignore` (the
-term leaves the pending list and categorizes nothing); `mappings remove`
-deletes a term's mapping or ignore and returns it to pending. An imported
-term is never shown as a category by itself: until it is mapped, its
-transactions read as uncategorized. The mapping applies at
-once: its transactions are categorized, and when a term's mapping changes, the
-categories it assigned earlier are withdrawn and re-evaluated — ones you set by
-hand, by rule, or by merchant are never touched. `set` accepts a term only when an
-imported transaction carries it or it is already mapped, so a mistyped term is
-refused rather than stored as a mapping that never matches. It also refuses an
-inactive `--into` category. A term belongs to one source type (`csv`, `excel`,
-…), shown by `pending`; `set` derives it, and asks for `--source-type` when the
-same term arrives in more than one. Commands:
+passed.
+
+A category word from an imported file is never shown as a category by itself:
+until you map it, its transactions read as uncategorized. `review list --type
+source-categories` lists each unmapped word once, with suggestions, and `review
+decide` maps it, creates a category for it, or ignores it. The answer
+applies at once: transactions are categorized, and when a word's mapping changes,
+the categories it assigned earlier are withdrawn and re-evaluated. Categories you
+set by hand, by rule, or by merchant are never touched. `mappings remove` deletes
+a mapping or ignore and returns the word to the queue. Commands:
 [`reference/cli/categories.md`](../reference/cli/categories.md).
 
 ### `merchants`
@@ -426,11 +418,9 @@ history` a daily series with carry-forward interpolation, `balance assert
 <account> <date> <amount>` a point-in-time assertion that reconciles through
 a delta row, `balance assertion-delete` its removal, and `balance reconcile`
 the observed days whose reconciliation delta is non-zero. `accounts links
-pending` lists provisional accounts and the merges proposed for them with the
-ledger evidence behind each; `links set <decision-id>` merges the provisional
-into a candidate or keeps it standalone; `links run` with no ids sweeps every
-account for duplicates, and with two ids proposes exactly that pair — the
-escape hatch for a duplicate no signal reaches. Commands:
+run` with no ids sweeps every account for duplicates, and with two ids proposes
+exactly that pair — the escape hatch for a duplicate no signal reaches. Proposed
+merges are answered in [`review`](#review). Commands:
 [`reference/cli/accounts.md`](../reference/cli/accounts.md).
 
 `accounts set`'s `--archive`/`--unarchive` and `--include`/`--exclude` are
@@ -478,11 +468,9 @@ Behaviour to know before reading the tables there:
   <disposal-txn-id>` sets the full specific-identification lot selection for a
   disposal as a declarative replace, requires the security to resolve to the
   `specific` cost-basis method, and `--clear` reverts to FIFO.
-- `investments securities links pending` lists the security merges the Plaid
-  sync resolver could not auto-bind (identifier tie, stripped ticker, fuzzy
-  name); `links set <decision-id> --accept --into <candidate-security-id>`
-  merges, where `--into` must equal the decision's own candidate, and
-  `--reject` declines.
+- Security merges the Plaid sync resolver could not auto-bind (identifier tie,
+  stripped ticker, fuzzy name) wait in `review list --type security-links`.
+  Accepting one takes the candidate the item names in `--into`.
 
 The per-account cost-basis default is a field on `accounts set
 --default-cost-basis-method`; the per-security override is `investments

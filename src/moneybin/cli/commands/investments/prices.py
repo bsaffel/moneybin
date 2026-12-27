@@ -230,7 +230,7 @@ def investments_prices_pull(
                 disclosures.append(f"Retry with 'moneybin refresh --step {step}'.")
     if result.queued_for_review:
         disclosures.append(
-            "Next: review feed keys with moneybin investments securities links pending."
+            "Next: review feed keys with moneybin review list --type security-links"
         )
     if result.rows_written and refreshed is None and not quiet:
         disclosures.append("Prices will value holdings after moneybin refresh.")
