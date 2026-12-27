@@ -212,7 +212,8 @@ with a single legal answer.
 **One approval, several statements of one card.** When you confirm a PDF, waiting
 statements with the same layout can join its account without asking again. They
 must print the same recognized institution and last four, and match no other
-account. See
+account by number or name. A longer printed number must be the one the confirmed
+statement prints. See
 [Import the other statements waiting on a PDF layout](../guides/data-import.md#import-the-other-statements-waiting-on-a-pdf-layout).
 
 When MCP `import_files` asks only about account identity, retry the pending

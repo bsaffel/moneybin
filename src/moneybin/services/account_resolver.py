@@ -593,6 +593,33 @@ class AccountResolver:
             if account_id in accounts
         ]
 
+    def name_matches_another_account(
+        self, src: SourceAccount, *, account_id: str
+    ) -> bool:
+        """Whether the source's own label resembles any account but ``account_id``.
+
+        For a caller about to bind without asking. ``propose`` cannot tell it:
+        the candidate pass stops at a shared institution and last four, before it
+        compares names. Broader than that pass's name rung: a last four that
+        disagrees does not excuse the match, because here doubt costs one question.
+        """
+        label = written_label(src.source_label)
+        if not label:
+            return False
+        try:
+            others = self._known_names(account_id)
+        except duckdb.CatalogException:
+            logger.debug("core.dim_accounts unavailable; no names to compare")
+            return False
+        match = match_account(
+            label,
+            existing_accounts=[
+                {"account_id": other.account_id, "account_name": other.name}
+                for other in others
+            ],
+        )
+        return match.matched or bool(match.candidates)
+
     def accepted_native_account_id(self, src: SourceAccount) -> str | None:
         """The canonical account this source's native key is already accepted onto.
 

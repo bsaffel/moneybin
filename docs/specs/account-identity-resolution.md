@@ -1332,13 +1332,21 @@ dismissible confirm* (`design-principles.md` → "Magic stays visible").
 **Exception — waiting PDF statements under one approval.** After a confirmed PDF
 import, the retry of waiting files with the same layout binds a statement to the
 confirmed file's account on `institution+last4`, without a second question. The
-person's approval is the confirm. The import result lists every retried file. All
-of these must hold:
+person's approval is the confirm. The import result lists every retried file and
+names the account of each one bound this way. All of these must hold:
 
-- the PDF issuer detector recognizes the institution both statements print;
-- the last four match, and any longer printed numbers agree;
-- no account other than the confirmed one is proposed; and
+- the confirmed import carried a person's answer about its sign or account;
+- the PDF issuer detector recognizes the institution both statements print, as a
+  whole word;
+- the last four match, and the waiting statement prints either only those or
+  exactly the digits the confirmed one prints;
+- no account other than the confirmed one is proposed;
+- the account name the statement prints, if any, matches no other account; and
 - the statement is not already linked to an account.
+
+The name check is separate because the candidate pass stops at a shared
+institution and last four, before it compares names. The gate's own proposals are
+unchanged.
 
 Otherwise the usual gate applies. The exception covers only that retry, never a
 first import, a sync or the review queue. Contract:

@@ -84,13 +84,18 @@ class PrintedCard:
     digits: str = field(repr=False)
     """Every digit printed. Can be a whole account number, so never write it out."""
 
-    def matches(self, other: PrintedCard) -> bool:
-        """Whether both print one card; longer numbers that differ are two."""
-        if (self.institution, self.last_four) != (other.institution, other.last_four):
+    def covers(self, waiting: PrintedCard) -> bool:
+        """Whether an answer about this card also answers for a waiting statement's.
+
+        One-way on purpose. A longer number this statement did not print could be
+        any account with its ending, and two such numbers can be two accounts.
+        """
+        if (self.institution, self.last_four) != (
+            waiting.institution,
+            waiting.last_four,
+        ):
             return False
-        if len(self.digits) == 4 or len(other.digits) == 4:
-            return True
-        return self.digits == other.digits
+        return waiting.digits in (self.digits, waiting.last_four)
 
 
 def printed_digits(identifier: str | None) -> str:

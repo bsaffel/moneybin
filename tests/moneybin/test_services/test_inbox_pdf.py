@@ -12,7 +12,7 @@ import errno
 import shutil
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 import duckdb
@@ -41,7 +41,11 @@ from moneybin.tables import (
     TABULAR_TRANSACTIONS,
     TableRef,
 )
-from tests.moneybin.db_helpers import create_core_tables, link_dim_accounts
+from tests.moneybin.db_helpers import (
+    create_core_tables,
+    link_dim_accounts,
+    name_account,
+)
 from tests.moneybin.pdf_disclosure_helpers import (
     drain_cards_into_pending as _drain_cards,
 )
@@ -206,6 +210,10 @@ def _pending_names(svc: InboxService) -> set[str]:
 def _sidecar(svc: InboxService, name: str) -> dict[str, object]:
     path = svc.pending_dir / "2026-05" / f"{name}.pdf.pending.yml"
     return yaml.safe_load(path.read_text())
+
+
+def _account_proposals(svc: InboxService, name: str) -> list[dict[str, Any]]:
+    return cast("list[dict[str, Any]]", _sidecar(svc, name)["account_proposals"])
 
 
 @pytest.mark.integration
@@ -399,6 +407,259 @@ def test_a_statement_that_does_not_print_the_confirmed_card_stays_pending(
     ]
     assert _pending_names(svc) == {"b"}
     assert len(_account_ids(db)) == 1
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("named_institution")
+@pytest.mark.parametrize("names", [("b", "c", "d"), ("d", "c", "b")])
+@pytest.mark.parametrize(
+    ("confirmed", "bound", "asked"),
+    [
+        pytest.param("1234", {"1234"}, {"70001234", "90001234"}, id="ending-only"),
+        pytest.param(
+            "70001234", {"1234", "70001234"}, {"90001234"}, id="longer-number"
+        ),
+    ],
+)
+def test_a_longer_number_the_confirmed_file_did_not_print_stays_pending(
+    db: Database,
+    tmp_path: Path,
+    refresh_runs: MagicMock,
+    confirmed: str,
+    bound: set[str],
+    asked: set[str],
+    names: tuple[str, ...],
+) -> None:
+    """Two longer numbers can share an ending, so neither may join on it alone."""
+    numbers = dict(zip(names, ("1234", "70001234", "90001234"), strict=True))
+    months = dict(zip(names, ("03", "05", "07"), strict=True))
+    svc = _drain_cards(
+        db,
+        tmp_path,
+        {
+            "a": (confirmed, "01"),
+            **{name: (number, months[name]) for name, number in numbers.items()},
+        },
+    )
+    path, result = _confirm(db, svc, "a")
+
+    finished = svc.finish_confirmed_import(path, result)
+
+    outcome = {
+        numbers[Path(f.filename).stem]: (f.status, f.reason) for f in finished.files
+    }
+    assert outcome == {
+        **dict.fromkeys(bound, ("imported", None)),
+        **dict.fromkeys(asked, ("confirmation_required", "account_confirmation")),
+    }
+    assert len(_account_ids(db)) == 1
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("line", "issuer"),
+    [("Purchases: $225.00", "Chase"), ("Citizens of the valley", "Citi")],
+)
+def test_an_issuer_name_inside_another_word_names_no_institution(
+    db: Database, tmp_path: Path, refresh_runs: MagicMock, line: str, issuer: str
+) -> None:
+    """Two unknown institutions whose text only contains an issuer's letters."""
+    svc = _drain_cards(
+        db,
+        tmp_path,
+        {"a": ("1234", "01"), "b": ("1234", "03")},
+        institutions={"b": "Larkspur Example Credit Union"},
+        extra_lines={"a": line, "b": line},
+    )
+    assert not {"card_institution", "card_last_four"} & _sidecar(svc, "a").keys()
+    path, result = _confirm(db, svc, "a")
+    fingerprint = db.execute(
+        "SELECT layout_fingerprint FROM app.pdf_formats"
+    ).fetchone()
+    assert fingerprint is not None
+    # The saved layout still carries the detector's own answer.
+    assert issuer in str(fingerprint[0])
+
+    finished = svc.finish_confirmed_import(path, result)
+
+    assert [(f.status, f.reason) for f in finished.files] == [
+        ("confirmation_required", "account_confirmation")
+    ]
+
+
+@pytest.mark.integration
+def test_an_issuer_printed_as_a_word_still_covers_its_card(
+    db: Database, tmp_path: Path, refresh_runs: MagicMock
+) -> None:
+    svc = _drain_cards(
+        db,
+        tmp_path,
+        {"a": ("1234", "01"), "b": ("1234", "03")},
+        institutions={"a": "CHASE card services", "b": "CHASE card services"},
+    )
+    path, result = _confirm(db, svc, "a")
+
+    finished = svc.finish_confirmed_import(path, result)
+
+    assert [f.status for f in finished.files] == ["imported"]
+    assert statement_account(db, "b.pdf") == statement_account(db, "a.pdf")
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("named_institution")
+@pytest.mark.parametrize("last_four", [None, "5678"])
+def test_a_statement_named_like_another_account_keeps_the_question(
+    db: Database, tmp_path: Path, refresh_runs: MagicMock, last_four: str | None
+) -> None:
+    """The gate stops at the shared ending, so the name is checked on its own."""
+    svc = _drain_cards(
+        db,
+        tmp_path,
+        {"a": ("1234", "01"), "b": ("1234", "03"), "c": ("1234", "05")},
+        extra_lines={"b": "Account Name: Vacation Fund"},
+    )
+    create_core_tables(db)
+    db.execute(
+        "INSERT INTO core.dim_accounts "
+        "(account_id, account_name, institution_slug, last_four) "
+        "VALUES ('acct_vacation', 'Vacation Fund', 'fernhollow', ?)",
+        [last_four],
+    )
+    link_dim_accounts(db)
+    name_account(db, "acct_vacation", "Vacation Fund")
+    path, result = _confirm(db, svc, "a", account="new")
+
+    finished = svc.finish_confirmed_import(path, result)
+
+    assert [(f.filename, f.status, f.reason) for f in finished.files] == [
+        ("b.pdf", "confirmation_required", "account_confirmation"),
+        ("c.pdf", "imported", None),
+    ]
+    # The question itself is the ordinary gate's, unchanged.
+    [proposal] = _account_proposals(svc, "b")
+    assert [c["account_id"] for c in proposal["candidates"]] == [
+        statement_account(db, "a.pdf")
+    ]
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("named_institution")
+def test_a_statement_named_like_the_confirmed_account_joins_it(
+    db: Database, tmp_path: Path, refresh_runs: MagicMock
+) -> None:
+    svc = _drain_cards(
+        db,
+        tmp_path,
+        {"a": ("1234", "01"), "b": ("1234", "03")},
+        extra_lines={"b": "Account Name: Vacation Fund"},
+    )
+    create_core_tables(db)
+    db.execute(
+        "INSERT INTO core.dim_accounts "
+        "(account_id, account_name, institution_slug, last_four) "
+        "VALUES ('acct_vacation', 'Vacation Fund', 'fernhollow', '1234')"
+    )
+    link_dim_accounts(db)
+    name_account(db, "acct_vacation", "Vacation Fund")
+    path, result = _confirm(db, svc, "a", account="acct_vacation")
+
+    finished = svc.finish_confirmed_import(path, result)
+
+    assert [f.status for f in finished.files] == ["imported"]
+    assert statement_account(db, "b.pdf") == "acct_vacation"
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("named_institution")
+def test_importing_a_waiting_file_without_an_answer_binds_no_other(
+    db: Database, tmp_path: Path, refresh_runs: MagicMock
+) -> None:
+    """The saved layout finishes the run, but nobody said whose account it is."""
+    svc = _drain_cards(
+        db, tmp_path, {"a": ("1234", "01"), "x": ("5678", "03"), "y": ("5678", "05")}
+    )
+    path, result = _confirm(db, svc, "a")
+    svc.finish_confirmed_import(path, result, time_limit=0)
+    unanswered = svc.pending_dir / "2026-05" / "x.pdf"
+    loaded = ImportService(db).import_file(unanswered, refresh=False)
+    assert loaded.outcome == "imported"
+    assert loaded.confirmed_card is None
+
+    finished = svc.finish_confirmed_import(unanswered, loaded)
+
+    assert [(f.filename, f.status, f.reason) for f in finished.files] == [
+        ("y.pdf", "confirmation_required", "account_confirmation")
+    ]
+
+    answered = svc.pending_dir / "2026-05" / "y.pdf"
+    account = statement_account(db, "x.pdf")
+    loaded = ImportService(db).import_file(
+        answered, ImportRequest(account=account), refresh=False
+    )
+    assert loaded.confirmed_card is not None
+    assert loaded.confirmed_card.account_id == account
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("named_institution")
+def test_an_ai_recipe_nobody_approved_covers_no_other_file(
+    db: Database, tmp_path: Path
+) -> None:
+    """The recipe is the AI's; only the request can carry a person's answer."""
+    svc = _drain_cards(db, tmp_path, {"a": ("1234", "01")})
+    response = credits_first_card_bridge_response()
+    response["recipe"]["sign_convention"] = "negative_is_expense"
+
+    applied = ImportService(db).apply_pdf_bridge_response(
+        svc.pending_dir / "2026-05" / "a.pdf", response, ImportRequest()
+    )
+
+    assert applied.import_result is not None
+    assert applied.import_result.confirmed_card is None
+
+
+@pytest.mark.parametrize(
+    ("request_", "answered"),
+    [
+        (ImportRequest(), False),
+        (ImportRequest(account_bindings={}), False),
+        (ImportRequest(account_label="Vacation Fund", force=True), False),
+        (ImportRequest(confirm=True), True),
+        (ImportRequest(sign="negative_is_income"), True),
+        (ImportRequest(account_bindings={"@0": "new"}), True),
+        (ImportRequest(account="Vacation Fund"), True),
+        (ImportRequest(new_account="Vacation Fund"), True),
+    ],
+)
+def test_which_requests_carry_a_persons_answer(
+    request_: ImportRequest, answered: bool
+) -> None:
+    assert request_.carries_answer is answered
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("named_institution")
+def test_a_file_bound_under_the_approval_names_its_account(
+    db: Database, tmp_path: Path, refresh_runs: MagicMock
+) -> None:
+    """Only a file the approval bound says so; a new account is listed as created."""
+    svc = _drain_cards(
+        db,
+        tmp_path,
+        {"a": ("1234", "01"), "b": ("1234", "03"), "other": ("5678", "01")},
+    )
+    path, result = _confirm(db, svc, "a")
+    [account] = result.accounts_created
+
+    finished = svc.finish_confirmed_import(path, result)
+
+    rows = {f.filename: f.wire_fields() for f in finished.files}
+    assert rows["b.pdf"]["bound_account"] == {
+        "account_id": account.account_id,
+        "account_name": account.account_name,
+    }
+    assert "bound_account" not in rows["other.pdf"]
+    assert "accounts_created" not in rows["b.pdf"]
 
 
 @pytest.mark.integration

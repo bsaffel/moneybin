@@ -48,6 +48,7 @@ from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import (
     SUCCESS_OUTCOMES,
     VALUE_ERROR_CODES,
+    BoundAccount,
     ConfirmedCard,
     CreatedAccount,
     ImportAttempt,
@@ -199,6 +200,8 @@ class RetriedFile:
     row_count: int = 0
     import_id: str | None = None
     accounts_created: tuple[CreatedAccount, ...] = ()
+    bound_account: BoundAccount | None = None
+    """The confirmed file's account, when its approval also put this file there."""
     sign_correction_suggested: bool = False
     sign_override_replayed: bool = False
 
@@ -214,6 +217,12 @@ class RetriedFile:
                 {"account_id": a.account_id, "account_name": a.account_name}
                 for a in self.accounts_created
             ],
+            "bound_account": {
+                "account_id": self.bound_account.account_id,
+                "account_name": self.bound_account.account_name,
+            }
+            if self.bound_account
+            else None,
             "sign_correction_suggested": self.sign_correction_suggested,
             "sign_override_replayed": self.sign_override_replayed,
         }
@@ -268,8 +277,9 @@ class FinishedImport:
         if left := of("waiting"):
             cause = _WAIT_CAUSES.get(left[0].reason or "", _WAIT_CAUSES["error"])
             steps.append(
-                f"Files still waiting: {len(left)}, because {cause}. The answer is "
-                f"saved, so importing any one of them finishes the rest{example(left)}"
+                f"Files still waiting: {len(left)}, because {cause}. The sign "
+                "answer is saved, so importing any one of them retries the rest. A "
+                f"file can still ask which account it belongs to{example(left)}"
             )
         if asking := of("confirmation_required"):
             steps.append(
@@ -621,6 +631,10 @@ class InboxService:
         Read-only, like :meth:`waiting_files`. ``card`` is the question's own
         ``SignConventionProposal.card``; without it the card comes from the
         file's sidecar. A file whose card is unknown matches nothing.
+
+        An upper bound on the files an answer binds. A sidecar never holds more
+        than the last four, so a file printing a longer number is counted, though
+        it keeps its question unless the confirmed file prints that same number.
         """
         card = card or _sidecar_card(self._sign_question(path))
         if card is None:
@@ -641,9 +655,9 @@ class InboxService:
     ) -> FinishedImport:
         """Archive a confirmed PDF, then retry the files its layout was holding up.
 
-        A retried file printing the confirmed statement's card loads into the same
-        account, unless it could belong to another one. Any other account
-        question is still asked.
+        When a person's answer came with that import, a retried file printing the
+        confirmed statement's card loads into the same account, unless it could
+        belong to another one. Any other account question is still asked.
 
         Call it once the import of ``path`` has committed, and run that import
         with ``refresh=False``: the one refresh here covers it and every retry.
@@ -653,7 +667,8 @@ class InboxService:
         ``result.transforms_error``.
 
         The retries act on "this layout is now saved", not on who answered, so
-        importing any one of the waiting files finishes a run that stopped early.
+        importing any one of the waiting files retries the rest of a run that
+        stopped early. Imported with no answer, it settles no other file's account.
         Only a successful PDF import is handled; anything else is left untouched.
 
         Args:
@@ -819,6 +834,7 @@ class InboxService:
                     row_count=loaded.row_count,
                     import_id=loaded.import_id,
                     accounts_created=loaded.accounts_created,
+                    bound_account=loaded.bound_account,
                     sign_correction_suggested=loaded.sign_correction_suggested,
                     sign_override_replayed=loaded.sign_override_replayed,
                 )

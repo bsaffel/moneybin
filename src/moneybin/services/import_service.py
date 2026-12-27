@@ -66,6 +66,7 @@ from moneybin.extractors.pdf.fingerprint import (
     is_saveable_layout,
     layout_key,
     pdf_format_name,
+    prints_issuer_as_word,
 )
 from moneybin.extractors.pdf.identity import (
     PdfAccountIdentity,
@@ -127,7 +128,11 @@ from moneybin.services.account_resolution_types import (
     AccountProposalDict,
     ResolvedAccount,
 )
-from moneybin.services.account_resolver import AccountResolver, institution_key
+from moneybin.services.account_resolver import (
+    AccountResolver,
+    fetch_account_name,
+    institution_key,
+)
 from moneybin.services.account_service import AccountService
 from moneybin.services.audit_service import AuditService
 from moneybin.services.import_confirmation import (
@@ -451,6 +456,17 @@ class ConfirmedCard:
     account_id: str
 
 
+@dataclass(frozen=True, slots=True)
+class BoundAccount:
+    """The existing account another file's approval put this statement into.
+
+    Both fields are safe to show, as ``CreatedAccount``'s are.
+    """
+
+    account_id: str
+    account_name: str
+
+
 @dataclass
 class ImportResult:
     """Summary of what was imported."""
@@ -527,8 +543,11 @@ class ImportResult:
     confirmed_card: ConfirmedCard | None = field(default=None, repr=False)
     """Lets this import's account cover the card's other waiting statements.
 
-    None when the statement names no known institution or no last four, or the
-    file was not read again. Internal: no surface may put it in a payload."""
+    None when the request carried no person's answer, the statement names no known
+    institution or no last four, or the file was not read again. Internal: no
+    surface may put it in a payload."""
+    bound_account: BoundAccount | None = None
+    """Where a ``confirmed_card`` put this file; None when nothing was bound so."""
     field_mapping: dict[str, str] | None = None
     """Authoritative destination → source column mapping the load used.
 
@@ -2726,12 +2745,14 @@ def _refuse_contradicted_bindings(
         )
 
 
-def _printed_card(decision: "RouteDecision") -> PrintedCard | None:
+def _printed_card(decision: "RouteDecision", doc: "PdfDocument") -> PrintedCard | None:
     """The card a statement prints; None unless both its parts are known."""
     issuer = (decision.fp or {}).get("issuer")
     # "unknown" covers every issuer the detector cannot name, so two of them
-    # agreeing says nothing.
-    institution = None if issuer == "unknown" else institution_key(issuer)
+    # agreeing says nothing. Neither does a name found inside another word.
+    if not issuer or issuer == "unknown" or not prints_issuer_as_word(doc, issuer):
+        return None
+    institution = institution_key(issuer)
     last_four = printed_last_four(decision.metadata.account_id)
     if institution is None or last_four is None:
         return None
@@ -2744,6 +2765,7 @@ def _printed_card(decision: "RouteDecision") -> PrintedCard | None:
 
 def _confirmed_card_binding(
     decision: "RouteDecision",
+    doc: "PdfDocument",
     identity: PdfAccountIdentity,
     *,
     resolver: AccountResolver,
@@ -2754,13 +2776,17 @@ def _confirmed_card_binding(
     None leaves the question to the gate: another card, a file that already has
     an account, or any other account it could belong to.
     """
-    card = _printed_card(decision)
-    if card is None or not card.matches(confirmed.card):
+    card = _printed_card(decision, doc)
+    if card is None or not confirmed.card.covers(card):
         return None
     proposal = resolver.propose(identity.source, fallback=identity.identity_unknown)
     if proposal.adopted_via is not None:
         return None
     if {c.account_id for c in proposal.candidates} - {confirmed.account_id}:
+        return None
+    if resolver.name_matches_another_account(
+        identity.source, account_id=confirmed.account_id
+    ):
         return None
     return ProposalBindings({proposal_ref(0): confirmed.account_id})
 
@@ -5665,6 +5691,7 @@ class ImportService:
             bound_source=gated[0],
             account_metadata=metadata.get(gated[0].source_account_key, {}),
             rung="bridge",
+            answered=request.carries_answer,
             in_outer_txn=in_outer_txn,
             observations=observations,
         )
@@ -5748,7 +5775,7 @@ class ImportService:
         question_layout = (
             layout_key(fp) if fp is not None and is_saveable_layout(doc, fp) else None
         )
-        printed = _printed_card(decision)
+        printed = _printed_card(decision, doc)
         question_card = (printed.institution, printed.last_four) if printed else None
 
         if sign is not None:
@@ -6287,7 +6314,8 @@ class ImportService:
                 earlier in the current batch before the final core refresh.
             confirmed_card: The card a person just confirmed, and its account. A
                 file printing that card goes to that account when no other
-                account could be meant; any other file is asked about as usual.
+                account could be meant, and the result's ``bound_account`` says
+                so; any other file is asked about as usual.
             actor_kind: 'agent' when a driving agent that can fulfill a bridge
                 extraction is present (MCP, agent-driven CLI) — enables bridge
                 escalation. 'human'/default raises ``PDFNeedsExtractionError``.
@@ -6459,10 +6487,18 @@ class ImportService:
             if confirmed_card is not None and not bindings:
                 bindings = _confirmed_card_binding(
                     decision,
+                    doc,
                     identity,
                     resolver=pdf_resolver,
                     confirmed=confirmed_card,
                 )
+                if bindings is not None:
+                    result.bound_account = BoundAccount(
+                        account_id=confirmed_card.account_id,
+                        account_name=fetch_account_name(
+                            self._db, confirmed_card.account_id
+                        ),
+                    )
             gated = self._gate_account_proposals(
                 pdf_resolver,
                 [identity.source],
@@ -6511,6 +6547,7 @@ class ImportService:
                 bound_source=pdf_bound,
                 account_metadata=pdf_metadata,
                 sign_override=request.sign,
+                answered=request.carries_answer,
                 in_outer_txn=in_outer_txn,
                 observations=observations,
             )
@@ -6604,6 +6641,7 @@ class ImportService:
         account_metadata: dict[str, str],
         rung: Literal["deterministic", "bridge"] = "deterministic",
         sign_override: str | None = None,
+        answered: bool = False,
         in_outer_txn: bool = False,
         observations: MetricObservations = RECORD_NOW,
     ) -> ImportResult:
@@ -6631,6 +6669,9 @@ class ImportService:
         ``decision.recipe`` by the gate). On a REPLAY it re-persists the corrected
         recipe — see ``_persist_replayed_sign_override`` — and ``save_format``
         gates that write too, not just the first-contact save.
+
+        ``answered`` is ``ImportRequest.carries_answer``. Without it the result
+        carries no ``confirmed_card``, so nobody's silence covers another file.
         """
         import polars as pl
 
@@ -6696,7 +6737,7 @@ class ImportService:
         )
         if minted := _created_account(resolved_account):
             result.accounts_created = (minted,)
-        if card := _printed_card(decision):
+        if answered and (card := _printed_card(decision, doc)):
             result.confirmed_card = ConfirmedCard(card, resolved_account.account_id)
 
         # Accepted links preserve every historical PDF source tuple now owned by

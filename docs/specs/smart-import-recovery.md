@@ -126,7 +126,8 @@ unexplained lines separately, and why the sign confirmation stays.
      several paths retries nothing.
    - **Trigger.** The saved layout, not the answer. If a run stops early,
      because the inbox is locked, the time limit passed or an error occurred,
-     importing any one of the waiting files finishes the rest.
+     importing any one of the waiting files retries the rest. That import
+     settles their accounts only if it carries an answer (see Accounts).
    - **Each file.** Every check in requirement 5 still runs. A success moves to
      `processed/`. A file that raises a different question, such as which
      account it belongs to, stays in `pending/` with that question. A failure
@@ -134,11 +135,18 @@ unexplained lines separately, and why the sign confirmation stays.
      machine, not the file, stops the run and leaves the files in `pending/`.
    - **Accounts.** One approval also puts waiting statements of the same card
      into the imported file's account. A waiting statement joins it only when:
+     - the import carried a person's answer: a confirmed or chosen sign, or an
+       account. A plain import of a waiting file binds no other file, and neither
+       does an AI recipe that nobody confirmed;
      - both print the same last four and the same institution, and the PDF
-       issuer detector recognizes that institution (an unknown issuer never
-       matches);
-     - their full printed digits agree, when both print more than four; and
-     - no other account is proposed for it.
+       issuer detector recognizes that institution as a whole word (an unknown
+       issuer never matches, and "Purchases" is not Chase);
+     - it prints only the last four, or exactly the digits the imported file
+       prints. A longer number the imported file did not print could be another
+       account with that ending, so it asks, whatever order the files run in;
+     - no other account is proposed for it; and
+     - the account name it prints, if any, resembles no other account's name.
+       This holds even when that account states a different last four.
 
      A statement already linked to an account keeps that account. Any other
      statement with an account question stays in `pending/` with it. A different
@@ -146,7 +154,8 @@ unexplained lines separately, and why the sign confirmation stays.
      new account, and the retry never adds it to the confirmed one.
    - **Not retried.** Nothing is retried with `--no-save-format`, for a layout
      requirement 11 will not save, or from a sidecar with no `layout_key`.
-   - **Result.** It lists every file retried and every file still waiting.
+   - **Result.** It lists every file retried and every file still waiting. A
+     file bound under the approval names the account it went into.
 
    The imported PDF itself moves from `pending/` to `processed/` whether or not
    its layout was saved.
@@ -353,10 +362,14 @@ summarizes the outcomes at the end.
 A sign question for one PDF states how many other files in `pending/` the answer
 also retries and, when any do, how many print the same institution and last
 four. That count is an upper bound: a counted file can still ask or fail. The
-receipt then has one `Retried` row per file and a `Still waiting` count when the
-run stopped early. JSON carries the same as
-`data.retried_files` and `data.files_still_waiting`, and omits both when no file
-was waiting. Retried files do not change the exit status, which describes the
+sidecar records only the last four, so a file printing a longer number is
+counted too.
+
+The receipt then has one `Retried` row per file and a `Still waiting` count when
+the run stopped early. A row for a file bound under the approval names its
+account. JSON carries the same as `data.retried_files`, with the account in
+`bound_account` (`account_id`, `account_name`), and `data.files_still_waiting`.
+It omits both when no file was waiting. Retried files do not change the exit status, which describes the
 named file and the refresh.
 
 ## MCP interface
@@ -368,7 +381,8 @@ needs help, and accepts `suspected_cause` for it. Multi-file responses group
 files by question and state how many files are waiting on it.
 
 `import_confirm` and single-path `import_files` return `retried_files` and
-`files_still_waiting` (requirement 9). The sign approval states how many files
+`files_still_waiting` (requirement 9), with `bound_account` on each file bound
+under the approval. The sign approval states how many files
 in `pending/` it also covers, names up to ten and, when any do, states how many
 print the same institution and last four. The approval is bound to those files
 and that count, so a change to either before the import refuses the approval and

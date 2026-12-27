@@ -7150,9 +7150,10 @@ async def test_one_approval_loads_the_same_card_into_one_account(
     binding = asked["binding"]
     assert binding.arguments["files_same_card"] == 1
     grant.verify.assert_called_once_with(binding)
-    assert ("b.pdf", "imported") in {
-        (f["filename"], f["status"]) for f in response.data.retried_files
-    }
+    rows = {f["filename"]: f for f in response.data.retried_files}
+    assert rows["b.pdf"]["status"] == "imported"
+    assert rows["b.pdf"]["bound_account"] == response.data.accounts_created[0]
+    assert "bound_account" not in rows["c.pdf"]
     with get_database(read_only=True) as db:
         assert statement_account(db, "b.pdf") == statement_account(db, "a.pdf")
 

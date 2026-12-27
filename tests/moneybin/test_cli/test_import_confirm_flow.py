@@ -44,6 +44,7 @@ from moneybin.services.import_confirmation import (
 from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import (
     BatchImportResult,
+    BoundAccount,
     BridgeApplyResult,
     CreatedAccount,
     ImportResult,
@@ -5682,9 +5683,58 @@ class TestAnsweringOneFileRetriesTheRest:
         )
 
         assert result.exit_code == 0, result.output
-        retried = json.loads(result.stdout)["data"]["retried_files"]
-        assert ("b.pdf", "imported") in {(f["filename"], f["status"]) for f in retried}
+        data = json.loads(result.stdout)["data"]
+        rows = {f["filename"]: f for f in data["retried_files"]}
+        assert rows["b.pdf"]["status"] == "imported"
         assert statement_account(db, "b.pdf") == statement_account(db, "a.pdf")
+        [created] = data["files"][0]["accounts_created"]
+        assert rows["b.pdf"]["bound_account"] == created
+        assert "bound_account" not in rows["c.pdf"]
+
+    @pytest.mark.parametrize("output", ["text", "json"])
+    def test_a_retried_file_names_the_account_the_approval_put_it_in(
+        self, mocker: Any, tmp_path: Path, output: str
+    ) -> None:
+        pdf = tmp_path / "card.pdf"
+        pdf.write_bytes(b"%PDF-1.4 fake")
+        mocker.patch("moneybin.database.get_database", return_value=MagicMock())
+        mocker.patch(
+            "moneybin.services.import_service.ImportService.import_file",
+            return_value=_make_import_result(file_type="pdf", outcome="imported"),
+        )
+        mocker.patch(
+            "moneybin.services.inbox_service.InboxService.finish_confirmed_import",
+            return_value=FinishedImport(
+                files=[
+                    RetriedFile(
+                        filename="b.pdf",
+                        status="imported",
+                        moved_to="processed/2026-05/b.pdf",
+                        outcome="imported",
+                        row_count=6,
+                        import_id="imp-b",
+                        bound_account=BoundAccount("acct_card", "Vacation Fund"),
+                    )
+                ]
+            ),
+        )
+
+        result = runner.invoke(
+            app, ["files", str(pdf), "--confirm", "--output", output]
+        )
+
+        assert result.exit_code == 0, result.output
+        if output == "json":
+            envelope = json.loads(result.stdout)
+            assert envelope["data"]["retried_files"][0]["bound_account"] == {
+                "account_id": "acct_card",
+                "account_name": "Vacation Fund",
+            }
+            # An account name is a person's own text, as on accounts_created.
+            assert envelope["summary"]["sensitivity"] == "medium"
+        else:
+            text = " ".join(result.stdout.split())
+            assert "6 rows loaded into Vacation Fund (acct_card)" in text
 
     @pytest.mark.integration
     def test_a_confirmed_bridge_recipe_retries_the_waiting_files(
@@ -5800,7 +5850,7 @@ class TestAnsweringOneFileRetriesTheRest:
             assert "WF Checking" in result.stderr
         assert "asks.pdf" in text
         assert "import files" in text
-        command = next(li for li in text.splitlines() if "finishes the rest" in li)
+        command = next(li for li in text.splitlines() if "retries the rest" in li)
         assert "left.pdf" in command
         assert "evil" not in command
         assert "inverted for ok.pdf" in " ".join(text.split())

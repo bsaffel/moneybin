@@ -56,11 +56,17 @@ def make_inbox_settings(tmp_path: Path) -> MoneyBinSettings:
 
 
 def drain_cards_into_pending(
-    db: Database, tmp_path: Path, cards: Mapping[str, tuple[str | None, str]]
+    db: Database,
+    tmp_path: Path,
+    cards: Mapping[str, tuple[str | None, str]],
+    *,
+    institutions: Mapping[str, str] | None = None,
+    extra_lines: Mapping[str, str] | None = None,
 ) -> InboxService:
     """Drain one statement per ``name: (account number, period)`` into pending/.
 
-    The period is ``MM`` or ``MM/YYYY``.
+    The period is ``MM`` or ``MM/YYYY``. ``institutions`` and ``extra_lines``
+    change what the named statements print.
     """
     svc = InboxService(db=db, settings=make_inbox_settings(tmp_path))
     svc.ensure_layout()
@@ -72,6 +78,10 @@ def drain_cards_into_pending(
             account_number=account_number,
             month=month,
             year=year or "2024",
+            institution=(institutions or {}).get(
+                name, "Fernhollow Example Cooperative"
+            ),
+            extra_line=(extra_lines or {}).get(name),
         )
     drained = svc.sync(year_month="2026-05", refresh=False)
     assert {e["reason"] for e in drained.pending} == {"sign_convention"}

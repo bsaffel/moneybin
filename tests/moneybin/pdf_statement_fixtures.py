@@ -277,17 +277,20 @@ def write_credits_first_card_statement_pdf(
     account_number: str | None = "1234",
     month: str = "01",
     year: str = "2024",
+    institution: str = "Fernhollow Example Cooperative",
+    extra_line: str | None = None,
     unplaced_row: bool = False,
 ) -> Path:
     """A card statement that prints every credit before its first charge.
 
     ``month`` must have 31 days. Every variant shares one layout fingerprint.
-    ``account_number=None`` prints no account line.
+    ``account_number=None`` prints no account line. ``extra_line`` is printed
+    above the table.
     ``unplaced_row`` adds a transaction with one column too many below the table;
     the printed balances still match without it.
     """
     lines = [
-        (72.0, 740.0, "Fernhollow Example Cooperative"),
+        (72.0, 740.0, institution),
         (72.0, 708.0, f"Statement Period: {month}/01/{year} to {month}/31/{year}"),
         (72.0, 692.0, "Beginning Balance: $0.00"),
         (72.0, 676.0, "Ending Balance: $100.00"),
@@ -296,6 +299,8 @@ def write_credits_first_card_statement_pdf(
     ]
     if account_number is not None:
         lines.insert(1, (72.0, 724.0, f"Account Number: {account_number}"))
+    if extra_line is not None:
+        lines.append((72.0, 628.0, extra_line))
     rows = (
         ("Date", "Description", "Amount"),
         *(

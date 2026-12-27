@@ -819,7 +819,8 @@ def import_files_command(
             or f.get("message")
             or f.get("hint")
             or f.get("accounts_created")
-            # A retried file's `message` and `accounts_created` rank the same.
+            # A retried file's account names and `message` rank the same.
+            or f.get("bound_account")
             for f in (*files_list, *data.get("retried_files", ()))
         )
         else "low"
@@ -1146,8 +1147,11 @@ def _retried_rows(data: Mapping[str, Any]) -> list[tuple[str, str | int]]:
         record = entry.get("sidecar") or entry["moved_to"]
         status = entry["status"]
         if status == "imported":
+            into = ""
+            if bound := entry.get("bound_account"):
+                into = f" into {bound['account_name']} ({bound['account_id']})"
             what = (
-                f"{entry['row_count']:,} rows loaded "
+                f"{entry['row_count']:,} rows loaded{into} "
                 f"(import {entry.get('import_id')}), now {entry['moved_to']}"
             )
         elif status == "already_imported":
