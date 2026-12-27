@@ -139,7 +139,7 @@ def review_impl(
         policy = get_terminal_policy(no_pager=True)
         if output != OutputFormat.TEXT or not policy.interactive:
             raise typer.BadParameter(
-                "--interactive requires a terminal and text output; use the existing domain commands for scripted decisions."
+                "--interactive requires a terminal and text output; use 'moneybin review list' and 'moneybin review decide' in scripts."
             )
         from moneybin.cli.commands.interactive_review import run_review
 

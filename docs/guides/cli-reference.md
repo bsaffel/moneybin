@@ -127,7 +127,7 @@ The CLI has a few task-shaped overlaps; this section disambiguates the common on
 
 - **`transactions list`** — filtered scanning ("show me April groceries"). Supports `--account`, `--from`/`--to`, `--category`, `--uncategorized`, `--limit`. Returns raw rows; no workflow.
 - **`transactions categorize pending`** — specifically hunting uncategorized rows for a categorization pass. Supports `--sort {date,impact}`, `--min-amount`, and `--account`.
-- **`review`** — the curator queue across every pending decision: dedup/transfer and investment matches, uncategorized rows, account/merchant/security links, account names to confirm, suggested automatic rules, rule conflicts, and imported category terms to map. A bare `moneybin review` prints the counts, `--interactive` decides any of them, `--type` narrows to one queue, and `--confirm`/`--reject` drive matches from a script.
+- **`review`** — the curator queue across every pending decision: dedup/transfer and investment matches, uncategorized rows, account/merchant/security links, account names to confirm, suggested automatic rules, rule conflicts, and imported category terms to map. A bare `moneybin review` prints the counts, `--interactive` decides any of them in a terminal, and `review list` and `review decide` do the same from a script.
 
 **"Refresh / transform / categorize run — which?"**
 
@@ -196,16 +196,9 @@ source-categories. The total covers the items that need you; suggested automatic
 rules are optional and counted separately. `--type` narrows to one queue.
 `--interactive` decides items from every queue in a terminal, with skip and quit
 on each; `--limit` bounds the items shown.
-For scripted match decisions, use `--type matches` with `--confirm <id>`,
-`--reject <id>`, or `--confirm-all`. To reject a categorization attempt, discover
-its ID with `transactions categorize pending --pending-only`, then pass
-`--type categorize --reject <decision-id>`. To inspect the queues, use
-`transactions matches pending`, `transactions categorize pending`,
-`accounts links pending`, `merchants links pending`, `investments securities
-links pending`, or `review --type account-names`. Scripts decide the last three
-queues with `transactions categorize auto accept` for suggested automatic rules,
-`transactions categorize rules resolve` for rule conflicts, and `categories
-mappings set` for imported category terms. Commands: [`reference/cli/review.md`](../reference/cli/review.md).
+From a script, `review list` shows one queue's items or its past decisions, and
+`review decide` answers them by id. See [Review from a
+script](#review-from-a-script).
 
 ## Ingestion
 
@@ -846,21 +839,50 @@ The session limit counts every displayed item, including skipped items; one
 identity group counts as one item. Changed decisions are skipped for fresh review.
 Each authorized decision commits separately, so quitting or cancelling keeps
 earlier decisions and prints their saved count. JSON output and redirected input
-reject interactive mode before opening a writable database. Use the existing
-`transactions matches set`, `transactions categorize`, `accounts links set`,
-`merchants links set`, and `investments securities links set` commands for
-scripted decisions. Categorization rejection uses the existing review command:
+reject interactive mode before opening a writable database.
+
+### Review from a script
+
+`moneybin review list` shows one queue with the id and evidence of each item, and
+`moneybin review decide` answers items by id. The answer is the last word:
+
+```bash
+moneybin review list --type matches
+moneybin review decide <id> accept --type matches
+moneybin review decide <id> <id> reject --type merchant-links
+moneybin review list --type matches --history
+```
+
+| `--type` | Answers |
+|---|---|
+| `matches`, `investment-matches` | `accept`, `reject` |
+| `categorize` | `accept --into <category-id>`, `reject` |
+| `account-links` | `accept --into <account>`, `reject` |
+| `merchant-links`, `security-links` | `accept --into <id>`, `reject` |
+| `account-names` | `keep`, `rename --name <name>` |
+| `rule-conflicts` | `replace`, `reprioritize --priority <n>`, `cancel` |
+| `source-categories` | `map --into <category-id>`, `new --name <name>`, `ignore` |
+| `auto-rules` | `accept`, `reject` |
+
+- **Account merges** show what moves and ask first; pass `--yes` in a script.
+- **Imported categories** that are already mapped can be answered again. Their
+  transactions move to the new category at once.
+- **Broad suggested rules** stay pending unless you add `--allow-broad`.
+- **Several at once:** `--all` accepts every waiting match, and accepts or rejects
+  every suggested rule.
+
+An item that does not end up as you asked is named in the result, and the command
+exits with 1. To reject a categorization attempt from the uncategorized list:
 
 ```bash
 moneybin transactions categorize pending --pending-only --output json
-moneybin review --type categorize --reject <decision-id> --output json
+moneybin review decide <decision-id> reject --type categorize --output json
 ```
 
 Use `data.transactions[].decision_id` from the pending response, or the complete
 Decision ID in its text output. IDs are projected without creating decisions;
 `null` means the transaction has no pending review attempt, including after a
 rejection. The transaction remains uncategorized until an assignment is committed.
-JSON review decisions require an explicit `--type` and never prompt for it.
 
 `--pending-only` filters eligible review attempts before applying the limit, so
 closed rejections cannot hide older pending items. Without that flag, the command
