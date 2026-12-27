@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 
 from pydantic import SecretStr
 
-from moneybin.config import RemoteMCPConfig, get_base_dir
+from moneybin.config import RemoteMCPConfig, get_base_dir, pocket_id_issuer
 from moneybin.secrets import (
     SecretNotFoundError,
     SecretStorageUnavailableError,
@@ -58,13 +58,21 @@ class IdentitySetupReceipt:
     secret_id: str
 
 
+def pocket_bootstrap(bootstrap: ProfileBootstrap) -> ProfileBootstrap:
+    """Canonicalize setup inputs only. Persisted journals must still match exactly."""
+    validated = ProfileBootstrap.model_validate(bootstrap.model_dump())
+    return validated.model_copy(
+        update={"identity_issuer": pocket_id_issuer(validated.identity_issuer)}
+    )
+
+
 @contextmanager
 def _identity_setup_ownership(
     bootstrap: ProfileBootstrap, *, create: bool
 ) -> Generator[tuple[ProfileBootstrap, ProfileOwnership]]:
     try:
         # Model copies and constructed instances may have bypassed validation.
-        bootstrap = ProfileBootstrap.model_validate(bootstrap.model_dump())
+        bootstrap = pocket_bootstrap(bootstrap)
         selected = get_base_dir() / "profiles" / bootstrap.profile_id
         profile = canonical_profile_directory(selected)
         profile_before = profile.lstat()
@@ -148,7 +156,9 @@ class PreparedIdentitySetup:
         self, *, bootstrap: ProfileBootstrap, ownership: ProfileOwnership
     ) -> None:
         """Open the durable journal before retaining its exact ownership generation."""
-        journal = SetupJournal.open(bootstrap=bootstrap, ownership=ownership)
+        journal = SetupJournal.open(
+            bootstrap=pocket_bootstrap(bootstrap), ownership=ownership
+        )
         object.__setattr__(self, "_enrollment_write", threading.Semaphore(0))
         object.__setattr__(self, "journal", journal)
         object.__setattr__(self, "_ownership", ownership)
@@ -207,7 +217,8 @@ class PreparedIdentitySetup:
         if (
             owner_spec.owner_id != self.journal.owner_id
             or config.resource_url != bootstrap.resource_url
-            or config.identity_issuer != bootstrap.identity_issuer
+            or config.identity_issuer is None
+            or pocket_id_issuer(config.identity_issuer) != bootstrap.identity_issuer
             or config.state_dir != bootstrap.state_dir
             or config.upstream_client_id not in (None, self.journal.client_id)
             or config.owner_subject not in (None, self.journal.owner_id)

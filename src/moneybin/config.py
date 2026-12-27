@@ -347,6 +347,11 @@ def validate_remote_url(value: str, *, issuer: bool = False) -> str:
     return value
 
 
+def pocket_id_issuer(value: str) -> str:
+    """Match Pocket ID's published origin before pinning a user-supplied URL."""
+    return validate_remote_url(value, issuer=True).removesuffix("/")
+
+
 class RemoteMCPConfig(BaseModel):
     """Opt-in profile deployment and finite remote authority limits."""
 
@@ -1419,6 +1424,18 @@ class MoneyBinSettings(BaseSettings):
         default="default",
         description="User profile name (e.g., alice, bob, household)",
     )
+
+    @field_validator("mcp")
+    @classmethod
+    def _pocket_id_settings(cls, value: MCPConfig) -> MCPConfig:
+        """Resolve profile and launch inputs without rewriting saved identity records."""
+        issuer = value.remote.identity_issuer
+        if not issuer or not issuer.endswith("/"):
+            return value
+        remote = value.remote.model_copy(
+            update={"identity_issuer": pocket_id_issuer(issuer)}
+        )
+        return value.model_copy(update={"remote": remote})
 
     @field_validator("profile")
     @classmethod

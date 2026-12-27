@@ -135,7 +135,7 @@ async def harness(tmp_path: Path) -> AsyncGenerator[tuple[Any, ...]]:
         id_token = jwt.encode(
             {"alg": "RS256", "kid": "synthetic-key"},
             {
-                "iss": issuer,
+                "iss": owner.get("issuer", issuer),
                 "sub": owner["subject"],
                 "moneybin_verified_host": owner["host"],
                 "aud": "upstream-app",
@@ -589,6 +589,28 @@ async def test_client_mismatch_and_stale_grant_prevent_any_upstream_refresh(
     with pytest.raises(TokenError):
         await proxy.exchange_refresh_token(client, refresh, ["openid"])
     assert calls == []
+
+
+async def test_provider_issuer_spelling_must_match_the_pin_exactly(
+    harness: tuple[Any, ...],
+) -> None:
+    from moneybin.mcp.remote.auth import create_remote_auth
+
+    _, _, issue, _, state, authority, owner, deployment, config, secrets, http = harness
+    other = deployment.identity_issuer + "/"
+    owner["issuer"] = other
+    with pytest.raises(TokenError):
+        await issue()
+    with pytest.raises(ValueError, match="discovery issuer"):
+        await create_remote_auth(
+            deployment.model_copy(update={"identity_issuer": other}),
+            config,
+            secrets,
+            state,
+            authority,
+            approved_redirect_uris=(CALLBACK,),
+            metadata_client=http,
+        )
 
 
 async def test_initial_wrong_owner_does_not_establish_connection(

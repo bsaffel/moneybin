@@ -55,16 +55,16 @@ assert fresh.database.path == launch.spec.database_path
 """
 
 
+@pytest.mark.parametrize("slash", [False, True])
 @pytest.mark.parametrize("source", ["saved", "nested", "json", "mixed"])
 def test_clean_guardian_and_worker_replay_only_requested_fields(
-    tmp_path: Path, source: str
+    tmp_path: Path, source: str, slash: bool
 ) -> None:
     home = tmp_path / "home"
-    profile, _, _, database = saved_profile(
+    profile, deployment, _, database = saved_profile(
         home, tmp_path / "state", enabled=True if source == "saved" else None
     )
     path = home / "profiles" / profile / "config.yaml"
-    before = path.read_bytes()
     env = {"MONEYBIN_HOME": str(home), "UNRELATED_SECRET": "never-forward"}
     if source != "saved":
         database = home / "temporary.duckdb"
@@ -84,8 +84,21 @@ def test_clean_guardian_and_worker_replay_only_requested_fields(
             )
             if source == "mixed":
                 env["MONEYBIN_MCP__REMOTE__ACCESS_TOKEN_SECONDS"] = str(45)
+    if slash:
+        issuer = deployment.identity_issuer
+        if source == "saved":
+            path.write_text(path.read_text().replace(issuer, issuer + "/"))
+        elif source == "nested":
+            env["MONEYBIN_MCP__REMOTE__IDENTITY_ISSUER"] = issuer + "/"
+        else:
+            overrides = json.loads(env["MONEYBIN_MCP"])
+            overrides["remote"]["identity_issuer"] = issuer + "/"
+            env["MONEYBIN_MCP"] = json.dumps(overrides)
+    before = path.read_bytes()
     with patch.dict(os.environ, env, clear=True):
         request = native_request(profile)
+    assert request.spec.deployment.identity_digest == deployment.identity_digest
+    assert request.spec.config.identity_issuer == deployment.identity_issuer
     assert request.spec.database_path == database
     assert request.spec.config.access_token_seconds == {"mixed": 45, "saved": 300}.get(
         source, 60

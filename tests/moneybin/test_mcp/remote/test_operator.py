@@ -277,10 +277,13 @@ async def _seed(tmp_path: Path, profile: str = "alpha") -> tuple[Any, ...]:
     return deployment, secrets, config, first, second, first_grant, second_grant
 
 
+@pytest.mark.parametrize("slash", [False, True])
 @pytest.mark.parametrize("selection", ["one", "all", "unknown"])
 async def test_explicit_offline_revocation_is_exact_and_durable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selection: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selection: str, slash: bool
 ) -> None:
+    from moneybin.config import MCPConfig, MoneyBinSettings
+
     module = operator()
     deployment, secrets, config, first, second, first_grant, second_grant = await _seed(
         tmp_path
@@ -298,6 +301,13 @@ async def test_explicit_offline_revocation_is_exact_and_durable(
         selection
     ]
     assert not config.enabled
+    if slash:
+        supplied = config.model_copy(
+            update={"identity_issuer": deployment.identity_issuer + "/"}
+        )
+        config = MoneyBinSettings(
+            profile="alpha", mcp=MCPConfig(remote=supplied)
+        ).mcp.remote
     receipt = await module.revoke_remote_access("alpha", config, grant_id=grant_id)
     assert (
         await module.revoke_remote_access("alpha", config, grant_id=grant_id) == receipt

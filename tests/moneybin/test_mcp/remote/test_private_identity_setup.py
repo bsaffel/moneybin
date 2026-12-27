@@ -148,20 +148,47 @@ def assert_reaped(state: Path) -> None:
         os.kill(pid, 0)
 
 
+@pytest.mark.parametrize("slash", [False, True])
 async def test_provision_then_resume_exact_credentials_and_reap_children(
-    isolated: tuple[ProfileBootstrap, Path], capfd: pytest.CaptureFixture[str]
+    isolated: tuple[ProfileBootstrap, Path],
+    capfd: pytest.CaptureFixture[str],
+    slash: bool,
 ) -> None:
     bootstrap, executable = isolated
+    supplied = (
+        bootstrap.model_copy(
+            update={"identity_issuer": bootstrap.identity_issuer + "/"}
+        )
+        if slash
+        else bootstrap
+    )
     store = MemorySecrets()
     with create_identity_setup(
-        bootstrap=bootstrap, owner_id=OWNER, client_id=CLIENT
+        bootstrap=supplied, owner_id=OWNER, client_id=CLIENT
     ) as (owner, prepared):
         journal = (
             bootstrap.state_dir / "identity-data/setup-journal.json"
         ).read_bytes()
-        recipe = recipe_for(bootstrap, owner, executable)
+        recipe = recipe_for(supplied, owner, executable)
+        assert (
+            recipe.pocket_environment(SecretStr(ENCRYPTION))["APP_URL"]
+            == bootstrap.identity_issuer
+        )
         try:
-            receipt = await run_setup(prepared, owner, recipe, store)
+            receipt = await run_setup(
+                prepared,
+                owner,
+                recipe,
+                store,
+                config_override=RemoteMCPConfig(
+                    resource_url=supplied.resource_url,
+                    identity_issuer=supplied.identity_issuer,
+                    state_dir=supplied.state_dir,
+                    upstream_client_id=CLIENT,
+                    stop_grace_seconds=0.25,
+                    metadata_timeout_seconds=5,
+                ),
+            )
         except IdentitySetupError:
             error_path = diagnostic(bootstrap.state_dir, "synthetic-child-error.txt")
             if error_path.exists():
