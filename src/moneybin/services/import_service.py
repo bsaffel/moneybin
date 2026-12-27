@@ -89,10 +89,9 @@ from moneybin.extractors.tabular.formats import (
     resolve_read_settings,
 )
 from moneybin.metrics.observations import (
+    RECORD_NOW,
     MetricObservations,
     ObservationDisposition,
-    record_counter,
-    record_observation,
 )
 from moneybin.metrics.registry import (
     ACCOUNT_LINK_OUTCOMES_TOTAL,
@@ -1279,7 +1278,7 @@ def _validate_date_format_override(
     rows_loaded=0. Called from two points because it must run *before* any
     success metric on whichever branch reaches it — the first-contact branch
     records an accepted/overridden confirmation before the branches converge,
-    and on the CLI path `observations` is None, so that counter applies
+    and on the CLI path `observations` is live, so that counter applies
     immediately and no rollback undoes it.
 
     Reads the WHOLE column, not collect_samples' 20-row head: a sample answers
@@ -1310,8 +1309,7 @@ def _gate_header_position_ambiguous(
     confidence_tier: str,
     df: Any,
     confirm: bool,
-    emit_metrics: bool,
-    observations: MetricObservations | None,
+    observations: MetricObservations,
 ) -> None:
     """Refuse or (if ratified) warn-and-proceed on an ambiguous header pick.
 
@@ -1373,15 +1371,13 @@ def _gate_header_position_ambiguous(
         )
 
         gate_samples = collect_field_samples(df, field_mapping)
-        record_counter(
+        observations.counter(
             IMPORT_CONFIRMATIONS_TOTAL,
             labels={
                 "channel": "tabular",
                 "tier": confidence_tier,
                 "outcome": "declined",
             },
-            emit_metrics=emit_metrics,
-            observations=observations,
             disposition="rollback",
         )
         raise ImportConfirmationRequiredError(
@@ -2699,7 +2695,7 @@ class ImportService:
                 None,
                 channel="ofx",
                 incoming_transactions=incoming_ofx_transactions(parsed),
-                emit_metrics=False,
+                observations=MetricObservations(),
             )
         except ImportConfirmationRequiredError:
             return "needs_decision"
@@ -3101,8 +3097,7 @@ class ImportService:
         fallback_keys: Collection[str] = (),
         incoming_transactions: Mapping[str, Sequence[IncomingTransaction]]
         | None = None,
-        emit_metrics: bool = True,
-        observations: MetricObservations | None = None,
+        observations: MetricObservations = RECORD_NOW,
     ) -> list[SourceAccount]:
         """Fold in the caller's answers, then stop on any identity still open.
 
@@ -3238,21 +3233,17 @@ class ImportService:
                     continue
                 if comparable == 0:
                     continue
-                record_observation(
+                observations.observe(
                     ACCOUNT_LINK_OVERLAP_RATIO,
                     matched / comparable,
                     labels={},
-                    emit_metrics=emit_metrics,
-                    observations=observations,
                     disposition="rollback",
                 )
-        record_counter(
+        observations.counter(
             IMPORT_CONFIRMATIONS_TOTAL,
             # tier mirrors the Confidence below: the layout is settled, only the
             # account identity is open.
             labels={"channel": channel, "tier": "high", "outcome": "proposed"},
-            emit_metrics=emit_metrics,
-            observations=observations,
             disposition="rollback",
         )
 
@@ -3407,8 +3398,7 @@ class ImportService:
         date_format: str | None = None,
         sign_convention: str | None = None,
         balance_validated: bool | None = None,
-        emit_metrics: bool = True,
-        observations: MetricObservations | None = None,
+        observations: MetricObservations = RECORD_NOW,
         metric_disposition: ObservationDisposition = "commit",
     ) -> ImportOutcome:
         """Finalize a tabular import batch and record the TABULAR_IMPORT_BATCHES metric.
@@ -3430,11 +3420,9 @@ class ImportService:
             status = "complete"
         else:
             status = "partial"
-        record_counter(
+        observations.counter(
             TABULAR_IMPORT_BATCHES,
             labels={"status": status},
-            emit_metrics=emit_metrics,
-            observations=observations,
             disposition=metric_disposition,
         )
         outcome: ImportOutcome = "imported" if rows_imported > 0 else "needs_help"
@@ -3492,16 +3480,16 @@ class ImportService:
         source = self._open_tabular(
             file_path, request, source_bytes=source_bytes, reviewed_plan=reviewed_plan
         )
+        unsaved = MetricObservations()
         prepared = self._plan_tabular(
             source,
             self._read_tabular(source, held_read),
-            self._tabular_resolver(emit_metrics=False, observations=None),
+            self._tabular_resolver(unsaved),
             account_id=account_id,
             account_name=account_name,
             name_given=account_name is not None,
             actor_kind=actor_kind,
-            emit_metrics=False,
-            observations=None,
+            observations=unsaved,
         )
         if prepared.load is None:
             return prepared
@@ -3555,13 +3543,10 @@ class ImportService:
         rows = prepared.importable_rows
         return ("imported" if rows else "needs_help"), rows
 
-    def _tabular_resolver(
-        self, *, emit_metrics: bool, observations: MetricObservations | None
-    ) -> AccountResolver:
+    def _tabular_resolver(self, observations: MetricObservations) -> AccountResolver:
         return AccountResolver(
             self._db,
             actor="system",
-            emit_metrics=emit_metrics,
             observations=observations,
         )
 
@@ -3578,8 +3563,7 @@ class ImportService:
         account_id: str | None = None,
         actor_kind: "ActorKind" = "human",
         in_outer_txn: bool = False,
-        emit_metrics: bool = True,
-        observations: MetricObservations | None = None,
+        observations: MetricObservations = RECORD_NOW,
     ) -> ImportResult:
         """Import a tabular file: read it, plan the import, then load the plan.
 
@@ -3598,8 +3582,7 @@ class ImportService:
             account_id: Id of an existing account (bypasses matching).
             actor_kind: 'human' (always surfaces) or 'agent' (may self-accept at high tier).
             in_outer_txn: Join a caller-owned transaction for every write.
-            emit_metrics: Emit Prometheus observations during this call.
-            observations: Buffer observations for a caller-owned transaction.
+            observations: Where this import records its metrics.
 
         Returns:
             ImportResult with summary.
@@ -3651,9 +3634,7 @@ class ImportService:
             )
             raise
 
-        resolver = self._tabular_resolver(
-            emit_metrics=emit_metrics, observations=observations
-        )
+        resolver = self._tabular_resolver(observations)
         prepared = self._plan_tabular(
             source,
             read,
@@ -3662,7 +3643,6 @@ class ImportService:
             account_name=account_name,
             name_given=name_given,
             actor_kind=actor_kind,
-            emit_metrics=emit_metrics,
             observations=observations,
         )
         if prepared.confirmation is not None:
@@ -3677,7 +3657,6 @@ class ImportService:
             resolver,
             started=started,
             in_outer_txn=in_outer_txn,
-            emit_metrics=emit_metrics,
             observations=observations,
         )
 
@@ -3816,8 +3795,7 @@ class ImportService:
         account_name: str | None,
         name_given: bool,
         actor_kind: ActorKind,
-        emit_metrics: bool,
-        observations: MetricObservations | None,
+        observations: MetricObservations,
     ) -> PreparedTabularImport:
         """Settle columns, signs and accounts, or stop at the first open question."""
         from moneybin.extractors.tabular.transforms import (
@@ -3831,7 +3809,6 @@ class ImportService:
                 source,
                 read,
                 actor_kind=actor_kind,
-                emit_metrics=emit_metrics,
                 observations=observations,
             )
             mapping = layout.mapping
@@ -3853,7 +3830,6 @@ class ImportService:
                 is_first_contact=layout.matched_format is None,
                 evidence=layout.sign_evidence_header
                 or mapping.field_mapping.get("amount", ""),
-                emit_metrics=emit_metrics,
                 observations=observations,
             )
             accounts = self._tabular_accounts(
@@ -3889,7 +3865,6 @@ class ImportService:
                     number_format=mapping.number_format,
                     account_ids=accounts.row_keys,
                 ),
-                emit_metrics=emit_metrics,
                 observations=observations,
             )
         except ImportConfirmationRequiredError as exc:
@@ -3914,8 +3889,7 @@ class ImportService:
         read: TabularRead,
         *,
         actor_kind: ActorKind,
-        emit_metrics: bool,
-        observations: MetricObservations | None,
+        observations: MetricObservations,
     ) -> TabularLayout:
         """Settle which column is which: a reviewed plan, a saved format, or detection."""
         from moneybin.extractors.tabular.sign_convention import (
@@ -3947,7 +3921,6 @@ class ImportService:
                 source,
                 read,
                 source.reviewed_plan,
-                emit_metrics=emit_metrics,
                 observations=observations,
             )
         elif matched_format:
@@ -3955,7 +3928,6 @@ class ImportService:
                 source,
                 read,
                 matched_format,
-                emit_metrics=emit_metrics,
                 observations=observations,
             )
         else:
@@ -3963,7 +3935,6 @@ class ImportService:
                 source,
                 read,
                 actor_kind=actor_kind,
-                emit_metrics=emit_metrics,
                 observations=observations,
             )
         df = layout.df
@@ -4011,22 +3982,18 @@ class ImportService:
             # such, and label the decline with the tier the envelope carries —
             # _saved_tabular_layout hardcodes resolved.confidence="high",
             # so using it here would file a low-tier refusal under high.
-            record_counter(
+            observations.counter(
                 IMPORT_REVALIDATION_FAILURE_TOTAL,
                 labels={"channel": "tabular"},
-                emit_metrics=emit_metrics,
-                observations=observations,
                 disposition="rollback",
             )
-            record_counter(
+            observations.counter(
                 IMPORT_CONFIRMATIONS_TOTAL,
                 labels={
                     "channel": "tabular",
                     "tier": "low",
                     "outcome": "declined",
                 },
-                emit_metrics=emit_metrics,
-                observations=observations,
                 disposition="rollback",
             )
             raise ImportConfirmationRequiredError(
@@ -4057,26 +4024,20 @@ class ImportService:
         if matched_format:
             from moneybin.metrics.registry import IMPORT_KNOWN_FORMAT_REUSE_TOTAL
 
-            record_counter(
+            observations.counter(
                 IMPORT_KNOWN_FORMAT_REUSE_TOTAL,
                 labels={"channel": "tabular"},
-                emit_metrics=emit_metrics,
-                observations=observations,
             )
-            record_counter(
+            observations.counter(
                 TABULAR_FORMAT_MATCHES,
                 labels={
                     "format_name": matched_format.name,
                     "format_source": layout.format_source,
                 },
-                emit_metrics=emit_metrics,
-                observations=observations,
             )
-        record_counter(
+        observations.counter(
             TABULAR_DETECTION_CONFIDENCE,
             labels={"confidence": resolved.confidence},
-            emit_metrics=emit_metrics,
-            observations=observations,
         )
 
         # Apply CLI overrides — rebuild a new ResolvedMapping (frozen).
@@ -4132,8 +4093,7 @@ class ImportService:
         read: TabularRead,
         reviewed_plan: ReviewedTabularPlan,
         *,
-        emit_metrics: bool,
-        observations: MetricObservations | None,
+        observations: MetricObservations,
     ) -> TabularLayout:
         """The layout of a reviewed plan, replayed exactly.
 
@@ -4225,15 +4185,13 @@ class ImportService:
             )
             mapped_columns = set(reviewed_plan.field_mapping.values())
             plan_samples = collect_field_samples(df, reviewed_plan.field_mapping)
-            record_counter(
+            observations.counter(
                 IMPORT_CONFIRMATIONS_TOTAL,
                 labels={
                     "channel": "tabular",
                     "tier": declined_tier,
                     "outcome": "declined",
                 },
-                emit_metrics=emit_metrics,
-                observations=observations,
                 disposition="rollback",
             )
             raise ImportConfirmationRequiredError(
@@ -4314,7 +4272,6 @@ class ImportService:
             confidence_tier=resolved.confidence,
             df=df,
             confirm=source.request.confirm,
-            emit_metrics=emit_metrics,
             observations=observations,
         )
         return TabularLayout(
@@ -4331,8 +4288,7 @@ class ImportService:
         read: TabularRead,
         matched_format: TabularFormat,
         *,
-        emit_metrics: bool,
-        observations: MetricObservations | None,
+        observations: MetricObservations,
     ) -> TabularLayout:
         """The layout of a saved or built-in format."""
         from moneybin.extractors.tabular.readers import (
@@ -4363,7 +4319,6 @@ class ImportService:
             confidence_tier=resolved.confidence,
             df=df,
             confirm=source.request.confirm,
-            emit_metrics=emit_metrics,
             observations=observations,
         )
         return TabularLayout(
@@ -4382,8 +4337,7 @@ class ImportService:
         read: TabularRead,
         *,
         actor_kind: ActorKind,
-        emit_metrics: bool,
-        observations: MetricObservations | None,
+        observations: MetricObservations,
     ) -> TabularLayout:
         """The layout detection proposes, once the caller or confidence settles it."""
         from moneybin.config import get_settings
@@ -4479,30 +4433,14 @@ class ImportService:
         # Every detection belongs in the histogram — the ones that never
         # reach resolve_or_confirm below *and* the ones that import
         # cleanly. The bands are tuned from this distribution, so dropping
-        # either end biases it. This sits before the gates, so it is the
-        # one metric here on a path that can end both ways: a buffered
-        # caller flushes "commit" on success and "rollback" on the refusal
-        # those gates raise, and flush() discards whatever does not match.
-        # Queue both, and exactly one lands. The unbuffered path emits
-        # directly, so it records once or it would double-count.
-        if observations is not None:
-            for disposition in ("commit", "rollback"):
-                record_observation(
-                    IMPORT_DETECTION_SCORE,
-                    confidence.score,
-                    labels={},
-                    emit_metrics=emit_metrics,
-                    observations=observations,
-                    disposition=disposition,
-                )
-        else:
-            record_observation(
-                IMPORT_DETECTION_SCORE,
-                confidence.score,
-                labels={},
-                emit_metrics=emit_metrics,
-                observations=None,
-            )
+        # either end biases it. This sits before the gates, so the
+        # import can still end either way.
+        observations.observe(
+            IMPORT_DETECTION_SCORE,
+            confidence.score,
+            labels={},
+            disposition="either",
+        )
 
         # An explicit --date-format is the documented way in for a real
         # format the detector carries no candidate for (%Y%m%d), so its
@@ -4536,15 +4474,13 @@ class ImportService:
             # Override short-circuits there at every tier, including low.
             # map_columns already applied `overrides`, so a correction that
             # names a parseable date column clears this on its own re-run.
-            record_counter(
+            observations.counter(
                 IMPORT_CONFIRMATIONS_TOTAL,
                 labels={
                     "channel": "tabular",
                     "tier": confidence.tier,
                     "outcome": "declined",
                 },
-                emit_metrics=emit_metrics,
-                observations=observations,
                 disposition="rollback",
             )
             _unreadable_date_ambiguous_header = (
@@ -4604,15 +4540,13 @@ class ImportService:
         )
 
         if isinstance(outcome, ConfirmationRequired):
-            record_counter(
+            observations.counter(
                 IMPORT_CONFIRMATIONS_TOTAL,
                 labels={
                     "channel": "tabular",
                     "tier": confidence.tier,
                     "outcome": "declined",
                 },
-                emit_metrics=emit_metrics,
-                observations=observations,
             )
             # resolve_or_confirm returns "unknown_layout" generically —
             # both for its own low-tier refusal AND for its ordinary
@@ -4715,7 +4649,6 @@ class ImportService:
             confidence_tier=confidence.tier,
             df=df,
             confirm=request.confirm,
-            emit_metrics=emit_metrics,
             observations=observations,
         )
 
@@ -4727,41 +4660,33 @@ class ImportService:
         # branch, then header_position_ambiguous here), each time
         # letting a refused import double-count as both resolved and
         # declined on this CLI/service path, where `observations` is
-        # `None` and a later rollback cannot undo it.
+        # live and a later rollback cannot undo it.
         if outcome.self_accepted:
-            record_counter(
+            observations.counter(
                 IMPORT_SELF_ACCEPT_TOTAL,
                 labels={"channel": "tabular"},
-                emit_metrics=emit_metrics,
-                observations=observations,
             )
         if isinstance(signal, Override):
-            record_counter(
+            observations.counter(
                 IMPORT_OVERRIDE_TOTAL,
                 labels={"channel": "tabular"},
-                emit_metrics=emit_metrics,
-                observations=observations,
             )
-            record_counter(
+            observations.counter(
                 IMPORT_CONFIRMATIONS_TOTAL,
                 labels={
                     "channel": "tabular",
                     "tier": confidence.tier,
                     "outcome": "overridden",
                 },
-                emit_metrics=emit_metrics,
-                observations=observations,
             )
         else:
-            record_counter(
+            observations.counter(
                 IMPORT_CONFIRMATIONS_TOTAL,
                 labels={
                     "channel": "tabular",
                     "tier": confidence.tier,
                     "outcome": "accepted",
                 },
-                emit_metrics=emit_metrics,
-                observations=observations,
             )
 
         resolved_sign = coerce_sign_convention(
@@ -5111,8 +5036,7 @@ class ImportService:
         *,
         started: float,
         in_outer_txn: bool,
-        emit_metrics: bool,
-        observations: MetricObservations | None,
+        observations: MetricObservations,
     ) -> ImportResult:
         """Write one complete plan: its accounts, import batch, rows and format."""
         from moneybin.extractors.tabular import TabularExtractor
@@ -5143,11 +5067,9 @@ class ImportService:
         created: list[CreatedAccount] = []
         for src in source_accounts:
             resolved_account = resolver.resolve(src, in_outer_txn=in_outer_txn)
-            record_counter(
+            observations.counter(
                 ACCOUNT_LINK_OUTCOMES_TOTAL,
                 labels={"result": resolved_account.outcome},
-                emit_metrics=emit_metrics,
-                observations=observations,
             )
             if minted := _created_account(resolved_account):
                 created.append(minted)
@@ -5204,15 +5126,12 @@ class ImportService:
                 rows_total=len(df),
                 rows_imported=0,
                 rows_rejected=len(df),
-                emit_metrics=emit_metrics,
                 observations=observations,
                 metric_disposition="rollback",
             )
-            record_counter(
+            observations.counter(
                 IMPORT_ERRORS_TOTAL,
                 labels={"source_type": accounts.source_type, "error_type": "transform"},
-                emit_metrics=emit_metrics,
-                observations=observations,
                 disposition="rollback",
             )
             # Type name only, same reason as the OFX parse guard above: Polars
@@ -5247,15 +5166,12 @@ class ImportService:
                     import_id,
                     rows_total=len(df),
                     rows_imported=0,
-                    emit_metrics=emit_metrics,
                     observations=observations,
                     metric_disposition="rollback",
                 )
-            record_counter(
+            observations.counter(
                 IMPORT_ERRORS_TOTAL,
                 labels={"source_type": accounts.source_type, "error_type": "load"},
-                emit_metrics=emit_metrics,
-                observations=observations,
                 disposition="rollback",
             )
             raise
@@ -5276,25 +5192,20 @@ class ImportService:
             date_format=resolved.date_format,
             sign_convention=resolved.sign_convention,
             balance_validated=transform_result.balance_validated,
-            emit_metrics=emit_metrics,
             observations=observations,
         )
 
-        # Record import metrics
-        if observations is None:
-            record_counter(
+        # A caller that owns the transaction counts the rows once it commits.
+        if not in_outer_txn:
+            observations.counter(
                 IMPORT_RECORDS_TOTAL,
                 labels={"source_type": accounts.source_type},
                 amount=rows_imported,
-                emit_metrics=emit_metrics,
-                observations=None,
             )
-            record_observation(
+            observations.observe(
                 IMPORT_DURATION_SECONDS,
                 time.monotonic() - started,
                 labels={"source_type": accounts.source_type},
-                emit_metrics=emit_metrics,
-                observations=None,
             )
 
         result.accounts = len(accounts.names)
@@ -5392,8 +5303,7 @@ class ImportService:
         *,
         file_sha256: str,
         disclosure_consent: DisclosureConsent | None,
-        emit_metrics: bool = True,
-        observations: MetricObservations | None = None,
+        observations: MetricObservations = RECORD_NOW,
     ) -> NoReturn:
         """Stop on a bridge-eligible PDF. Always raises.
 
@@ -5454,7 +5364,6 @@ class ImportService:
             request_kind=request_kind,
             file_sha256=file_sha256,
             consent=disclosure_consent,
-            emit_metrics=emit_metrics,
             observations=observations,
         )
         raise ImportConfirmationRequiredError(
@@ -5479,8 +5388,7 @@ class ImportService:
         request_kind: Literal["propose_recipe", "replay_failed_re_derive"],
         file_sha256: str,
         consent: DisclosureConsent,
-        emit_metrics: bool,
-        observations: MetricObservations | None,
+        observations: MetricObservations,
     ) -> BridgePayload:
         """Redact, build, audit and count one consented bridge release."""
         import functools
@@ -5545,11 +5453,9 @@ class ImportService:
                 "redaction_policy_version": REDACTION_POLICY_VERSION,
             },
         )
-        record_counter(
+        observations.counter(
             PDF_BRIDGE_EGRESS_TOTAL,
             labels={"outcome": "released"},
-            emit_metrics=emit_metrics,
-            observations=observations,
             disposition="rollback",
         )
         return BridgePayload(payload=dataclasses.asdict(bridge_request))
@@ -5602,12 +5508,9 @@ class ImportService:
             },
             actor="system",
         )
-        record_counter(
-            PDF_DISCLOSURE_CONSENT_TOTAL,
-            labels={"outcome": outcome, "approved_via": approved_via},
-            emit_metrics=True,
-            observations=None,
-        )
+        PDF_DISCLOSURE_CONSENT_TOTAL.labels(
+            outcome=outcome, approved_via=approved_via
+        ).inc()
 
     def pdf_preview(
         self,
@@ -5735,7 +5638,7 @@ class ImportService:
                         decision
                     )
                 },
-                emit_metrics=False,
+                observations=MetricObservations(),
             )
         except ImportConfirmationRequiredError:
             return True
@@ -5749,8 +5652,7 @@ class ImportService:
         *,
         source_bytes: bytes | None = None,
         in_outer_txn: bool = False,
-        emit_metrics: bool = True,
-        observations: MetricObservations | None = None,
+        observations: MetricObservations = RECORD_NOW,
     ) -> BridgeApplyResult:
         """Apply a driving agent's bridge response: validate, reconcile, load.
 
@@ -5791,8 +5693,7 @@ class ImportService:
                 ``confirm`` is a person's approval of an inferred sign inversion.
             source_bytes: Immutable PDF object captured by the preview.
             in_outer_txn: Join a caller-owned transaction for every write.
-            emit_metrics: Emit Prometheus observations during this call.
-            observations: Buffer observations for a caller-owned transaction.
+            observations: Where this import records its metrics.
         """
         _validate_account_metadata(request.account_metadata)
         account_id, _ = self._select_account(request.account, None)
@@ -5815,11 +5716,9 @@ class ImportService:
         try:
             response = parse_bridge_response(bridge_response)
         except BridgeResponseError:
-            record_counter(
+            observations.counter(
                 PDF_BRIDGE_EGRESS_TOTAL,
                 labels={"outcome": "invalid"},
-                emit_metrics=emit_metrics,
-                observations=observations,
                 disposition="rollback",
             )
             raise
@@ -5835,11 +5734,9 @@ class ImportService:
             )
             file_sha256 = source_sha256(canonical, immutable_source_bytes)
         except Exception:
-            record_counter(
+            observations.counter(
                 PDF_IMPORT_TOTAL,
                 labels={"outcome": "failed", "rung": "bridge"},
-                emit_metrics=emit_metrics,
-                observations=observations,
                 disposition="rollback",
             )
             raise
@@ -5863,11 +5760,9 @@ class ImportService:
             # Mirror _import_pdf: a failed extraction/route is a failed PDF
             # import. Bump the metric (rung="bridge") before propagating so the
             # bridge path doesn't silently diverge from the deterministic one.
-            record_counter(
+            observations.counter(
                 PDF_IMPORT_TOTAL,
                 labels={"outcome": "failed", "rung": "bridge"},
-                emit_metrics=emit_metrics,
-                observations=observations,
                 disposition="rollback",
             )
             self._log_unreadable_file(
@@ -5887,11 +5782,9 @@ class ImportService:
         # 3. Reconciliation gate decides (Req 9). Anything other than a clean
         #    transactions route is an invalid proposal — nothing loads.
         if decision.outcome != "transactions":
-            record_counter(
+            observations.counter(
                 PDF_BRIDGE_EGRESS_TOTAL,
                 labels={"outcome": "invalid"},
-                emit_metrics=emit_metrics,
-                observations=observations,
                 disposition="rollback",
             )
             logger.info(
@@ -5918,7 +5811,6 @@ class ImportService:
             doc=doc,
             sign=None,
             confirm=request.confirm,
-            emit_metrics=emit_metrics,
             observations=observations,
         )
         if (
@@ -5972,7 +5864,6 @@ class ImportService:
             incoming_transactions={
                 identity.source.source_account_key: incoming_pdf_transactions(decision)
             },
-            emit_metrics=emit_metrics,
             observations=observations,
         )
         gated = self._with_given_names(pdf_resolver, gated, metadata)
@@ -6003,15 +5894,12 @@ class ImportService:
             account_metadata=metadata.get(gated[0].source_account_key, {}),
             rung="bridge",
             in_outer_txn=in_outer_txn,
-            emit_metrics=emit_metrics,
             observations=observations,
         )
 
-        record_counter(
+        observations.counter(
             PDF_BRIDGE_EGRESS_TOTAL,
             labels={"outcome": "applied"},
-            emit_metrics=emit_metrics,
-            observations=observations,
         )
         if rows_diverged:
             logger.warning(
@@ -6050,8 +5938,7 @@ class ImportService:
         doc: "PdfDocument",
         sign: str | None,
         confirm: bool,
-        emit_metrics: bool = True,
-        observations: MetricObservations | None = None,
+        observations: MetricObservations = RECORD_NOW,
     ) -> "RouteDecision":
         """Ratify, override, or gate an auto-derived sign inversion.
 
@@ -6118,11 +6005,9 @@ class ImportService:
                     f"convention does not read.",
                     code=error_codes.IMPORT_INVALID_SIGN_CONVENTION,
                 )
-            record_counter(
+            observations.counter(
                 PDF_SIGN_GATE_TOTAL,
                 labels={"outcome": "overridden"},
-                emit_metrics=emit_metrics,
-                observations=observations,
             )
             # Ratify only a DISAGREEING override. sign_ratified marks the
             # convention as a human assertion the replay guard must defer to on
@@ -6158,18 +6043,14 @@ class ImportService:
             # ratified. The confirm here is per-change, not per-format: the
             # earlier ratification was about the OLD convention.
             if confirm:
-                record_counter(
+                observations.counter(
                     PDF_SIGN_GATE_TOTAL,
                     labels={"outcome": "confirmed"},
-                    emit_metrics=emit_metrics,
-                    observations=observations,
                 )
                 return decision
-            record_counter(
+            observations.counter(
                 PDF_SIGN_GATE_TOTAL,
                 labels={"outcome": "proposed"},
-                emit_metrics=emit_metrics,
-                observations=observations,
                 disposition="rollback",
             )
             positive_rows, negative_rows = sign_row_counts(decision.rows)
@@ -6210,11 +6091,9 @@ class ImportService:
             return decision
 
         if confirm:
-            record_counter(
+            observations.counter(
                 PDF_SIGN_GATE_TOTAL,
                 labels={"outcome": "confirmed"},
-                emit_metrics=emit_metrics,
-                observations=observations,
             )
             # Deliberately NOT sign_ratified. `confirm` ratifies "this IS a card",
             # and the resulting negative_is_income recipe already replays cleanly —
@@ -6224,11 +6103,9 @@ class ImportService:
             # format's fingerprint would import every paycheck as an expense.
             return decision
 
-        record_counter(
+        observations.counter(
             PDF_SIGN_GATE_TOTAL,
             labels={"outcome": "proposed"},
-            emit_metrics=emit_metrics,
-            observations=observations,
             disposition="rollback",
         )
         positive_rows, negative_rows = sign_row_counts(decision.rows)
@@ -6267,8 +6144,7 @@ class ImportService:
         human_sign_confirmation: bool,
         is_first_contact: bool,
         evidence: str,
-        emit_metrics: bool = True,
-        observations: MetricObservations | None = None,
+        observations: MetricObservations = RECORD_NOW,
     ) -> None:
         """Require a human to ratify an inferred tabular ledger inversion."""
         from moneybin.metrics.registry import TABULAR_SIGN_GATE_TOTAL
@@ -6276,27 +6152,21 @@ class ImportService:
         if detected_sign != "negative_is_income" or not is_first_contact:
             return
         if sign is not None:
-            record_counter(
+            observations.counter(
                 TABULAR_SIGN_GATE_TOTAL,
                 labels={"outcome": "overridden"},
-                emit_metrics=emit_metrics,
-                observations=observations,
             )
             return
         if human_sign_confirmation:
-            record_counter(
+            observations.counter(
                 TABULAR_SIGN_GATE_TOTAL,
                 labels={"outcome": "confirmed"},
-                emit_metrics=emit_metrics,
-                observations=observations,
             )
             return
 
-        record_counter(
+        observations.counter(
             TABULAR_SIGN_GATE_TOTAL,
             labels={"outcome": "proposed"},
-            emit_metrics=emit_metrics,
-            observations=observations,
             disposition="rollback",
         )
         raise ImportConfirmationRequiredError(
@@ -6541,19 +6411,16 @@ class ImportService:
         reason: str,
         *,
         file_sha256: str,
-        emit_metrics: bool,
-        observations: MetricObservations | None,
+        observations: MetricObservations,
     ) -> None:
         """Record a statement whose text could not be read into rows."""
         from moneybin.metrics.registry import PDF_IMPORT_TOTAL
 
         # A text layer exists but no table could be read: help can still resolve it.
         self._log_unreadable_file(canonical, source_type="pdf", file_sha256=file_sha256)
-        record_counter(
+        observations.counter(
             PDF_IMPORT_TOTAL,
             labels={"outcome": "needs_extraction", "rung": "deterministic"},
-            emit_metrics=emit_metrics,
-            observations=observations,
             disposition="rollback",
         )
         logger.info(f"PDF statement not read: reason={reason}")
@@ -6564,8 +6431,7 @@ class ImportService:
         *,
         outcome: ImportOutcome,
         rung: Literal["deterministic", "bridge"],
-        emit_metrics: bool,
-        observations: MetricObservations | None,
+        observations: MetricObservations,
     ) -> None:
         """Log and count a PDF import as failed; the caller re-raises its error."""
         from moneybin.metrics.registry import PDF_IMPORT_TOTAL
@@ -6583,11 +6449,9 @@ class ImportService:
                 f"PDF finalize_import(failed) raised for import_id={import_id[:8]}...: "
                 f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
             )
-        record_counter(
+        observations.counter(
             PDF_IMPORT_TOTAL,
             labels={"outcome": "failed", "rung": rung},
-            emit_metrics=emit_metrics,
-            observations=observations,
             disposition="rollback",
         )
 
@@ -6602,8 +6466,7 @@ class ImportService:
         unattended: bool = False,
         include_unmaterialized_account_candidates: bool = False,
         in_outer_txn: bool = False,
-        emit_metrics: bool = True,
-        observations: MetricObservations | None = None,
+        observations: MetricObservations = RECORD_NOW,
         disclosure_consent: DisclosureConsent | None = None,
     ) -> ImportResult:
         """Import a native-text PDF via the Phase 2a routing state machine.
@@ -6651,8 +6514,7 @@ class ImportService:
             unattended: Nobody is present to act on the result; never builds a
                 bridge request, whatever ``actor_kind`` says.
             in_outer_txn: Join a caller-owned transaction for every write.
-            emit_metrics: Emit Prometheus observations during this call.
-            observations: Buffer observations for a caller-owned transaction.
+            observations: Where this import records its metrics.
             disclosure_consent: An adapter-verified consent; agent actors only.
         """
         from moneybin.extractors.pdf.extractor import PDFExtractor
@@ -6675,11 +6537,9 @@ class ImportService:
             )
             file_sha256 = source_sha256(canonical, immutable_source_bytes)
         except Exception:
-            record_counter(
+            observations.counter(
                 PDF_IMPORT_TOTAL,
                 labels={"outcome": "failed", "rung": "deterministic"},
-                emit_metrics=emit_metrics,
-                observations=observations,
                 disposition="rollback",
             )
             raise
@@ -6693,11 +6553,9 @@ class ImportService:
             doc = PDFExtractor().extract(canonical, source_bytes=immutable_source_bytes)
             decision = route_pdf_import(doc, self._db)
         except Exception:
-            record_counter(
+            observations.counter(
                 PDF_IMPORT_TOTAL,
                 labels={"outcome": "failed", "rung": "deterministic"},
-                emit_metrics=emit_metrics,
-                observations=observations,
                 disposition="rollback",
             )
             self._log_unreadable_file(
@@ -6713,11 +6571,9 @@ class ImportService:
         # hence before the bridge-escalation gate below — instead of a generic
         # no-tables failure or a silent empty seed.
         if not doc.text_lines and not doc.tables:
-            record_counter(
+            observations.counter(
                 PDF_IMPORT_TOTAL,
                 labels={"outcome": "unsupported", "rung": "deterministic"},
-                emit_metrics=emit_metrics,
-                observations=observations,
                 disposition="rollback",
             )
             self._log_unreadable_file(
@@ -6733,7 +6589,6 @@ class ImportService:
                 canonical,
                 decision.reason,
                 file_sha256=file_sha256,
-                emit_metrics=emit_metrics,
                 observations=observations,
             )
             # Bridge escalation (Option B): only for an agent someone is driving,
@@ -6749,7 +6604,6 @@ class ImportService:
                     decision,
                     file_sha256=file_sha256,
                     disclosure_consent=disclosure_consent,
-                    emit_metrics=emit_metrics,
                     observations=observations,
                 )
             raise PDFNeedsExtractionError(decision.reason)
@@ -6765,7 +6619,6 @@ class ImportService:
             doc=doc,
             sign=request.sign,
             confirm=request.confirm,
-            emit_metrics=emit_metrics,
             observations=observations,
         )
 
@@ -6833,7 +6686,6 @@ class ImportService:
                         decision
                     )
                 },
-                emit_metrics=emit_metrics,
                 observations=observations,
             )
             pdf_bound = self._with_given_names(pdf_resolver, gated, metadata)[0]
@@ -6872,7 +6724,6 @@ class ImportService:
                 account_metadata=pdf_metadata,
                 sign_override=request.sign,
                 in_outer_txn=in_outer_txn,
-                emit_metrics=emit_metrics,
                 observations=observations,
             )
 
@@ -6915,7 +6766,6 @@ class ImportService:
                 import_id,
                 outcome=seed_outcome,
                 rung="deterministic",
-                emit_metrics=emit_metrics,
                 observations=observations,
             )
             raise
@@ -6930,18 +6780,14 @@ class ImportService:
         result.outcome = "kept_as_tables"
         result.row_kind = "table_rows"
         result.row_count = inserted
-        record_counter(
+        observations.counter(
             PDF_IMPORT_TOTAL,
             labels={"outcome": "seed", "rung": "deterministic"},
-            emit_metrics=emit_metrics,
-            observations=observations,
         )
-        record_counter(
+        observations.counter(
             PDF_SEED_ROWS_TOTAL,
             labels={"alias": resolved_alias},
             amount=inserted,
-            emit_metrics=emit_metrics,
-            observations=observations,
         )
         result.details = {
             "seed_rows": inserted,
@@ -6971,8 +6817,7 @@ class ImportService:
         rung: Literal["deterministic", "bridge"] = "deterministic",
         sign_override: str | None = None,
         in_outer_txn: bool = False,
-        emit_metrics: bool = True,
-        observations: MetricObservations | None = None,
+        observations: MetricObservations = RECORD_NOW,
     ) -> ImportResult:
         """Write PDF transaction rows to raw.tabular_transactions.
 
@@ -7042,7 +6887,6 @@ class ImportService:
             resolved_account = AccountResolver(
                 self._db,
                 actor="system",
-                emit_metrics=emit_metrics,
                 observations=observations,
             ).resolve(source_account, in_outer_txn=in_outer_txn)
             self._capture_new_account_metadata(
@@ -7053,17 +6897,14 @@ class ImportService:
                 import_id,
                 outcome="needs_help",
                 rung=rung,
-                emit_metrics=emit_metrics,
                 observations=observations,
             )
             raise
         # Every other resolve() call site records this; the spec's observability
         # section requires it for each AccountResolver outcome.
-        record_counter(
+        observations.counter(
             ACCOUNT_LINK_OUTCOMES_TOTAL,
             labels={"result": resolved_account.outcome},
-            emit_metrics=emit_metrics,
-            observations=observations,
         )
         if minted := _created_account(resolved_account):
             result.accounts_created = (minted,)
@@ -7420,7 +7261,6 @@ class ImportService:
                 import_id,
                 outcome="needs_help",
                 rung=rung,
-                emit_metrics=emit_metrics,
                 observations=observations,
             )
             raise
@@ -7612,11 +7452,9 @@ class ImportService:
             rows_imported=rows_inserted,
             outcome=pdf_outcome,
         )
-        record_counter(
+        observations.counter(
             PDF_IMPORT_TOTAL,
             labels={"outcome": "transactions", "rung": rung},
-            emit_metrics=emit_metrics,
-            observations=observations,
         )
 
         result.outcome = pdf_outcome
@@ -7649,8 +7487,7 @@ class ImportService:
         unattended: bool = False,
         include_unmaterialized_account_candidates: bool = False,
         in_outer_txn: bool = False,
-        emit_metrics: bool = True,
-        observations: MetricObservations | None = None,
+        observations: MetricObservations = RECORD_NOW,
         disclosure_consent: DisclosureConsent | None = None,
     ) -> ImportResult:
         """Import a financial data file into DuckDB.
@@ -7685,8 +7522,7 @@ class ImportService:
                 against ones loaded since the last refresh, so a caller that
                 defers the refresh across files does not mint one card twice.
             in_outer_txn: Join a caller-owned transaction for every write.
-            emit_metrics: Emit Prometheus observations during this call.
-            observations: Buffer observations for a caller-owned transaction.
+            observations: Where this import records its metrics.
             disclosure_consent: Verified consent to release a bridge-eligible
                 PDF's redacted content (agent actors only).
 
@@ -7710,7 +7546,6 @@ class ImportService:
                 include_unmaterialized_account_candidates
             ),
             in_outer_txn=in_outer_txn,
-            emit_metrics=emit_metrics,
             observations=observations,
             disclosure_consent=disclosure_consent,
         )
@@ -7761,8 +7596,7 @@ class ImportService:
         unattended: bool = False,
         include_unmaterialized_account_candidates: bool = False,
         in_outer_txn: bool = False,
-        emit_metrics: bool = True,
-        observations: MetricObservations | None = None,
+        observations: MetricObservations = RECORD_NOW,
         disclosure_consent: DisclosureConsent | None = None,
     ) -> ImportResult:
         """Extract + load one file. Does NOT run the refresh pipeline.
@@ -7804,7 +7638,6 @@ class ImportService:
                 account_id=account_id,
                 actor_kind=actor_kind,
                 in_outer_txn=in_outer_txn,
-                emit_metrics=emit_metrics,
                 observations=observations,
             )
 
@@ -7820,7 +7653,6 @@ class ImportService:
                     include_unmaterialized_account_candidates
                 ),
                 in_outer_txn=in_outer_txn,
-                emit_metrics=emit_metrics,
                 observations=observations,
                 disclosure_consent=disclosure_consent,
             )

@@ -347,7 +347,7 @@ def test_query_failed_routing_on_real_duckdb_errors(db: Database) -> None:
     db.execute(f"DROP TABLE {CATEGORIZATION_RULES.full_name}")
     skipped = run_row_check(db, "app_proposed_rules_rule_fk")
     assert skipped.status == "skipped"
-    assert skipped.detail == "FK check unavailable"
+    assert skipped.detail == "FK check unavailable; import data or refresh first"
 
 
 # ---------------------------------------------------------------------------

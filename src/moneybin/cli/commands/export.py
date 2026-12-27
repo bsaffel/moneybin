@@ -13,11 +13,6 @@ from pydantic import JsonValue
 
 from moneybin import error_codes
 from moneybin.cli.output import (
-    ExportDestinationSetOutput,
-    ExportDestinationsOutput,
-    ExportDestinationStateOutput,
-    ExportDestinationStatusOutput,
-    ExportReceiptOutput,
     OutputFormat,
     emit_human_result,
     no_pager_option,
@@ -33,6 +28,13 @@ from moneybin.exports.models import (
     ExportDestination,
     ExportFormat,
     RedactionMode,
+)
+from moneybin.privacy.payloads.exports import (
+    ExportDestinationSetOutput,
+    ExportDestinationsOutput,
+    ExportDestinationStateOutput,
+    ExportDestinationStatusOutput,
+    ExportReceiptOutput,
 )
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
 
@@ -165,15 +167,6 @@ def _render_destination_mutation(
         output,
         render_fn=_render_text,
         cli_actor=cli_actor,
-    )
-
-
-def _ambiguous_destination_error(candidate_ids: tuple[str, ...]) -> UserError:
-    """Return the shared safe error for an ambiguous saved destination reference."""
-    return UserError(
-        "Export destination reference is ambiguous.",
-        code=error_codes.MUTATION_AMBIGUOUS,
-        details={"candidate_ids": list(candidate_ids)},
     )
 
 
@@ -524,10 +517,6 @@ def destination_remove(
     from moneybin.repositories.export_destinations_repo import (
         ExportDestinationsRepo,
     )
-    from moneybin.services.entity_reference import (
-        AmbiguousEntity,
-        MissingEntity,
-    )
 
     with handle_cli_errors(
         cli_actor="export_destination_remove",
@@ -546,13 +535,6 @@ def destination_remove(
                 raise typer.Exit(0)
         with get_database(read_only=False) as db:
             event = ExportDestinationsRepo(db).remove(name, actor=_ACTOR)
-            if isinstance(event, MissingEntity):
-                raise UserError(
-                    "Export destination not found.",
-                    code=error_codes.MUTATION_NOT_FOUND,
-                )
-            if isinstance(event, AmbiguousEntity):
-                raise _ambiguous_destination_error(event.candidate_ids)
     _render_destination_mutation(
         event=event,
         kind=_removed_destination_kind(event),

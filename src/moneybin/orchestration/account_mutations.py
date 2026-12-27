@@ -10,10 +10,11 @@ from moneybin import error_codes, sqlmesh_registry
 from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.orchestration.refresh import refresh
+from moneybin.privacy.payloads.system import SystemAuditUndoPayload
 from moneybin.services.account_service import AccountService, AccountSettings
 from moneybin.services.audit_service import AuditService
 from moneybin.services.mutation_context import current_operation_id, operation
-from moneybin.services.undo_service import UndoResult, UndoService
+from moneybin.services.undo_service import UndoService
 
 if TYPE_CHECKING:
     from moneybin.investments.source_choice import SourceChoicePreview
@@ -123,7 +124,7 @@ def undo_operation(
     *,
     actor: str,
     expected_audit_ids: tuple[str, ...] | None = None,
-) -> UndoResult:
+) -> SystemAuditUndoPayload:
     """Reverse an operation and process any resulting account eligibility change."""
     result = UndoService(db).undo(
         operation_id, actor=actor, expected_audit_ids=expected_audit_ids

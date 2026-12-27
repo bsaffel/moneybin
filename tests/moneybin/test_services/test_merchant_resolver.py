@@ -7,13 +7,13 @@ from collections.abc import Callable
 import pytest
 
 from moneybin.database import Database
+from moneybin.privacy.payloads.merchants import MerchantLinksRunPayload
 from moneybin.repositories.merchant_link_decisions_repo import MerchantLinkDecisionsRepo
 from moneybin.repositories.merchant_links_repo import MerchantLinksRepo
 from moneybin.services.audit_service import AuditService
 from moneybin.services.categorization.applier import MatchApplier
 from moneybin.services.merchant_links_service import MerchantLinksService
 from moneybin.services.merchant_resolver import (
-    HarvestResult,
     MerchantResolution,
     MerchantResolver,
 )
@@ -202,7 +202,7 @@ def test_rung4_mints_with_real_name_when_name_is_provided(
 
 
 def test_harvest_degrades_when_bridge_absent(db: Database) -> None:
-    """harvest() returns HarvestResult(0, 0) on a never-transformed DB.
+    """harvest() returns MerchantLinksRunPayload(0, 0) on a never-transformed DB.
 
     The ``db`` fixture has the app tables (merchant_links, transaction_categories)
     but SQLMesh has not run, so ``core.bridge_merchant_entities`` does not exist.
@@ -220,7 +220,7 @@ def test_harvest_degrades_when_bridge_absent(db: Database) -> None:
     )
 
     r = MerchantResolver(db)
-    assert r.harvest() == HarvestResult(bound=0, conflicts=0)
+    assert r.harvest() == MerchantLinksRunPayload(bound=0, conflicts=0)
 
 
 def test_propose_dedups_pending_decisions(db: Database) -> None:
@@ -674,7 +674,7 @@ def test_harvest_conflict_counted_when_fresh(db: Database) -> None:
 
 
 def test_harvest_degrades_when_bridge_stale(db: Database) -> None:
-    """harvest() returns HarvestResult(0, 0) when the bridge lacks entity columns.
+    """harvest() returns MerchantLinksRunPayload(0, 0) when the bridge lacks entity columns.
 
     On a DB where ``core.bridge_merchant_entities`` exists but predates
     ``merchant_entity_id`` / ``merchant_entity_source_type`` (e.g. upgraded
@@ -688,7 +688,7 @@ def test_harvest_degrades_when_bridge_stale(db: Database) -> None:
     db.execute("INSERT INTO core.bridge_merchant_entities VALUES ('txn_stale')")
 
     r = MerchantResolver(db)
-    assert r.harvest() == HarvestResult(bound=0, conflicts=0)
+    assert r.harvest() == MerchantLinksRunPayload(bound=0, conflicts=0)
 
 
 # ---------------------------------------------------------------------------
@@ -1275,7 +1275,7 @@ def test_harvest_binds_from_core_bridge_without_prep(db: Database) -> None:
     MB-53: ``core.bridge_merchant_entities`` is internal to the pipeline and
     free to change shape without notice, so harvest must bind to the licensed
     core bridge instead. With no ``prep`` schema at all, the pre-migration
-    harvest hits its CatalogException guard and returns HarvestResult(0, 0).
+    harvest hits its CatalogException guard and returns MerchantLinksRunPayload(0, 0).
     """
     db.execute("CREATE SCHEMA IF NOT EXISTS core")
     db.execute(
@@ -1300,7 +1300,7 @@ def test_harvest_binds_from_core_bridge_without_prep(db: Database) -> None:
 
     result = MerchantResolver(db).harvest()
 
-    assert result == HarvestResult(bound=1, conflicts=0)
+    assert result == MerchantLinksRunPayload(bound=1, conflicts=0)
 
 
 # ---------------------------------------------------------------------------

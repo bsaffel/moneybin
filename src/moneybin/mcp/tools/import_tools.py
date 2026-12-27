@@ -2311,7 +2311,6 @@ def _run_import_confirm_attempt(
                             refresh=False,
                             include_unmaterialized_account_candidates=True,
                             in_outer_txn=True,
-                            emit_metrics=False,
                             observations=channel_observations,
                         )
                         return None, channel_result, channel_result.import_id
@@ -2322,7 +2321,6 @@ def _run_import_confirm_attempt(
                             replace(request, confirm=confirm_sign),
                             source_bytes=source_bytes,
                             in_outer_txn=True,
-                            emit_metrics=False,
                             observations=channel_observations,
                         )
                         return (
@@ -2339,7 +2337,6 @@ def _run_import_confirm_attempt(
                         actor_kind="agent",
                         refresh=False,
                         in_outer_txn=True,
-                        emit_metrics=False,
                         observations=channel_observations,
                     )
                     return None, channel_result, channel_result.import_id

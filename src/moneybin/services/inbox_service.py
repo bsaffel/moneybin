@@ -39,6 +39,7 @@ from moneybin.metrics.registry import (
     INBOX_SYNC_DURATION_SECONDS,
     INBOX_SYNC_TOTAL,
 )
+from moneybin.privacy.payloads.imports import ImportInboxPendingPayload
 from moneybin.repositories.account_names_repo import AccountNamesRepo
 from moneybin.repositories.import_log_repo import ImportOutcome
 from moneybin.repositories.pdf_formats_repo import PdfFormatsRepo
@@ -175,14 +176,6 @@ class InboxSyncResult:
     # an identity pass and a network rate backfill too, none of which
     # `transforms_error` above reports. None means no refresh ran.
     refresh_steps: RefreshStepOutcome | None = None
-
-
-@dataclass
-class InboxListResult:
-    """Dry-run preview of what an inbox sync would touch."""
-
-    would_process: list[dict[str, object]] = field(default_factory=list)
-    ignored: list[dict[str, object]] = field(default_factory=list)
 
 
 #: Why a run stopped before it reached a waiting file.
@@ -384,7 +377,7 @@ class InboxService:
             # mkdir's mode is masked by umask on creation; chmod fixes existing dirs too.
             d.chmod(_DIR_MODE)
 
-    def enumerate(self) -> InboxListResult:
+    def enumerate(self) -> ImportInboxPendingPayload:
         """Walk the inbox one level deep and classify each entry.
 
         Sync only acts on regular files in inbox/ root or in inbox/<one-subfolder>/.
@@ -392,7 +385,7 @@ class InboxService:
         (returned with a reason) so the caller can show the user what was skipped.
         """
         self.ensure_layout()
-        result = InboxListResult()
+        result = ImportInboxPendingPayload(would_process=[], ignored=[])
         for entry in sorted(self.inbox_dir.iterdir()):
             self._classify(entry, account_hint=None, result=result)
         return result
@@ -402,7 +395,7 @@ class InboxService:
         entry: Path,
         *,
         account_hint: str | None,
-        result: InboxListResult,
+        result: ImportInboxPendingPayload,
     ) -> None:
         """Bucket a single entry into would_process or ignored based on type/depth."""
         rel = entry.relative_to(self.inbox_dir).as_posix()

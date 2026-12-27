@@ -395,10 +395,6 @@ class ExportService:
         from moneybin.repositories.export_destinations_repo import (
             ExportDestinationsRepo,
         )
-        from moneybin.services.entity_reference import (
-            AmbiguousEntity,
-            MissingEntity,
-        )
 
         kind, separator, name = reference.partition(":")
         if separator != ":" or kind not in _DESTINATION_KINDS:
@@ -426,17 +422,6 @@ class ExportService:
             )
 
         resolved = ExportDestinationsRepo(self._db).resolve(name)
-        if isinstance(resolved, MissingEntity):
-            raise UserError(
-                "Export destination not found.",
-                code=error_codes.MUTATION_NOT_FOUND,
-            )
-        if isinstance(resolved, AmbiguousEntity):
-            raise UserError(
-                "Export destination reference is ambiguous.",
-                code=error_codes.MUTATION_AMBIGUOUS,
-                details={"candidate_ids": list(resolved.candidate_ids)},
-            )
         if resolved.kind != destination_kind:
             raise UserError(
                 f"Export destination is configured as {resolved.kind}, "
