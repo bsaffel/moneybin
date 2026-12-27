@@ -21,6 +21,12 @@ Read `core.*` and `reports.*`. They are the stable consumer surfaces.
 | `prep.*` | Internal staging views. | **No.** Column shapes change without notice. |
 | `raw.*` | Untouched per-source loader output. | Internal. Read only when you specifically need to inspect what an importer produced. |
 
+Three terms recur on this page:
+
+- **MCP** is how AI apps call MoneyBin. `sql_query` is an MCP tool; `moneybin sql query` is its CLI twin. See the [MCP server guide](mcp-server.md).
+- **SQLMesh** is the tool that builds the staging views and canonical tables.
+- **CRITICAL** is the sensitivity tier for account and routing numbers, and for fields that can carry one. See [Sensitivity tiers](threat-model.md#sensitivity-tiers).
+
 `app.*` is readable as a debugging aid. Every consumer-relevant column already surfaces in `core`:
 
 - **`core.fct_transactions`** carries notes, tags, and splits as nested `LIST(STRUCT(...))` columns.
@@ -37,9 +43,13 @@ Reach down into `app.*` only when you need raw history that the dim/fact resolut
 
 On the agent-safe paths, 68 columns across 34 tables in `raw` and `prep` carry an explicit CRITICAL declaration and are masked. Every other column there is returned as stored. See [`sql_query` rules](#sql_query-rules-mcp-tool-and-moneybin-sql-query-cli) below.
 
-## Four paths to query
+## Choose a query path
 
 Use `moneybin sql query` for privacy-safe reads, `db query` for raw one-shot output, and `db shell` or `db ui` to explore. All four attach the database under the alias **`moneybin`** and pre-issue `USE moneybin;`. Schema-qualified names such as `core.fct_transactions` and `reports.spending_trend` work in every path without any extra setup.
+
+DBeaver, your own Python `duckdb` client, and anything else that speaks DuckDB can read the file too. They require the encryption key; see [Connect an external client](#connect-an-external-client).
+
+`db query`, `db shell`, and `db ui` require the DuckDB CLI binary on `PATH`. Install it from [duckdb.org/docs/installation](https://duckdb.org/docs/installation/). `sql query` does not need it.
 
 All four assume the database is **unlocked**, meaning the encryption key is in the OS keychain:
 
@@ -62,7 +72,7 @@ moneybin sql query "SELECT year_month, total_spend
 Two flags govern the output:
 
 - **`-o, --output {text,json}`** selects the format. There are two formats rather than `db query`'s five, because results go through the same envelope as MCP tools.
-- **`--json-fields`** projects a subset of columns.
+- **`--json-fields`** projects a subset of columns, given as a comma-separated list such as `year_month,total_spend`. It applies only with `--output json`.
 
 The generated flag reference is [`docs/reference/cli/sql.md`](../reference/cli/sql.md). Allowed statements, blocked functions, multi-statement handling, and masking are in [`sql_query` rules](#sql_query-rules-mcp-tool-and-moneybin-sql-query-cli) below.
 
@@ -74,7 +84,7 @@ The generated flag reference is [`docs/reference/cli/sql.md`](../reference/cli/s
 
 #### JSON shape
 
-`--output json` invokes DuckDB CLI's native `-json` formatter. It emits a top-level **array of objects**, one object per row, keyed by column name verbatim:
+`--output json` emits a top-level **array of objects**, one object per row, keyed by column name verbatim. The formatter is DuckDB CLI's native `-json`:
 
 ```console
 $ uv run moneybin db query "SELECT year_month, total_spend FROM reports.spending_trend WHERE category = 'Food & Drink' ORDER BY year_month DESC LIMIT 12" --output json
@@ -96,6 +106,8 @@ $ uv run moneybin db query "SELECT year_month, total_spend FROM reports.spending
 {"year_month":"2025-01","total_spend":"876.71"}]
 ```
 
+The `uv run` prefix in this page's transcripts applies when you run MoneyBin from a source checkout.
+
 How values serialize:
 
 - **Money is a string.** MoneyBin's money type is `DECIMAL(18,2)` on every amount, and `DECIMAL` columns serialize as JSON **strings**, not numbers. `jq` consumers need `tonumber` before arithmetic on a money column.
@@ -109,9 +121,9 @@ This is **not** the envelope that MoneyBin's higher-level CLI commands and MCP t
 
 #### Large results
 
-The whole result is buffered before any byte hits stdout. A large result set allocates memory on both DuckDB's side and yours. For big extracts, add an explicit `LIMIT` or stream via `COPY ... TO '/tmp/out.parquet'` from `db shell`.
+The whole result is buffered before any byte hits stdout. A large result set allocates memory on both DuckDB's side and yours. For big extracts, add an explicit `LIMIT` or stream via `COPY ... TO '/tmp/out.parquet'` from `db shell`. The Parquet file is unencrypted: write it to a private folder and delete it when done.
 
-#### Parameter binding
+#### No parameter binding
 
 `db query` has no parameter binding: no `--param` flag and no stdin JSON input. The SQL is a single positional string, forwarded to DuckDB's `-c` flag.
 
@@ -144,8 +156,6 @@ moneybin db shell
 
 `USE moneybin;` is already issued. `.tables`, `.schema`, `.help`, and `.quit` all work.
 
-The shell requires the DuckDB CLI binary on `PATH`. Install it from [duckdb.org/docs/installation](https://duckdb.org/docs/installation/).
-
 ### `moneybin db ui` — DuckDB Web UI in the browser
 
 Use the web UI for visual exploration, with a query editor and tabular results that copy-paste cleanly:
@@ -155,10 +165,6 @@ moneybin db ui
 ```
 
 It is the same DuckDB CLI, launched with the `-ui` flag. Press Ctrl+C to stop the local server.
-
-### External clients
-
-DBeaver, your own Python `duckdb` client, and anything else that speaks DuckDB can read the file. They require the encryption key; see the next section.
 
 ## Connect an external client
 
@@ -200,6 +206,8 @@ It is not a record of what wrote the file, because DuckDB persists no writer-ver
 
 ### DuckDB CLI
 
+The DuckDB prompt does not expand `$KEY`, so step 2 needs the key as text. Run `moneybin db key show` first and copy the key it prints.
+
 1. Capture the key and open DuckDB:
 
     ```bash
@@ -207,7 +215,7 @@ It is not a record of what wrote the file, because DuckDB persists no writer-ver
     duckdb
     ```
 
-2. Attach the file and query it:
+2. Attach the file and query it, with your key in place of `<paste-key-here>`:
 
     ```sql
     ATTACH '/Users/you/.moneybin/profiles/default/moneybin.duckdb'
@@ -269,11 +277,13 @@ Tools that don't speak encrypted-DuckDB natively need an unencrypted source. The
 COPY (SELECT * FROM reports.cash_flow) TO '/tmp/cash_flow.parquet';
 ```
 
-Then point the downstream tool at the Parquet file.
+Then point the downstream tool at the Parquet file. That file is unencrypted: write it to a private folder and delete it when done.
 
 **Never share the live encrypted file.** Its protection is the encryption key, and you'd have to ship that alongside.
 
-## Errors and error semantics
+## Where errors appear, by path
+
+Each path reports errors in its own place. Of the CLI paths below, only `sql query --output json` returns a JSON error envelope.
 
 | Path | Where the error appears | Exit code |
 |---|---|---|
@@ -291,25 +301,31 @@ Then point the downstream tool at the Parquet file.
 
 ## Lock contention and retry
 
-DuckDB is single-writer, multi-reader. Read-only connections coexist with each other. They coexist with a MoneyBin writer only between its write operations, so a read that lands during an active write hits a lock. Whether it retries depends on the path:
+A read that lands while MoneyBin is writing hits a lock. Some paths retry for you; on the others, wait a few seconds and retry.
+
+DuckDB is single-writer, multi-reader. Read-only connections coexist with each other. They coexist with a MoneyBin writer only between its write operations. Whether a blocked read retries depends on the path:
 
 | Path | Retries on a lock? |
 |---|---|
-| Other `moneybin` commands | Yes |
-| `db query`, `db shell` | No |
+| `db query`, `db shell`, `db ui` | No |
 | External read-only attaches | No |
+| `sql query`, and other `moneybin` commands that use the `Database` helper | Yes |
 
-- **Other `moneybin` commands** go through the project's `Database` helper. Reads and writes back off alike: start 50 ms, ×1.5, cap 500 ms. They raise a lock error when the write-lock wait budget expires (10 s, fixed at build time).
-- **`db query` and `db shell`** shell out to the DuckDB CLI with a startup command that attaches the encrypted file. The `Database` helper is never in the path. A lock error in the subprocess becomes exit `1` straight away.
+- **`db query`, `db shell`, and `db ui`** run the DuckDB CLI with a startup command that attaches the encrypted file. The `Database` helper is never in the path. A lock error in the subprocess becomes exit `1` straight away.
 - **External read-only attaches** see DuckDB's lock error immediately when they race a moneybin write.
+- **Commands that use the project's `Database` helper**, `sql query` included, back off on a lock, reads and writes alike.
+    - The backoff starts at 50 ms, grows ×1.5, and caps at 500 ms.
+    - They raise a lock error when the write-lock wait budget expires (10 s, fixed at build time).
 
-For the two paths that do not retry, wait a few seconds and retry in your own script. Moneybin's exclusive lock windows are short, typically sub-second per imported batch.
+For the paths that do not retry, wait a few seconds and retry in your own script. Moneybin's exclusive lock windows are short, typically sub-second per imported batch.
 
 If a stale process is blocking a write, **`moneybin db ps`** shows which processes have the file open and **`moneybin db kill`** sends SIGTERM.
 
 For headless or multi-machine deployments, [`database-security.md`](database-security.md) covers active-passive and snapshot-and-copy patterns.
 
-## Refresh concurrency and snapshot consistency
+## Get a consistent snapshot
+
+To read a consistent snapshot, back up the file when nothing is writing to it, then query the copy. `db backup` refuses to run while a writer has the file open.
 
 DuckDB does **not** provide snapshot isolation across separate attaches by default. While `moneybin refresh` is running, your external read-only connection sees a moving target. A query started in that window may observe a mix of pre- and post-refresh rows for models that get rebuilt.
 
@@ -319,11 +335,13 @@ For one-off ad-hoc queries this is rarely an issue. For a multi-query analysis w
 moneybin db backup --output ~/snapshots/moneybin-$(date +%F).duckdb
 ```
 
-Then ATTACH the backup file with `READ_ONLY` from your client. The backup is a frozen point-in-time copy.
+Then ATTACH the backup file with `READ_ONLY` from your client, using the same [`ATTACH` statement](#duckdb-cli) with the backup's path. The backup is a frozen point-in-time copy, encrypted with the [same key as the live database](database-security.md#what-db-backup-does).
 
-## File lifecycle
+## Open and close the file alongside MoneyBin
 
-- **Coexistence.** Multiple `READ_ONLY` attaches across processes coexist with each other and with a running moneybin process. Query freely from your scripts while `moneybin reports` runs in another terminal.
+Close your client when you finish: an open read-only attach lets MoneyBin read but blocks its writes.
+
+- **Coexistence.** Multiple `READ_ONLY` attaches across processes coexist with each other and with a running moneybin process, except [during an active write](#lock-contention-and-retry). Query freely from your scripts while `moneybin reports` runs in another terminal.
 - **Closing.** External attaches don't need an explicit `DETACH` before the moneybin process exits; the underlying file is independent. Closing your client's connection, or letting the process exit, is sufficient.
 - **Crashes.** If the moneybin process dies mid-write, DuckDB replays its WAL on the next attach. External attaches that held the file open during the crash may see a stale view; close and reopen.
 
@@ -342,11 +360,11 @@ The safe paths:
 
 ## `sql_query` rules (MCP tool and `moneybin sql query` CLI)
 
-The MCP `sql_query` tool and the `moneybin sql query` CLI command are the agent-safe SQL paths. Both call the same `execute_sql_query` primitive, so every rule below applies identically to both surfaces unless noted.
+These paths take one read-only statement at a time over five schemas, hide declared account and routing numbers, and cap the rows returned. The MCP `sql_query` tool and the `moneybin sql query` CLI command are the agent-safe SQL paths. Both call the same `execute_sql_query` primitive, so every rule below applies identically to both surfaces unless noted.
 
 ### What a query may contain
 
-Keyword gates are **regex-based**, with a parse-backed statement check on top. Design your queries accordingly.
+A query is one `SELECT`, `WITH`, `DESCRIBE`, or `SHOW` statement. Write operations, file readers, and URLs are refused. Keyword gates are **regex-based**, with a parse-backed statement check on top. Design your queries accordingly.
 
 - **Allowed top-level statements:** `SELECT`, `WITH`, `DESCRIBE`, `SHOW`. The match is case-insensitive against the leading non-whitespace token.
 - **Allowed schemas:** `core`, `app`, `reports`, `raw`, and `prep`.
@@ -373,11 +391,15 @@ Both were live holes:
 
 ### Why multi-statement input is refused
 
+Send one statement per call; input with more than one is refused.
+
 Every statement in `SELECT 1; SELECT routing_number FROM core.dim_accounts` is individually a legal read, so the keyword gates above all pass. But DuckDB returns the last statement's rows while classification reads the first. The query is therefore refused before execution.
 
 The statement count is taken from your query text exactly as DuckDB receives it, so a second statement cannot hide behind a `--` comment. A trailing `; -- comment` or a doubled `;;` is still one statement and runs normally.
 
-### What the schema gate covers
+### Which schemas a query can read
+
+A query can read `core`, `app`, `reports`, `raw`, and `prep`. The schema gate refuses `meta` and `seeds`.
 
 The limit binds **every statement that names a table**. `DESCRIBE meta.model_freshness` is refused exactly as `SELECT ... FROM meta.model_freshness` is. `meta` and `seeds` remain readable through `db query`/`db shell`/external clients (see [the read surface](#the-read-surface) above). It is the agent-facing path that refuses them.
 
@@ -389,9 +411,9 @@ PDF tables are the exception. Over MCP without the [PDF consent](#rows-stored-fr
 
 ### How `raw` and `prep` are masked
 
-Masking follows column declaration, as everywhere else, but few columns in these two schemas are declared.
+Most `raw` and `prep` columns are not masked, so expect to see values as stored. Masking follows column declaration, as everywhere else, but few columns in these two schemas are declared.
 
-- **`core`, `app`, and `reports`** declare a `DataClass` for every deployed column, and CI verifies the coverage.
+- **`core`, `app`, and `reports`** declare a `DataClass` (the privacy class that sets a column's tier) for every deployed column, and CI verifies the coverage.
 - **`raw` and `prep`** are not covered that way, because column names track each source's export format. `raw.gsheet_<alias>` / `raw.pdf_<alias>` views are minted at connect time from your own spreadsheet headers and document fields.
 
 So in `raw` and `prep`, 68 columns across 34 tables carry an explicit CRITICAL declaration. They use eighteen names and no others:
@@ -429,7 +451,7 @@ What to notice:
 
 ### What a hidden value looks like
 
-The numbers are replaced before your query runs, so no query returns one:
+Numbers in declared columns are replaced before your query runs, so no query returns one from those columns. Undeclared `raw` and `prep` columns, [Google Sheets rows](#google-sheets-rows), and [PDF rows](#rows-stored-from-a-pdf) are outside this. A hidden value reads as follows:
 
 | Hidden value | Reads as |
 |---|---|
@@ -472,17 +494,19 @@ A one-time approval covers one import and never opens these rows. An app MoneyBi
 
 ### Sensitivity tier and privacy log
 
-The tier is derived per call from the columns your query reads, filters included. It is the max class among them.
+The tier is derived per call from the columns your query reads, filters included. It is the max class among them: `low`, `medium`, `high`, or `critical`. [Sensitivity tiers](threat-model.md#sensitivity-tiers) lists what each one covers.
 
 Every MCP call, and every `moneybin sql query` in either output format, is recorded to the per-call privacy log (`privacy.log.jsonl`). An entry holds the tool name, tier, data classes read, and row count. It does **not** hold the query text or row content.
 
-There is no consent-grant requirement today (the consent ledger records but does not gate). See [What the AI Provider Sees](what-the-ai-sees.md).
+For an AI app on your own computer, the consent ledger records but does not gate, except for [PDF content](#rows-stored-from-a-pdf). Network-connected apps are gated, as the next section describes. See [What the AI Provider Sees](what-the-ai-sees.md).
 
-### Local and network AI apps
+### When an AI app needs your consent
 
-**A local AI app needs no consent.** `moneybin sql query` and a local MCP client return amounts, descriptions, and dates with no grant. Masking and the sensitivity tier are the controls.
+A local AI app needs no consent, except for [PDF content](#rows-stored-from-a-pdf); a network-connected one does for Medium and High columns.
 
-**An AI app connected over a network** is refused any query that reads Medium or High columns until you grant it consent. That holds for a column in a filter as well as in the output. See [What the AI Provider Sees](what-the-ai-sees.md).
+**A local AI app.** `moneybin sql query` and a local MCP client return amounts, descriptions, and dates with no grant. Masking and the sensitivity tier are the controls.
+
+**An AI app connected over a network** is refused any query that reads Medium or High columns until you grant it consent. That holds for a column in a filter as well as in the output. Before you try to grant it, read [what the consent ledger gates](what-the-ai-sees.md#consent-gates-pdf-content-and-network-apps-only), including the current limit on network grants.
 
 ### Discover tables with `sql_schema`
 
@@ -517,6 +541,8 @@ For scripts, pin to MoneyBin versions in your tooling and re-read the changelog 
 - **Client compatibility.** `moneybin db info` reports the running DuckDB version. Check it against the requirement in [DuckDB version compatibility](#duckdb-version-compatibility) above.
 
 ## Next steps
+
+Start by running a canonical query from the data model reference.
 
 - [`docs/reference/data-model.md`](../reference/data-model.md): column-level documentation of every table above, with join recipes and canonical queries.
 - [`docs/guides/mcp-server.md`](mcp-server.md): the `sql_query` MCP tool and the agent-safe path.
