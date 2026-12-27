@@ -754,16 +754,6 @@ class AccountNamePendingDetails(BaseModel):
         )
 
 
-@row_set("accounts")
-class AccountNamesPendingPayload(BaseModel):
-    """Payload for ``moneybin review --type account-names``."""
-
-    model_config = ConfigDict(frozen=True)
-
-    account_names_pending: Annotated[int, DataClass.AGGREGATE]
-    accounts: list[AccountNamePendingDetails]
-
-
 class AccountNameHistoryDetails(BaseModel):
     """One settled account name; no name once the account was merged away."""
 

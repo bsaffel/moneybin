@@ -21,7 +21,7 @@ from moneybin.temporal import format_utc
 from moneybin.utils.parsing import signal_from_match_signals
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    pass
 
 
 # ---------------------------------------------------------------------------
@@ -50,25 +50,6 @@ class MerchantLinkPendingGroup:
     source_type: Annotated[str, DataClass.TXN_TYPE]
     provider_merchant_name: Annotated[str | None, DataClass.MERCHANT_NAME]
     candidates: list[MerchantLinkCandidateRow]
-
-
-# ---------------------------------------------------------------------------
-# merchants_links_pending
-# ---------------------------------------------------------------------------
-
-
-@row_set("groups")
-@dataclass(frozen=True, slots=True)
-class MerchantLinksPendingPayload:
-    """Payload for merchants_links_pending — pending review queue grouped by provider entity id."""
-
-    groups: list[MerchantLinkPendingGroup]
-    n_pending: Annotated[int, DataClass.AGGREGATE]
-
-
-# ---------------------------------------------------------------------------
-# merchants_links_set
-# ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------
@@ -111,21 +92,6 @@ class MerchantLinkHistoryRow:
                 else None
             ),
             signal=signal_from_match_signals(r.get("match_signals")),
-        )
-
-
-@row_set("decisions")
-@dataclass(frozen=True, slots=True)
-class MerchantLinksHistoryPayload:
-    """Payload for merchants_links_history — decision log, newest first."""
-
-    decisions: list[MerchantLinkHistoryRow]
-
-    @classmethod
-    def from_rows(cls, rows: Iterable[dict[str, Any]]) -> MerchantLinksHistoryPayload:
-        """Build the history payload from ``MerchantLinksService.history()`` rows."""
-        return cls(
-            decisions=[MerchantLinkHistoryRow.from_decision_row(r) for r in rows]
         )
 
 

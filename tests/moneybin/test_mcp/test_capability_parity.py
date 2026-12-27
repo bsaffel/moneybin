@@ -346,10 +346,6 @@ def test_flagged_routes_map_their_actual_owners() -> None:
         in rows["reviews.read"].service_methods
     )
     assert (
-        "moneybin.services.auto_rule_service.AutoRuleService.accept"
-        in rows["reviews.decide"].service_methods
-    )
-    assert (
         "moneybin.services.auto_rule_service.AutoRuleService.decide"
         in rows["reviews.decide"].service_methods
     )

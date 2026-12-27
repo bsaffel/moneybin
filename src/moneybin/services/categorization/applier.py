@@ -769,7 +769,7 @@ class MatchApplier:
         the proposal is not activated, the refusal is recorded in
         ``app.rule_conflicts``, and the user decides through
         ``reviews(kind='rule_conflicts')`` or
-        ``moneybin transactions categorize rules resolve``. Sameness is
+        ``moneybin review decide --type rule-conflicts``. Sameness is
         decided by ``canonical_matcher_key``, so a case variant of an
         existing pattern is the same matcher rather than a second rule that
         shadows the first.

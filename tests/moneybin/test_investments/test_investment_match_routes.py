@@ -45,42 +45,6 @@ def test_catalog_failure_is_a_real_planner_error(
     assert stage.error is not None
 
 
-def test_cli_pending_text_displays_review_evidence(
-    comparison_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _seed(comparison_db)
-    refresh(comparison_db, steps=["investment_match"])
-
-    @contextmanager
-    def database_context(
-        *args: object, **kwargs: object
-    ) -> Generator[Database, None, None]:
-        yield comparison_db
-
-    monkeypatch.setattr(
-        "moneybin.cli.commands.investments.matches.get_database", database_context
-    )
-    result = CliRunner().invoke(app, ["investments", "matches", "pending"])
-    assert result.exit_code == 0, result.output
-    for field in (
-        "quantity",
-        "amount",
-        "Evidence",
-        "Downstream",
-        "golden_membership_changed",
-    ):
-        assert field in result.output
-    # seed_manual_event leaves raw.manual_investment_transactions.account_id
-    # = 'account' unlinked (no accepted app.account_link_decisions row), so
-    # int_manual__investment_identity's walk CTE terminates on that raw,
-    # user-authored value — the real mechanism the task's account_id
-    # classification is about, not a fixture standing in for it. The manual
-    # leg's account_id reaches the local CLI text table as written; only MCP
-    # masks it. The word-boundary regex (not a bare substring check) excludes
-    # field-name cells like "account_id"/"account_currency_code".
-    assert re.search(r"\baccount\b", result.output) is not None
-
-
 def test_cli_review_lists_and_decides_a_proposal(
     comparison_db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -103,6 +67,8 @@ def test_cli_review_lists_and_decides_a_proposal(
     text = CliRunner().invoke(app, ["review", "list", *of_type, "text"])
     assert text.exit_code == 0, text.output
     assert decision_id in re.sub(r"\s+", "", text.stdout)
+    for fact in ("quantity", "amount", "golden membership changed"):
+        assert fact in text.stdout
 
     decided = CliRunner().invoke(
         app, ["review", "decide", decision_id, "reject", *of_type, "json"]
@@ -115,14 +81,10 @@ def test_cli_review_lists_and_decides_a_proposal(
     assert [item["decision_id"] for item in json.loads(history.stdout)["data"]["rows"]]
 
 
-@pytest.mark.parametrize("command", ["pending", "history"])
-@pytest.mark.parametrize("quiet", [False, True], ids=["stdout-only", "quiet"])
 @pytest.mark.parametrize("width", [40, 80])
 def test_cli_review_stdout_preserves_proposal_and_choice_context(
     comparison_db: Database,
     monkeypatch: pytest.MonkeyPatch,
-    command: str,
-    quiet: bool,
     width: int,
 ) -> None:
     from moneybin.privacy.payloads.reviews import (
@@ -133,12 +95,12 @@ def test_cli_review_stdout_preserves_proposal_and_choice_context(
     )
 
     view = ReviewsInvestmentMatchesView(
-        status="pending" if command == "pending" else "history",
+        status="pending",
         rows=[
             InvestmentMatchReviewRow(
                 decision_id="proposal-review-1234567890",
-                status="pending" if command == "pending" else "superseded",
-                created_at="2026-01-12T00:00:00",
+                status="pending",
+                created_at="2026-01-12T00:00:00Z",
                 summary="Investment Proposal",
                 # model_validate (not the constructor) so pyright accepts the
                 # plain nested dicts below — Pydantic validates and coerces
@@ -296,9 +258,7 @@ def test_cli_review_stdout_preserves_proposal_and_choice_context(
     ) -> Generator[Database, None, None]:
         yield comparison_db
 
-    monkeypatch.setattr(
-        "moneybin.cli.commands.investments.matches.get_database", database_context
-    )
+    monkeypatch.setattr("moneybin.cli.commands.review.get_database", database_context)
 
     def review_view(db: Database, status: ReviewStatus) -> ReviewsInvestmentMatchesView:
         return view
@@ -327,169 +287,29 @@ def test_cli_review_stdout_preserves_proposal_and_choice_context(
         return policy
 
     monkeypatch.setattr(
-        "moneybin.cli.commands.investments.matches.get_terminal_policy",
-        policy_factory,
+        "moneybin.cli.commands.review.get_terminal_policy", policy_factory
     )
-    result = CliRunner().invoke(
-        app,
-        [
-            "investments",
-            "matches",
-            command,
-            "--wide",
-            "--no-pager",
-            *(["--quiet"] if quiet else []),
-        ],
-    )
+    result = CliRunner().invoke(app, ["review", "list", "--type", "investment-matches"])
     assert result.exit_code == 0, result.output
-    normalized_stdout = re.sub(r"\s+", " ", result.stdout)
+    # Compared without spaces, since a narrow terminal breaks ids and options.
+    printed = re.sub(r"\s+", "", result.stdout)
     for value in (
         "proposal-review-1234567890",
         "fuzzy",
-        "conflict-trade-date-123",
-        "trade_date",
-        "choice-manual",
-        "2026-01-10",
-        "choice-plaid",
-        "2026-01-11",
-        "event-manual-1234567890",
-        "native-manual-1234567890",
-        "-123456789012345.6789012345",
+        "2026-01-10 from manual/import",
+        "--field-choice conflict-trade-date-123=choice-manual",
+        "2026-01-11 from plaid/sync",
+        "--field-choice conflict-trade-date-123=choice-plaid",
+        "-123,456,789,012,345.68",
         "USD",
-        "trade_date_conflict",
-        "golden_membership_changed",
+        # Local CLI output is unmasked: the leg's account_id prints as written.
+        "raw_account_9999",
+        "golden membership changed",
+        # The two branches the fixture above exists to reach.
+        "native-manual / native-plaid-alt",
+        "proposal-prior-122",
     ):
-        assert value in normalized_stdout
-    # Without the lifecycle status a terminal reader cannot tell why a settled
-    # Proposal is in the history at all — every row there renders the same id
-    # and confidence, and only JSON carried the state that separates them. The
-    # label is asserted too: "pending" reaches stdout from the view's own status
-    # either way, so the value alone proves nothing on the pending route.
-    assert "Status" in normalized_stdout
-    assert ("pending" if command == "pending" else "superseded") in normalized_stdout
-    # The two branches the fixture above exists to reach.
-    assert "native-manual / native-plaid-alt" in normalized_stdout
-    assert "proposal-prior-122" in normalized_stdout
-    # Local CLI output is unmasked: the leg's account_id prints as written.
-    assert "raw_account_9999" in result.stdout
-
-
-@pytest.mark.parametrize("command", ["pending", "history"])
-def test_cli_review_empty_scope_stays_visible_without_its_routine_hint_under_quiet(
-    comparison_db: Database,
-    monkeypatch: pytest.MonkeyPatch,
-    command: str,
-) -> None:
-    """Quiet keeps the requested empty result while dropping the next-step hint."""
-
-    @contextmanager
-    def database_context(
-        *args: object, **kwargs: object
-    ) -> Generator[Database, None, None]:
-        yield comparison_db
-
-    monkeypatch.setattr(
-        "moneybin.cli.commands.investments.matches.get_database", database_context
-    )
-    result = CliRunner().invoke(
-        app, ["investments", "matches", command, "--quiet", "--no-pager"]
-    )
-
-    assert result.exit_code == 0, result.output
-    expected_scope = "pending" if command == "pending" else "historical"
-    assert f"No {expected_scope} investment Proposals." in result.stdout
-    assert "moneybin investments matches run" not in result.stdout
-
-
-def test_cli_pending_pages_one_complete_answer_and_no_pager_prints_it(
-    comparison_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The pager receives scope, proposal evidence, and context as one answer."""
-    from moneybin.cli import pager
-
-    _seed(comparison_db)
-    refresh(comparison_db, steps=["investment_match"])
-
-    @contextmanager
-    def database_context(
-        *args: object, **kwargs: object
-    ) -> Generator[Database, None, None]:
-        yield comparison_db
-
-    policy = TerminalPolicy(
-        output="text",
-        interactive=True,
-        page=True,
-        color=False,
-        style=False,
-        animate_progress=False,
-        stage_chatter=False,
-        ascii=True,
-        width=80,
-        height=1,
-        symbols=TerminalSymbols("OK", "!", "X", ">"),
-        minus="-",
-    )
-    pages: list[str] = []
-
-    def policy_factory(*, no_pager: bool = False) -> TerminalPolicy:
-        return policy
-
-    def capture_page(text: str, *, color: bool, wide: bool) -> bool:
-        pages.append(text)
-        return True
-
-    monkeypatch.setattr(
-        "moneybin.cli.commands.investments.matches.get_database", database_context
-    )
-    monkeypatch.setattr(
-        "moneybin.cli.commands.investments.matches.get_terminal_policy",
-        policy_factory,
-    )
-    monkeypatch.setattr(
-        pager,
-        "page_text",
-        capture_page,
-    )
-
-    paged = CliRunner().invoke(app, ["investments", "matches", "pending"])
-    direct = CliRunner().invoke(
-        app, ["investments", "matches", "pending", "--no-pager"]
-    )
-
-    assert paged.exit_code == 0, paged.output
-    assert direct.exit_code == 0, direct.output
-    assert len(pages) == 1
-    for text in (pages[0], direct.stdout):
-        assert "All 1 pending investment Proposals" in text
-        assert "Evidence" in text
-        assert "Downstream effects" in text
-
-
-def test_cli_pending_json_keeps_the_typed_envelope(
-    comparison_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The text migration leaves the JSON contract untouched."""
-    _seed(comparison_db)
-    refresh(comparison_db, steps=["investment_match"])
-
-    @contextmanager
-    def database_context(
-        *args: object, **kwargs: object
-    ) -> Generator[Database, None, None]:
-        yield comparison_db
-
-    monkeypatch.setattr(
-        "moneybin.cli.commands.investments.matches.get_database", database_context
-    )
-    result = CliRunner().invoke(
-        app, ["investments", "matches", "pending", "--output", "json"]
-    )
-
-    assert result.exit_code == 0, result.output
-    payload = json.loads(result.stdout)
-    assert payload["data"]["status"] == "pending"
-    assert payload["data"]["rows"][0]["details"]["legs"][0]["account_id"] == "account"
+        assert value.replace(" ", "") in printed
 
 
 def test_cli_run_no_input_prints_a_factual_receipt(
