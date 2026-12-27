@@ -448,9 +448,10 @@ def _bound_account_key(
 ) -> str:
     """The key a bound connection stamps on its rows.
 
-    The bound account's id at connect time. ``db reissue-account-ids`` can change
-    that id later, and transaction ids fold this key, so the connection's own
-    link, reversed or not, says which key the account's rows already carry.
+    The bound account's id at connect time. A one-time repair, since removed,
+    replaced that id in some profiles, and transaction ids fold this key, so the
+    connection's own link, reversed or not, says which key the account's rows
+    already carry.
     """
     rows = db.execute(
         f"SELECT DISTINCT ref_value FROM {ACCOUNT_LINKS.full_name} "  # noqa: S608  # TableRef + parameterized values

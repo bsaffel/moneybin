@@ -94,7 +94,7 @@ class AccountCandidate:
     account_id: str
     account_name: str
     confidence: float
-    # "legacy_pdf_identity" | "institution_last4" | "last_four" | "name" |
+    # "institution_identifier" | "institution_last4" | "last_four" | "name" |
     # "institution_reissue" | "institution" | "fallback". The first five fired
     # on real evidence. The last two are the interactive import gate's
     # last-resort pick-list; never emitted on the backfill link queue.

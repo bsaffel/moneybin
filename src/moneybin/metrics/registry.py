@@ -739,13 +739,6 @@ ACCOUNT_NAME_REVIEWS_PENDING = Gauge(
     "the user.",
 )
 
-ACCOUNT_IDS_REISSUED_TOTAL = Counter(
-    "moneybin_account_ids_reissued_total",
-    "Account ids MoneyBin did not issue, by what `db reissue-account-ids` did "
-    "with them (replaced, held).",
-    ["outcome"],
-)
-
 ACCOUNT_LINK_REVIEW_PENDING = Gauge(
     "moneybin_account_link_review_pending",
     "Provisional accounts awaiting review in account_link_decisions.",
@@ -1418,7 +1411,6 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_account_link_confidence": "Account identity resolution",
     "moneybin_account_names_written": "Account identity resolution",
     "moneybin_account_references": "Account identity resolution",
-    "moneybin_account_ids_reissued": "Account identity resolution",
     "moneybin_account_name_reviews_pending": "Account identity resolution",
     "moneybin_account_link_overlap_ratio": "Account identity resolution",
     "moneybin_account_link_overlap_probes": "Account identity resolution",

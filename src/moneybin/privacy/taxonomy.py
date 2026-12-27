@@ -1391,7 +1391,7 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
 # `account_id` is MoneyBin's own minted id in every schema
 # (account-identity-resolution.md Decisions 1 and 6), so it is never declared
 # here. (Hand-entered raw rows from before those decisions can still hold a
-# source number; `account_id_reissue.py` leaves them.) The source's own key is `source_account_key`, and what that holds
+# source number.) The source's own key is `source_account_key`, and what that holds
 # differs per source, so its class does too.
 #
 # Two classes appear for account keys, following the live core/app precedent:
