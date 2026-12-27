@@ -303,7 +303,7 @@ def _sync_text_result(
             prior = item.get("sign_prior_convention")
             proposed = item.get("sign_convention")
             # A title renders only above at least one pair.
-            question = files_waiting_sentence(len(group)) or (
+            question = files_waiting_sentence(len(group), in_inbox=True) or (
                 "Which sign convention does this statement use?"
             )
             parts.append(

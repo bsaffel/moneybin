@@ -178,7 +178,7 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
         entry = sync_result.pending[group[0]]
         moved_to = str(entry.get("moved_to") or f"inbox/{entry['filename']}")
         lead = (
-            f"{files_waiting_sentence(len(group))} {moved_to} needs a person to "
+            f"{files_waiting_sentence(len(group), in_inbox=True)} {moved_to} needs a person to "
             "decide its sign convention."
         ).strip()
         prior = entry.get("sign_prior_convention")

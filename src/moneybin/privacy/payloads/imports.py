@@ -182,6 +182,32 @@ class ImportCreatedAccount(TypedDict, total=False):
     account_name: Annotated[str, DataClass.USER_NOTE]
 
 
+class ImportRetriedFile(TypedDict, total=False):
+    """One inbox PDF retried because its layout's question was just answered.
+
+    Classed field by field as the inbox drain's entries are. A key with nothing
+    to say is omitted.
+    """
+
+    filename: Annotated[str, DataClass.RECORD_ID]
+    # imported, already_imported, confirmation_required, failed or waiting.
+    status: Annotated[str, DataClass.TXN_TYPE]
+    # Where the file is now, relative to the inbox root.
+    moved_to: Annotated[str, DataClass.RECORD_ID]
+    outcome: Annotated[str, DataClass.TXN_TYPE]
+    row_count: Annotated[int, DataClass.AGGREGATE]
+    sidecar: Annotated[str, DataClass.RECORD_ID]
+    # The question it now asks, or why the run stopped before a waiting file:
+    # inbox_busy, time_limit or error.
+    reason: Annotated[str, DataClass.TXN_TYPE]
+    error_code: Annotated[str, DataClass.TXN_TYPE]
+    message: Annotated[str, DataClass.DESCRIPTION]
+    import_id: Annotated[str, DataClass.RECORD_ID]
+    accounts_created: list[ImportCreatedAccount]
+    sign_correction_suggested: Annotated[bool, DataClass.TXN_TYPE]
+    sign_override_replayed: Annotated[bool, DataClass.TXN_TYPE]
+
+
 class ImportConfirmationAccountProposal(TypedDict, total=False):
     """One source-account resolution proposal."""
 
@@ -419,6 +445,9 @@ class ImportFilesPayload:
     outcome_counts: Annotated[dict[str, int], DataClass.AGGREGATE] = field(
         default_factory=dict
     )
+    # Inbox PDFs this call also retried; they are not in `files` or its counts.
+    retried_files: list[ImportRetriedFile] = field(default_factory=list)
+    files_still_waiting: Annotated[int, DataClass.AGGREGATE] = 0
 
 
 # ---------------------------------------------------------------------------
@@ -1088,6 +1117,16 @@ class _ImportConfirmRefreshFields(_ResultOutcome):
     )
 
 
+@row_set(NO_ROW_SET)
+class _ImportConfirmPdfFields(_ImportConfirmRefreshFields):
+    """The other inbox PDFs that one layout answer retried."""
+
+    model_config = ConfigDict(frozen=True)
+
+    retried_files: list[ImportRetriedFile] = Field(default_factory=list)
+    files_still_waiting: Annotated[int, DataClass.AGGREGATE] = 0
+
+
 @row_set("accounts_created")
 class ImportTabularConfirmCoarsePayload(_ImportConfirmRefreshFields):
     """Successful tabular preview confirmation."""
@@ -1108,7 +1147,7 @@ class ImportTabularConfirmCoarsePayload(_ImportConfirmRefreshFields):
 
 
 @row_set("accounts_created")
-class ImportPdfBridgeAppliedPayload(_ImportConfirmRefreshFields):
+class ImportPdfBridgeAppliedPayload(_ImportConfirmPdfFields):
     """Successful PDF bridge confirmation."""
 
     model_config = ConfigDict(frozen=True)
@@ -1127,7 +1166,7 @@ class ImportPdfBridgeAppliedPayload(_ImportConfirmRefreshFields):
 
 
 @row_set("accounts_created")
-class ImportPdfSignAppliedPayload(_ImportConfirmRefreshFields):
+class ImportPdfSignAppliedPayload(_ImportConfirmPdfFields):
     """Successful human-confirmed PDF sign inversion."""
 
     model_config = ConfigDict(frozen=True)
@@ -1145,7 +1184,7 @@ class ImportPdfSignAppliedPayload(_ImportConfirmRefreshFields):
 
 
 @row_set(NO_ROW_SET)
-class ImportAlreadyImportedPayload(_ImportConfirmRefreshFields):
+class ImportAlreadyImportedPayload(_ImportConfirmPdfFields):
     """A confirmation of a file the import log already held: nothing loaded."""
 
     model_config = ConfigDict(frozen=True)

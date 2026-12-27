@@ -2500,7 +2500,7 @@ def test_pending_sidecars_state_how_many_files_wait_on_the_question(
     assert grouped["layout_key"] == "layout-a"
     assert grouped["question"] == (
         "35 files are waiting on this same question (same statement layout). "
-        "Answering loads only the file the command names."
+        "Answering for one also retries the others."
     )
     alone = yaml.safe_load((pending_dir / "other-sign.pdf.pending.yml").read_text())
     assert alone["files_waiting"] == 1

@@ -9,6 +9,9 @@ from pytest import MonkeyPatch
 
 import moneybin.mcp.pdf_disclosure as disclosure_module
 from moneybin.config import ImportSettings, MoneyBinSettings
+from moneybin.database import Database
+from moneybin.services.inbox_service import InboxService
+from tests.moneybin.pdf_statement_fixtures import write_credits_first_card_statement_pdf
 
 
 def mcp_host_ctx(
@@ -47,3 +50,19 @@ def make_inbox_settings(tmp_path: Path) -> MoneyBinSettings:
         profile="test",
         import_=ImportSettings(inbox_root=tmp_path / "MoneyBin"),
     )
+
+
+def drain_cards_into_pending(
+    db: Database, tmp_path: Path, cards: dict[str, tuple[str, str]]
+) -> InboxService:
+    """Drain one statement per ``name: (account number, month)`` into pending/."""
+    svc = InboxService(db=db, settings=make_inbox_settings(tmp_path))
+    svc.ensure_layout()
+    for name, (account_number, month) in cards.items():
+        write_credits_first_card_statement_pdf(
+            svc.inbox_dir, name=name, account_number=account_number, month=month
+        )
+    drained = svc.sync(year_month="2026-05", refresh=False)
+    assert {e["reason"] for e in drained.pending} == {"sign_convention"}
+    assert len(drained.pending) == len(cards)
+    return svc

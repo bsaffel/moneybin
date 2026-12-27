@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import time
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -54,8 +55,16 @@ from moneybin.services.import_service import (
     ImportResult,
     ReviewedTabularPlan,
 )
+from moneybin.services.inbox_service import InboxService
 from tests.import_helpers import sent_options
-from tests.moneybin.pdf_statement_fixtures import write_card_statement_pdf
+from tests.moneybin.pdf_disclosure_helpers import (
+    drain_cards_into_pending,
+    make_inbox_settings,
+)
+from tests.moneybin.pdf_statement_fixtures import (
+    credits_first_card_bridge_response,
+    write_card_statement_pdf,
+)
 from tests.moneybin.test_mcp.schema_assertions import isolated_server, listed_tool
 
 
@@ -2894,6 +2903,7 @@ async def test_import_confirm_duration_excludes_human_confirmation_wait(
                 import_id="imp_duration",
             ),
             "imp_duration",
+            None,
         )
 
     monkeypatch.setattr(import_tools_module, "_run_import_confirm_attempt", attempt)
@@ -2904,7 +2914,8 @@ async def test_import_confirm_duration_excludes_human_confirmation_wait(
     monkeypatch.setattr(
         import_tools_module,
         "time",
-        SimpleNamespace(monotonic=MagicMock(side_effect=[10.0, 1000.0])),
+        # The call starts, the person is asked, the person answers.
+        SimpleNamespace(monotonic=MagicMock(side_effect=[10.0, 20.0, 1000.0])),
     )
 
     response = await import_confirm(preview_id=preview_id)
@@ -6941,5 +6952,272 @@ async def test_batch_asks_one_sign_question_for_one_card_layout(
     assert waiting == [3, 3, 3]
     text = "\n".join(response.actions)
     assert text.count("3 files are waiting on this same question") == 1
+    assert "Then import the others again" in text
     assert text.count("--sign negative_is_expense") == 1
     assert text.count("Use import_preview(") == 1
+
+
+@pytest.fixture
+def waiting_cards(
+    mcp_db: Path, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> InboxService:
+    """Three inbox statements of one layout, each waiting on its sign question."""
+    from moneybin.database import get_database
+
+    settings = make_inbox_settings(tmp_path)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr("moneybin.config.get_settings", lambda: settings)
+    monkeypatch.setattr(import_tools_module, "get_settings", lambda: settings)
+    with get_database(read_only=False) as db:
+        return drain_cards_into_pending(
+            db,
+            tmp_path,
+            {name: (str(1000 + i), "01") for i, name in enumerate("abc")},
+        )
+
+
+def _grant(monkeypatch: MonkeyPatch) -> tuple[AsyncMock, MagicMock]:
+    """Approve every prompt; the prompt mock and the grant record their bindings."""
+    grant = MagicMock()
+    prompt = AsyncMock(return_value=grant)
+    monkeypatch.setattr(import_tools_module, "grant_confirmation_or_raise", prompt)
+    return prompt, grant
+
+
+@pytest.mark.integration
+async def test_import_confirm_retries_the_files_waiting_on_the_layout(
+    waiting_cards: InboxService, monkeypatch: MonkeyPatch, import_refresh: MagicMock
+) -> None:
+    """The person sees what one yes loads, then every retried file is listed."""
+    prompt, grant = _grant(monkeypatch)
+    path = waiting_cards.pending_dir / "2026-05" / "a.pdf"
+    preview = await import_preview(file_path=str(path))
+
+    response = await import_confirm(preview_id=preview.data.preview_id)
+
+    assert response.error is None
+    asked = prompt.await_args.kwargs  # type: ignore[union-attr]
+    assert "2 other files" in asked["message"]
+    assert "b.pdf, c.pdf" in asked["message"]
+    binding = asked["binding"]
+    assert binding.arguments["files_waiting"] == 2
+    assert binding.arguments["waiting_files"] == [
+        "pending/2026-05/b.pdf",
+        "pending/2026-05/c.pdf",
+    ]
+    assert binding.blast_radius["imports"] == 3
+    grant.verify.assert_called_once_with(binding)
+
+    data = response.data
+    assert data.kind == "pdf_sign_applied"
+    assert [(f["filename"], f["status"]) for f in data.retried_files] == [
+        ("b.pdf", "imported"),
+        ("c.pdf", "imported"),
+    ]
+    assert data.files_still_waiting == 0
+    assert data.transforms_applied
+    import_refresh.assert_called_once()
+    assert not [p for p in waiting_cards.pending_dir.rglob("*") if p.is_file()]
+    created = "\n".join(response.actions)
+    assert "3 new account" in created
+
+
+@pytest.mark.integration
+async def test_a_confirmed_bridge_recipe_retries_the_waiting_files(
+    waiting_cards: InboxService, monkeypatch: MonkeyPatch, import_refresh: MagicMock
+) -> None:
+    """A layout saved from an AI recipe answers the waiting files too."""
+    prompt, _ = _grant(monkeypatch)
+    path = waiting_cards.pending_dir / "2026-05" / "a.pdf"
+    preview_id = _issue_coarse_preview(
+        path,
+        channel="pdf",
+        data={"status": "confirmation_required", "bridge_payload": {}},
+    )
+
+    response = await import_confirm(
+        preview_id=preview_id, bridge_response=credits_first_card_bridge_response()
+    )
+
+    assert response.error is None
+    asked = prompt.await_args.kwargs["message"]  # type: ignore[union-attr]
+    assert "PDF bridge recipe" in asked
+    assert "Files: b.pdf, c.pdf." in asked
+    data = response.data
+    assert data.kind == "pdf_bridge_applied"
+    assert [(f["filename"], f["status"]) for f in data.retried_files] == [
+        ("b.pdf", "imported"),
+        ("c.pdf", "imported"),
+    ]
+    import_refresh.assert_called_once()
+    assert not [p for p in waiting_cards.pending_dir.rglob("*") if p.is_file()]
+
+
+@pytest.mark.integration
+async def test_import_confirm_does_not_charge_the_retries_for_the_persons_wait(
+    waiting_cards: InboxService, monkeypatch: MonkeyPatch
+) -> None:
+    """A slow yes still retries: only machine work uses up the budget."""
+    prompt, grant = _grant(monkeypatch)
+    real_monotonic = time.monotonic
+    waited = 0.0
+    monkeypatch.setattr(
+        import_tools_module,
+        "time",
+        SimpleNamespace(monotonic=lambda: real_monotonic() + waited),
+    )
+
+    async def person_answers_late(**_kwargs: object) -> MagicMock:
+        nonlocal waited
+        waited = 600.0
+        return grant
+
+    prompt.side_effect = person_answers_late
+    path = waiting_cards.pending_dir / "2026-05" / "a.pdf"
+    preview = await import_preview(file_path=str(path))
+
+    response = await import_confirm(preview_id=preview.data.preview_id)
+
+    assert [f["status"] for f in response.data.retried_files] == ["imported"] * 2
+
+
+@pytest.mark.integration
+async def test_import_confirm_without_saving_the_format_covers_one_file(
+    waiting_cards: InboxService, monkeypatch: MonkeyPatch
+) -> None:
+    prompt, _ = _grant(monkeypatch)
+    path = waiting_cards.pending_dir / "2026-05" / "a.pdf"
+    preview = await import_preview(file_path=str(path))
+
+    response = await import_confirm(
+        preview_id=preview.data.preview_id, save_format=False
+    )
+
+    asked = prompt.await_args.kwargs  # type: ignore[union-attr]
+    assert "other files" not in asked["message"]
+    assert asked["binding"].arguments["files_waiting"] == 0
+    assert response.data.retried_files == []
+    left = {p.name for p in waiting_cards.pending_dir.rglob("*.pdf")}
+    assert left == {"b.pdf", "c.pdf"}
+
+
+@pytest.mark.integration
+async def test_import_confirm_binds_the_approval_to_the_files_it_named(
+    waiting_cards: InboxService, monkeypatch: MonkeyPatch
+) -> None:
+    """A file that leaves after the question makes the approval stale."""
+    prompt, grant = _grant(monkeypatch)
+    folder = waiting_cards.pending_dir / "2026-05"
+
+    async def person_answers(**_kwargs: object) -> MagicMock:
+        (folder / "c.pdf").rename(folder.parent.parent / "c.pdf")
+        return grant
+
+    prompt.side_effect = person_answers
+    preview = await import_preview(file_path=str(folder / "a.pdf"))
+
+    await import_confirm(preview_id=preview.data.preview_id)
+
+    assert grant.verify.call_args.args[0] != prompt.await_args.kwargs["binding"]  # type: ignore[union-attr]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("a_file_left", [False, True])
+async def test_a_relayed_approval_names_and_holds_to_the_waiting_files(
+    waiting_cards: InboxService, a_file_left: bool
+) -> None:
+    """Without a form, the text to relay lists the files the token covers."""
+    folder = waiting_cards.pending_dir / "2026-05"
+    preview = await import_preview(file_path=str(folder / "a.pdf"))
+    preview_id = preview.data.preview_id
+
+    asked = await import_confirm(preview_id=preview_id)
+
+    assert asked.error is not None and asked.error.details is not None
+    assert "Files: b.pdf, c.pdf." in asked.error.details["approval_request"]
+    if a_file_left:
+        (folder / "c.pdf").rename(waiting_cards.root / "c.pdf")
+
+    answered = await import_confirm(
+        preview_id=preview_id,
+        confirmation_token=asked.error.details["confirmation_token"],
+        approved_sign_convention="negative_is_income",
+    )
+
+    if a_file_left:
+        assert answered.error is not None
+        assert answered.error.code == error_codes.MUTATION_CONFIRMATION_MISMATCH
+        assert (folder / "a.pdf").exists()
+    else:
+        assert answered.error is None
+        assert [f["status"] for f in answered.data.retried_files] == ["imported"] * 2
+
+
+@pytest.mark.integration
+async def test_import_files_finishes_a_retry_that_stopped(
+    waiting_cards: InboxService, monkeypatch: MonkeyPatch, import_refresh: MagicMock
+) -> None:
+    """A run out of time names the call that finishes it, and that call does."""
+    _grant(monkeypatch)
+    folder = waiting_cards.pending_dir / "2026-05"
+    preview = await import_preview(file_path=str(folder / "a.pdf"))
+    budget = import_tools_module._RETRY_BUDGET_SECONDS  # pyright: ignore[reportPrivateUsage]  # the budget itself
+    assert budget < 90  # the refresh after it can take most of a minute
+    monkeypatch.setattr(import_tools_module, "_RETRY_BUDGET_SECONDS", 0.0)
+
+    stopped = await import_confirm(preview_id=preview.data.preview_id)
+
+    assert stopped.error is None
+    assert [(f["filename"], f["status"]) for f in stopped.data.retried_files] == [
+        ("b.pdf", "waiting"),
+        ("c.pdf", "waiting"),
+    ]
+    assert stopped.data.files_still_waiting == 2
+    resume = f"import_files(paths=[{str(folder / 'b.pdf')!r}])"
+    assert any(resume in action for action in stopped.actions)
+
+    monkeypatch.setattr(import_tools_module, "_RETRY_BUDGET_SECONDS", budget)
+    import_refresh.reset_mock()
+    finished = await import_files(paths=[str(folder / "b.pdf")])
+
+    assert finished.error is None
+    assert finished.data.files[0].status == "imported"
+    assert [(f["filename"], f["status"]) for f in finished.data.retried_files] == [
+        ("c.pdf", "imported")
+    ]
+    assert finished.data.transforms_applied
+    import_refresh.assert_called_once()
+    assert not [p for p in waiting_cards.pending_dir.rglob("*") if p.is_file()]
+
+
+@pytest.mark.integration
+async def test_import_files_counts_the_inbox_files_one_answer_covers(
+    waiting_cards: InboxService,
+) -> None:
+    path = waiting_cards.pending_dir / "2026-05" / "a.pdf"
+
+    response = await import_files(paths=[str(path)])
+
+    assert any(
+        "2 other files in the inbox's pending folder" in a for a in response.actions
+    )
+
+
+@pytest.mark.integration
+async def test_import_files_refreshes_an_ofx_file_named_pdf(
+    mcp_db: Path, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """The channel comes from the content, so the refresh must follow it too."""
+    path = tmp_path / "statement.pdf"
+    path.write_bytes(Path("tests/fixtures/ofx/sample_minimal.ofx").read_bytes())
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    cascade = MagicMock(return_value=RefreshResult(applied=True, duration_seconds=2.5))
+    monkeypatch.setattr("moneybin.orchestration.refresh.refresh", cascade)
+
+    response = await import_files(paths=[str(path)])
+
+    assert response.error is None
+    assert response.data.files[0].source_type == "ofx"
+    assert response.data.files[0].status == "imported"
+    cascade.assert_called_once()
+    assert response.data.transforms_applied

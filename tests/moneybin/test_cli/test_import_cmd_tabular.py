@@ -83,6 +83,7 @@ class TestImportFileAccountName:
             refresh=True,
             interactive=False,
             actor_kind="human",
+            include_unmaterialized_account_candidates=True,
         )
 
 

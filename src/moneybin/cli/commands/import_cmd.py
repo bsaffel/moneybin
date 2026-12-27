@@ -82,6 +82,7 @@ if TYPE_CHECKING:
         ImportResult,
         TabularRead,
     )
+    from moneybin.services.inbox_service import FinishedImport
 
 
 class _FormatTypeFilter(StrEnum):
@@ -514,6 +515,7 @@ def import_files_command(
 
     files_list: list[dict[str, Any]] = []
     data: dict[str, Any] = {}
+    retry_steps: list[str] = []
     # Declared out here, not in the batch branch, so the total-failure gate
     # after the try block can reach it. The single-file path also sets it, from
     # a synthesized one-file batch, when the file itself fails — that is what
@@ -571,8 +573,10 @@ def import_files_command(
 
                         attempt = ImportAttempt(db, file_paths[0])
                         refresh_error: str | None = None
+                        finished: FinishedImport | None = None
                         try:
-                            if detect_import_file_type(file_paths[0]) == "tabular":
+                            file_type = detect_import_file_type(file_paths[0])
+                            if file_type == "tabular":
                                 review_source = read_tabular_import_source(
                                     file_paths[0],
                                     db=db,
@@ -586,10 +590,22 @@ def import_files_command(
                                     file_paths[0],
                                     request,
                                     source_bytes=review_source,
-                                    refresh=refresh,
+                                    # A PDF's one refresh also covers the files
+                                    # it retries, so it runs after them.
+                                    refresh=refresh and file_type != "pdf",
                                     interactive=interactive,
                                     actor_kind="human",
+                                    include_unmaterialized_account_candidates=True,
                                 )
+                                if file_type == "pdf":
+                                    finished = _finish_pdf_import(
+                                        db,
+                                        file_paths[0],
+                                        result,
+                                        request,
+                                        refresh=refresh,
+                                    )
+                                    refresh_error = result.transforms_error
                             except ImportRefreshError as refresh_exc:
                                 # The rows landed: report the file, then exit 1
                                 # on the refresh, as a multi-file import does.
@@ -656,6 +672,13 @@ def import_files_command(
                                 file_paths[0], result, refresh, refresh_error
                             )
                             files_list, data = _batch_payload(batch_result)
+                            if finished is not None:
+                                from moneybin.config import get_settings
+
+                                data.update(_retried_fields(finished))
+                                retry_steps = _retry_steps(
+                                    finished, get_settings().profile_inbox_dir
+                                )
                             refresh_steps = batch_result.refresh_steps
                     else:
                         batch_result = svc.import_files(
@@ -740,6 +763,12 @@ def import_files_command(
                 # "Validation failed" prefix (this is a proposal, not a failure).
                 if outcome.error_message:
                     confirm_actions.append(outcome.error_message)
+                if waiting := _also_waiting(
+                    file_path_str,
+                    replay,
+                    getattr(outcome.proposed, "layout_key", None),
+                ):
+                    confirm_actions.append(waiting)
                 proposed_sign, prior_sign = _sign_direction(outcome)
                 confirm_actions.extend(
                     _sign_recovery_commands(
@@ -910,9 +939,11 @@ def import_files_command(
         if any(
             f.get("confirmation_payload")
             or f.get("error")
+            or f.get("message")
             or f.get("hint")
             or f.get("accounts_created")
-            for f in files_list
+            # A retried file's `message` and `accounts_created` rank the same.
+            for f in (*files_list, *data.get("retried_files", ()))
         )
         else "low"
     )
@@ -956,6 +987,7 @@ def import_files_command(
         data=data,
         sensitivity=batch_sensitivity,
         actions=[
+            *retry_steps,
             *(line for q, commands in sign_questions for line in (q, *commands)),
             *refresh_investment_hints(refresh_steps),
         ],
@@ -989,12 +1021,18 @@ def import_files_command(
         for question, commands in sign_questions:
             # Echoed raw so a long command stays on one copyable line.
             typer.echo("\n".join((question, *commands)))
+        for step in retry_steps:
+            typer.echo(step)
         for file_result in files_list:
             # Account display names are user supplied and stay off the logger
             # path.  The compact receipt identifies the file; this direct
             # stderr disclosure preserves the established account correction
             # guidance without putting labels into durable logs.
-            echo_accounts_created(file_result.get("accounts_created") or [])
+            # Only a single-file import retries others, so this adds them once.
+            echo_accounts_created([
+                *(file_result.get("accounts_created") or []),
+                *_retried_accounts(data),
+            ])
 
     # The import's refresh runs the matcher, so folding a duplicate can reverse
     # a transfer the user accepted. Same helper and sentence as the matcher
@@ -1174,7 +1212,7 @@ def _batch_sign_questions(
     for group in group_sign_questions(payloads):
         path = str(files_list[group[0]]["path"])
         payload = cast("dict[str, Any]", payloads[group[0]])
-        count = files_waiting_sentence(len(group))
+        count = files_waiting_sentence(len(group), in_inbox=False)
         # Echoed without a renderer, so the filename is sanitized here.
         question = f"{count} {terminal_safe_line(path)} needs a sign decision.".strip()
         commands = (
@@ -1190,6 +1228,90 @@ def _batch_sign_questions(
         )
         questions.append((question, commands))
     return questions
+
+
+def _finish_pdf_import(
+    db: Database,
+    path: Path,
+    result: ImportResult,
+    request: ImportRequest,
+    *,
+    refresh: bool,
+) -> FinishedImport:
+    """Archive an imported PDF, retry the files waiting on its layout, refresh once."""
+    # defer imports to keep CLI cold-start light
+    from moneybin.config import get_settings
+    from moneybin.services.inbox_service import InboxService
+
+    return InboxService(db, get_settings()).finish_confirmed_import(
+        path, result, save_format=request.save_format, refresh=refresh
+    )
+
+
+def _retried_fields(finished: FinishedImport | None) -> dict[str, Any]:
+    """The retried files for a JSON envelope; nothing when none were waiting."""
+    if finished is None or not finished.files:
+        return {}
+    return {
+        "retried_files": [f.wire_fields() for f in finished.files],
+        "files_still_waiting": finished.still_waiting,
+    }
+
+
+def _retry_steps(finished: FinishedImport | None, inbox_root: Path) -> list[str]:
+    """What is left to do about the retried files, as runnable commands."""
+    if finished is None:
+        return []
+    return finished.next_steps(
+        inbox_root, lambda path: generated_cli_command("import", "files", path)
+    )
+
+
+def _retried_rows(data: Mapping[str, Any]) -> list[tuple[str, str | int]]:
+    """Receipt rows naming every file one answer retried."""
+    rows: list[tuple[str, str | int]] = []
+    for entry in cast("list[dict[str, Any]]", data.get("retried_files") or []):
+        record = entry.get("sidecar") or entry["moved_to"]
+        status = entry["status"]
+        if status == "imported":
+            what = (
+                f"{entry['row_count']:,} rows loaded "
+                f"(import {entry.get('import_id')}), now {entry['moved_to']}"
+            )
+        elif status == "already_imported":
+            what = f"already imported, now {entry['moved_to']}"
+        elif status == "confirmation_required":
+            what = f"asks another question ({entry.get('reason')}), see {record}"
+        elif status == "failed":
+            what = f"failed ({entry.get('error_code')}), see {record}"
+        else:
+            what = "still waiting"
+        rows.append(("Retried", terminal_safe_line(f"{entry['filename']} — {what}")))
+    if waiting := data.get("files_still_waiting"):
+        rows.append(("Still waiting", f"{waiting} file{'' if waiting == 1 else 's'}"))
+    return rows
+
+
+def _retried_accounts(data: Mapping[str, Any]) -> list[dict[str, str]]:
+    """Accounts the retried files created."""
+    entries = cast("list[dict[str, Any]]", data.get("retried_files") or [])
+    return [a for entry in entries for a in entry.get("accounts_created") or []]
+
+
+def _also_waiting(
+    file_path_str: str, request: ImportRequest, layout_key: object
+) -> str:
+    """How many inbox files answering this PDF's sign question also covers."""
+    if not request.save_format or not isinstance(layout_key, str):
+        return ""
+    # defer imports to keep CLI cold-start light
+    from moneybin.services.import_confirmation import also_waiting_sentence
+    from moneybin.services.inbox_service import InboxService
+
+    waiting = InboxService.for_active_profile_no_db().waiting_files(
+        layout_key, exclude=Path(file_path_str)
+    )
+    return also_waiting_sentence(len(waiting))
 
 
 def _batch_receipt(data: Mapping[str, Any]) -> object:
@@ -1220,7 +1342,7 @@ def _batch_receipt(data: Mapping[str, Any]) -> object:
     else:
         title = f"{symbols.success} Import complete"
 
-    details: list[tuple[str, str]] = [
+    details: list[tuple[str, str | int]] = [
         (
             "Files",
             f"{imported} of {total} imported"
@@ -1264,6 +1386,7 @@ def _batch_receipt(data: Mapping[str, Any]) -> object:
                 details.append(("Recovery", str(hint)))
         details.append(("Outcome", phrase))
 
+    details.extend(_retried_rows(data))
     if repeats:
         details.append(("Load again", "Pass --force"))
     if data["transforms_applied"]:
@@ -1633,10 +1756,10 @@ def _account_recovery_command(
     column mapping; it satisfies the command's require-an-action guard, which is
     why the inbox's version carries it too.
 
-    OFX and PDF used to be sent to ``import files`` here — a second vocabulary
-    for one question, and worse than cosmetic: only ``import confirm`` calls
-    ``archive_confirmed_file``, so a pending inbox file answered through
-    ``import files`` stayed in ``pending/`` and was offered again on every sync.
+    OFX used to be sent to ``import files`` here — a second vocabulary for one
+    question, and worse than cosmetic: ``import files`` archives only a PDF, so
+    any other pending inbox file answered through it stays in ``pending/`` and is
+    offered again on every sync.
     """
     # Every key this command names is a proposal_ref, never a source key: a
     # ref names the same account and discloses nothing, and `actions[]` reaches
@@ -1868,6 +1991,8 @@ def _render_sign_convention_prompt(
             f"\n   Rows on statement: {proposed.positive_row_count:,} positive, "
             f"{proposed.negative_row_count:,} negative"
         )
+    if waiting := _also_waiting(file_path_str, request, proposed.layout_key):
+        typer.echo(f"\n   {waiting}")
     typer.echo("\n   To proceed:")
     for line in _sign_recovery_commands(
         file_path_str,
@@ -2640,14 +2765,17 @@ def _complete_import_confirmation(
     prepared_source = None
     prepared_read = held_read
 
+    finished: FinishedImport | None = None
+
     def run_confirmation(
         request: ImportRequest,
     ) -> tuple[ImportResult | None, BridgeApplyResult | None]:
+        nonlocal finished
         from moneybin.services.import_service import (
             ImportAttempt,
             ImportRefreshError,
             confirm_outcome_errors,
-            per_file_failure,
+            detect_import_file_type,
         )
 
         with (
@@ -2670,18 +2798,10 @@ def _complete_import_confirmation(
                     replace(request, confirm=True),
                 )
                 loaded = bridge_result.import_result
-                if refresh and loaded is not None and loaded.needs_refresh:
-                    try:
-                        service.refresh_import(loaded)
-                    except ImportRefreshError:
-                        pass  # refresh_import recorded the outcome on `loaded`
-                    except (
-                        Exception
-                    ) as exc:  # the import committed; report, don't lose it
-                        logger.warning(
-                            f"Refresh failed after import: {type(exc).__name__}"
-                        )
-                        loaded.transforms_error = per_file_failure(exc)[0]
+                if loaded is not None:
+                    finished = _finish_pdf_import(
+                        db, file_path, loaded, request, refresh=refresh
+                    )
                 return None, bridge_result
             else:
                 if prepared_plan is not None:
@@ -2689,23 +2809,28 @@ def _complete_import_confirmation(
                     request = replace(
                         request, overrides=None, omitted_fields=frozenset()
                     )
+                is_pdf = detect_import_file_type(file_path) == "pdf"
                 try:
-                    return (
-                        service.import_file(
-                            file_path,
-                            request,
-                            source_bytes=prepared_source,
-                            reviewed_plan=prepared_plan,
-                            held_read=prepared_read,
-                            refresh=refresh,
-                            actor_kind="human",
-                        ),
-                        None,
+                    imported = service.import_file(
+                        file_path,
+                        request,
+                        source_bytes=prepared_source,
+                        reviewed_plan=prepared_plan,
+                        held_read=prepared_read,
+                        # A PDF's one refresh also covers the files it retries.
+                        refresh=refresh and not is_pdf,
+                        actor_kind="human",
+                        include_unmaterialized_account_candidates=True,
                     )
                 except ImportRefreshError as exc:
                     if exc.result is None:
                         raise
                     return exc.result, None
+                if is_pdf:
+                    finished = _finish_pdf_import(
+                        db, file_path, imported, request, refresh=refresh
+                    )
+                return imported, None
 
     try:
         if reviewed and get_terminal_policy().interactive:
@@ -2863,6 +2988,15 @@ def _complete_import_confirmation(
         if outcome.error_message:
             confirm_actions.append(f"Validation failed: {outcome.error_message}")
         if outcome.reason == "sign_convention":
+            # Text output says this in the prompt rendered below.
+            if output == OutputFormat.JSON and (
+                waiting := _also_waiting(
+                    str(file_path),
+                    request,
+                    getattr(outcome.proposed, "layout_key", None),
+                )
+            ):
+                confirm_actions.append(waiting)
             proposed_sign, prior_sign = _sign_direction(outcome)
             confirm_actions.extend(
                 _sign_recovery_commands(
@@ -3124,7 +3258,11 @@ def _complete_import_confirmation(
         InboxService,
     )
 
-    InboxService.for_active_profile_no_db().archive_confirmed_file(file_path)
+    inbox = InboxService.for_active_profile_no_db()
+    if finished is None:  # finishing a PDF already archived it
+        inbox.archive_confirmed_file(file_path)
+    data.update(_retried_fields(finished))
+    retry_steps = _retry_steps(finished, inbox.root)
 
     # Named exactly as `import files` names them: the same refresh ran.
     data.update({
@@ -3148,13 +3286,17 @@ def _complete_import_confirmation(
         loaded.refresh_steps is not None and loaded.refresh_steps.transform_blocked
     )
     refresh_failed = bool(loaded.transforms_error) and not transform_blocked
-    up_to_date = loaded.already_imported and not loaded.refresh_owed
+    up_to_date = (
+        loaded.already_imported
+        and not loaded.refresh_owed
+        and not (finished is not None and finished.needs_refresh)
+    )
     recovery_actions = refresh_step_actions(
         loaded.refresh_steps, apply_failed=refresh_failed
     )
 
     if output == OutputFormat.JSON:
-        actions: list[str] = []
+        actions: list[str] = [*retry_steps]
         if loaded.sign_assumed:
             actions.append(_sign_assumed_notice(loaded.sign_assumed, loaded.import_id))
         if loaded.sign_correction_suggested:
@@ -3190,7 +3332,7 @@ def _complete_import_confirmation(
         return
 
     symbols = get_terminal_policy().symbols
-    rows = [
+    rows: list[tuple[str, str | int]] = [
         ("File", str(file_path)),
         (
             ("Load again", "Pass --force")
@@ -3230,8 +3372,14 @@ def _complete_import_confirmation(
                 "Derived data",
                 "Refreshed" if loaded.core_tables_rebuilt else _REFRESH_DEFERRED_HINT,
             ))
+    rows.extend(_retried_rows(data))
     _confirm_receipt(title, rows)
-    echo_accounts_created(_accounts_created_payload(loaded.accounts_created))
+    for step in retry_steps:
+        typer.echo(step)  # raw, so a long command stays on one copyable line
+    echo_accounts_created([
+        *_accounts_created_payload(loaded.accounts_created),
+        *_retried_accounts(data),
+    ])
     if loaded.sign_assumed:
         typer.echo(
             format_cli_attention(

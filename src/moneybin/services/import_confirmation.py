@@ -414,13 +414,34 @@ def stamp_files_waiting(payloads: Sequence[dict[str, object] | None]) -> None:
                 payload["files_waiting"] = len(group)
 
 
-def files_waiting_sentence(count: object) -> str:
-    """The count a grouped question states; empty for a file asking alone."""
+def files_waiting_sentence(count: object, *, in_inbox: bool) -> str:
+    """The count a grouped question states; empty for a file asking alone.
+
+    ``in_inbox`` says the files came through the inbox, whose waiting files are
+    retried after one answer. Files named on a command line are not.
+    """
     if not isinstance(count, int) or count < 2:
         return ""
+    effect = (
+        "Answering for one also retries the others."
+        if in_inbox
+        else "Answering loads only the file you answer for. Then import the others "
+        "again, except any in the inbox's pending folder: those are retried for you."
+    )
     return (
         f"{count} files are waiting on this same question (same statement layout). "
-        "Answering loads only the file the command names."
+        f"{effect}"
+    )
+
+
+def also_waiting_sentence(count: int) -> str:
+    """What answering for one file does to the inbox files asking the same thing."""
+    if count < 1:
+        return ""
+    files = "1 other file" if count == 1 else f"{count} other files"
+    return (
+        f"Also waiting on this question: {files} in the inbox's pending folder. "
+        "Answering here retries them too."
     )
 
 
