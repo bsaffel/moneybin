@@ -587,10 +587,10 @@ When you ask "what did I spend on groceries?", the agent receives row-level tran
 
 ### Masking and consent
 
-Account and routing number fields are masked, and PDF content needs your consent. A client on your computer gets amounts, balances, descriptions, and dates with no consent step.
+Account and routing number fields are masked. Statement text and `raw.pdf_*` rows need your consent. A client on your computer gets amounts, balances, descriptions, and dates with no consent step.
 
 - **Masking.** Critical fields, the tier that covers account and routing numbers, are masked now. Only account and routing numbers are masked.
-- **Consent.** PDF content needs consent. No other sensitive response is gated on consent.
+- **Consent.** Statement text and `raw.pdf_*` rows need consent. No other sensitive response is gated on consent.
 
 **Sensitivity tiers** label how sensitive a response is, and each response reports its tier in `sensitivity`. They are `low` / `medium` / `high` / `critical` per [`mcp-server.md`](mcp-server.md).
 

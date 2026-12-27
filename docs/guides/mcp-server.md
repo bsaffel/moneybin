@@ -149,7 +149,7 @@ Sheets destinations are output-only and cannot be the same workbook as an inboun
 
 The server runs locally, while a cloud-hosted MCP client can send prompts and tool results to its model provider. Account and routing numbers are masked. What else a client receives depends on its [transport](mcp-clients.md#transport), the way it connects:
 
-- **A client on your computer** gets everything else it asks for with no consent step. That includes amounts, balances, descriptions, and dates. PDF content is the exception: it needs consent.
+- **A client on your computer** gets everything else it asks for with no consent step. That includes amounts, balances, descriptions, and dates. Statement text and `raw.pdf_*` rows are the exception: they need consent.
 - **A client that connects over a network** gets no amounts, balances, dates, merchants or descriptions without your consent.
 
 Treat every answer to a local client as shared with that client's model provider. [Consent](what-the-ai-sees.md) explains what a grant covers and how to revoke one.
