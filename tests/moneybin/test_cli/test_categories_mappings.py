@@ -14,8 +14,8 @@ import pytest
 from typer.testing import CliRunner
 
 from moneybin.cli.commands.categories.mappings import app
+from moneybin.privacy.payloads.category_mappings import UnmappedSourceTermRow
 from moneybin.services.categorization.applier import SourceTermMapping
-from moneybin.services.categorization.queries import UnmappedSourceTerm
 
 runner = CliRunner()
 
@@ -73,7 +73,7 @@ class TestMappingsPending:
     ) -> None:
         mock_get_db.return_value.__enter__.return_value = MagicMock()
         mock_list.return_value = [
-            UnmappedSourceTerm(
+            UnmappedSourceTermRow(
                 source_type="csv",
                 source_origin="chase_credit",
                 category="Groceries",
@@ -100,7 +100,7 @@ class TestMappingsPending:
     ) -> None:
         mock_get_db.return_value.__enter__.return_value = MagicMock()
         mock_list.return_value = [
-            UnmappedSourceTerm(
+            UnmappedSourceTermRow(
                 source_type="excel",
                 source_origin="amex_gold",
                 category="Auto",

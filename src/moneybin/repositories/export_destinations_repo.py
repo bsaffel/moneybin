@@ -29,15 +29,12 @@ from moneybin.services.entity_reference import (
     AmbiguousEntity,
     EntityCandidate,
     MissingEntity,
-    ResolvedEntity,
     resolve_entity_reference,
 )
 from moneybin.services.request_lifetime import current_request_lifetime
 from moneybin.tables import EXPORT_DESTINATIONS, GSHEET_CONNECTIONS
 
 logger = logging.getLogger(__name__)
-
-type ExportDestinationResolution = ExportDestination | AmbiguousEntity | MissingEntity
 
 
 class ExportDestinationSpreadsheetConflictError(UserError):
@@ -186,8 +183,11 @@ class ExportDestinationsRepo(BaseRepo):
         """Return saved destinations in stable user-facing name order."""
         return [_decode_destination(row) for row in self._list_full_rows()]
 
-    def resolve(self, reference: str) -> ExportDestinationResolution:
-        """Resolve by stable id, exact name, then unambiguous normalized name."""
+    def resolve(self, reference: str) -> ExportDestination:
+        """Resolve by stable id, exact name, then unambiguous normalized name.
+
+        Raises a user-safe error when nothing, or more than one, matches.
+        """
         rows = self._list_full_rows()
         resolution = resolve_entity_reference(
             reference,
@@ -199,8 +199,17 @@ class ExportDestinationsRepo(BaseRepo):
                 for row in rows
             ),
         )
-        if not isinstance(resolution, ResolvedEntity):
-            return resolution
+        if isinstance(resolution, MissingEntity):
+            raise UserError(
+                "Export destination not found.",
+                code=error_codes.MUTATION_NOT_FOUND,
+            )
+        if isinstance(resolution, AmbiguousEntity):
+            raise UserError(
+                "Export destination reference is ambiguous.",
+                code=error_codes.MUTATION_AMBIGUOUS,
+                details={"candidate_ids": list(resolution.candidate_ids)},
+            )
         return _decode_destination(
             next(row for row in rows if row["destination_id"] == resolution.entity_id)
         )
@@ -367,11 +376,9 @@ class ExportDestinationsRepo(BaseRepo):
         verify: Callable[[ExportDestination], None] | None = None,
         parent_audit_id: str | None = None,
         in_outer_txn: bool = False,
-    ) -> AuditEvent | AmbiguousEntity | MissingEntity:
+    ) -> AuditEvent:
         """Remove saved configuration only; never delete destination content."""
         destination = self.resolve(reference)
-        if not isinstance(destination, ExportDestination):
-            return destination
         destination_id = destination.destination_id
         if destination_id is None:
             raise ValueError("Saved destination is missing destination_id")

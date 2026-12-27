@@ -27,10 +27,11 @@ import pytest
 from moneybin.connectors.sync_models import PlaidSyncDataResponse
 from moneybin.extractors.account_identity import SourceAccount
 from moneybin.extractors.plaid import PlaidExtractor
+from moneybin.privacy.payloads.merchants import MerchantLinksRunPayload
 from moneybin.services.account_resolver import AccountResolver
 from moneybin.services.audit_service import AuditService
 from moneybin.services.categorization.applier import MatchApplier
-from moneybin.services.merchant_resolver import HarvestResult, MerchantResolver
+from moneybin.services.merchant_resolver import MerchantResolver
 from tests.scenarios._runner.loader import Scenario, SetupSpec
 from tests.scenarios._runner.runner import scenario_env
 from tests.scenarios._runner.steps import run_step
@@ -219,7 +220,7 @@ def test_harvest_binds_existing_categorizations() -> None:
         assert result2.bound == 0, (
             f"Second harvest run must be idempotent (bound=0); got bound={result2.bound}"
         )
-        assert isinstance(result, HarvestResult)
+        assert isinstance(result, MerchantLinksRunPayload)
 
 
 @pytest.mark.scenarios
@@ -315,7 +316,7 @@ def test_harvest_routes_conflict_to_review() -> None:
         assert len(pending_after_first) >= 1, (
             "harvest must route the conflict to app.merchant_link_decisions"
         )
-        assert isinstance(result, HarvestResult)
+        assert isinstance(result, MerchantLinksRunPayload)
 
         # Second run must be idempotent on the conflict path too: the dedup
         # guard in _propose skips re-proposing an already-pending conflict, so

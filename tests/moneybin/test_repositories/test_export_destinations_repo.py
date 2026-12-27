@@ -9,6 +9,7 @@ from pathlib import Path
 import duckdb
 import pytest
 
+from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.exports.models import ExportDestination, ReservedExportDestinationError
@@ -19,7 +20,6 @@ from moneybin.repositories.export_destinations_repo import (
     ExportDestinationsRepo,
 )
 from moneybin.repositories.gsheet_connections_repo import GSheetConnectionsRepo
-from moneybin.services.entity_reference import AmbiguousEntity, MissingEntity
 from moneybin.services.mutation_context import operation
 from moneybin.services.undo_service import UndoService
 from tests.moneybin.test_repositories.conftest import audit_rows_for
@@ -51,7 +51,9 @@ def test_set_local_lists_and_resolves_exact_references(
     assert listed[0].managed_tab_prefix is None
     assert repo.resolve(destination_id) == listed[0]
     assert repo.resolve("monthly-export") == listed[0]
-    assert repo.resolve("monthly") == MissingEntity(reference="monthly")
+    with pytest.raises(UserError) as missing:
+        repo.resolve("monthly")
+    assert missing.value.code == error_codes.MUTATION_NOT_FOUND
 
     audit = _audit_rows_for(db, destination_id)
     assert len(audit) == 1
@@ -177,9 +179,10 @@ def test_remove_deletes_configuration_only_and_emits_one_audit_row(
     assert destination_id is not None
 
     removed = repo.remove("removable", actor="cli")
-    assert not isinstance(removed, (MissingEntity, AmbiguousEntity))
     assert removed.target_id == destination_id
-    assert repo.resolve("removable") == MissingEntity(reference="removable")
+    with pytest.raises(UserError) as missing:
+        repo.resolve("removable")
+    assert missing.value.code == error_codes.MUTATION_NOT_FOUND
     assert visible_dir.is_dir()
 
     audit = _audit_rows_for(db, destination_id)
@@ -287,7 +290,9 @@ def test_list_and_resolve_treat_an_unmigrated_export_table_as_empty(
     repo = ExportDestinationsRepo(db)
 
     assert repo.list() == []
-    assert repo.resolve("missing") == MissingEntity(reference="missing")
+    with pytest.raises(UserError) as missing:
+        repo.resolve("missing")
+    assert missing.value.code == error_codes.MUTATION_NOT_FOUND
 
 
 def test_set_sheets_rejects_an_inbound_connection_workbook(
@@ -414,17 +419,20 @@ def test_resolve_returns_structured_ambiguity_for_normalized_name_collisions(
         actor="cli",
     )
 
-    result = repo.resolve("checking")
-    assert isinstance(result, AmbiguousEntity)
+    with pytest.raises(UserError) as ambiguous:
+        repo.resolve("checking")
+    assert ambiguous.value.code == error_codes.MUTATION_AMBIGUOUS
     assert first.target_id is not None
     assert second.target_id is not None
-    assert result.candidate_ids == tuple(sorted([first.target_id, second.target_id]))
+    assert ambiguous.value.details == {
+        "candidate_ids": sorted([first.target_id, second.target_id])
+    }
 
 
-def test_remove_returns_structured_ambiguity_without_deleting_a_destination(
+def test_remove_refuses_an_ambiguous_reference_without_deleting_a_destination(
     repo: ExportDestinationsRepo,
 ) -> None:
-    """Removal preserves an ambiguous reference for the caller to report."""
+    """Removal names both candidates and deletes neither."""
     first = repo.set_local(
         name=" Checking ",
         local_path=Path("visible/first"),
@@ -436,12 +444,14 @@ def test_remove_returns_structured_ambiguity_without_deleting_a_destination(
         actor="cli",
     )
 
-    result = repo.remove("checking", actor="cli")
-
-    assert isinstance(result, AmbiguousEntity)
+    with pytest.raises(UserError) as ambiguous:
+        repo.remove("checking", actor="cli")
+    assert ambiguous.value.code == error_codes.MUTATION_AMBIGUOUS
     assert first.target_id is not None
     assert second.target_id is not None
-    assert result.candidate_ids == tuple(sorted([first.target_id, second.target_id]))
+    assert ambiguous.value.details == {
+        "candidate_ids": sorted([first.target_id, second.target_id])
+    }
     assert len(repo.list()) == 2
 
 
