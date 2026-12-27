@@ -296,12 +296,14 @@ stays masked regardless of backend.)*
 ## Consent: what the ledger does, and doesn't
 
 MoneyBin has a consent ledger (`privacy_consent_set` and
-`privacy(view="status")`). Today it **gates** PDF content and network
+`privacy(view="status")`). Today it **gates** some PDF content and network
 connections, and is only a **record** for an app on your own computer:
 
 - Grants and revocations are stored and audited.
-- **PDF content is gated.** Statement text, and rows stored from a PDF, reach an
-  AI app only after you consent (`smart-import-parsing`).
+- **Some PDF content is gated.** Statement text and `raw.pdf_*` rows reach an AI
+  app only after you consent (`smart-import-parsing`).
+- **PDF transactions are not gated.** A statement imported as transactions reads
+  like any other source. A local app needs no consent for those rows.
 - **Network connections are gated.** An app connected over a network gets Low data
   only. No grant lifts that yet, because MoneyBin cannot verify the app.
 - **Nothing else is gated for a local app.** Granting or revoking `mcp-data-sharing`

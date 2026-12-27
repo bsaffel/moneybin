@@ -242,7 +242,7 @@ def _sync_text_result(result: InboxSyncResult) -> object:
             question = (
                 f"Same as {terminal_safe_line(first_asking[index])}"
                 if index in first_asking
-                else files_waiting_sentence(item.get("files_waiting"))
+                else files_waiting_sentence(item.get("files_waiting"), in_inbox=True)
                 or "Which sign convention does this statement use?"
             )
             parts.append(

@@ -314,6 +314,12 @@ Transactions are gated by a ±1¢ reconciliation check (statement balance math, 
 | [Seed](#documents-that-are-not-statements) | Not a statement, and has at least one table | `raw.pdf_seeds` (JSON) + auto-generated `raw.pdf_<alias>` typed view |
 | [Failure](#statements-moneybin-cannot-read) | A statement MoneyBin cannot read | Nowhere. Zero rows, and one `failed` row in `app.import_log` |
 
+The opening and closing balances that check uses keep their printed sign:
+
+- A minus sign or parentheses means negative.
+- `CR` is negative under `negative_is_income` and positive otherwise; `DR` is the reverse.
+- A balance whose sign cannot be read is treated as missing, not as positive.
+
 #### Transaction-shaped documents
 
 These rows use the same categorization / reports pipeline as every other tabular source.
@@ -360,6 +366,8 @@ Review the proposed inversion before approving it through [MCP](../guides/data-i
 - **Recipe proposed by the driving agent:** `moneybin import confirm <file> --bridge-response <response>.json --confirm`. The JSON file holds the agent's `{recipe, rows}` response; see [`import confirm`](cli/import.md#moneybin-import-confirm).
 
 Only a person can override the proposal with `--sign` on the CLI.
+
+A PDF sign question can also be answered with `moneybin import confirm <file> --accept --sign <convention>`. Once the layout is saved, MoneyBin [retries the other inbox files waiting on it](../guides/data-import.md#import-the-other-statements-waiting-on-a-pdf-layout).
 
 ### Reverting and re-importing a PDF
 
@@ -559,6 +567,7 @@ Drop files into the per-profile inbox; `moneybin import inbox` drains them in on
 ├── inbox/             # drop files here
 ├── processed/YYYY-MM/ # successes move here, dated by drain month
 ├── failed/YYYY-MM/    # failures move here with a .error.yml sidecar
+├── pending/           # files waiting on an answer, with a .pending.yml sidecar
 └── .inbox.lock        # advisory flock — prevents concurrent drains per profile
 ```
 
@@ -567,6 +576,8 @@ Drop files into the per-profile inbox; `moneybin import inbox` drains them in on
 - `moneybin import inbox` (no subcommand) drains pending files via the default callback.
 - `moneybin import inbox list` is a dry-run preview of pending files.
 - `moneybin import inbox path` prints the active inbox directory.
+
+A file that needs an answer waits in `pending/`. `moneybin import confirm` moves any file type to `processed/` once it imports. `import files` does that only for a PDF imported on its own.
 
 There is no built-in `--watch` mode; cron, `launchd`, or `systemd` is the supported scheduling pattern.
 
