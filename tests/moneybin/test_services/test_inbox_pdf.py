@@ -556,6 +556,8 @@ def _name_the_file(error: Exception, path: Path) -> None:
         duckdb.IOException("could not write"),
         duckdb.OutOfMemoryException("out of memory"),
         duckdb.TransactionException("transaction is aborted"),
+        duckdb.CatalogException("table does not exist"),
+        duckdb.BinderException("column does not exist"),
         MemoryError(),
         OSError(errno.ENOSPC, "No space left on device"),
         OSError(errno.EMFILE, "Too many open files", _THE_FILE),

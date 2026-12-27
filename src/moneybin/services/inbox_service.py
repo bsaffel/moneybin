@@ -86,6 +86,8 @@ _RUN_STOPPING_ERRORS = (
     duckdb.FatalException,
     duckdb.InternalError,
     duckdb.InterruptException,
+    duckdb.CatalogException,  # missing table: the schema is behind
+    duckdb.BinderException,  # missing column: the schema is behind
     MemoryError,
 )
 # These can name the file being opened without being about it.
