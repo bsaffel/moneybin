@@ -216,7 +216,7 @@ PDF tables (`raw.pdf_<alias>`) are listed without their columns until you have c
 
 ### What comes back as stored
 
-**`raw` and `prep` are readable, and few of their columns are masked.** An agent can read what an importer produced. The point is answering "did my import land correctly?" without an operator shell. In these schemas, 68 columns across 34 tables carry an explicit CRITICAL declaration and are masked. Every other value is returned as stored. MoneyBin never masks a value because of what it looks like.
+**`raw` and `prep` are readable, and few of their columns are masked.** An agent can read what an importer produced. The point is answering "did my import land correctly?" without an operator shell. In these schemas, 69 columns across 35 tables carry an explicit CRITICAL declaration and are masked. Every other value is returned as stored. MoneyBin never masks a value because of what it looks like.
 
 **A sheet you connect is readable as you typed it.** `raw.gsheet_<alias>` views hold your own cells with nothing masked. An account number in a cell reaches the model. If a sheet's cells should not reach a model, disconnect it with `moneybin gsheet disconnect <connection-id> --purge`.
 

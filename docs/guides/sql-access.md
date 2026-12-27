@@ -41,7 +41,7 @@ Reach down into `app.*` only when you need raw history that the dim/fact resolut
 - **`db query`, `db shell`, `db ui`, and external clients** reach every schema in the table. They have no schema restriction of their own; DuckDB's own permissions are the only gate.
 - **The agent-safe paths, `sql_query` and `moneybin sql query`,** admit five of the seven: `core`, `app`, `reports`, `raw`, and `prep`. `meta` and `seeds` are refused.
 
-On the agent-safe paths, 68 columns across 34 tables in `raw` and `prep` carry an explicit CRITICAL declaration and are masked. Every other column there is returned as stored. See [`sql_query` rules](#sql_query-rules-mcp-tool-and-moneybin-sql-query-cli) below.
+On the agent-safe paths, 69 columns across 35 tables in `raw` and `prep` carry an explicit CRITICAL declaration and are masked. Every other column there is returned as stored. See [`sql_query` rules](#sql_query-rules-mcp-tool-and-moneybin-sql-query-cli) below.
 
 ## Choose a query path
 
@@ -416,7 +416,7 @@ Most `raw` and `prep` columns are not masked, so expect to see values as stored.
 - **`core`, `app`, and `reports`** declare a `DataClass` (the privacy class that sets a column's tier) for every deployed column, and CI verifies the coverage.
 - **`raw` and `prep`** are not covered that way, because column names track each source's export format. `raw.gsheet_<alias>` / `raw.pdf_<alias>` views are minted at connect time from your own spreadsheet headers and document fields.
 
-So in `raw` and `prep`, 68 columns across 34 tables carry an explicit CRITICAL declaration. They use eighteen names and no others:
+So in `raw` and `prep`, 69 columns across 35 tables carry an explicit CRITICAL declaration. They use eighteen names and no others:
 
 - Account fields: `account_name`, `account_label`, `account_number`, `account_number_masked`, `source_account_key`
 - Routing number: `routing_number`
