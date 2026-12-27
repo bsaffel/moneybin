@@ -2,10 +2,8 @@
 
 Requirement 31 hides whole-command stubs from ``--help`` while keeping them
 invocable. The enumerations below are deliberate rather than a grep for
-``_not_implemented``, which is wrong in both directions: it over-matches
-``transactions review``, which reaches that helper only on ``--interactive``
-and would lose working behaviour if hidden, and it under-matches the ``db key``
-trio, which predates the helper and inlines its own message.
+``_not_implemented``, which under-matches: the ``db key`` trio predates the
+helper and inlines its own message.
 """
 
 import ast
@@ -47,10 +45,6 @@ HIDDEN_GROUPS = (
 # A released group holding both stubs and working commands stays visible — hiding it
 # would take `db key show` and `db key rotate` out of --help with it.
 MIXED_GROUPS = ("db key",)
-
-# Commands that reach a not-implemented branch on *some* paths only. These
-# must stay visible: hiding them would remove working behaviour from --help.
-PARTIALLY_IMPLEMENTED_COMMANDS = ("transactions review",)
 
 
 def _walk_commands() -> dict[str, Command]:
@@ -145,14 +139,6 @@ def test_implemented_schedule_help_advertises_controls_and_hides_runner() -> Non
     for command in ("set", "show", "remove"):
         assert command in result.stdout
     assert "_run" not in result.stdout
-
-
-@pytest.mark.parametrize("path", PARTIALLY_IMPLEMENTED_COMMANDS)
-def test_partially_implemented_command_stays_visible(path: str) -> None:
-    """Hiding a command with any working path would remove real behaviour."""
-    command = _walk_commands()[path]
-
-    assert not command.hidden, f"{path} has working paths and must stay in --help"
 
 
 @pytest.mark.parametrize("path", ALL_STUB_COMMANDS)

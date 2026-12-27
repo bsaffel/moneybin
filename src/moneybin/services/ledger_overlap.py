@@ -324,7 +324,7 @@ def probe_ledger_overlaps(
 
     One read of ``core.fct_transactions`` for every pair, returned in input
     order. A review queue probing each pair separately re-read the fact twice per
-    candidate, which is what made ``accounts links pending`` take seconds.
+    candidate, which is what made the account-links review take seconds.
     """
     if not pairs:
         return []

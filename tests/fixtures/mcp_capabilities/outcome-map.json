@@ -635,21 +635,9 @@
       "reviews"
     ],
     "cli_commands": [
+      "review list",
       "review",
-      "transactions review",
-      "transactions matches pending",
-      "transactions matches history",
-      "transactions categorize pending",
-      "transactions categorize auto review",
-      "accounts links pending",
-      "accounts links history",
-      "merchants links pending",
-      "merchants links history",
-      "investments securities links pending",
-      "investments securities links history",
-      "transactions categorize rules list-conflicts",
-      "investments matches pending",
-      "investments matches history"
+      "transactions categorize pending"
     ],
     "service_methods": [
       "moneybin.services.review_service.ReviewService.status",
@@ -675,13 +663,10 @@
       "reviews_decide"
     ],
     "cli_commands": [
-      "transactions matches set",
-      "transactions categorize auto accept",
-      "transactions categorize rules resolve"
+      "review decide"
     ],
     "service_methods": [
       "moneybin.services.review_decisions_service.ReviewDecisionsService.apply_ordinary",
-      "moneybin.services.auto_rule_service.AutoRuleService.accept",
       "moneybin.services.auto_rule_service.AutoRuleService.decide",
       "moneybin.services.categorization.conflicts.RuleConflictsService.decide"
     ],
@@ -715,9 +700,7 @@
       "identity_links_decide"
     ],
     "cli_commands": [
-      "accounts links set",
-      "merchants links set",
-      "investments securities links set"
+      "review decide"
     ],
     "service_methods": [
       "moneybin.services.review_decisions_service.ReviewDecisionsService.plan_identity",
@@ -777,9 +760,9 @@
       "taxonomy_set"
     ],
     "cli_commands": [
-      "categories mappings pending",
-      "categories mappings remove",
-      "categories mappings set"
+      "review list",
+      "review decide",
+      "categories mappings remove"
     ],
     "service_methods": [
       "moneybin.services.categorization.queries.CategorizationQueries.list_unmapped_source_terms",

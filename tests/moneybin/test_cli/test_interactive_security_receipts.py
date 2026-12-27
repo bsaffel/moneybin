@@ -89,7 +89,7 @@ def test_security_refresh_failure_counts_real_committed_accept(
             side_effect=["accept", "selected-decision"],
         ),
         patch(
-            "moneybin.services.security_links_service.restate_after_accept",
+            "moneybin.services.review_decisions_service.restate_after_accept",
             side_effect=error,
         ),
     ):
