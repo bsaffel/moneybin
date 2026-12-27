@@ -1491,6 +1491,10 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
     # Declaring only the slug masks the derivative and publishes the source.
     # `core` is no precedent for passing it through — `dim_accounts.account_name`
     # is CONSTRUCTED from institution + subtype + last4, never the raw file value.
+    # A PDF statement's key is derived from the account number it prints.
+    ("raw", "pdf_balances"): {
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+    },
     ("raw", "tabular_accounts"): {
         "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
         "account_name": DataClass.ACCOUNT_IDENTIFIER,
