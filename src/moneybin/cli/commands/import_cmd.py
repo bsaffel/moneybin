@@ -515,6 +515,7 @@ def import_files_command(
     files_list: list[dict[str, Any]] = []
     data: dict[str, Any] = {}
     retry_steps: list[str] = []
+    finished: FinishedImport | None = None
     # Declared out here, not in the batch branch, so the total-failure gate
     # after the try block can reach it. The single-file path also sets it, from
     # a synthesized one-file batch, when the file itself fails — that is what
@@ -573,7 +574,6 @@ def import_files_command(
 
                         attempt = ImportAttempt(db, file_paths[0])
                         refresh_error: str | None = None
-                        finished: FinishedImport | None = None
                         try:
                             file_type = detect_import_file_type(file_paths[0])
                             if file_type == "tabular":
@@ -640,8 +640,8 @@ def import_files_command(
                             # `failed_count: 1` would blame a file that was never
                             # read. Those stay with handle_cli_errors, which is
                             # also where anything unclassified still surfaces,
-                            # unless the import log blames the file (a corrupt
-                            # workbook raises its parser's own error class).
+                            # unless the import log says this file needs help: its
+                            # parser raised its own error class, or saving failed.
                             batch_result = _single_file_failure(
                                 file_paths[0], file_exc, logged
                             )
@@ -905,6 +905,10 @@ def import_files_command(
         )
         for r in batch_result.per_file:
             _echo_needs_help(r.path, r.diagnosis, r.choices)
+        if finished is not None:
+            from moneybin.config import get_settings
+
+            _echo_retried_needs_help(finished, get_settings().profile_inbox_dir)
         for question, steps in sign_questions:
             # Echoed raw so a long command stays on one copyable line.
             typer.echo("\n".join((question, *steps)))
@@ -1182,9 +1186,18 @@ def _retried_fields(finished: FinishedImport | None) -> dict[str, Any]:
     if finished is None or not finished.files:
         return {}
     return {
-        "retried_files": [f.wire_fields() for f in finished.files],
+        "retried_files": [
+            {**f.wire_fields(), **_diagnosis_fields(f.diagnosis, f.choices)}
+            for f in finished.files
+        ],
         "files_still_waiting": finished.still_waiting,
     }
+
+
+def _echo_retried_needs_help(finished: FinishedImport | None, inbox_root: Path) -> None:
+    """Print why each retried file needs help and its numbered choices."""
+    for f in finished.files if finished is not None else ():
+        _echo_needs_help(str(inbox_root / f.moved_to), f.diagnosis, f.choices)
 
 
 def _retry_steps(finished: FinishedImport | None, inbox_root: Path) -> list[str]:
@@ -1451,11 +1464,14 @@ def _single_file_success(
     """
     from moneybin.services.import_service import (
         BatchImportResult,
+        count_needs_help,
         imported_file_result,
     )
 
+    returned = imported_file_result(str(file_path), result)
+    count_needs_help(returned.path, returned.diagnosis)
     return BatchImportResult(
-        per_file=[imported_file_result(str(file_path), result)],
+        per_file=[returned],
         transforms_applied=refresh and result.core_tables_rebuilt,
         transforms_duration_seconds=result.transforms_duration_seconds,
         transforms_error=transforms_error,
@@ -1483,14 +1499,17 @@ def _single_file_failure(
     """
     from moneybin.services.import_service import (
         BatchImportResult,
+        count_needs_help,
         failed_file_result,
     )
 
     # The class name, never the message: a classified message is user-safe but
     # still names the path, and logs stay PII-free.
     logger.warning(f"Import failed for one file: {type(exc).__name__}")
+    failed = failed_file_result(str(file_path), exc, logged)
+    count_needs_help(failed.path, failed.diagnosis)
     return BatchImportResult(
-        per_file=[failed_file_result(str(file_path), exc, logged)],
+        per_file=[failed],
         transforms_applied=False,
         transforms_duration_seconds=None,
     )
@@ -2306,7 +2325,8 @@ def _complete_import_confirmation(
     from moneybin.services.import_diagnosis import diagnose
     from moneybin.services.import_service import (
         ImportService,
-        explain_needs_help,
+        count_needs_help,
+        needs_help_choices,
         outcome_fields,
         require_rows_imported,
     )
@@ -2678,9 +2698,9 @@ def _complete_import_confirmation(
     if bridge_result is not None:
         if bridge_result.outcome == "invalid":
             unread = outcome_fields("needs_help")
-            diagnosis, choices = explain_needs_help(
-                str(file_path), bridge_result.diagnosis or diagnose("unrecognized")
-            )
+            diagnosis = bridge_result.diagnosis or diagnose("unrecognized")
+            count_needs_help(str(file_path), diagnosis)
+            choices = needs_help_choices(str(file_path), diagnosis)
             data = {
                 **unread,
                 **_diagnosis_fields(diagnosis, choices),
@@ -2872,6 +2892,7 @@ def _complete_import_confirmation(
             ))
     rows.extend(_retried_rows(data))
     _confirm_receipt(title, rows)
+    _echo_retried_needs_help(finished, inbox.root)
     for step in retry_steps:
         typer.echo(step)  # raw, so a long command stays on one copyable line
     echo_accounts_created([

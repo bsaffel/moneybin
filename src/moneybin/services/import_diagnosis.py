@@ -32,6 +32,7 @@ ReasonCode = Literal[
     # Every file type
     "file_not_opened",
     "file_unreadable",
+    "password_protected",
     "date_format_mismatch",
     "rows_rejected",
     "transform_failed",
@@ -71,6 +72,10 @@ _REASONS: dict[ReasonCode, tuple[Stage | None, str]] = {
     ),
     "file_not_opened": ("text", "The file could not be opened"),
     "file_unreadable": ("text", "The file is damaged or not in the format it claims"),
+    "password_protected": (
+        "text",
+        "The file is protected by a password, so it could not be read",
+    ),
     "date_format_mismatch": (
         "dates",
         "Most dates do not match the date format this import used",
@@ -142,10 +147,13 @@ class ImportDiagnosis:
     def saved(self) -> str:
         """What the attempt left behind, as one sentence."""
         if self.reason == "balances_only":
-            return "The accounts and balances were saved."
+            if self.balances_found:
+                return "The accounts and balances were saved."
+            return "The accounts were saved."
         if self.reason == "load_failed":
             return "Some of it may have been saved; see 'moneybin import history'."
-        if self.reason == "rows_rejected":  # the accounts it names were saved
+        # The accounts the file names are saved before its rows are.
+        if self.reason in ("rows_rejected", "transform_failed"):
             return "No transactions were imported."
         return "Nothing was imported."
 
@@ -159,7 +167,9 @@ class ImportDiagnosis:
             "rows_not_placed": (None if self.rows_read is None else len(self.unplaced)),
             "balances_found": self.balances_found,
             "rows": [
-                {"page": row.page, "line": row.line, "cause": row.cause}
+                {"row": row.line, "cause": row.cause}
+                if row.page is None
+                else {"page": row.page, "line": row.line, "cause": row.cause}
                 for row in self.unplaced[:_MAX_ROWS_LISTED]
             ],
         }
@@ -199,7 +209,7 @@ def attached_diagnosis(exc: BaseException) -> ImportDiagnosis | None:
 class ImportChoice:
     """One thing the person can do next. MoneyBin never picks one."""
 
-    kind: Literal["download", "ai_help", "leave"]
+    kind: Literal["unlock", "download", "ai_help", "leave"]
     step: ImportStep
 
 
@@ -208,6 +218,17 @@ def choices_for(
 ) -> tuple[ImportChoice, ...]:
     """The choices that apply to this file, in the order to offer them."""
     choices: list[ImportChoice] = []
+    if diagnosis.reason == "password_protected":
+        choices.append(
+            ImportChoice(
+                "unlock",
+                ImportStep(
+                    "Open the file, save a copy without the password, then import "
+                    "the copy",
+                    ("import", "files", "UNLOCKED_FILE"),
+                ),
+            )
+        )
     if diagnosis.reason not in _NO_DOWNLOAD:
         if diagnosis.reason == "balances_only":
             text = (

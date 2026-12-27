@@ -26,6 +26,7 @@ from moneybin.cli.commands.import_cmd import app
 from moneybin.cli.utils import get_terminal_policy
 from moneybin.database import Database
 from moneybin.extractors.confidence import Confidence
+from moneybin.metrics.registry import IMPORT_NEEDS_HELP_TOTAL
 from moneybin.orchestration.refresh import RefreshResult
 from moneybin.services.account_resolution_types import (
     AccountCandidate,
@@ -5538,6 +5539,40 @@ class TestAnsweringOneFileRetriesTheRest:
         assert not [p for p in pending.pending_dir.rglob("*") if p.is_file()]
         archived = pending.root / "processed" / "2026-05"
         assert {p.name for p in archived.iterdir()} == {"a.pdf", "b.pdf", "c.pdf"}
+
+    @pytest.mark.integration
+    @pytest.mark.parametrize("output", ["text", "json"])
+    @pytest.mark.parametrize(
+        "answer", [("files", "--confirm"), ("confirm", "--accept")], ids=lambda a: a[0]
+    )
+    def test_a_retry_that_needs_help_is_explained(
+        self,
+        pending: InboxService,
+        refresh_runs: MagicMock,
+        answer: tuple[str, ...],
+        output: str,
+    ) -> None:
+        Path(self._file(pending, "b")).write_bytes(b"%PDF-1.4\nnot a pdf body\n")
+        count = IMPORT_NEEDS_HELP_TOTAL.labels(
+            file_type="pdf", reason="file_unreadable"
+        )
+        before = count._value.get()  # pyright: ignore[reportPrivateUsage]  # no public read
+        command, *flags = answer
+
+        result = runner.invoke(
+            app, [command, self._file(pending, "a"), *flags, "--output", output]
+        )
+
+        moved = pending.root / "failed" / "2026-05" / "b.pdf"
+        assert moved.exists()
+        assert count._value.get() == before + 1  # pyright: ignore[reportPrivateUsage]  # no public read
+        if output == "text":
+            assert f"{moved}: needs help" in result.stdout.splitlines()
+            return
+        failed, loaded = json.loads(result.stdout)["data"]["retried_files"]
+        assert failed["diagnosis"]["reason"] == "file_unreadable"
+        assert [c["kind"] for c in failed["choices"]] == ["download", "leave"]
+        assert "diagnosis" not in loaded
 
     @pytest.mark.integration
     def test_a_stopped_run_names_the_command_that_finishes_it(

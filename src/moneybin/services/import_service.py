@@ -47,8 +47,12 @@ if TYPE_CHECKING:
 from moneybin import error_codes
 from moneybin.database import (
     Database,
+    DatabaseCryptoError,
     DatabaseKeyError,
+    DatabaseLockError,
     DatabaseNotInitializedError,
+    DatabaseUpgradeRequiredError,
+    SchemaDriftError,
     get_database,
 )
 from moneybin.errors import UserError, classify_user_error, exception_origin
@@ -149,6 +153,7 @@ from moneybin.services.import_diagnosis import (
     BRIDGE_ELIGIBLE_REASONS,
     ImportChoice,
     ImportDiagnosis,
+    ReasonCode,
     attach_diagnosis,
     attached_diagnosis,
     choices_for,
@@ -802,18 +807,28 @@ class BatchImportResult:
         return len(self.per_file)
 
 
+_DATABASE_ERRORS = (
+    duckdb.Error,
+    DatabaseCryptoError,
+    DatabaseKeyError,
+    DatabaseLockError,
+    DatabaseNotInitializedError,
+    DatabaseUpgradeRequiredError,
+    SchemaDriftError,
+)
+
+
 def _pdf_diagnosis(doc: "PdfDocument", decision: "RouteDecision") -> ImportDiagnosis:
     """The diagnosis of a statement routing could not load."""
     from moneybin.extractors.pdf.metadata import capture_metadata
 
-    # Many decisions stop before metadata capture, so look for balances again.
-    balances_found = any(
-        metadata.is_complete_for_reconciliation()
-        for metadata in (
-            decision.metadata,
-            capture_metadata("\n".join(doc.text_lines)),
-        )
-    )
+    balances_found = decision.metadata.is_complete_for_reconciliation()
+    # Many decisions stop before metadata capture, so look for balances again;
+    # "metadata_incomplete" means the capture ran and missed one.
+    if not balances_found and decision.reason != "metadata_incomplete":
+        balances_found = capture_metadata(
+            "\n".join(doc.text_lines)
+        ).is_complete_for_reconciliation()
     return diagnose(
         decision.reason,
         unplaced=decision.unplaced,
@@ -822,7 +837,9 @@ def _pdf_diagnosis(doc: "PdfDocument", decision: "RouteDecision") -> ImportDiagn
     )
 
 
-def _unreadable_error(exc: Exception) -> Exception:
+def _unreadable_error(
+    exc: Exception, reason: ReasonCode = "file_unreadable"
+) -> Exception:
     """``exc``, diagnosed; reworded when a surface would print its message.
 
     A parser's own ``ValueError`` can quote a cell, and ``classify_user_error``
@@ -832,13 +849,16 @@ def _unreadable_error(exc: Exception) -> Exception:
 
     if attached_diagnosis(exc) is not None:
         return exc
+    if isinstance(exc, UserError):  # a refusal, which says why
+        attach_diagnosis(exc, diagnose("import_refused"))
+        return exc
     if isinstance(exc, NoDataError):  # an empty CSV
         attach_diagnosis(exc, diagnose("no_rows", rows_read=0))
         return exc
     error: Exception = exc
     if isinstance(exc, (ValueError, LookupError, InvalidOperation)):
         error = ValueError(f"Could not read this file: {type(exc).__name__}")
-    attach_diagnosis(error, diagnose("file_unreadable"))
+    attach_diagnosis(error, diagnose(reason))
     return error
 
 
@@ -855,9 +875,7 @@ def _tabular_diagnosis(result: "TransformResult", rows_read: int) -> ImportDiagn
         )
         for r in result.rejection_details
     )
-    return diagnose(
-        "rows_rejected" if rows else "no_rows", unplaced=rows, rows_read=rows_read
-    )
+    return diagnose("rows_rejected", unplaced=rows, rows_read=rows_read)
 
 
 def _file_type_label(path: Path) -> str:
@@ -876,15 +894,27 @@ def _file_type_label(path: Path) -> str:
     return file_type_from_extension(path) if kind == "tabular" else kind
 
 
-def explain_needs_help(
-    path: str, diagnosis: ImportDiagnosis
-) -> tuple[ImportDiagnosis, tuple[ImportChoice, ...]]:
-    """Count one ``needs_help`` result; return its diagnosis and choices."""
+def needs_help_choices(
+    path: str, diagnosis: ImportDiagnosis | None
+) -> tuple[ImportChoice, ...]:
+    """The choices for the file at ``path``; none without a diagnosis."""
+    if diagnosis is None:
+        return ()
+    return choices_for(diagnosis, path, _file_type_label(Path(path)))
+
+
+def count_needs_help(path: str, diagnosis: ImportDiagnosis | None) -> None:
+    """Count one file's final result; a result without a diagnosis is not counted.
+
+    Call it once per file, where its result is settled: a surface can build more
+    than one ``PerFileResult`` on the way there.
+    """
     from moneybin.metrics.registry import IMPORT_NEEDS_HELP_TOTAL
 
-    file_type = _file_type_label(Path(path))
-    IMPORT_NEEDS_HELP_TOTAL.labels(file_type=file_type, reason=diagnosis.reason).inc()
-    return diagnosis, choices_for(diagnosis, path, file_type)
+    if diagnosis is not None:
+        IMPORT_NEEDS_HELP_TOTAL.labels(
+            file_type=_file_type_label(Path(path)), reason=diagnosis.reason
+        ).inc()
 
 
 def _pdf_statement_balances(
@@ -2185,12 +2215,9 @@ def imported_file_result(path: str, result: ImportResult) -> PerFileResult:
     outcome: ResultOutcome = result.outcome or "needs_help"
     succeeded = outcome in SUCCESS_OUTCOMES
     error_code = error = hint = None
-    diagnosis: ImportDiagnosis | None = None
-    choices: tuple[ImportChoice, ...] = ()
     if not succeeded:
         error_code, error, hint = no_rows_reason(result)
-    if outcome == "needs_help":
-        diagnosis, choices = explain_needs_help(path, _no_rows_diagnosis(result))
+    diagnosis = _no_rows_diagnosis(result) if outcome == "needs_help" else None
     return PerFileResult(
         path=path,
         status=result.file_status if succeeded else "failed",
@@ -2208,7 +2235,7 @@ def imported_file_result(path: str, result: ImportResult) -> PerFileResult:
         row_count=result.row_count,
         row_kind=row_kind_for(outcome),
         diagnosis=diagnosis,
-        choices=choices,
+        choices=needs_help_choices(path, diagnosis),
     )
 
 
@@ -2244,12 +2271,11 @@ def failed_file_result(
     """The per-file row for an import that raised; ``logged`` wins when present."""
     error, error_code, hint, details = per_file_failure(exc)
     outcome, row_count = logged or (failed_outcome(failure_code(exc)), 0)
-    diagnosis: ImportDiagnosis | None = None
-    choices: tuple[ImportChoice, ...] = ()
-    if outcome == "needs_help":
-        diagnosis, choices = explain_needs_help(
-            path, _failure_diagnosis(exc, logged=logged is not None)
-        )
+    diagnosis = (
+        _failure_diagnosis(exc, logged=logged is not None)
+        if outcome == "needs_help"
+        else None
+    )
     return PerFileResult(
         path=path,
         status="failed",
@@ -2262,7 +2288,7 @@ def failed_file_result(
         row_count=row_count,
         row_kind=row_kind_for(outcome),
         diagnosis=diagnosis,
-        choices=choices,
+        choices=needs_help_choices(path, diagnosis),
     )
 
 
@@ -2271,11 +2297,8 @@ def confirmation_file_result(
 ) -> PerFileResult:
     """The per-file row for a file that stopped to ask."""
     diagnosis: ImportDiagnosis | None = None
-    choices: tuple[ImportChoice, ...] = ()
     if isinstance(exc.outcome.proposed, AIAssistanceRequired):
-        diagnosis, choices = explain_needs_help(
-            path, exc.outcome.proposed.diagnosis or diagnose("unrecognized")
-        )
+        diagnosis = exc.outcome.proposed.diagnosis or diagnose("unrecognized")
     return PerFileResult(
         path=path,
         status="confirmation_required",
@@ -2284,7 +2307,7 @@ def confirmation_file_result(
         confirmation_payload=confirmation_payload_dict(exc.outcome),
         outcome=stop_outcome(exc.outcome),
         diagnosis=diagnosis,
-        choices=choices,
+        choices=needs_help_choices(path, diagnosis),
     )
 
 
@@ -4238,13 +4261,19 @@ class ImportService:
         if prepared.load is None:
             raise RuntimeError("a prepared import has neither a plan nor a question")
         # Loaded on the connection that planned it, so the plan cannot be stale.
-        return self._load_tabular_plan(
-            prepared.load,
-            resolver,
-            started=started,
-            in_outer_txn=in_outer_txn,
-            observations=observations,
-        )
+        try:
+            return self._load_tabular_plan(
+                prepared.load,
+                resolver,
+                started=started,
+                in_outer_txn=in_outer_txn,
+                observations=observations,
+            )
+        except Exception as exc:
+            # Accounts are saved ahead of the log row, so its absence proves nothing.
+            if attached_diagnosis(exc) is None:
+                attach_diagnosis(exc, diagnose("load_failed"))
+            raise
 
     def _plan_tabular(
         self,
@@ -6429,7 +6458,7 @@ class ImportService:
             observations: Where this import records its metrics.
             disclosure_consent: An adapter-verified consent; agent actors only.
         """
-        from moneybin.extractors.pdf.extractor import PDFExtractor
+        from moneybin.extractors.pdf.extractor import PDFExtractor, needs_password
         from moneybin.extractors.pdf.routing import route_pdf_import
         from moneybin.extractors.pdf.seed_store import write_pdf_seed
         from moneybin.metrics.registry import PDF_IMPORT_TOTAL, PDF_SEED_ROWS_TOTAL
@@ -6463,7 +6492,6 @@ class ImportService:
             return repeat
         try:
             doc = PDFExtractor().extract(canonical, source_bytes=immutable_source_bytes)
-            decision = route_pdf_import(doc, self._db)
         except Exception as exc:
             observations.counter(
                 PDF_IMPORT_TOTAL,
@@ -6473,10 +6501,35 @@ class ImportService:
             self._log_unreadable_file(
                 canonical, source_type="pdf", file_sha256=file_sha256
             )
-            error = _unreadable_error(exc)
+            error = _unreadable_error(
+                exc, "password_protected" if needs_password(exc) else "file_unreadable"
+            )
             if error is exc:
                 raise
             raise error from exc
+        # Routing also reads saved layouts, and a database error is not a failed file.
+        try:
+            decision = route_pdf_import(doc, self._db)
+        except Exception as exc:
+            observations.counter(
+                PDF_IMPORT_TOTAL,
+                labels={"outcome": "failed", "rung": "deterministic"},
+                disposition="rollback",
+            )
+            if isinstance(exc, _DATABASE_ERRORS):
+                raise
+            self._log_unreadable_file(
+                canonical, source_type="pdf", file_sha256=file_sha256
+            )
+            unfinished: Exception = exc
+            if isinstance(exc, ValueError):  # printed as is, and it can quote a row
+                unfinished = ValueError(
+                    f"Could not finish reading this PDF: {type(exc).__name__}"
+                )
+            attach_diagnosis(unfinished, diagnose("unrecognized"))
+            if unfinished is exc:
+                raise
+            raise unfinished from exc
 
         # Scanned / image-only PDF: no selectable text layer. Nothing for the
         # deterministic rung to structure, nothing to seed, and the text bridge
@@ -7527,7 +7580,13 @@ class ImportService:
         they keep their stage and durable import outcome for the CLI's nonzero
         exit.
         """
-        refresh_result = _refresh(self._db)
+        try:
+            refresh_result = _refresh(self._db)
+        except Exception as exc:
+            # The file is saved: a result that needs help keeps its own reason.
+            if result.outcome == "needs_help":
+                attach_diagnosis(exc, _no_rows_diagnosis(result))
+            raise
         # Ahead of the fail-loud raise: the reconciliation runs in the match
         # step and commits there, so a transform apply that dies afterwards
         # leaves the reversal on disk.
@@ -7689,6 +7748,8 @@ class ImportService:
                 logger.warning(f"Import failed for {path}: {type(e).__name__}")
                 per_file.append(failed_file_result(str(path), e, attempt.logged()))
 
+        for r in per_file:
+            count_needs_help(r.path, r.diagnosis)
         stamp_files_waiting([r.confirmation_payload for r in per_file])
         applied = False
         duration_seconds: float | None = None

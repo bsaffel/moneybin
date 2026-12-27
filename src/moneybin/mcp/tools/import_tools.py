@@ -536,6 +536,7 @@ def _import_batch(
         ImportAttempt,
         ImportService,
         confirmation_file_result,
+        count_needs_help,
         failed_file_result,
         imported_file_result,
         outcome_error,
@@ -703,6 +704,8 @@ def _import_batch(
                     outcome=landed.outcome,
                     row_count=landed.row_count,
                     row_kind=landed.row_kind,
+                    diagnosis=landed.diagnosis,
+                    choices=landed.choices,
                 )
             # Log the class name, never the message: a classified message is
             # user-safe but still names the path, and logs stay PII-free.
@@ -726,6 +729,7 @@ def _import_batch(
                 transfers_retired=transfers_retired,
                 refresh_steps=refresh_steps,
             )
+        count_needs_help(file_path, batch.per_file[0].diagnosis)
     else:
         with get_database(read_only=False) as db:
             batch = ImportService(db).import_files(

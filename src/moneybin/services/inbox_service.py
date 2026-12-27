@@ -44,6 +44,7 @@ from moneybin.repositories.account_names_repo import AccountNamesRepo
 from moneybin.repositories.import_log_repo import ImportOutcome
 from moneybin.repositories.pdf_formats_repo import PdfFormatsRepo
 from moneybin.services.import_confirmation import ConfirmationRequired
+from moneybin.services.import_diagnosis import ImportChoice, ImportDiagnosis
 from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import (
     SUCCESS_OUTCOMES,
@@ -57,8 +58,12 @@ from moneybin.services.import_service import (
     PDFNoTablesError,
     ResultOutcome,
     channel_honors_new_account,
+    count_needs_help,
+    failed_file_result,
     failed_outcome,
     honors_new_account,
+    imported_file_result,
+    needs_help_choices,
     no_rows_reason,
     per_file_failure,
     rekey_bare_proposals_for_path,
@@ -200,6 +205,9 @@ class RetriedFile:
     accounts_created: tuple[CreatedAccount, ...] = ()
     sign_correction_suggested: bool = False
     sign_override_replayed: bool = False
+    diagnosis: ImportDiagnosis | None = None
+    """Why the file needs help. Not in ``wire_fields``: only the CLI shows it."""
+    choices: tuple[ImportChoice, ...] = ()
 
     def wire_fields(self) -> dict[str, object]:
         """This file's row on every surface; a key with nothing to say is omitted."""
@@ -730,6 +738,7 @@ class InboxService:
         year_month = self._bucket_month(src)
         attempt = ImportAttempt(self._db, src)
         filed = InboxSyncResult()
+        diagnosis: ImportDiagnosis | None = None
         try:
             loaded = importer.import_file(
                 src,
@@ -744,9 +753,9 @@ class InboxService:
         except Exception as e:  # surfaced as a structured failure entry
             if _stops_the_run(e, src):
                 raise  # not this file's fault: leave it waiting
-            self._handle_failure(
-                src, src.name, e, year_month, filed, logged=attempt.logged()
-            )
+            logged = attempt.logged()
+            diagnosis = failed_file_result(str(src), e, logged).diagnosis
+            self._handle_failure(src, src.name, e, year_month, filed, logged=logged)
         else:
             finished.needs_refresh |= loaded.needs_refresh
             # An outcome the importer did not set is never reported as success.
@@ -765,12 +774,18 @@ class InboxService:
                     sign_correction_suggested=loaded.sign_correction_suggested,
                     sign_override_replayed=loaded.sign_override_replayed,
                 )
+            diagnosis = imported_file_result(str(src), loaded).diagnosis
             self._handle_no_rows(src, src.name, loaded, outcome, year_month, filed)
         entry = (filed.pending or filed.failed)[0]
+        moved_to = str(entry.get("moved_to", src.relative_to(self.root)))
+        now_at = str(self.root / moved_to)
+        count_needs_help(now_at, diagnosis)
         return RetriedFile(
             filename=src.name,
             status="confirmation_required" if filed.pending else "failed",
-            moved_to=str(entry.get("moved_to", src.relative_to(self.root))),
+            moved_to=moved_to,
+            diagnosis=diagnosis,
+            choices=needs_help_choices(now_at, diagnosis),
             outcome=cast(ResultOutcome, entry["outcome"]),
             sidecar=cast("str | None", entry.get("sidecar")),
             reason=cast("str | None", entry.get("reason")),
