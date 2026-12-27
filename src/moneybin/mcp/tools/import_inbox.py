@@ -95,7 +95,14 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
     # the surface has to name what it created. Same helper as import_files —
     # unattended drain is where an unannounced account is least likely to be
     # noticed, not where a weaker hint is acceptable.
-    from moneybin.mcp.tools.import_tools import accounts_created_action
+    from moneybin.mcp.tools.import_tools import (
+        _sign_confirm_actions,  # pyright: ignore[reportPrivateUsage]  # one sign rendering per surface
+        accounts_created_action,
+    )
+    from moneybin.services.import_confirmation import (
+        files_waiting_sentence,
+        group_sign_questions,
+    )
 
     if minted_action := accounts_created_action(
         _minted_count([*sync_result.processed, *sync_result.failed])
@@ -138,7 +145,9 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
     # Mapping confirmations only — account_confirmation entries are handled
     # above and take --accept plus --account-binding (not a --mapping override).
     mapping_pending = [
-        p for p in sync_result.pending if p.get("reason") != "account_confirmation"
+        p
+        for p in sync_result.pending
+        if p.get("reason") not in ("account_confirmation", "sign_convention")
     ]
     if mapping_pending:
         # Tier-aware action: --accept is only meaningful when at least one
@@ -163,6 +172,27 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
                 "detection; --accept would be rejected). See the .pending.yml "
                 "sidecars for the detector proposal and recovery hints",
             )
+    # A sign question is never offered --accept: it would flip signs unsaid.
+    sign_actions: list[str] = []
+    for group in group_sign_questions(sync_result.pending):
+        entry = sync_result.pending[group[0]]
+        moved_to = str(entry.get("moved_to") or f"inbox/{entry['filename']}")
+        lead = (
+            f"{files_waiting_sentence(len(group))} {moved_to} needs a person to "
+            "decide its sign convention."
+        ).strip()
+        prior = entry.get("sign_prior_convention")
+        proposed = entry.get("sign_convention")
+        sign_actions.extend(
+            _sign_confirm_actions(
+                str(service.root / moved_to),
+                lead,
+                channel=str(entry.get("channel")),
+                proposed_sign=proposed if isinstance(proposed, str) else None,
+                prior_sign=prior if isinstance(prior, str) else None,
+            )
+        )
+    actions[:0] = sign_actions
     if sync_result.failed:
         actions.insert(
             0,

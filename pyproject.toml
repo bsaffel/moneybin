@@ -10,7 +10,8 @@ build-backend = "setuptools.build_meta"
 name = "moneybin-finance"
 version = "0.1.0"
 description = "Local-first, AI-native personal finance data platform built on DuckDB, SQLMesh, and MCP."
-readme = "README.md"
+# The repository README links to files by relative path, which breaks on PyPI.
+readme = "packaging/pypi/README.md"
 license = "AGPL-3.0-or-later"
 license-files = ["LICENSE"]
 authors = [{ name = "Brandon Saffel", email = "brandon@prestidigital.co" }]

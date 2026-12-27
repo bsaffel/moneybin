@@ -46,6 +46,7 @@ from moneybin.cli.utils import (
     generated_cli_command,
     get_terminal_policy,
     handle_cli_errors,
+    terminal_safe_line,
     warn_refresh_steps,
     warn_transfers_retired,
 )
@@ -947,10 +948,17 @@ def import_files_command(
         classification = classify(ImportConfirmationPayload)
         batch_sensitivity = classification.sensitivity
         classes_returned = classification.classes_returned
+    # A single file that stops to ask never reaches here; this is the batch.
+    sign_questions = _batch_sign_questions(
+        files_list, ImportRequest(force=force, confirm=confirm)
+    )
     envelope = build_envelope(
         data=data,
         sensitivity=batch_sensitivity,
-        actions=refresh_investment_hints(refresh_steps),
+        actions=[
+            *(line for q, commands in sign_questions for line in (q, *commands)),
+            *refresh_investment_hints(refresh_steps),
+        ],
         recovery_actions=refresh_step_actions(
             refresh_steps, apply_failed=bool(data.get("transforms_error"))
         )
@@ -978,6 +986,9 @@ def import_files_command(
             finite_read=False,
             receipt=True,
         )
+        for question, commands in sign_questions:
+            # Echoed raw so a long command stays on one copyable line.
+            typer.echo("\n".join((question, *commands)))
         for file_result in files_list:
             # Account display names are user supplied and stay off the logger
             # path.  The compact receipt identifies the file; this direct
@@ -1147,6 +1158,38 @@ _FORCE_HINT = "Pass --force to load the file again"
 # The longest label a successful receipt prints, so a receipt that omits the row
 # still lines up with one that has it.
 _RECEIPT_LABEL_WIDTH = len("Derived data")
+
+
+def _batch_sign_questions(
+    files_list: Sequence[Mapping[str, Any]], request: ImportRequest
+) -> list[tuple[str, list[str]]]:
+    """``(question, commands)`` once per distinct sign question in a batch."""
+    from moneybin.services.import_confirmation import (
+        files_waiting_sentence,
+        group_sign_questions,
+    )
+
+    questions: list[tuple[str, list[str]]] = []
+    payloads = [f.get("confirmation_payload") for f in files_list]
+    for group in group_sign_questions(payloads):
+        path = str(files_list[group[0]]["path"])
+        payload = cast("dict[str, Any]", payloads[group[0]])
+        count = files_waiting_sentence(len(group))
+        # Echoed without a renderer, so the filename is sanitized here.
+        question = f"{count} {terminal_safe_line(path)} needs a sign decision.".strip()
+        commands = (
+            _sign_recovery_commands(
+                path,
+                request,
+                channel=str(payload.get("channel")),
+                proposed_sign=payload.get("sign_convention"),
+                prior_sign=payload.get("sign_prior_convention"),
+            )
+            if path.isprintable()
+            else []
+        )
+        questions.append((question, commands))
+    return questions
 
 
 def _batch_receipt(data: Mapping[str, Any]) -> object:
@@ -1664,6 +1707,8 @@ def _sign_recovery_commands(
     both conventions and what each does.
     """
     if channel == "tabular":
+        # `import confirm` is a usage error without --accept or --mapping.
+        request = replace(request, confirm=request.confirm or not request.overrides)
         approve = replace(request, human_sign_confirmation=True, sign=None)
         approve_command = generated_cli_command(
             *approve.confirm_command_args(file_path_str)

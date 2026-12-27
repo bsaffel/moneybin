@@ -184,13 +184,18 @@ the files once, tests them, and drafts a GitHub Release; a maintainer publishes
 the draft. Rung 1 stays **in progress** until the first release is published and
 the tap carries its formula.
 
-**Release artifacts and install channels** (2026-12-26). The `moneybin`
-name on PyPI belongs to an unrelated party, and users are not expected to
-install with pip. PyPI carries the wheel and source distribution as `moneybin-finance`. Each GitHub release holds the wheel, the sdist, a hash-locked
-dependency list, the Homebrew formula, the `.mcpb` bundle, `SHA256SUMS`, and a
-build provenance attestation. The distribution keeps its `moneybin-finance`
-name, so a local install can't be confused with the PyPI placeholder.
-Dependencies still download from PyPI, each pinned by hash.
+**GitHub Releases is the main channel** (2026-12-26). Homebrew and
+the `.mcpb` bundle come from it. Each release holds the wheel, the sdist, a
+hash-locked dependency list, the Homebrew formula, the `.mcpb` bundle,
+`SHA256SUMS`, and a build provenance attestation. Dependencies download from
+PyPI, each pinned by hash.
+
+**PyPI is an extra channel, named `moneybin-finance`** (2026-12-26). The
+`moneybin` name there belongs to an unrelated party. Publishing the GitHub
+Release starts `post-release.yml`, which installs the public files, then
+uploads the same wheel and sdist through Trusted Publishing. PyPI never accepts
+a version twice, so the upload comes last. If the `moneybin` name becomes
+available, moving to it is a separate decision.
 
 **The formula installs prebuilt dependency wheels from a self-hosted tap.**
 
