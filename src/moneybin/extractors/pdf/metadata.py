@@ -10,6 +10,9 @@ Anchor shape
 patterns.  The first pattern whose first capture group matches wins; None if no
 pattern matches. All fields are single-group anchors.
 
+Balance anchors only locate the amount. Its sign is read from the text around the
+capture, so neither the default nor a saved anchor has to spell out sign markers.
+
 period_start / period_end use independent patterns rather than a shared
 "Statement Period: <start> - <end>" two-group anchor.  This keeps the anchor
 dict shape uniform (each value is list[str] of single-capture patterns) at the
@@ -28,9 +31,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
+from typing import Literal
 
 import regex as _re
+
+#: How a statement encodes amounts; the same values as ``Recipe.sign_convention``.
+SignConvention = Literal[
+    "negative_is_expense", "negative_is_income", "split_debit_credit"
+]
 
 # Same timeout shape as recipe._PATTERN_TIMEOUT_SEC; defined independently
 # so this module has no import-time dependency on recipe.py.
@@ -106,6 +115,46 @@ DEFAULT_ANCHORS: dict[str, list[str]] = {
     ],
 }
 
+# Signs printed around a balance. These patterns are bounded, so they need no
+# timeout; only anchors, which a recipe can supply, do.
+_GAP = r"[^\S\n]"
+_DASH = r"[-\u2010-\u2015\u2212]"
+_SIGN_WORD = r"(?i:CR|DR|OD|DB|Credit|Debit|Overdrawn)"
+_NUMBER = _re.compile(r"\d[\d,]*(?:\.\d+)?|\.\d+")
+_LEADING_SIGN = (
+    rf"\({_SIGN_WORD}\)|{_DASH}|[(+<±]|\*(?!{_GAP})"
+    rf"|(?<!\w){_SIGN_WORD}(?![A-Za-z])"
+)
+_SIGN = _re.compile(_LEADING_SIGN)
+# "$", "US$" or "USD"; a hyphenated label such as "PREV-BAL" is not a currency.
+_CURRENCY = rf"(?:(?<![A-Za-z])[A-Z]{{1,3}})?\p{{Sc}}|(?<!\w{_DASH}?)[A-Z]{{3}}(?!\w)"
+_LEADING_SIGNS = _re.compile(
+    rf"(?<!\d)(?:(?:{_LEADING_SIGN}|\p{{Sc}}){_GAP}*+){{1,8}}"
+    rf"(?=(?:[A-Z]{{1,3}}\p{{Sc}}?{_GAP}*+)?\.?\d)"
+)
+_SIGNS_BEFORE = _re.compile(
+    rf"(?:(?:{_LEADING_SIGN}){_GAP}*+){{0,8}}"
+    rf"(?:(?:{_CURRENCY}){_GAP}*+)?"
+    rf"(?:(?:{_LEADING_SIGN}){_GAP}*+){{0,8}}\Z"
+)
+# A sign, or a currency that isn't the start of the next column's amount.
+_SIGN_AFTER = _re.compile(
+    rf"(?P<sign>{_DASH})(?=[\s)]|\Z)"
+    rf"|{_GAP}*+(?:(?P<sign>\)|(?i:CR|DR)(?!\w))"
+    rf"|\p{{Sc}}(?!{_GAP}*+(?:{_DASH}|\()?{_GAP}*+\.?\d)"
+    rf"|[A-Z]{{3}}(?=[\s)]|{_DASH}(?:\s|\Z)|\Z))"
+)
+# Anything else joined to the amount, or a sign standing alone after it. A
+# footnote mark, or a word or dash that leads into other text ("Credit Limit",
+# "-$10.00"), is ordinary.
+_UNRECOGNISED_AFTER = _re.compile(
+    rf"[^\s.,;:|'\"†‡§¹²³]"
+    rf"|{_GAP}*+(?:\({_SIGN_WORD}\)|(?i:OD|DB)(?!\w)"
+    rf"|(?i:Credit|Debit|Overdrawn)"
+    rf"(?={_GAP}{{2}}|{_GAP}*+(?:\Z|[.,;)]|\p{{Sc}}?\.?\d))"
+    rf"|(?:{_DASH}|[*+<>±])+(?={_GAP}{{2}}|{_GAP}*+\Z))"
+)
+
 
 @dataclass(frozen=True)
 class StatementMetadata:
@@ -131,6 +180,7 @@ class StatementMetadata:
 def capture_metadata(
     document_text: str,
     anchors: dict[str, list[str]] | None = None,
+    sign_convention: SignConvention | None = None,
 ) -> StatementMetadata:
     """Scan *document_text* for statement-level fields using labelled-anchor regexes.
 
@@ -139,14 +189,22 @@ def capture_metadata(
         anchors: Override the default anchor dict.  Each key is a field name;
             each value is an ordered list of single-capture-group patterns.
             The first match wins; None when no pattern matches.
+        sign_convention: How the statement encodes amounts, which decides what
+            CR and DR mean on a balance. Without it, a balance so marked is None.
 
     Returns:
         ``StatementMetadata`` with None for any field that could not be captured.
     """
     resolved = anchors if anchors is not None else DEFAULT_ANCHORS
     raw: dict[str, str | None] = {}
+    balances: dict[str, Decimal | None] = {}
     account_id_pattern: str | None = None
     for field_name, patterns in resolved.items():
+        if field_name in ("opening_balance", "closing_balance"):
+            balances[field_name] = _capture_balance(
+                document_text, patterns, sign_convention
+            )
+            continue
         raw[field_name], matched_pattern = _first_match_with_pattern(
             document_text, patterns
         )
@@ -159,8 +217,8 @@ def capture_metadata(
         account_id=account_id,
         period_start=_parse_date(raw.get("period_start")),
         period_end=_parse_date(raw.get("period_end")),
-        opening_balance=_parse_decimal(raw.get("opening_balance")),
-        closing_balance=_parse_decimal(raw.get("closing_balance")),
+        opening_balance=balances.get("opening_balance"),
+        closing_balance=balances.get("closing_balance"),
         account_label=raw.get("account_label"),
         account_type=raw.get("account_type"),
         product_name=raw.get("product_name"),
@@ -216,15 +274,127 @@ def _parse_date(raw: str | None) -> date | None:
     return None
 
 
-def _parse_decimal(raw: str | None) -> Decimal | None:
-    """Strip $ and , then parse as Decimal; return None on failure or None input."""
-    if raw is None:
+def _capture_balance(
+    text: str, patterns: list[str], sign_convention: SignConvention | None
+) -> Decimal | None:
+    """Return the balance, with its printed sign, from the first matching pattern.
+
+    A match whose sign can't be read returns None instead of trying the next
+    pattern, which could find a different amount.
+    """
+    # Anchors expect the amount right after the label, so one like "-$25.00" is
+    # findable only in the copy; the original is searched for anchors that spell
+    # out the sign themselves. The earliest of the two matches wins.
+    unsigned, origins = _drop_leading_signs(text)
+    for pattern in patterns:
+        spans: list[tuple[int, int, int]] = []
+        try:
+            m = _re.search(pattern, text, _re.MULTILINE, timeout=_TIMEOUT_SEC)
+            if m is not None:
+                spans.append((m.start(), *m.span(1)))
+            m = _re.search(pattern, unsigned, _re.MULTILINE, timeout=_TIMEOUT_SEC)
+            if m is not None:
+                start, end = m.span(1)
+                # An empty or unmatched group holds no amount to map back.
+                last = origins[end - 1] + 1 if end > start else origins[start]
+                spans.append((origins[m.start()], origins[start], last))
+        except (TimeoutError, _re.error, IndexError):
+            continue
+        if spans:
+            _, start, end = min(spans)
+            return _read_balance(text, start, end, sign_convention)
+    return None
+
+
+def _drop_leading_signs(text: str) -> tuple[str, list[int]]:
+    """Copy *text* without the signs and spacing printed before amounts.
+
+    A currency symbol stays, directly before its amount ("$ (25.00" → "$25.00").
+    Also returns the original index of each character in the copy, plus one for
+    the end of the text.
+    """
+    kept: list[str] = []
+    origins: list[int] = []
+    position = 0
+    for run in _LEADING_SIGNS.finditer(text):
+        start, end = run.span()
+        kept.append(text[position:start])
+        origins.extend(range(position, start))
+        if text[start - 1 : start].isalpha():
+            # Keep a label and its amount apart ("Balance-$25.00").
+            kept.append(" ")
+            origins.append(start)
+        for index in range(end - 1, start - 1, -1):
+            if _re.match(r"\p{Sc}", text[index]):
+                kept.append(text[index])
+                origins.append(index)
+                break
+        position = end
+    kept.append(text[position:])
+    origins.extend(range(position, len(text) + 1))
+    return "".join(kept), origins
+
+
+def _read_balance(
+    text: str, start: int, end: int, sign_convention: SignConvention | None
+) -> Decimal | None:
+    """Read the one amount in ``text[start:end]`` with the signs printed around it."""
+    numbers = list(_NUMBER.finditer(text, start, end))
+    if len(numbers) != 1:
         return None
-    cleaned = raw.replace("$", "").replace(",", "")
-    try:
-        return Decimal(cleaned)
-    except InvalidOperation:
+    number = numbers[0]
+    line_start = text.rfind("\n", 0, number.start()) + 1
+    line_end = text.find("\n", number.end())
+    before = text[line_start : number.start()]
+    after = text[number.end() : line_end if line_end != -1 else len(text)]
+    if _re.search(r"\d[.,]?\Z", before) or _re.match(r"[.,]?\d", after):
+        return None  # The capture cut the printed amount short.
+
+    leading, trailing = _leading_signs(before), _trailing_signs(after)
+    if leading is None or trailing is None:
         return None
+    value = Decimal(number.group().replace(",", ""))
+    match [*leading, *trailing]:
+        case []:
+            return value
+        case ["(", ")"]:
+            return -value
+        case [sign] if _re.fullmatch(_DASH, sign):
+            return -value
+        case ["CR" | "DR" as sign] if sign_convention is not None:
+            credit_is_negative = sign_convention == "negative_is_income"
+            return -value if (sign == "CR") == credit_is_negative else value
+        case _:
+            return None
+
+
+def _leading_signs(before: str) -> list[str] | None:
+    """Return the signs that end *before*, or None if one may not be the amount's."""
+    run = _SIGNS_BEFORE.search(before)
+    if run is None:
+        return []
+    signs = [sign.group().upper() for sign in _SIGN.finditer(before, run.start())]
+    label = before[: run.start()]
+    if _re.search(rf"{_DASH}{_GAP}", run.group()):
+        return None  # "- $25.00": as easily a separator.
+    if _re.match(_DASH, run.group()) and _re.search(r"\w\Z", label):
+        return None  # "Balance-$25.00"
+    if any(sign.isalpha() for sign in signs) and label.rstrip()[-1:].isdigit():
+        return None  # "10.00 CR 25.00": may belong to the earlier amount.
+    return signs
+
+
+def _trailing_signs(after: str) -> list[str] | None:
+    """Return the signs that start *after*, or None if one is not recognised."""
+    signs: list[str] = []
+    position = 0
+    while (token := _SIGN_AFTER.match(after, position)) is not None:
+        if token["sign"]:
+            signs.append(token["sign"].upper())
+        position = token.end()
+    if _UNRECOGNISED_AFTER.match(after, position):
+        return None
+    return signs
 
 
 def _normalize_currency_code(raw: str | None) -> str | None:
