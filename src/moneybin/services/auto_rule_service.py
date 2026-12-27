@@ -28,6 +28,7 @@ from moneybin.metrics.registry import (
     AUTO_RULE_PATTERN_DOWNGRADED_TOTAL,
     AUTO_RULE_UNSELECTIVE_ACCEPT_BLOCKED_TOTAL,
 )
+from moneybin.privacy.payloads.categorize import AutoStatsPayload
 from moneybin.repositories.categorization_rules_repo import CategorizationRulesRepo
 from moneybin.repositories.proposed_rules_repo import ProposedRulesRepo
 from moneybin.services._text import build_match_inputs, normalize_description
@@ -120,15 +121,6 @@ class AutoRuleDecisionResult:
 
     statuses: dict[str, str]
     impact: AutoConfirmResult
-
-
-@dataclass(slots=True)
-class AutoStatsResult:
-    """Auto-rule health metrics."""
-
-    active_auto_rules: int = 0
-    pending_proposals: int = 0
-    transactions_categorized: int = 0
 
 
 @dataclass(slots=True, frozen=True)
@@ -1126,7 +1118,7 @@ class AutoRuleService:
             return 0
         return int(row[0]) if row else 0
 
-    def stats(self) -> AutoStatsResult:
+    def stats(self) -> AutoStatsPayload:
         """Return counts of active auto-rules, pending proposals, and applied transactions."""
 
         def _scalar(sql: str) -> int:
@@ -1136,7 +1128,7 @@ class AutoRuleService:
                 return 0
             return int(row[0]) if row else 0
 
-        return AutoStatsResult(
+        return AutoStatsPayload(
             active_auto_rules=self.count_active_rules(),
             pending_proposals=self._count_pending_proposals(),
             transactions_categorized=_scalar(

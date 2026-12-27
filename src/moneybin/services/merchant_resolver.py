@@ -19,6 +19,7 @@ from moneybin.database import Database
 from moneybin.metrics.registry import (
     MERCHANT_LINK_CONFIDENCE,
 )
+from moneybin.privacy.payloads.merchants import MerchantLinksRunPayload
 from moneybin.repositories.merchant_link_decisions_repo import MerchantLinkDecisionsRepo
 from moneybin.repositories.merchant_links_repo import MerchantLinksRepo
 from moneybin.services.categorization.applier import MatchApplier
@@ -32,14 +33,6 @@ logger = logging.getLogger(__name__)
 _FUZZY_CONFIDENCE = 0.5
 _EXACT_CONFIDENCE = 1.0
 _UNDONE_REASON = "link_was_undone"
-
-
-@dataclass(frozen=True)
-class HarvestResult:
-    """Result from MerchantResolver.harvest(): counts of bindings written and conflicts routed."""
-
-    bound: int
-    conflicts: int
 
 
 @dataclass(frozen=True)
@@ -292,7 +285,7 @@ class MerchantResolver:
         # gauge value identical while dropping the recompute frequency.
         return True
 
-    def harvest(self) -> HarvestResult:
+    def harvest(self) -> MerchantLinksRunPayload:
         """Bind established (provider id -> assigned merchant) facts from existing categorizations.
 
         Routes one-id-many-merchants conflicts, and links the user undid, to the
@@ -312,7 +305,7 @@ class MerchantResolver:
         ``canonical_source_type``, so a Plaid entity id riding an OFX+Plaid
         dedup binds under ``('plaid', E)`` like its Plaid-only siblings.
 
-        Degrades to ``HarvestResult(0, 0)`` when ``core.bridge_merchant_entities``
+        Degrades to ``MerchantLinksRunPayload(0, 0)`` when ``core.bridge_merchant_entities``
         is absent (never-transformed DB — CatalogException) or exists but predates
         the entity columns (stale-view upgrade — BinderException) so the MCP path
         doesn't raise raw.
@@ -332,7 +325,7 @@ class MerchantResolver:
                 """  # TableRef constants, no user values
             ).fetchall()
         except (duckdb.CatalogException, duckdb.BinderException):
-            return HarvestResult(bound=0, conflicts=0)
+            return MerchantLinksRunPayload(bound=0, conflicts=0)
         by_id: dict[tuple[str, str], list[tuple[str, int]]] = {}
         names: dict[tuple[str, str], str | None] = {}
         for source_type, ent, mid, n, provider_name in rows:
@@ -384,4 +377,4 @@ class MerchantResolver:
                     conflicts += 1
         if conflicts:
             self._decisions.refresh_pending_gauge()
-        return HarvestResult(bound=bound, conflicts=conflicts)
+        return MerchantLinksRunPayload(bound=bound, conflicts=conflicts)

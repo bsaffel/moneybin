@@ -37,7 +37,7 @@ from moneybin.database import Database
 from moneybin.extractors._types import ExtractionResult, ProviderSource, SyncResponse
 from moneybin.extractors.plaid.config import PlaidProviderConfig
 from moneybin.investments.observation_versions import observation_version
-from moneybin.metrics.observations import MetricObservations, record_counter
+from moneybin.metrics.observations import RECORD_NOW, MetricObservations
 from moneybin.metrics.registry import (
     INVESTMENT_AMOUNT_DRIFT_ROWS_TOTAL,
     PRICE_ROWS_WRITTEN_TOTAL,
@@ -329,14 +329,14 @@ class PlaidExtractor:
         db: Database,
         config: PlaidProviderConfig | None = None,
         *,
-        observations: MetricObservations | None = None,
+        observations: MetricObservations = RECORD_NOW,
     ) -> None:
         """Initialize with an active Database connection.
 
         Args:
             db: An active Database connection (caller-managed per ADR-010).
             config: Provider configuration; defaults to empty PlaidProviderConfig.
-            observations: Optional outer-transaction metric buffer.
+            observations: Where this extractor records its metrics.
         """
         self.db = db
         self.config = config or PlaidProviderConfig()
@@ -707,12 +707,10 @@ class PlaidExtractor:
         )
         changed = self._count_changed(PLAID_SECURITIES, df)
         self.db.ingest_dataframe(PLAID_SECURITIES.full_name, df, on_conflict="upsert")
-        record_counter(
+        self.observations.counter(
             SYNC_INVESTMENTS_RECORDS_LOADED,
             labels={"table": "plaid_securities"},
             amount=len(df),
-            emit_metrics=True,
-            observations=self.observations,
         )
         logger.debug(f"Prepared {len(df)} Plaid securities")
         return changed
@@ -794,12 +792,10 @@ class PlaidExtractor:
         # advances, so counting the batch would make this counter climb
         # steadily through a fully stalled upstream feed — the one condition it
         # exists to expose.
-        record_counter(
+        self.observations.counter(
             PRICE_ROWS_WRITTEN_TOTAL,
             labels={"source_type": "plaid"},
             amount=written,
-            emit_metrics=True,
-            observations=self.observations,
         )
         logger.debug(f"Prepared {written} security price observations")
         return written
@@ -868,12 +864,10 @@ class PlaidExtractor:
                 receipts,
                 on_conflict="ignore",
             )
-        record_counter(
+        self.observations.counter(
             SYNC_INVESTMENTS_RECORDS_LOADED,
             labels={"table": "plaid_investment_transactions"},
             amount=written,
-            emit_metrics=True,
-            observations=self.observations,
         )
         logger.debug(f"Prepared {written} Plaid investment transaction receipts")
         return changed, written
@@ -973,23 +967,19 @@ class PlaidExtractor:
             self.db.ingest_dataframe(
                 PLAID_INVESTMENT_HOLDINGS.full_name, df_holdings, on_conflict="upsert"
             )
-            record_counter(
+            self.observations.counter(
                 SYNC_INVESTMENTS_RECORDS_LOADED,
                 labels={"table": "plaid_investment_holdings"},
                 amount=len(df_holdings),
-                emit_metrics=True,
-                observations=self.observations,
             )
         if lot_rows:
             self.db.ingest_dataframe(
                 PLAID_INVESTMENT_HOLDING_LOTS.full_name, df_lots, on_conflict="upsert"
             )
-            record_counter(
+            self.observations.counter(
                 SYNC_INVESTMENTS_RECORDS_LOADED,
                 labels={"table": "plaid_investment_holding_lots"},
                 amount=len(df_lots),
-                emit_metrics=True,
-                observations=self.observations,
             )
         logger.debug(
             f"Prepared {len(df_holdings)} Plaid holdings rows ({changed} positions "
@@ -1128,12 +1118,10 @@ class PlaidExtractor:
         written = self.db.ingest_dataframe(
             PLAID_INVESTMENT_HOLDINGS_SNAPSHOTS.full_name, df, on_conflict="ignore"
         )
-        record_counter(
+        self.observations.counter(
             SYNC_INVESTMENTS_RECORDS_LOADED,
             labels={"table": "plaid_investment_holdings_snapshots"},
             amount=written,
-            emit_metrics=True,
-            observations=self.observations,
         )
         logger.debug(f"Prepared {written} Plaid holdings-snapshot receipt(s)")
         return written

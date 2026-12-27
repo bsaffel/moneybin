@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from typer.testing import CliRunner
 
+from moneybin import error_codes
 from moneybin.cli.main import app
 from moneybin.config import CLISettings
 from moneybin.database import DatabaseNotInitializedError
@@ -23,7 +24,6 @@ from moneybin.exports.service import (
     ExportReadinessStatus,
 )
 from moneybin.services.audit_service import AuditEvent
-from moneybin.services.entity_reference import AmbiguousEntity
 
 runner = CliRunner()
 
@@ -956,15 +956,16 @@ def test_export_destination_remove_json_preserves_the_removed_kind() -> None:
 
 
 def test_export_destination_remove_reports_ambiguous_reference() -> None:
-    ambiguous = AmbiguousEntity(
-        reference="archive",
-        candidate_ids=("dst_local_1", "dst_local_2"),
+    ambiguous = UserError(
+        "Export destination reference is ambiguous.",
+        code=error_codes.MUTATION_AMBIGUOUS,
+        details={"candidate_ids": ["dst_local_1", "dst_local_2"]},
     )
     with (
         patch("moneybin.database.get_database") as get_database,
         patch(
             "moneybin.repositories.export_destinations_repo.ExportDestinationsRepo.remove",
-            return_value=ambiguous,
+            side_effect=ambiguous,
         ),
     ):
         get_database.return_value.__enter__.return_value = MagicMock()

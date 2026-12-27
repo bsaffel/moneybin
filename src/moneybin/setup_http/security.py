@@ -9,7 +9,7 @@ from typing import Literal
 
 from starlette.datastructures import MutableHeaders
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, Response
+from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute, Router
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -28,14 +28,15 @@ _HEADERS = {
     "Cross-Origin-Opener-Policy": "same-origin",
     "Cross-Origin-Resource-Policy": "same-origin",
     "Content-Security-Policy": (
-        "default-src 'none'; script-src 'self'; connect-src 'self'; "
+        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
         "frame-ancestors 'none'; form-action 'none'; base-uri 'none'"
     ),
 }
-_PAGE = """<!doctype html>
-<html lang="en"><meta charset="utf-8"><title>MoneyBin setup</title>
-<body><p id="status" role="status"></p><button id="cancel" hidden>Cancel setup</button>
-<script src="/bootstrap.js"></script></body></html>"""
+_ASSETS = {
+    "/": ("setup.html", "text/html"),
+    "/bootstrap.js": ("bootstrap.js", "text/javascript"),
+    "/setup.css": ("setup.css", "text/css"),
+}
 
 
 def _matches(values: list[str], expected: str | None) -> bool:
@@ -162,16 +163,12 @@ class SetupLaunch:
         if self.outcome is not None:
             return error("expired") if api else Response(status_code=410)
         path = request.scope["path"]
-        if (
-            path in ("/", "/bootstrap.js", "/bootstrap")
-            and request.scope["query_string"]
-        ):
+        if (path in _ASSETS or path == "/bootstrap") and request.scope["query_string"]:
             return Response(status_code=400)
-        if read and path == "/":
-            return HTMLResponse(_PAGE)
-        if read and path == "/bootstrap.js":
-            script = files(__package__).joinpath("static/bootstrap.js").read_bytes()
-            return Response(script, media_type="text/javascript")
+        if read and path in _ASSETS:
+            name, media_type = _ASSETS[path]
+            asset = files(__package__).joinpath("static", name).read_bytes()
+            return Response(asset, media_type=media_type)
         if request.method == "POST" and path == "/bootstrap":
             if not _matches(headers.getlist("x-moneybin-launch"), self._fragment):
                 return Response(status_code=401)
