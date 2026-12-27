@@ -1,60 +1,92 @@
-<!-- Last reviewed: 2026-09-18 -->
+<!-- Last reviewed: 2026-12-26 -->
 # Roadmap
+
+This page lists MoneyBin's milestones, the gate each one closes on, the three
+planned releases, and the status of every increment. It shows direction, not
+dates; we don't commit to dates pre-v1.
 
 MoneyBin is pre-v1 and solo-maintained. The AGPL license guarantees the code
 outlives the maintainer — anyone can fork, host, or continue development under
-the same terms. This page shows direction, not dates; we don't commit to dates
-pre-v1.
+the same terms.
 
 For what you can use now, see [What Works Today](features.md); the
 [Changelog](../CHANGELOG.md) carries the dated record.
 
 ## Where it stands
 
-The engine comes before the storefront: each milestone closes on a falsifiable
-gate, not a calendar date. The Plaid link → sync → reconcile flow is
-author-tested against a production account but still needs non-author
-validation. Start with the synthetic `moneybin demo` profile to explore the
-product without real financial data.
+M0 is shipped. M1, M2, and M3 are in flight, and Public Beta is the next
+release. The engine comes before the storefront: each milestone closes on a
+falsifiable gate, not a calendar date.
+
+The Plaid link → sync → reconcile flow is author-tested against a production
+account but still needs non-author validation.
+
+Start with the synthetic `moneybin demo` profile to explore the product without
+real financial data. No package is published yet, so
+[install from source](guides/getting-started.md#1-install-from-source) first.
+
+## How to read the addresses
+
+Each milestone breaks into **increments** (`M1A`, `M1B`, …) — a coherent capability that closes on its own, roughly one spec. Where an increment is decomposed into discrete design/PR units, those are **work items** (`M1J.1`, `M1J.2`). The milestone is the gate; increments and work items are addresses within it, not separate gates.
+
+> **Note (2026-05-30):** the milestone taxonomy was unified. Earlier versions used a flat M0–M3F grid where the numbers carried a different meaning; the four milestones below are now the scheme. `CHANGELOG.md` dated sections below the revision line use the old grid.
+
+## Status legend
+
+| Icon | Meaning |
+|---|---|
+| ✅ shipped | Merged to `main` and working end-to-end |
+| 🚧 in flight | Implementation underway; partial surface available |
+| 📐 designed | Spec exists; no implementation yet |
+| 🗓️ planned | On the roadmap; no spec yet |
+| 🔒 | A fixed condition: what must hold before an item closes, or when its contract locks |
+
+A row that covers several increments can carry more than one icon.
 
 ## Milestones and their gates
+
+M0 is closed; M1, M2, and M3 are open.
 
 | Milestone | Focus | Closes when | State |
 |---|---|---|---|
 | **M0 — Foundation** | Secure local storage, CLI/MCP frameworks, privacy middleware | Shipped. | ✅ |
-| **M1 — Ingestion Core** | Every way money gets in, landing in one trustworthy encrypted warehouse | Every import format passes an end-to-end scenario; a multi-currency round-trip reconciles to a bank statement within $0.01; investment cost basis ties to a real broker 1099-B for a full tax year; `system doctor` is clean. | 🚧 |
+| **M1 — Ingestion Core** | Every way money gets in, landing in one trustworthy encrypted warehouse | Import, currency, cost-basis, and integrity checks all pass; see the [Ingestion-Complete gate](#ingestion-complete-gate). | 🚧 |
 | **M2 — Analysis & Reports** | Every essential report, each answer traceable to source rows | Each report has a correctness scenario against known ground truth; categorization and transfer accuracy hold their thresholds; every number is explainable via lineage. | 🚧 |
 | **M3 — Productization & Distribution** | Evaluation, packaging, web UI, and the opt-in hosted tier | The full suite is green; the anonymized real-data parity check passes; privacy and security checks pass. | 🚧 |
 
-Three releases cut across those gates: **Public Beta** (installable, guided
-CLI setup, sync you host yourself), **Early Access** (feature-complete, adds
-the minimal browser surface and MoneyBin-hosted sync), and **General
-Availability** (v1, publicized). [Release stages](#release-stages) has the bar
-for each.
+Three releases cut across those gates:
+
+- **Public Beta** — installable, guided CLI setup, sync you host yourself.
+- **Early Access** — feature-complete; adds the minimal browser surface and MoneyBin-hosted sync.
+- **General Availability** — v1, publicized.
+
+[Release stages](#release-stages) has the bar for each.
 
 ## Current and planned increments
+
+M0 is complete; M1, M2, and M3 each mix shipped and open increments. The [M1](#m1--ingestion-core-), [M2](#m2--analysis--reports), and [M3](#m3--productization--distribution) tables give one row per increment.
 
 | Address | Outcome | Status |
 |---|---|---|
 | **M0** | Encryption, multi-profile storage, database coordination, CLI/MCP foundations, privacy controls, integrity checks | ✅ shipped |
 | **M1A–M1F** | Tabular and financial-file imports, inbox workflow, matching, categorization, curation, Google Sheets | ✅ shipped |
-| **M1G** | Plaid cash, credit-card, and investment sync | ✅ shipped; non-author validation open — [sync-plaid.md](specs/sync-plaid.md) |
+| **M1G** | Plaid cash, credit-card, and investment sync | 🚧 cash, credit, and investments shipped; non-author validation and SimpleFIN (M1G.5) open — [sync-plaid.md](specs/sync-plaid.md) |
 | **M1I** | Native PDF import: deterministic recipe ladder, saved per-format replay, agent-bridge escalation | ✅ shipped — [smart-import-pdf.md](specs/smart-import-pdf.md) |
-| **M1J** | Investment ledger, tax lots, cost basis, realized gains, Plaid investment ingestion | 🚧 ledger shipped; closes on a real-broker 1099-B tie-out; broker-carried market prices shipped (M1J.3 phase C.1 — positions carry market value and unrealized gain), independent feeds and user price marks shipped (C.2 — Tiingo and CoinGecko); per-account investment source choice shipped (M1J.8); review-first whole-event matching implemented and synthetically verified (M1J.7; real-history validation pending); the daily series designed (C.3), net-worth integration (M1J.4), dividend diff-detection (M1J.2), split-source symmetry (M1J.5) and pre-window valuation (M1J.6) remain — [investments-data-model.md](specs/investments-data-model.md), [investment-source-choice.md](specs/investment-source-choice.md), [investment-event-matching.md](specs/investment-event-matching.md), [investments-price-feeds.md](specs/investments-price-feeds.md) |
+| **M1J** | Investment ledger, tax lots, cost basis, realized gains, Plaid investment ingestion | 🚧 ledger shipped; [status by work item](#m1j-investments-core) — [investments-data-model.md](specs/investments-data-model.md), [investment-source-choice.md](specs/investment-source-choice.md), [investment-event-matching.md](specs/investment-event-matching.md), [investments-price-feeds.md](specs/investments-price-feeds.md) |
 | **M1H, M1Q** | Import confirmation and contributor extension contracts | 🚧 — [smart-import-confirmation.md](specs/smart-import-confirmation.md), [extension-contracts.md](specs/extension-contracts.md) |
 | **M1K** | Multi-currency (capture shipped; conversion staged on top) | 🚧 — [multi-currency.md](specs/multi-currency.md) |
-| **M1L–M1P** | Recovery completion, pipeline reconciliation, export bundle, anonymized fixtures | 🚧/✅/📐 per increment — see the [spec index](specs/INDEX.md) |
+| **M1L–M1P** | Recovery completion, pipeline reconciliation, export bundle, anonymized fixtures | 🚧/✅/📐 per increment — see the [M1 table](#m1--ingestion-core-) |
 | **M1S–M1W** | Cross-source account, merchant, and category identity resolution; category taxonomy audit | ✅ shipped |
 | **M1R, M1X** | Format-compatibility fixtures; account subtype detail and Plaid liabilities | 🗓️ planned |
 | **M1Y** | Document–account binding and transaction-identity stability | 📐 — [document-account-binding.md](specs/document-account-binding.md) |
 | **M2A–M2B** | Curated reports plus net-worth and balance tracking | ✅ shipped — M2A, M2B.1, M2B.2, and M2B.3's unanchored-account guard ([reports-net-worth-sql-surface.md](specs/reports-net-worth-sql-surface.md)), and M2B.4's move of that guard onto the daily balance spine ([net-worth-guard-on-daily-balances.md](specs/net-worth-guard-on-daily-balances.md)) |
-| **M2C–M2P** | Budgets, recurring review, goals, projections, packages, richer report lineage | 📐/🗓️ per increment — see the [spec index](specs/INDEX.md) |
+| **M2C–M2P** | Budgets, recurring review, goals, projections, packages, richer report lineage | 📐/🗓️ per increment — see the [M2 table](#m2--analysis--reports) |
 | **M3A** | Safe evaluator path: `moneybin demo` and first-run | 🚧 demo shipped; first-run work remains |
 | **M3B** | Packaging and tester distribution (Homebrew, `.mcpb`, PyPI, and MCP Registry for Public Beta) | 🚧 release automation in place, `.mcpb` bundle included; nothing published yet |
-| **M3C** | Local web UI for review, data quality, accounts, reports | 📐 — [ui-architecture.md](specs/ui-architecture.md) |
+| **M3C** | Local web UI for review, data quality, accounts, reports | 🗓️ planned; its foundation (M3L) is designed — [ui-architecture.md](specs/ui-architecture.md) |
 | **M3D, M3H, M3J** | Remote MCP with auth (unlocks ChatGPT web and claude.ai connectors), opt-in hosted tier, self-host operations | 🗓️ planned; remote MCP and hosted sync are Early Access |
-| **M3E–M3G, M3I** | Migration guides, doc polish and landing, agent context resource, extension contributor UX | 🚧/🗓️ per increment |
-| **M3K–M3M** | CLI/MCP UX standards, shared UI architecture, MCP App surface | 📐/🗓️ per increment |
+| **M3E–M3G, M3I** | Migration guides, doc polish and landing, agent context resource, extension contributor UX | 🚧/🗓️ per increment — see the [M3 table](#m3--productization--distribution) |
+| **M3K–M3M** | CLI/MCP UX standards, shared UI architecture, MCP App surface | 📐/🗓️ per increment — see the [M3 table](#m3--productization--distribution) |
 | **M3N** | MCP first-run setup (elicitation-driven profile creation) | ✅ shipped |
 | **M3O** | First-party directory listings (Claude Connectors Directory, ChatGPT Apps) | 📐 — [ai-client-compatibility.md](specs/ai-client-compatibility.md) |
 
@@ -72,36 +104,73 @@ Three releases, in order. Each one's bar is a set of conditions, not a date.
 
 #### Public Beta bar
 
-Public Beta precedes the milestone gates above. Its bar is deliberately narrower than Ingestion-Complete — it makes MoneyBin *installable* without declaring the engine *done*:
+Public Beta ships when the five conditions below hold and the release checks after them pass. The bar is deliberately narrower than Ingestion-Complete — it makes MoneyBin *installable* without declaring the engine *done*. Public Beta therefore precedes the milestone gates above.
 
 1. **Imports validated** — every shipped import format driven end-to-end against real data.
-2. **Net worth correct out of the box** — a fresh install produces an accurate net-worth number across every connected source, or says plainly that it cannot. This is the engine, not the analysis on top of it: a currency with no rate makes the total visibly incomplete rather than silently contributing zero, and so does any eligible account with evidence of holding value — priced holdings, or recorded transaction activity — and no balance observation of any kind, whether that account is a NULL-balance Plaid connection, a tabular import with no balance column, or a manual account with postings and no assertion (M2B.3's guard). Sophisticated analysis waits; a wrong number does not get to ship. (M2B.2 Requirement 7 and M2B.3 — [`reports-net-worth-sql-surface.md`](specs/reports-net-worth-sql-surface.md).)
-3. **Self-hosted Plaid round-trip** — link → sync → reconciled balances on a real account, through a sync server the user runs with their own Plaid credentials. Built and validated end-to-end against a Production Plaid account by the author; not yet exercised by a non-author user.
-4. **Guided CLI setup** — the first-run wizard and `moneybin demo` preset (from M3A) take a fresh install to a doctor-checked first result.
-5. **Distribution** — a Homebrew formula, the `.mcpb` bundle, and the official MCP Registry entry that lists the bundle. Availability, not promotion.
+2. **Net worth correct out of the box** — a fresh install produces an accurate net-worth number across every connected source. Otherwise it says plainly that it cannot. See [Net worth on the Public Beta bar](#net-worth-on-the-public-beta-bar).
+3. **Self-hosted Plaid round-trip** — link → sync → reconciled balances on a real account. The sync server is one the user runs with their own Plaid credentials.
+    - The author built and validated it end-to-end against a Production Plaid account.
+    - A non-author user has not yet exercised it.
+4. **Guided CLI setup** — the first-run wizard and `moneybin demo` preset (from M3A) take a fresh install to a doctor-checked first result. The demo has shipped; first-run work remains.
+5. **Distribution** — a Homebrew formula, the `.mcpb` bundle, and the official MCP Registry entry that lists the bundle. Availability, not promotion. Release automation is in place; nothing is published yet.
 
-The full test suite, `system doctor`, and privacy/security checks must be green for the release artifacts, and no `sql_query` projection may return a CRITICAL value unmasked. Deliberate bit-by-bit reconstruction through filter conditions is a documented limit (`privacy-data-classification.md` → "What the masking protects against"). **Distribution is not launch**: no announcement, no landing push — marketing waits until the product proves itself in daily use.
+The full test suite, `system doctor`, and privacy/security checks must be green for the release artifacts.
 
-The minimal web surface was on this bar until 2026-09-18 and now belongs to Early Access, along with authenticated remote MCP. Remote MCP needs a hosted endpoint, and hosted sync is Early Access. *(The web surface was originally a minimal MCP-app surface (M3M); it was re-pointed web-first on 2026-06-12 — a spike proved MoneyBin's MCP-App server contract works but shipping hosts don't render MCP Apps yet. See M3M below.)*
+`sql_query` is the read-only SQL tool AI clients call. No `sql_query` projection may return a CRITICAL value, such as an account or routing number, unmasked. Deliberate bit-by-bit reconstruction through filter conditions is a documented limit ([`privacy-data-classification.md` → "What the masking protects against"](specs/privacy-data-classification.md#what-the-masking-protects-against)).
 
-The distribution channels split on one line: **does the channel require a vendor human-review workflow?** Self-serve channels that don't — a Homebrew tap, the `.mcpb` bundle, the Claude Code plugin, the MCP Registry — are *tester distribution*: they may be prepared and made available to testers ahead of Public Beta. Only first-party directory listings that do require human review (M3O) are held until Public Beta is validated. (Full ladder: [`ai-client-compatibility.md`](specs/ai-client-compatibility.md).)
+**Distribution is not launch**: no announcement, no landing push. Marketing waits until the product proves itself in daily use.
 
-Investments (M1J) jumped this queue: its foundation (Pillars A+B — the investment-transaction ledger and four-method cost-basis engine) shipped 2026-07-09, ahead of Public Beta. The remaining post-release wave is **investments Pillars C/D (price feeds, net-worth integration) → account subtype detail & Plaid liabilities (M1X) → multi-currency (M1K) → budgets (M2C)**. Those still close the Ingestion-Complete and Analysis-Complete gates and still gate General Availability; they no longer gate Public Beta. **One piece of Pillar D does not wait**: release bar item 2 asks the net-worth number to be right or to admit it isn't, and that guard is cheap while the integration is not. Until holdings feed net worth, an account with priced holdings or recorded transaction activity and no balance observation must make the total visibly incomplete rather than contribute a silent zero (M2B.3). The same line separates M1K from the release bar: the beta needs M2B.2's rate spine over the rates M1K.2 already captures, not the rest of M1K's conversion work.
+#### Net worth on the Public Beta bar
 
-### How to read the addresses
+Public Beta needs a net-worth total that is either correct or visibly incomplete. Both guards that enforce this have shipped: the missing-rate guard in M2B.2 and the unanchored-account guard in M2B.3.
 
-Each milestone breaks into **increments** (`M1A`, `M1B`, …) — a coherent capability that closes on its own, roughly one spec. Where an increment is decomposed into discrete design/PR units, those are **work items** (`M1J.1`, `M1J.2`). The milestone is the gate; increments and work items are addresses within it, not separate gates.
+This item is the engine, not the analysis on top of it. Sophisticated analysis waits; a wrong number does not get to ship. Two conditions make the total visibly incomplete rather than silently contributing zero:
 
-> **Note (2026-05-30):** the milestone taxonomy was unified. Earlier versions used a flat M0–M3F grid where the numbers carried a different meaning; the four milestones above are now the scheme. `CHANGELOG.md` dated sections below the revision line use the old grid.
+- **A currency with no rate.**
+- **An unanchored account** — any eligible account with evidence of holding value and no balance observation of any kind (M2B.3's guard). Evidence is priced holdings or recorded transaction activity.
 
-## Status legend
+The unanchored-account guard applies to each of these:
 
-| Icon | Meaning |
-|---|---|
-| ✅ shipped | Merged to `main` and working end-to-end |
-| 🚧 in flight | Implementation underway; partial surface available |
-| 📐 designed | Spec exists; no implementation yet |
-| 🗓️ planned | On the roadmap; no spec yet |
+- a NULL-balance Plaid connection;
+- a tabular import with no balance column;
+- a manual account with postings and no assertion.
+
+The requirements are M2B.2 Requirement 7 and M2B.3, in [`reports-net-worth-sql-surface.md`](specs/reports-net-worth-sql-surface.md).
+
+#### Web surface and remote MCP
+
+The minimal web surface was on this bar until 2026-09-18 and now belongs to Early Access, along with authenticated remote MCP. Remote MCP needs a hosted endpoint, and hosted sync is Early Access.
+
+The web surface was originally a minimal MCP-app surface (M3M). It was re-pointed web-first on 2026-06-12. A spike proved MoneyBin's MCP-App server contract works, but shipping hosts don't render MCP Apps yet. See [M3M](#m3m-mcp-app-surface).
+
+#### Distribution channels
+
+The channels split on one line: **does the channel require a vendor human-review workflow?**
+
+- **No: tester distribution.** A Homebrew tap, the `.mcpb` bundle, the Claude Code plugin, and the MCP Registry are self-serve. They may be prepared and made available to testers ahead of Public Beta.
+- **Yes: held.** Only first-party directory listings that do require human review (M3O) wait until Public Beta is validated.
+
+The full ladder is in [`ai-client-compatibility.md`](specs/ai-client-compatibility.md).
+
+#### Order of work after Public Beta
+
+The remaining post-release wave runs in this order:
+
+1. **Investments [Pillars C/D](#m1j-investments-core)** (the daily holdings series, then net-worth integration; price feeds have shipped)
+2. **Account subtype detail and Plaid liabilities** (M1X)
+3. **Multi-currency** (M1K)
+4. **Budgets** (M2C)
+
+Those still close the Ingestion-Complete and Analysis-Complete gates and still gate General Availability. They no longer gate Public Beta.
+
+Investments (M1J) jumped this queue. Its foundation shipped 2026-07-09, ahead of Public Beta: Pillars A+B, the investment-transaction ledger and four-method cost-basis engine.
+
+**One piece of Pillar D does not wait.** Release bar item 2 asks the net-worth number to be right or to admit it isn't. That guard is cheap while the integration is not. Until holdings feed net worth, the M2B.3 rule applies:
+
+- **The account:** it has priced holdings or recorded transaction activity, and no balance observation.
+- **The effect:** it must make the total visibly incomplete rather than contribute a silent zero.
+
+The same line separates M1K from the release bar. The beta needs M2B.2's rate spine over the rates M1K.2 already captures. It does not need the rest of M1K's conversion work.
 
 ---
 
@@ -126,91 +195,601 @@ The engine room — the generic substrate every later milestone builds on. No do
 
 ## M1 — Ingestion Core 🚧
 
-Every planned way your money gets in lands cleanly — with the *ergonomics* (confidence/confirm + saved per-institution templates) — in a correct, auditable, multi-currency-aware warehouse, and a real-data parity harness proves it. Mostly built; completing now.
+Every planned way your money gets in lands cleanly in a correct, auditable, multi-currency-aware warehouse. The *ergonomics* come with it: confidence/confirm plus saved per-institution templates. A real-data parity harness proves it. Mostly built; completing now.
+
+Rows marked *Detail* have a section under the table.
 
 | Address | Area | Status | Notes |
 |---|---|---|---|
 | **M1A** | File import: tabular (CSV/TSV/Excel/Parquet) + OFX/QFX/QBO + watched-folder inbox + refresh pipeline | ✅ | Auto-detects Tiller/Mint/YNAB/Maybe. [`smart-import-tabular.md`](specs/smart-import-tabular.md). |
-| **M1B** | Matching engine: cross-source dedup, transfer detection, golden-record, N-way collapse | ✅ / 🚧 | Content hashes + two-signal transfer scoring (date distance, keyword). **M1B.4 🚧:** centralize match-decision consequences and make matcher/`doctor` consume one read-only candidate plan. [`matching-consistency-boundaries.md`](specs/matching-consistency-boundaries.md). |
-| **M1C** | Categorization engine: auto-rules, bulk, cold-start, memo-aware matching | ✅ | Review queue surfaces proposed rules. **M1C.1 ✅ shipped**: one definition of which transactions need a category — an `is_categorizable` column on `core.fct_transactions` replaces the `core.uncategorized_queue` view and the predicate copied into the categorization service, with no change to what the CLI or MCP returns. [`categorizable-transactions.md`](specs/categorizable-transactions.md). |
+| **M1B** | Matching engine: cross-source dedup, transfer detection, golden-record, N-way collapse | ✅ / 🚧 | Content hashes + two-signal transfer scoring (date distance, keyword). M1B.4 is 🚧. [Detail](#m1b-matching-engine). |
+| **M1C** | Categorization engine: auto-rules, bulk, cold-start, memo-aware matching | ✅ | Review queue surfaces proposed rules. [Detail](#m1c-categorization-engine). |
 | **M1D** | Account management: list/get/set/resolve, reversible merge | ✅ | [`account-management.md`](specs/account-management.md). |
 | **M1E** | Transaction curation: notes, tags, splits, manual entry, audit log | ✅ | [`transaction-curation.md`](specs/transaction-curation.md). |
 | **M1F** | Google Sheets connect (live tabular source via direct OAuth) | ✅ | Airtable/Smartsheet siblings planned. [`connect-gsheet.md`](specs/connect-gsheet.md). |
-| **M1G** | Plaid sync | 🚧 | Phase 1 (cash + credit) ✅; the link → sync → reconcile round-trip is built and validated against a Production Plaid account by the author. **Plaid-Investments (M1G.4) ✅ shipped**: securities, investment transactions, and dated holdings snapshots ride the same `sync pull` job into the investment ledger via an adopt-or-mint security-identity resolver (review queue on any ambiguity) and an opening-lot bootstrap for pre-window positions; `system doctor` gains nine investment checks. The fee-inclusion convention ships a conservative default pending Plaid Sandbox golden data; split-multiplier derivation also ships a conservative default (every Plaid split is held out of the ledger for review), but **not** pending Sandbox data — no Sandbox payload can carry a split row, so M1J.5 owns the derivation contract instead; staging event groups remain NULL, while M1J.7 owns validated reinvest construction and explicitly defers compound internal-transfer and corporate-action construction. End-to-end integration tests are gated on moneybin-sync implementing the contract. [`sync-plaid-investments.md`](specs/sync-plaid-investments.md). Remaining: validation by a non-author user. **M1G.5 🚧 in progress**: SimpleFIN cash/credit sync through moneybin-sync for Early Access; client and broker merged, synthetic acceptance passed, deployment verification and non-author live acceptance pending ([sync-simplefin.md](specs/sync-simplefin.md)). [`sync-plaid.md`](specs/sync-plaid.md). Warehouse-wide UTC normalization is an in-progress prerequisite for M1G.5; [contract](specs/warehouse-utc.md). |
-| **M1H** | Confirm-the-columns confidence layer | 🚧 | Confirmation & confidence contract + cross-channel `import_preview`→`import_confirm` implementation ✅ (PR #227); saved layouts reuse silently. Remaining channels wire in as M1I/M1Q land. [`smart-import-confirmation.md`](specs/smart-import-confirmation.md). |
-| **M1I** | Native PDF import | Shipped | Phase 1 seed path shipped (PR #228). Phase 2a deterministic recipe ladder + replay + transactions routing shipped (PR #233): auto-derived recipes persist to `app.pdf_formats` keyed by layout fingerprint and replay for free on the next statement; reconciliation gate (±1¢) routes transaction-shaped PDFs to `raw.tabular_transactions`. Phase 2b shipped: a layout the deterministic rung can't crack escalates to the driving agent (`import_files`/`import_preview` return a bridge payload), and `import_confirm(preview_id=..., bridge_response=...)` re-runs the agent's recipe, reconciles, persists, and loads (MCP-only; gated on the agent caller); a drifted saved recipe auto-`bump_version`s on replay-guard re-derive; a scanned/image-only PDF (no text layer) returns an explicit unsupported outcome. The in-process LLM/vision rung (reading scanned PDFs without a driving agent) is deferred (Out of Scope). [`smart-import-pdf.md`](specs/smart-import-pdf.md). |
-| **M1J** | Investments core | 🚧 | **M1J.1 foundation (Pillars A+B) ✅ shipped**: securities catalog, investment-transaction ledger, derived lots/realized-gains/holdings, and the four-method cost-basis engine (FIFO/HIFO/specific-ID/average, Decimal precision) reconciled against a hand-labeled full-tax-year 1099-B fixture; top-level `investments` CLI/MCP group. **M1G.4 child ✅ shipped**: Plaid Investments sync feeds the same ledger automatically (see M1G above) — manual entry and Plaid sync can be consolidated through reviewed whole-event Matches; mixed-source overlap remains contained: every derived row of an account that carries two source ledgers is marked `reconciliation_status = 'unreconciled'` (M1J.9 below), `system doctor`'s `investment_source_overlap` check **fails** (exit 1, a release gate) and offers the remedy that clears it — choose which source feeds the account (`accounts set <account> --investment-source-type manual|plaid`); a disconnect keeps the rows already pulled — and the holdings, lots and gains reads set `summary.degraded_reason`. Whole-event investment matching is M1J.7. **M1J.7 ✅ implemented; synthetic proof complete, field validation pending**: review-first, source-neutral matching treats manual and aggregator histories as whole economic events, deepens `event_group_id` into the stable Golden event identity, and preserves raw observations, curation, provenance, and transaction-id continuity. Labeled real-history validation remains separate and pending; the visible-collision guard and mandatory confirmation remain active until separately promoted. [`investment-event-matching.md`](specs/investment-event-matching.md). **M1J.8 ✅ shipped**: a per-account investment source choice — `accounts set --investment-source-type manual|plaid` picks which history feeds the account's ledger, so the overlap clears without deleting either history or disconnecting; it replaces `import_revert` as the doctor's suggested remedy and is reversible by clearing the setting. [`investment-source-choice.md`](specs/investment-source-choice.md). **M1J.9 ✅ shipped**: a derived `reconciliation_status` on the six `core` models fed by the investment ledger (ledger, lots, realized gains, holdings, currency lots, FX gains), so every figure of an overlapping account publishes marked unreconciled in the data and warned with its remedy on the CLI and MCP reads, lot selection, and the bundle manifest's `unreconciled_row_count`, replacing #541's holdings withholding. [`reconciliation-status.md`](specs/reconciliation-status.md). **M1J.2 🗓️ planned**: dividend diff-detection — propose dividends missing from the ledger (held-quantity history × aggregator dividend data) through a visible confirm; deferred out of the Plaid Investments sync spec. **Pillar C.1 ✅ shipped**: broker-carried close valuation (`core.fct_security_prices`, `core.dim_holdings` market value / unrealized gain / `valuation_status`) with no network code. **Pillar C.2 ✅ shipped**: Tiingo and CoinGecko adapters, the `investments prices pull/set/delete/list/token` CLI, per-date user price marks in `app.security_price_overrides` that outrank every market-data-vendor close, trade-implied prices from executions, feed keys bound through the existing `app.security_links` review queue, and four `system doctor` price checks — including a staleness check that warns when a position is still valued from a close older than its security type allows. Remaining: Pillar C.3 (`core.fct_holdings_daily`) and Pillar D (net-worth integration). **🔒 M1J closes only when cost basis ties to a real broker 1099-B for a full tax year** — still open; the shipped tie-out is a hand-labeled fixture, not yet a real broker statement. [`investments-data-model.md`](specs/investments-data-model.md). |
-| **M1K** | Multi-currency schema wave | 🚧 | Original currency canonical at every grain; conversion staged on top. **M1K.1 capture + integrity ✅ closed**: every source captures the currency it was given (no blind `'USD'`), `core` carries `currency_code` at every monetary grain, a profile-level `home_currency` lives in `app.profile_settings` behind an audited repo, and every report that sums money sub-totals per currency instead of blending — `system doctor`'s `currency_integrity` check fails on unknown-currency rows and warns on mixed ones. Single-currency profiles are unchanged. **M1K.2 🚧**: display conversion via auditable Frankfurter rates (after investments) — the rate layer landed first: `raw.exchange_rates` caching what the provider published, `app.exchange_rate_overrides` behind an audited repo, and a top-level `fx` CLI that resolves one rate, lists a pair's series, and records or removes a correction. A multi-currency demo persona followed — `moneybin demo --persona international` builds five accounts in EUR, GBP, CAD, AED, and USD, one of them outside the rate provider's published set, so the unpriced-pair path is reachable from a shipped fixture. Gathering then moved onto refresh: a best-effort `rates` step closes the cascade, fetching each needed pair's whole span while the pipeline already holds the exclusive writer lock, so a report read prices rows without a network call or a cache write. Read-time conversion came next: `--display-currency` on every report command and `display_currency` on the `reports` tool, defaulting to the profile's home currency, pricing the three reports whose rows are one event on one date and leaving the five that aggregate per currency sub-totalled with a machine-readable reason. `investments holdings` totals a mixed-currency portfolio at each position's own close rate. Requirement 16 stays open: holdings do not contribute to net worth at all yet, which is Pillar D, and the converted daily series additionally needs `core.fct_holdings_daily` (Pillar C.3). **M1K.3 🚧**: Core conversion, Currency-lot, and realized-FX foundation implemented 2026-09-04 by reusing the unchanged investments cost-basis engine; bounded metrics and deterministic $5.00-per-completed-month synthetic ground truth cover it. The per-consumed-lot `core:realized_fx` report is implemented with incomplete coverage visible. Only the deliberate EUR/USD statement tie-out remains, so M1K.3 and MB-111 stay in progress. [`multi-currency.md`](specs/multi-currency.md). |
+| **M1G** | Plaid sync | 🚧 | Cash, credit, and investments shipped; non-author validation and SimpleFIN (M1G.5) remain. [Detail](#m1g-plaid-sync). |
+| **M1H** | Confirm-the-columns confidence layer | 🚧 | Confirmation contract and cross-channel `import_preview`→`import_confirm` ✅ (PR #227). [Detail](#m1h-confirm-the-columns-layer). |
+| **M1I** | Native PDF import | Shipped | Phases 1, 2a, and 2b shipped; reading scanned PDFs without a driving agent is deferred. [Detail](#m1i-native-pdf-import). |
+| **M1J** | Investments core | 🚧 | 🔒 Closes on a real broker 1099-B tie-out. [Detail](#m1j-investments-core). |
+| **M1K** | Multi-currency schema wave | 🚧 | Original currency canonical at every grain; conversion staged on top. [Detail](#m1k-multi-currency). |
 | **M1L** | Engine integrity & recovery completion | 🚧 | Paired audit writes + lint routing gate + doctor coverage + undo consumer. [`app-integrity-invariant.md`](specs/app-integrity-invariant.md), [`data-recovery-contract.md`](specs/data-recovery-contract.md). |
-| **M1M** | Source observations — vocabulary & canonical homes (positioning doc) | ✅ | [`source-observations.md`](specs/source-observations.md). Names where source-observed facts already live: `raw.*` + `meta.fct_transaction_provenance` for transactions; `core.fct_balances` + `app.balance_assertions` for balances; `app.match_decisions` for M:N curation. Forbids parallel `core.fct_source_observations` / `core.bridge_transaction_observations` / `app.observations`. Web UI read map. (Like M0D, this slot's deliverable is the doc itself; the underlying primitives shipped across `matching-*` and `reports-net-worth.md`.) |
+| **M1M** | Source observations — vocabulary & canonical homes (positioning doc) | ✅ | Names where source-observed facts already live. [`source-observations.md`](specs/source-observations.md). [Detail](#m1m-source-observations). |
 | **M1N** | Data-pipeline reconciliation | 📐 | raw→prep→core accounting, orphan detection. [`data-reconciliation.md`](specs/data-reconciliation.md). |
-| **M1O** | [`moneybin export` bundle and report delivery](specs/export.md) (CSV / Parquet / Excel / Google Sheets) | ✅ | Closed 13-table canonical bundles and one registered report run share a prepared-snapshot service. Local artifacts are immutable with manifest, checksums, and generated data dictionary; output-only Sheets destinations manage latest-state tabs separately from inbound connections. |
+| **M1O** | [`moneybin export` bundle and report delivery](specs/export.md) (CSV / Parquet / Excel / Google Sheets) | ✅ | Closed 13-table canonical bundles and one registered report run share a prepared-snapshot service. [Detail](#m1o-export). |
 | **M1P** | Anonymizer (real data → reproducible test fixtures) | 📐 | The real-data parity enabler for the Ingestion-Complete gate. [`testing-anonymized-data.md`](specs/testing-anonymized-data.md). |
 | **M1Q** | Extension framework (provider / report / package) | 🚧 | Powers customizable reports; strengthens the warehouse. **🔒 public contract locks at the M1→M2 boundary**, after the schema stabilizes. [`extension-contracts.md`](specs/extension-contracts.md). |
 | **M1R** | Format-compatibility test scaffolding | 🗓️ | Curated bank-export fixtures + extractor verification; supports the Ingestion-Complete gate. |
-| **M1S** | Cross-source account identity resolution | ✅ | One real account = one canonical, opaque non-PII `account_id` across OFX/CSV/PDF/Plaid; `app.account_links` registry + resolution ladder (auto-adopt on full-number/token, confirm on `institution+last4`). Architecture + M1S.1–.6 ✅. **M1S.7–.9** ✅ (#257/#258): cross-source linking didn't fire in live testing — three capture gaps (last4 never derived into `dim_accounts`; mutable CSV labels keyed hard → duplicates on rename; exporter name used as institution → aggregator bridge dead), closed by capture-into-`dim` + capture contract, CSV bind-first / format-account decoupling, and the exporter↔institution split. All three account-resolving channels (tabular, OFX, PDF) gate before load on an unratified identity, agents included. **Unblocks** cross-source txn dedup and the deferred account merge. [`account-identity-resolution.md`](specs/account-identity-resolution.md). |
-| **M1T** | Cross-source merchant identity resolution | ✅ | The merchant twin of M1S. One real merchant = one canonical `merchant_id`; resolve by Plaid's stable `merchant_entity_id` **before** name matching. `app.merchant_links` (provider-id → merchant binding, provider-neutral, N:1) + `app.merchant_link_decisions` (fuzzy-review queue); adopt-or-mint ladder (adopt → auto-bind exact → review fuzzy → mint `created_by='plaid'`). Provider id stays in `raw`/`prep`, never `core.fct_transactions`; backfill harvests existing categorizations (conflicts-only review). Identity only — category is Tier-2b. Consumes Tier-1 (`merchant_entity_id` capture, PR #283). [`merchant-entity-resolution.md`](specs/merchant-entity-resolution.md). |
-| **M1U** | Category source model + Plaid PFC categorizer | ✅ | The category twin of M1S/M1T. Splits `categorized_by` into *method* vs a new `source_type` (aggregator) on `app.transaction_categories` so provider-native categorization is a labelled source, not a laundered priority integer; keeps `categorized_by` = the *method* (merchant matches stamp `rule`; a provenance-aware demotion was built then reverted as inert and harmful to auto-rule health — provenance precision deferred) and lets a rule or merchant authored after the Plaid import override `provider_native` across runs; ships `apply_plaid_categories` — reverse-looks-up Plaid PFC codes against the **M1V category-source bridge** (two-tier detailed→primary, one canonical category/txn — deterministic), gated at ≥MEDIUM confidence, run last-before-AI in `categorize_pending` — plus provider-native metrics + a `plaid_unmapped` coverage stat. Consumer contract (one resolved row/txn) unchanged. The opt-in upgrade pass shipped as `improve-ai` (the immediate follow-up); the per-source candidates view remains deferred (with the axis-2 category-seed audit). Consumes Tier-1 (`category_detailed`/`category_confidence`, PR #283). [`categorization-source-model.md`](specs/categorization-source-model.md). |
-| **M1V** | Category ↔ source mapping bridge | ✅ | Durable provider-code → canonical-category model. `seeds`/`app.category_source_map` → `core.bridge_category_source_map` (VIEW), keyed `(source_type, source_category_code)` → `category_id` — canonical-by-PK (one category per code, deterministic reverse lookup), two-tier detailed+primary via `code_level`, `source_taxonomy_version` drift marker; absorbs any aggregator with no schema change. Adds accounting `class` (income/expense/transfer/debt) to the category dim. Re-derives the seed against Plaid's verified PFC taxonomy (fixes 5 invalid tags, formalizes 16 primary-level rows; 29-code gap → axis-2). Hard-cuts `plaid_detailed` (migration `V032`). Coverage query, typed-payload `class`, and write-path metrics deferred to the Tier-2b categorizer that consumes this bridge. [`category-source-map.md`](specs/category-source-map.md). |
-| **M1W** | Category taxonomy audit (axis-2 content) | ✅ | The content twin of M1V's mapping. Audited all 108 seed categories against four principles (earn-the-split granularity, class-by-accounting-nature, no redundant/orphan categories, provider-neutral) → **112 categories** (108 − 5 + 9): retired 5 duplicates/orphans (resolving the two-mortgage ambiguity to `LNP-MTG`), added 9 — 6 finer categories from the 29-code triage plus a 3-category **Family & Kids** group (`FAM`/`FAM-ACT`/`FAM-SUP`) folded in after a cross-aggregator comprehensiveness crosswalk (MX/Mint/Monarch/Maybe) validated the set — reconciled the accounting `class` (zero reclasses), hardened the seed-validation test. Purely additive on the M1V bridge (seed-content changes, no consumer rewrite). Internal 4-class scheme only; IRS/chart-of-accounts crosswalk → `us_tax` (M2M). [`category-taxonomy-audit.md`](specs/category-taxonomy-audit.md). |
-| **M1X** | Account subtype detail + Plaid Liabilities | 🗓️ | Subtype-validated account fields — credit limit/payoff-date on credit cards, APR/servicer/escrow/maturity on loans & mortgages, appraisal data on property, vehicle metadata. Extends `account-management.md` (M1D) with subtype-aware schema; today's `app.account_settings` carries flat fields with no subtype validation. Table-stakes competitive gap: peers (including AI-native competitors) surface liability sub-type detail MoneyBin doesn't yet capture. Sequenced as the **next increment after M1J investments** — unblocks a Plaid Liabilities sync child spec (planned, mirrors `sync-plaid-investments.md`'s foundation/provider split off `investments-data-model.md`). Spec `account-subtype-detail.md` not yet written. |
-| **M1Y** | Document–account binding + transaction-identity stability | 📐 | Stops `transaction_id` rotating when a user renames, moves, or re-downloads a file. Splits **document identity** (`source_document_key`, a truncated SHA-256 of the artifact's bytes) from **account identity** (a minted opaque key bound by an explicit human decision), and splits the overloaded `source_transaction_id` into the source's own id (nullable — NULL is now its honest answer) plus MoneyBin's `source_row_key`, selected once as `identity_component`. Today an unregistered tabular file's account key is `slugify(stem) + digest(bytes)`, so next month's export re-keys every row and orphans all `app.*` curation. `source_file` → `source_path` (informational only; already a batch token rather than a path in 3 of 6 channels, and a bare basename in a 4th), and the matcher's physical-import guard moves onto the document key — closing the same-path re-import blind spot. Extends M1S rather than replacing it: a minted key is a `source_native` ref, so `app.account_links` needs no new `ref_kind`. One migration (V052), schema-only and written to be deleted wholesale in a later pre-release reset; it preserves the six `raw.*` tables a re-import cannot rebuild plus the three Plaid investment tables, whose rows are carried across the reshape with `source_document_key` derived in place from the `sync_{job_id}` already in `source_file` — clearing them would permanently change opening positions and cost basis, since the opening-lot bootstrap anchors to the first snapshot and a forced pull can only add the newest. It writes exactly three things beyond schema: a source key per existing manual account, a pre-clear row-count baseline so doctor can report unrecovered Plaid history, and a re-pointing of the `app.account_links` rows whose `source_origin` came from the old `--account-name` fallback, so R8's constant does not strand bindings the user already confirmed. Extends `moneybin system doctor` to all six `app.*` tables hard-coupled to `transaction_id`, since no FK exists there to cascade. [`document-account-binding.md`](specs/document-account-binding.md). |
+| **M1S** | Cross-source account identity resolution | ✅ | One real account = one canonical, opaque non-PII `account_id` across OFX/CSV/PDF/Plaid. [Detail](#m1s-account-identity). |
+| **M1T** | Cross-source merchant identity resolution | ✅ | The merchant twin of M1S. One real merchant = one canonical `merchant_id`. [Detail](#m1t-merchant-identity). |
+| **M1U** | Category source model + Plaid PFC categorizer | ✅ | The category twin of M1S/M1T. Provider-native categorization is a labelled source. [Detail](#m1u-category-source-model). |
+| **M1V** | Category ↔ source mapping bridge | ✅ | Durable provider-code → canonical-category model. [Detail](#m1v-category-source-bridge). |
+| **M1W** | Category taxonomy audit (axis-2 content) | ✅ | The content twin of M1V's mapping: 108 seed categories audited → **112 categories**. [Detail](#m1w-category-taxonomy-audit). |
+| **M1X** | Account subtype detail + Plaid Liabilities | 🗓️ | Subtype-validated account fields. No spec yet. [Detail](#m1x-account-subtype-detail). |
+| **M1Y** | Document–account binding + transaction-identity stability | 📐 | Stops `transaction_id` rotating when a user renames, moves, or re-downloads a file. [Detail](#m1y-document-account-binding). |
 
-> **Ingestion-Complete gate.** M1 closes when every import format (CSV/TSV/OFX/QFX/QBO/Excel/Parquet/PDF/gsheet/Plaid) passes an end-to-end scenario; a deliberate multi-currency round-trip reconciles to a bank-statement expectation within $0.01; investment cost basis ties to a real broker 1099-B for a full tax year; the pipeline reproduces a parity check against anonymized real data; and `system doctor` is clean.
+### Ingestion-Complete gate
+
+M1 closes when all of these hold:
+
+- Every import format (CSV/TSV/OFX/QFX/QBO/Excel/Parquet/PDF/gsheet/Plaid) passes an end-to-end scenario.
+- A deliberate multi-currency round-trip reconciles to a bank-statement expectation within $0.01.
+- Investment cost basis ties to a real broker 1099-B for a full tax year.
+- The pipeline reproduces a parity check against anonymized real data.
+- `system doctor` is clean.
+
+### M1B: Matching engine
+
+**M1B.4 🚧** centralizes match-decision consequences. It makes the matcher and `doctor` consume one read-only candidate plan. Spec: [`matching-consistency-boundaries.md`](specs/matching-consistency-boundaries.md).
+
+### M1C: Categorization engine
+
+**M1C.1 ✅ shipped**: one definition of which transactions need a category. An `is_categorizable` column on `core.fct_transactions` replaces two things:
+
+- the `core.uncategorized_queue` view;
+- the predicate copied into the categorization service.
+
+What the CLI or MCP returns does not change. Spec: [`categorizable-transactions.md`](specs/categorizable-transactions.md).
+
+### M1G: Plaid sync
+
+**Phase 1 (cash + credit) ✅.** The link → sync → reconcile round-trip is built and validated against a Production Plaid account by the author. Validation by a non-author user remains. Spec: [`sync-plaid.md`](specs/sync-plaid.md).
+
+**Plaid-Investments (M1G.4) ✅ shipped.** Spec: [`sync-plaid-investments.md`](specs/sync-plaid-investments.md).
+
+- Securities, investment transactions, and dated holdings snapshots ride the same `sync pull` job into the investment ledger.
+- An adopt-or-mint resolver (reuse a known security or create one) settles security identity, with a review queue on any ambiguity.
+- An opening-lot bootstrap covers pre-window positions.
+- `system doctor` gains nine investment checks.
+- End-to-end integration tests are gated on moneybin-sync implementing the contract.
+
+Three M1G.4 behaviors are conservative or deferred:
+
+- **Fee inclusion** ships a conservative default pending Plaid Sandbox golden data.
+- **Split multipliers** also ship a conservative default: every Plaid split is held out of the ledger for review. This is **not** pending Sandbox data, because no Sandbox payload can carry a split row. M1J.5 owns the derivation contract instead.
+- **Staging event groups** remain NULL. M1J.7 owns validated reinvest construction and explicitly defers compound internal-transfer and corporate-action construction.
+
+**M1G.5 🚧 in progress**: SimpleFIN cash/credit sync through moneybin-sync, for Early Access. Spec: [sync-simplefin.md](specs/sync-simplefin.md).
+
+- Client and broker are merged, and synthetic acceptance passed.
+- Deployment verification and non-author live acceptance are pending.
+- Warehouse-wide UTC normalization is an in-progress prerequisite; see the [contract](specs/warehouse-utc.md).
+
+### M1H: Confirm-the-columns layer
+
+The confirmation and confidence contract and its cross-channel implementation are ✅ (PR #227). Saved layouts reuse silently. Remaining channels wire in as M1I/M1Q land. Spec: [`smart-import-confirmation.md`](specs/smart-import-confirmation.md).
+
+### M1I: Native PDF import
+
+✅ Shipped: MoneyBin can import statements from PDFs that have a text layer. It replays a saved recipe when a later statement has the same layout. Spec: [`smart-import-pdf.md`](specs/smart-import-pdf.md).
+
+- **Phase 1** — seed path shipped (PR #228).
+- **Phase 2a** — deterministic recipe ladder, replay, and transactions routing shipped (PR #233).
+    - Auto-derived recipes persist to `app.pdf_formats`, keyed by layout fingerprint, and replay for free on the next statement.
+    - A reconciliation gate (±1¢) routes transaction-shaped PDFs to `raw.tabular_transactions`.
+- **Phase 2b** — agent escalation shipped.
+
+Phase 2b handles a layout the deterministic rung can't crack:
+
+1. The import escalates to the driving agent: `import_files`/`import_preview` return a bridge payload.
+2. `import_confirm(preview_id=..., bridge_response=...)` re-runs the agent's recipe, reconciles, persists, and loads.
+
+The escalation is MCP-only and gated on the agent caller. A drifted saved recipe auto-`bump_version`s on replay-guard re-derive.
+
+A scanned or image-only PDF (no text layer) returns an explicit unsupported outcome. The in-process LLM/vision rung, which would read scanned PDFs without a driving agent, is deferred (Out of Scope).
+
+### M1J: Investments core
+
+**🔒 M1J closes only when cost basis ties to a real broker 1099-B for a full tax year.**
+
+That is still open. The shipped tie-out is a hand-labeled fixture, not yet a real broker statement. Spec: [`investments-data-model.md`](specs/investments-data-model.md).
+
+The work is divided into four pillars:
+
+- **Pillars A+B** — the investment ledger and cost-basis engine (M1J.1).
+- **Pillar C** — price feeds and the daily series (M1J.3). Pillar C.1, C.2, and C.3 are its phases.
+- **Pillar D** — net-worth integration (M1J.4).
+
+| Work item | Outcome | Status |
+|---|---|---|
+| **M1J.1** | Foundation (Pillars A+B) | ✅ shipped |
+| **M1J.2** | Dividend diff-detection | 🗓️ planned |
+| **M1J.3 phase C.1** | Broker-carried market prices | ✅ shipped |
+| **M1J.3 phase C.2** | Independent feeds and user price marks | ✅ shipped |
+| **M1J.3 phase C.3** | Daily series (`core.fct_holdings_daily`) | 📐 designed; remains |
+| **M1J.4** | Net-worth integration (Pillar D) | Remains |
+| **M1J.5** | Split-source symmetry | Remains |
+| **M1J.6** | Pre-window valuation | Remains |
+| **M1J.7** | Review-first whole-event matching | ✅ implemented; synthetic proof complete, field validation pending |
+| **M1J.8** | Per-account investment source choice | ✅ shipped |
+| **M1J.9** | Derived `reconciliation_status` | ✅ shipped |
+
+#### Ledger and cost basis
+
+**M1J.1** shipped these parts:
+
+- a securities catalog and an investment-transaction ledger;
+- derived lots, realized gains, and holdings;
+- the four-method cost-basis engine (FIFO/HIFO/specific-ID/average, Decimal precision), reconciled against a hand-labeled full-tax-year 1099-B fixture;
+- a top-level `investments` CLI/MCP group.
+
+**M1G.4 child ✅ shipped**: Plaid Investments sync feeds the same ledger automatically (see [M1G](#m1g-plaid-sync)).
+
+**M1J.2** would propose dividends missing from the ledger through a visible confirm. It computes them from held-quantity history × aggregator dividend data. It was deferred out of the Plaid Investments sync spec.
+
+#### Accounts with two source ledgers
+
+Manual entry and Plaid sync can be consolidated through reviewed whole-event Matches (M1J.7). Mixed-source overlap remains contained:
+
+- Every derived row of an account that carries two source ledgers is marked `reconciliation_status = 'unreconciled'` (M1J.9).
+- `system doctor`'s `investment_source_overlap` check **fails** (exit 1, a release gate) and offers the remedy that clears it.
+- The holdings, lots, and gains reads set `summary.degraded_reason`.
+
+The remedy is to choose which source feeds the account: `accounts set <account> --investment-source-type manual|plaid`. A disconnect keeps the rows already pulled.
+
+**M1J.7: whole-event matching.** Spec: [`investment-event-matching.md`](specs/investment-event-matching.md).
+
+- Review-first, source-neutral matching treats manual and aggregator histories as whole economic events.
+- It deepens `event_group_id` into the stable Golden event identity.
+- It preserves raw observations, curation, provenance, and transaction-id continuity.
+- Labeled real-history validation remains separate and pending. The visible-collision guard and mandatory confirmation remain active until separately promoted.
+
+**M1J.8: source choice.** `accounts set --investment-source-type manual|plaid` picks which history feeds the account's ledger. The overlap clears without deleting either history or disconnecting. It replaces `import_revert` as the doctor's suggested remedy and is reversible by clearing the setting. Spec: [`investment-source-choice.md`](specs/investment-source-choice.md).
+
+**M1J.9: reconciliation status.** The status is derived on the six `core` models fed by the investment ledger. They are ledger, lots, realized gains, holdings, currency lots, and FX gains. Spec: [`reconciliation-status.md`](specs/reconciliation-status.md).
+
+- Every figure of an overlapping account publishes marked unreconciled in the data.
+- The CLI and MCP reads and lot selection warn with the remedy.
+- The bundle manifest carries the count as `unreconciled_row_count`.
+- This replaces #541's holdings withholding.
+
+#### Prices and valuation
+
+**Pillar C.1 ✅ shipped**: broker-carried close valuation, with no network code. Positions carry market value and unrealized gain. It adds `core.fct_security_prices` and, on `core.dim_holdings`, market value, unrealized gain, and `valuation_status`.
+
+**Pillar C.2 ✅ shipped**:
+
+- Tiingo and CoinGecko adapters, and the `investments prices pull/set/delete/list/token` CLI.
+- Per-date user price marks in `app.security_price_overrides` that outrank every market-data-vendor close.
+- Trade-implied prices from executions.
+- Feed keys bound through the existing `app.security_links` review queue.
+- Four `system doctor` price checks. One is a staleness check that warns when a position is still valued from a close older than its security type allows.
+
+### M1K: Multi-currency
+
+🚧 In flight: every amount keeps the currency it arrived in, and conversion is staged on top. Capture is closed; display conversion and realized FX are open. Spec: [`multi-currency.md`](specs/multi-currency.md).
+
+#### M1K.1: capture and integrity ✅ closed
+
+- Every source captures the currency it was given (no blind `'USD'`).
+- `core` carries `currency_code` at every monetary grain.
+- A profile-level `home_currency` lives in `app.profile_settings` behind an audited repo.
+- Every report that sums money sub-totals per currency instead of blending.
+- `system doctor`'s `currency_integrity` check fails on unknown-currency rows and warns on mixed ones.
+
+Single-currency profiles are unchanged.
+
+#### M1K.2: display conversion 🚧
+
+Display conversion uses auditable Frankfurter rates and is sequenced after investments. These parts landed, in order:
+
+1. **Rate layer.** `raw.exchange_rates` caches what the provider published, and `app.exchange_rate_overrides` sits behind an audited repo. A top-level `fx` CLI resolves one rate, lists a pair's series, and records or removes a correction.
+2. **Demo persona.** `moneybin demo --persona international` builds five accounts in EUR, GBP, CAD, AED, and USD. One is outside the rate provider's published set, so the unpriced-pair path is reachable from a shipped fixture.
+3. **Gathering on refresh.** A best-effort `rates` step closes the cascade, fetching each needed pair's whole span while the pipeline already holds the exclusive writer lock. A report read therefore prices rows without a network call or a cache write.
+4. **Read-time conversion.** `--display-currency` is on every report command and `display_currency` on the `reports` tool. Both default to the profile's home currency.
+
+Read-time conversion prices the three reports whose rows are one event on one date. The five that aggregate per currency stay sub-totalled, with a machine-readable reason. `investments holdings` totals a mixed-currency portfolio at each position's own close rate.
+
+The spec's Requirement 16, converting investment holdings to the home currency for one net-worth number, stays open. Holdings do not contribute to net worth at all yet, which is Pillar D. The converted daily series additionally needs `core.fct_holdings_daily` (Pillar C.3).
+
+#### M1K.3: realized FX 🚧
+
+- The Core conversion, Currency-lot, and realized-FX foundation was implemented 2026-09-04. It reuses the unchanged investments cost-basis engine.
+- Bounded metrics and deterministic $5.00-per-completed-month synthetic ground truth cover it.
+- The per-consumed-lot `core:realized_fx` report is implemented with incomplete coverage visible.
+
+Only the deliberate EUR/USD statement tie-out remains, so M1K.3 and its tracker issue, MB-111, stay in progress.
+
+### M1M: Source observations
+
+✅ Shipped: a positioning doc that names where facts observed from a source already live.
+
+| Facts | Where they live |
+|---|---|
+| Transactions | `raw.*` + `meta.fct_transaction_provenance` |
+| Balances | `core.fct_balances` + `app.balance_assertions` |
+| M:N curation | `app.match_decisions` |
+
+The doc forbids parallel `core.fct_source_observations` / `core.bridge_transaction_observations` / `app.observations`. It is also the Web UI read map.
+
+Like M0D, this slot's deliverable is the doc itself. The underlying primitives shipped across `matching-*` and `reports-net-worth.md`.
+
+### M1O: Export
+
+Local artifacts are immutable, with a manifest, checksums, and a generated data dictionary. Output-only Sheets destinations manage latest-state tabs separately from inbound connections.
+
+### M1S: Account identity
+
+✅ Shipped: one real account gets one canonical `account_id`, whichever source it arrives from. An `app.account_links` registry and a resolution ladder decide identity. The ladder auto-adopts on a full number or token and confirms on `institution+last4`. Architecture + M1S.1–.6 ✅. Spec: [`account-identity-resolution.md`](specs/account-identity-resolution.md).
+
+**M1S.7–.9** ✅ (#257/#258): cross-source linking didn't fire in live testing. Three capture gaps caused it:
+
+- last4 was never derived into `dim_accounts`;
+- mutable CSV labels were keyed hard, so a rename made duplicates;
+- the exporter name was used as the institution, so the aggregator bridge was dead.
+
+Three changes closed them:
+
+- capture-into-`dim` plus a capture contract;
+- CSV bind-first and format-account decoupling;
+- the exporter↔institution split.
+
+All three account-resolving channels (tabular, OFX, PDF) gate before load on an unratified identity, agents included. M1S **unblocks** cross-source txn dedup and the deferred account merge.
+
+### M1T: Merchant identity
+
+✅ Shipped: one real merchant gets one canonical `merchant_id`. Resolution uses Plaid's stable `merchant_entity_id` **before** name matching. Spec: [`merchant-entity-resolution.md`](specs/merchant-entity-resolution.md).
+
+- **Bindings** — `app.merchant_links` holds provider-id → merchant bindings, provider-neutral and N:1 (many provider ids to one merchant).
+- **Review** — `app.merchant_link_decisions` is the fuzzy-review queue.
+- **Adopt-or-mint ladder** — adopt → auto-bind exact → review fuzzy → mint `created_by='plaid'`.
+- **Provider id** — stays in `raw`/`prep`, never `core.fct_transactions`.
+- **Backfill** — harvests existing categorizations, with conflicts-only review.
+
+M1T covers identity only; category is Tier-2b, which shipped as [M1U](#m1u-category-source-model). It consumes Tier-1, the capture of Plaid's own fields (`merchant_entity_id`, PR #283).
+
+### M1U: Category source model
+
+✅ Shipped: Plaid's own category codes now categorize transactions, and each result is labelled with its source. Spec: [`categorization-source-model.md`](specs/categorization-source-model.md).
+
+**Method and source are separate.** `categorized_by` stays the *method*. A new `source_type` (aggregator) on `app.transaction_categories` names the source. Provider-native categorization is therefore a labelled source, not a laundered priority integer.
+
+- Merchant matches stamp `rule`.
+- A provenance-aware demotion was built, then reverted as inert and harmful to auto-rule health. Provenance precision is deferred.
+- A rule or merchant authored after the Plaid import overrides `provider_native` across runs.
+
+**`apply_plaid_categories` ships the categorizer.**
+
+- It reverse-looks-up Plaid PFC (Personal Finance Category) codes against the **M1V category-source bridge**.
+- The lookup is two-tier (detailed→primary) and deterministic: one canonical category per transaction.
+- It is gated at ≥MEDIUM confidence and runs last-before-AI in `categorize_pending`.
+- Provider-native metrics and a `plaid_unmapped` coverage stat ship with it.
+
+The consumer contract (one resolved row per transaction) is unchanged. The opt-in upgrade pass shipped as `improve-ai`, the immediate follow-up. The per-source candidates view remains deferred, with the axis-2 category-seed audit ([M1W](#m1w-category-taxonomy-audit)). M1U consumes Tier-1, the capture of Plaid's own fields (`category_detailed`/`category_confidence`, PR #283).
+
+### M1V: Category source bridge
+
+✅ Shipped: a durable map from a provider's category codes to MoneyBin categories, one per code. The shipped seed covers Plaid. This mapping is axis 1; the category content itself is axis 2 ([M1W](#m1w-category-taxonomy-audit)). Spec: [`category-source-map.md`](specs/category-source-map.md).
+
+- **Flow** — `seeds`/`app.category_source_map` → `core.bridge_category_source_map` (VIEW).
+- **Key** — `(source_type, source_category_code)` → `category_id`. It is canonical-by-PK: one category per code, with a deterministic reverse lookup.
+- **Tiers** — detailed and primary, via `code_level`.
+- **Drift** — `source_taxonomy_version` is the marker.
+- **Extension** — the bridge absorbs any aggregator with no schema change.
+
+M1V also made these changes:
+
+- It adds an accounting `class` (income/expense/transfer/debt) to the category dim.
+- It re-derives the seed against Plaid's verified PFC taxonomy. That fixes 5 invalid tags and formalizes 16 primary-level rows; the 29-code gap goes to axis-2.
+- It hard-cuts `plaid_detailed` (migration `V032`).
+
+The coverage query, typed-payload `class`, and write-path metrics are deferred to the Tier-2b categorizer (M1U) that consumes this bridge.
+
+### M1W: Category taxonomy audit
+
+✅ Shipped: the audit took the seed categories from 108 to 112 (108 − 5 + 9). It tested all 108 against four principles: earn-the-split granularity, class-by-accounting-nature, no redundant or orphan categories, and provider-neutral. Spec: [`category-taxonomy-audit.md`](specs/category-taxonomy-audit.md).
+
+- **Retired 5** duplicates and orphans, resolving the two-mortgage ambiguity to `LNP-MTG`.
+- **Added 9**: 6 finer categories from the 29-code triage, plus a 3-category **Family & Kids** group (`FAM`/`FAM-ACT`/`FAM-SUP`).
+- **Reconciled the accounting `class`**, with zero reclasses.
+- **Hardened the seed-validation test.**
+
+The Family & Kids group was folded in after a cross-aggregator comprehensiveness crosswalk (MX/Mint/Monarch/Maybe) validated the set.
+
+The audit is purely additive on the M1V bridge: seed-content changes, no consumer rewrite. It uses the internal 4-class scheme only. The IRS/chart-of-accounts crosswalk belongs to `us_tax` (M2M).
+
+### M1X: Account subtype detail
+
+🗓️ Planned: validated fields for each account subtype. The spec, `account-subtype-detail.md`, is not yet written.
+
+| Account type | Fields |
+|---|---|
+| Credit cards | Credit limit, payoff date |
+| Loans and mortgages | APR, servicer, escrow, maturity |
+| Property | Appraisal data |
+| Vehicles | Vehicle metadata |
+
+M1X extends `account-management.md` (M1D) with subtype-aware schema. Today's `app.account_settings` carries flat fields with no subtype validation.
+
+This is a table-stakes competitive gap. Peers, including AI-native competitors, surface liability sub-type detail MoneyBin doesn't yet capture.
+
+M1X is sequenced as the **next increment after M1J investments**. It unblocks a planned Plaid Liabilities sync child spec. That spec mirrors `sync-plaid-investments.md`'s foundation/provider split off `investments-data-model.md`.
+
+### M1Y: Document-account binding
+
+📐 Designed: M1Y stops `transaction_id` rotating when you rename, move, or re-download a file. Spec: [`document-account-binding.md`](specs/document-account-binding.md).
+
+**The problem.** Today an unregistered tabular file's account key is `slugify(stem) + digest(bytes)`. Next month's export therefore re-keys every row and orphans all `app.*` curation.
+
+**The identity split.**
+
+- **Document identity** is `source_document_key`, a truncated SHA-256 of the artifact's bytes.
+- **Account identity** is a minted opaque key bound by an explicit human decision.
+- **Row identity** splits the overloaded `source_transaction_id` in two, selected once as `identity_component`:
+    - the source's own id, which is nullable — NULL is now its honest answer;
+    - MoneyBin's `source_row_key`.
+
+**The path becomes informational.** `source_file` → `source_path`. In 3 of 6 channels it is already a batch token rather than a path, and in a 4th a bare basename. The matcher's physical-import guard moves onto the document key, which closes the same-path re-import blind spot.
+
+**Relation to M1S.** M1Y extends M1S rather than replacing it. A minted key is a `source_native` ref, so `app.account_links` needs no new `ref_kind`.
+
+**The migration.** There is one (V052). It is schema-only and written to be deleted wholesale in a later pre-release reset. It preserves two groups of tables:
+
+- the six `raw.*` tables a re-import cannot rebuild;
+- the three Plaid investment tables, whose rows are carried across the reshape. `source_document_key` is derived in place from the `sync_{job_id}` already in `source_file`.
+
+Clearing the Plaid investment tables would permanently change opening positions and cost basis. The opening-lot bootstrap anchors to the first snapshot, and a forced pull can only add the newest.
+
+The migration writes exactly three things beyond schema:
+
+- a source key per existing manual account;
+- a pre-clear row-count baseline, so doctor can report unrecovered Plaid history;
+- a re-pointing of the `app.account_links` rows whose `source_origin` came from the old `--account-name` fallback. The spec's R8 makes `source_origin` a constant for unregistered formats; the re-pointing keeps it from stranding bindings the user already confirmed.
+
+**Doctor coverage.** M1Y extends `moneybin system doctor` to all six `app.*` tables hard-coupled to `transaction_id`. No FK exists there to cascade.
 
 ---
 
 ## M2 — Analysis & Reports
 
-Every essential analysis feature a serious user (and the PFM field) expects, built on the now-complete ingestion data — each answer traceable back to source rows via lineage. Partly shipped.
+Every essential analysis feature a serious user (and the PFM field) expects, built on the now-complete ingestion data. Each answer is traceable back to source rows via lineage. Partly shipped.
+
+Rows marked *Detail* have a section under the table.
 
 | Address | Area | Status | Notes |
 |---|---|---|---|
-| **M2A** | Reports recipe library | Shipped | As shipped: 8 registered report routes: six `@report` SQL runners plus two service-backed net-worth routes, backed by seven `reports.*` SQLMesh views. **Superseded by M2B.2**: 10 registered routes, all `@report`-backed over 10 `reports.*` views — no service-backed route remains. |
-| **M2B** | Net worth & balance tracking | ✅ | **M2B.1 ✅ shipped**: daily carry-forward, reconciliation deltas, per-currency aggregation. [`reports-net-worth.md`](specs/reports-net-worth.md). **M2B.2 ✅ shipped**: net worth answerable by a rerunnable query at three grains — one report and one view each, at day, currency x day, and account x day — with home-currency conversion moved into SQL over a window-bounded daily rate spine, balance and rate freshness published as columns, date-scoped archival so closing an account stops rewriting its own history, and both service-backed net-worth reports retired onto `@report` runners. Each report takes the same optional date range, so the snapshot/history split retires with them. Also sets the repo-wide rule that a report's id, view, and CLI command share one name. Closes its own slice of the release bar: an unpriced currency makes the total visibly incomplete (Requirement 7) rather than contributing a silent zero. **M2B.3 ✅ shipped**: the unanchored-account guard (Requirement 14 of the same spec), delivered apart from M2B.2 so the release gate does not retire when M2B.2 closes — an eligible account with evidence of holding value (priced holdings or recorded transaction activity) and no balance observation at all makes the total NULL with a count beside it, rather than contributing a silent zero, and carries two `system doctor` checks: `net_worth_unanchored_accounts` (`fail`), which enforces this row's release-gating claim, and `net_worth_stale_balance` (`warn`), which flags an aging balance without blocking release. Scoped to the account rather than the date, because the dated position spine it would otherwise need is Pillar C.3. [`reports-net-worth-sql-surface.md`](specs/reports-net-worth-sql-surface.md). **M2B.4 ✅ shipped**: the guard moves onto `core.fct_balances_daily` — an unanchored account gets dated NULL-balance rows and every row carries `in_net_worth`, so each rung withholds its total from one aggregation, the currency rung included, and `core.dim_unanchored_accounts` is deleted. [`net-worth-guard-on-daily-balances.md`](specs/net-worth-guard-on-daily-balances.md). |
+| **M2A** | Reports recipe library | Shipped | 8 registered report routes at ship; **Superseded by M2B.2**. [Detail](#m2a-reports-recipe-library). |
+| **M2B** | Net worth & balance tracking | ✅ | M2B.1 through M2B.4 ✅ shipped. [Detail](#m2b-net-worth-and-balance-tracking). |
 | **M2C** | Monthly budgets, target-vs-actual, **rollovers** | 📐 | Rewrite of [`budget-tracking.md`](specs/budget-tracking.md). |
 | **M2D** | Recurring / subscription review workflow | 🗓️ | Accepted definitions + evidence + report impact — reviewable, with provenance. |
 | **M2E** | Reimbursements / transaction links | 🗓️ | Reversible linking of refunds, reimbursements, shared expenses. |
 | **M2F** | Goals | 🗓️ | Allocate balances toward named goals with progress + projected target dates. |
 | **M2G** | Cash-flow projection | 🗓️ | Forward balance from scheduled/recurring items; bundles with M2D. |
 | **M2H** | Anomaly detection | 🗓️ | A window compared against a trailing-N-month baseline. |
-| **M2I** | "Show me the SQL" report lineage | ✅ | Shipped inside M2P.2 (R6) as `moneybin reports explain <handle>`: every report states its query in both forms, the derived class of each column and where that column came from, its upstream lineage, its drift freshness, and whether it can graduate to a materialized view. All three tiers, CLI-only — no MCP tool name was admitted for it. The warehouse trust primitive. |
+| **M2I** | "Show me the SQL" report lineage | ✅ | The warehouse trust primitive. Shipped inside M2P.2 (R6) as `moneybin reports explain <handle>`. [Detail](#m2i-report-lineage). |
 | **M2J** | Report subscriptions / digests | 🗓️ | Scheduled report recipes + params + lineage + optional cited prose. |
 | **M2K** | Asset tracking (real estate, vehicles, valuables) | 📐 | Periodic valuations, net-worth integration. [`asset-tracking.md`](specs/asset-tracking.md). |
-| **M2M** | Reference packages: `assets` + `us_tax` | 📐 | Ship at Platinum; `us_tax` builds on M1J investments. Worked examples for community packages. |
+| **M2M** | Reference packages: `assets` + `us_tax` | 📐 | Ship at Platinum, the top [quality tier](specs/extension-contracts.md#quality-scale); `us_tax` builds on M1J investments. Worked examples for community packages. |
 | **M2N** | LLM prose summaries | 🗓️ | Deterministic numbers; AI writes prose only from cited refs. |
-| **M2O** | Queryable internal schemas | ✅ | Phase 1: `reports.*` readable through `sql_query`, each column's `DataClass` taken from its declaration on `@report` (ADR-013), so masking matches the typed report tools. Phase 2: `raw` and `prep` readable too, behind 69 CRITICAL-column declarations, with every other value returned as stored and rows stored from a PDF gated on consent. Saved reports read the same five schemas. [`queryable-internal-schemas.md`](specs/queryable-internal-schemas.md). |
+| **M2O** | Queryable internal schemas | ✅ | `reports.*`, `raw`, and `prep` readable through `sql_query`. [Detail](#m2o-queryable-internal-schemas). |
 | **M2P** | Reports surface: one report contract, dynamic + materialized modes | 🚧 | M2P.1 foundation ✅ shipped; M2P.2 dynamic reports ✅ shipped (absorbed M2I); M2P.3 materialization & distribution 🗓️. [`reports-overview.md`](specs/reports-overview.md). |
 
-> **Analysis-Complete gate.** M2 closes when each major report has a correctness scenario checked against synthetic ground truth; categorization and transfer-detection accuracy hold their thresholds; budget/recurring/reimbursement scenarios pass; and every report number is explainable through lineage.
+### Analysis-Complete gate
+
+M2 closes when all of these hold:
+
+- Each major report has a correctness scenario checked against synthetic ground truth.
+- Categorization and transfer-detection accuracy hold their thresholds.
+- Budget/recurring/reimbursement scenarios pass.
+- Every report number is explainable through lineage.
+
+### M2A: Reports recipe library
+
+- **As shipped:** 8 registered report routes, backed by seven `reports.*` SQLMesh views. Six were `@report` SQL runners and two were service-backed net-worth routes.
+- **Superseded by M2B.2:** 10 registered routes, all `@report`-backed over 10 `reports.*` views; no service-backed route remains.
+
+### M2B: Net worth and balance tracking
+
+**M2B.1 ✅ shipped**: daily carry-forward, reconciliation deltas, and per-currency aggregation. Spec: [`reports-net-worth.md`](specs/reports-net-worth.md).
+
+**M2B.2 ✅ shipped**: net worth is answerable by a rerunnable query at three grains. Spec: [`reports-net-worth-sql-surface.md`](specs/reports-net-worth-sql-surface.md).
+
+- **One report and one view per grain** — day, currency x day, and account x day.
+- **Conversion in SQL** — home-currency conversion runs over a window-bounded daily rate spine.
+- **Freshness as columns** — balance and rate freshness are published.
+- **Date-scoped archival** — closing an account stops rewriting its own history.
+- **One runner pattern** — both service-backed net-worth reports are retired onto `@report` runners.
+- **One date range** — each report takes the same optional range, so the snapshot/history split retires too.
+
+M2B.2 also sets the repo-wide rule that a report's id, view, and CLI command share one name. It closes its own slice of the release bar. An unpriced currency makes the total visibly incomplete (Requirement 7) rather than contributing a silent zero.
+
+**M2B.3 ✅ shipped**: the unanchored-account guard, Requirement 14 of the same spec. It was delivered apart from M2B.2 so the release gate does not retire when M2B.2 closes.
+
+- **Condition** — an eligible account has evidence of holding value (priced holdings or recorded transaction activity) and no balance observation at all.
+- **Effect** — the total is NULL with a count beside it, rather than contributing a silent zero.
+- **`net_worth_unanchored_accounts` (`fail`)** — the `system doctor` check that enforces the release-gating claim.
+- **`net_worth_stale_balance` (`warn`)** — the second check, which flags an aging balance without blocking release.
+
+The guard is scoped to the account rather than the date. The dated position spine it would otherwise need is Pillar C.3.
+
+**M2B.4 ✅ shipped**: the guard moves onto `core.fct_balances_daily`. Spec: [`net-worth-guard-on-daily-balances.md`](specs/net-worth-guard-on-daily-balances.md).
+
+- An unanchored account gets dated NULL-balance rows, and every row carries `in_net_worth`.
+- Each rung withholds its total from one aggregation, the currency rung included.
+- `core.dim_unanchored_accounts` is deleted.
+
+### M2I: Report lineage
+
+For every report, `moneybin reports explain <handle>` states:
+
+- its query in both forms;
+- the derived class of each column and where that column came from;
+- its upstream lineage;
+- its drift freshness;
+- whether it can graduate to a materialized view.
+
+It covers all three tiers and is CLI-only. No MCP tool name was admitted for it.
+
+### M2O: Queryable internal schemas
+
+✅ Shipped: AI clients can read `reports.*`, `raw`, and `prep` through `sql_query`. Spec: [`queryable-internal-schemas.md`](specs/queryable-internal-schemas.md).
+
+- **Phase 1** — `reports.*` is readable through `sql_query`. Each column's `DataClass` comes from its declaration on `@report` (ADR-013), so masking matches the typed report tools.
+- **Phase 2** — `raw` and `prep` are readable too, behind 69 CRITICAL-column declarations. Every other value is returned as stored. `raw.pdf_*` rows are gated on consent.
+
+Saved reports read the same five schemas.
 
 ---
 
 ## M3 — Productization & Distribution
 
-M3 layers packaging, distribution, and the web UI on top of the M1 engine and M2 analysis work above — both still in progress — to make MoneyBin delightful and acquirable.
+M3 makes MoneyBin delightful and acquirable. It layers packaging, distribution, and the web UI on top of the M1 engine and M2 analysis work above, both still in progress.
+
+Rows marked *Detail* have a section under the table.
 
 | Address | Area | Status | Notes |
 |---|---|---|---|
-| **M3A** | Evaluator/testing surface (**pulled forward**) | 🗓️ | `moneybin demo` preset + first-run wizard + a **narrow** Web review console (categorization/import/doctor/lineage), **built on M3L**. Ships early as a *testing/trust* surface so the M1 core is legible — but it's productization, hence M3. The CLI wizard and demo preset are Public Beta items; the web console is Early Access (see [Release stages](#release-stages)). Demo preset shipped: [`demo-preset.md`](specs/demo-preset.md) (✅ `moneybin demo`). |
-| **M3B** | Install & packaging | 🗓️ | GitHub Releases + Homebrew formula + `.mcpb` bundle + MCP Registry entry, all Public Beta items. Each release also goes to PyPI as `moneybin-finance`. Packaging ladder + per-client blessed paths designed in [`ai-client-compatibility.md`](specs/ai-client-compatibility.md) (Claude Code plugin/marketplace, MCP Registry publish, install-badge deep links, Antigravity T1 install). At close, README/docs also add earned quality-gate trust signals (doctor, scenario suite, CI/security checks, privacy/redaction, audit/undo) per [`user-facing-doc-polish.md`](specs/user-facing-doc-polish.md) Requirement 19 — linked only when the underlying check exists and is inspectable. |
-| **M3C** | Full Web UI | 🗓️ | Extends the M3A console to the complete dashboard surface, backed by real domains; **built on M3L**. The same web UI is planned to run locally and on the hosted tier. |
-| **M3D** | Remote / HTTP MCP transport + auth | 🗓️ | Early Access. Unlocks ChatGPT web (mobile MCP undocumented as of Jul 2026 — re-verify at M3D); identity via Auth0/OIDC, MoneyBin-owned authorization/consent. Auth design inputs (OAuth 2.1+PKCE floor, DCR→CIMD, Auth0-`OAuthProxy` vs WorkOS) in [`ai-client-compatibility.md`](specs/ai-client-compatibility.md). |
+| **M3A** | Evaluator/testing surface (**pulled forward**) | 🚧 | `moneybin demo` preset + first-run wizard + a **narrow** Web review console. Demo preset shipped. [Detail](#m3a-evaluator-surface). |
+| **M3B** | Install & packaging | 🚧 | GitHub Releases + Homebrew formula + `.mcpb` bundle + MCP Registry entry, all Public Beta items. [Detail](#m3b-install-and-packaging). |
+| **M3C** | Full Web UI | 🗓️ | Extends the M3A console to the complete dashboard surface; **built on M3L**. [Detail](#m3c-full-web-ui). |
+| **M3D** | Remote / HTTP MCP transport + auth | 🗓️ | Early Access. Unlocks ChatGPT web. [Detail](#m3d-remote-mcp). |
 | **M3E** | Migration guides | 🗓️ | Mint/Tiller/YNAB/Actual/Maybe/OFX; each gated on its import path being real. |
-| **M3F** | Doc polish + landing + screenshots + demo video | 🚧 | Earned positioning — after the core is real. Doc polish shipped — [`user-facing-doc-polish.md`](specs/user-facing-doc-polish.md) (implemented). Landing page, screenshots, and demo video remain undone, gated on the founder reopening the public-preview posture question — see [Post-launch / Beyond v1](#post-launch--beyond-v1). |
+| **M3F** | Doc polish + landing + screenshots + demo video | 🚧 | Earned positioning — after the core is real. Doc polish shipped. [Detail](#m3f-doc-polish-and-landing). |
 | **M3G** | Generated agent financial-context briefing | 🗓️ | Briefing layer from warehouse state; any MCP exposure remains unnamed until bounded-registry admission. |
-| **M3H** | Hosted launch | 🗓️ | Auth + billing + per-user encrypted DuckDB + GDPR + on-call. **Deployment choice, not the headline.** MoneyBin-hosted sync ships in Early Access; v1 is General Availability. |
-| **M3I** | Extension contributor UX | 🗓️ | Scaffolders, validator, plugin bundle; in-tree provider Platinum sweep. |
+| **M3H** | Hosted launch | 🗓️ | Auth + billing + per-user encrypted DuckDB + GDPR + on-call. **Deployment choice, not the headline.** [Detail](#m3h-hosted-launch). |
+| **M3I** | Extension contributor UX | 🗓️ | Scaffolders, validator, plugin bundle; in-tree provider sweep to the Platinum [quality tier](specs/extension-contracts.md#quality-scale). |
 | **M3J** | Self-host / headless operations | 🗓️ | Gated on `moneybin-sync`. Operator guides + any build specs. |
-| **M3K** | CLI / MCP UX standards | 📐 | Interaction patterns, output formatting, prompt/resource conventions. **M3K.1** [`agent-visualization.md`](specs/agent-visualization.md) (draft) specifies chart-ready projections + presentation hints. **M3K.2** [`mcp-tool-surface-scaling.md`](specs/mcp-tool-surface-scaling.md) (in progress) defines one bounded, capability-complete registry of 50 intent-shaped tools, a generic report runner, consumer-driven output-schema admission, and count/metadata/evaluation gates. Capable hosts may defer schemas from that same registry; generic clients receive it in full. **M3K.3** [`cli-output-coherence.md`](specs/cli-output-coherence.md) (✅ shipped) gives the CLI's text branch three named renderers, per-report default column sets with `--wide`, one money formatter with redundant sign encoding, quiet-on-success checks, and message hygiene that keeps MCP tool and service function names out of human output. Broader `mcp-ux-standards.md` umbrella still planned. |
-| **M3L** | Shared UI architecture (foundation) | 📐 | One `ui-core` (React + shadcn/Tailwind/Tremor) behind two shells — Web UI and MCP App; transport-agnostic `MoneyBinClient`; bundle embedded in the Python wheel. Prerequisite for M3A/M3C/M3M. [`ui-architecture.md`](specs/ui-architecture.md) + [ADR-014](decisions/014-shared-ui-architecture.md). |
-| **M3M** | MCP App surface | 🗓️ | MoneyBin's own dashboards rendered inside an MCP host (Claude, ChatGPT, …), built on M3L's `ui-core`. **Paused on an upstream host fix (2026-06-12):** a walking-skeleton spike verified MoneyBin's server side end-to-end (FastMCP `_meta.ui` + `ui://` serving), but shipping hosts don't render MCP Apps yet ([ext-apps #671](https://github.com/modelcontextprotocol/ext-apps/issues/671), [claude-ai-mcp #165](https://github.com/anthropics/claude-ai-mcp/issues/165)). Web shell (M3A/M3C) ships first; resumes when a host renders. Verdict: [`ui-architecture.md`](specs/ui-architecture.md) open question #1. |
-| **M3N** | MCP first-run setup (**pulled forward**) | ✅ | `mcp serve` always boots with no profile; first tool call drives profile creation, from the name on the Claude Desktop bundle's install screen or by asking on clients that support prompts, and one structured `setup_required` envelope on tools-only clients. Fixes the interactive wizard corrupting the JSON-RPC stream. Pulled forward for the near-term distribution surface. [`mcp-first-run-setup.md`](specs/mcp-first-run-setup.md). |
-| **M3O** | First-party directory listings | 📐 | Claude Connectors Directory + ChatGPT Apps SDK (distributed to users as "Plugins") — the only channels that reach ordinary consumer users. Gated on M3D (authenticated remote) + a human-review workflow, so **held until Public Beta is validated** (no officially-reviewed listing before the product is tested). Self-serve channels (PyPI, `.mcpb`, Claude Code plugin, Homebrew, MCP Registry) ship earlier as tester distribution. [`ai-client-compatibility.md`](specs/ai-client-compatibility.md) (draft). |
+| **M3K** | CLI / MCP UX standards | 📐 | Interaction patterns, output formatting, prompt/resource conventions. [Detail](#m3k-cli-and-mcp-ux-standards). |
+| **M3L** | Shared UI architecture (foundation) | 📐 | One `ui-core` behind two shells — Web UI and MCP App. Prerequisite for M3A/M3C/M3M. [Detail](#m3l-shared-ui-architecture). |
+| **M3M** | MCP App surface | 🗓️ | **Paused on an upstream host fix (2026-06-12).** [Detail](#m3m-mcp-app-surface). |
+| **M3N** | MCP first-run setup (**pulled forward**) | ✅ | `mcp serve` always boots with no profile; the first tool call drives profile creation. [Detail](#m3n-mcp-first-run-setup). |
+| **M3O** | First-party directory listings | 📐 | Claude Connectors Directory + ChatGPT Apps SDK. **Held until Public Beta is validated.** [Detail](#m3o-first-party-directory-listings). |
 
-> **Pre-Distribution gate.** M3 work proceeds once the full suite is green, the anonymized real-data parity check passes, `system doctor` is clean on a real profile, and privacy/PII/security checks pass. The Public Beta items (M3A demo/wizard, M3B Homebrew, `.mcpb`, and MCP Registry) — and the other self-serve, no-vendor-review tester-distribution channels (Claude Code plugin) — deliberately precede this gate; see [Release stages](#release-stages) above. The rest of M3, including the human-reviewed directory listings (M3O), waits. **v1 is General Availability.**
+### Pre-Distribution gate
 
-**A note on extensibility.** The contributor surface — adding reports, analysis packages, and providers — is a stated differentiator, deliberately narrower than a general plugin SDK. The framework is M1 engine work (M1Q); the reference packages (`assets`, `us_tax`) are M2 (M2M); the contributor-facing tooling and docs are M3 (M3I). Contract specified in [`extension-contracts.md`](specs/extension-contracts.md).
+M3 work proceeds once all of these hold:
+
+- The full suite is green.
+- The anonymized real-data parity check passes.
+- `system doctor` is clean on a real profile.
+- Privacy/PII/security checks pass.
+
+Two groups deliberately precede this gate; see [Release stages](#release-stages):
+
+- the Public Beta items: M3A demo/wizard, M3B Homebrew, `.mcpb`, and MCP Registry;
+- the other self-serve, no-vendor-review tester-distribution channels (Claude Code plugin).
+
+The rest of M3, including the human-reviewed directory listings (M3O), waits. **v1 is General Availability.**
+
+### Extensibility across milestones
+
+The contributor surface — adding reports, analysis packages, and providers — is a stated differentiator. It is deliberately narrower than a general plugin SDK. The contract is specified in [`extension-contracts.md`](specs/extension-contracts.md).
+
+- **M1 (M1Q)** — the framework, which is engine work.
+- **M2 (M2M)** — the reference packages, `assets` and `us_tax`.
+- **M3 (M3I)** — the contributor-facing tooling and docs.
+
+### M3A: Evaluator surface
+
+🚧 The evaluator surface lets someone try and check MoneyBin: a demo preset, a first-run wizard, and a narrow web review console. The console covers categorization, import, doctor, and lineage, and is **built on M3L**.
+
+The surface ships early as a *testing/trust* surface so the M1 core is legible. It is still productization, hence M3.
+
+- **Public Beta** — the CLI wizard and demo preset. The demo preset is shipped: [`demo-preset.md`](specs/demo-preset.md) (✅ `moneybin demo`).
+- **Early Access** — the web console (see [Release stages](#release-stages)).
+
+### M3B: Install and packaging
+
+Each release also goes to PyPI as `moneybin-finance`. [`ai-client-compatibility.md`](specs/ai-client-compatibility.md) designs the packaging ladder and per-client blessed paths:
+
+- Claude Code plugin/marketplace;
+- MCP Registry publish;
+- install-badge deep links;
+- Antigravity T1 install.
+
+At close, README/docs also add earned quality-gate trust signals, per [`user-facing-doc-polish.md`](specs/user-facing-doc-polish.md) Requirement 19. The signals are doctor, scenario suite, CI/security checks, privacy/redaction, and audit/undo. Each is linked only when the underlying check exists and is inspectable.
+
+### M3C: Full web UI
+
+The dashboard surface is backed by real domains. The same web UI is planned to run locally and on the hosted tier.
+
+### M3D: Remote MCP
+
+🗓️ Planned for Early Access: an authenticated HTTP transport, so that web clients can connect to MoneyBin.
+
+- **Clients** — ChatGPT web. Mobile MCP is undocumented as of Jul 2026; re-verify at M3D.
+- **Identity** — via Auth0/OIDC, with MoneyBin-owned authorization/consent.
+- **Auth design inputs** — OAuth 2.1+PKCE floor, DCR→CIMD, and Auth0-`OAuthProxy` vs WorkOS, in [`ai-client-compatibility.md`](specs/ai-client-compatibility.md).
+
+### M3F: Doc polish and landing
+
+Doc polish is specified in [`user-facing-doc-polish.md`](specs/user-facing-doc-polish.md) (implemented). The landing page, screenshots, and demo video remain undone. They are gated on the founder reopening the public-preview posture question; see [Post-launch / Beyond v1](#post-launch--beyond-v1).
+
+### M3H: Hosted launch
+
+MoneyBin-hosted sync ships in Early Access; v1 is General Availability.
+
+### M3K: CLI and MCP UX standards
+
+**M3K.1** [`agent-visualization.md`](specs/agent-visualization.md) (draft) specifies chart-ready projections and presentation hints.
+
+**M3K.2** [`mcp-tool-surface-scaling.md`](specs/mcp-tool-surface-scaling.md) (in progress) defines:
+
+- one bounded, capability-complete registry of 50 intent-shaped tools;
+- a generic report runner;
+- consumer-driven output-schema admission;
+- count/metadata/evaluation gates.
+
+Capable hosts may defer schemas from that same registry; generic clients receive it in full.
+
+**M3K.3** [`cli-output-coherence.md`](specs/cli-output-coherence.md) (✅ shipped) gives the CLI's text branch:
+
+- three named renderers;
+- per-report default column sets with `--wide`;
+- one money formatter with redundant sign encoding;
+- quiet-on-success checks;
+- message hygiene that keeps MCP tool and service function names out of human output.
+
+The broader `mcp-ux-standards.md` umbrella is still planned.
+
+### M3L: Shared UI architecture
+
+📐 Designed: the web UI and the MCP App share one component core, `ui-core`. It is React + shadcn/Tailwind/Tremor. `MoneyBinClient` is transport-agnostic, and the bundle is embedded in the Python wheel. See [`ui-architecture.md`](specs/ui-architecture.md) and [ADR-014](decisions/014-shared-ui-architecture.md).
+
+### M3M: MCP App surface
+
+M3M renders MoneyBin's own dashboards inside an MCP host (Claude, ChatGPT, …), built on M3L's `ui-core`.
+
+A walking-skeleton spike verified MoneyBin's server side end-to-end (FastMCP `_meta.ui` + `ui://` serving). Shipping hosts don't render MCP Apps yet ([ext-apps #671](https://github.com/modelcontextprotocol/ext-apps/issues/671), [claude-ai-mcp #165](https://github.com/anthropics/claude-ai-mcp/issues/165)).
+
+The web shell (M3A/M3C) ships first. M3M resumes when a host renders. The verdict is in [`ui-architecture.md`](specs/ui-architecture.md), open question #1.
+
+### M3N: MCP first-run setup
+
+The first tool call drives profile creation in one of three ways:
+
+- **Claude Desktop bundle** — it uses the name entered on the install screen.
+- **Clients that support prompts** — MoneyBin asks for the name.
+- **Tools-only clients** — MoneyBin returns one structured `setup_required` envelope.
+
+This fixes the interactive wizard corrupting the JSON-RPC stream. It was pulled forward for the near-term distribution surface. Spec: [`mcp-first-run-setup.md`](specs/mcp-first-run-setup.md).
+
+### M3O: First-party directory listings
+
+📐 Designed: list MoneyBin in the Claude Connectors Directory and ChatGPT Apps. These are the only channels that reach ordinary consumer users. ChatGPT Apps SDK listings are distributed to users as "Plugins". Spec: [`ai-client-compatibility.md`](specs/ai-client-compatibility.md) (draft).
+
+M3O is gated on M3D (authenticated remote) and a human-review workflow. No officially-reviewed listing comes before the product is tested.
+
+Self-serve channels (PyPI, `.mcpb`, Claude Code plugin, Homebrew, MCP Registry) ship earlier as tester distribution.
 
 ---
 
@@ -231,8 +810,8 @@ Designed or noted, but not gating launch. Listed without commitment.
 
 ## Explicitly out of scope
 
-Solo capacity stays focused. These are not on the roadmap — many never will
-be. Where one is a hard requirement, the noted alternative is the better fit
+The items below are not on the roadmap — many never will be. Solo capacity
+stays focused. Where one is a hard requirement, the noted alternative is the better fit
 (the [audience guide](audience.md) has the full table).
 
 - **Native mobile apps.** The planned web UI will run in a phone browser; account linking and editing stay on desktop.
@@ -252,3 +831,8 @@ Specs live in [`docs/specs/`](specs/), indexed by [INDEX.md](specs/INDEX.md);
 decision records in [decisions](decisions/). A spec can be more granular than
 this page; the roadmap stays the canonical map of milestone addresses and
 product direction.
+
+## Next steps
+
+- **Try what has shipped:** [Getting started](guides/getting-started.md) goes from a source install to first reports.
+- **Contribute:** [CONTRIBUTING.md](../CONTRIBUTING.md) covers setup, the branch workflow, and when a change needs a spec.

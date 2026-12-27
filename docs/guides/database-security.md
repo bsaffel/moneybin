@@ -532,19 +532,6 @@ How migrations behave:
 
 After a schema change, downstream views and reports are refreshed by the data pipeline. See the [Data Pipeline guide](data-pipeline.md) for what gets re-derived and when.
 
-### Replace account ids that are account numbers
-
-Run `moneybin db reissue-account-ids` if `moneybin system doctor` warns that a profile has an account number stored as an account id. Older versions could store a source's account number that way, and an account id is shown unmasked.
-
-`db reissue-account-ids` shows how many ids it will replace, asks, makes a backup, and gives each account a new random id. Balances, settings, investments and transactions stay with the account.
-
-> [!WARNING]
-> The change cannot be undone, and the backup still holds the old ids. Delete it, and older ones, once you have checked your accounts.
-
-```bash
-moneybin db reissue-account-ids
-```
-
 ## Day-to-day operational commands
 
 These commands show what holds the database open, query it, and open a shell or browser UI on it. The flags and output formats are in the [`db` CLI reference](../reference/cli/db.md).

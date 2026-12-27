@@ -1,0 +1,1 @@
+Rebuild a profile from an earlier development version by importing its files into a new one if it holds PDF statements imported before August 16, 2026, or an account id that is an account number. Until then, importing such a statement again can count its transactions twice, and AI tools can see that account number; old backups keep it after the rebuild.

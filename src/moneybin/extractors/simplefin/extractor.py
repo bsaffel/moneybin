@@ -171,7 +171,7 @@ class SimpleFINExtractor:
             return []
         rows = self.db.execute(
             f"""SELECT a.source_origin, a.source_account_key, a.name, a.native_scope,
-                       r.original_payload, a.source_file
+                       r.original_payload
                 FROM {SIMPLEFIN_ACCOUNTS.full_name} AS a
                 JOIN {SIMPLEFIN_RESPONSES.full_name} AS r USING (batch_id)
                 WHERE (a.source_origin, a.source_account_key) IN (
@@ -188,7 +188,7 @@ class SimpleFINExtractor:
             [[str(batch.batch_id) for batch in source.batches]],
         ).fetchall()
         accounts: list[SourceAccount] = []
-        for origin, native_id, name, native_json, payload_json, source_file in rows:
+        for origin, native_id, name, native_json, payload_json in rows:
             native = json.loads(native_json)
             institution = _institution_label(native, json.loads(payload_json))
             accounts.append(
@@ -198,7 +198,6 @@ class SimpleFINExtractor:
                     source_account_key=native_id,
                     source_label=name,
                     institution=institution,
-                    source_file=source_file,
                     name_facts=AccountNameFacts(institution_name=institution),
                 )
             )

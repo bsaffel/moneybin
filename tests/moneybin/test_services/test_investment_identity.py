@@ -17,7 +17,6 @@ from moneybin.repositories.manual_investment_transactions_repo import (
     ManualInvestmentTransactionsRepo,
 )
 from moneybin.repositories.security_links_repo import SecurityLinksRepo
-from moneybin.services.account_id_reissue import AccountIdReissueService
 from moneybin.services.audit_service import AuditService
 from moneybin.services.mutation_context import operation
 from moneybin.services.undo_service import UndoService
@@ -272,21 +271,31 @@ def test_legacy_undo_redo_routes_without_restoring_raw(db: Database) -> None:
 def test_legacy_undo_works_after_the_account_id_is_replaced(db: Database) -> None:
     op = legacy_repoint(db)
     row = db.execute(
-        "SELECT account_id FROM raw.manual_investment_transactions"
+        "SELECT account_id, source_type, source_origin "
+        "FROM raw.manual_investment_transactions"
     ).fetchone()
     assert row is not None
+    # What the removed `db reissue-account-ids` left in a repaired profile.
+    db.execute(
+        """
+        UPDATE app.audit_log SET
+            before_value = json_merge_patch(before_value, '{"account_id": "0a1b2c3d4e5f"}'),
+            after_value = json_merge_patch(after_value, '{"account_id": "0a1b2c3d4e5f"}')
+        WHERE operation_id = ?
+        """,
+        [op],
+    )
     AccountLinksRepo(db).insert(
         link_id="link1",
-        account_id=str(row[0]),
+        account_id="0a1b2c3d4e5f",
         ref_kind="source_native",
-        ref_value="key",
-        source_type="ofx",
-        source_origin="bank",
+        ref_value=str(row[0]),
+        source_type=str(row[1]),
+        source_origin=str(row[2]),
         decided_by="auto",
         actor="system",
     )
     frozen = raw_observations(db)
-    assert AccountIdReissueService(db).apply().replaced == 1
 
     UndoService(db).undo(op, actor="cli")
 
