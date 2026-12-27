@@ -202,8 +202,7 @@ class AccountLinksService:
     Composes ``AccountLinkDecisionsRepo`` and ``AccountLinksRepo`` for all
     mutations (Invariant 10). Multi-step atomic operations use
     ``Database.transaction()`` with each repo method called via
-    ``in_outer_txn=True`` — the same pattern as
-    :class:`~moneybin.services.matching_service.MatchingService.set_status`.
+    ``in_outer_txn=True`` .
     """
 
     def __init__(self, db: Database, *, actor: str = "cli") -> None:
@@ -871,8 +870,7 @@ class AccountLinksService:
           Rejects every pending, non-reversed decision for the provisional
           account. No repoint — the provisional stays its own canonical account.
 
-        All writes run inside one ``Database.transaction()``
-        (matching :meth:`MatchingService.set_status`). Each repo method is
+        All writes run inside one ``Database.transaction()``. Each repo method is
         called with ``in_outer_txn=True`` so it joins the enclosing transaction
         instead of opening a nested one.
 

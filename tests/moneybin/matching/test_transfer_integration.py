@@ -9,14 +9,14 @@ import pytest
 
 from moneybin.config import MatchingSettings
 from moneybin.database import Database
+from moneybin.errors import UserError
 from moneybin.matching.engine import TransactionMatcher
 from moneybin.matching.persistence import (
     get_pending_matches,
 )
 from moneybin.matching.reconciliation import retire_transfers_invalidated_by_dedup
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
-from moneybin.services.matching_service import MatchingService
-from tests.moneybin.db_helpers import active_match_decisions
+from tests.moneybin.db_helpers import active_match_decisions, decide_match
 from tests.moneybin.matching.conftest import create_matcher_tables as _setup_tables
 from tests.moneybin.matching.conftest import insert_matcher_row as _insert
 
@@ -814,7 +814,6 @@ def _seed_two_transfers_one_pending_edge(db: Database, *, edge_status: str) -> N
     )
 
 
-type _PublicMatchAdapter = Literal["single", "bulk", "review"]
 type _RequestedMatchStatus = Literal["accepted", "rejected"]
 
 
@@ -835,13 +834,11 @@ class _DecisionOutcomeScenario:
     name: str
     seed: Callable[[Database], None]
     requests: tuple[tuple[str, _RequestedMatchStatus], ...]
-    adapters: tuple[_PublicMatchAdapter, ...]
     expected_counts: _NormalizedMatchCounts
     expected_statuses: tuple[tuple[str, str], ...]
     expected_audits: tuple[tuple[str, str], ...]
     expected_metric_delta: int
     expected_review_transfers_retired: int | None
-    expected_single_audits: tuple[tuple[str, str], ...] | None = None
 
 
 def _seed_pending_dedup(db: Database) -> None:
@@ -868,52 +865,12 @@ def _seed_multiple_standing_retirements(db: Database) -> None:
     _seed_two_doomed_transfers(db, edge_status="pending")
 
 
-def _apply_public_match_decisions(
+def _apply_match_decisions(
     db: Database,
     *,
-    adapter: _PublicMatchAdapter,
     requests: tuple[tuple[str, _RequestedMatchStatus], ...],
 ) -> tuple[_NormalizedMatchCounts, int | None]:
     """Return normalized counts plus the raw mixed-review disclosure."""
-    if adapter == "single":
-        outcomes = [
-            MatchingService(db).set_status(match_id, status=status, actor="matrix")
-            for match_id, status in requests
-        ]
-        return (
-            _NormalizedMatchCounts(
-                accepted=sum(
-                    outcome.match_status == "accepted" for outcome in outcomes
-                ),
-                rejected=sum(
-                    outcome.match_status == "rejected" for outcome in outcomes
-                ),
-                immediate_reversals=sum(
-                    outcome.match_status == "reversed" for outcome in outcomes
-                ),
-                standing_retirements=sum(
-                    outcome.transfers_retired for outcome in outcomes
-                ),
-            ),
-            None,
-        )
-    if adapter == "bulk":
-        if any(status != "accepted" for _, status in requests):
-            raise AssertionError("bulk match decisions only support acceptance")
-        service = MatchingService(db)
-        outcome = service.accept_previewed(
-            service.preview_pending(limit=100), actor="matrix"
-        )
-        return (
-            _NormalizedMatchCounts(
-                accepted=outcome.accepted,
-                rejected=0,
-                immediate_reversals=outcome.reversed_by_reconciliation,
-                standing_retirements=outcome.transfers_retired,
-            ),
-            None,
-        )
-
     from moneybin.protocol.write_contracts import MatchDecisionRequest
     from moneybin.services.review_decisions_service import ReviewDecisionsService
 
@@ -947,7 +904,6 @@ _DECISION_OUTCOME_SCENARIOS = (
         name="rejection",
         seed=_seed_pending_dedup,
         requests=(("dd_1000000001", "rejected"),),
-        adapters=("single", "review"),
         expected_counts=_NormalizedMatchCounts(0, 1, 0, 0),
         expected_statuses=(("dd_1000000001", "rejected"),),
         expected_audits=(("match_decision.update_status", "dd_1000000001"),),
@@ -958,7 +914,6 @@ _DECISION_OUTCOME_SCENARIOS = (
         name="accepted_without_invalidation",
         seed=_seed_pending_dedup,
         requests=(("dd_1000000001", "accepted"),),
-        adapters=("single", "bulk", "review"),
         expected_counts=_NormalizedMatchCounts(1, 0, 0, 0),
         expected_statuses=(("dd_1000000001", "accepted"),),
         expected_audits=(("match_decision.update_status", "dd_1000000001"),),
@@ -969,7 +924,6 @@ _DECISION_OUTCOME_SCENARIOS = (
         name="standing_retirement",
         seed=_seed_standing_retirement,
         requests=(("dd_1000000001", "accepted"),),
-        adapters=("single", "bulk", "review"),
         expected_counts=_NormalizedMatchCounts(1, 0, 0, 1),
         expected_statuses=(
             ("dd_1000000001", "accepted"),
@@ -987,7 +941,6 @@ _DECISION_OUTCOME_SCENARIOS = (
         name="immediate_self_reversal",
         seed=_seed_a_stale_pending_transfer,
         requests=(("tx_stale00001", "accepted"),),
-        adapters=("single", "bulk", "review"),
         expected_counts=_NormalizedMatchCounts(0, 0, 1, 0),
         expected_statuses=(
             ("dd_1000000001", "accepted"),
@@ -1008,7 +961,6 @@ _DECISION_OUTCOME_SCENARIOS = (
             ("dd_1000000001", "accepted"),
             ("tx_stale00001", "accepted"),
         ),
-        adapters=("single", "bulk", "review"),
         expected_counts=_NormalizedMatchCounts(1, 0, 1, 0),
         expected_statuses=(
             ("dd_1000000001", "accepted"),
@@ -1030,7 +982,6 @@ _DECISION_OUTCOME_SCENARIOS = (
             ("dd_1000000001", "accepted"),
             ("dd_1000000002", "accepted"),
         ),
-        adapters=("single", "bulk", "review"),
         expected_counts=_NormalizedMatchCounts(2, 0, 0, 2),
         expected_statuses=(
             ("dd_1000000001", "accepted"),
@@ -1047,26 +998,14 @@ _DECISION_OUTCOME_SCENARIOS = (
         ),
         expected_metric_delta=2,
         expected_review_transfers_retired=2,
-        expected_single_audits=(
-            ("match_decision.update_status", "dd_1000000001"),
-            ("match_decision.reverse", "tx_drop00001"),
-            ("match_decision.update_status", "dd_1000000002"),
-            ("match_decision.reverse", "tx_drop00002"),
-        ),
     ),
-)
-
-_DECISION_OUTCOME_CASES = tuple(
-    pytest.param(scenario, adapter, id=f"{scenario.name}-{adapter}")
-    for scenario in _DECISION_OUTCOME_SCENARIOS
-    for adapter in scenario.adapters
 )
 
 
 class TestRetirementOnDedupAccept:
     """The reconciliation on the review-queue accept, where no matcher runs.
 
-    ``MatchingService.set_status`` writes the decision and returns; nothing
+    A review answer writes the decision and returns; nothing
     downstream re-derives anything, and nothing needs to. ``core.fct_transactions``
     and ``core.bridge_transfers`` are ``kind VIEW`` over ``app.match_decisions``,
     so the collision this reconciliation prevents is live on the next read rather
@@ -1074,32 +1013,23 @@ class TestRetirementOnDedupAccept:
     table empty — the accept path is the subject, not the tiers.
     """
 
-    @pytest.mark.parametrize(("scenario", "adapter"), _DECISION_OUTCOME_CASES)
-    def test_public_entry_points_share_the_decision_outcome_matrix(
-        self,
-        db: Database,
-        scenario: _DecisionOutcomeScenario,
-        adapter: _PublicMatchAdapter,
+    @pytest.mark.parametrize(
+        "scenario", _DECISION_OUTCOME_SCENARIOS, ids=lambda scenario: scenario.name
+    )
+    def test_review_decisions_commit_the_outcome_matrix(
+        self, db: Database, scenario: _DecisionOutcomeScenario
     ) -> None:
-        """Every applicable public adapter commits the shared durable outcome."""
+        """Each scenario commits exactly its declared durable outcome."""
         scenario.seed(db)
         metric_before = _retirement_count("dedup_component")
 
-        normalized, review_transfers_retired = _apply_public_match_decisions(
+        normalized, review_transfers_retired = _apply_match_decisions(
             db,
-            adapter=adapter,
             requests=scenario.requests,
         )
 
         assert normalized == scenario.expected_counts
-        if adapter == "review":
-            if scenario.expected_review_transfers_retired is None:
-                assert review_transfers_retired is None
-            else:
-                assert (
-                    review_transfers_retired
-                    == scenario.expected_review_transfers_retired
-                )
+        assert review_transfers_retired == scenario.expected_review_transfers_retired
         assert (
             tuple(
                 db.execute(
@@ -1115,28 +1045,17 @@ class TestRetirementOnDedupAccept:
                 "WHERE actor = 'matrix' ORDER BY rowid"
             ).fetchall()
         )
-        expected_audits = (
-            scenario.expected_single_audits
-            if adapter == "single" and scenario.expected_single_audits is not None
-            else scenario.expected_audits
-        )
-        assert audits == expected_audits
+        assert audits == scenario.expected_audits
         assert (
             _retirement_count("dedup_component") - metric_before
             == scenario.expected_metric_delta
         )
 
-    @pytest.mark.parametrize("adapter", ["single", "bulk"])
-    def test_standalone_entry_points_remain_idempotent(
-        self,
-        db: Database,
-        adapter: Literal["single", "bulk"],
-    ) -> None:
-        """Reapplying a standalone acceptance creates no durable effect."""
+    def test_a_second_accept_is_refused_and_changes_nothing(self, db: Database) -> None:
+        """Answering a decided match again creates no durable effect."""
         _seed_pending_dedup(db)
-        _apply_public_match_decisions(
+        _apply_match_decisions(
             db,
-            adapter=adapter,
             requests=(("dd_1000000001", "accepted"),),
         )
         audits_before = db.execute(
@@ -1145,16 +1064,8 @@ class TestRetirementOnDedupAccept:
         ).fetchall()
         metric_before = _retirement_count("dedup_component")
 
-        if adapter == "single":
-            outcome = MatchingService(db).set_status(
-                "dd_1000000001", status="accepted", actor="matrix"
-            )
-            assert (outcome.match_status, outcome.transfers_retired) == (
-                "accepted",
-                0,
-            )
-        else:
-            assert MatchingService(db).preview_pending(limit=100).ids == ()
+        with pytest.raises(UserError):
+            decide_match(db, "dd_1000000001", "accepted", actor="matrix")
 
         assert _dedup_statuses(db) == {"dd_1000000001": "accepted"}
         assert (
@@ -1166,12 +1077,10 @@ class TestRetirementOnDedupAccept:
         )
         assert _retirement_count("dedup_component") == metric_before
 
-    @pytest.mark.parametrize("adapter", ["single", "bulk", "review"])
     def test_inconsistent_reconciliation_effects_roll_back_before_commit(
         self,
         db: Database,
         monkeypatch: pytest.MonkeyPatch,
-        adapter: Literal["single", "bulk", "review"],
     ) -> None:
         """An impossible reversal count cannot escape the active transaction."""
         _seed_a_stale_pending_transfer(db)
@@ -1208,9 +1117,8 @@ class TestRetirementOnDedupAccept:
             AssertionError,
             match="reconciliation reversals cannot be fewer than immediate reversals",
         ):
-            _apply_public_match_decisions(
+            _apply_match_decisions(
                 db,
-                adapter=adapter,
                 requests=(("tx_stale00001", "accepted"),),
             )
 
@@ -1247,9 +1155,7 @@ class TestRetirementOnDedupAccept:
         monkeypatch.setattr(db, "commit", _fail)
 
         with pytest.raises(RuntimeError):
-            MatchingService(db).set_status(
-                "dd_1000000001", status="accepted", actor="cli"
-            )
+            decide_match(db, "dd_1000000001", "accepted", actor="cli")
 
         assert _retirement_count("dedup_component") == before
         # The positive half of the claim: the rollback really did take the
@@ -1346,10 +1252,14 @@ class TestPartialMatchRunDisclosure:
 
         monkeypatch.setattr(MatchDecisionsRepo, "reverse", _boom)
 
-        service = MatchingService(db)
-        selection = service.preview_pending(limit=100)
         with pytest.raises(RuntimeError, match="reconciliation boom"):
-            service.accept_previewed(selection, actor="cli")
+            _apply_match_decisions(
+                db,
+                requests=(
+                    ("dd_1000000001", "accepted"),
+                    ("dd_1000000002", "accepted"),
+                ),
+            )
 
         assert "reversed" not in set(_transfer_statuses(db).values())
         # The accepts rolled back with the reversals, which is what makes the

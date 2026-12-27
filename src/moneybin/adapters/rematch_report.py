@@ -1,6 +1,6 @@
-"""Shared `actions[]` prefix for the two accept surfaces that re-run matching.
+"""Shared `actions[]` prefix for accepts that re-run matching.
 
-`accounts_links_set` and `identity_links_decide` trigger the same post-merge
+`moneybin review` and `identity_links_decide` trigger the same post-merge
 match pass and owe the caller the same disclosure. Two copies of the wording
 drifted within one PR — one grew an explanatory comment the other lacked — so
 the strings live here once. Coherence rule: two patterns for the same job is

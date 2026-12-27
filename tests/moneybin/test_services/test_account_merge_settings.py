@@ -666,33 +666,20 @@ def test_the_revision_moves_when_a_moved_value_changes_but_the_names_do_not(
     assert dict(after.settings_revision)[_SURVIVOR] is None
 
 
+@pytest.mark.usefixtures("svc")
 def test_the_cli_drift_check_refuses_a_moved_value_edited_after_approval(
-    svc: AccountLinksService, db: Database
+    db: Database,
 ) -> None:
-    from moneybin.cli.commands.accounts import links as cli_links
+    from moneybin.cli.commands import review_answers
 
     _edit_absorbed_limit_after_preview(db)
-    previewed = svc.accept_impact(_DECISION, target_account_id=_SURVIVOR)
-    plan = cli_links._plan_merge(db, _DECISION, _SURVIVOR)  # pyright: ignore[reportPrivateUsage]  # test exercises the drift seam
-    approved = cli_links._ApprovedMerge(  # pyright: ignore[reportPrivateUsage]  # test exercises the drift seam
-        sentence=plan.blast_radius,
-        links=previewed.link_ids,
-        decisions=previewed.decision_ids,
-        lot_selections_before=previewed.lot_selections_before,
-        lot_selections_after=previewed.lot_selections_after,
-        manual_identity=previewed.manual_identity,
-        settings_moved=previewed.settings_moved,
-        settings_kept=previewed.settings_kept,
-        settings_revision=previewed.settings_revision,
-    )
+    answer = review_answers.Answer("accept", into=_SURVIVOR)
+    approved, _ = review_answers.preview_account_merge(db, _DECISION, answer)
     _edit_absorbed_limit_during_confirmation(db)
 
     with pytest.raises(UserError) as excinfo:
-        svc.set(
-            _DECISION,
-            target_account_id=_SURVIVOR,
-            decided_by="user",
-            verify_accept=cli_links.merge_drift_check(db, _DECISION, approved),  # pyright: ignore[reportPrivateUsage]  # test exercises the drift seam
+        review_answers.save_answer(
+            db, "account-links", [_DECISION], answer, approved=approved
         )
 
     assert excinfo.value.code == error_codes.MUTATION_CONFIRMATION_MISMATCH

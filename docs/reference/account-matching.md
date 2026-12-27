@@ -190,10 +190,12 @@ in that one command — the gate is all-or-nothing.
 
 `import confirm` answers the account gate on every file type. OFX and PDF have
 no column mapping to ratify, so `--accept` is a formality there — it satisfies
-the command's require-an-action guard. Use this command rather than re-running
-`import files`: only `import confirm` archives a file out of the inbox's
-`pending/` bucket, so answering a pending file any other way leaves it to be
-offered again on the next sync.
+the command's require-an-action guard.
+
+Use this command rather than re-running `import files` for a file in the inbox's
+`pending/` folder. `import confirm` moves every file type to `processed/` once
+it imports. `import files` does that only for a PDF imported on its own; a CSV
+or OFX file stays in `pending/`.
 
 **Human vs. agent — the same gate.** Both are gated: rows don't land until the
 account is bound, and neither self-accepts a weak match. An agent-driven import
@@ -219,11 +221,11 @@ When the same account arrives from a second source and only matches *weakly*
 (institution + last 4), MoneyBin files a proposal instead of merging:
 
 ```bash
-moneybin accounts links pending                    # see proposals: provisional account, candidate, signal, last4
-moneybin accounts links set <decision_id> --into <account_id>   # accept the merge (asks first)
-moneybin accounts links set <decision_id> --into <account_id> --yes  # answer the prompt in advance
-moneybin accounts links set <decision_id> --standalone           # keep it as its own account
-moneybin accounts links run                        # re-scan existing accounts for twins
+moneybin review list --type account-links    # see proposals: provisional account, candidate, signal, overlap
+moneybin review decide <decision_id> accept --into <account> --type account-links        # merge (asks first)
+moneybin review decide <decision_id> accept --into <account> --yes --type account-links  # answer the prompt in advance
+moneybin review decide <decision_id> reject --type account-links                         # keep it as its own account
+moneybin accounts links run                  # re-scan existing accounts for twins
 ```
 
 The agent path uses `reviews(kind="account_links", status="pending")`. Accept with
@@ -231,8 +233,7 @@ The agent path uses `reviews(kind="account_links", status="pending")`. Accept wi
 or reject with
 `identity_links_decide(decisions=[{"kind":"account_link","decision_id":"<id>","decision":"reject"}])`,
 then run `refresh_run(steps=["identity"])`.
-The `review` command (`moneybin review --type
-account-links --status`) shows the pending count across queues. **You decide every merge**
+`moneybin review` shows how many proposals wait in each queue. **You decide every merge**
 — MoneyBin won't combine two accounts on a weak signal on its own.
 
 ## What happens after a match

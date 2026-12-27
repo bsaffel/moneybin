@@ -285,7 +285,7 @@ Five sources compete for each date, in precedence order:
 
 `investments prices pull` refreshes Tiingo and CoinGecko for every open position. Tiingo needs a free token stored with `investments prices token`; CoinGecko needs none.
 
-A symbol the provider might resolve to a different security is not bound to a guess. It is queued under `investments securities links pending`. Decide each one with [`investments securities links set`](../reference/cli/investments.md#moneybin-investments-securities-links-set).
+A symbol the provider might resolve to a different security is not bound to a guess. It is queued under `moneybin review list --type security-links`. Decide each one with [`moneybin review decide --type security-links`](../reference/cli/review.md#moneybin-review-decide).
 
 Store the token, then pull:
 
@@ -623,8 +623,8 @@ When you record by hand into an account that also syncs, the same event can exis
 
 ```sh
 moneybin investments matches run
-moneybin investments matches pending
-moneybin investments matches history --output json
+moneybin review list --type investment-matches
+moneybin review list --type investment-matches --history --output json
 ```
 
 These terms appear in the output and below:
@@ -640,7 +640,7 @@ These commands do not accept matches or change the Golden ledger. The existing s
 
 ### Accept a Proposal
 
-Decide Proposals one at a time with `moneybin review --interactive --type investment-matches`. To accept one directly, run `moneybin review --type investment-matches --confirm <review-id>`. For material conflicts, add `--field-choice <conflict-id>=<choice-id>` to that `--confirm` command and repeat it for each conflict.
+Decide Proposals one at a time with `moneybin review --interactive --type investment-matches`. To accept one directly, run `moneybin review decide <review-id> accept --type investment-matches`. For material conflicts, add `--field-choice <conflict-id>=<choice-id>` to that command and repeat it for each conflict.
 
 Acceptance consolidates exact reviewed evidence under stable Golden IDs. It preserves complete lot selections or refuses atomically. Undo reconstructs current successors; it never copies old membership rows back into service.
 
@@ -648,7 +648,7 @@ If rebuilding fails after saving a decision, refresh before reading investment-d
 
 ### Reject a Proposal
 
-Reject a complete Proposal with `moneybin review --type investment-matches --reject <review-id>`. Its exact relationship stays excluded after replanning, including unchanged supersets.
+Reject a complete Proposal with `moneybin review decide <review-id> reject --type investment-matches`. Its exact relationship stays excluded after replanning, including unchanged supersets.
 
 `moneybin system audit undo <operation-id>` removes that exclusion and invalidates affected pending evidence so the next run can plan again. That undo cannot itself be undone. `moneybin system audit history` lists recent operations. To reject the relationship again, rerun matching and review the current Proposal.
 

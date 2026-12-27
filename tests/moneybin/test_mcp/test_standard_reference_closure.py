@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 from fastmcp.tools import FunctionTool
 from pydantic import JsonValue
 
+from moneybin.adapters import review_views
 from moneybin.audits.recipes import registry as recipe_registry
 from moneybin.database import Database
 from moneybin.errors import next_step_text
@@ -236,7 +237,12 @@ async def test_standard_cursor_tools_use_the_shared_keyset_contract() -> None:
             continue
         actual.add(name)
         callback = inspect.getclosurevars(tool.fn).nonlocals["fn"]
-        module = importlib.import_module(callback.__module__)
+        # `reviews` pages through the adapter it shares with `moneybin review list`.
+        module = (
+            review_views
+            if name == "reviews"
+            else importlib.import_module(callback.__module__)
+        )
         assert module.read_cursor is read_cursor
 
     assert actual == expected

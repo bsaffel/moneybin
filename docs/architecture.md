@@ -100,7 +100,7 @@ Surface symmetry (same nouns, different verb position):
 | List accounts | `moneybin accounts list` | `accounts` |
 | Net worth report | `moneybin reports net-worth` | `reports(report_id="core:net_worth", parameters={...})` |
 | Refresh the pipeline | `moneybin refresh` | `refresh_run` |
-| Decide a match | `moneybin transactions matches set <id> --status accepted` | `reviews_decide(decisions=[{"kind":"match","decision_id":"<id>","decision":"accept"}])`; use `"decision":"reject"` to reject |
+| Decide a match | `moneybin review decide <id> accept --type matches` | `reviews_decide(decisions=[{"kind":"match","decision_id":"<id>","decision":"accept"}])`; use `"decision":"reject"` to reject |
 
 Parity is functional, not nominal — same outcomes reachable on both surfaces, not 1:1 name matching. The capability map is at [`docs/specs/moneybin-capabilities.md`](specs/moneybin-capabilities.md).
 

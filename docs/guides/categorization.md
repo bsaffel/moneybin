@@ -62,14 +62,16 @@ Before you start, install MoneyBin and create a profile. [Get started](getting-s
 
    Categorize one `PAYPAL INST XFER` for YouTube and every other identical PayPal-for-YouTube row picks up the category in the same session.
 
-8. **Promote patterns to rules.** Over time MoneyBin watches your manual categorizations and proposes auto-rules: broad patterns it inferred from your edits. Review them, then accept the good ones with `... auto accept --accept <id>` (or `--accept-all`).
+8. **Promote patterns to rules.** Over time MoneyBin watches your manual categorizations and proposes auto-rules: broad patterns it inferred from your edits.
+
+   Review them with `moneybin review list --type auto-rules`. Accept the good ones with `moneybin review decide <id> accept --type auto-rules` (or `--all accept`).
 
    The queue starts empty and stays empty until your manual corrections accumulate. A fresh profile with no edit history reports nothing to review:
 
    ```console
-   $ moneybin transactions categorize auto review
-   Result: No pending auto-rule proposals.
-   Next: moneybin transactions categorize auto rules
+   $ moneybin review list --type auto-rules
+   auto-rules: waiting
+   Items: 0 of 0
    $ moneybin transactions categorize auto stats
    Auto-rule health
    Active auto-rules:        0
@@ -194,7 +196,7 @@ Commit the rows as `ai`, then accept the auto-rules MoneyBin proposes from them.
 
 Use `commit-from-file` as a stepping stone only if you understand the trade-off: the commit lands as `ai`-source (overwritable).
 
-Over your next few sessions, the auto-rule proposer surfaces patterns it inferred from those categorizations. Accepting them at `auto review` promotes the data to `auto_rule`-source. Anything still on `ai`-source after a few cycles is genuinely one-off. Author a rule for it manually or leave it.
+Over your next few sessions, the auto-rule proposer surfaces patterns it inferred from those categorizations. Accepting them promotes the data to `auto_rule`-source. Anything still on `ai`-source after a few cycles is genuinely one-off. Author a rule for it manually or leave it.
 
 ### Create new manual entries
 
@@ -206,14 +208,16 @@ The category must already exist. A name that matches none is refused with the cl
 
 A category your old tool wrote into the file is not shown as a MoneyBin category on its own. Until you map it, those transactions read as uncategorized.
 
-1. List each distinct term once, with suggestions: `moneybin categories mappings pending`.
-2. Map a term to a MoneyBin category (or create one): `moneybin categories mappings set`. This categorizes every transaction that carries the term. For example:
+1. List each distinct term once, with suggestions: `moneybin review list --type source-categories`.
+2. Map a term to a MoneyBin category: `moneybin review decide <id> map --into <category-id> --type source-categories`. This categorizes every transaction that carries the term.
+
+   To create a category instead, answer `new --name <name>`. For example:
 
    ```bash
-   moneybin categories mappings set --namespace mint --category "Home Improvement" --new "Housing"
+   moneybin review decide <id> new --name "Housing" --type source-categories
    ```
 
-   `--into <category_id>` maps to an existing category instead. See the [`mappings set` reference](../reference/cli/categories.md#moneybin-categories-mappings-set).
+   See the [`review decide` reference](../reference/cli/review.md#moneybin-review-decide).
 
 Mappings write `categorized_by='provider_native'`, the lowest rank, so any rule or merchant mapping you add later overrides them.
 
@@ -328,7 +332,7 @@ MoneyBin refuses a rule whose matcher an active rule already owns under a differ
 - **Same matcher, same category** → idempotent. You get the existing `rule_id` back and nothing is written.
 - **Same matcher, different category or subcategory** → a conflict. No rule is activated, and the refused proposal is recorded in `app.rule_conflicts`.
 
-On a conflict, the CLI prints an `Attention:` line naming the existing rule and both categories. One runnable `rules resolve` command per resolution follows, and the command exits 1.
+On a conflict, the CLI prints an `Attention:` line naming the existing rule and both categories. One runnable `review decide` command per resolution follows, and the command exits 1.
 
 In JSON and over MCP, a call that activated nothing fails with `taxonomy_rule_conflict`. Its `details.conflict_ids` names each refusal.
 
@@ -350,53 +354,51 @@ Created:   0
 Existing:  0
 Skipped:   0
 Conflicts: 1
-Attention: Target groceries: Rule c18e2fc140f3 already matches this pattern and assigns Shopping / Department Stores; the proposal assigns Food & Drink / Groceries.
-› Decide it: moneybin transactions categorize rules resolve conf_8e226a6b9bbed962 --replace
-› Or: moneybin transactions categorize rules resolve conf_8e226a6b9bbed962 --reprioritize <N>
-› Or: moneybin transactions categorize rules resolve conf_8e226a6b9bbed962 --cancel
-$ moneybin transactions categorize rules list-conflicts
-Rule conflicts
-Conflicts: 1
-┏━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃ conflict              ┃ pattern ┃ assigns                      ┃ wants                    ┃
-┡━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━┩
-│ conf_8e226a6b9bbed962 │ target  │ Shopping / Department Stores │ Food & Drink / Groceries │
-└───────────────────────┴─────────┴──────────────────────────────┴──────────────────────────┘
-4 of 8 columns shown — --wide for all
-Next: moneybin transactions categorize rules resolve <conflict-id> --replace
-$ moneybin transactions categorize rules resolve conf_8e226a6b9bbed962 --cancel --yes
-Rule conflicts resolved
-Resolved:   1
-Activated:  0
-Superseded: 0
+Attention: Target groceries: Rule be7f29711a4a already matches this pattern and assigns Shopping / Department Stores; the proposal assigns Food & Drink / Groceries.
+› Decide it: moneybin review decide --type rule-conflicts conf_3aca9c43698066b7 replace
+› Or: moneybin review decide --type rule-conflicts conf_3aca9c43698066b7 reprioritize --priority <N>
+› Or: moneybin review decide --type rule-conflicts conf_3aca9c43698066b7 cancel
+$ moneybin review list --type rule-conflicts
+rule-conflicts: waiting
+Items: 1 of 1
+Id:           conf_3aca9c43698066b7
+Pattern:      target
+Match type:   contains
+Active rule:  Department stores: Shopping / Department Stores (priority 100)
+Refused rule: Target groceries: Food & Drink / Groceries (priority 100)
+Next: moneybin review decide --type rule-conflicts <id> replace | reprioritize --priority <number> | cancel
+$ moneybin review decide conf_3aca9c43698066b7 cancel --type rule-conflicts
+rule-conflicts answered
+Answer: cancel
+Saved:  1
 ```
 
 What to notice:
 
 - **Case is not a distinguisher.** `target` and `TARGET` are one matcher, which is why the second `rules create` conflicts instead of adding a second rule.
-- **The refusal exits 1.** The first command prints its receipt to stdout. On stderr it names the existing rule `c18e2fc140f3`, both categories, and one runnable command per resolution.
-- **The conflict id is already there.** It need not be read off `rules list-conflicts` first.
+- **The refusal exits 1.** The first command prints its receipt to stdout. On stderr it names the existing rule `be7f29711a4a`, both categories, and one runnable command per resolution.
+- **The conflict id is already there.** It need not be read off the queue first.
 
 Nothing in the transcript is trimmed. The other two resolutions take the same shape:
 
 ```bash
-moneybin transactions categorize rules resolve <conflict_id> --replace
-moneybin transactions categorize rules resolve <conflict_id> --reprioritize 50
+moneybin review decide <conflict_id> replace --type rule-conflicts
+moneybin review decide <conflict_id> reprioritize --priority 50 --type rule-conflicts
 ```
 
 | Resolution | Effect |
 |---|---|
 | `replace` | Deactivates *every* active rule sharing the matcher and activates the refused rule at its own priority. |
-| `reprioritize N` | Activates the refused rule *beside* the existing one at priority `N`. Both stay active, so the lower number decides. |
+| `reprioritize --priority N` | Activates the refused rule *beside* the existing one at priority `N`. Both stay active, so the lower number decides. |
 | `cancel` | Discards the refused rule. Live state is unchanged. |
 
 `replace` can deactivate more than one rule, because a prior `reprioritize` can have left more than one active.
 
-Agents use the same queue and decisions through `reviews(kind="rule_conflicts")` and `reviews_decide` with `kind="rule_conflict"`. `--from-file` (CLI) and one `decisions` batch (MCP) apply several resolutions atomically.
+Agents use the same queue and decisions through `reviews(kind="rule_conflicts")` and `reviews_decide` with `kind="rule_conflict"`. Several ids in one `review decide`, or one `decisions` batch over MCP, apply together or not at all.
 
 ### Stale conflicts and undo
 
-**Conflicts go stale on purpose.** A recorded conflict binds to the existing rule's `updated_at`. Edit or deactivate that rule and the comparison no longer describes anything live. The conflict leaves the queue, and a resolution quoting it is refused rather than applied against a rule you never saw. Re-read `rules list-conflicts` and decide again.
+**Conflicts go stale on purpose.** A recorded conflict binds to the existing rule's `updated_at`. Edit or deactivate that rule and the comparison no longer describes anything live. The conflict leaves the queue, and a resolution quoting it is refused rather than applied against a rule you never saw. List the queue again and decide.
 
 **Resolutions are reversible.** Every write — the recorded conflict, the deactivation, the new rule — is audited.
 
@@ -418,20 +420,18 @@ For a manual rule, CLI `rules create --allow-broad` overrides it. Use `--match-t
 
 This guard covers auto-rule proposals only. It catches a pattern that would recategorize far more rows than the evidence that produced it.
 
-`moneybin transactions categorize auto review` flags a proposal broad when its `estimated_match_count` exceeds `auto_rule_broad_match_factor` (default 10) times its `trigger_count`. Proposals matching fewer than `auto_rule_broad_match_min` (default 20) transactions are never flagged, however thin the evidence.
-
-The review listing marks a flagged proposal `Broad — requires --allow-broad` in its `review` column, against `Ready` for the rest. It repeats `Broad proposals require --allow-broad to accept.` below the table.
+`moneybin review list --type auto-rules` marks a proposal `(broad)` when its `estimated_match_count` exceeds `auto_rule_broad_match_factor` (default 10) times its `trigger_count`. Proposals matching fewer than `auto_rule_broad_match_min` (default 20) transactions are never flagged, however thin the evidence.
 
 ### Accept a broad proposal
 
 Two options bypass the specificity floor and the blast-radius guard together for the accepted proposal:
 
-- **CLI:** `auto accept --allow-broad`
+- **CLI:** `review decide --allow-broad`
 - **MCP:** `reviews_decide`'s per-decision `allow_broad` field for `kind="auto_rule"` items
 
 There is no way to waive one guard without the other on that path.
 
-Without the flag, `auto accept` skips each refused proposal, names it on stderr with the guard that refused it, and exits 1. `--output json` lists the ids under `error.details.refused_broad` and `error.details.refused_unselective`.
+Without the flag, `review decide` leaves each refused proposal pending, names it with the guard that refused it, and exits 1.
 
 Without the field, `reviews_decide` leaves each refused proposal `pending` with `changed: false` and a result `reason` naming the guard. The rest of the batch still applies:
 
@@ -495,7 +495,7 @@ MoneyBin does not call an LLM provider itself. The CLI/MCP tool produces the PII
 
 The scrub removes card and account numbers, emails, phone numbers, P2P recipient names, dates, and city/state.
 
-When `possible_transfer` is true, look for the other leg in `moneybin review --type matches` before categorizing the row as spending or income.
+When `possible_transfer` is true, look for the other leg in `moneybin review list --type matches` before categorizing the row as spending or income.
 
 What's not in the payload: full amount, date, account identifier. Adding any new field requires modifying the frozen dataclass, which means a code review on the privacy contract.
 

@@ -714,7 +714,7 @@ def _run_categorize_step(db: Database) -> StageOutcome:
         if pending:
             logger.info(f"  {pending} new auto-rule proposals")
             logger.info(
-                "  💡 Run 'moneybin transactions categorize auto review' "
+                "  💡 Run 'moneybin review list --type auto-rules' "
                 "to review proposed rules"
             )
     except Exception as e:  # informational post-step read; never fail refresh

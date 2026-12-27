@@ -17,15 +17,11 @@ from collections.abc import Iterable
 from typing import Any, cast
 
 from moneybin.privacy.payloads.transactions import (
-    MatchesHistoryPayload,
-    MatchesPendingPayload,
     MatchHistoryRow,
     MatchPendingRow,
     MatchSide,
 )
 from moneybin.protocol.envelope import (
-    ResponseEnvelope,
-    build_envelope,
     resolve_display_currency,
 )
 from moneybin.temporal import format_utc
@@ -36,8 +32,7 @@ def _score(row: dict[str, Any]) -> float | None:
 
     An exact-id match records no score at all. Coercing that to 0.0 reports it
     as a zero-confidence result — evidence against the match rather than the
-    absence of evidence — and diverges from the text surface, which prints a
-    dash for the same row (`confidence_cell`).
+    absence of evidence.
     """
     value = row.get("confidence_score")
     return None if value is None else float(value)
@@ -98,39 +93,4 @@ def match_history_row(row: dict[str, Any]) -> MatchHistoryRow:
         decided_at=None if decided_at is None else format_utc(decided_at),
         source_type_a=str(row["source_type_a"]),
         source_type_b=str(row["source_type_b"]),
-    )
-
-
-def matches_pending_envelope(
-    rows: list[dict[str, Any]],
-    *,
-    total_count: int,
-    n_dedup_groups: int,
-    actions: list[str],
-) -> ResponseEnvelope[MatchesPendingPayload]:
-    """Wrap one page of the pending queue.
-
-    ``n_dedup_groups`` counts components across the FULL queue rather than this
-    page, so a paginated reviewer still sees how many transactions really need
-    review.
-    """
-    matches = [match_pending_row(row) for row in rows]
-    return build_envelope(
-        data=MatchesPendingPayload(n_dedup_groups=n_dedup_groups, matches=matches),
-        display_currency=matches_display_currency(matches),
-        total_count=total_count,
-        returned_count=len(rows),
-        actions=actions,
-    )
-
-
-def matches_history_envelope(
-    rows: list[dict[str, Any]],
-    *,
-    actions: list[str],
-) -> ResponseEnvelope[MatchesHistoryPayload]:
-    """Wrap the recent-decisions log."""
-    return build_envelope(
-        data=MatchesHistoryPayload(matches=[match_history_row(row) for row in rows]),
-        actions=actions,
     )
