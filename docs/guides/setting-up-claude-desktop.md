@@ -152,7 +152,7 @@ The extension's log is in `~/Library/Logs/Claude/`.
 Claude Desktop forwards the tool results it receives to Anthropic's model as ordinary context.
 
 - **No consent step for local AI apps.** A client on your computer gets amounts, balances, descriptions, and dates with no consent step. Treat every answer as sent to that client's model provider.
-- **What is protected.** Only account and routing numbers are masked, and PDF content needs consent. [Privacy posture](data-import.md#privacy-posture) explains how PDF consent works.
+- **What is protected.** Only account and routing numbers are masked, and PDF content needs consent. [Privacy posture](data-import.md) explains how PDF consent works.
 - **What MoneyBin sends itself.** MoneyBin has no telemetry or ambient egress. Explicit `sync_*` (bank sync) and `gsheet_*` (Google Sheets) connector calls do reach their configured services.
 
 Read [What the AI Provider Sees](what-the-ai-sees.md) before you connect real data. The [MCP clients guide](mcp-clients.md#where-data-goes) and the [threat model](threat-model.md) spell out the boundary.
