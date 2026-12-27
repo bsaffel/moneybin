@@ -32,6 +32,7 @@ from moneybin.privacy.payloads.categorize import (
     CategorizeStatsPayload,
     RuleRow,
 )
+from moneybin.privacy.payloads.category_mappings import UnmappedSourceTermRow
 from moneybin.repositories.categorization_decisions_repo import (
     PENDING_ATTEMPT_PREDICATE,
 )
@@ -98,26 +99,6 @@ class CategorizationStats:
 
 
 @dataclass(frozen=True, slots=True)
-class UnmappedSourceTerm:
-    """One imported category-vocabulary term with no ``app.category_source_map`` row.
-
-    The decision unit for curation is the *term* — the distinct
-    ``(source_type, source_origin, category, subcategory)`` tuple — not the transaction:
-    many rows can carry the same imported text. ``transaction_count`` is how
-    many transactions mapping this term would categorize on the next sweep;
-    ``suggestions`` are up to 3 ``did_you_mean`` guesses against active
-    MoneyBin category names, for a curator choosing where to map it.
-    """
-
-    source_type: str
-    source_origin: str
-    category: str
-    subcategory: str | None
-    transaction_count: int
-    suggestions: list[str]
-
-
-@dataclass(frozen=True, slots=True)
 class SourceTermMappingRow:
     """One curated imported term: mapped to a category, or ignored.
 
@@ -159,7 +140,7 @@ class CategorizationQueries:
 
     def list_unmapped_source_terms(
         self, *, namespace: str | None = None
-    ) -> list[UnmappedSourceTerm]:
+    ) -> list[UnmappedSourceTermRow]:
         """Enumerate distinct imported vocabulary terms with no bridge mapping.
 
         Reads ``prep.int_transactions__matched`` — the row-grain, pre-merge
@@ -254,7 +235,7 @@ class CategorizationQueries:
 
         valid_categories = self._active_category_names()
         return [
-            UnmappedSourceTerm(
+            UnmappedSourceTermRow(
                 source_type=str(source_type),
                 source_origin=str(source_origin),
                 category=str(category),

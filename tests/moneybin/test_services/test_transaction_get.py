@@ -8,8 +8,8 @@ import pytest
 
 from moneybin.database import Database
 from moneybin.errors import UserError
+from moneybin.privacy.payloads.transactions import TransactionRow
 from moneybin.services.transaction_service import (
-    Transaction,
     TransactionGetResult,
     TransactionService,
 )
@@ -88,7 +88,7 @@ class TestTransactionGet:
     def test_transaction_fields(self, txn_db: Database) -> None:
         result = TransactionService(txn_db).get()
         t = next(x for x in result.transactions if x.transaction_id == "T1")
-        assert isinstance(t, Transaction)
+        assert isinstance(t, TransactionRow)
         assert t.account_id == "A1"
         assert t.amount == Decimal("-50.00")
         assert t.description == "Coffee Shop"

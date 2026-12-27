@@ -222,6 +222,9 @@ class ImportConfirmationPayload(TypedDict, total=False):
     sign_sample_rows: list[ImportConfirmationSignSample]
     sign_positive_row_count: Annotated[int | None, DataClass.AGGREGATE]
     sign_negative_row_count: Annotated[int | None, DataClass.AGGREGATE]
+    layout_key: Annotated[str | None, DataClass.RECORD_ID]
+    # How many files in this run wait on the same question as this one.
+    files_waiting: Annotated[int, DataClass.AGGREGATE]
     account_proposals: list[ImportConfirmationAccountProposal]
     # The disputed row(s) behind reason='header_position_ambiguous',
     # allowlisted (disputed_row_fields, applied in confirmation_payload_dict)
@@ -300,6 +303,9 @@ class CLIConfirmationRequiredPayload:
     sign_sample_rows: list[ImportConfirmationSignSample]
     sign_positive_row_count: Annotated[int | None, DataClass.AGGREGATE]
     sign_negative_row_count: Annotated[int | None, DataClass.AGGREGATE]
+    layout_key: Annotated[str | None, DataClass.RECORD_ID]
+    # How many files in this run wait on the same question as this one.
+    files_waiting: Annotated[int, DataClass.AGGREGATE]
     account_proposals: list[ImportConfirmationAccountProposal]
     # Mirrors ImportConfirmationPayload's field of the same name; already
     # allowlisted by confirmation_payload_dict (disputed_row_fields).
@@ -465,7 +471,6 @@ class ImportPreviewPayload:
     skip_rows: Annotated[int, DataClass.AGGREGATE]
     has_header: Annotated[bool, DataClass.AGGREGATE]
     rows_in_file: Annotated[int, DataClass.AGGREGATE]
-    header_row_looks_like_data: Annotated[bool, DataClass.AGGREGATE]
     outcome: Annotated[str, DataClass.TXN_TYPE]
     row_count: Annotated[int, DataClass.AGGREGATE]
     row_kind: Annotated[str, DataClass.TXN_TYPE]
@@ -508,7 +513,6 @@ class ImportTabularPreviewCoarsePayload(_ResultOutcome):
     skip_rows: Annotated[int, DataClass.AGGREGATE]
     has_header: Annotated[bool, DataClass.AGGREGATE]
     rows_in_file: Annotated[int, DataClass.AGGREGATE]
-    header_row_looks_like_data: Annotated[bool, DataClass.AGGREGATE]
     header_position_ambiguous: Annotated[bool, DataClass.AGGREGATE] = False
     header_position_ambiguous_rows: Annotated[
         list[dict[str, str]], DataClass.DESCRIPTION
@@ -722,7 +726,7 @@ class ImportSavedFormatDeletePayload:
 
 
 # ---------------------------------------------------------------------------
-# import_formats — per-format row + top-level payload
+# import formats — per-format row + top-level payload
 # ---------------------------------------------------------------------------
 
 
@@ -765,7 +769,7 @@ ImportFormatEntry = ImportFormatRow | ImportPdfFormatRow
 @row_set("formats")
 @dataclass(frozen=True, slots=True)
 class ImportFormatsPayload:
-    """Payload for ``import_formats`` — every available format, tabular and PDF.
+    """Payload for ``import formats list`` — every available format, tabular and PDF.
 
     One list with a ``type`` discriminator rather than a list per kind: the
     caller filtering for PDFs writes ``jq '.data.formats | map(select(.type ==
@@ -901,6 +905,12 @@ class ImportInboxPendingEntry(TypedDict, total=False):
     moved_to: Annotated[str, DataClass.RECORD_ID]
     sidecar: Annotated[str, DataClass.RECORD_ID]
     account_proposals: list[ImportConfirmationAccountProposal]
+    # The next four are present only for reason='sign_convention'.
+    sign_convention: Annotated[str | None, DataClass.TXN_TYPE]
+    sign_prior_convention: Annotated[str | None, DataClass.TXN_TYPE]
+    layout_key: Annotated[str | None, DataClass.RECORD_ID]
+    # How many files in this run wait on the same question as this one.
+    files_waiting: Annotated[int, DataClass.AGGREGATE]
     outcome: Annotated[str, DataClass.TXN_TYPE]
     row_count: Annotated[int, DataClass.AGGREGATE]
     row_kind: Annotated[str, DataClass.TXN_TYPE]
@@ -908,8 +918,7 @@ class ImportInboxPendingEntry(TypedDict, total=False):
     # (disputed_row_fields) where the entry is built, same as
     # ImportConfirmationPayload's field of the same name. This is the live
     # drain summary; the persisted `.pending.yml` sidecar carries the
-    # identical projection under the same key (see
-    # header_position_ambiguous_recovery_sidecar) so a later
+    # identical projection under the same key so a later
     # `import confirm --accept` also has evidence to show.
     header_position_ambiguous_rows: Annotated[
         list[dict[str, str]], DataClass.DESCRIPTION
@@ -1209,11 +1218,10 @@ class ImportConfirmRequiredPayload(_ResultOutcome):
     )
     # The disputed row(s) behind reason='header_position_ambiguous', already
     # allowlisted by confirmation_payload_dict (disputed_row_fields).
-    # Declared here because
-    # header_position_ambiguous_recovery_mcp() names this exact field — a
+    # Declared here because import_next_steps() names this exact field — a
     # Pydantic model silently drops an undeclared kwarg (its default
-    # extra='ignore'), so omitting this would let that recovery text point
-    # at a field this response never carries.
+    # extra='ignore'), so omitting this would let that step point at a field
+    # this response never carries.
     header_position_ambiguous_rows: Annotated[
         list[dict[str, str]], DataClass.DESCRIPTION
     ] = Field(default_factory=list)

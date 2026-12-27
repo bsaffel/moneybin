@@ -23,11 +23,6 @@ from moneybin.utils.parsing import signal_from_match_signals
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from moneybin.services.merchant_links_service import (
-        PendingMerchantLinkCandidate,
-        PendingMerchantLinkGroup,
-    )
-
 
 # ---------------------------------------------------------------------------
 # Pending group helpers
@@ -43,18 +38,6 @@ class MerchantLinkCandidateRow:
     candidate_canonical_name: Annotated[str, DataClass.MERCHANT_NAME]
     confidence: Annotated[float | None, DataClass.AGGREGATE]
 
-    @classmethod
-    def from_candidate(
-        cls, c: PendingMerchantLinkCandidate
-    ) -> MerchantLinkCandidateRow:
-        """Map a service ``PendingMerchantLinkCandidate`` into the payload row."""
-        return cls(
-            decision_id=c.decision_id,
-            candidate_merchant_id=c.candidate_merchant_id,
-            candidate_canonical_name=c.candidate_canonical_name,
-            confidence=float(c.confidence) if c.confidence is not None else None,
-        )
-
 
 @row_set(NO_ROW_SET)
 @dataclass(frozen=True, slots=True)
@@ -67,18 +50,6 @@ class MerchantLinkPendingGroup:
     source_type: Annotated[str, DataClass.TXN_TYPE]
     provider_merchant_name: Annotated[str | None, DataClass.MERCHANT_NAME]
     candidates: list[MerchantLinkCandidateRow]
-
-    @classmethod
-    def from_domain(cls, g: PendingMerchantLinkGroup) -> MerchantLinkPendingGroup:
-        """Map a service ``PendingMerchantLinkGroup`` into the payload group."""
-        return cls(
-            ref_value=g.ref_value,
-            source_type=g.source_type,
-            provider_merchant_name=g.provider_merchant_name,
-            candidates=[
-                MerchantLinkCandidateRow.from_candidate(c) for c in g.candidates
-            ],
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -93,22 +64,6 @@ class MerchantLinksPendingPayload:
 
     groups: list[MerchantLinkPendingGroup]
     n_pending: Annotated[int, DataClass.AGGREGATE]
-
-    @classmethod
-    def from_service(
-        cls,
-        groups: Iterable[PendingMerchantLinkGroup],
-        n_pending: int,
-    ) -> MerchantLinksPendingPayload:
-        """Build the pending payload from ``MerchantLinksService.pending()`` output.
-
-        Single mapper shared by the MCP tool and CLI command so the two surfaces
-        cannot drift in shape.
-        """
-        return cls(
-            groups=[MerchantLinkPendingGroup.from_domain(g) for g in groups],
-            n_pending=n_pending,
-        )
 
 
 # ---------------------------------------------------------------------------

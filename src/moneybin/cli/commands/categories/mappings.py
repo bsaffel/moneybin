@@ -69,7 +69,7 @@ def mappings_pending(
                 namespace=namespace
             )
 
-    payload = CategoryMappingsPendingPayload.from_domain(terms)
+    payload = CategoryMappingsPendingPayload(terms=terms)
 
     from moneybin.cli.output import render_or_json
 

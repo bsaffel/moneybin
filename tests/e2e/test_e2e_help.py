@@ -123,6 +123,7 @@ _HELP_COMMANDS: list[list[str]] = [
     ["system", "doctor"],
     ["mcp"],
     ["mcp", "config"],
+    ["mcp", "remote"],
     ["stats"],
     ["accounts", "list"],
     ["accounts", "get"],

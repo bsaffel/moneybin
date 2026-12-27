@@ -114,27 +114,20 @@ class MappingResult:
     missing_required: tuple[str, ...] = ()
     """Required destination fields that could not be resolved at all."""
 
-    structural_red_flag: bool = False
-    """True when a structural signal outside content-matching (e.g. the
-    consumed header row itself parses as a transaction) makes the mapping
-    untrustworthy regardless of `score`. Forces the `low` tier so the
-    propose->confirm gate engages instead of an agent self-accepting."""
-
     def to_confidence(self, *, t_high: float, t_med: float) -> "Confidence":
         """Return the channel-agnostic Confidence view of this result.
 
         `t_high` / `t_med` typically come from `ImportSettings.confidence`;
         passing them here lets callers respect runtime-tuned thresholds.
         """
-        from moneybin.extractors.confidence import Confidence, resolve_tier
+        from moneybin.extractors.confidence import Confidence, tier_for
 
         return Confidence(
             score=self.score,
-            tier=resolve_tier(
+            tier=tier_for(
                 self.score,
                 t_high=t_high,
                 t_med=t_med,
-                structural_red_flag=self.structural_red_flag,
             ),
             flagged=tuple(self.flagged_fields),
             missing_required=self.missing_required,
@@ -147,7 +140,6 @@ def map_columns(
     overrides: dict[str, str] | None = None,
     t_high: float = 0.90,
     t_med: float = 0.70,
-    structural_red_flag: bool = False,
     declared_date_format: str | None = None,
     omitted_fields: frozenset[str] = frozenset(),
 ) -> MappingResult:
@@ -161,11 +153,6 @@ def map_columns(
             so the displayed tier agrees with the runtime-tuned bands the
             confirm primitive uses. Defaults match ``ConfidenceBands`` defaults.
         t_med: Medium-confidence threshold (same notes as ``t_high``).
-        structural_red_flag: A structural signal from Stage 2 (e.g.
-            ``ReadResult.header_row_looks_like_data``) outside content-matching
-            that makes the mapping untrustworthy regardless of score. Forces
-            the ``low`` tier so the propose->confirm gate engages instead of
-            an agent self-accepting.
         declared_date_format: A caller-declared format (e.g. an explicit
             ``--date-format`` override) threaded into every ``detect_date_
             format`` call this function makes, so a format outside the
@@ -259,11 +246,9 @@ def map_columns(
     # Confidence tier
     unmapped = [c for c in df.columns if c not in claimed]
     score, missing_required = score_mapping(mapping, flagged, date_format)
-    from moneybin.extractors.confidence import resolve_tier
+    from moneybin.extractors.confidence import tier_for
 
-    confidence = resolve_tier(
-        score, t_high=t_high, t_med=t_med, structural_red_flag=structural_red_flag
-    )
+    confidence = tier_for(score, t_high=t_high, t_med=t_med)
 
     # Convert None → "" for the public sample_values (callers don't need nulls).
     sample_values: dict[str, list[str]] = {
@@ -284,7 +269,6 @@ def map_columns(
         sample_values=sample_values,
         score=score,
         missing_required=missing_required,
-        structural_red_flag=structural_red_flag,
     )
 
 

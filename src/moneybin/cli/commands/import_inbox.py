@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import shlex
 from typing import Any, cast
 
 import typer
@@ -17,7 +16,7 @@ from moneybin.cli.output import (
     quiet_option,
 )
 from moneybin.cli.render import build_rows, build_summary, compose_human_result
-from moneybin.services.inbox_service import InboxService, InboxSyncResult
+from moneybin.services.inbox_service import InboxService, InboxStop, InboxSyncResult
 
 app = typer.Typer(
     help="Drop files into the inbox and drain them into MoneyBin.",
@@ -76,49 +75,36 @@ def _drain_needs_attention(result: InboxSyncResult) -> bool:
     )
 
 
-def _copyable_recovery() -> object:
-    """Direct readers to the complete recovery command below the receipt."""
-    return build_summary([("Recovery", "Copy the complete command below.")])
-
-
-def _recovery_command(path: object, arguments: str) -> str | None:
-    """Build a shell command only when its exact path is terminal-safe to print."""
-    target = str(path)
-    if not target.isprintable():
-        return None
-    return f"moneybin import confirm {shlex.quote(target)} {arguments}"
-
-
-def _add_recovery_command(
-    parts: list[object],
-    recovery_commands: list[str],
-    *,
-    path: object,
-    arguments: str,
-) -> None:
-    """Append a copyable command or explain why an unsafe path has none."""
-    command = _recovery_command(path, arguments)
-    if command is not None:
-        parts.append(_copyable_recovery())
-        recovery_commands.append(command)
-        return
-    parts.append(
-        build_summary(
-            [
-                (
-                    "Recovery",
-                    "The pending path contains terminal control characters, so no "
-                    "shell command was printed. For scripted drains, use moneybin "
-                    "import inbox --output json and preserve pending[].moved_to in "
-                    "tooling that keeps the exact path.",
-                )
-            ],
-            title="Manual recovery required",
-        )
+def _unprintable_path() -> object:
+    """Say why a file whose path holds control characters has no command."""
+    return build_summary(
+        [
+            (
+                "Recovery",
+                "The pending path contains terminal control characters, so no "
+                "shell command was printed. For scripted drains, use moneybin "
+                "import inbox --output json and preserve pending[].moved_to in "
+                "tooling that keeps the exact path.",
+            )
+        ],
+        title="Manual recovery required",
     )
 
 
-def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> object:
+def _pending_steps(pending: InboxStop) -> list[str]:
+    """How to finish one pending file, as commands to paste."""
+    from moneybin.cli.utils import generated_cli_command
+    from moneybin.services.import_next_steps import import_next_steps
+
+    return [
+        step.line(generated_cli_command)
+        for step in import_next_steps(
+            pending.stop, str(pending.path), pending.request, surface="inbox"
+        )
+    ]
+
+
+def _sync_text_result(result: InboxSyncResult) -> object:
     """Build one complete, unpaged receipt for an inbox drain."""
     processed = result.processed
     failed = result.failed
@@ -161,6 +147,11 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
     from moneybin.cli.commands.import_cmd import (
         format_account_candidate,
     )
+    from moneybin.cli.utils import terminal_safe_line
+    from moneybin.services.import_confirmation import (
+        files_waiting_sentence,
+        group_sign_questions,
+    )
 
     for item in processed:
         if item in repeats:
@@ -202,8 +193,13 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
             pairs.append(("Recovery", f"Inspect {item['sidecar']}"))
         parts.append(build_summary(pairs, title="Failed file"))
         parts.extend(_created_account_blocks(item))
-    for item in pending:
-        moved_to = item.get("moved_to", item["filename"])
+    # A sign question is asked once, under the first file waiting on it.
+    first_asking = {
+        index: str(pending[group[0]]["filename"])
+        for group in group_sign_questions(pending)
+        for index in group[1:]
+    }
+    for index, item in enumerate(pending):
         tier = item.get("tier", "unknown")
         reason = item.get("reason", "")
         pairs = [
@@ -214,31 +210,6 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
             pairs.append(("Pending record", str(item["sidecar"])))
         parts.append(build_summary(pairs, title="Needs confirmation"))
         if reason == "account_confirmation":
-            subfolder_hint = (
-                "; or move the file into inbox/<account-slug>/ and re-sync"
-                if item.get("channel") == "tabular"
-                else ""
-            )
-            parts.extend([
-                build_summary(
-                    [
-                        (
-                            "Binding",
-                            "@N is the proposal ref below; =<account> adopts an "
-                            f"existing account, =new mints one{subfolder_hint}. "
-                            "To name a new one, add --account-meta "
-                            "'@N:account_name=<name>'.",
-                        ),
-                    ],
-                    title="Account identity needed",
-                ),
-            ])
-            _add_recovery_command(
-                parts,
-                recovery_commands,
-                path=moved_to,
-                arguments="--accept --account-binding @N=<account|new>",
-            )
             raw_props: Any = item.get("account_proposals")
             proposals: list[Any] = raw_props if isinstance(raw_props, list) else []
             for proposal in proposals:
@@ -267,6 +238,19 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
                             title="Candidate account",
                         )
                     )
+        elif reason == "sign_convention":
+            question = (
+                f"Same as {terminal_safe_line(first_asking[index])}"
+                if index in first_asking
+                else files_waiting_sentence(item.get("files_waiting"))
+                or "Which sign convention does this statement use?"
+            )
+            parts.append(
+                build_summary(
+                    [("Question", question)],
+                    title="Sign convention needs a decision",
+                )
+            )
         elif reason == "header_position_ambiguous":
             raw_rows: Any = item.get("header_position_ambiguous_rows")
             rows: list[dict[str, str]] = (
@@ -281,32 +265,13 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
                         [[row.get(column, "") for column in rows[0]] for row in rows],
                     )
                 )
-            parts.extend([
-                build_summary([], title="Header position needs confirmation"),
-            ])
-            _add_recovery_command(
-                parts, recovery_commands, path=moved_to, arguments="--accept"
-            )
-        elif tier != "low":
-            parts.extend([
-                build_summary([], title="Confirm import"),
-            ])
-            _add_recovery_command(
-                parts, recovery_commands, path=moved_to, arguments="--accept"
-            )
-        else:
-            parts.extend([
-                build_summary(
-                    [("Why", "Low-confidence detection; --accept would be rejected.")],
-                    title="Mapping needed",
-                ),
-            ])
-            _add_recovery_command(
-                parts,
-                recovery_commands,
-                path=moved_to,
-                arguments="--mapping field=column",
-            )
+        stop = result.stops.get(str(item["filename"]))
+        if (
+            stop is not None
+            and index not in first_asking
+            and not str(stop.path).isprintable()
+        ):
+            parts.append(_unprintable_path())
 
     for entries in (skipped, result.ignored):
         if entries:
@@ -357,7 +322,8 @@ def inbox_default(
     try:
         with handle_cli_errors(cli_actor="inbox_default"):
             with get_database(read_only=False) as db:
-                result = InboxService(db=db, settings=get_settings()).sync()
+                service = InboxService(db=db, settings=get_settings())
+                result = service.sync()
     except KeyboardInterrupt:
         if output == OutputFormat.JSON:
             from moneybin.cli.utils import emit_json_failure
@@ -458,6 +424,7 @@ def inbox_default(
         # exactly as every other surface spells them. The carrier is internal
         # transport; the envelope is the public contract.
         payload.pop("refresh_steps", None)
+        payload.pop("stops")
         payload.update(refresh_steps_fields(result.refresh_steps))
         render_or_json(
             build_envelope(
@@ -477,17 +444,24 @@ def inbox_default(
         if _drain_needs_attention(result):
             raise typer.Exit(1)
         return
-    from moneybin.cli.utils import get_terminal_policy
+    from moneybin.cli.utils import get_terminal_policy, terminal_safe_line
+    from moneybin.services.import_confirmation import repeated_sign_questions
 
-    recovery_commands: list[str] = []
     emit_human_result(
-        _sync_text_result(result, recovery_commands),
+        _sync_text_result(result),
         policy=get_terminal_policy(),
         finite_read=False,
         receipt=True,
     )
-    for command in recovery_commands:
-        typer.echo(command)
+    # Below the receipt, which would wrap a command and break it.
+    repeats = repeated_sign_questions(result.pending)
+    for index, item in enumerate(result.pending):
+        filename = str(item["filename"])
+        stop = result.stops.get(filename)
+        if stop and index not in repeats and str(stop.path).isprintable():
+            typer.echo(f"To finish {terminal_safe_line(filename)}:")
+            for line in _pending_steps(stop):
+                typer.echo(f"  {line}")
     if _drain_needs_attention(result):
         raise typer.Exit(1)
 

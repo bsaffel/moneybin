@@ -13,7 +13,11 @@ from unittest.mock import MagicMock, patch
 from typer.testing import CliRunner
 
 from moneybin.cli.commands.merchants.links import app
-from moneybin.services.merchant_resolver import HarvestResult
+from moneybin.privacy.payloads.merchants import (
+    MerchantLinkCandidateRow,
+    MerchantLinkPendingGroup,
+    MerchantLinksRunPayload,
+)
 
 runner = CliRunner()
 
@@ -32,20 +36,21 @@ def _make_pending_group(
     candidate_id: str = "merch001aa",
     candidate_name: str = "Starbucks Inc.",
     confidence: float = 0.90,
-) -> MagicMock:
-    """Build a mock PendingMerchantLinkGroup with sensible defaults."""
-    candidate = MagicMock()
-    candidate.decision_id = decision_id
-    candidate.candidate_merchant_id = candidate_id
-    candidate.candidate_canonical_name = candidate_name
-    candidate.confidence = confidence
-
-    group = MagicMock()
-    group.ref_value = ref_value
-    group.source_type = source_type
-    group.provider_merchant_name = provider_name
-    group.candidates = [candidate]
-    return group
+) -> MerchantLinkPendingGroup:
+    """Build a MerchantLinkPendingGroup with sensible defaults."""
+    return MerchantLinkPendingGroup(
+        ref_value=ref_value,
+        source_type=source_type,
+        provider_merchant_name=provider_name,
+        candidates=[
+            MerchantLinkCandidateRow(
+                decision_id=decision_id,
+                candidate_merchant_id=candidate_id,
+                candidate_canonical_name=candidate_name,
+                confidence=confidence,
+            )
+        ],
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -342,7 +347,7 @@ class TestMerchantLinksRun:
     def test_run_exits_0(self, mock_run: MagicMock, mock_get_db: MagicMock) -> None:
         """Run exits 0 and reports bound bindings and queued conflicts."""
         mock_get_db.return_value.__enter__.return_value = MagicMock()
-        mock_run.return_value = HarvestResult(bound=3, conflicts=1)
+        mock_run.return_value = MerchantLinksRunPayload(bound=3, conflicts=1)
 
         result = runner.invoke(app, ["run"])
         assert result.exit_code == 0
@@ -356,7 +361,7 @@ class TestMerchantLinksRun:
     ) -> None:
         """Unambiguous bindings leave no decision for the review queue."""
         mock_get_db.return_value.__enter__.return_value = MagicMock()
-        mock_run.return_value = HarvestResult(bound=2, conflicts=0)
+        mock_run.return_value = MerchantLinksRunPayload(bound=2, conflicts=0)
 
         result = runner.invoke(app, ["run"])
         assert result.exit_code == 0
@@ -369,7 +374,7 @@ class TestMerchantLinksRun:
     ) -> None:
         """Queued conflicts need the executable review action."""
         mock_get_db.return_value.__enter__.return_value = MagicMock()
-        mock_run.return_value = HarvestResult(bound=2, conflicts=1)
+        mock_run.return_value = MerchantLinksRunPayload(bound=2, conflicts=1)
 
         result = runner.invoke(app, ["run"])
 
@@ -383,7 +388,7 @@ class TestMerchantLinksRun:
     ) -> None:
         """Run with nothing bound or queued still exits 0."""
         mock_get_db.return_value.__enter__.return_value = MagicMock()
-        mock_run.return_value = HarvestResult(bound=0, conflicts=0)
+        mock_run.return_value = MerchantLinksRunPayload(bound=0, conflicts=0)
 
         result = runner.invoke(app, ["run"])
         assert result.exit_code == 0
@@ -399,7 +404,7 @@ class TestMerchantLinksRun:
         bound or queued is contradictory — there is nothing to review.
         """
         mock_get_db.return_value.__enter__.return_value = MagicMock()
-        mock_run.return_value = HarvestResult(bound=0, conflicts=0)
+        mock_run.return_value = MerchantLinksRunPayload(bound=0, conflicts=0)
 
         result = runner.invoke(app, ["run"])
         assert result.exit_code == 0
@@ -414,7 +419,7 @@ class TestMerchantLinksRun:
     ) -> None:
         """--output json returns an envelope with bound + conflicts in data."""
         mock_get_db.return_value.__enter__.return_value = MagicMock()
-        mock_run.return_value = HarvestResult(bound=7, conflicts=2)
+        mock_run.return_value = MerchantLinksRunPayload(bound=7, conflicts=2)
 
         result = runner.invoke(app, ["run", "--output", "json"])
         assert result.exit_code == 0

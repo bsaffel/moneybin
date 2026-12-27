@@ -36,7 +36,6 @@ ConfirmationReason = Literal[
     "account_confirmation",
     "sign_convention",
     "unreadable_date",
-    "header_row_consumed",
     "header_position_ambiguous",
     "ai_assistance_required",
 ]
@@ -138,6 +137,9 @@ class SignConventionProposal:
     #: the sample. None when the channel has no parsed amounts to count.
     positive_row_count: int | None = None
     negative_row_count: int | None = None
+    #: ``fingerprint.layout_key`` of a PDF layout that could be saved. None means
+    #: the question never groups with another file's.
+    layout_key: str | None = None
 
 
 #: What each sign convention does to the ledger, in the user's terms. Lives here
@@ -204,24 +206,12 @@ class ConfirmationRequired:
     already accepted; the caller ratifies the account binding via
     `account_proposals`.
 
-    `reason='header_row_consumed'` narrows `unknown_layout` to the one cause
-    no caller input can answer: the row read as column names parses as a
-    transaction, so a real record is already gone. It exists because
-    `resolve_or_confirm` honours an `Override` at every tier by design — the
-    caller's column correction outranks a low score — and that is right for a
-    mapping problem and wrong for this one, which no column correction
-    touches. Surfaces route it to re-detecting the layout against this file,
-    never to a column retry.
-
-    `reason='header_position_ambiguous'` is `header_row_consumed`'s
-    dismissible sibling: auto-detection picked a header-like row that has a
+    `reason='header_position_ambiguous'`: auto-detection picked a header-like row that has a
     data-like row somewhere before it (see `ReadResult.header_position_
-    ambiguous`'s docstring in readers.py), and nothing is lost yet — unlike
-    `header_row_consumed`, no row has been read as column names. Confirming
+    ambiguous`'s docstring in readers.py), and nothing is lost yet. Confirming
     (`confirm=True`, or replaying a `reviewed_plan` that showed this in its
-    preview) ratifies the detected header position and the import proceeds;
-    it exists as its own reason, not folded into `header_row_consumed`,
-    precisely so it stays confirmable. Deliberately NOT ratified by a bare
+    preview) ratifies the detected header position and the import proceeds.
+    Deliberately NOT ratified by a bare
     mapping `Override` — a column correction answers a different question
     than "is this header position right", and treating it as an answer here
     let an unrelated `--mapping` fix self-accept an unshown inference
@@ -276,22 +266,6 @@ class ConfirmationRequired:
     # Position-aligned with header_position_ambiguous_rows; required to
     # resolve a disputed cell's column identity in disputed_row_fields().
     header_position_ambiguous_header_cells: tuple[str, ...] = ()
-    # The options a retry must repeat, as the READ that failed actually
-    # resolved them — not as the caller spelled them. Populated only for
-    # reason='header_row_consumed', whose sole recovery is to re-run without
-    # the named format: a format carries a sheet, a delimiter, an encoding, a
-    # date format and a number format alongside the skip_rows being escaped,
-    # and dropping --format drops all six together. An unset sheet makes the
-    # reader auto-select the largest worksheet, so a workbook whose largest
-    # sheet has compatible headers imports the WRONG sheet, silently and with
-    # no error to notice. A dropped number format is the same failure shape
-    # one field over: the retry re-reads under auto-detection instead of the
-    # format's declared convention, which can silently reinterpret decimal
-    # separators. Carried from the service rather than re-derived by each
-    # surface because that re-derivation is the drift resolve_read_settings
-    # exists to end. Absent from confirmation_payload_dict, like
-    # ratified_bindings above.
-    retry_read_options: TabularReadOptions | None = None
 
 
 # The only destination fields a disputed row may ever show — exactly the
@@ -375,6 +349,59 @@ def disputed_row_fields(
     ]
 
 
+def group_sign_questions(
+    payloads: Sequence[Mapping[str, object] | None],
+) -> list[list[int]]:
+    """Indexes of the sign-convention questions, one list per distinct question.
+
+    Takes confirmation payload dicts, or inbox entries carrying the same keys.
+    Files share a question only when the layout and both conventions match; a
+    payload with no ``layout_key`` stands alone. Other reasons are left out.
+    """
+    groups: dict[object, list[int]] = {}
+    for index, payload in enumerate(payloads):
+        if payload is None or payload.get("reason") != "sign_convention":
+            continue
+        key = payload.get("layout_key")
+        question = (
+            index
+            if key is None
+            else (
+                key,
+                payload.get("sign_convention"),
+                payload.get("sign_prior_convention"),
+            )
+        )
+        groups.setdefault(question, []).append(index)
+    return list(groups.values())
+
+
+def repeated_sign_questions(
+    payloads: Sequence[Mapping[str, object] | None],
+) -> set[int]:
+    """Indexes asking a sign question an earlier file already asks."""
+    return {index for group in group_sign_questions(payloads) for index in group[1:]}
+
+
+def stamp_files_waiting(payloads: Sequence[dict[str, object] | None]) -> None:
+    """Record on each sign question how many of these files are waiting on it."""
+    for group in group_sign_questions(payloads):
+        for index in group:
+            payload = payloads[index]
+            if payload is not None:
+                payload["files_waiting"] = len(group)
+
+
+def files_waiting_sentence(count: object) -> str:
+    """The count a grouped question states; empty for a file asking alone."""
+    if not isinstance(count, int) or count < 2:
+        return ""
+    return (
+        f"{count} files are waiting on this same question (same statement layout). "
+        "Answering loads only the file the command names."
+    )
+
+
 def confirmation_payload_dict(outcome: ConfirmationRequired) -> dict[str, object]:
     """Serialize a ConfirmationRequired to the transport-neutral payload dict.
 
@@ -388,7 +415,7 @@ def confirmation_payload_dict(outcome: ConfirmationRequired) -> dict[str, object
     routing reason, request kind) from an ``AIAssistanceRequired`` proposal;
     ``sign_convention``/``sign_prior_convention``/
     ``sign_evidence``/``sign_sample_rows``/``sign_positive_row_count``/
-    ``sign_negative_row_count`` from a ``SignConventionProposal``;
+    ``sign_negative_row_count``/``layout_key`` from a ``SignConventionProposal``;
     the unused fields are empty/None for the channel.
 
     Every surface that renders a sign decision — the CLI prompt and recovery
@@ -410,6 +437,7 @@ def confirmation_payload_dict(outcome: ConfirmationRequired) -> dict[str, object
     sign_positive_row_count: int | None = None
     sign_negative_row_count: int | None = None
     ai_assistance: dict[str, str] | None = None
+    layout_key: str | None = None
     if isinstance(proposed, ProposedMapping):
         proposed_mapping = dict(proposed.field_mapping)
         unmapped = list(proposed.unmapped_columns)
@@ -420,6 +448,7 @@ def confirmation_payload_dict(outcome: ConfirmationRequired) -> dict[str, object
         sign_sample_rows = [dict(r) for r in proposed.sample_rows]
         sign_positive_row_count = proposed.positive_row_count
         sign_negative_row_count = proposed.negative_row_count
+        layout_key = proposed.layout_key
     elif isinstance(proposed, AIAssistanceRequired):
         ai_assistance = {
             "file_sha256": proposed.file_sha256,
@@ -447,6 +476,9 @@ def confirmation_payload_dict(outcome: ConfirmationRequired) -> dict[str, object
         "sign_sample_rows": sign_sample_rows,
         "sign_positive_row_count": sign_positive_row_count,
         "sign_negative_row_count": sign_negative_row_count,
+        "layout_key": layout_key,
+        # Only a batch knows more; stamp_files_waiting raises it.
+        "files_waiting": 1,
         "account_proposals": list(outcome.account_proposals),
         # Allowlisted to date/amount/description cells only: this dict feeds
         # both the CLI recovery renderer and MCP's confirmation_required
@@ -528,78 +560,9 @@ class TabularReadOptions:
             args.append("--force")
         return args
 
-    def cli_fragment(self) -> str:
-        """``cli_args``, shlex-joined with one leading space, or ``""`` when empty."""
-        import shlex
-
-        args = self.cli_args()
-        return f" {shlex.join(args)}" if args else ""
-
-
-def tabular_omission_fragment(omitted_fields: frozenset[str]) -> str:
-    """Serialize optional omissions on every applicable explicit retry."""
-    import shlex
-
-    args = [
-        part for field in sorted(omitted_fields) for part in ("--omit-field", field)
-    ]
-    return f" {shlex.join(args)}" if args else ""
-
-
-def unreadable_date_recovery(
-    file_path: str,
-    *,
-    read_options: TabularReadOptions | None = None,
-    omitted_fields: frozenset[str] = frozenset(),
-) -> str:
-    """Name both recoveries for a date column nothing could parse.
-
-    Lives here, beside the reason it answers, because four surfaces need the
-    identical sentence — the CLI's three confirmation handlers and the inbox
-    sidecar. It must name *both*, because `unreadable_date` covers two
-    different mistakes. The detector may have read the right column and carry
-    no candidate for its format, which only `--date-format` fixes. Or a status
-    column ("Pending"/"Cleared") claimed the date alias while the real dates
-    sit in an unmapped column — there `map_columns` re-runs detection against
-    whatever an override names, so a plain column correction recovers the file
-    and `--date-format` aimed at the wrong column would just be refused again.
-    Mirrors the MCP hint in import_tools.py; keep the two in step.
-
-    The other five read options ride along on the ``import files`` retry, but
-    never the caller-supplied ``date_format`` — that is the value that just
-    failed, and the printed command already carries its own ``<strptime>``
-    placeholder for it.
-    """
-    import shlex
-
-    opts = read_options or TabularReadOptions()
-    # Quoted like every other suggested command in the CLI: a bank export
-    # lands in "Bank Exports/" often enough that an unquoted path makes the
-    # prescribed recovery uncopyable exactly when the user needs it.
-    quoted = shlex.quote(file_path)
-    # Neither printed command repeats the format that just failed — the
-    # preview would re-read the file with it, and the retry carries its own
-    # <strptime> placeholder in its place.
-    retry = replace(opts, date_format=None)
-    omission_str = tabular_omission_fragment(omitted_fields)
-    read_args_str = retry.cli_fragment() + omission_str
-    preview_args_str = retry.for_preview().cli_fragment() + omission_str
-    return (
-        "No date format could be read from the mapped date column. If the "
-        "wrong column is mapped — a status column can claim the date alias "
-        "while the real dates sit in an unmapped one — re-run with `--mapping "
-        "transaction_date=<source_column>`, which re-runs detection against "
-        f"that column; `moneybin import preview {quoted}{preview_args_str}` "
-        "names the file's columns. If the mapped column is right and its "
-        "format is simply unrecognized, no mapping can change that: re-run "
-        f"`moneybin import files {quoted} --confirm --date-format "
-        f"<strptime>{read_args_str}`."
-    )
-
 
 def classify_unconfirmable_plan(
     *,
-    header_row_looks_like_data: bool,
     date_format: str | None,
     field_mapping: dict[str, str],
     flagged_fields: list[str],
@@ -615,17 +578,15 @@ def classify_unconfirmable_plan(
 
     Precedence is by what the caller can actually do:
 
-    1. A consumed header row — no input touches it, so it outranks everything.
-    2. An unconfirmed ambiguous header position — structural, like #1, but
-       (unlike #1) the caller CAN clear it, with confirm=True. Ranked above
+    1. An unconfirmed ambiguous header position, which confirm=True clears. Ranked above
        the mapping-quality checks below because a wrong header-position guess
        means the mapping was scored against possibly-wrong rows in the first
        place; the mapping question is moot until the header question is
        answered.
-    3. A missing required destination — the date recoveries remap a column or
+    2. A missing required destination — the date recoveries remap a column or
        supply a format, and neither supplies a field that is absent.
-    4. An unreadable date on a *mapped* column — remap it or name its format.
-    5. Otherwise a plain mapping correction.
+    3. An unreadable date on a *mapped* column — remap it or name its format.
+    4. Otherwise a plain mapping correction.
 
     `header_position_ambiguous` MUST already be gated by the caller to
     "present AND not yet ratified" (see `ReadResult.header_position_
@@ -652,8 +613,6 @@ def classify_unconfirmable_plan(
     """
     from moneybin.extractors.tabular.column_mapper import score_mapping
 
-    if header_row_looks_like_data:
-        return "header_row_consumed"
     if header_position_ambiguous:
         return "header_position_ambiguous"
     _, missing_required = score_mapping(field_mapping, flagged_fields, date_format)
@@ -662,254 +621,6 @@ def classify_unconfirmable_plan(
     if date_format is None and "transaction_date" in field_mapping:
         return "unreadable_date"
     return "unknown_layout"
-
-
-def header_row_consumed_recovery(
-    file_path: str,
-    *,
-    format_name: str | None,
-    read_options: TabularReadOptions | None = None,
-    retry_command: str = "import files",
-    omitted_fields: frozenset[str] = frozenset(),
-) -> str:
-    """The consumed-header recovery, for the CLI and the inbox sidecar.
-
-    The guard this answers (``header_row_looks_like_data`` in ``readers.py``)
-    is computed only when the caller passed an explicit ``skip_rows`` — auto-
-    detection has its own safety net and never selects a data-looking row as
-    the header. The only source of an explicit, non-zero ``skip_rows`` is a
-    saved format's own field, and nothing in the product currently writes
-    one: the single production ``TabularFormat(...)`` construction
-    (``import_service.py``'s auto-save) omits the field, so it takes the
-    model default of 0; ``resolve_read_settings`` treats a matched format's
-    ``skip_rows`` of 0 as "no opinion" and lets detection run regardless;
-    there is no ``formats create``/``edit`` surface that could set one; and
-    every built-in YAML omits the key (see
-    ``test_no_builtin_format_sets_skip_rows``). So this text is unreachable
-    today — the guard is defense-in-depth for a future surface that lets a
-    caller pin a header position — and that is why it names the condition
-    the guard actually tests (the layout being applied puts the header on a
-    row this file uses for data) rather than a numeric cause — a
-    ``skip_rows`` too large for this file — it has no way to know.
-
-    ``read_options`` is what makes the printed retry carry the same read
-    *options* as the read it replaces, minus ``--format`` — not an identical
-    read: ``TabularReadOptions`` has no field for a format's
-    ``skip_trailing_patterns``, so that one setting cannot survive the drop
-    and the retry may trim (or keep) trailing rows differently than the
-    failed read did. Dropping ``--format`` is the whole recovery, but a
-    format carries more than the ``skip_rows`` being escaped: its sheet,
-    delimiter and encoding go with it. The sheet is the one that fails
-    silently — unset, the reader auto-selects the largest worksheet, so a
-    workbook whose largest sheet happens to carry compatible headers imports
-    that sheet instead, with no error and nothing in the output saying a
-    different sheet was read. So the caller passes the settings the failed
-    read actually resolved, and they are respelled here as explicit flags.
-    ``format_name`` is expected to be absent from them; it is the one option
-    a retry must not repeat.
-
-    The delete command carries ``--yes`` rather than naming it alongside.
-    This text is emitted into ``confirm_actions``, which reaches an agent or a
-    script as a JSON actions list, and ``formats delete`` gates on a
-    ``typer.confirm`` — so a command printed without the flag is an action a
-    machine cannot execute, which is what ``cli.md``'s Non-Interactive Parity
-    rule exists to prevent. The parenthetical gives a human at a terminal the
-    off-ramp back to the prompt. Embedding it is safe *here* specifically:
-    MoneyBin supplies the name, and it names the format it has just refused as
-    unusable — so neither thing the confirm guards against (a mistyped name, an
-    unrecognized destructive verb) is live on this path. That reasoning does
-    not generalize to a delete the user chose themselves.
-
-    ``retry_command`` names the subcommand the printed retry invokes —
-    ``import files`` (the default) when this text answers a load-time
-    confirmation, or ``import preview`` when ``import preview`` itself is
-    what read a transaction as the header. Both name the identical fix
-    (re-run without --format); only the verb differs, and a caller already
-    inspecting via preview should be told to preview again, not to load.
-    """
-    import shlex
-
-    quoted_file = shlex.quote(file_path)
-    # Belt and braces: the caller builds these with format_name already
-    # dropped, but a retry that re-names the format is the one command this
-    # text must never print — it reproduces the failure it is answering.
-    retry_args = replace(read_options or TabularReadOptions(), format_name=None)
-    if retry_command == "import preview":
-        retry_args = retry_args.for_preview()
-    read_args_str = retry_args.cli_fragment() + tabular_omission_fragment(
-        omitted_fields
-    )
-    if format_name is not None:
-        removal = (
-            "run `moneybin import formats delete "
-            f"{shlex.quote(format_name)} --yes` (drop --yes to be asked first)"
-        )
-        return (
-            "A real transaction was consumed as this file's header row: the "
-            "row read as column names parses as a date and an amount. No "
-            "--mapping or --override correction recovers it. This file does "
-            f"not match the layout saved as {format_name} — that format puts "
-            "the header on a row this file uses for data. Re-run `moneybin "
-            f"{retry_command} {quoted_file}{read_args_str}` — the same read "
-            "options minus --format, so the layout is detected fresh from "
-            f"this file. If {format_name} no longer describes this export, "
-            f"remove it: {removal}."
-        )
-    removal = (
-        "`moneybin import formats list` shows saved formats; remove the "
-        "stale one with `moneybin import formats delete` and its name, "
-        "plus `--yes` (drop --yes to be asked first)"
-    )
-    return (
-        "A real transaction was consumed as this file's header row: the row "
-        "read as column names parses as a date and an amount. No --mapping "
-        "or --override correction recovers it. The header position applied "
-        "to this read lands on a row this file uses for data. Re-run "
-        f"`moneybin {retry_command} {quoted_file}{read_args_str}` — the same "
-        "read options minus --format, so the layout is detected fresh from "
-        f"this file. If a saved format supplied that layout, {removal}."
-    )
-
-
-def header_row_consumed_recovery_mcp() -> str:
-    """The only honest recovery when a transaction was read as the header.
-
-    Unreachable today: no tabular MCP tool names a format, and a persisted
-    preview never carries an explicit ``skip_rows`` — the guard this answers
-    is defense-in-depth for a future surface that lets a caller pin a header
-    position (see ``header_row_consumed_recovery``'s docstring for the full
-    reachability story). Mirrors the CLI recovery for the shared classifier.
-    Shared by the preview- and confirm-side action builders — one text per
-    state, which stopped the two from drifting.
-    """
-    return (
-        "A real transaction was consumed as this file's header row: the row "
-        "read as column names parses as a date and an amount. No column "
-        "correction recovers it. The file does not match the layout being "
-        "applied — it puts the header on a row this file uses for data. "
-        "Import the file again without naming a saved format so the layout "
-        "is detected fresh, or remove that format with import_revert("
-        "operation='delete_saved_format', format_name=<name>)."
-    )
-
-
-def header_position_ambiguous_recovery(
-    file_path: str,
-    *,
-    read_options: TabularReadOptions | None = None,
-    omitted_fields: frozenset[str] = frozenset(),
-) -> str:
-    """The dismissible recovery for an ambiguous auto-detected header, CLI.
-
-    UNLIKE `header_row_consumed_recovery`'s recoveries — which work around a
-    row already gone — this one resolves the gate directly: nothing has been
-    consumed yet, so `--confirm` (or `import confirm ... --accept`) ratifies
-    the detected header position and the import proceeds. Names the other
-    honest option too — if the row above the header is a real transaction,
-    not a balance summary, the fix is in the source file, and no flag
-    changes that.
-
-    Deliberately row-free: this text can reach the log pipeline
-    (`log_to_file` defaults to True), so the disputed row's own content
-    never belongs here. A caller showing the evidence renders it separately
-    — the CLI via `echo_disputed_rows` (stderr only), MCP via
-    `data.header_position_ambiguous_rows`.
-    """
-    import shlex
-
-    quoted = shlex.quote(file_path)
-    read_args_str = (
-        read_options or TabularReadOptions()
-    ).cli_fragment() + tabular_omission_fragment(omitted_fields)
-    return (
-        "A row before the detected header also reads as a transaction. If "
-        "it is a balance summary or similar preamble, the detected header is "
-        "correct — re-run with `moneybin import files "
-        f"{quoted} --confirm{read_args_str}` (or `import confirm {quoted} "
-        f"--accept{read_args_str}`) to "
-        "proceed. If it is a real transaction, correct the source file "
-        "before importing — MoneyBin will otherwise treat it as skipped "
-        "preamble."
-    )
-
-
-def header_position_ambiguous_recovery_mcp() -> str:
-    """The dismissible recovery for an ambiguous auto-detected header, MCP.
-
-    Mirrors the CLI wording; unlike `header_row_consumed_recovery_mcp`'s
-    recoveries — which work around a row already gone — confirming the SAME
-    preview here ratifies the detected header position directly rather than
-    restaging an unconfirmable plan.
-    The disputed row's own content lives in `data.header_position_ambiguous_
-    rows` rather than inlined here — the same reason `data.sample_
-    values` isn't inlined into this text either.
-    """
-    return (
-        "A row before the detected header also reads as a transaction — see "
-        "data.header_position_ambiguous_rows for the disputed row(s). If it "
-        "is a balance summary or similar preamble, the detected header is "
-        "correct — call import_confirm(preview_id=...) to proceed. If it is "
-        "a real transaction, correct the source file and preview it again."
-    )
-
-
-def header_position_ambiguous_recovery_sidecar(file_path: str) -> str:
-    """The dismissible recovery for header_position_ambiguous, inbox lifecycle.
-
-    UNLIKE `header_position_ambiguous_recovery` (CLI direct import), this
-    deliberately omits `import files ... --confirm`: that command never
-    calls `archive_confirmed_file`, so recommending it for a file the inbox
-    already moved to `pending/` would complete the import while leaving the
-    source and its sidecar there — the next inbox sync reprocesses a
-    finished item and duplicates every transaction it just loaded. `import
-    confirm --accept` both ratifies and archives, and needs no second
-    command mentioned. Both `inbox_service.py` (the persisted sidecar) and
-    `import_inbox.py` (the drain's own summary) call this one function.
-
-    This returned STRING stays row-free, like the CLI variant — it can reach
-    the log pipeline, so it names `import preview` rather than inlining the
-    disputed row. The STRUCTURED sidecar YAML is a different surface: it now
-    persists the same allowlisted `header_position_ambiguous_rows` projection
-    `samples` already carries, so `import confirm --accept` has evidence to
-    show even when nobody ran `import preview` first.
-    """
-    import shlex
-
-    quoted = shlex.quote(file_path)
-    return (
-        f"moneybin import confirm {quoted} --accept (ratifies the detected "
-        "header position and archives this file); "
-        f"moneybin import preview {quoted} shows the disputed row first"
-    )
-
-
-def unreadable_date_recovery_mcp(
-    file_path: str, *, omitted_fields: frozenset[str] = frozenset()
-) -> str:
-    """The same two recoveries as above, in MCP's idiom.
-
-    Kept adjacent to the CLI wording on purpose: this claim has drifted three
-    times across the surfaces that print it, each time by fixing one copy and
-    leaving a sibling asserting the opposite. The *substance* — remap the
-    column, or supply a format, and never claim one is impossible — is what
-    must stay identical; only the command names differ. MCP exposes no
-    date-format parameter, so that branch names the CLI.
-    """
-    omission_input = (
-        f", omit_fields={sorted(omitted_fields)!r}" if omitted_fields else ""
-    )
-    return (
-        "This mapping is not confirmable as staged: no date format could "
-        "be read from the mapped date column. If the wrong column is "
-        f"mapped, use import_preview(file_path={file_path!r}, "
-        "mapping={'transaction_date': '<source_column>'}"
-        f"{omission_input}); "
-        "data.sample_values and data.unmapped_columns name the file's "
-        "columns. If the column is right and its format is simply "
-        "unrecognized, no mapping correction can change that — import "
-        "it with `moneybin import files <file> --confirm --date-format "
-        f"<strptime>{tabular_omission_fragment(omitted_fields)}`."
-    )
 
 
 class ImportConfirmationRequiredError(Exception):
@@ -1065,7 +776,6 @@ def coerce_confidence_tier(
     detected_flagged: list[str],
     override_keys: set[str],
     date_format: str | None,
-    structural_red_flag: bool,
     t_high: float,
     t_med: float,
 ) -> Tier:
@@ -1084,7 +794,7 @@ def coerce_confidence_tier(
     and ``test_adapters_dont_bypass_service_layer`` enforces that boundary —
     it failed the moment the scoring call was written into the tool wrapper.
     """
-    from moneybin.extractors.confidence import resolve_tier
+    from moneybin.extractors.confidence import tier_for
     from moneybin.extractors.tabular.column_mapper import score_mapping
 
     # A flag counts only while the destination it names survives into the
@@ -1097,11 +807,10 @@ def coerce_confidence_tier(
         if flag not in override_keys and flag in field_mapping
     ]
     score, _ = score_mapping(field_mapping, remaining, date_format)
-    return resolve_tier(
+    return tier_for(
         score,
         t_high=t_high,
         t_med=t_med,
-        structural_red_flag=structural_red_flag,
     )
 
 
