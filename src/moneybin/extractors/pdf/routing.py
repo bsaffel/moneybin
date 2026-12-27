@@ -53,6 +53,7 @@ from moneybin.extractors.pdf.auto_derive import (
     credit_card_markers,
     derivation_failure_reason,
     derive_recipe,
+    locate_underivable_rows,
     recipe_polarity_fits,
 )
 from moneybin.extractors.pdf.column_names import (
@@ -562,6 +563,12 @@ def route_pdf_import(doc: PdfDocument, db: Database) -> RouteDecision:
             # so the three outcomes stay apart — not a statement, a locale the
             # executor can't replay (the bridge provably can't help), or a
             # statement the deterministic rung couldn't crack (bridge).
+            reason = derivation_failure_reason(doc)
+            unplaced, rows_read = (
+                locate_underivable_rows(doc, _EMPTY_METADATA)
+                if reason == "transaction_table_underivable"
+                else ((), 0)
+            )
             return RouteDecision(
                 outcome="seed",
                 recipe=None,
@@ -574,7 +581,9 @@ def route_pdf_import(doc: PdfDocument, db: Database) -> RouteDecision:
                     closing_balance=None,
                 ),
                 confidence=0.0,
-                reason=derivation_failure_reason(doc),
+                reason=reason,
+                unplaced=unplaced,
+                rows_read=rows_read,
                 # matched_format_name stays None: early return before saved_format lookup
                 fp=fp,
                 card_markers=credit_card_markers(doc),

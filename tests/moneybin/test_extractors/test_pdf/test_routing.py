@@ -1887,3 +1887,52 @@ def test_an_account_repair_that_loses_a_row_loads_the_complete_replay(
     fresh = derive_recipe(doc, StatementMetadata(None, None, None, None, None))
     assert fresh is not None
     assert len(route_forced_recipe(doc, fresh).unplaced) == 1
+
+
+def test_first_contact_names_the_odd_width_row_that_blocked_derivation(
+    db: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    """With no layout to replay, the error still points at the row that broke it."""
+    doc = PdfDocument(
+        source_file="sample.pdf",
+        page_count=2,
+        text_lines=[
+            "SAMPLE CARD",
+            "Minimum Payment Due: $25.00",
+            "Opening/Closing Date   12/23/24 - 01/22/25",
+            "Date of",
+            "Transaction   Merchant Name or Description   $ Amount",
+            "12/24   COFFEE SHOP   25.00",
+            "12/26   SAMPLE VENDOR   40.00   1,234.56",
+            "01/15   BOOKSTORE   15.00",
+        ],
+        line_positions=[(1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6), (2, 1), (2, 2)],
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        decision = route_pdf_import(doc, db)
+
+    assert decision.outcome == "seed"
+    assert decision.reason_detail == (
+        "transaction_table_underivable: 1 of 3 rows could not be placed "
+        "(page 2, line 1: more columns than the layout has)"
+    )
+    assert "SAMPLE VENDOR" not in caplog.text
+    assert "1,234.56" not in caplog.text
+
+
+def test_a_debit_credit_statement_keeps_the_bare_reason(db: Database) -> None:
+    """Its columns, not one row, stop derivation, so no row is named."""
+    doc = PdfDocument(
+        source_file="sample.pdf",
+        text_lines=[
+            "Date   Description   Withdrawals   Deposits",
+            "01/02/2024   COFFEE SHOP   4.50",
+            "01/05/2024   PAYROLL DEPOSIT   2000.00",
+            "01/09/2024   GROCERY MART   73.21   0.00",
+        ],
+    )
+
+    decision = route_pdf_import(doc, db)
+
+    assert decision.reason_detail == "transaction_table_underivable"

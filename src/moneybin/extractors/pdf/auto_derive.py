@@ -31,6 +31,8 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
+from collections.abc import Collection
+from dataclasses import replace
 from datetime import date, datetime
 from typing import Literal
 
@@ -59,12 +61,16 @@ from moneybin.extractors.pdf.recipe import (
     FieldExtraction,
     Recipe,
     RegionAnchors,
+    UnplacedRow,
     YearlessDateError,
     description_index,
+    execute_recipe,
     extract_rejoined_row,
     extract_row,
+    is_balance_line,
     is_yearless_date_format,
     rejoin_split_description,
+    transaction_line_date,
 )
 
 logger = logging.getLogger(__name__)
@@ -333,6 +339,67 @@ def derive_recipe(doc: PdfDocument, _metadata: StatementMetadata) -> Recipe | No
             f"derive_recipe: Recipe validation failed ({exc.error_count()} error(s))"
         )
         return None
+
+
+def _row_shape(line: str) -> tuple[int, str | None] | None:
+    """Cell count and date pattern of a transaction-shaped line, else None."""
+    opening = transaction_line_date(line)
+    if opening is None:
+        return None
+    pattern = next(
+        (pat for _fmt, pat in _DATE_FORMATS if _re.fullmatch(pat, opening)), None
+    )
+    return len(_re.split(_ROW_SPLIT, line.strip())), pattern
+
+
+def _without_lines(doc: PdfDocument, indices: Collection[int]) -> PdfDocument:
+    """*doc* with those text lines blanked, so every other line keeps its position."""
+    return replace(
+        doc,
+        text_lines=[
+            "" if index in indices else line
+            for index, line in enumerate(doc.text_lines)
+        ],
+    )
+
+
+def locate_underivable_rows(
+    doc: PdfDocument, metadata: StatementMetadata
+) -> tuple[tuple[UnplacedRow, ...], int]:
+    """Name the rows that stopped ``derive_recipe``, and how many rows were read.
+
+    Derives the layout most rows share, then reads the whole document with it. The
+    rows it cannot place are named only when removing them, with any balance lines
+    replay skips, lets derivation succeed; otherwise the result is ``((), 0)``.
+    """
+    shapes = {
+        index: shape
+        for index, line in enumerate(doc.text_lines)
+        if (shape := _row_shape(line)) is not None
+    }
+    if not shapes:
+        return (), 0
+    majority, count = Counter(shapes.values()).most_common(1)[0]
+    if count * 2 <= len(shapes):
+        return (), 0
+
+    odd = {index for index, shape in shapes.items() if shape != majority}
+    recipe = derive_recipe(_without_lines(doc, odd), metadata)
+    if recipe is None:
+        return (), 0
+    read = execute_recipe(recipe, "\n".join(doc.text_lines), doc.line_positions)
+    if not read.unplaced:
+        return (), 0
+
+    positions = doc.line_positions or [
+        (1, number) for number in range(1, len(doc.text_lines) + 1)
+    ]
+    named = {(row.page, row.line) for row in read.unplaced}
+    blamed = {index for index, position in enumerate(positions) if position in named}
+    blamed |= {i for i in odd if is_balance_line(recipe, doc.text_lines[i])}
+    if derive_recipe(_without_lines(doc, blamed), metadata) is None:
+        return (), 0
+    return read.unplaced, len(read.rows) + len(read.unplaced)
 
 
 # ---------------------------------------------------------------------------
