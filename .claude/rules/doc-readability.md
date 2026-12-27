@@ -1,5 +1,5 @@
 ---
-description: "Public-doc readability: one job per page, answer first, paragraph/sentence/bullet/cell limits, the procedure unit, where limits and warnings sit, claim-preserving restructures"
+description: "Public-doc readability: one job per page, answer first, paragraph/sentence/bullet/cell limits, the procedure unit, where limits and warnings sit, claim-preserving restructures, the three review reads"
 paths: ["README.md", "CONTRIBUTING.md", "docs/*.md", "docs/guides/**", "docs/reference/**"]
 ---
 
@@ -17,7 +17,8 @@ form.
 
 ## Limits
 
-Measured outside fenced code. Each is a review check.
+Measured outside fenced code. Each is a review check: the author and the
+reviewer apply it by reading. No test measures prose shape.
 
 | Unit | Limit |
 |---|---|
@@ -90,6 +91,24 @@ transport, money signs and currency, tax semantics, destructive commands, and
 wire contracts. After editing, find each one in the new text with its
 qualifiers intact. When two pages disagree on a fact, settle it against the
 code before rewriting either; report it if it cannot be settled.
+
+## Review reads
+
+Before opening a pull request that changes an in-scope page by more than one
+sentence, dispatch three fresh subagents in parallel, one **read** each. Give
+each the page path and its one job. Withhold your reasoning and the other
+reads, so each one reads as a stranger.
+
+| Read | Reads | Reports |
+|---|---|---|
+| **Scanner** | Headings, the first sentence under each, and code blocks | What the page gives the reader and the next action; each heading whose section it could not predict |
+| **Newcomer** | The whole page, as a first-time user doing its task | Each place it stopped, guessed, or needed another page |
+| **Claim checker** | The page's diff against its base | Each number, qualifier, limit, warning, link target, and identifier that changed or vanished |
+
+A read is done when every finding is fixed in the page or answered in the pull
+request. List the three reads in the pull request body, each with its findings
+and what became of them. The reads inform the human reviewer, who still judges
+readability.
 
 Diagnosis vocabulary (the nine recurring density patterns), the GitHub
 Markdown feature table with site-portability risks, in-repo exemplar pages,
