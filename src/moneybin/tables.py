@@ -61,6 +61,7 @@ TABULAR_ACCOUNTS = TableRef("raw", "tabular_accounts")
 MANUAL_TRANSACTIONS = TableRef("raw", "manual_transactions")
 GSHEET_SEEDS = TableRef("raw", "gsheet_seeds")
 PDF_SEEDS = TableRef("raw", "pdf_seeds")
+PDF_BALANCES = TableRef("raw", "pdf_balances")
 
 # -- App tables (application-managed data) --
 PDF_FORMATS = TableRef("app", "pdf_formats")

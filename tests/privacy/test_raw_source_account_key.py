@@ -7,13 +7,14 @@ import re
 import pytest
 
 from moneybin.database import Database
-from moneybin.privacy.sql_query import execute_sql_query
+from moneybin.privacy.sql_query import allow_pdf_rows, execute_sql_query
 from moneybin.privacy.taxonomy import INTERNAL_CRITICAL
 
 _MASKED = (
     "ofx_accounts",
     "ofx_balances",
     "ofx_transactions",
+    "pdf_balances",
     "simplefin_accounts",
     "simplefin_balances",
     "simplefin_transactions",
@@ -101,6 +102,8 @@ def test_sql_query_hides_the_raw_key(
         populated_db,
         f"SELECT {columns} FROM raw.{table}",  # noqa: S608  # fixed table list
         max_rows=10,
+        # PDF consent is its own test; this one is about the mask.
+        pdf_row_gate=allow_pdf_rows,
     )
     (row,) = result.records
     assert re.fullmatch(r"\*\*\*\*5678~[0-9a-f]{8}", row["source_account_key"])
