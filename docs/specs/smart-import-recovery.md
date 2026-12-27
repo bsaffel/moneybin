@@ -130,9 +130,11 @@ unexplained lines separately, and why the sign confirmation stays.
    - **Each file.** Every check in requirement 5 still runs. A success moves to
      `processed/`. A file that raises a different question, such as which
      account it belongs to, stays in `pending/` with that question. A failure
-     moves to `failed/` with an error sidecar.
-   - **Accounts.** Statements of one card resolve to one account, even though
-     the refresh has not run between them.
+     moves to `failed/` with an error sidecar. An error in the database or the
+     machine, not the file, stops the run and leaves the files in `pending/`.
+   - **Accounts.** A second statement of one card never creates a second
+     account. It stops with an `account_confirmation` question and stays in
+     `pending/` until a person answers.
    - **Not retried.** Nothing is retried with `--no-save-format`, for a layout
      requirement 11 will not save, or from a sidecar with no `layout_key`.
    - **Result.** It lists every file retried and every file still waiting.

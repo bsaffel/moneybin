@@ -7191,6 +7191,40 @@ async def test_import_files_finishes_a_retry_that_stopped(
 
 
 @pytest.mark.integration
+async def test_import_files_charges_the_preflight_to_the_retries(
+    waiting_cards: InboxService, monkeypatch: MonkeyPatch
+) -> None:
+    """The preflight counts toward the tool's limit, so it uses up the budget."""
+    _grant(monkeypatch)
+    folder = waiting_cards.pending_dir / "2026-05"
+    preview = await import_preview(file_path=str(folder / "a.pdf"))
+    with monkeypatch.context() as patched:
+        patched.setattr(import_tools_module, "_RETRY_BUDGET_SECONDS", 0.0)
+        await import_confirm(preview_id=preview.data.preview_id)
+    real_monotonic = time.monotonic
+    spent = 0.0
+
+    def slow_preflight(*_args: object, **_kwargs: object) -> None:
+        nonlocal spent
+        spent = 600.0
+
+    monkeypatch.setattr(
+        import_tools_module,
+        "time",
+        SimpleNamespace(monotonic=lambda: real_monotonic() + spent),
+    )
+    monkeypatch.setattr(import_tools_module, "supports_direct_input", lambda: True)
+    monkeypatch.setattr(import_tools_module, "_import_preview_pdf", slow_preflight)
+
+    response = await import_files(paths=[str(folder / "b.pdf")])
+
+    assert response.data.files[0].status == "imported"
+    assert [(f["filename"], f["status"]) for f in response.data.retried_files] == [
+        ("c.pdf", "waiting")
+    ]
+
+
+@pytest.mark.integration
 async def test_import_files_counts_the_inbox_files_one_answer_covers(
     waiting_cards: InboxService,
 ) -> None:

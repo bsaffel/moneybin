@@ -612,6 +612,7 @@ def _import_batch(
         account_metadata=account_metadata,
     )
 
+    started = time.monotonic()  # before the preflight, which the budget counts
     pdf_bytes = None
     if supports_direct_input() and any(p.suffix.lower() == ".pdf" for p in validated):
         if len(validated) != 1:
@@ -643,7 +644,6 @@ def _import_batch(
     # refresh failure after a successful raw load preserves the import_id —
     # the agent needs it to call import_revert on the orphaned-from-core data.
     # The multi-file path has the same structure (see ImportService.import_files).
-    started = time.monotonic()
     finished: FinishedImport | None = None
     if len(validated) == 1:
         transforms_error: str | None = None

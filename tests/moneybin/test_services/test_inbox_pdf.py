@@ -8,8 +8,10 @@ in the inbox layer (_classify accepts every regular file).
 
 from __future__ import annotations
 
+import errno
 import shutil
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import duckdb
@@ -492,31 +494,129 @@ def test_a_retry_that_fails_moves_to_failed_with_its_reason(
     assert svc.recover_staging() == []
 
 
+_THE_FILE = "the file being retried"
+
+
+def _name_the_file(error: Exception, path: Path) -> None:
+    """Point an OSError written with ``_THE_FILE`` at the test's real path."""
+    if isinstance(error, OSError) and error.filename == _THE_FILE:
+        error.filename = str(path)
+
+
 @pytest.mark.integration
-def test_a_database_that_stops_answering_leaves_the_files_pending(
+@pytest.mark.parametrize(
+    "error",
+    [
+        duckdb.InterruptException("interrupted"),
+        duckdb.ConnectionException("closed"),
+        duckdb.FatalException("database has been invalidated"),
+        duckdb.InternalException("internal"),
+        duckdb.IOException("could not write"),
+        duckdb.OutOfMemoryException("out of memory"),
+        duckdb.TransactionException("transaction is aborted"),
+        MemoryError(),
+        OSError(errno.ENOSPC, "No space left on device"),
+        OSError(errno.EMFILE, "Too many open files", _THE_FILE),
+        FileNotFoundError(errno.ENOENT, "No such file", "/lib/other"),
+    ],
+    ids=repr,
+)
+def test_an_error_that_is_not_the_files_leaves_the_files_pending(
     db: Database,
     tmp_path: Path,
     refresh_runs: MagicMock,
     monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
 ) -> None:
-    """An interrupted run is not the file's fault, so nothing goes to failed/."""
+    """The run stops, nothing goes to failed/, and a later import finishes it."""
     svc = _drain_cards(
         db, tmp_path, {"a": ("1000", "01"), "b": ("1001", "01"), "c": ("1002", "01")}
     )
     path, result = _confirm(db, svc, "a")
-    monkeypatch.setattr(
-        ImportService,
-        "import_file",
-        MagicMock(side_effect=duckdb.InterruptException("interrupted")),
-    )
-
-    finished = svc.finish_confirmed_import(path, result)
+    _name_the_file(error, svc.pending_dir / "2026-05" / "b.pdf")
+    with monkeypatch.context() as patched:
+        patched.setattr(ImportService, "import_file", MagicMock(side_effect=error))
+        finished = svc.finish_confirmed_import(path, result)
 
     assert [(f.filename, f.status, f.reason) for f in finished.files] == [
         ("b.pdf", "waiting", "error"),
         ("c.pdf", "waiting", "error"),
     ]
     assert _pending_names(svc) == {"b", "c"}
+
+    path, result = _confirm(db, svc, "c")
+    rerun = svc.finish_confirmed_import(path, result)
+
+    assert [(f.filename, f.status) for f in rerun.files] == [("b.pdf", "imported")]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("error", "error_code"),
+    [
+        (ValueError("bad row"), "value_error"),
+        (duckdb.ConversionException("bad date"), "import_error"),
+        (FileNotFoundError("File not found"), "file_not_found"),
+        (OSError("cannot decode image"), "import_error"),
+        (
+            PermissionError(errno.EACCES, "Permission denied", _THE_FILE),
+            "permission_error",
+        ),
+    ],
+    ids=repr,
+)
+def test_an_error_about_one_file_does_not_stop_the_others(
+    db: Database,
+    tmp_path: Path,
+    refresh_runs: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    error_code: str,
+) -> None:
+    svc = _drain_cards(
+        db, tmp_path, {"a": ("1000", "01"), "b": ("1001", "01"), "c": ("1002", "01")}
+    )
+    path, result = _confirm(db, svc, "a")
+    bad = svc.pending_dir / "2026-05" / "b.pdf"
+    _name_the_file(error, bad)
+    real_import = ImportService.import_file
+
+    def import_file(
+        self: ImportService, src: Path, *args: Any, **kwargs: Any
+    ) -> ImportResult:
+        if src == bad:
+            raise error
+        return real_import(self, src, *args, **kwargs)
+
+    monkeypatch.setattr(ImportService, "import_file", import_file)
+
+    finished = svc.finish_confirmed_import(path, result)
+
+    assert [(f.filename, f.status, f.error_code) for f in finished.files] == [
+        ("b.pdf", "failed", error_code),
+        ("c.pdf", "imported", None),
+    ]
+    assert finished.files[0].sidecar == "failed/2026-05/b.pdf.error.yml"
+    assert (svc.root / finished.files[0].sidecar).exists()
+    assert _pending_names(svc) == set()
+
+
+@pytest.mark.integration
+def test_a_symlink_in_pending_is_never_retried(
+    db: Database, tmp_path: Path, refresh_runs: MagicMock
+) -> None:
+    """The drain refuses symlinks, so a waiting one is neither counted nor loaded."""
+    svc = _drain_cards(db, tmp_path, {"a": ("1000", "01"), "b": ("1001", "01")})
+    link = svc.pending_dir / "2026-05" / "b.pdf"
+    target = tmp_path / "elsewhere.pdf"
+    link.rename(target)
+    link.symlink_to(target)
+    path, result = _confirm(db, svc, "a")
+    assert result.layout_key is not None
+
+    assert svc.waiting_files(result.layout_key, exclude=path) == []
+    assert svc.finish_confirmed_import(path, result).files == []
+    assert link.is_symlink()
 
 
 @pytest.mark.integration

@@ -12,6 +12,7 @@ See docs/specs/smart-import-inbox.md.
 from __future__ import annotations
 
 import contextlib
+import errno
 import logging
 import os
 import platform
@@ -80,6 +81,23 @@ _OUTCOME_DIRS: tuple[Literal["processed", "failed", "pending"], ...] = (
 _STAGING_PREFIX = "staging-"
 _ACCOUNT_SLUG_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
 _YEAR_MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
+# The database or the machine failed, not the file being imported.
+_RUN_STOPPING_ERRORS = (
+    duckdb.OperationalError,  # connection, IO, out of memory, transaction
+    duckdb.FatalException,
+    duckdb.InternalError,
+    duckdb.InterruptException,
+    MemoryError,
+)
+# These can name the file being opened without being about it.
+_EXHAUSTED_ERRNOS = frozenset({
+    errno.ENOSPC,
+    errno.EDQUOT,
+    errno.EROFS,
+    errno.EMFILE,
+    errno.ENFILE,
+    errno.ENOMEM,
+})
 # Cap exception message length in sidecars so unfiltered exception text can't
 # leak large amounts of PII (paths, parsed rows).
 _SIDECAR_MESSAGE_MAX = 200
@@ -290,6 +308,18 @@ class FinishedImport:
                 f"Sign convention may be inverted for {names}. Inspect those amounts."
             )
         return steps
+
+
+def _stops_the_run(error: Exception, src: Path) -> bool:
+    """Whether a retry failed for a reason the next file would hit too."""
+    if isinstance(error, _RUN_STOPPING_ERRORS):
+        return True
+    # A parser's own OSError carries no errno; the system's always does.
+    if not isinstance(error, OSError) or error.errno is None:
+        return False
+    if error.errno in _EXHAUSTED_ERRNOS or error.filename is None:
+        return True
+    return Path(str(error.filename)).resolve() != src.resolve()
 
 
 def _one_line(name: str) -> str:
@@ -577,7 +607,10 @@ class InboxService:
         waiting: list[Path] = []
         for sidecar in sorted(self.pending_dir.rglob("*.pending.yml")):
             data_file = sidecar.with_name(sidecar.name.removesuffix(".pending.yml"))
-            if not data_file.exists() or data_file.resolve() == skip:
+            # A symlink is refused here as in the drain.
+            if data_file.is_symlink() or not data_file.exists():
+                continue
+            if data_file.resolve() == skip:
                 continue
             question = self._sign_question(data_file)
             if question is not None and question["layout_key"] == layout_key:
@@ -730,9 +763,9 @@ class InboxService:
             )
         except ImportConfirmationRequiredError as e:
             self._handle_pending(src, src.name, e, year_month, filed)
-        except (duckdb.InterruptException, duckdb.ConnectionException):
-            raise  # the run stopped, not this file: leave it waiting
         except Exception as e:  # surfaced as a structured failure entry
+            if _stops_the_run(e, src):
+                raise  # not this file's fault: leave it waiting
             self._handle_failure(
                 src, src.name, e, year_month, filed, logged=attempt.logged()
             )
