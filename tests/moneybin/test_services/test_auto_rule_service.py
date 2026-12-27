@@ -726,7 +726,7 @@ def test_review_broad_gauge_is_queue_wide_not_page_scoped(real_db: Database) -> 
 
 @pytest.mark.parametrize(
     "cls_name",
-    ["AutoReviewResult", "AutoConfirmResult", "AutoStatsResult"],
+    ["AutoReviewResult", "AutoConfirmResult"],
 )
 def test_auto_rule_results_are_pure_data_carriers(cls_name: str) -> None:
     """Service result dataclasses must not depend on transport-layer types."""

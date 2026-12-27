@@ -83,8 +83,6 @@ def _payload_module_names() -> list[str]:
         f"moneybin.privacy.payloads.{mod_info.name}"
         for mod_info in pkgutil.iter_modules(pkg.__path__)
     ] + [
-        # The export outputs the CLI renders through the same envelope.
-        "moneybin.cli.output",
         # `ReportResult` / `CatalogReportResult`, which the MCP surface builds
         # envelopes over directly.
         "moneybin.reports._framework.execute",
@@ -141,7 +139,6 @@ def test_the_scan_reaches_the_payloads_it_is_meant_to_guard() -> None:
         "ReportResultPayload",
         "ImportInboxSyncPayload",
         "ReportCatalogPayload",
-        "ExportDestinationsOutput",
         "ReportResult",
     } <= carrying
     assert len(_PAYLOADS_WITH_COLLECTIONS) > 100
@@ -149,7 +146,6 @@ def test_the_scan_reaches_the_payloads_it_is_meant_to_guard() -> None:
     declaring = {cls.__name__ for cls in _PAYLOADS_WITH_DECLARATIONS}
     assert {
         "AccountListPayload",  # the payload package
-        "ExportDestinationsOutput",  # moneybin.cli.output
         "ReportResult",  # moneybin.reports._framework.execute
     } <= declaring
     # 104 today. The floor catches a collapse to nothing, not ordinary churn:

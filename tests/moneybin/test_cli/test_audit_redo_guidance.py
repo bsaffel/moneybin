@@ -7,7 +7,8 @@ from pytest_mock import MockerFixture
 from typer.testing import CliRunner
 
 from moneybin.cli.commands.system.audit import app
-from moneybin.services.undo_service import OperationDetail, UndoResult
+from moneybin.privacy.payloads.system import SystemAuditUndoPayload
+from moneybin.services.undo_service import OperationDetail
 
 
 @pytest.mark.parametrize("can_redo", [False, True])
@@ -19,7 +20,9 @@ def test_undo_receipt_uses_returned_operation_capability(
     )
     mocker.patch(
         "moneybin.cli.commands.system.audit.undo_operation",
-        return_value=UndoResult("inverse-op", "original-op", 1, ["match_decisions"]),
+        return_value=SystemAuditUndoPayload(
+            "inverse-op", "original-op", 1, ["match_decisions"]
+        ),
     )
     inspect_operation = mocker.patch(
         "moneybin.services.undo_service.UndoService.get",

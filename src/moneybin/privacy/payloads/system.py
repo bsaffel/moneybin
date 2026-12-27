@@ -43,6 +43,7 @@ from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.row_set import NO_ROW_SET, row_set
 
 if TYPE_CHECKING:
+    from moneybin.errors import RecoveryAction
     from moneybin.services.audit_service import AuditEvent
 
 # ---------------------------------------------------------------------------
@@ -612,6 +613,17 @@ class RecoveryActionPayload:
     # `confidence` (consistent with the error envelope's recovery_actions).
     confidence: Annotated[str, DataClass.AGGREGATE]
     idempotent: Annotated[bool, DataClass.TXN_TYPE]
+
+    @classmethod
+    def from_action(cls, action: RecoveryAction) -> RecoveryActionPayload:
+        """Label one recovery action's fields."""
+        return cls(
+            tool=action.tool,
+            arguments=action.arguments,
+            rationale=action.rationale,
+            confidence=action.confidence,
+            idempotent=action.idempotent,
+        )
 
 
 @row_set(NO_ROW_SET)
