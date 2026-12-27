@@ -72,6 +72,12 @@ def test_sql_query_refuses_pdf_rows_and_names_the_grant() -> None:
     assert _STORED not in json.dumps(body)
 
 
+def test_sql_query_refuses_statement_balances_without_consent() -> None:
+    body = _query("SELECT balance FROM raw.pdf_balances")
+
+    assert body["error"]["code"] == error_codes.PRIVACY_PDF_CONSENT_REQUIRED
+
+
 def test_sql_query_returns_pdf_rows_as_stored_under_consent() -> None:
     _grant()
 
