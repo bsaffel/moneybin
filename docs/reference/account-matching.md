@@ -58,7 +58,9 @@ flowchart TD
    by a shared **institution** when both sides name one, and dropped outright
    when they name two different ones — or a **fuzzy name** match. Weak signals
    collide — two Wells Fargo accounts can both end in `1212` — so MoneyBin
-   *proposes* and waits. **It never merges two accounts on a weak signal.**
+   *proposes* and waits. **It never merges two accounts on a weak signal.** One
+   approval can answer for several PDF statements of one card; see
+   [the import gate](#when-moneybin-asks-you-the-import-gate).
 4. **Nothing matched, but the file named an account.** An OFX `<ACCTID>`, a
    statement's issuer and last four, an account column in a spreadsheet — the
    file states an identity and nothing in your book resembles it. There is no
@@ -206,6 +208,14 @@ matches for later review; it now stops where you would.
 resembles has one possible answer, so it loads and reports the account it created
 (rung 4). Stopping there charged one confirm per file on a first import, each
 with a single legal answer.
+
+**One approval, several statements of one card.** When you confirm a PDF, waiting
+statements with the same layout can join its account without asking again. They
+must print the same recognized institution and last four, and match no other
+account by number or name. A longer printed number, letters included, must be the
+one the confirmed statement prints. A printed account name that is neither on the
+confirmed statement nor the account's own also keeps the question. See
+[Import the other statements waiting on a PDF layout](../guides/data-import.md#import-the-other-statements-waiting-on-a-pdf-layout).
 
 When MCP `import_files` asks only about account identity, retry the pending
 files with [`account_bindings_by_path`](../guides/data-import.md#answering-account-questions-over-mcp).

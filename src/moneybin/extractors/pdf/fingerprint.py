@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -78,6 +79,16 @@ def _detect_issuer(doc: PdfDocument) -> str:
             if issuer.lower() in lower:
                 return issuer
     return "unknown"
+
+
+def prints_issuer_as_word(doc: PdfDocument, issuer: str) -> bool:
+    """Whether the lines ``_detect_issuer`` reads print *issuer* as a whole word.
+
+    The detector also finds "Chase" in "Purchases". It feeds saved fingerprints,
+    so it stays as it is; a caller that treats the issuer as evidence asks this.
+    """
+    word = re.compile(rf"(?<!\w){re.escape(issuer)}(?!\w)", re.IGNORECASE)
+    return any(word.search(line) for line in doc.text_lines[:10])
 
 
 def _unique_table_headers(doc: PdfDocument) -> list[str]:

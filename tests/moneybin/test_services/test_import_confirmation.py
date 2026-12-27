@@ -18,6 +18,7 @@ from moneybin.services.import_confirmation import (
     ProposedMapping,
     Resolved,
     SignConventionProposal,
+    also_waiting_sentence,
     confirmation_payload_dict,
     disputed_row_fields,
     group_sign_questions,
@@ -1085,3 +1086,28 @@ def test_one_question_counts_every_file_waiting_on_it() -> None:
 
     assert [len(group) for group in groups] == [35, 1, 1, 1, 1, 1]
     assert [p["files_waiting"] for p in payloads] == [35] * 35 + [1] * 5
+
+
+@pytest.mark.parametrize(
+    ("count", "same_card", "said"),
+    [
+        (1, 1, "It prints the same institution and account ending"),
+        (3, 1, "1 of them prints the same institution and account ending"),
+        (3, 2, "2 of them print the same institution and account ending"),
+        (3, 3, "3 of them print the same institution and account ending"),
+    ],
+)
+def test_the_waiting_count_says_how_many_share_the_account(
+    count: int, same_card: int, said: str
+) -> None:
+    sentence = also_waiting_sentence(count, same_card=same_card)
+
+    assert sentence.startswith(also_waiting_sentence(count))
+    assert said in sentence
+    # The count is an upper bound: a counted file can still ask, or fail.
+    assert "unless a file needs its own answer or cannot be loaded" in sentence
+
+
+def test_the_waiting_count_is_silent_when_no_file_shares_the_account() -> None:
+    assert "account" not in also_waiting_sentence(3, same_card=0)
+    assert also_waiting_sentence(0, same_card=0) == ""
