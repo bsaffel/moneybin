@@ -141,7 +141,7 @@ def review_command(
     if status and interactive:
         raise typer.BadParameter("--status and --interactive are different modes")
     if not interactive:
-        _print_status(type_, output, no_pager=no_pager)
+        _print_status(type_, output, no_pager=no_pager, quiet=quiet)
         return
     if limit < 1:
         raise typer.BadParameter("--limit must be at least 1", param_hint="--limit")
@@ -156,7 +156,9 @@ def review_command(
     run_review(type_, limit, policy)
 
 
-def _print_status(type_: str, output: OutputFormat, *, no_pager: bool) -> None:
+def _print_status(
+    type_: str, output: OutputFormat, *, no_pager: bool, quiet: bool
+) -> None:
     from moneybin.services.review_service import ReviewService
 
     with handle_cli_errors(cli_actor="review"):
@@ -219,7 +221,7 @@ def _print_status(type_: str, output: OutputFormat, *, no_pager: bool) -> None:
             )
         )
     emit_human_result(
-        compose_human_result(parts, disclosures=[action]),
+        compose_human_result(parts, disclosures=[] if quiet else [action]),
         policy=policy,
         finite_read=True,
         no_pager=no_pager,
@@ -577,6 +579,8 @@ def _field_choices(
         conflict, separator, choice = value.partition("=")
         if not (conflict and separator and choice) or "=" in choice:
             _usage_error("--field-choice must be conflict-id=choice-id.", output)
+        if conflict in dict(pairs):
+            _usage_error(f"--field-choice names {conflict} more than once.", output)
         pairs.append((conflict, choice))
     return tuple(pairs)
 

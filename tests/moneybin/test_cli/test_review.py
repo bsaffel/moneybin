@@ -164,6 +164,21 @@ _STATUS = ReviewStatus({
 
 @patch("moneybin.cli.commands.review.get_database")
 @patch("moneybin.services.review_service.ReviewService.status", return_value=_STATUS)
+def test_review_quiet_drops_only_the_next_step(
+    _status: MagicMock, _get_db: MagicMock
+) -> None:
+    """`--quiet` keeps the counts and leaves out the suggestion."""
+    full = runner.invoke(app, ["review", "--status"])
+    quiet = runner.invoke(app, ["review", "--status", "--quiet"])
+    assert full.exit_code == quiet.exit_code == 0
+    assert "moneybin review" in full.stdout
+    assert "moneybin review" not in quiet.stdout
+    for queue in REVIEW_QUEUES:
+        assert queue.label in quiet.stdout
+
+
+@patch("moneybin.cli.commands.review.get_database")
+@patch("moneybin.services.review_service.ReviewService.status", return_value=_STATUS)
 def test_review_text_counts_suggestions_apart(
     _status: MagicMock, _get_db: MagicMock
 ) -> None:
