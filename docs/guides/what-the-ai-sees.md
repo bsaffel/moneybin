@@ -95,7 +95,7 @@ $ uv run moneybin sql query "SELECT account_name, institution_name, last_four, r
 
 `institution_name` and `account_name` come back whole. `last_four` is all that shows of the number. An MCP client receives the same object for the same query.
 
-No value here reads `****1234`: the query selects no full account-number column, and `routing_number` is null on all three rows. For a query that returns masked values, see [How `raw` and `prep` are masked](sql-access.md#how-raw-and-prep-are-masked).
+No value here reads `****1234`: the query selects no full account-number column, and `routing_number` is null on all three rows. For a query that returns masked values, see [How `raw` and `prep` are masked](sql-access.md).
 
 ### How the masking is enforced
 
