@@ -283,7 +283,7 @@ class SourceAccount:
     institution: str | None = None
     persistent_token: str | None = None
     printed_identifier: str | None = None
-    """The identifier a PDF prints when it has too few digits for a last four."""
+    """What a PDF prints, unmasked, when it has too few digits for a last four."""
     unpinned_account_key: str | None = None
     """The key this source derives on its own, when a pin made it use another.
 

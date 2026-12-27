@@ -456,7 +456,7 @@ def _alphanumeric_pdf_source(**overrides: Any) -> SourceAccount:
         "source_account_key": "pdf_doc_current0000",
         "last_four": None,
         "institution": "Chase",
-        "printed_identifier": "acct-9z",
+        "printed_identifier": "ACCT9Z",
     }
     values.update(overrides)
     return SourceAccount(**values)
@@ -2751,3 +2751,62 @@ def test_untaught_key_warning_does_not_log_either_account_id(
     assert "not teaching source_native key" in caplog.text
     assert "1234567" not in caplog.text
     assert "7654321" not in caplog.text
+
+
+def _link(db: Database, account_id: str, *, status: str = "accepted") -> None:
+    db.execute(
+        """
+        INSERT INTO app.account_links
+            (link_id, account_id, ref_kind, ref_value, source_type, source_origin,
+             status, decided_by, decided_at)
+        VALUES (?, ?, 'source_native', ?, 'pdf', 'document', ?, 'auto',
+                CURRENT_TIMESTAMP)
+        """,
+        [f"link_{account_id}", account_id, account_id, status],
+    )
+
+
+@pytest.mark.parametrize("core_built", [False, True])
+def test_name_match_sees_an_account_not_yet_in_core(
+    db: Database, core_built: bool
+) -> None:
+    if core_built:
+        create_core_tables(db)
+    name_account(db, "acct_new", "Vacation Fund")
+    _link(db, "acct_new")
+    resolver = AccountResolver(db)
+    src = _src(source_label="Vacation Fund")
+
+    assert resolver.name_matches_another_account(src, account_id="acct_bound")
+    # Its own name is no reason to doubt the account being bound.
+    assert not resolver.name_matches_another_account(src, account_id="acct_new")
+    unlike = _src(source_label="Orchard Brokerage")
+    assert not resolver.name_matches_another_account(unlike, account_id="acct_bound")
+
+
+@pytest.mark.parametrize("status", [None, "reversed"])
+def test_name_match_ignores_a_stored_name_without_an_accepted_link(
+    db: Database, status: str | None
+) -> None:
+    """The id is an account only through an accepted link."""
+    create_core_tables(db)
+    name_account(db, "acct_gone", "Vacation Fund")
+    if status is not None:
+        _link(db, "acct_gone", status=status)
+
+    assert not AccountResolver(db).name_matches_another_account(
+        _src(source_label="Vacation Fund"), account_id="acct_bound"
+    )
+
+
+def test_an_account_not_yet_in_core_is_still_no_candidate_by_name(
+    db: Database,
+) -> None:
+    """Only the no-question check reads further than core; proposals do not."""
+    create_core_tables(db)
+    name_account(db, "acct_new", "Vacation Fund")
+    _link(db, "acct_new")
+
+    proposal = AccountResolver(db).propose(_src(source_label="Vacation Fund"))
+
+    assert "acct_new" not in {c.account_id for c in proposal.candidates}

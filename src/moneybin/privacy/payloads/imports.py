@@ -182,6 +182,17 @@ class ImportCreatedAccount(TypedDict, total=False):
     account_name: Annotated[str, DataClass.USER_NOTE]
 
 
+class ImportBoundAccount(TypedDict):
+    """The account one approval put a retried file into.
+
+    The fields and classes of ``ImportCreatedAccount``, for an account that
+    already existed when the file loaded.
+    """
+
+    account_id: Annotated[str, DataClass.RECORD_ID]
+    account_name: Annotated[str, DataClass.USER_NOTE]
+
+
 class ImportRetriedFile(TypedDict, total=False):
     """One inbox PDF retried because its layout's question was just answered.
 
@@ -204,6 +215,8 @@ class ImportRetriedFile(TypedDict, total=False):
     message: Annotated[str, DataClass.DESCRIPTION]
     import_id: Annotated[str, DataClass.RECORD_ID]
     accounts_created: list[ImportCreatedAccount]
+    # Present only when the confirmed file's approval also settled this account.
+    bound_account: ImportBoundAccount
     sign_correction_suggested: Annotated[bool, DataClass.TXN_TYPE]
     sign_override_replayed: Annotated[bool, DataClass.TXN_TYPE]
 

@@ -105,6 +105,21 @@ class ImportRequest(TabularReadOptions):
         })
 
     @property
+    def carries_answer(self) -> bool:
+        """Whether a person answered something about this file: its sign or account.
+
+        False for a plain import, even one that loads because an earlier answer
+        was saved.
+        """
+        return bool(
+            self.confirm
+            or self.sign is not None
+            or self.bindings_by_key
+            or self.account is not None
+            or self.new_account is not None
+        )
+
+    @property
     def bindings_by_key(self) -> dict[str, str]:
         """The account bindings as a plain mapping, empty when none were given."""
         bindings = self.account_bindings

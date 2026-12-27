@@ -24,6 +24,7 @@ from moneybin.extractors.account_identity import (
     written_label,
 )
 from moneybin.extractors.institution_resolution import slug_for_institution_name
+from moneybin.extractors.pdf.identity import printed_identifier
 from moneybin.extractors.tabular.account_matching import AccountMatch, match_account
 from moneybin.metrics.observations import RECORD_NOW, MetricObservations
 from moneybin.metrics.registry import (
@@ -73,7 +74,7 @@ def fetch_account_names(db: Database, account_ids: Iterable[str]) -> dict[str, s
     return AccountNamesRepo(db).current_names(account_ids)
 
 
-def _institution_key(institution: str | None) -> str | None:
+def institution_key(institution: str | None) -> str | None:
     """Comparison key for an institution, canonical wherever the registry knows it.
 
     Both sides of every institution comparison pass through here. Sources carry
@@ -192,14 +193,14 @@ def _retyped_reissue_candidates(
 
     ``label`` is the source's own, already cleaned by ``written_label``.
     """
-    target_inst = _institution_key(src.institution) if src.institution else None
+    target_inst = institution_key(src.institution) if src.institution else None
     if not target_inst:
         return []
     vetoed = [
         {"account_id": known.account_id, "account_name": known.name}
         for known in known_names
         if _last_fours_disagree(src.last_four, known.last_four)
-        and _institution_key(known.institution) == target_inst
+        and institution_key(known.institution) == target_inst
     ]
     if not vetoed:
         return []
@@ -590,6 +591,59 @@ class AccountResolver:
             for account_id, name in sorted(names)
             if account_id in accounts
         ]
+
+    def _linked_account_names(self, exclude_account_id: str) -> set[tuple[str, str]]:
+        """``(account_id, name)`` for every stored name of the other accounts.
+
+        An id is an account only through an accepted link, so a name left behind
+        by an undone import is not one.
+        """
+        rows = self._db.execute(
+            f"""
+            SELECT names.account_id, names.account_name
+            FROM {ACCOUNT_NAMES.full_name} AS names
+            WHERE names.account_id != ?
+              AND EXISTS (
+                  SELECT 1 FROM {ACCOUNT_LINKS.full_name} AS links
+                  WHERE links.account_id = names.account_id
+                    AND links.status = 'accepted'
+              )
+            """,  # TableRef constants + parameterized value
+            [exclude_account_id],
+        ).fetchall()
+        return {(str(row[0]), str(row[1])) for row in rows}
+
+    def name_matches_another_account(
+        self, src: SourceAccount, *, account_id: str
+    ) -> bool:
+        """Whether the source's own label resembles any account but ``account_id``.
+
+        For a caller about to bind without asking. ``propose`` cannot tell it:
+        the candidate pass stops at a shared institution and last four, before it
+        compares names. Broader than that pass's name rung: a last four that
+        disagrees does not excuse the match, because here doubt costs one question.
+        For the same reason it reads the stored names of accounts that core lacks
+        until the next refresh, which ``_known_names`` leaves out.
+        """
+        label = written_label(src.source_label)
+        if not label:
+            return False
+        others = self._linked_account_names(account_id)
+        try:
+            others |= {
+                (known.account_id, known.name)
+                for known in self._known_names(account_id)
+            }
+        except duckdb.CatalogException:
+            logger.debug("core.dim_accounts unavailable; comparing stored names only")
+        match = match_account(
+            label,
+            existing_accounts=[
+                {"account_id": other_id, "account_name": name}
+                for other_id, name in sorted(others)
+            ],
+        )
+        return match.matched or bool(match.candidates)
 
     def accepted_native_account_id(self, src: SourceAccount) -> str | None:
         """The canonical account this source's native key is already accepted onto.
@@ -1077,7 +1131,7 @@ class AccountResolver:
 
         Match on ``institution_slug``, never ``institution_name``: the name is
         for display and the dim's per-field merge lets a later source win it
-        outright. Both sides go through ``_institution_key`` so the spellings a
+        outright. Both sides go through ``institution_key`` so the spellings a
         source happens to carry meet the registry's curated slug, and the
         comparison happens in Python because the two still differ in case. An
         institution that normalizes to nothing (all punctuation) reads as
@@ -1085,7 +1139,7 @@ class AccountResolver:
         """
         if not src.last_four:
             return []
-        target_inst = _institution_key(src.institution) if src.institution else None
+        target_inst = institution_key(src.institution) if src.institution else None
         rows = self._db.execute(
             f"SELECT account_id, institution_slug FROM {DIM_ACCOUNTS.full_name} "  # TableRef + parameterized values
             "WHERE last_four = ? AND account_id != ? ORDER BY account_id",
@@ -1093,7 +1147,7 @@ class AccountResolver:
         ).fetchall()
         candidates: list[_Candidate] = []
         for row in rows:
-            candidate_inst = _institution_key(str(row[1])) if row[1] else None
+            candidate_inst = institution_key(str(row[1])) if row[1] else None
             if target_inst and candidate_inst and target_inst != candidate_inst:
                 continue
             shared_institution = target_inst is not None and candidate_inst is not None
@@ -1259,7 +1313,7 @@ class AccountResolver:
         """
         if src.source_type != "pdf" or not src.institution:
             return []
-        target_institution = _institution_key(src.institution)
+        target_institution = institution_key(src.institution)
         if target_institution is None or not (src.last_four or src.printed_identifier):
             return []
         try:
@@ -1291,7 +1345,7 @@ class AccountResolver:
                 str(account_id) in materialized_ids
                 or masked_number is None
                 or institution is None
-                or _institution_key(str(institution)) != target_institution
+                or institution_key(str(institution)) != target_institution
             ):
                 continue
             digits = "".join(
@@ -1303,7 +1357,7 @@ class AccountResolver:
                 signal = "institution_last4"
                 value = f"{target_institution}:{src.last_four}"
             else:
-                if slugify(str(masked_number)) != slugify(src.printed_identifier or ""):
+                if printed_identifier(str(masked_number)) != src.printed_identifier:
                     continue
                 # Keep the literal out of the decision payload.
                 signal = value = "institution_identifier"
@@ -1335,7 +1389,7 @@ class AccountResolver:
         and low confidence — a reissue is proposed, never auto-merged, because a
         wrong silent merge is the hardest inference to notice and undo.
         """
-        target_inst = _institution_key(src.institution) if src.institution else None
+        target_inst = institution_key(src.institution) if src.institution else None
         if not target_inst or not src.last_four:
             return []
         rows = self._db.execute(
@@ -1357,7 +1411,7 @@ class AccountResolver:
                 confidence=0.3,
             )
             for r in rows
-            if r[1] and _institution_key(str(r[1])) == target_inst
+            if r[1] and institution_key(str(r[1])) == target_inst
         ][:_FALLBACK_CANDIDATE_CAP]
 
     def _fallback_candidates(
@@ -1399,7 +1453,7 @@ class AccountResolver:
             "WHERE account_id != ? ORDER BY institution_slug, account_id",
             [exclude_account_id],
         ).fetchall()
-        target_inst = _institution_key(src.institution) if src.institution else None
+        target_inst = institution_key(src.institution) if src.institution else None
         scoped: list[_Candidate] = []
         if target_inst:
             scoped = [
@@ -1410,7 +1464,7 @@ class AccountResolver:
                     confidence=0.2,
                 )
                 for r in rows
-                if r[1] and _institution_key(str(r[1])) == target_inst
+                if r[1] and institution_key(str(r[1])) == target_inst
             ]
             if scoped and not forced:
                 return scoped[:cap]

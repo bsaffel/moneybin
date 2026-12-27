@@ -67,10 +67,15 @@ from moneybin.extractors.pdf.fingerprint import (
     is_saveable_layout,
     layout_key,
     pdf_format_name,
+    prints_issuer_as_word,
 )
 from moneybin.extractors.pdf.identity import (
     PdfAccountIdentity,
+    PrintedCard,
     derive_pdf_source_account,
+    printed_identifier,
+    printed_label_key,
+    printed_last_four,
 )
 from moneybin.extractors.pdf.metadata import to_account_number_mask
 from moneybin.extractors.pdf.routing import (
@@ -124,7 +129,11 @@ from moneybin.services.account_resolution_types import (
     AccountProposalDict,
     ResolvedAccount,
 )
-from moneybin.services.account_resolver import AccountResolver
+from moneybin.services.account_resolver import (
+    AccountResolver,
+    fetch_account_name,
+    institution_key,
+)
 from moneybin.services.account_service import AccountService
 from moneybin.services.audit_service import AuditService
 from moneybin.services.import_confirmation import (
@@ -441,6 +450,25 @@ def _created_account(resolved: ResolvedAccount) -> CreatedAccount | None:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class ConfirmedCard:
+    """The card a loaded PDF statement prints, and the account it went into."""
+
+    card: PrintedCard
+    account_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class BoundAccount:
+    """The existing account another file's approval put this statement into.
+
+    Both fields are safe to show, as ``CreatedAccount``'s are.
+    """
+
+    account_id: str
+    account_name: str
+
+
 @dataclass
 class ImportResult:
     """Summary of what was imported."""
@@ -514,6 +542,14 @@ class ImportResult:
 
     None when the layout could not be saved, or the file was not read again.
     Says nothing about whether it *was* saved; ``app.pdf_formats`` does."""
+    confirmed_card: ConfirmedCard | None = field(default=None, repr=False)
+    """Lets this import's account cover the card's other waiting statements.
+
+    None when the request carried no person's answer, the statement names no known
+    institution or no last four, or the file was not read again. Internal: no
+    surface may put it in a payload."""
+    bound_account: BoundAccount | None = None
+    """Where a ``confirmed_card`` put this file; None when nothing was bound so."""
     field_mapping: dict[str, str] | None = None
     """Authoritative destination → source column mapping the load used.
 
@@ -2740,6 +2776,56 @@ def _refuse_contradicted_bindings(
             remedy=f"Already accepted onto {existing!r}. Bind to it, or re-point "
             "the existing link first.",
         )
+
+
+def _printed_card(decision: "RouteDecision", doc: "PdfDocument") -> PrintedCard | None:
+    """The card a statement prints; None unless both its parts are known."""
+    issuer = (decision.fp or {}).get("issuer")
+    # "unknown" covers every issuer the detector cannot name, so two of them
+    # agreeing says nothing. Neither does a name found inside another word.
+    if not issuer or issuer == "unknown" or not prints_issuer_as_word(doc, issuer):
+        return None
+    institution = institution_key(issuer)
+    last_four = printed_last_four(decision.metadata.account_id)
+    if institution is None or last_four is None:
+        return None
+    return PrintedCard(
+        institution=institution,
+        last_four=last_four,
+        identifier=printed_identifier(decision.metadata.account_id),
+        label=printed_label_key(decision.metadata.account_label),
+    )
+
+
+def _confirmed_card_binding(
+    decision: "RouteDecision",
+    doc: "PdfDocument",
+    identity: PdfAccountIdentity,
+    *,
+    resolver: AccountResolver,
+    confirmed: ConfirmedCard,
+    account_name: str,
+) -> ProposalBindings | None:
+    """Answer this file's account question with the account its card is already on.
+
+    None leaves the question to the gate: another card, a file that already has
+    an account, or any other account it could belong to.
+    """
+    card = _printed_card(decision, doc)
+    if card is None or not confirmed.card.covers(
+        card, account_key=printed_label_key(account_name)
+    ):
+        return None
+    proposal = resolver.propose(identity.source, fallback=identity.identity_unknown)
+    if proposal.adopted_via is not None:
+        return None
+    if {c.account_id for c in proposal.candidates} - {confirmed.account_id}:
+        return None
+    if resolver.name_matches_another_account(
+        identity.source, account_id=confirmed.account_id
+    ):
+        return None
+    return ProposalBindings({proposal_ref(0): confirmed.account_id})
 
 
 def _pdf_source_account(
@@ -5634,6 +5720,7 @@ class ImportService:
             bound_source=gated[0],
             account_metadata=metadata.get(gated[0].source_account_key, {}),
             rung="bridge",
+            answered=request.carries_answer,
             in_outer_txn=in_outer_txn,
             observations=observations,
         )
@@ -5717,6 +5804,8 @@ class ImportService:
         question_layout = (
             layout_key(fp) if fp is not None and is_saveable_layout(doc, fp) else None
         )
+        printed = _printed_card(decision, doc)
+        question_card = (printed.institution, printed.last_four) if printed else None
 
         if sign is not None:
             if sign not in get_args(SignConventionType):
@@ -5819,6 +5908,7 @@ class ImportService:
                         # command that keeps the convention already in force.
                         prior_sign_convention=decision.rederived_from_sign,
                         layout_key=question_layout,
+                        card=question_card,
                     ),
                     reason="sign_convention",
                     error_message=(
@@ -5867,6 +5957,7 @@ class ImportService:
                     positive_row_count=positive_rows,
                     negative_row_count=negative_rows,
                     layout_key=question_layout,
+                    card=question_card,
                 ),
                 reason="sign_convention",
                 # A deterministic PDF has no bridge recipe to re-run, so the CLI
@@ -6212,6 +6303,7 @@ class ImportService:
         actor_kind: "ActorKind" = "human",
         unattended: bool = False,
         include_unmaterialized_account_candidates: bool = False,
+        confirmed_card: ConfirmedCard | None = None,
         in_outer_txn: bool = False,
         observations: MetricObservations = RECORD_NOW,
         disclosure_consent: DisclosureConsent | None = None,
@@ -6255,6 +6347,10 @@ class ImportService:
                 ``account_id`` semantics.
             include_unmaterialized_account_candidates: Include PDF accounts loaded
                 earlier in the current batch before the final core refresh.
+            confirmed_card: The card a person just confirmed, and its account. A
+                file printing that card goes to that account when no other
+                account could be meant, and the result's ``bound_account`` says
+                so; any other file is asked about as usual.
             actor_kind: 'agent' when a driving agent that can fulfill a bridge
                 extraction is present (MCP, agent-driven CLI) — enables bridge
                 escalation. 'human'/default raises ``PDFNeedsExtractionError``.
@@ -6420,10 +6516,26 @@ class ImportService:
             metadata = _resolve_metadata_keys(
                 [identity.source], request.account_metadata or {}
             )
+            bindings = request.account_bindings
+            if confirmed_card is not None and not bindings:
+                account_name = fetch_account_name(self._db, confirmed_card.account_id)
+                bindings = _confirmed_card_binding(
+                    decision,
+                    doc,
+                    identity,
+                    resolver=pdf_resolver,
+                    confirmed=confirmed_card,
+                    account_name=account_name,
+                )
+                if bindings is not None:
+                    result.bound_account = BoundAccount(
+                        account_id=confirmed_card.account_id,
+                        account_name=account_name,
+                    )
             gated = self._gate_account_proposals(
                 pdf_resolver,
                 [identity.source],
-                request.account_bindings,
+                bindings,
                 channel="pdf",
                 fallback_keys=identity.fallback_keys,
                 incoming_transactions={
@@ -6468,6 +6580,7 @@ class ImportService:
                 bound_source=pdf_bound,
                 account_metadata=pdf_metadata,
                 sign_override=request.sign,
+                answered=request.carries_answer,
                 in_outer_txn=in_outer_txn,
                 observations=observations,
             )
@@ -6561,6 +6674,7 @@ class ImportService:
         account_metadata: dict[str, str],
         rung: Literal["deterministic", "bridge"] = "deterministic",
         sign_override: str | None = None,
+        answered: bool = False,
         in_outer_txn: bool = False,
         observations: MetricObservations = RECORD_NOW,
     ) -> ImportResult:
@@ -6588,6 +6702,9 @@ class ImportService:
         ``decision.recipe`` by the gate). On a REPLAY it re-persists the corrected
         recipe — see ``_persist_replayed_sign_override`` — and ``save_format``
         gates that write too, not just the first-contact save.
+
+        ``answered`` is ``ImportRequest.carries_answer``. Without it the result
+        carries no ``confirmed_card``, so nobody's silence covers another file.
         """
         import polars as pl
 
@@ -6654,6 +6771,8 @@ class ImportService:
         )
         if minted := _created_account(resolved_account):
             result.accounts_created = (minted,)
+        if answered and (card := _printed_card(decision, doc)):
+            result.confirmed_card = ConfirmedCard(card, resolved_account.account_id)
 
         # A transaction id folds the account id of its day. A merge moves the
         # links and leaves a reversed one behind, naming the id older rows used.
@@ -7197,6 +7316,7 @@ class ImportService:
         actor_kind: ActorKind = "human",
         unattended: bool = False,
         include_unmaterialized_account_candidates: bool = False,
+        confirmed_card: ConfirmedCard | None = None,
         in_outer_txn: bool = False,
         observations: MetricObservations = RECORD_NOW,
         disclosure_consent: DisclosureConsent | None = None,
@@ -7232,6 +7352,9 @@ class ImportService:
             include_unmaterialized_account_candidates: Match a PDF's account
                 against ones loaded since the last refresh, so a caller that
                 defers the refresh across files does not mint one card twice.
+            confirmed_card: What a confirmed import's result carried, so a PDF of
+                the same card needs no second account answer. Never a caller's
+                own choice of account; that is ``request.account``.
             in_outer_txn: Join a caller-owned transaction for every write.
             observations: Where this import records its metrics.
             disclosure_consent: Verified consent to release a bridge-eligible
@@ -7256,6 +7379,7 @@ class ImportService:
             include_unmaterialized_account_candidates=(
                 include_unmaterialized_account_candidates
             ),
+            confirmed_card=confirmed_card,
             in_outer_txn=in_outer_txn,
             observations=observations,
             disclosure_consent=disclosure_consent,
@@ -7306,6 +7430,7 @@ class ImportService:
         actor_kind: ActorKind = "human",
         unattended: bool = False,
         include_unmaterialized_account_candidates: bool = False,
+        confirmed_card: ConfirmedCard | None = None,
         in_outer_txn: bool = False,
         observations: MetricObservations = RECORD_NOW,
         disclosure_consent: DisclosureConsent | None = None,
@@ -7363,6 +7488,7 @@ class ImportService:
                 include_unmaterialized_account_candidates=(
                     include_unmaterialized_account_candidates
                 ),
+                confirmed_card=confirmed_card,
                 in_outer_txn=in_outer_txn,
                 observations=observations,
                 disclosure_consent=disclosure_consent,
