@@ -1789,6 +1789,36 @@ _BANK_ROWS = [
             4,
             id="balance-line-is-not-a-row",
         ),
+        pytest.param(
+            # A running balance keeps the wrapped-header fallback out of it.
+            [
+                "Date   Description   Amount   Balance",
+                "01/02/2024   SHOP   REF 12   -9.00   1000.00",
+                "01/05/2024   PAYROLL   2000.00   3000.00",
+                "01/06/2024   COFFEE SHOP   -4.50   2995.50",
+                "01/09/2024   GROCERY MART   -73.21   2922.29",
+            ],
+            [(2, "more columns than the layout has")],
+            4,
+            id="named-header-with-balance-column",
+        ),
+        pytest.param(
+            # The summary lines outnumber the rows but are not rows.
+            [
+                _BANK_HEADER,
+                "01/02/2024   SHOP   -9.00   991.00",
+                *_BANK_ROWS[:2],
+                "Total: 1986.50",
+                "Daily Balance Summary",
+                "01/02/2024   991.00",
+                "01/05/2024   2991.00",
+                "01/06/2024   2986.50",
+                "01/09/2024   2913.29",
+            ],
+            [(2, "more columns than the layout has")],
+            3,
+            id="daily-balance-summary",
+        ),
     ],
 )
 def test_rows_that_blocked_derivation_are_named(

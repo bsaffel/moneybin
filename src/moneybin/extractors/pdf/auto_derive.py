@@ -353,12 +353,14 @@ def _row_shape(line: str) -> tuple[int, str | None] | None:
 
 
 def _without_lines(doc: PdfDocument, indices: Collection[int]) -> PdfDocument:
-    """*doc* with those text lines blanked, so every other line keeps its position."""
+    """*doc* without those text lines; a blank would end a named header's row run."""
     return replace(
         doc,
         text_lines=[
-            "" if index in indices else line
-            for index, line in enumerate(doc.text_lines)
+            line for index, line in enumerate(doc.text_lines) if index not in indices
+        ],
+        line_positions=[
+            at for index, at in enumerate(doc.line_positions) if index not in indices
         ],
     )
 
@@ -377,10 +379,12 @@ def locate_underivable_rows(
         for index, line in enumerate(doc.text_lines)
         if (shape := _row_shape(line)) is not None
     }
-    if not shapes:
+    # A date and one amount is a balance summary's shape, so it gets no vote.
+    votes = Counter(shape for shape in shapes.values() if shape[0] >= 3)
+    if not votes:
         return (), 0
-    majority, count = Counter(shapes.values()).most_common(1)[0]
-    if count * 2 <= len(shapes):
+    majority, count = votes.most_common(1)[0]
+    if count * 2 <= votes.total():
         return (), 0
 
     odd = {index for index, shape in shapes.items() if shape != majority}
