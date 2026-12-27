@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -53,14 +54,22 @@ def make_inbox_settings(tmp_path: Path) -> MoneyBinSettings:
 
 
 def drain_cards_into_pending(
-    db: Database, tmp_path: Path, cards: dict[str, tuple[str, str]]
+    db: Database, tmp_path: Path, cards: Mapping[str, tuple[str | None, str]]
 ) -> InboxService:
-    """Drain one statement per ``name: (account number, month)`` into pending/."""
+    """Drain one statement per ``name: (account number, period)`` into pending/.
+
+    The period is ``MM`` or ``MM/YYYY``.
+    """
     svc = InboxService(db=db, settings=make_inbox_settings(tmp_path))
     svc.ensure_layout()
-    for name, (account_number, month) in cards.items():
+    for name, (account_number, period) in cards.items():
+        month, _, year = period.partition("/")
         write_credits_first_card_statement_pdf(
-            svc.inbox_dir, name=name, account_number=account_number, month=month
+            svc.inbox_dir,
+            name=name,
+            account_number=account_number,
+            month=month,
+            year=year or "2024",
         )
     drained = svc.sync(year_month="2026-05", refresh=False)
     assert {e["reason"] for e in drained.pending} == {"sign_convention"}

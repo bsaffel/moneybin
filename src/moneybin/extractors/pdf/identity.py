@@ -13,7 +13,7 @@ as a copy-paste accident rather than a deliberate split.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import NamedTuple
 
 from moneybin.extractors.account_identity import (
@@ -74,6 +74,36 @@ class PdfAccountKey:
     legacy_source_origin: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class PrintedCard:
+    """The account one PDF statement prints: a known institution and an ending."""
+
+    institution: str
+    """A key to compare, not a name to show."""
+    last_four: str
+    digits: str = field(repr=False)
+    """Every digit printed. Can be a whole account number, so never write it out."""
+
+    def matches(self, other: PrintedCard) -> bool:
+        """Whether both print one card; longer numbers that differ are two."""
+        if (self.institution, self.last_four) != (other.institution, other.last_four):
+            return False
+        if len(self.digits) == 4 or len(other.digits) == 4:
+            return True
+        return self.digits == other.digits
+
+
+def printed_digits(identifier: str | None) -> str:
+    """The digits of a printed account number, masked or not."""
+    return "".join(character for character in identifier or "" if character.isdigit())
+
+
+def printed_last_four(identifier: str | None) -> str | None:
+    """The last four digits printed, or None when there are fewer."""
+    digits = printed_digits(identifier)
+    return digits[-4:] if len(digits) >= 4 else None
+
+
 def legacy_pdf_identifier_key(*, issuer: str, identifier: str | None) -> str | None:
     """Return the pre-document PDF key only for usable account evidence."""
     stripped = identifier.strip() if identifier is not None else ""
@@ -126,8 +156,6 @@ def derive_pdf_account_identity(
             legacy_source_origin=None,
         )
 
-    digits = "".join(character for character in stripped if character.isdigit())
-    last_four = digits[-4:] if len(digits) >= 4 else None
     legacy_source_account_key = legacy_pdf_identifier_key(
         issuer=issuer, identifier=stripped
     )
@@ -152,7 +180,7 @@ def derive_pdf_account_identity(
         source_account_key=source_account_key,
         source_origin=_DOCUMENT_SOURCE_ORIGIN,
         has_usable_identifier=True,
-        last_four=last_four,
+        last_four=printed_last_four(stripped),
         scoped_full_number=scoped_full_number,
         legacy_source_account_key=legacy_source_account_key,
         legacy_source_origin=issuer_slug,

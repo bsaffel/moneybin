@@ -48,6 +48,7 @@ from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import (
     SUCCESS_OUTCOMES,
     VALUE_ERROR_CODES,
+    ConfirmedCard,
     CreatedAccount,
     ImportAttempt,
     ImportRefreshError,
@@ -298,6 +299,19 @@ def _stops_the_run(error: Exception, src: Path) -> bool:
     if error.errno in _EXHAUSTED_ERRNOS or error.filename is None:
         return True
     return Path(str(error.filename)).resolve() != src.resolve()
+
+
+def _sidecar_card(question: dict[str, object] | None) -> tuple[str, str] | None:
+    """The institution key and last four a sign question's sidecar recorded."""
+    if question is None:
+        return None
+    institution, last_four = (
+        question.get("card_institution"),
+        question.get("card_last_four"),
+    )
+    if isinstance(institution, str) and isinstance(last_four, str):
+        return institution, last_four
+    return None
 
 
 def _one_line(name: str) -> str:
@@ -595,6 +609,27 @@ class InboxService:
                 waiting.append(data_file)
         return waiting
 
+    def count_waiting_same_card(
+        self,
+        layout_key: str,
+        path: Path,
+        *,
+        card: tuple[str, str] | None = None,
+    ) -> int:
+        """How many of a layout's other waiting files print the same card as ``path``.
+
+        Read-only, like :meth:`waiting_files`. ``card`` is the question's own
+        ``SignConventionProposal.card``; without it the card comes from the
+        file's sidecar. A file whose card is unknown matches nothing.
+        """
+        card = card or _sidecar_card(self._sign_question(path))
+        if card is None:
+            return 0
+        return sum(
+            _sidecar_card(self._sign_question(waiting)) == card
+            for waiting in self.waiting_files(layout_key, exclude=path)
+        )
+
     def finish_confirmed_import(
         self,
         path: Path,
@@ -605,6 +640,10 @@ class InboxService:
         refresh: bool = True,
     ) -> FinishedImport:
         """Archive a confirmed PDF, then retry the files its layout was holding up.
+
+        A retried file printing the confirmed statement's card loads into the same
+        account, unless it could belong to another one. Any other account
+        question is still asked.
 
         Call it once the import of ``path`` has committed, and run that import
         with ``refresh=False``: the one refresh here covers it and every retry.
@@ -637,7 +676,13 @@ class InboxService:
         key = result.layout_key or own_key
         if save_format and key is not None:
             deadline = None if time_limit is None else started + time_limit
-            self._retry_waiting(key, path, deadline=deadline, finished=finished)
+            self._retry_waiting(
+                key,
+                path,
+                confirmed_card=result.confirmed_card,
+                deadline=deadline,
+                finished=finished,
+            )
         if own_key is not None or finished.files:
             loaded = sum(f.status == "imported" for f in finished.files)
             IMPORT_FILES_PER_ANSWER.observe(1 + loaded)
@@ -656,6 +701,7 @@ class InboxService:
         key: str,
         confirmed: Path,
         *,
+        confirmed_card: ConfirmedCard | None,
         deadline: float | None,
         finished: FinishedImport,
     ) -> None:
@@ -679,7 +725,12 @@ class InboxService:
                             stop = "time_limit"
                             break
                         finished.files.append(
-                            self._retry_one(waiting[0], importer, finished)
+                            self._retry_one(
+                                waiting[0],
+                                importer,
+                                finished,
+                                confirmed_card=confirmed_card,
+                            )
                         )
                         waiting.pop(0)
                 finally:
@@ -719,9 +770,14 @@ class InboxService:
         ])
 
     def _retry_one(
-        self, src: Path, importer: ImportService, finished: FinishedImport
+        self,
+        src: Path,
+        importer: ImportService,
+        finished: FinishedImport,
+        *,
+        confirmed_card: ConfirmedCard | None,
     ) -> RetriedFile:
-        """Import one pending file with no answers, and file it by its outcome."""
+        """Import one pending file with no new answers, and file it by its outcome."""
         from moneybin.services.import_confirmation import (
             ImportConfirmationRequiredError,
         )
@@ -738,6 +794,7 @@ class InboxService:
                 actor_kind="human",
                 unattended=True,
                 include_unmaterialized_account_candidates=True,
+                confirmed_card=confirmed_card,
             )
         except ImportConfirmationRequiredError as e:
             self._handle_pending(src, src.name, e, year_month, filed)
@@ -1486,6 +1543,8 @@ class InboxService:
                 # still leaves the file findable by finish_confirmed_import.
                 "layout_key": proposed.layout_key,
             }
+            if proposed.card is not None:
+                payload["card_institution"], payload["card_last_four"] = proposed.card
         else:
             mapping = proposed if isinstance(proposed, ProposedMapping) else None
             payload |= {

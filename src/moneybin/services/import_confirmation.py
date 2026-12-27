@@ -140,6 +140,9 @@ class SignConventionProposal:
     #: ``fingerprint.layout_key`` of a PDF layout that could be saved. None means
     #: the question never groups with another file's.
     layout_key: str | None = None
+    #: The institution key and last four digits a PDF statement prints, when both
+    #: are known. For counting waiting files; no payload carries it.
+    card: tuple[str, str] | None = field(default=None, repr=False)
 
 
 #: What each sign convention does to the ledger, in the user's terms. Lives here
