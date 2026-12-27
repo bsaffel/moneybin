@@ -17,7 +17,7 @@ This page enumerates threats. The mechanisms live next door:
 
 ## Hazard: a local AI app is not gated
 
-A local AI app reads your financial data with no consent step, PDF content aside. What it reads goes to its model provider. This is the single most important thing on this page.
+A local AI app reads your financial data with no consent step, statement text and `raw.pdf_*` rows aside. What it reads goes to its model provider. This is the single most important thing on this page.
 
 An MCP client is the AI app you connect to MoneyBin, such as Claude Desktop. Its requests reach MoneyBin as MCP tool calls. The [sensitivity tiers](#sensitivity-tiers) named below grade what each tool returns.
 
@@ -26,7 +26,7 @@ An MCP client is the AI app you connect to MoneyBin, such as Claude Desktop. Its
 
 - **`sql_query` also reaches `raw` and `prep`**, which hold loaded source data. Masking there covers only columns built to hold an account identifier or a whole source file. An account number in any other column goes out as is.
     - The cells of a sheet you connected go out as you typed them.
-    - Rows stored from a PDF go out unmasked once you have consented to share PDF content with that app.
+    - `raw.pdf_*` rows go out unmasked once you have consented to share PDF content with that app.
 - **No other consent prompt for a local app.** It receives `medium` and `high` sensitivity results without one. For a local app, sensitivity tiers are a logging signal.
 - **An app connected over a network** is refused `medium` and `high` results without your consent, and [no grant takes effect there yet](#apps-connected-over-a-network).
 

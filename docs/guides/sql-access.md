@@ -498,15 +498,15 @@ The tier is derived per call from the columns your query reads, filters included
 
 Every MCP call, and every `moneybin sql query` in either output format, is recorded to the per-call privacy log (`privacy.log.jsonl`). An entry holds the tool name, tier, data classes read, and row count. It does **not** hold the query text or row content.
 
-For an AI app on your own computer, the consent ledger records but does not gate, except for [PDF content](#rows-stored-from-a-pdf). Network-connected apps are gated, as the next section describes. See [What the AI Provider Sees](what-the-ai-sees.md).
+For an AI app on your own computer, the consent ledger records but does not gate, except for statement text and [`raw.pdf_*` rows](#rows-stored-from-a-pdf). Network-connected apps are gated, as the next section describes. See [What the AI Provider Sees](what-the-ai-sees.md).
 
 ### When an AI app needs your consent
 
-A local AI app needs no consent, except for [PDF content](#rows-stored-from-a-pdf); a network-connected one does for Medium and High columns.
+A local AI app needs no consent, except for statement text and [`raw.pdf_*` rows](#rows-stored-from-a-pdf). A network-connected one does for Medium and High columns.
 
 **A local AI app.** `moneybin sql query` and a local MCP client return amounts, descriptions, and dates with no grant. Masking and the sensitivity tier are the controls.
 
-**An AI app connected over a network** is refused any query that reads Medium or High columns until you grant it consent. That holds for a column in a filter as well as in the output. Before you try to grant it, read [what the consent ledger gates](what-the-ai-sees.md#consent-gates-pdf-content-and-network-apps-only), including the current limit on network grants.
+**An AI app connected over a network** is refused any query that reads Medium or High columns until you grant it consent. That holds for a column in a filter as well as in the output. Before you try to grant it, read [what the consent ledger gates](what-the-ai-sees.md#consent-gates-some-pdf-content-and-network-apps-only), including the current limit on network grants.
 
 ### Discover tables with `sql_schema`
 

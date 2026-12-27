@@ -481,10 +481,10 @@ If you connect Claude Desktop, ChatGPT, Cursor, or another MCP client and ask a 
 
 - **Masked.** Account and routing numbers, before a result leaves the process, when they sit in a field typed as one.
 - **How masking decides.** On every typed surface it follows a field's declared class, not a content scan. An account number embedded in a description or a note is not caught.
-- **`sql_query` on `raw` and `prep`.** These declare 68 columns built to hold an account identifier. Every other value there is returned as stored, and rows stored from a PDF only after you consent.
+- **`sql_query` on `raw` and `prep`.** These declare 68 columns built to hold an account identifier. Every other value there is returned as stored, and `raw.pdf_*` rows only after you consent.
 - **Not masked today.** Amounts, balances, descriptions, merchant names, and dates. The consent gate that would withhold `medium` and `high` sensitivity results is on the roadmap.
 
-**Local AI apps are not consent-gated.** A client on your computer gets amounts, balances, descriptions, and dates with no consent step. Only account and routing numbers are masked, and PDF content needs consent.
+**Local AI apps are not consent-gated.** A client on your computer gets amounts, balances, descriptions, and dates with no consent step. Only account and routing numbers are masked, and statement text and `raw.pdf_*` rows need consent.
 
 Treat every answer as sent to that client's model provider. Read [What the AI Provider Sees](what-the-ai-sees.md), the per-tool account, before you connect real data. [MCP Server](mcp-server.md) has the trust model and what each surface sends.
 
