@@ -31,7 +31,6 @@ def test_ofx_and_pdf_share_normalized_full_number_scope() -> None:
     )
     [ofx] = ofx_source_accounts(SimpleNamespace(accounts=[account]), "bank")
     pdf = derive_pdf_account_identity(
-        issuer="Bank",
         identifier="ab-12 34",
         document_sha256="a" * 64,
         identifier_is_complete=True,

@@ -25,8 +25,8 @@ MODEL (
    kept when the id is one MoneyBin issued, under any link status: a merge or
    undo does not turn an issued id into a source-native key.
 
-   db reissue-account-ids replaces an id without touching this raw row, and
-   leaves a link from the old id to the new one. That link is reversed when the
+   A one-time repair, since removed, replaced ids without touching this raw row,
+   and left a link from the old id to the new one. That link is reversed when the
    account was already merged away, so its status is not a filter here.
 
    A merge moves the absorbed account's links and cannot move a row that has

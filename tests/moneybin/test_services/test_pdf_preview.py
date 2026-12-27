@@ -325,7 +325,7 @@ def test_pdf_preview_all_bridge_eligible_reasons_escalate(
     reason: str,
     stub_pdf_pipeline: tuple[list[RouteDecision], list[PdfDocument]],
 ) -> None:
-    """Every entry in `_BRIDGE_ELIGIBLE_REASONS` must trigger bridge escalation.
+    """Every entry in `BRIDGE_ELIGIBLE_REASONS` must trigger bridge escalation.
 
     Without parametrize coverage, `reconciliation_failed` and
     `metadata_incomplete` would silently regress to the non-escalating

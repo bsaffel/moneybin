@@ -125,8 +125,8 @@ class ManualInvestmentTransactionsRepo(BaseRepo):
     def _same_account(self, raw: dict[str, Any], account_id: str) -> bool:
         """Whether the captured id is the row's own, or replaced it.
 
-        ``db reissue-account-ids`` changes audit images but never Raw, and leaves
-        a link from the old id to the new one.
+        A one-time repair, since removed, changed audit images but never Raw, and
+        left a link from the old id to the new one.
         """
         return (
             raw["account_id"] == account_id

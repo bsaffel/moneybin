@@ -22,7 +22,7 @@ from collections.abc import (
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, cast, get_args
@@ -40,14 +40,19 @@ if TYPE_CHECKING:
     from moneybin.extractors.tabular.format_detector import FormatInfo
     from moneybin.extractors.tabular.formats import TabularFormat
     from moneybin.extractors.tabular.readers import ReadResult
+    from moneybin.extractors.tabular.transforms import TransformResult
     from moneybin.privacy.disclosure import AIHost
     from moneybin.repositories.pdf_formats_repo import PdfFormat
 
 from moneybin import error_codes
 from moneybin.database import (
     Database,
+    DatabaseCryptoError,
     DatabaseKeyError,
+    DatabaseLockError,
     DatabaseNotInitializedError,
+    DatabaseUpgradeRequiredError,
+    SchemaDriftError,
     get_database,
 )
 from moneybin.errors import UserError, classify_user_error, exception_origin
@@ -73,12 +78,12 @@ from moneybin.extractors.pdf.identity import (
     PdfAccountIdentity,
     PrintedCard,
     derive_pdf_source_account,
-    legacy_pdf_identifier_key,
     printed_identifier,
     printed_label_key,
     printed_last_four,
 )
 from moneybin.extractors.pdf.metadata import to_account_number_mask
+from moneybin.extractors.pdf.recipe import UnplacedRow
 from moneybin.extractors.pdf.routing import (
     incoming_pdf_transactions,
     metadata_under_sign,
@@ -112,7 +117,6 @@ from moneybin.metrics.registry import (
 )
 from moneybin.orchestration.refresh import refresh as _refresh
 from moneybin.orchestration.refresh import step_outcome as _step_outcome
-from moneybin.repositories.account_id_reissue_repo import ALIAS_ACTION
 from moneybin.repositories.account_names_repo import (
     AccountNamesRepo,
     check_account_name,
@@ -151,6 +155,16 @@ from moneybin.services.import_confirmation import (
     SignConventionProposal,
     confirmation_payload_dict,
     stamp_files_waiting,
+)
+from moneybin.services.import_diagnosis import (
+    BRIDGE_ELIGIBLE_REASONS,
+    ImportChoice,
+    ImportDiagnosis,
+    ReasonCode,
+    attach_diagnosis,
+    attached_diagnosis,
+    choices_for,
+    diagnose,
 )
 from moneybin.services.import_request import (
     AccountBindings,
@@ -482,6 +496,8 @@ class ImportResult:
     balances: int = 0
     date_range: str = ""
     details: dict[str, Any] = field(default_factory=dict)
+    diagnosis: ImportDiagnosis | None = None
+    """Why no row loaded, where the importer knows more than "none did"."""
     core_tables_rebuilt: bool = False
     transfers_retired: int = 0
     """Standing transfers this import's own refresh reversed.
@@ -764,6 +780,11 @@ class PerFileResult:
     """Rows written; ``row_kind`` says what they are."""
     row_kind: RowKind = "transactions"
 
+    diagnosis: ImportDiagnosis | None = None
+    """Why the file needs help; set exactly when ``outcome`` is ``needs_help``."""
+    choices: tuple[ImportChoice, ...] = ()
+    """What the person can do about it, in the order to offer."""
+
 
 @dataclass(frozen=True)
 class BatchImportResult:
@@ -820,22 +841,114 @@ class BatchImportResult:
         return len(self.per_file)
 
 
-# Routing reasons where Phase 2b escalates `import_preview` to the bridge.
-# The deterministic rung found a transaction table but couldn't finalize it —
-# the driving agent has a chance to crack the layout where the deterministic
-# path couldn't.
-#
-# ``no_transaction_table``, ``no_rows``, and ``unsupported_number_format`` stay
-# out of this set: the document shows no transaction table, or no recipe an
-# agent could author would run on it. ``_is_unreadable_statement`` decides which
-# of those still count as a statement.
-_BRIDGE_ELIGIBLE_REASONS: frozenset[str] = frozenset({
-    "low_confidence",
-    "replay_reconciliation_failed",
-    "reconciliation_failed",
-    "metadata_incomplete",
-    "transaction_table_underivable",
-})
+_DATABASE_ERRORS = (
+    duckdb.Error,
+    DatabaseCryptoError,
+    DatabaseKeyError,
+    DatabaseLockError,
+    DatabaseNotInitializedError,
+    DatabaseUpgradeRequiredError,
+    SchemaDriftError,
+)
+
+
+def _pdf_diagnosis(doc: "PdfDocument", decision: "RouteDecision") -> ImportDiagnosis:
+    """The diagnosis of a statement routing could not load."""
+    from moneybin.extractors.pdf.metadata import capture_metadata
+
+    balances_found = decision.metadata.is_complete_for_reconciliation()
+    # Many decisions stop before metadata capture, so look for balances again;
+    # "metadata_incomplete" means the capture ran and missed one.
+    if not balances_found and decision.reason != "metadata_incomplete":
+        balances_found = capture_metadata(
+            "\n".join(doc.text_lines)
+        ).is_complete_for_reconciliation()
+    return diagnose(
+        decision.reason,
+        unplaced=decision.unplaced,
+        rows_read=decision.rows_read or len(decision.rows),
+        balances_found=balances_found,
+    )
+
+
+def _unreadable_error(
+    exc: Exception, reason: ReasonCode = "file_unreadable"
+) -> Exception:
+    """``exc``, diagnosed; reworded when a surface would print its message.
+
+    A parser's own ``ValueError`` can quote a cell, and ``classify_user_error``
+    prints the message of these types.
+    """
+    from polars.exceptions import NoDataError
+
+    if attached_diagnosis(exc) is not None:
+        return exc
+    if isinstance(exc, UserError):  # a refusal, which says why
+        attach_diagnosis(exc, diagnose("import_refused"))
+        return exc
+    if isinstance(exc, NoDataError):  # an empty CSV
+        attach_diagnosis(exc, diagnose("no_rows", rows_read=0))
+        return exc
+    error: Exception = exc
+    if isinstance(exc, (ValueError, LookupError, InvalidOperation)):
+        error = ValueError(f"Could not read this file: {type(exc).__name__}")
+    attach_diagnosis(error, diagnose(reason))
+    return error
+
+
+def _tabular_diagnosis(result: "TransformResult", rows_read: int) -> ImportDiagnosis:
+    """The diagnosis of a CSV or Excel file none of whose rows loaded."""
+    rows = tuple(
+        # The rejection text quotes the cell, so only its kind is kept.
+        UnplacedRow(
+            page=None,
+            line=r.row_number,
+            cause="the date could not be read"
+            if r.reason.startswith(("Missing date", "Unparseable date"))
+            else "the amount could not be read",
+        )
+        for r in result.rejection_details
+    )
+    return diagnose("rows_rejected", unplaced=rows, rows_read=rows_read)
+
+
+def _file_type_label(path: Path) -> str:
+    """A file type from a closed list, for choices and metrics."""
+    from moneybin.extractors.tabular.format_detector import (
+        TABULAR_EXTENSIONS,
+        file_type_from_extension,
+    )
+
+    try:
+        kind = _detect_file_type(path)
+    except (OSError, ValueError):  # missing, locked or unsupported
+        kind = "tabular" if path.suffix.lower() in TABULAR_EXTENSIONS else "other"
+        if path.suffix.lower() == ".pdf":
+            kind = "pdf"
+    return file_type_from_extension(path) if kind == "tabular" else kind
+
+
+def needs_help_choices(
+    path: str, diagnosis: ImportDiagnosis | None
+) -> tuple[ImportChoice, ...]:
+    """The choices for the file at ``path``; none without a diagnosis."""
+    if diagnosis is None:
+        return ()
+    return choices_for(diagnosis, path, _file_type_label(Path(path)))
+
+
+def count_needs_help(path: str, diagnosis: ImportDiagnosis | None) -> None:
+    """Count one file's final result; a result without a diagnosis is not counted.
+
+    Call it once per file, where its result is settled: a surface can build more
+    than one ``PerFileResult`` on the way there.
+    """
+    from moneybin.metrics.registry import IMPORT_NEEDS_HELP_TOTAL
+
+    if diagnosis is not None:
+        IMPORT_NEEDS_HELP_TOTAL.labels(
+            file_type=_file_type_label(Path(path)), reason=diagnosis.reason
+        ).inc()
 
 
 def _pdf_statement_balances(
@@ -883,14 +996,12 @@ def _pdf_account_identifiers(
     from moneybin.extractors.pdf.identity import derive_pdf_account_identity
     from moneybin.extractors.pdf.metadata import capture_metadata
 
-    issuer = (decision.fp or {}).get("issuer", "unknown")
     found: list[str] = []
     for metadata in (decision.metadata, capture_metadata("\n".join(doc.text_lines))):
         identifier = (metadata.account_id or "").strip()
         if not identifier or identifier in found:
             continue
         identity = derive_pdf_account_identity(
-            issuer=issuer,
             identifier=identifier,
             document_sha256=file_sha256,
             identifier_is_complete=metadata.account_id_complete,
@@ -945,7 +1056,7 @@ class PDFNeedsExtractionError(UserError):
 
     def __init__(self, reason: str, unplaced: str | None = None) -> None:
         """Carry the route reason and unplaced-row summary; never document content."""
-        if reason in _BRIDGE_ELIGIBLE_REASONS:
+        if reason in BRIDGE_ELIGIBLE_REASONS:
             hint = (
                 "Run 'moneybin import preview <file>' to get AI help reading it, or "
                 "ask an AI agent connected to MoneyBin to import it. Either way, "
@@ -1080,6 +1191,8 @@ class BridgeApplyResult:
     Always empty on ``outcome='invalid'``: nothing loaded, so nothing minted."""
     import_result: ImportResult | None = None
     """What loaded, for ``refresh_import``; None on ``outcome='invalid'``."""
+    diagnosis: ImportDiagnosis | None = None
+    """Why the returned layout was rejected; set only on ``outcome='invalid'``."""
 
 
 @dataclass(frozen=True)
@@ -1464,7 +1577,9 @@ def _read_tabular(
 
 def _require_rows(source: TabularSource, read: TabularRead) -> None:
     if len(read.result.df) == 0:
-        raise ValueError(f"No data rows found in {source.file_path.name}")
+        error = ValueError(f"No data rows found in {source.file_path.name}")
+        attach_diagnosis(error, diagnose("no_rows", rows_read=0))
+        raise error
 
 
 def _propose_tabular(source: TabularSource, read: TabularRead) -> TabularProposal:
@@ -1768,12 +1883,16 @@ def _validate_date_format_override(
         return
     if declared_date_format_reads_column(df, field_mapping, date_format_override):
         return
-    raise UserError(
-        f"Date format {date_format_override!r} could not read the "
-        f"{date_column!r} column. Importing with it would drop most rows. "
-        "Check the format against the column's own values.",
+    # The column is not named: a heading is text from the file.
+    error = UserError(
+        f"Date format {date_format_override!r} could not read the date column. "
+        "Importing with it would drop most rows. Check the format against the "
+        "column's own values.",
         code=error_codes.IMPORT_INVALID_DATE_FORMAT,
     )
+    # No counts: the check stops before any row is placed.
+    attach_diagnosis(error, diagnose("date_format_mismatch"))
+    raise error
 
 
 def unloadable_plan_question(
@@ -2130,6 +2249,7 @@ def imported_file_result(path: str, result: ImportResult) -> PerFileResult:
     error_code = error = hint = None
     if not succeeded:
         error_code, error, hint = no_rows_reason(result)
+    diagnosis = _no_rows_diagnosis(result) if outcome == "needs_help" else None
     return PerFileResult(
         path=path,
         status=result.file_status if succeeded else "failed",
@@ -2146,7 +2266,33 @@ def imported_file_result(path: str, result: ImportResult) -> PerFileResult:
         outcome=outcome,
         row_count=result.row_count,
         row_kind=row_kind_for(outcome),
+        diagnosis=diagnosis,
+        choices=needs_help_choices(path, diagnosis),
     )
+
+
+def _no_rows_diagnosis(result: ImportResult) -> ImportDiagnosis:
+    """The diagnosis of an import that returned with no transactions."""
+    if result.diagnosis is not None:
+        return result.diagnosis
+    if result.file_type == "ofx" and (result.accounts or result.balances):
+        return diagnose(
+            "balances_only", rows_read=0, balances_found=result.balances > 0
+        )
+    return diagnose("no_rows", rows_read=0)
+
+
+def _failure_diagnosis(exc: Exception, *, logged: bool) -> ImportDiagnosis:
+    """The diagnosis of an import that raised.
+
+    An undiagnosed error with a log row came after the read, while saving; one
+    without a row means the file was refused or never opened.
+    """
+    if (known := attached_diagnosis(exc)) is not None:
+        return known
+    if logged:
+        return diagnose("load_failed")
+    return diagnose("file_not_opened" if isinstance(exc, OSError) else "import_refused")
 
 
 def failed_file_result(
@@ -2157,6 +2303,11 @@ def failed_file_result(
     """The per-file row for an import that raised; ``logged`` wins when present."""
     error, error_code, hint, details = per_file_failure(exc)
     outcome, row_count = logged or (failed_outcome(failure_code(exc)), 0)
+    diagnosis = (
+        _failure_diagnosis(exc, logged=logged is not None)
+        if outcome == "needs_help"
+        else None
+    )
     return PerFileResult(
         path=path,
         status="failed",
@@ -2168,6 +2319,8 @@ def failed_file_result(
         outcome=outcome,
         row_count=row_count,
         row_kind=row_kind_for(outcome),
+        diagnosis=diagnosis,
+        choices=needs_help_choices(path, diagnosis),
     )
 
 
@@ -2175,6 +2328,9 @@ def confirmation_file_result(
     path: str, exc: ImportConfirmationRequiredError
 ) -> PerFileResult:
     """The per-file row for a file that stopped to ask."""
+    diagnosis: ImportDiagnosis | None = None
+    if isinstance(exc.outcome.proposed, AIAssistanceRequired):
+        diagnosis = exc.outcome.proposed.diagnosis or diagnose("unrecognized")
     return PerFileResult(
         path=path,
         status="confirmation_required",
@@ -2182,6 +2338,8 @@ def confirmation_file_result(
         stop=exc.outcome,
         confirmation_payload=confirmation_payload_dict(exc.outcome),
         outcome=stop_outcome(exc.outcome),
+        diagnosis=diagnosis,
+        choices=needs_help_choices(path, diagnosis),
     )
 
 
@@ -2836,10 +2994,8 @@ def _pdf_source_account(
     decision: "RouteDecision",
     *,
     resolver: AccountResolver,
-    resolved_alias: str,
     account_id_override: str | None,
     document_sha256: str,
-    source_file: str | None = None,
 ) -> PdfAccountIdentity:
     """Resolve the identity a PDF statement presents, then apply pin key-borrowing.
 
@@ -2894,10 +3050,8 @@ def _pdf_source_account(
     """
     identity = derive_pdf_source_account(
         decision,
-        resolved_alias=resolved_alias,
         account_id_override=account_id_override,
         document_sha256=document_sha256,
-        source_file=source_file,
     )
     source = identity.source
     document_owner = resolver.accepted_native_account_id(source)
@@ -3320,7 +3474,9 @@ class ImportService:
             self._log_unreadable_file(
                 canonical_path, source_type="ofx", file_sha256=digest
             )
-            raise ValueError(f"Invalid OFX file format: {type(e).__name__}") from e
+            error = ValueError(f"Invalid OFX file format: {type(e).__name__}")
+            attach_diagnosis(error, diagnose("file_unreadable"))
+            raise error from e
 
         # Resolve institution (raises InstitutionResolutionError on non-interactive failure)
         try:
@@ -3423,6 +3579,8 @@ class ImportService:
                 source_type="ofx",
                 error_type="load" if write_failed else "extract",
             ).inc()
+            if not write_failed:
+                attach_diagnosis(e, diagnose("file_unreadable"))
             raise
 
         rows_loaded: dict[str, int] = {
@@ -4141,7 +4299,7 @@ class ImportService:
             _require_rows(source, read)
         except TabularLimitError:  # refused for its size
             raise
-        except Exception:
+        except Exception as exc:
             read_options = (
                 request.format_name,
                 request.sheet,
@@ -4149,7 +4307,7 @@ class ImportService:
                 request.encoding,
                 request.date_format,
             )
-            self._log_failed_tabular_read(
+            file_at_fault = self._log_failed_tabular_read(
                 file_path,
                 source_bytes,
                 caller_options=reviewed_plan is None
@@ -4157,7 +4315,10 @@ class ImportService:
                 no_row_limit=request.no_row_limit,
                 no_size_limit=request.no_size_limit,
             )
-            raise
+            error = _unreadable_error(exc) if file_at_fault else exc
+            if error is exc:
+                raise
+            raise error from exc
 
         resolver = self._tabular_resolver(observations)
         prepared = self._plan_tabular(
@@ -4178,13 +4339,19 @@ class ImportService:
         if prepared.load is None:
             raise RuntimeError("a prepared import has neither a plan nor a question")
         # Loaded on the connection that planned it, so the plan cannot be stale.
-        return self._load_tabular_plan(
-            prepared.load,
-            resolver,
-            started=started,
-            in_outer_txn=in_outer_txn,
-            observations=observations,
-        )
+        try:
+            return self._load_tabular_plan(
+                prepared.load,
+                resolver,
+                started=started,
+                in_outer_txn=in_outer_txn,
+                observations=observations,
+            )
+        except Exception as exc:
+            # Accounts are saved ahead of the log row, so its absence proves nothing.
+            if attached_diagnosis(exc) is None:
+                attach_diagnosis(exc, diagnose("load_failed"))
+            raise
 
     def _plan_tabular(
         self,
@@ -4973,7 +5140,9 @@ class ImportService:
             # 'SAFEWAY #123'"), and this message now reaches the wire through
             # `per_file_failure`. The rejection row recorded above keeps the
             # diagnostic detail on the operator's side of the boundary.
-            raise ValueError(f"Transform failed: {type(e).__name__}") from e
+            error = ValueError(f"Transform failed: {type(e).__name__}")
+            attach_diagnosis(error, diagnose("transform_failed", rows_read=len(df)))
+            raise error from e
 
         # Stage 5: Load — one account record per unique account.
         try:
@@ -5053,7 +5222,9 @@ class ImportService:
         result.sign_correction_suggested = transform_result.sign_correction_suggested
         result.field_mapping = dict(resolved.field_mapping)
 
-        if rows_imported > 0:
+        if rows_imported == 0:
+            result.diagnosis = _tabular_diagnosis(transform_result, len(df))
+        else:
             result.date_range = self._query_date_range(
                 TABULAR_TRANSACTIONS.full_name, "transaction_date", file_path
             )
@@ -5188,6 +5359,7 @@ class ImportService:
                         # The one field every consent surface already shows.
                         decision_reason=decision.reason_detail,
                         request_kind=request_kind,
+                        diagnosis=_pdf_diagnosis(doc, decision),
                     ),
                     reason="ai_assistance_required",
                 )
@@ -5367,7 +5539,7 @@ class ImportService:
           count and fingerprint. The caller can then call ``import_files``
           to actually load.
         - Bridge-eligible failure (``decision.outcome == "seed"`` with a
-          ``_BRIDGE_ELIGIBLE_REASONS`` reason) raises
+          ``BRIDGE_ELIGIBLE_REASONS`` reason) raises
           ``ImportConfirmationRequiredError``. Without ``disclosure_consent``
           it carries a content-free ``AIAssistanceRequired`` and writes
           nothing. With it, the redacted ``BridgePayload`` is released, the
@@ -5424,7 +5596,7 @@ class ImportService:
                 ),
             )
 
-        if decision.reason in _BRIDGE_ELIGIBLE_REASONS:
+        if decision.reason in BRIDGE_ELIGIBLE_REASONS:
             if decision.unplaced and disclosure_consent is None:
                 # A terminal prints warnings; its consent prompt names no reason.
                 logger.warning(f"PDF statement not read: {decision.unplaced_summary}")
@@ -5460,10 +5632,8 @@ class ImportService:
         identity = _pdf_source_account(
             decision,
             resolver=resolver,
-            resolved_alias=file_alias(canonical),
             account_id_override=None,
             document_sha256=file_sha256,
-            source_file=str(canonical),
         )
         try:
             self._gate_account_proposals(
@@ -5640,6 +5810,7 @@ class ImportService:
                 actual_row_count=actual_row_count,
                 rows_diverged=rows_diverged,
                 reject_reason=decision.reason_detail,
+                diagnosis=_pdf_diagnosis(doc, decision),
             )
 
         # The bridge response is agent-authored, not a human ratification. A
@@ -5686,10 +5857,8 @@ class ImportService:
         identity = _pdf_source_account(
             decision,
             resolver=pdf_resolver,
-            resolved_alias=resolved_alias,
             account_id_override=account_id,
             document_sha256=file_sha256,
-            source_file=str(canonical),
         )
         metadata = _resolve_metadata_keys(
             [identity.source], request.account_metadata or {}
@@ -6203,8 +6372,8 @@ class ImportService:
         caller_options: bool,
         no_row_limit: bool,
         no_size_limit: bool,
-    ) -> None:
-        """Log a failed CSV or Excel read, when the file itself is at fault."""
+    ) -> bool:
+        """Log a failed CSV or Excel read, and return True, if the file is at fault."""
         from moneybin.extractors.tabular.format_detector import (
             file_type_from_extension,
         )
@@ -6212,19 +6381,20 @@ class ImportService:
         try:
             digest = source_sha256(file_path, source_bytes)
         except OSError:  # the bytes were never read
-            return
+            return False
         if caller_options and _reads_by_detection_alone(
             file_path,
             source_bytes,
             no_row_limit=no_row_limit,
             no_size_limit=no_size_limit,
         ):
-            return
+            return False
         self._log_unreadable_file(
             file_path,
             source_type=file_type_from_extension(file_path),  # type: ignore[arg-type]  # extension map values are log source types
             file_sha256=digest,
         )
+        return True
 
     def _note_attempt(
         self,
@@ -6372,7 +6542,7 @@ class ImportService:
             observations: Where this import records its metrics.
             disclosure_consent: An adapter-verified consent; agent actors only.
         """
-        from moneybin.extractors.pdf.extractor import PDFExtractor
+        from moneybin.extractors.pdf.extractor import PDFExtractor, needs_password
         from moneybin.extractors.pdf.routing import route_pdf_import
         from moneybin.extractors.pdf.seed_store import write_pdf_seed
         from moneybin.metrics.registry import PDF_IMPORT_TOTAL, PDF_SEED_ROWS_TOTAL
@@ -6406,8 +6576,7 @@ class ImportService:
             return repeat
         try:
             doc = PDFExtractor().extract(canonical, source_bytes=immutable_source_bytes)
-            decision = route_pdf_import(doc, self._db)
-        except Exception:
+        except Exception as exc:
             observations.counter(
                 PDF_IMPORT_TOTAL,
                 labels={"outcome": "failed", "rung": "deterministic"},
@@ -6416,7 +6585,35 @@ class ImportService:
             self._log_unreadable_file(
                 canonical, source_type="pdf", file_sha256=file_sha256
             )
-            raise
+            error = _unreadable_error(
+                exc, "password_protected" if needs_password(exc) else "file_unreadable"
+            )
+            if error is exc:
+                raise
+            raise error from exc
+        # Routing also reads saved layouts, and a database error is not a failed file.
+        try:
+            decision = route_pdf_import(doc, self._db)
+        except Exception as exc:
+            observations.counter(
+                PDF_IMPORT_TOTAL,
+                labels={"outcome": "failed", "rung": "deterministic"},
+                disposition="rollback",
+            )
+            if isinstance(exc, _DATABASE_ERRORS):
+                raise
+            self._log_unreadable_file(
+                canonical, source_type="pdf", file_sha256=file_sha256
+            )
+            unfinished: Exception = exc
+            if isinstance(exc, ValueError):  # printed as is, and it can quote a row
+                unfinished = ValueError(
+                    f"Could not finish reading this PDF: {type(exc).__name__}"
+                )
+            attach_diagnosis(unfinished, diagnose("unrecognized"))
+            if unfinished is exc:
+                raise
+            raise unfinished from exc
 
         # Scanned / image-only PDF: no selectable text layer. Nothing for the
         # deterministic rung to structure, nothing to seed, and the text bridge
@@ -6451,7 +6648,7 @@ class ImportService:
             if (
                 actor_kind == "agent"
                 and not unattended
-                and decision.reason in _BRIDGE_ELIGIBLE_REASONS
+                and decision.reason in BRIDGE_ELIGIBLE_REASONS
             ):
                 self._raise_pdf_bridge_escalation(
                     canonical,
@@ -6461,7 +6658,9 @@ class ImportService:
                     disclosure_consent=disclosure_consent,
                     observations=observations,
                 )
-            raise PDFNeedsExtractionError(decision.reason, decision.unplaced_summary)
+            unread = PDFNeedsExtractionError(decision.reason, decision.unplaced_summary)
+            attach_diagnosis(unread, _pdf_diagnosis(doc, decision))
+            raise unread
 
         # Sign gate: an auto-derived inversion needs ratification, an explicit
         # `sign=` overrules the detector. Sits OUTSIDE the extract/route
@@ -6522,10 +6721,8 @@ class ImportService:
             identity = _pdf_source_account(
                 decision,
                 resolver=pdf_resolver,
-                resolved_alias=resolved_alias,
                 account_id_override=account_id,
                 document_sha256=file_sha256,
-                source_file=str(canonical),
             )
             metadata = _resolve_metadata_keys(
                 [identity.source], request.account_metadata or {}
@@ -6788,97 +6985,36 @@ class ImportService:
         if answered and (card := _printed_card(decision, doc)):
             result.confirmed_card = ConfirmedCard(card, resolved_account.account_id)
 
-        # Accepted links preserve every historical PDF source tuple now owned by
-        # this account. Their reversed predecessors preserve prior canonical ids.
-        # Both can appear in old transaction hashes; today's issuer detector and
-        # current merge target are therefore insufficient migration evidence.
-        current_file_refs = {
-            (str(row[0]), str(row[1]))
+        # A transaction id folds the account id of its day. A merge moves the
+        # links and leaves a reversed one behind, naming the id older rows used.
+        former_account_ids = {
+            str(row[0])
             for row in self._db.execute(
-                f"SELECT DISTINCT source_origin, source_account_key "  # TableRef + parameterized source path
-                f"FROM {TABULAR_TRANSACTIONS.full_name} "
-                "WHERE source_type = 'pdf' AND source_file = ?",
-                [str(canonical)],
-            ).fetchall()
-        }
-        legacy_identifier_refs = {
-            (str(row[0]), str(row[1]))
-            for row in self._db.execute(
-                f"SELECT DISTINCT source_origin, source_account_key, account_number_masked "  # TableRef only
-                f"FROM {TABULAR_ACCOUNTS.full_name} "
-                "WHERE source_type = 'pdf' AND account_number_masked IS NOT NULL"
-            ).fetchall()
-            if legacy_pdf_identifier_key(issuer=str(row[0]), identifier=str(row[2]))
-            == str(row[1])
-        }
-        legacy_alias_refs = {
-            (str(row[0]), str(row[1]))
-            for row in self._db.execute(
-                f"SELECT DISTINCT source_origin, source_account_key "  # TableRef only
-                f"FROM {TABULAR_ACCOUNTS.full_name} "
-                "WHERE source_type = 'pdf' AND account_number_masked IS NULL"
-            ).fetchall()
-        }
-        # `db reissue-account-ids` replaces an account's id and leaves the old one
-        # as the key of a reversed link.
-        replaced_ids: dict[str, set[str]] = {}
-        for replaced_account_id, replaced_id in self._db.execute(
-            f"SELECT links.account_id, links.ref_value "  # TableRef constants
-            f"FROM {ACCOUNT_LINKS.full_name} AS links "
-            f"JOIN {AUDIT_LOG.full_name} AS audit "
-            "ON audit.target_id = links.link_id "
-            "WHERE audit.action = ? AND links.source_type = 'pdf'",
-            [ALIAS_ACTION],
-        ).fetchall():
-            replaced_ids.setdefault(str(replaced_account_id), set()).add(
-                str(replaced_id)
-            )
-        pdf_hash_namespaces: dict[tuple[str, str], set[str]] = {}
-        for (
-            historical_origin,
-            historical_ref,
-            historical_account_id,
-        ) in self._db.execute(
-            f"SELECT current.source_origin, current.ref_value, "  # TableRef + parameterized account id
-            "historical.account_id "
-            f"FROM {ACCOUNT_LINKS.full_name} AS current "
-            f"JOIN {ACCOUNT_LINKS.full_name} AS historical "
-            "ON historical.ref_kind = current.ref_kind "
-            "AND historical.source_type = current.source_type "
-            "AND historical.source_origin = current.source_origin "
-            "AND historical.ref_value = current.ref_value "
-            "WHERE current.status = 'accepted' "
-            "AND current.ref_kind = 'source_native' "
-            "AND current.source_type = 'pdf' AND current.account_id = ?",
-            [resolved_account.account_id],
-        ).fetchall():
-            source_ref = (str(historical_origin), str(historical_ref))
-            legacy_key = source_account.legacy_source_account_key
-            if former_ids := replaced_ids.get(str(historical_account_id)):
-                # Every statement of the account, since a copy of one can arrive
-                # under a new key. Before the repair both hashed to one id.
-                pdf_hash_namespaces.setdefault(source_ref, set()).update(former_ids)
-            if not (
-                source_ref == (identity_origin, account_id)
-                or source_ref in current_file_refs
-                or str(historical_account_id) != resolved_account.account_id
-                or (
-                    legacy_key is not None
-                    and source_ref[1] == legacy_key
-                    and (
-                        source_ref in legacy_identifier_refs
-                        or (
-                            source_account.legacy_source_account_key_is_filename_alias
-                            and source_ref in legacy_alias_refs
-                        )
-                    )
+                f"""
+                WITH former AS (
+                    SELECT DISTINCT historical.account_id
+                    FROM {ACCOUNT_LINKS.full_name} AS current
+                    JOIN {ACCOUNT_LINKS.full_name} AS historical
+                      USING (ref_kind, source_type, source_origin, ref_value)
+                    WHERE current.status = 'accepted'
+                      AND current.ref_kind = 'source_native'
+                      AND current.source_type = 'pdf'
+                      AND current.account_id = $account
                 )
-            ):
-                continue
-            pdf_hash_namespaces.setdefault(source_ref, set()).update((
-                source_ref[1],
-                str(historical_account_id),
-            ))
+                SELECT account_id FROM former
+                UNION
+                -- Left by a one-time repair, since removed, that replaced ids.
+                SELECT links.ref_value
+                FROM {ACCOUNT_LINKS.full_name} AS links
+                JOIN {AUDIT_LOG.full_name} AS audit
+                  ON audit.target_id = links.link_id
+                WHERE audit.action = 'account_link.alias'
+                  AND links.source_type = 'pdf'
+                  AND links.account_id IN (SELECT account_id FROM former)
+                """,  # TableRef constants, value parameterized
+                {"account": resolved_account.account_id},
+            ).fetchall()
+        } | {resolved_account.account_id}
 
         sign_conv: str = decision.recipe.sign_convention
 
@@ -6909,9 +7045,8 @@ class ImportService:
             )
         content_dup_counter: dict[str, int] = {}
         rows_list: list[dict[str, Any]] = []
-        historical_transaction_ids: dict[tuple[str, str], list[set[str]]] = {
-            ref: [] for ref in pdf_hash_namespaces
-        }
+        # Per row, its transaction id under each id the account has had.
+        known_ids_by_row: list[set[str]] = []
         _zero = Decimal("0")
         for idx, row in enumerate(decision.rows, start=1):
             amt = normalize_pdf_amount(row, sign_conv)
@@ -6938,32 +7073,22 @@ class ImportService:
             raw_amount = row.get("amount", _zero)
             raw_debit = row.get("debit", _zero)
             raw_credit = row.get("credit", _zero)
-            content_key = (
+            row_content = (
                 f"{period_marker}|{date_iso}|{raw_amount}|{raw_debit}|"
-                f"{raw_credit}|{desc}|{resolved_account.account_id}"
+                f"{raw_credit}|{desc}"
             )
-            dup_idx = content_dup_counter.get(content_key, 0)
-            content_dup_counter[content_key] = dup_idx + 1
-            raw_hash = content_key if dup_idx == 0 else f"{content_key}|{dup_idx}"
-            digest = hashlib.sha256(raw_hash.encode()).hexdigest()[:16]
-            transaction_id = f"pdf_{digest}"
-            for source_ref, hash_namespaces in pdf_hash_namespaces.items():
-                row_ids: set[str] = set()
-                for hash_namespace in hash_namespaces:
-                    historical_content_key = (
-                        f"{period_marker}|{date_iso}|{raw_amount}|{raw_debit}|"
-                        f"{raw_credit}|{desc}|{hash_namespace}"
-                    )
-                    historical_raw_hash = (
-                        historical_content_key
-                        if dup_idx == 0
-                        else f"{historical_content_key}|{dup_idx}"
-                    )
-                    historical_digest = hashlib.sha256(
-                        historical_raw_hash.encode()
-                    ).hexdigest()[:16]
-                    row_ids.add(f"pdf_{historical_digest}")
-                historical_transaction_ids[source_ref].append(row_ids)
+            dup_idx = content_dup_counter.get(row_content, 0)
+            content_dup_counter[row_content] = dup_idx + 1
+            occurrence = f"|{dup_idx}" if dup_idx else ""
+            ids_by_account = {
+                owner: "pdf_"
+                + hashlib.sha256(
+                    f"{row_content}|{owner}{occurrence}".encode()
+                ).hexdigest()[:16]
+                for owner in former_account_ids
+            }
+            transaction_id = ids_by_account[resolved_account.account_id]
+            known_ids_by_row.append(set(ids_by_account.values()))
 
             rows_list.append({
                 "transaction_id": transaction_id,
@@ -6984,43 +7109,36 @@ class ImportService:
         transactions_extracted = len(rows_list)
 
         try:
-            # The account-identity upgrade changed the account token inside PDF
-            # transaction hashes. If the exact legacy hash already exists, keep
-            # that raw row authoritative instead of inserting its replacement
-            # under a second id and double-counting the statement after refresh.
-            superseded_row_indexes: set[int] = set()
-            for (
-                historical_origin,
-                historical_key,
-            ), row_id_sets in historical_transaction_ids.items():
-                historical_ids: set[str] = set()
-                for row_ids in row_id_sets:
-                    historical_ids.update(row_ids)
-                transaction_ids = sorted(historical_ids)
-                historical_placeholders = ",".join(["?"] * len(transaction_ids))
-                historical_rows = self._db.execute(
-                    f"SELECT transaction_id, source_file FROM {TABULAR_TRANSACTIONS.full_name} "  # placeholders are code-owned; values parameterized
-                    "WHERE source_type = 'pdf' AND source_origin = ? AND source_account_key = ? "
-                    f"AND transaction_id IN ({historical_placeholders})",
-                    [
-                        historical_origin,
-                        historical_key,
-                        *transaction_ids,
-                    ],
-                ).fetchall()
-                existing_historical_ids = {str(row[0]) for row in historical_rows}
-                current_file_ids = {
-                    str(row[0])
-                    for row in historical_rows
-                    if str(row[1]) == str(canonical)
-                }
-                superseded_row_indexes.update(
-                    index
-                    for index, row_ids in enumerate(row_id_sets)
-                    if row_ids & current_file_ids
-                    or (row_ids - {str(rows_list[index]["transaction_id"])})
-                    & existing_historical_ids
-                )
+            # Keep a row this account already has: one loaded from this file under
+            # another document key, or from any file under a former account id.
+            # Inserting it again would count the statement twice.
+            candidate_ids = sorted({i for ids in known_ids_by_row for i in ids})
+            placeholders = ",".join(["?"] * len(candidate_ids))
+            existing_rows = self._db.execute(
+                f"""
+                SELECT loaded.transaction_id, loaded.source_file
+                FROM {TABULAR_TRANSACTIONS.full_name} AS loaded
+                JOIN {ACCOUNT_LINKS.full_name} AS link
+                  ON link.status = 'accepted' AND link.ref_kind = 'source_native'
+                 AND link.source_type = loaded.source_type
+                 AND link.source_origin = loaded.source_origin
+                 AND link.ref_value = loaded.source_account_key
+                WHERE loaded.source_type = 'pdf' AND link.account_id = ?
+                  AND loaded.transaction_id IN ({placeholders})
+                """,  # TableRef constants and placeholders; values parameterized
+                [resolved_account.account_id, *candidate_ids],
+            ).fetchall()
+            existing_ids = {str(row[0]) for row in existing_rows}
+            current_file_ids = {
+                str(row[0]) for row in existing_rows if str(row[1]) == str(canonical)
+            }
+            superseded_row_indexes = {
+                index
+                for index, known_ids in enumerate(known_ids_by_row)
+                if known_ids & current_file_ids
+                or (known_ids - {str(rows_list[index]["transaction_id"])})
+                & existing_ids
+            }
             rows_list = [
                 row
                 for index, row in enumerate(rows_list)
@@ -7493,7 +7611,13 @@ class ImportService:
         they keep their stage and durable import outcome for the CLI's nonzero
         exit.
         """
-        refresh_result = _refresh(self._db)
+        try:
+            refresh_result = _refresh(self._db)
+        except Exception as exc:
+            # The file is saved: a result that needs help keeps its own reason.
+            if result.outcome == "needs_help":
+                attach_diagnosis(exc, _no_rows_diagnosis(result))
+            raise
         # Ahead of the fail-loud raise: the reconciliation runs in the match
         # step and commits there, so a transform apply that dies afterwards
         # leaves the reversal on disk.
@@ -7657,6 +7781,8 @@ class ImportService:
                 logger.warning(f"Import failed for {path}: {type(e).__name__}")
                 per_file.append(failed_file_result(str(path), e, attempt.logged()))
 
+        for r in per_file:
+            count_needs_help(r.path, r.diagnosis)
         stamp_files_waiting([r.confirmation_payload for r in per_file])
         applied = False
         duration_seconds: float | None = None
