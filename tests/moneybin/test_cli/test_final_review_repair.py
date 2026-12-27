@@ -17,10 +17,10 @@ from typer.testing import CliRunner
 from moneybin.cli.main import app
 from moneybin.cli.terminal import TerminalPolicy, TerminalSymbols
 from moneybin.errors import UserError
+from moneybin.privacy.payloads.transactions import TransactionRow
 from moneybin.services.doctor_service import DoctorReport, InvariantResult
 from moneybin.services.import_request import ImportRequest
 from moneybin.services.transaction_service import (
-    Transaction,
     TransactionGetResult,
     TransactionService,
 )
@@ -53,13 +53,14 @@ def _ascii_policy() -> TerminalPolicy:
 @pytest.mark.unit
 def test_root_profile_is_replayed_in_transaction_continuation() -> None:
     """A cursor action must stay in the profile that issued it."""
-    transaction = Transaction(
+    transaction = TransactionRow(
         transaction_id="T1",
         account_id="A1",
         transaction_date="2026-04-10",
         amount=Decimal("-50.00"),
         description="Coffee Shop",
         memo=None,
+        currency_code=None,
         source_type="ofx",
         category="Food & Drink",
         subcategory=None,

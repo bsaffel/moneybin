@@ -65,7 +65,6 @@ from moneybin.services.consent_service import (
 )
 from moneybin.services.mutation_context import current_operation_id
 from moneybin.services.remote_access.withdrawal import withdraw_remote_access
-from moneybin.temporal import format_utc
 from moneybin.vocabulary import ConsentFeatureCategory
 
 
@@ -129,18 +128,7 @@ def privacy(
         data = PrivacyStatusView(
             default_backend=status.default_backend,
             consent_policy=status.consent_policy,
-            active_grants=[
-                ConsentGrantRow(
-                    feature_category=grant.feature_category,
-                    backend=grant.backend,
-                    consent_mode=grant.consent_mode.value,
-                    granted_at=format_utc(grant.granted_at),
-                    recipient_kind=grant.recipient_kind,
-                    approved_via=grant.approved_via,
-                    terms_version=grant.terms_version,
-                )
-                for grant in status.active_grants
-            ],
+            active_grants=[ConsentGrantRow.from_grant(g) for g in status.active_grants],
         )
         return build_envelope(
             data=data,

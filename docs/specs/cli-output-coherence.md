@@ -584,8 +584,8 @@ Numbered, each independently testable.
     derived its completed-connection and row counts inside `refresh()` purely
     to log them, and the identity pass looped over `(label, callable)` pairs
     calling each service for its side effect — `AccountLinksService.run()`
-    returns an `int` and `MerchantLinksService.run()` a `HarvestResult`, and
-    both return values were dropped, so a clean identity pass had no observable
+    returns an `int` and `MerchantLinksService.run()` a `MerchantLinksRunPayload`,
+    and both return values were dropped, so a clean identity pass had no observable
     outcome at all. The carrier is `StageOutcome`
     (`services/refresh_outcome.py`), one entry per step that ran, keyed by that
     step's own vocabulary rather than flattened into a shared namespace — the

@@ -29,7 +29,6 @@ from moneybin.database import get_database
 from moneybin.privacy.payloads.categorize import (
     AutoRuleRow,
     AutoRulesPayload,
-    AutoStatsPayload,
 )
 from moneybin.protocol.envelope import build_envelope
 
@@ -290,13 +289,7 @@ def stats(
             result = AutoRuleService(db).stats()
 
     render_or_json(
-        build_envelope(
-            data=AutoStatsPayload(
-                active_auto_rules=result.active_auto_rules,
-                pending_proposals=result.pending_proposals,
-                transactions_categorized=result.transactions_categorized,
-            )
-        ),
+        build_envelope(data=result),
         output,
         cli_actor="categorize_auto_stats",
     )

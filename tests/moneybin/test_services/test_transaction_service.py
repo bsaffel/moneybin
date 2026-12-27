@@ -11,6 +11,7 @@ import pytest
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
+from moneybin.privacy.payloads.transactions import NotePayload
 from moneybin.protocol.write_contracts import (
     AnnotationRequest,
     NoteAdd,
@@ -28,7 +29,6 @@ from moneybin.services.categorization.applier import MatchApplier
 from moneybin.services.transaction_service import (
     ManualBatchResult,
     ManualEntryRawResult,
-    Note,
     Split,
     TagRenameResult,
     TransactionService,
@@ -748,7 +748,7 @@ class TestNotes:
         note = txn_service.add_note(
             sample_transaction_id, "checked statement", actor="cli"
         )
-        assert isinstance(note, Note)
+        assert isinstance(note, NotePayload)
         assert note.note_id and len(note.note_id) == 12
         assert note.transaction_id == sample_transaction_id
         assert note.text == "checked statement"

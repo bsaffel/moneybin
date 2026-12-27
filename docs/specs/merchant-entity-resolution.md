@@ -188,7 +188,7 @@ transaction carrying a provider `merchant_entity_id`:
 - Rung 3 proposes the **single best name-match candidate** (`match_merchants` is
   single-best by construction). Binding an entity id to a *different* existing
   merchant than the proposed candidate is the future merchant-merge surface; the
-  N-candidate review-queue data model (`PendingMerchantLinkGroup.candidates`) already
+  N-candidate review-queue data model (`MerchantLinkPendingGroup.candidates`) already
   exists as forward-compatible substrate.
 
 This **subsumes** the existing exemplar accumulator for id-bearing transactions:

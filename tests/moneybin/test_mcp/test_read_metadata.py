@@ -34,7 +34,7 @@ from moneybin.privacy.payloads.accounts import (
     AccountSummaryStats,
 )
 from moneybin.privacy.payloads.categories import MerchantRow, MerchantsPayload
-from moneybin.privacy.payloads.transactions import TransactionGetPayload
+from moneybin.privacy.payloads.transactions import TransactionGetPayload, TransactionRow
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.envelope import ResponseEnvelope
 from moneybin.protocol.pagination import encode_keyset_cursor
@@ -44,7 +44,6 @@ from moneybin.services.categorization.queries import CategorizationQueries
 from moneybin.services.remote_access.state import RemoteStateStore
 from moneybin.services.transaction_service import (
     OperationalTransactionResult,
-    Transaction,
     TransactionService,
 )
 from moneybin.services.withheld_notice import WithheldAccounts
@@ -54,6 +53,24 @@ from tests.moneybin.test_mcp.remote.test_state import (
     make_connection,
     make_deployment,
 )
+
+
+def _transaction_row(suffix: str) -> TransactionRow:
+    return TransactionRow(
+        transaction_id=f"txn-{suffix}",
+        account_id="account-a",
+        transaction_date="2026-11-01",
+        amount=Decimal("12.50"),
+        currency_code="USD",
+        description="Synthetic description",
+        memo=None,
+        source_type="synthetic",
+        category="Food",
+        subcategory=None,
+        notes=None,
+        tags=None,
+        splits=None,
+    )
 
 
 def account(identifier: str) -> AccountSummary:
@@ -113,21 +130,7 @@ def sources() -> Generator[None]:
     )
     transactions = create_autospec(TransactionService, instance=True)
     transactions.query_operational.return_value = OperationalTransactionResult(
-        [
-            Transaction(
-                f"txn-{suffix}",
-                "account-a",
-                "2026-11-01",
-                Decimal("12.50"),
-                "Synthetic description",
-                None,
-                "synthetic",
-                "Food",
-                None,
-                "USD",
-            )
-            for suffix in ("a", "b", "c")
-        ],
+        [_transaction_row(suffix) for suffix in ("a", "b", "c")],
         3,
     )
     merchants = create_autospec(CategorizationService, instance=True)
@@ -423,21 +426,7 @@ async def test_verified_transaction_snapshot_supports_later_page_without_rewriti
     )
     service = create_autospec(TransactionService, instance=True)
     service.query_operational.return_value = OperationalTransactionResult(
-        [
-            Transaction(
-                f"txn-{suffix}",
-                "account-a",
-                "2026-11-01",
-                Decimal("12.50"),
-                "Synthetic description",
-                None,
-                "synthetic",
-                "Food",
-                None,
-                "USD",
-            )
-            for suffix in ("b", "c")
-        ],
+        [_transaction_row(suffix) for suffix in ("b", "c")],
         3,
         verified_snapshot=("2026-11-01", "txn-a"),
     )
