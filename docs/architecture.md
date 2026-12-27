@@ -1,11 +1,14 @@
 <!-- Last reviewed: 2026-12-26 -->
 # Architecture
 
-This page gives the shape of MoneyBin: its guarantees, data flow, schema layers, surfaces, and the contracts behind them. It is the one-page distillation.
+MoneyBin is a local data warehouse for personal finance: an encrypted DuckDB database on your machine. This page gives its shape: guarantees, data flow, schema layers, surfaces, and the contracts behind them. It is the one-page distillation, for anyone who queries MoneyBin, connects an AI app to it, or contributes to it.
 
 The full reference is [`docs/specs/architecture-shared-primitives.md`](specs/architecture-shared-primitives.md): invariants, layer mechanics, and the writer-coordination contract. Read that when you need depth.
 
-Implemented in Python 3.12 on DuckDB, SQLMesh, FastMCP, and Typer.
+Implemented in Python 3.12 on DuckDB, SQLMesh, FastMCP, and Typer. Two names recur on this page:
+
+- **MCP** (Model Context Protocol) is how AI apps call MoneyBin.
+- **SQLMesh** is the tool that builds the staging views and canonical tables.
 
 ## What MoneyBin guarantees
 
@@ -19,7 +22,7 @@ The DuckDB file is encrypted with AES-256-GCM. Passphrase mode derives the key w
 
 ### Every number is traceable
 
-Numbers in `core.*` and `reports.*` are produced by named SQLMesh models from `raw.*` source rows. `meta.fct_transaction_provenance` records the cross-source lineage; `meta.model_freshness` records model-level recency. No service snapshots derived state into a side table.
+Numbers in `core.*` and `reports.*` are produced by named SQLMesh models from `raw.*` source rows. [Schema layers](#schema-layers) defines each schema. `meta.fct_transaction_provenance` records the cross-source lineage; `meta.model_freshness` records model-level recency. No service snapshots derived state into a side table.
 
 ### CLI and MCP are peer surfaces
 
@@ -27,18 +30,29 @@ Both drive the same service layer, with the same response shape (`ResponseEnvelo
 
 The CLI is a first-class agent surface, not a human-only fallback. Direct SQL is deliberately different: an operator surface with a raw-row contract.
 
+- **Unmasked:** `moneybin db query`, `moneybin db shell`, and `moneybin db ui` return rows as stored.
+- **Masked:** `moneybin sql query` and the MCP `sql_query` tool hide account and routing numbers in declared columns.
+
+[Direct SQL access](guides/sql-access.md) compares the paths.
+
 ### PII never appears in logs
 
 Services log record counts, IDs, and status codes. They never log amounts, descriptions, or account numbers. Nothing filters a line after it is written, so each log statement has to leave them out.
 
 ### Schema migrations are idempotent and reversible-by-snapshot
 
+Rerunning migrations is safe, and restoring a backup is how you go back. Pending migrations apply automatically on first open after an update.
+
 - **Tracking.** Versioned migrations track in `app.schema_migrations`.
-- **Self-healing.** Stuck rows self-heal when the migration body changes.
-- **Gate.** Migrations respect the `no_auto_upgrade` gate.
+- **Self-healing.** Stuck rows self-heal when the migration body changes: a failed migration is retried once its code is fixed.
+- **Gate.** Migrations respect the `no_auto_upgrade` gate. Set [`MONEYBIN_DATABASE__NO_AUTO_UPGRADE`](reference/configuration.md) to stop automatic upgrades. A database with pending migrations then refuses to open until you clear it.
 - **Recovery.** `moneybin db backup` / `moneybin db restore` provide the recovery path for `app.*` state that isn't derivable from `raw.*`.
 
+See [Migrations and schema evolution](guides/database-security.md#migrations-and-schema-evolution).
+
 ## Data flow
+
+Data moves from `raw` through `prep` and `core` to `reports`. Your edits to that data live in `app`, and the models join them in.
 
 ```mermaid
 flowchart LR
@@ -60,13 +74,15 @@ flowchart LR
   consumers -. "read-only SQL<br/>declared columns masked" .-> prep
 ```
 
-**Reads.** Consumers read from `core` and `reports` for analysis. The agent-safe SQL paths (`sql_query` and `moneybin sql query`) also read `raw` and `prep` for inspection. In `raw` and `prep`, only the columns declared Critical are masked.
+**Reads.** Consumers read from `core` and `reports` for analysis. The agent-safe SQL paths (`sql_query` and `moneybin sql query`) also read `raw` and `prep` for inspection. In `raw` and `prep`, only the columns declared Critical, the tier for account and routing numbers and fields that can carry one, are masked. See [Sensitivity tiers](#sensitivity-tiers).
 
 **Writes.** MCP and CLI mutation operations target `app.*` (and `raw.*` for the import family) through their service-backed write paths. The general MCP SQL tool is read-only.
 
 This is the medallion / dbt-style layering pattern. The `app.*` tier is added for user-owned mutable state that isn't derivable from raw inputs.
 
 ## Schema layers
+
+Query `core` and `reports` for analysis. The other schemas hold source data, staging, user state, pipeline metadata, reference data, and test data.
 
 | Schema | Materialized | Owner (writes) | Consumers (reads) | Purpose |
 |---|---|---|---|---|
@@ -89,6 +105,8 @@ The full prefix table and the layer rules (direction of flow, money convention, 
 
 ### Key SQL models you'll actually query
 
+For questions about individual transactions, start with `core.fct_transactions`. For net worth or cash flow, start with the matching `reports` model.
+
 | Model | Grain | What's in it |
 |---|---|---|
 | `core.fct_transactions` | One row per transaction, all sources | Deduplicated transactions with `transaction_id`, `date`, signed `amount`, `currency`, `merchant_id`, `category`, `account_id`, `source_type` |
@@ -98,6 +116,8 @@ The full prefix table and the layer rules (direction of flow, money convention, 
 | `core.bridge_transfers` | One row per matched transfer pair | Confirmed transfer matches between two transaction IDs |
 | `reports.net_worth` | One row per (date, account) snapshot | Asset/liability rollup driving the net-worth report |
 | `reports.cash_flow` | One row per (period, category) | Income and expense rollup driving the cash-flow report |
+
+To run a query against these models, see [Direct SQL access](guides/sql-access.md). Column-level detail is in the [data model reference](reference/data-model.md).
 
 Schema is **stable but not yet frozen.** Pre-launch, breaking column changes
 are still on the table. Post-launch the convention is additive: add columns,
@@ -110,11 +130,13 @@ Query it three ways: the CLI, raw SQL, or a 50-tool MCP server for Claude,
 Cursor, VS Code, Gemini CLI, Codex, and other clients. Every surface reads the
 same tables.
 
-The CLI and MCP server are thin formatters around the service layer. The SQL layer carries the same contract: the `core.*` and `reports.*` models are the canonical data products. Query them through any of three routes:
+The CLI and MCP server are thin formatters around the service layer. The SQL layer carries the same contract: the `core.*` and `reports.*` models are the canonical data products. Query them with:
 
 - `moneybin db shell`
-- the `moneybin://schema` MCP resource
-- the read-only SQL MCP tool
+- `moneybin sql query`
+- `sql_query`, the read-only SQL MCP tool
+
+To find out what you can query, read the `moneybin://schema` MCP resource. It describes the curated tables and their columns; it does not run queries.
 
 ### MCP registry
 
@@ -157,15 +179,28 @@ MCP runs over **stdio today**. These clients attach that way:
 
 **ChatGPT on the web and mobile do not.** They reach MCP only through remote connectors over HTTPS, so they cannot see a local MoneyBin. A Streamable HTTP transport with authentication, tracked on the [roadmap](roadmap.md), is what unlocks those.
 
+### Encryption keys and unlocking
+
 Each profile is encrypted with a key held in the OS keychain (auto-key mode) or derived from a passphrase you supply (passphrase mode). `moneybin db unlock` opens the database once per session. Subsequent CLI commands and MCP sessions share that unlocked state via short-lived in-process connections.
+
+Auto-key profiles unlock automatically on first use, so `moneybin db unlock` is for passphrase mode only. See [Key storage and lifecycle](guides/database-security.md#key-storage-and-lifecycle).
 
 ### External SQL clients
 
-The DuckDB file is encrypted, so external clients (DBeaver, Datasette, plain `duckdb` CLI, Python/R notebooks) need the key. `moneybin db key show` prints the active encryption key for the current profile; pass it as the `encryption_key` config option when opening the file. See [`docs/guides/sql-access.md`](guides/sql-access.md).
+The DuckDB file is encrypted, so external clients (DBeaver, Datasette, plain `duckdb` CLI, Python/R notebooks) need the key.
 
-### Multi-device, multi-writer
+> [!WARNING]
+> Anyone with the key and the file can read all your data.
 
-Each profile has a single writer. The encrypted DuckDB file is the unit of sync, so Git, Syncthing, NextCloud, and iCloud Drive all work. Concurrent writes from two machines are **not** supported.
+`moneybin db key show` prints the active encryption key for the current profile; pass it as the `encryption_key` config option when opening the file. See [`docs/guides/sql-access.md`](guides/sql-access.md).
+
+## Your database file: sync and export
+
+One encrypted DuckDB file per profile holds your data. Sync it between machines, or export from it.
+
+### Multiple devices, one writer at a time
+
+Each profile has a single writer. The encrypted DuckDB file is the unit of sync, so Git, Syncthing, NextCloud, and iCloud Drive all work. Concurrent writes from two machines are **not** supported: they can corrupt the file. [Multi-machine sync](guides/database-security.md#multi-machine-sync) gives the safe patterns.
 
 The writer-coordination contract is in [`docs/decisions/010-writer-coordination.md`](decisions/010-writer-coordination.md). It covers short-lived per-call read-only vs write connections, retry semantics, and the upgrade path to an IPC gateway.
 
@@ -176,13 +211,13 @@ The DuckDB file is the durable artifact: open it with any DuckDB client and you 
 - **`moneybin export bundle`** writes the 13-table canonical bundle: accounts, transactions, balances, categories, merchants, securities, and investment activity.
 - **`moneybin export report`** does the same for one catalog report.
 
-Beancount and arbitrary SQL-dump formats aren't offered. The read-only SQL surface plus a DuckDB `COPY ... TO` covers that gap today.
+Beancount and arbitrary SQL-dump formats aren't offered. The read-only SQL surface plus a DuckDB `COPY ... TO` covers that gap today. Run the `COPY` from `moneybin db shell`; the file it writes is unencrypted. [Direct SQL access](guides/sql-access.md) has an example.
 
 MoneyBin is AGPL-licensed, so the code that wrote your data will always be available to read it. See [`docs/licensing.md`](licensing.md).
 
 ## Primitives you'll touch
 
-These are the contracts a consumer (MCP user, CLI driver, SQL writer) actually encounters. The [next section](#internal-invariants) covers the internal invariants the codebase enforces behind them.
+These are the contracts a consumer (MCP user, CLI driver, SQL writer) actually encounters: the response envelope, table references, sensitivity tiers, and privacy middleware. The [next section](#internal-invariants) covers the internal invariants the codebase enforces behind them.
 
 ### Response envelope
 
@@ -221,24 +256,35 @@ Example:
 
 ### Table references
 
-`TableRef` values carry schema, name, and audience. Named values such as `FCT_TRANSACTIONS` are module-level constants imported from `moneybin.tables`. The `moneybin://schema` MCP resource derives from the interface set, so what you can query is what the agent sees.
+The `moneybin://schema` MCP resource derives from the interface set, the tables MoneyBin marks for consumers. What you can query is what the agent sees.
+
+In code, `TableRef` values carry schema, name, and audience. Named values such as `FCT_TRANSACTIONS` are module-level constants imported from `moneybin.tables`.
 
 ### Sensitivity tiers
 
-The tiers are `low`, `medium`, `high`, and `critical`. How a response gets its tier depends on the tool:
+A tier labels how sensitive data is. It decides what is masked, and what needs consent before it reaches an app over a network. There are four:
 
-- **Static tools** derive a floor tier from their typed payload. A response may raise that floor but never lower it.
-- **Projection-varying tools** classify each response dynamically under a declared ceiling.
+- **`low`:** aggregates, counts, category labels, system metadata.
+- **`medium`:** merchant names, descriptions, notes, transaction dates.
+- **`high`:** balances, transaction and income amounts.
+- **`critical`:** account and routing numbers, and fields that can carry one.
 
-The middleware enforces three things:
+The [threat model](guides/threat-model.md#sensitivity-tiers) shows what each tier sends to a local or network app. How a response gets its tier depends on the tool:
+
+- **Static tools** derive a floor tier, the lowest a response can carry, from their typed payload. A response may raise that floor but never lower it.
+- **Projection-varying tools**, whose returned fields depend on the request, classify each response dynamically under a declared ceiling.
+
+### Privacy middleware
+
+The privacy middleware sits between MCP tools and the AI app. It enforces three things:
 
 - **Masking and audit.** It masks critical fields and records audit metadata.
 - **Consent.** It refuses Medium and High data to an AI app connected over a network without consent. Local `stdio` apps are not gated.
 - **Timeouts.** It applies a 30-second default dispatch cap, with explicit 180-second overrides for bounded long-running workflows.
 
-### Privacy middleware
+The general SQL tool also gets read-only validation: DDL and writes are rejected.
 
-The general SQL tool gets read-only validation: DDL and writes are rejected. See [`docs/specs/mcp-architecture.md`](specs/mcp-architecture.md).
+See [`docs/specs/mcp-architecture.md`](specs/mcp-architecture.md) for the design and [What the AI provider sees](guides/what-the-ai-sees.md) for masking and consent.
 
 ## Internal invariants
 
@@ -252,13 +298,21 @@ Behind the consumer-facing surface, the codebase enforces a small set of pattern
 - **Observability hooks** — `setup_observability()`, manually-recorded `prometheus_client` metrics (`src/moneybin/metrics/registry.py`), `flush_metrics()` at shutdown.
 - **Scenario fixture YAML** — declarative test inputs and expectations at `tests/scenarios/data/<scenario>.yaml`. Five-tier assertion taxonomy. Expectations independently derived — never observe-and-paste.
 
-## What this doc deliberately does not cover
+## Where to go next
+
+To query your own data, go to [Direct SQL access](guides/sql-access.md). For topics this page deliberately does not cover:
 
 - **How encryption, key management, and the threat model actually work.** → [`docs/guides/database-security.md`](guides/database-security.md), [`docs/guides/threat-model.md`](guides/threat-model.md).
 - **MCP design philosophy, full tool catalog, sensitivity-tier semantics.** → [`docs/specs/mcp-architecture.md`](specs/mcp-architecture.md), [`docs/specs/moneybin-mcp.md`](specs/moneybin-mcp.md), [`docs/guides/mcp-server.md`](guides/mcp-server.md).
 - **CLI command tree and the cross-protocol naming rule in full.** → [`docs/specs/moneybin-cli.md`](specs/moneybin-cli.md), [`docs/guides/cli-reference.md`](guides/cli-reference.md).
 - **The writer-coordination contract.** → [`docs/decisions/010-writer-coordination.md`](decisions/010-writer-coordination.md).
-- **Architecture decisions and their rationale.** → [`docs/decisions/`](decisions/). ADR-000 (DuckDB), ADR-001 (medallion layers), ADR-002 (privacy tiers), ADR-009 (encryption key management), ADR-010 (writer coordination), ADR-012 (`app.*` integrity invariant).
+- **Architecture decisions and their rationale.** → [`docs/decisions/`](decisions/). Each architecture decision record (ADR) covers one choice:
+  - [ADR-000](decisions/000-duckdb-as-embedded-store.md) (DuckDB)
+  - [ADR-001](decisions/001-medallion-data-layers.md) (medallion layers)
+  - [ADR-002](decisions/002-privacy-tiers.md) (privacy tiers)
+  - [ADR-009](decisions/009-encryption-key-management.md) (encryption key management)
+  - [ADR-010](decisions/010-writer-coordination.md) (writer coordination)
+  - [ADR-012](decisions/012-app-integrity-invariant.md) (`app.*` integrity invariant)
 
 For a single architectural change, read in this order:
 

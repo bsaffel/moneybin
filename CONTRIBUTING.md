@@ -1,8 +1,9 @@
 <!-- Last reviewed: 2026-12-26 -->
 # Contributing to MoneyBin
 
-Thanks for helping out. This file gets you to a landed change without a reading
-detour. For project conventions and the bigger picture, see [`AGENTS.md`](AGENTS.md).
+This page takes you from a clone to a landed change without a reading detour.
+It covers setup, an eight-step workflow, and the rules a pull request has to meet.
+Thanks for helping out. For project conventions and the bigger picture, see [`AGENTS.md`](AGENTS.md).
 
 MoneyBin is pre-v1. Three public surfaces may rename or break between merges:
 
@@ -17,6 +18,8 @@ surfaces, expect a review turnaround on the order of days, not hours.
 ## Quick start
 
 Requires Python 3.12+ and [`uv`](https://docs.astral.sh/uv/).
+If you don't have write access to the repository, fork it on GitHub first and
+clone your fork instead. `origin` is then a remote you can push to.
 
 ```bash
 git clone https://github.com/bsaffel/moneybin.git
@@ -52,6 +55,9 @@ under `src/moneybin/`; SQL transformations under `src/moneybin/sqlmesh/`; tests 
   branching, agent-experience.
 
 ## Workflow
+
+Every change follows the same eight steps: branch, spec if needed, write, test,
+gate, docs, pull request, review.
 
 ### 1. Branch
 
@@ -91,6 +97,9 @@ Find the rule file for the domain you're touching and follow it:
 | IDs, hashes, slugs | [`.claude/rules/identifiers.md`](.claude/rules/identifiers.md) |
 | Anything that touches user data | [`.claude/rules/security.md`](.claude/rules/security.md) |
 | Tests | [`.claude/rules/testing.md`](.claude/rules/testing.md) |
+| Service layer | [`.claude/rules/services.md`](.claude/rules/services.md) |
+| Reports | [`.claude/rules/reports.md`](.claude/rules/reports.md) |
+| Public docs | [`.claude/rules/documentation.md`](.claude/rules/documentation.md) and [`.claude/rules/doc-readability.md`](.claude/rules/doc-readability.md) |
 
 #### Adding a new MCP tool
 
@@ -102,16 +111,25 @@ domain and match it.
    no domain fits.
 2. **Build the service first.** Put the business logic in
    `src/moneybin/services/` returning a typed dataclass. The tool is a thin
-   wrapper around the service.
+   wrapper around the service. See
+   [`.claude/rules/services.md`](.claude/rules/services.md).
 3. **Decorate the tool.** Start with
    `@mcp_tool(domain="<domain>", read_only=<bool>)`. The full contract is in
    [`.claude/rules/mcp.md`](.claude/rules/mcp.md).
-    - **Sensitivity.** Static sensitivity is derived from the typed response
-      payload. Use `dynamic_classification=True` with
-      `maximum_sensitivity=<tier>` only when the returned projection varies by
-      request.
+    - **Sensitivity.** This is the privacy tier of the data the tool returns:
+      `low`, `medium`, `high`, or `critical`. The
+      [tier table](.claude/rules/mcp.md#sensitivity-tiers) defines each one.
+    - **Static or dynamic.** Static sensitivity is derived from the typed
+      response payload. Use `dynamic_classification=True` with
+      `maximum_sensitivity=<tier>` only when the returned projection (the
+      fields in the response) varies by request.
     - **Admission.** A new registered name also needs admission against the
       bounded registry, its governing spec, and the frozen surface snapshot.
+      The registry is `STANDARD_TOOL_NAMES` in `src/moneybin/mcp/surface.py`.
+    - **Admission record.** The governing spec is
+      [`mcp-tool-surface-scaling.md`](docs/specs/mcp-tool-surface-scaling.md).
+      Your PR answers the seven questions under
+      [Surface change discipline](.claude/rules/mcp.md#surface-change-discipline).
 4. **Return a `ResponseEnvelope`.** Use the helpers in
    `src/moneybin/protocol/envelope.py`. Never return a bare dict.
 5. **Add a CLI peer.** Every MCP tool needs a CLI command that produces the
@@ -122,10 +140,18 @@ domain and match it.
    the "Mock Boundaries" and "Test Coverage by Layer" sections of
    [`.claude/rules/testing.md`](.claude/rules/testing.md).
 7. **Hand-test against your IDE.** Run `moneybin mcp serve` and connect from
-   Claude Desktop / Cursor via `moneybin mcp install --client <name>`. See
-   [`docs/guides/mcp-clients.md`](docs/guides/mcp-clients.md).
+   Claude Desktop / Cursor via `moneybin mcp install --client <name>`.
+    - **From a source checkout,** type `uv run moneybin` in place of `moneybin`.
+    - **Once installed,** the client launches its own server.
+      [Configure MCP clients](docs/guides/mcp-clients.md) lists the `--client`
+      values.
+    - **To test without real finances,** add `--profile <name>` with a profile of
+      [synthetic data](docs/guides/synthetic-data.md).
 
 #### Adding a new CLI command
+
+Match the group you add to: its naming, its flags and exit codes, and its test
+layers.
 
 1. **Pick a command group.** `src/moneybin/cli/commands/<group>/`. Match the
    naming convention in [`.claude/rules/cli.md`](.claude/rules/cli.md) —
@@ -140,6 +166,11 @@ domain and match it.
 
 ### 4. Test
 
+Run the test files that cover your change, using the single-file command below.
+Leave the broad targets to CI, which runs every tier on each push to a pull
+request. [`.claude/rules/testing.md`](.claude/rules/testing.md) says which test
+layers a change needs, under "Test Coverage by Layer".
+
 ```bash
 make test                                       # unit tier
 uv run pytest tests/path/to/test_file.py -v    # single file
@@ -147,7 +178,7 @@ make test-all                                   # unit + integration + e2e
 make test-scenarios                             # whole-pipeline scenarios
 ```
 
-Scenario expectations must be derived from the fixture, persona config, or
+**Scenario tests.** Scenario expectations must be derived from the fixture, persona config, or
 hand-authored ground truth — never observe-and-paste from program output.
 The full rule is in [`.claude/rules/testing.md`](.claude/rules/testing.md).
 
@@ -164,15 +195,19 @@ uv run pytest <tests for the changed code and what imports it>
 ```
 
 That covers Ruff format, Ruff lint, Pyright, and the tests closest to the
-change. Other diffs run their own gate:
+change. To find those tests, search `tests/` for the changed module's import
+path or the model name.
+
+Other diffs run their own gate:
 
 - **A `.sql` diff** runs `make format-sql` and the tests that read the changed
   model.
 - **Any other diff** runs its layer's gate instead. Docs and agent instructions
   take `uv run pytest tests/test_documentation_policy.py`.
-- **A diff that changes a CLI command, an MCP tool description, or a setting**
-  also runs `make generate-docs` and commits the rewritten pages under
-  `docs/reference/`. That same policy test fails while they are stale.
+
+On top of its gate, a diff that changes a CLI command, an MCP tool description,
+or a setting also runs `make generate-docs`. Commit the rewritten pages under
+`docs/reference/`. That same policy test fails while they are stale.
 
 CI runs every tier (unit, integration, e2e, and scenarios) on each push to a
 pull request. Open the PR and let it run them rather than running the broad
@@ -181,7 +216,24 @@ pull request. Open the PR and let it run them rather than running the broad
 Open a draft only for work that is visibly incomplete, since a draft skips the
 AI review until you mark it ready.
 
-### 6. Commit and PR
+### 6. Update the docs and changelog
+
+If the change is user-visible, update the docs surface in the same pull request,
+per [`.claude/rules/shipping.md`](.claude/rules/shipping.md):
+
+- Add a unique [changelog fragment](changelog.d/README.md). New MCP tools and
+  CLI commands use `added`; renames and behavior changes use `changed`.
+  `CHANGELOG.md` is assembled during release preparation.
+- Move the spec to `implemented` in both the spec file and
+  [`docs/specs/INDEX.md`](docs/specs/INDEX.md).
+- Update [`docs/roadmap.md`](docs/roadmap.md) and
+  [`docs/features.md`](docs/features.md) if the capability surface changed.
+- Add or update a guide under `docs/guides/` for new user-facing features.
+
+Internal refactors, CI tweaks, and code-style changes may use the documented
+`skip-changelog` exemption with a reason in the PR description.
+
+### 7. Commit and PR
 
 Imperative-mood subject under 72 chars; body explains *why*, not which files
 changed. No `Co-Authored-By: Claude` or similar AI-attribution trailers —
@@ -197,8 +249,9 @@ gh pr create                 # CI runs every tier; the AI review runs alongside
 CI must pass before merge. Commits land as authored (no mandatory squash);
 force-pushes during review are fine for fixups.
 
-### Reading the AI review
+### 8. Respond to the AI review
 
+Address 🔴 MUST FIX findings before merge, and use the tier to decide the rest.
 After you open a PR, the `AI Code Review` workflow posts inline comments
 and a summary. Every finding starts with one of three tier markers. The tier
 signals what gates merge vs what's worth doing vs what's polish:
@@ -227,23 +280,6 @@ commit on an already-approved PR you're about to merge. Only that push is
 skipped. Later pushes are reviewed normally, and `@claude` always re-summons a
 review on demand.
 
-### 7. After it ships
-
-If the change is user-visible, update the docs surface per
-[`.claude/rules/shipping.md`](.claude/rules/shipping.md):
-
-- Add a unique [changelog fragment](changelog.d/README.md). New MCP tools and
-  CLI commands use `added`; renames and behavior changes use `changed`.
-  `CHANGELOG.md` is assembled during release preparation.
-- Move the spec to `implemented` in both the spec file and
-  [`docs/specs/INDEX.md`](docs/specs/INDEX.md).
-- Update [`docs/roadmap.md`](docs/roadmap.md) and
-  [`docs/features.md`](docs/features.md) if the capability surface changed.
-- Add or update a guide under `docs/guides/` for new user-facing features.
-
-Internal refactors, CI tweaks, and code-style changes may use the documented
-`skip-changelog` exemption with a reason in the PR description.
-
 ## Specs and roadmap
 
 Feature work is tracked in [`docs/specs/`](docs/specs/) with statuses
@@ -252,7 +288,9 @@ Feature work is tracked in [`docs/specs/`](docs/specs/) with statuses
 check it before writing a new spec. Milestone status lives in
 [`docs/roadmap.md`](docs/roadmap.md).
 
-## Repo conventions
+## Licensing, commits, and dependency updates
+
+These conventions cover contribution terms, history, and automated updates:
 
 - **Licensing.** MoneyBin is AGPL-3.0; your contributions are licensed under
   AGPL-3.0 by submission. No CLA, no DCO. See [`LICENSE`](LICENSE) and
@@ -264,7 +302,9 @@ check it before writing a new spec. Milestone status lives in
   PR's diff, and release preparation records them once per release. See
   [`changelog.d/README.md`](changelog.d/README.md).
 
-## What we don't do
+## What we don't accept in a pull request
+
+Keep unread AI output, bypassed hooks, and secrets out of your change:
 
 - **No pre-merge AI-generated test bodies you haven't read.** AI assistance is
   fine; landing code or tests you don't understand is not.
@@ -274,10 +314,10 @@ check it before writing a new spec. Milestone status lives in
 
 ## Getting help
 
+Open an issue if you're stuck on setup or scope. For background, read:
+
 - [`README.md`](README.md) — what MoneyBin is and what it does today.
 - [`AGENTS.md`](AGENTS.md) — project conventions, key abstractions, full rule
   index.
 - [`.claude/rules/`](.claude/rules/) — per-domain detail when a rule file is
   referenced above.
-
-Open an issue if you're stuck on setup or scope.
