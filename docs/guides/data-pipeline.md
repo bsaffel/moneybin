@@ -1,14 +1,24 @@
 <!-- Last reviewed: 2026-12-26 -->
 # Data Pipeline
 
-Every transaction you see in `core.fct_transactions` traces back to a specific source row in `raw.*`. The pipeline that gets it there is a layered medallion:
+This page shows how an imported transaction becomes a row in your reports. It also covers rebuilding that data with `refresh`, and tracing a row that is missing, duplicated, or wrong.
+
+Go straight to the part you need:
+
+- **Rebuild derived data:** [`refresh`](#refresh--the-canonical-command).
+- **Decide a possible duplicate:** [Read the review queue](#read-the-review-queue).
+- **Fix a symptom:** [What can go wrong](#what-can-go-wrong).
+- **Check an import:** [Sanity-check the pipeline](#sanity-check-the-pipeline).
+- **Write SQL or code against the database:** [Layer reference](#layer-reference) and [Rules for SQL and code that read the pipeline](#rules-for-sql-and-code-that-read-the-pipeline).
+
+You need MoneyBin installed and a profile; [Getting started](getting-started.md) covers both. Run commands from inside the checkout with the `uv run` prefix, as `uv run moneybin …`. Where this page writes bare `moneybin`, add it. The transcripts use synthetic data.
+
+Every transaction you see in `core.fct_transactions` traces back to a specific source row in `raw.*`. The pipeline that gets it there is a layered medallion, where each layer refines the one before it:
 
 - Python loaders write `raw`.
 - SQLMesh transforms `raw` into staging views and canonical tables.
 - Services maintain user state in a parallel `app.*` schema.
 - Curated `reports.*` views shape the result for display.
-
-Each layer section below names the writer, the models as they are spelled in the repo, and the surface a consumer reads them from.
 
 Three other pages cover the same pipeline at different depths:
 
@@ -36,7 +46,7 @@ flowchart LR
   consumers -. "read-only SQL<br/>declared columns masked" .-> prep
 ```
 
-The arrow direction is the rule. Data flows left to right through `raw → prep → core → reports`.
+Data flows left to right through `raw → prep → core → reports`, and the arrow direction is the rule. Your own edits go to `app`, which is joined into `core`.
 
 - **Analysis reads** come from `core` and `reports`.
 - **Inspection reads** of `raw` and `prep` go through the agent-safe SQL paths, `sql_query` and `moneybin sql query`. In those two schemas only the columns declared Critical are masked.
@@ -47,7 +57,9 @@ The arrow direction is the rule. Data flows left to right through `raw → prep 
 
 ## Layer reference
 
-The schemas correspond exactly to the directories under `src/moneybin/sqlmesh/models/` and the schema DDL files under `src/moneybin/sql/schema/`. Each layer has one owner and one job.
+Read `core` and `reports` for analysis. `raw` and `prep` feed them, and `app` holds your edits. Each layer has one owner and one job.
+
+Each layer section below names the writer, the models as they are spelled in the repo, and the surface a consumer reads them from. The schemas correspond exactly to the directories under `src/moneybin/sqlmesh/models/` and the schema DDL files under `src/moneybin/sql/schema/`.
 
 | Schema | Materialized | Owner (writes) | Consumers (reads) | Purpose |
 |---|---|---|---|---|
@@ -61,7 +73,7 @@ The schemas correspond exactly to the directories under `src/moneybin/sqlmesh/mo
 
 ### Source types and priority order
 
-Every row in `core.fct_transactions` carries a `source_type` recording which loader produced it. The full set:
+Every row in `core.fct_transactions` carries a `source_type` recording which loader produced it:
 
 | `source_type` | Loader / origin | Lands in (raw) |
 |---|---|---|
@@ -76,7 +88,9 @@ Every row in `core.fct_transactions` carries a `source_type` recording which loa
 | `pipe` | `import files` (pipe-delimited) | `raw.tabular_transactions` |
 | `ofx` | `import files` (OFX/QFX/QBO) | `raw.ofx_transactions` |
 
-When two sources both observed the same real-world transaction, [dedup](#what-dedup-actually-compares) matches them. The per-field merge in `prep.int_transactions__merged` then picks the highest-priority non-null value for each column. The default priority order (`MatchingSettings.source_priority` in `src/moneybin/config.py`) is:
+A PDF statement whose transactions MoneyBin can read also lands in `raw.tabular_transactions`, with `source_type='pdf'`. [What each PDF becomes](data-import.md#what-each-pdf-becomes) covers the other PDF outcomes.
+
+The per-field merge applies when two sources both observed the same real-world transaction and [dedup](#what-dedup-actually-compares) has matched them. The merge, in `prep.int_transactions__merged`, picks the highest-priority non-null value for each column. The default priority order (`MatchingSettings.source_priority` in `src/moneybin/config.py`) is:
 
 1. `manual` (you typed it; trust it)
 2. `gsheet`
@@ -133,9 +147,9 @@ SQLMesh owns `prep`. All of it is views, all recomputed on each transform. Two n
 The last two carry the dedup rules:
 
 - `prep.int_transactions__matched` assigns a `transaction_id` shared by all rows in a match group.
-- `prep.int_transactions__merged` takes each column from the highest-priority source. Two columns differ: the earliest `transaction_date` wins, and `is_pending = OR(...)` across sources.
+- `prep.int_transactions__merged` takes each column from the highest-priority source, except that the earliest `transaction_date` wins and `is_pending = OR(...)` across sources.
 
-**Consumers should never read `prep.*` directly.** The shape is unstable. The column comments aren't published to DuckDB's catalog by design, because it's an internal layer. If you find yourself wanting to read `prep`, you want `core` instead.
+**Consumers should never read `prep.*` directly.** The shape is unstable. The column comments aren't published to DuckDB's catalog by design, because it's an internal layer. If you find yourself wanting to read `prep`, you want `core` instead. The one exception is [inspection](#the-pipeline-at-a-glance), such as debugging an import.
 
 ### `core.*` — canonical, deduplicated, multi-source
 
@@ -229,7 +243,7 @@ One view per CLI/MCP report. Read-only by design; the privacy middleware enforce
 
 ### `meta.*` and `seeds.*`
 
-Three models carry provenance, freshness, and reference data:
+These models carry provenance, freshness, and the category taxonomy:
 
 - `meta.fct_transaction_provenance` — per-transaction lineage: which source rows merged into the golden record.
 - `meta.model_freshness` — per-model recency: when each model last ran, what it last consumed.
@@ -259,7 +273,7 @@ Trace a single transaction end to end, starting from a CSV row.
 2. **The loader writes `raw.tabular_transactions`** via `Database.ingest_dataframe()`.
     - Each row carries a content-hash `transaction_id`: the SHA-256 of `date|amount|description|source_account_key`, truncated to 16 hex and prefixed by source. See `.claude/rules/identifiers.md`.
     - A row also lands in `app.import_log` capturing the file hash, batch ID, and source path.
-3. **`refresh` runs automatically after the import** (unless you passed `--no-refresh`). The cascade is gsheet → match → investment_match → transform → categorize → identity → rates, in that order.
+3. **`refresh` runs automatically after the import** (unless you passed `--no-refresh`). The cascade is gsheet → match → investment_match → transform → categorize → identity → rates, in that order. [What each stage does](#what-each-stage-does) describes them.
 4. **`prep.stg_tabular__transactions`** projects the raw row into the canonical staging shape: casts types, trims strings, normalizes column names. Still one row per source row.
 5. **`prep.int_transactions__unioned`** unions OFX, tabular, manual, and Plaid staging views. The CSV row sits alongside any other source rows with their own source-specific `transaction_id`s.
 6. **The matcher writes `app.match_decisions`** for any new dedup candidates, such as the CSV row matched against an existing OFX row from the same statement. Decisions persist. On a future `refresh`, the matcher replays accepted decisions rather than re-running scoring.
@@ -275,12 +289,6 @@ Trace a single transaction end to end, starting from a CSV row.
     - `core.bridge_transfers`, for the `is_transfer` and `transfer_pair_id` flags
     - the curation aggregates `notes`, `tags`, and `splits`, as nested types
 10. **`reports.*` views shape it for display.** For example, `reports.cash_flow` pivots into period/category buckets, and `reports.net_worth` joins with `core.fct_balances_daily`.
-
-### Recover derived values
-
-Recover from a verified encrypted snapshot, then refresh its materializations. Derived values depend on retained `raw` evidence, authoritative `app` state, and compatible code and reference data. Arbitrary deletion of derived schemas or SQLMesh state is not a supported recovery procedure.
-
-Preserve the snapshot and its encryption key. A new provider sync may omit expired history, and Raw alone cannot reproduce user mappings, notes, or decisions.
 
 ## What dedup actually compares
 
@@ -324,7 +332,9 @@ A match may end mid-word, as a truncating source produces, only when a whole wor
 
 ### Read the review queue
 
-`transactions matches pending` shows both transactions of each match, one above the other. Compare the dates, accounts, amounts, and descriptions directly:
+`transactions matches pending` shows both transactions of each match, one above the other. Compare the dates, accounts, amounts, and descriptions directly.
+
+The queue holds duplicate and transfer matches together. The three shown here are transfers, which pair an outflow with an inflow; see [Transfers vs dedup](#transfers-vs-dedup). Add `--type dedup` to list duplicates only.
 
 ```console
 $ uv run moneybin transactions matches pending
@@ -353,9 +363,15 @@ What to notice:
 - **Several possible copies.** When one transaction has several, those matches are kept together. A `Possible copies of one transaction` row says how many there are.
 - **Unloaded transactions.** A pending match is left out while either of its transactions is not loaded, for example after `import revert`. It returns when you import the file again.
 
+To decide a match, run `moneybin transactions matches set <match-id> --status accepted`, or `--status rejected`. Accepting rebuilds the tables that read the decision. Rejecting a pending match changes nothing in `core.*`.
+
+`moneybin review --type matches --confirm <match_id>` records the same acceptance.
+
 ## Amendments and corrections
 
-Re-running a loader against changed source data converges, never duplicates. The invariant is that `raw.*` is the system of record:
+Re-running the Plaid loader against changed source data converges, never duplicates. A corrected tabular file is different: [revert the first import](#csv-re-imports) before importing it again, or both rows stay.
+
+The invariant is that `raw.*` is the system of record:
 
 - **To undo,** revert the import.
 - **To amend,** re-run the loader (Plaid) or revert-then-reimport (tabular).
@@ -366,7 +382,9 @@ When Plaid corrects an existing transaction, `/transactions/sync` returns it und
 
 ### Plaid pending charges that post
 
-A posted transaction arrives as a new row with its own `transaction_id`. Its `pending_transaction_id` names the pending row it replaces. Plaid lists the pending id under `removed_transactions` in the same update. Your category, notes, tags, and splits move to the posted transaction on the next `refresh`.
+The posted transaction replaces the pending one. Your category, notes, tags, and splits move to it on the next `refresh`.
+
+It arrives as a new row with its own `transaction_id`, and its `pending_transaction_id` names the pending row it replaces. Plaid lists the pending id under `removed_transactions` in the same update.
 
 ### Plaid removals
 
@@ -376,13 +394,17 @@ An undecided match that names a removed ID is retired in the same sync, with the
 
 ### CSV re-imports
 
-If you want a clean swap, remove the prior import first with `moneybin import revert <import-id>`. Re-importing a file with a *fixed* description, amount, or date produces a *new* `transaction_id`, so the corrected row lands alongside the original.
+Re-importing a file with a *fixed* description, amount, or date produces a *new* `transaction_id`, so the corrected row lands alongside the original. If you want a clean swap, remove the prior import first:
+
+1. Find the import's ID with `moneybin import history`.
+2. Run `moneybin import revert <import-id>`.
+3. Import the corrected file.
 
 The tabular loader upserts on that content-hash `transaction_id` (SHA-256 of `date|amount|description|source_account_key`, truncated and prefixed).
 
 ### Manual edits
 
-Manual entries live in `raw.manual_transactions` and have their own write paths. Correcting one is a normal `transactions` update.
+Correcting a manual entry is a normal `transactions` update. [Fix one row without reverting the batch](data-import.md#fix-one-row-without-reverting-the-batch) lists the commands and what they can change. Manual entries live in `raw.manual_transactions` and have their own write paths.
 
 ## Categorizations across refresh
 
@@ -390,7 +412,7 @@ Your category, tags, notes, and splits live in `app.transaction_*` keyed by `tra
 
 ### Unchanged source
 
-Re-running `refresh` against the same raw rows produces the same `transaction_id`s, because hashes are deterministic. All `app.*` curation joins back cleanly — nothing moves.
+Nothing moves: all `app.*` curation joins back cleanly. Re-running `refresh` against the same raw rows produces the same `transaction_id`s, because hashes are deterministic.
 
 ### Match-group change
 
@@ -404,7 +426,7 @@ Confirming or rejecting a pending match in `moneybin review` re-keys the affecte
 
 ### Source-row hash change
 
-Editing the underlying CSV (different date, amount, or description) produces a different content-hash. It's a different transaction entirely — see [CSV re-imports](#csv-re-imports).
+An edited row is a different transaction entirely, with a different `transaction_id` from the one your curation is keyed to. Editing the underlying CSV (different date, amount, or description) produces a different content-hash. See [CSV re-imports](#csv-re-imports).
 
 ## Transfers vs dedup
 
@@ -444,9 +466,21 @@ rates:            Rates: skipped (nothing examined)
 
 What to notice:
 
-- **Stage labels.** The six lines above the receipt are written to stderr as each stage starts.
+- **Stage labels.** The six lines above the receipt are written to stderr as each stage starts. `Applying reports` is the `transform` stage, and `investment_match` shows no label of its own here.
 - **Receipt.** Everything from `✓ Refresh complete` down is the receipt on stdout.
 - **No duration.** The receipt carries none. Stage timings are verbose-only, so `--verbose` is where a slow run gets attributed.
+
+### What each stage does
+
+| Stage | What it does |
+|---|---|
+| `gsheet` | Pulls connected Google Sheets |
+| `match` | Finds duplicate and transfer matches between transactions |
+| `investment_match` | Matches investment events, which the transforms then read; see [Investments](investments.md) |
+| `transform` | Rebuilds the derived tables and views with SQLMesh |
+| `categorize` | Applies categorization to transactions |
+| `identity` | Resolves account and merchant identities |
+| `rates` | Gathers the exchange rates your transactions, balances, and holdings imply |
 
 ### Run selected steps
 
@@ -499,7 +533,7 @@ For more detail, run `moneybin logs cli --follow` in a second terminal. Or drive
 
 ### What `refresh_run` returns
 
-The CLI's `--output json` path and MCP `refresh_run` share one payload. The response envelope follows the standard shape ([`mcp-server.md`](mcp-server.md)):
+Read this section if a script or AI client consumes the JSON result. The CLI's `--output json` path and MCP `refresh_run` share one payload. The response envelope follows the standard shape ([`mcp-server.md`](mcp-server.md)). In the table, `recovery_actions` are follow-up calls the client can run, and "doctor" is `moneybin system doctor`:
 
 | Outcome | `data.applied` | Surface contract |
 |---|---|---|
@@ -514,7 +548,7 @@ The CLI's `--output json` path and MCP `refresh_run` share one payload. The resp
 
 #### Which failures set an error
 
-Only a SQLMesh apply error populates `data.error`.
+Only a SQLMesh apply error populates `data.error`, and it makes the CLI exit non-zero.
 
 - **Cash matching, categorization, identity, and rates** are best-effort. Their failures do not populate `data.error` or make the CLI exit non-zero. They are surfaced in the response payload and as CLI warnings.
 - **An investment-planning failure** also causes a non-zero CLI exit when it blocks a requested transform. Its error stays in `data.stages`.
@@ -547,6 +581,8 @@ The same data is reachable from three surfaces, with the same shape.
 moneybin db shell                        # interactive DuckDB shell against the encrypted file
 moneybin db query "SELECT * FROM core.fct_transactions WHERE category = 'Groceries' LIMIT 20"
 ```
+
+`db shell` and `db query` show account numbers and sensitive fields unmasked. For privacy-safe reads, use `moneybin sql query`; [Choose a query path](sql-access.md#choose-a-query-path) compares them.
 
 Read from `core.*` and `reports.*`. The full column reference is in [`docs/reference/data-model.md`](../reference/data-model.md). For external clients (DBeaver, Datasette, `duckdb` CLI, Python or R notebooks), `moneybin db key show` prints the encryption key. [`docs/guides/sql-access.md`](sql-access.md) covers opening the encrypted DuckDB file from them.
 
@@ -582,11 +618,13 @@ Run `moneybin refresh`. The import probably ran with `--no-refresh`.
 
 ### A row appears twice in `core.fct_transactions`
 
-Two sources contributed without being matched.
+Find the pending match and accept it. Two sources contributed without being matched.
 
 1. Run `moneybin transactions matches pending` to list the candidates.
-2. Accept them with `moneybin review --type matches --confirm <match_id>` (or `--confirm-all`).
+2. Accept the duplicate with `moneybin transactions matches set <match-id> --status accepted`.
 3. Run `moneybin refresh`.
+
+`moneybin review --type matches --confirm <match_id>` also accepts one match. `--confirm-all` in its place accepts pending matches in bulk, transfers included, so read the full queue first.
 
 The bare `moneybin review --type matches` reports the count. `moneybin review --interactive --type matches` walks the pending matches in a terminal, showing source evidence before each decision.
 
@@ -602,9 +640,9 @@ Run `moneybin system doctor` for integrity checks. Look at `meta.fct_transaction
 
 ### Numbers look out of date after an update
 
-To rebuild by hand, run `moneybin refresh`.
+After an update, the first command, or the first start of an AI app's MCP server, applies pending migrations. It also rebuilds the calculated tables if their definitions changed. Both are skipped under `no_auto_upgrade`, the [gate for controlling upgrades yourself](../reference/system-overview.md#migration-runner).
 
-The first command, or the first start of an AI app's MCP server, applies pending migrations. It also rebuilds the calculated tables if their definitions changed. Both are skipped under `no_auto_upgrade`.
+To rebuild by hand, run `moneybin refresh`.
 
 If a migration failed, `moneybin db migrate status` names it and `moneybin db migrate apply` tries it again.
 
@@ -614,16 +652,27 @@ Rules apply on `categorize run` (part of `refresh`). Edit the rule, then run `mo
 
 ### A categorization came back wrong after a `refresh`
 
-Per-row user categorizations (`app.transaction_categories` with `categorized_by = 'user'`) win over rules and AI. If a rule is overriding a user categorization, the rule has a bug — file it.
+Per-row user categorizations (`app.transaction_categories` with `categorized_by = 'user'`) win over rules and AI. If a rule is overriding a user categorization, the rule has a bug — [file it](https://github.com/bsaffel/moneybin/issues).
 
-## What consumers must not do
+`moneybin transactions categorize commit` cannot replace a category that you or a rule set, because its writes rank lowest. [Source precedence](categorization.md#source-precedence) lists the full order.
 
-The codebase enforces these invariants. Treat them as the contract:
+### Recover derived values
+
+Recover from a verified encrypted snapshot, then refresh its materializations. A refresh alone is not enough when its inputs are gone. Derived values depend on retained `raw` evidence, authoritative `app` state, and compatible code and reference data.
+
+Arbitrary deletion of derived schemas or SQLMesh state is not a supported recovery procedure. Preserve the snapshot and its encryption key. A new provider sync may omit expired history, and Raw alone cannot reproduce user mappings, notes, or decisions.
+
+[Backup and restore](database-security.md#backup-and-restore) has the commands for making, restoring, and testing a snapshot.
+
+## Rules for SQL and code that read the pipeline
+
+Read `core.*` and `reports.*`, and never write to `core.*` or build on `prep.*`. The codebase enforces these invariants. Treat them as the contract. The rules on `TableRef`, placeholders, and money types are for contributors writing code.
 
 - **Don't write to `core.*`.** It's derived. Every shape you see there traces back to a model in `src/moneybin/sqlmesh/models/core/` or a join into `app.*`.
+    - `sql_query` rejects every write.
     - The MCP privacy middleware rejects `INSERT`/`UPDATE`/`DELETE` outside `app.*` and `raw.*`.
     - The CLI doesn't expose any direct-write paths into `core`.
-- **Don't read from `prep.*`.** It is an internal layer whose shape is unstable across releases. Read `core.*` instead: every column you'd want from `prep` is there or surfaced via the dimension joins.
+- **Don't read from `prep.*`,** except to inspect an import. It is an internal layer whose shape is unstable across releases. Read `core.*` instead: every column you'd want from `prep` is there or surfaced via the dimension joins.
 - **Use module-level `TableRef` constants in code, not hardcoded names.** Import `FCT_TRANSACTIONS` from `moneybin.tables` rather than spelling `"core.fct_transactions"`. The `moneybin://schema` MCP resource is derived from `INTERFACE_TABLES`, so what you can query via SQL is exactly what the agent sees.
 - **Parameterize SQL with `?` placeholders** for any user-supplied value. Identifier interpolation (when needed) goes through `TableRef`, an allowlist, or `sqlglot.exp.to_identifier(...)` — never bare f-strings. See `.claude/rules/security.md`.
 - **Money is `DECIMAL(18,2)`, never `FLOAT`.** Quantities and prices are `DECIMAL(18,8)`. See `.claude/rules/database.md` for the type table.
@@ -677,7 +726,7 @@ What to notice:
 
 ### Trace contributing sources
 
-To see which sources merged into each row and how many contributed, join through `meta.fct_transaction_provenance`:
+To see which sources merged into each row and how many contributed, join through `meta.fct_transaction_provenance`. Run the query with `moneybin db query` or `moneybin db shell`, because `sql_query` and `moneybin sql query` refuse `meta`:
 
 ```sql
 SELECT
@@ -754,6 +803,8 @@ so their balances are carried forward — import a recent statement, sync, or re
 ```
 
 ## Where to go from here
+
+After your next import, run `moneybin system doctor` to check that the invariants hold. Then read further:
 
 - [Data model reference](../reference/data-model.md) — column-level schema for `raw`, `core`, and `app`.
 - [Categorization guide](categorization.md) — how `app.transaction_categories` gets populated and how rules layer in.

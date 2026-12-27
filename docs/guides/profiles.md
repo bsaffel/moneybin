@@ -26,7 +26,7 @@ flowchart LR
 
 What lives inside a profile:
 
-- **Database.** `<base>/profiles/<name>/moneybin.duckdb`, AES-256-GCM encrypted at rest. Holds every `raw`, `prep`, `core`, `reports`, and `app.*` table. Created with file mode `0600`.
+- **Database.** `<base>/profiles/<name>/moneybin.duckdb`, AES-256-GCM encrypted at rest. Holds every `raw`, `prep`, `core`, `reports`, and `app.*` table (see the [data model](../reference/data-model.md)). Created with file mode `0600`.
 - **Encryption key.** Profiles never share keys. The key takes one of two forms:
     - **Auto-key mode (default):** a per-profile keychain entry under service name `moneybin-<name>`.
     - **Passphrase mode:** a per-profile passphrase you type to unlock.
@@ -75,7 +75,7 @@ The command does the following:
 - Optionally creates the [import inbox](#import-inbox).
 - Makes the new profile the active one, so the next command runs against it. When another profile was active, the receipt ends with a `›` line naming the `profile switch` command back to it.
 
-If any step fails while creating a brand-new profile, the directory `profile create` made is rolled back. You can then retry without hitting a "profile already exists" error, and the active profile is left where it was. A directory it did not make is never rolled back, since it may already hold a database. See "Name collisions" below.
+If any step fails while creating a brand-new profile, the directory `profile create` made is rolled back. You can then retry without hitting a "profile already exists" error, and the active profile is left where it was. A directory it did not make is never rolled back, since it may already hold a database. See [Name collisions](#name-collisions).
 
 #### Import inbox
 
@@ -140,18 +140,18 @@ Switching to a profile whose database is missing or corrupt does not surface tha
 
 ### `moneybin profile show [<name>]`
 
-Prints the resolved settings for a profile (defaults to the active one). Fields: name, active flag, profile directory, database path, database-exists flag, and the parsed `config.yaml`. `--output json` returns the same data as a `ResponseEnvelope` for scripting.
+Prints the resolved settings for a profile (defaults to the active one). Fields: name, active flag, profile directory, database path, database-exists flag, and the parsed `config.yaml`. `--output json` returns the same data as a `ResponseEnvelope`, the JSON envelope, for scripting.
 
 ### `moneybin profile set <section>.<field> <value>`
 
-Writes a value into the profile-level `config.yaml`, which settings read on every command. Targets the active profile unless `--profile/-p` overrides it.
+Writes a value into the profile-level `config.yaml`, which settings read on every command. Targets the active profile unless `--profile/-p` overrides it. This command accepts that flag after the subcommand, as the second example shows.
 
 ```bash
 moneybin profile set logging.level DEBUG
 moneybin profile set logging.log_to_file false --profile business
 ```
 
-Keys are two-level dotted (`logging.level`, `logging.log_to_file`, `database.encryption_key_mode`) and must name a setting in the [configuration reference](../reference/configuration.md), which lists every variable with its type and default. Three writes are refused:
+Keys are two-level dotted (`logging.level`, `logging.log_to_file`, `database.encryption_key_mode`) and must name a setting in the [configuration reference](../reference/configuration.md), which lists every variable with its type and default. `profile set` refuses:
 
 - **An unknown key.** The refusal lists the valid fields in that section.
 - **A value the setting rejects.** It is refused before the file changes.
@@ -167,11 +167,11 @@ What it removes:
 
 - **Files.** The entire `<base>/profiles/<name>/` tree, including `logs/`, `backups/`, `temp/`, the `config.yaml`, and the encrypted database file.
 - **Database keychain entries.** `DATABASE__ENCRYPTION_KEY` and `DATABASE__PASSPHRASE_SALT` under service `moneybin-<name>`. Missing entries are harmless. Sibling profiles' keychain entries are never touched.
-- **Sync auth tokens.** Cleared through `SecretStore`, before the directory is removed.
+- **Sync auth tokens.** Cleared from the OS keychain through `SecretStore`, before the directory is removed.
 
 The order is sync tokens, then the directory's contents, then the database keychain entries, then the empty directory. Those keychain entries include the only copy of the encryption key.
 
-Back up and record the key before you delete. The commands below do both, then delete:
+Back up and record the key before you delete. The commands below do both, then delete. To test the backup, [restore it into a scratch profile](database-security.md#restore-verification-without-clobbering-live-data) before you run the last command.
 
 > [!WARNING]
 > **There is no undelete.** No grace period, no trash directory, no re-typing of the profile name beyond the single confirm prompt. **Before deleting any profile you care about, run `db backup -o <path-outside-profile>`**. Pick a location the delete won't sweep. Save the key (`db key show`) somewhere safe. Restoring the `.duckdb` file alone is not enough — you must also have an off-profile copy of the key.
@@ -197,13 +197,13 @@ The sync tokens' existing keychain service is keyed by the profile's internal `p
 
 #### If you deleted in error
 
-Before doing anything else, check `~/.Trash` on macOS or your filesystem snapshot tool (Time Machine, ZFS / Btrfs snapshots, restic, Borg). The OS keychain entry is gone the moment delete finishes, so a recovered `.duckdb` file also needs your off-profile copy of the key.
+MoneyBin cannot undo a delete. Recovery needs a copy of the database file and its key. Before doing anything else, check `~/.Trash` on macOS or your filesystem snapshot tool (Time Machine, ZFS / Btrfs snapshots, restic, Borg). The OS keychain entry is gone the moment delete finishes, so a recovered `.duckdb` file also needs your off-profile copy of the key.
 
 ## Selecting a profile per command
 
 Three ways to pick the profile a command runs against, in precedence order:
 
-1. **`--profile <name>` / `-p <name>` flag** — top-level flag, wins over everything (including an exported `MONEYBIN_PROFILE`). Use for one-off invocations against a non-active profile without changing the saved default or your shell environment.
+1. **`--profile <name>` / `-p <name>` flag** — top-level flag, so it goes before the subcommand. Wins over everything (including an exported `MONEYBIN_PROFILE`). Use for one-off invocations against a non-active profile without changing the saved default or your shell environment.
 2. **`MONEYBIN_PROFILE` env var** — shell-session-scoped override. Wins over the saved default, loses to the flag.
 3. **Saved active profile** — the value persisted by `profile switch` or `profile create` (or set by the first-run wizard or `moneybin demo`) in `<base>/config.yaml`.
 
@@ -228,7 +228,12 @@ Two profiles, separate files, separate keys. Switch for routine work; use `--pro
 
 ### Production and test / scratch
 
-Keep a scratch profile distinct from your real data. Restore a backup into it, validate, then delete it. The last command deletes `scratch` permanently and skips the prompt:
+Keep a scratch profile distinct from your real data. Restore a backup into it, validate, then delete it.
+
+Two things to do around the commands below:
+
+- **Before the first command,** supply the source profile's key. A snapshot opens only with the key it was made under; [restore verification](database-security.md#restore-verification-without-clobbering-live-data) shows how to set it.
+- **Before the last command,** run `moneybin profile switch personal`. `profile create` made `scratch` the active profile, and `profile delete` refuses the active one.
 
 ```bash
 moneybin profile create scratch
@@ -241,6 +246,8 @@ moneybin profile delete scratch -y
 
 A simple loop snapshots each profile to a central directory. See [`database-security.md`](database-security.md#backup-automation) for the cron + retention pattern.
 
+The loop needs `jq` and write access to `/backups`. Save each profile's key separately, because a backup cannot be opened without it.
+
 ```bash
 DEST="/backups/$(date +%F)"
 mkdir -p "$DEST"
@@ -249,9 +256,27 @@ for p in $(moneybin profile list --output json | jq -r '.data[].name'); do
 done
 ```
 
-## Profile and MCP
+## Rename or copy a profile
 
-The MCP server is bound to **one profile per process**. `moneybin mcp serve` resolves the profile once at startup (flag → env → saved default). It unlocks that profile's database and keeps the connection for the session lifetime.
+To rename or copy a profile, back it up and restore it into a new one. There is no `profile copy`, `profile rename`, or clone command; backup and restore is the supported migration path.
+
+The encrypted snapshot is re-encrypted under the new profile's key on restore. The `app.audit_log` and `app.metrics` rows ride along inside the database file unchanged. Before the first command, read [restore verification](database-security.md#restore-verification-without-clobbering-live-data) for how to supply the source profile's key and check the result.
+
+> [!WARNING]
+> The last command deletes the source profile permanently and skips the prompt. Run it only after you've verified the target.
+
+```bash
+moneybin --profile source db backup
+moneybin profile create target
+moneybin --profile target db restore \
+  --from ~/.moneybin/profiles/source/backups/moneybin_<timestamp>.duckdb
+moneybin profile switch target
+moneybin profile delete source -y   # only after you've verified target
+```
+
+## Use a profile with an AI client
+
+Point each AI client config entry at one profile. The MCP server is bound to **one profile per process**. `moneybin mcp serve` resolves the profile once at startup (flag → env → saved default). It unlocks that profile's database and keeps the connection for the session lifetime.
 
 - **Switching profiles between sessions:** supported. Restart the server with `--profile <name>` or after `profile switch`.
 - **Switching profiles mid-session is not supported.** The DuckDB connection is bound to one profile's key. End the session, then restart with `--profile <name>`.
@@ -268,17 +293,21 @@ A profile's encrypted DuckDB file is portable across machines; the OS keychain e
 
 Copy the database file, then transfer the key out of band:
 
-1. Copy `<base>/profiles/<name>/moneybin.duckdb` (and any backups you want to keep) to the second machine.
-2. On the source, run `moneybin db key show`.
+1. Copy `<base>/profiles/<name>/moneybin.duckdb` (and any backups you want to keep) to the same path under the second machine's `<base>`.
+2. On the source, run `moneybin --profile <name> db key show`.
 3. On the target, supply the key in one of two ways:
     - Run `db init` with `MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY=<hex>` set. This re-persists the key into the local keychain.
     - Keep the env var set for every invocation.
 
-See [`database-security.md`](database-security.md) "Multi-machine sync" for the full walkthrough.
+`DEFAULT` in the variable stands for the profile name: for `alice-work`, write `ALICE_WORK`. Pass `--profile <name>` on the target so each command opens the copied profile.
+
+The copied directory has no `config.yaml`, so it is not registered on the target. With the key supplied, `profile create <name>` [adopts it](#name-collisions) and leaves the database untouched.
+
+See [Multi-machine sync](database-security.md#multi-machine-sync) for the full walkthrough.
 
 ### Sync from two machines under the same profile name
 
-Syncing to moneybin-sync from two machines is supported. moneybin-sync treats the upload identity as the authenticated user. The profile name on each machine is a local label, not part of the remote identity.
+Syncing to moneybin-sync, the [bank-connection service](data-import.md#live-banking-sync-plaid), from two machines is supported. moneybin-sync treats the upload identity as the authenticated user. The profile name on each machine is a local label, not part of the remote identity.
 
 Sync cursor state is tracked per local profile in `app.*` tables. Two machines syncing the same logical user each maintain their own cursors and last-sync timestamps. Conflicts at the row level are resolved server-side per the sync contract.
 
@@ -286,22 +315,37 @@ Sync cursor state is tracked per local profile in `app.*` tables. Two machines s
 
 **Shared live access to one file from two machines is NOT supported.** DuckDB is single-writer. A `.duckdb` file on NFS, SMB, Dropbox, iCloud, or any sync-on-save folder is a corruption hazard the moment a second process opens it. Active-passive (snapshot, copy, restore on the other end) is fine; concurrent open is not.
 
+## How profile commands affect the key
+
+Creating a profile stores its key, deleting it clears the key, and switching leaves keys alone. Every profile has its own key, stored under its own keychain service name:
+
+- `profile create` generates a fresh key (auto-key mode) or derives one from your passphrase (passphrase mode) and stores it under `moneybin-<name>`.
+- `profile switch` does not touch keys — the next command that opens the database re-attaches with the new profile's key.
+- `profile delete` clears the keychain entries along with the profile; [the delete section](#moneybin-profile-delete-name) gives the order and the retry path.
+
+See [`database-security.md`](database-security.md) for the full key lifecycle, passphrase mode, headless deployments, key rotation, and cross-machine transfer.
+
 ## Headless and no-keychain operation
 
-Auto-key mode (the default) requires a working OS keyring backend. Where there is none, supply the key through an environment variable. This applies to Docker containers, headless Linux servers without GNOME Keyring or KWallet running, CI runners, and NAS appliances.
+MoneyBin runs without an OS keyring when you supply the key through an environment variable. Auto-key mode (the default) otherwise requires a working OS keyring backend. The environment variable is the route for Docker containers, headless Linux servers without GNOME Keyring or KWallet running, CI runners, and NAS appliances.
 
 The variable is `MONEYBIN_PROFILE__<PROFILE>__DATABASE__ENCRYPTION_KEY`, with the normalized profile name uppercased and hyphens replaced by underscores. Examples here use `DEFAULT`; replace it with the profile being opened. The old global variable is refused for named profiles.
 
 ### Set up a headless host
 
+Create the profile on a machine with a keyring, then move the database and key to the headless host:
+
 1. On a machine that *does* have a keyring, run `moneybin profile create <name>`.
 2. On the same machine, capture the key: `moneybin --profile <name> db key show`.
-3. Copy `<base>/profiles/<name>/moneybin.duckdb` to the headless target.
+3. Copy `<base>/profiles/<name>/moneybin.duckdb` to the same path under the headless target's `<base>`.
 4. On the target, export `MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY=<hex>` before invoking moneybin. Every command — CLI, `mcp serve`, cron jobs — needs the env var set in its environment.
+5. Run `moneybin --profile <name> db info` to confirm the database opens.
+
+[Select the profile](#selecting-a-profile-per-command) with `--profile <name>` or `MONEYBIN_PROFILE` until it is the active one. To register the copied directory and make it active, [adopt it](#name-collisions) with `profile create <name>`.
 
 If the headless target *does* have a keyring (unusual but possible), run `db init` with the env var set. It persists the key into the keyring, and you can stop exporting the env var afterwards.
 
-See [`database-security.md`](database-security.md) "Headless and cron deployments" for Docker, systemd, and cron patterns.
+See [Headless and cron deployments](database-security.md#headless-and-cron-deployments) for Docker, systemd, and cron patterns.
 
 ### What fails without a keyring
 
@@ -313,9 +357,9 @@ See [`database-security.md`](database-security.md) "Headless and cron deployment
 
 ### Passphrase mode on a headless host
 
-Passphrase mode sidesteps the auto-key trap: the passphrase is the input, and the derived key is held in memory for the command's lifetime. Today, enable it with `db init --passphrase` on a freshly created profile; `profile create --passphrase` has not landed yet.
+Passphrase mode sidesteps the auto-key trap, where a random key has no keyring to persist in. The passphrase is the input, and the derived key is held in memory for the command's lifetime. Today, enable it with `db init --passphrase` on a freshly created profile; `profile create --passphrase` has not landed yet.
 
-An env-var fallback is still available via `MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY` after `db unlock`. `db init` records the mode it used as `database.encryption_key_mode` in the profile's `config.yaml`, which is where `profile show` and `db info` read it.
+An env-var fallback is still available via `MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY` after `db unlock`, which [prompts for the passphrase and re-derives the key](database-security.md#passphrase-mode). `db init` records the mode it used as `database.encryption_key_mode` in the profile's `config.yaml`, which is where `profile show` and `db info` read it.
 
 ### Sync login needs a keychain
 
@@ -334,6 +378,8 @@ Each user runs MoneyBin under their own account. `<base>` resolves to `~/.moneyb
 
 ### Shared profile tree
 
+A shared tree puts every authorized user's MoneyBin home in one directory, instead of one per account. `profile create` still sets each profile directory to the owner-only mode under [File permissions](#file-permissions).
+
 1. Set `MONEYBIN_HOME=/var/lib/moneybin` (or similar) in every user's environment.
 2. Use passphrase mode, or supply the key via `MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY`. The key can come from a root-owned `/etc/moneybin/env` that each authorized user can source, for example.
 3. Lock down `/var/lib/moneybin` with Unix permissions so only group members read or write. Typically: `chown root:moneybin /var/lib/moneybin && chmod 2770 /var/lib/moneybin`.
@@ -342,13 +388,13 @@ Each user runs MoneyBin under their own account. `<base>` resolves to `~/.moneyb
 
 ### File permissions
 
-MoneyBin restricts what it creates to the owning user:
+MoneyBin sets these permissions:
 
 - **DuckDB file:** `0600`, set when it's created or copied (backup, restore, key rotate).
 - **Per-day log files:** `0600`.
 - **Profile directory:** `0700`, set by `profile create`.
     - For a fresh profile, it forces a `0o077` umask around `mkdir`.
-    - For an adopted directory (one it didn't create — see "Name collisions" above), it explicitly runs `chmod` to `0700` before writing into it.
+    - For an adopted directory (one it didn't create — see [Name collisions](#name-collisions)), it explicitly runs `chmod` to `0700` before writing into it.
 - **Inbox layout** (when `--init-inbox` is used): `0700` directories and `0600` files, set explicitly.
 
 A profile directory made by an older MoneyBin version, or by hand outside `profile create`, may still carry your umask's default (often `0755`). If so, tighten it by hand:
@@ -357,19 +403,9 @@ A profile directory made by an older MoneyBin version, or by hand outside `profi
 chmod 700 ~/.moneybin/profiles/<name>
 ```
 
-## Profile and encryption key
+## Separate sync sign-in per profile
 
-Every profile has its own key, stored under its own keychain service name. The key relationship is mechanical:
-
-- `profile create` generates a fresh key (auto-key mode) or derives one from your passphrase (passphrase mode) and stores it under `moneybin-<name>`.
-- `profile switch` does not touch keys — the next command that opens the database re-attaches with the new profile's key.
-- `profile delete` clears the keychain entries along with the profile; [the delete section](#moneybin-profile-delete-name) gives the order and the retry path.
-
-See [`database-security.md`](database-security.md) for the full key lifecycle, passphrase mode, headless deployments, key rotation, and cross-machine transfer.
-
-## Profile and sync
-
-Each profile owns its own sync identity:
+Sign in to sync once per profile, because each profile owns its own sync identity:
 
 - its own `sync.server_url`, saved to that profile's `config.yaml` by `moneybin sync login --server <url>`;
 - its own server credentials;
@@ -377,23 +413,7 @@ Each profile owns its own sync identity:
 
 Switching profiles switches the sync identity entirely. A `moneybin sync pull` after `profile switch` talks to whatever server and credentials the new profile has configured, with no leak from the previous profile.
 
-## Migration between profiles
-
-There is no `profile copy`, `profile rename`, or clone command. The supported migration path is backup and restore. The encrypted snapshot is re-encrypted under the new profile's key on restore. The `app.audit_log` and `app.metrics` rows ride along inside the database file unchanged.
-
-> [!WARNING]
-> The last command deletes the source profile permanently and skips the prompt. Run it only after you've verified the target.
-
-```bash
-moneybin --profile source db backup
-moneybin profile create target
-moneybin --profile target db restore \
-  --from ~/.moneybin/profiles/source/backups/moneybin_<timestamp>.duckdb
-moneybin profile switch target
-moneybin profile delete source -y   # only after you've verified target
-```
-
 ## Next steps
 
 - [Database and security](database-security.md): the key lifecycle, backup, restore, and key rotation.
-- [Configuration reference](../reference/configuration.md): every setting `profile set` accepts, with its type and default.
+- [Configuration reference](../reference/configuration.md): every variable, with its type and default.

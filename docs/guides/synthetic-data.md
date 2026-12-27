@@ -5,7 +5,7 @@ Build a multi-year transaction history from a declared persona, in its own profi
 
 ## Choose a persona
 
-Pick the persona closest to the finances you want to see:
+Pick the persona closest to the finances you want to see. For each one's accounts, years, and income, see [Persona defaults and behaviors](#persona-defaults-and-behaviors).
 
 | If you... | Pick | Why |
 |---|---|---|
@@ -21,15 +21,21 @@ If your real finances are closest to `family`, generate `family`. It also covers
 | `family` | 4 | 11 | 3 |
 | `basic` | 2 | 5 | 1 |
 
-Those counts are the entries declared in `src/moneybin/synthetic/data/personas/family.yaml` and `basic.yaml`. The [persona reference](#persona-reference) describes all four.
+Those counts are the entries declared in `src/moneybin/synthetic/data/personas/family.yaml` and `basic.yaml`.
 
 ## Quick start
 
-These steps build the `family` persona in the profile `bob` and read its reports.
+These steps build the `family` persona in the profile `bob` and read its reports. They need `moneybin` [installed](getting-started.md#1-install-from-source). A [profile](profiles.md) is an isolated database with its own encryption key.
 
 ### 1. Create the target profile
 
-`synthetic generate` does not create the profile. Against a missing profile the command exits 1 without writing anything and names the command that would:
+Create `bob` before generating, because `synthetic generate` does not create the profile. `--no-init-inbox` skips the import inbox:
+
+```bash
+moneybin profile create bob --no-init-inbox
+```
+
+This transcript shows the error first, then the fix. Against a missing profile, `synthetic generate` exits 1 without writing anything and names the command that would:
 
 ```console
 $ moneybin synthetic generate --persona family --seed 42
@@ -45,9 +51,11 @@ Reporting timezone: UTC
 
 `profile create` makes `bob` the active profile. `synthetic generate` writes into the profile its persona names (or `--profile`), not the active one. It leaves the active profile as it found it.
 
+Other commands without `--profile` now run against `bob`, unless `MONEYBIN_PROFILE` is set. To return to the profile you used before, run `moneybin profile switch <name>`; see [Profiles](profiles.md#moneybin-profile-switch-name).
+
 ### 2. Generate the data
 
-The command writes raw rows, then runs SQLMesh to build core and reports:
+The command writes raw rows, then runs SQLMesh to build core (the canonical tables) and reports. The [data pipeline guide](data-pipeline.md) describes each layer:
 
 ```console
 $ moneybin synthetic generate --persona family --seed 42
@@ -68,7 +76,7 @@ Transforms:          Completed
 
 *One warning trimmed; see [About these transcripts](#about-these-transcripts).*
 
-The receipt names the profile, persona, chosen seed, date range, writer-confirmed counts, transfer pairs, and transform outcome. Progress is transient on a capable terminal; the receipt is the durable result to capture.
+The receipt names the profile, persona, chosen seed, date range, writer-confirmed counts, transfer pairs, and transform outcome. Ground-truth labels are the known-correct answers used to [score the categorizer](#score-the-categorizer). Progress is transient on a capable terminal; the receipt is the durable result to capture.
 
 ### 3. Read the reports
 
@@ -92,7 +100,7 @@ $ moneybin --profile bob reports net-worth-accounts
 
 *Next-step hints trimmed; see [About these transcripts](#about-these-transcripts).*
 
-`account_balance_home` is `-` because the profile has no home currency yet.
+`account_balance_home` is `-` because the profile has no home currency yet. These steps do not need one; [Multi-currency](multi-currency.md#choose-a-home-currency) shows how to set it.
 
 These are the same commands that run against real data; the only difference is the data underneath:
 
@@ -103,12 +111,15 @@ moneybin --profile bob reports spending-trend
 ```
 
 - **`reports net-worth-accounts`** shows each generated account's latest balance.
-- **`reports cash-flow`** rolls up monthly inflow, outflow, and net, grouped by account, category, or both.
+- **`reports cash-flow`** rolls up monthly inflow, outflow, and net, grouped by account, category, or both. Transactions ship uncategorized, so `--by category` shows only `Uncategorized` until you [commit categories](#score-the-categorizer).
 - **`reports recurring-subscriptions`** lists the detected recurring stream (rent, utilities, subscriptions, statement payments).
+- **`reports spending-trend`** compares outflow by category and month; see [Reports](reports.md#spending).
 
 ### 4. Check the provenance
 
-Every generated row carries its provenance. Direct database queries begin with a privacy warning:
+Every generated row carries its provenance. This query reads the CSV-routed rows. OFX-routed rows are marked by the `source_file` prefix instead; see [Where output lands](#where-output-lands).
+
+Direct database queries begin with a privacy warning:
 
 ```console
 $ moneybin --profile bob db query "SELECT DISTINCT source_origin FROM raw.tabular_transactions"
@@ -134,43 +145,11 @@ $ moneybin --profile bob db query "SELECT COUNT(*) AS ground_truth_rows FROM syn
 +-------------------+
 ```
 
-*Notices trimmed from both blocks; see [About these transcripts](#about-these-transcripts).*
-
-### Write raw rows only
-
-To stop after the raw write, pass `--skip-transform`. `basic` is the smaller build:
-
-```console
-$ moneybin synthetic generate --persona basic --seed 42 --skip-transform
-Generating synthetic data
-Saving generated data
-Generation complete
-Profile:             alice
-Persona:             basic
-Seed:                42
-History:             2023-01-01 through 2025-12-31
-Accounts saved:      2
-Transactions saved:  995
-Ground-truth labels: 995
-Transfer pairs:      36
-Transforms:          Skipped by request
-```
-
-Raw-only generation succeeds but leaves reports unmaterialized. Omit `--skip-transform` when you need reports; the family receipt above is from a full transform.
-
-### Start over
-
-To start over with a different seed or year count:
-
-```bash
-moneybin synthetic reset --persona family --seed 7 --years 5 --yes
-```
-
-[Reset](#reset) describes what it deletes and what it refuses.
+*Initialization trace trimmed from both blocks, and the repeated privacy notice from the second; see [About these transcripts](#about-these-transcripts).*
 
 ## Profile isolation
 
-The generator is safe to run on a laptop that already has real data on it, because each persona generates into its **own profile**. Your real profile is never touched.
+The generator is safe to run on a laptop that already has real data on it, because each persona generates into its **own profile**.
 
 A profile means its own encrypted DuckDB file, its own keychain entry, its own backups directory, and its own logs. The default mappings are:
 
@@ -181,7 +160,7 @@ A profile means its own encrypted DuckDB file, its own keychain entry, its own b
 | `freelancer` | `charlie` |
 | `international` | `eve` |
 
-If `alice`/`bob`/`charlie`/`eve` collide with profiles you already use, pass `--profile <name>` to route the generator into a different name.
+If `alice`/`bob`/`charlie`/`eve` collide with profiles you already use, pass `--profile <name>` to route the generator into a different name. Your real profile is never touched.
 
 Each mapping is declared twice and the two agree:
 
@@ -190,7 +169,7 @@ Each mapping is declared twice and the two agree:
 
 ### Remove synthetic data
 
-To reseed the *same* profile with a different seed or year count, use [`synthetic reset`](#reset) instead. To completely remove synthetic data when you're done, delete the profile.
+To completely remove synthetic data when you're done, delete the profile. `profile delete` refuses the active profile, so [switch away](profiles.md#moneybin-profile-switch-name) first.
 
 > [!WARNING]
 > `profile delete` removes the DuckDB file, the encryption key in the keychain, the backups directory, and the config entry. It leaves no synthetic data on disk. Without `--yes`/`-y` it confirms first.
@@ -200,6 +179,8 @@ $ moneybin profile delete alice --yes
 Profile deleted
 Profile: alice
 ```
+
+To reseed the *same* profile with a different seed or year count without deleting it, use [`synthetic reset`](#reset) instead.
 
 ## What it generates
 
@@ -218,7 +199,7 @@ Per persona you get multiple accounts: checking, savings, and credit-card.
 
 ### Merchants and categories
 
-Transactions carry **categorized merchants in the input, NOT pre-applied categories**. Each transaction is generated against a merchant catalog. The expected category is recorded in `synthetic.ground_truth`. The raw transaction itself ships uncategorized so the categorizer has work to do.
+Generated transactions carry **no pre-applied category**. Each one is generated against a catalog of categorized merchants. The expected category is recorded in `synthetic.ground_truth`. The raw transaction itself ships uncategorized so the categorizer has work to do.
 
 Each catalog ships a weighted list of real-world merchant names, so descriptions look like what a categorizer would actually see.
 
@@ -266,7 +247,7 @@ Counts are deterministic given a seed and a MoneyBin version; see [Seed stabilit
 
 ## Score the categorizer
 
-Synthetic transactions ship **uncategorized**. Ground truth lives in `synthetic.ground_truth`, separate from the raw rows the categorizer sees. That separation lets you score the categorizer against known-correct labels.
+Categorize the transactions, then compare the assigned categories with the known-correct labels. On a new profile the rule-based pass matches nothing, so the categories come from the assist step. Synthetic transactions ship **uncategorized**. Ground truth lives in `synthetic.ground_truth`, separate from the raw rows the categorizer sees. That separation is what makes the score possible.
 
 ```bash
 # Rule-based pass (deterministic, local, no LLM).
@@ -290,6 +271,7 @@ moneybin --profile bob db query "
 "
 ```
 
+- **The assist step.** `assist` never writes. It returns records with recognized PII patterns scrubbed, an LLM proposes categories, and a separate commit saves the ones you accept. See [Categorization](categorization.md).
 - **Transfers.** They have `expected_category = NULL`, because a transfer is not a spending category. Filter them out with the `WHERE` clause above when scoring categorizer accuracy.
 - **The bridge join.** `core.fct_transactions.transaction_id` is a gold key computed by the dedup/matching pipeline, not the generator's original ID. `synthetic.ground_truth.source_transaction_id` only survives through `prep.int_transactions__matched`, so the join bridges through that table.
 
@@ -305,11 +287,13 @@ moneybin --profile bob mcp install --client claude-desktop
 
 Every MCP tool returns the same shape it would against real data. A synthetic profile holds no real data, so an agent pointed at one cannot read any.
 
-The same command points Claude Code, Codex, VS Code, or Gemini CLI at the profile. See `moneybin mcp install --help` for the supported clients.
+To point Claude Code, Codex, VS Code, or Gemini CLI at the profile instead, change the `--client` value. See `moneybin mcp install --help` for the supported clients.
 
-## Command behavior
+## Generate and reset behavior
 
-The synthetic surface lives under `moneybin synthetic`. Every flag, its type, and its bounds are in [`moneybin synthetic generate`](../reference/cli/synthetic.md#moneybin-synthetic-generate), generated from the command tree. This section covers behavior `--help` does not carry.
+`moneybin synthetic` has two commands: `generate` writes a persona's rows, and `reset` wipes and regenerates them. This section covers behavior `--help` does not carry.
+
+Every flag, its type, and its bounds are in the reference for [`generate`](../reference/cli/synthetic.md#moneybin-synthetic-generate) and [`reset`](../reference/cli/synthetic.md#moneybin-synthetic-reset), generated from the command tree.
 
 ### Generate
 
@@ -318,7 +302,7 @@ moneybin synthetic generate --persona <name> [--profile <name>] [--years <N>] [-
 ```
 
 - **The target profile must already exist.** Run `moneybin profile create <name>` first. Against a missing profile the command exits 1, says the profile does not exist, and names that command.
-- **It refuses to write into a profile that already holds imported data.** It exits 1 and points you at `synthetic reset`.
+- **It refuses to write into a profile that already holds imported data.** It exits 1 and points you at `synthetic reset`. If that profile holds your real data, pass `--profile <name>` with a new profile instead.
 - **Omitting `--seed` picks a value in `1..9999`.** The completion receipt shows the chosen seed. Save it for reproducibility, or pass an explicit seed.
 
 After raw rows are written, the command runs SQLMesh to materialize the staging, core, and reports models against the new data.
@@ -326,12 +310,40 @@ After raw rows are written, the command runs SQLMesh to materialize the staging,
 - **With `--skip-transform`,** it keeps just the raw write. This is an intentional successful raw-only generation, useful when you want to inspect the loader output before transformation.
 - **If requested transforms fail after the raw write,** the receipt says that raw data was saved and the command exits nonzero. Reports may remain stale.
 
+#### Write raw rows only
+
+To stop after the raw write, pass `--skip-transform`. `basic` is the smaller build. It writes to the profile `alice`, so run `moneybin profile create alice --no-init-inbox` first:
+
+```console
+$ moneybin synthetic generate --persona basic --seed 42 --skip-transform
+Generating synthetic data
+Saving generated data
+Generation complete
+Profile:             alice
+Persona:             basic
+Seed:                42
+History:             2023-01-01 through 2025-12-31
+Accounts saved:      2
+Transactions saved:  995
+Ground-truth labels: 995
+Transfer pairs:      36
+Transforms:          Skipped by request
+```
+
+Raw-only generation succeeds but leaves reports unmaterialized. Omit `--skip-transform` when you need reports; the family receipt under [Quick start](#quick-start) is from a full transform.
+
 ### Reset
 
 Reset wipes the synthetic rows from a profile and regenerates from scratch:
 
 ```bash
 moneybin synthetic reset --persona <name> [--profile <name>] [--years <N>] [--seed <int>] [--yes] [--skip-transform]
+```
+
+To start over with a different seed or year count:
+
+```bash
+moneybin synthetic reset --persona family --seed 7 --years 5 --yes
 ```
 
 - **Refuses to delete non-synthetic data.** It first checks that `synthetic.ground_truth` exists in the target profile. If ordinary imports created the profile rather than the generator, reset bails out and tells you to use `moneybin profile delete` instead.
@@ -400,7 +412,7 @@ CREATE TABLE IF NOT EXISTS synthetic.ground_truth (
 - **`expected_category`** uses the canonical category vocabulary, the same one the categorizer assigns into.
 - **Transfers** have `expected_category = NULL` and a shared `transfer_pair_id` across the two legs.
 
-## Persona reference
+## Persona defaults and behaviors
 
 | Persona | Default profile | Accounts | Default years | Income shape |
 |---|---|---|---|---|
@@ -438,9 +450,9 @@ Notable behaviors of `international`:
 
 ### Add a persona or catalog
 
-To add a new persona or expand a catalog, drop a YAML file and follow the existing schema; see `CONTRIBUTING.md`.
+To add a new persona or expand a catalog, drop a YAML file and follow the existing schema; see [`CONTRIBUTING.md`](../../CONTRIBUTING.md).
 
-- Persona definitions are YAML files under `src/moneybin/synthetic/data/personas/`.
+- Persona definitions are YAML files under `src/moneybin/synthetic/data/personas/`; `family.yaml` is one to copy from.
 - Merchant catalogs live in `src/moneybin/synthetic/data/merchants/`.
 
 ## Call the generator from Python

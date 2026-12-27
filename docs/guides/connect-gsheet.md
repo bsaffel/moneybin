@@ -1,9 +1,9 @@
 <!-- Last reviewed: 2026-12-26 -->
 # Connect a Google Sheet
 
-Connect a Google Sheet as a live data source. MoneyBin authenticates once via direct OAuth, then every `moneybin refresh` re-pulls the sheet's current state. Additions, edits, and deletions all flow through.
+Connect a Google Sheet once as a live data source, and every `moneybin refresh` re-pulls its current state. Additions, edits, and deletions all flow through. MoneyBin authenticates once via direct OAuth.
 
-Tiller-style ledger sheets participate in the full matching and categorization pipeline. Any other sheet lands as queryable JSON with an auto-generated typed view.
+Tiller-style ledger sheets, with date, amount, description, and account columns, participate in the full matching and categorization pipeline. Any other sheet lands as queryable JSON with an auto-generated typed view.
 
 ## When to use it
 
@@ -11,18 +11,18 @@ Use Google Sheets sync when:
 
 - You maintain a Tiller-style transaction sheet by hand and want it in MoneyBin without exporting CSVs.
 - You have an arbitrary tabular sheet to query alongside your transactions in SQL or MCP. Examples are asset valuations, a subscription tracker, or a budget tab.
-- You want changes in the sheet to reflect in MoneyBin within one `refresh_run`, without re-importing files.
+- You want changes in the sheet to reflect in MoneyBin within one `moneybin refresh` (`refresh_run` over MCP), without re-importing files.
 
 This is not:
 
-- **A two-way sync.** MoneyBin only reads from your sheet, under the `spreadsheets.readonly` OAuth scope. It never writes back.
+- **A two-way sync.** MoneyBin only reads from your sheet, under the `spreadsheets.readonly` OAuth scope. It never writes back. Exporting *to* a Google Sheet is a separate feature: see [`moneybin export`](../reference/cli/export.md).
 - **An aggregator integration like Plaid.** MoneyBin's client speaks Google's API directly. There is no moneybin-sync mediation, and no third party ever sees your refresh token.
 - **A schema designer.** You bring your sheet's shape; MoneyBin detects it. To restructure, edit the sheet and run `gsheet reconnect`.
 - **A sheet creator.** MoneyBin provisions no sheets or templates; bring your own.
 
 ## 1. Authorize MoneyBin
 
-Authorize once per profile:
+You need MoneyBin installed and a [profile](profiles.md) created; [Getting started](getting-started.md) covers both. Authorize once per profile:
 
 ```bash
 moneybin gsheet auth
@@ -38,7 +38,7 @@ No third party sees your refresh token. On consent it lands in your local `Secre
 
 ## 2. Connect a sheet
 
-Pass the sheet's URL:
+Pass the sheet's URL. If a ledger sheet has no account column, add `--new-account` or `--account`, described under [the `transactions` adapter](#transactions--integrated-path):
 
 ```bash
 moneybin gsheet connect "https://docs.google.com/spreadsheets/d/1AbC.../edit#gid=0"
@@ -51,6 +51,8 @@ MoneyBin parses the spreadsheet ID and `gid` from the URL, then fetches the shee
 - **Medium-confidence** → you pick.
 
 To skip auto-detection, pass `--adapter=transactions` or `--adapter=seed`.
+
+The initial pull runs automatically. To check the connection, run `moneybin gsheet status`; [a sample of its output](#find-the-drifted-connection) is below.
 
 ## Example: a Tiller-style ledger, end to end
 
@@ -73,6 +75,8 @@ moneybin refresh
 # 5. Query the result like any other source
 moneybin reports cash-flow --from-month 2026-01
 ```
+
+Step 3 has no command of its own. When detection is only medium-confidence, `gsheet connect` saves nothing and asks you to re-run it with `--yes`.
 
 After step 2, rows move through the pipeline the same way OFX or CSV imports do:
 
@@ -97,14 +101,21 @@ The column mapping is detected once at connect time, pinned, and reused on every
 - `--new-account` names an account that does not exist yet.
 - `--account` picks one that does, by name, handle or id.
 
-**Amount sign.** `--sign` sets the convention: `negative_is_expense`, `negative_is_income`, or `split_debit_credit`.
+**Amount sign.** `--sign` sets the convention: `negative_is_expense`, `negative_is_income` (inverted), or `split_debit_credit` (separate debit and credit columns).
 
 - Pass it when MoneyBin can't derive the convention from the selected columns. One example is a column mapping that replaces the amount source MoneyBin auto-detected.
-- An inferred whole-ledger inversion (`negative_is_income`) always requires an explicit `--sign` to confirm before it's saved.
+- When MoneyBin infers that the whole ledger is inverted (`negative_is_income`), it always requires an explicit `--sign` to confirm before it's saved.
 
 ### `seed` — catch-all
 
 Best for anything else: asset valuations, a subscription tracker, a budget tab, scratch data you want SQL access to.
+
+> [!WARNING]
+> **Nothing in the generated view `raw.gsheet_<alias>` is masked.** You chose the sheet, so its cells come back as you typed them, an account number included. Through the `sql_query` MCP tool they reach your AI provider.
+
+If the sheet's cells should not reach a model, leave it unconnected. If it is already connected, disconnect it with `moneybin gsheet disconnect <connection-id> --purge`. Find the ID with `moneybin gsheet list`. See [`sql_query` rules](sql-access.md#sql_query-rules-mcp-tool-and-moneybin-sql-query-cli).
+
+To connect a sheet with this adapter, name the view with `--alias`:
 
 ```bash
 moneybin gsheet connect "https://docs.google.com/spreadsheets/d/.../edit#gid=42" \
@@ -113,14 +124,9 @@ moneybin gsheet connect "https://docs.google.com/spreadsheets/d/.../edit#gid=42"
 moneybin db query "SELECT * FROM raw.gsheet_subscriptions"
 ```
 
-> [!WARNING]
-> **Nothing in this view is masked.** You chose the sheet, so its cells come back as you typed them, an account number included. Through `sql_query` they reach your AI provider.
-
-If the sheet's cells should not reach a model, disconnect it with `moneybin gsheet disconnect <connection-id> --purge`. See [`sql_query` rules](sql-access.md#sql_query-rules-mcp-tool-and-moneybin-sql-query-cli).
-
 - **Storage.** Rows land in `raw.gsheet_seeds` as JSON, one row per sheet row.
-- **Typed view.** An **auto-generated** view at `raw.gsheet_<alias>` exposes the rows with inferred column types (string, number, date). It is visible in `moneybin://schema`.
-- **Reading it.** Use `moneybin db query`, `db shell`, `moneybin sql query`, or the `sql_query` MCP tool.
+- **Typed view.** An **auto-generated** view at `raw.gsheet_<alias>` exposes the rows with inferred column types (string, number, date). It is visible in `moneybin://schema`, an [MCP resource](mcp-server.md#make-the-first-calls).
+- **Reading it.** Use `moneybin db query`, `db shell`, `moneybin sql query`, or the `sql_query` MCP tool. [Choose a query path](sql-access.md#choose-a-query-path) says when to use each.
 - **Naming it.** `--alias=<slug>` names the generated view (required for the seed adapter; derived from sheet name if omitted).
 - **Not in the pipeline.** Seed rows do **not** participate in matching, categorization, or reports. There is no schema contract beyond "rectangular tabular data."
 
@@ -160,7 +166,7 @@ The two commands differ by one step after the pull:
 - **Deletions soft-delete.** A row removed from the sheet gets `deleted_from_source_at = NOW()` in `raw.tabular_transactions`. It disappears from reports by default but survives in the raw layer for audit.
 - **Connections are isolated.** A failure on connection A (auth expired, sheet deleted, drift detected) doesn't block connection B's pull.
 
-To inspect soft-deleted rows:
+To inspect soft-deleted rows, use the connection's ID from `moneybin gsheet list`:
 
 ```sql
 SELECT *
@@ -172,7 +178,7 @@ ORDER BY deleted_from_source_at DESC;
 
 ### Google API quotas
 
-A single pull of 30 connections reaches Google's per-user cap. Stagger pulls past that.
+A single pull of 30 connections reaches Google's per-user cap, and a connection Google keeps refusing waits for the next pull. Stagger pulls past that.
 
 - **Google's limits.** Google allows 60 read requests per minute per user per Cloud project, under a 300-per-minute project ceiling.
 - **MoneyBin's use.** Each pull issues two requests per connection: workbook metadata, then sheet values. MoneyBin does not throttle client-side.
@@ -198,7 +204,7 @@ A `seed` connection pins nothing. It regenerates its view on every pull, so rena
 
 ### Find the drifted connection
 
-Either way the connection enters `drift_detected` state, and the rest of your connections keep pulling normally. List the states:
+Run `moneybin gsheet status` and look for `status=drift_detected`. Whichever adapter it uses, a refused connection enters `drift_detected` state, and the rest of your connections keep pulling normally.
 
 ```bash
 moneybin gsheet status
@@ -253,16 +259,19 @@ Register your own client when:
 - **You want a private quota.** This is the main reason to bother. The numbers are in [Google API quotas](#google-api-quotas).
 - **You would rather not trust MoneyBin's project identity** on the consent screen.
 
-Register a **Desktop app** client in [Google Cloud Console](https://console.cloud.google.com/apis/credentials) with the Sheets API enabled. Then set both variables:
+1. Register a **Desktop app** client in [Google Cloud Console](https://console.cloud.google.com/apis/credentials) with the Sheets API enabled.
+2. Set both variables:
 
-```bash
-export MONEYBIN_GSHEET__OAUTH_CLIENT_ID="<your-client-id>.apps.googleusercontent.com"
-export MONEYBIN_GSHEET__OAUTH_CLIENT_SECRET="<your-client-secret>"
-```
+   ```bash
+   export MONEYBIN_GSHEET__OAUTH_CLIENT_ID="<your-client-id>.apps.googleusercontent.com"
+   export MONEYBIN_GSHEET__OAUTH_CLIENT_SECRET="<your-client-secret>"
+   ```
+
+3. Run `moneybin gsheet auth`, again if you had already authorized with the shipped client.
 
 **Set both or neither.** A secret belongs to the client ID it was issued with. Setting only the secret leaves it paired with MoneyBin's embedded ID, which Google never issued it for. `gsheet auth` refuses that by name, rather than letting it fail at the token exchange after you have already consented.
 
-**Export them where your scheduled runs will see them**, not just in your interactive shell. The refresh grant needs the same pair as the initial exchange. A `launchd`/`cron` `moneybin refresh` that starts without them fails once the cached access token ages out. That is roughly an hour after an authorization that looked fine.
+**Export them where your scheduled runs will see them**, not just in your interactive shell. The [configuration reference](../reference/configuration.md) names the files MoneyBin also reads settings from. The refresh grant needs the same pair as the initial exchange. A `launchd`/`cron` `moneybin refresh` that starts without them fails once the cached access token ages out. That is roughly an hour after an authorization that looked fine.
 
 **Switching clients means authorizing again**, in either direction. Google issues a refresh token to one specific client and will not honor it for another. MoneyBin therefore records which client obtained each grant and refuses to reuse it under a different one.
 
@@ -304,7 +313,9 @@ That costs something real: exporting *to* a Google Sheet needs [your own client]
 
 **The shared client is a starting point, not a permanent foundation.** rclone is the most-cited precedent for this pattern. It now tells its users that "the shared client_id is being retired and will stop working during 2026" ([rclone Google Drive docs](https://rclone.org/drive/)). If you get throttled, or would rather not trust MoneyBin's project identity on the consent screen, bring your own client.
 
-## `_link` vs `_connect`
+## Why the command is `connect`, not `link`
+
+Google Sheets uses `connect` because MoneyBin reaches the sheet by direct OAuth. `link` is for connections a third-party aggregator mediates.
 
 MoneyBin has two verbs for "establish a relationship with an external data source". The verb predicts the trust model, so you should never need a qualifier to know which is which.
 
@@ -331,7 +342,7 @@ Full spec coverage: [`connect-gsheet.md`](../specs/connect-gsheet.md) §CLI Inte
 
 ## MCP tools
 
-MCP reaches the same outcomes with the bounded standard surface. All calls return the standard `ResponseEnvelope`.
+An AI client connected over [MCP](mcp-server.md) reaches the same outcomes as the CLI through these four standard tools. All calls return the standard `ResponseEnvelope`.
 
 | Tool | Purpose |
 |------|---------|
