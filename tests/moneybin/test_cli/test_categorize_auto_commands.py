@@ -12,10 +12,10 @@ import pytest
 from typer.testing import CliRunner
 
 from moneybin.cli.commands.transactions.categorize import app
+from moneybin.privacy.payloads.categorize import AutoStatsPayload
 from moneybin.services.auto_rule_service import (
     AutoConfirmResult,
     AutoReviewResult,
-    AutoStatsResult,
 )
 
 runner = CliRunner()
@@ -387,7 +387,7 @@ def test_auto_stats_json_emits_an_envelope_and_audits_its_classes(
 ) -> None:
     """`auto stats` JSON is an envelope over a typed payload, not `{"stats": …}`."""
     mock_handle_errors.return_value.__enter__.return_value = MagicMock()
-    mock_svc_cls.return_value.stats.return_value = AutoStatsResult(
+    mock_svc_cls.return_value.stats.return_value = AutoStatsPayload(
         active_auto_rules=4, pending_proposals=2, transactions_categorized=17
     )
     captured: dict[str, object] = {}

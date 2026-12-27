@@ -23,12 +23,16 @@ from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.metrics.registry import MERCHANT_LINK_OUTCOMES_TOTAL
+from moneybin.privacy.payloads.merchants import (
+    MerchantLinkCandidateRow,
+    MerchantLinkPendingGroup,
+)
 from moneybin.repositories.merchant_link_decisions_repo import MerchantLinkDecisionsRepo
 from moneybin.repositories.merchant_links_repo import MerchantLinksRepo
 from moneybin.tables import MERCHANT_LINK_DECISIONS, MERCHANTS
 
 if TYPE_CHECKING:
-    from moneybin.services.merchant_resolver import HarvestResult
+    from moneybin.privacy.payloads.merchants import MerchantLinksRunPayload
 
 logger = logging.getLogger(__name__)
 
@@ -48,26 +52,6 @@ def _resolve_canonical_name(db: Database, merchant_id: str) -> str:
         return str(row[0]) if row else ""
     except duckdb.CatalogException:
         return ""
-
-
-@dataclass(frozen=True)
-class PendingMerchantLinkCandidate:
-    """One candidate merchant proposal within a pending-review group."""
-
-    decision_id: str
-    candidate_merchant_id: str
-    candidate_canonical_name: str
-    confidence: float | None
-
-
-@dataclass(frozen=True)
-class PendingMerchantLinkGroup:
-    """One provider entity id awaiting review + its candidate merchant proposals."""
-
-    ref_value: str
-    source_type: str
-    provider_merchant_name: str | None
-    candidates: tuple[PendingMerchantLinkCandidate, ...]
 
 
 @dataclass(frozen=True)
@@ -105,14 +89,14 @@ class MerchantLinksService:
 
     def pending(
         self, *, limit: int | None = None, decision_id: str | None = None
-    ) -> list[PendingMerchantLinkGroup]:
+    ) -> list[MerchantLinkPendingGroup]:
         """Return pending decisions grouped by (source_type, ref_value).
 
         ``limit`` selects complete groups; ``decision_id`` selects its full group.
 
         Reads ``MerchantLinkDecisionsRepo.list_pending()`` (already ordered by
         ``decided_at, decision_id``) and groups into
-        ``PendingMerchantLinkGroup`` structs. Candidate display names are
+        ``MerchantLinkPendingGroup`` structs. Candidate display names are
         resolved from ``core.dim_merchants``; empty string when the row is
         absent or the table is not yet materialized (``CatalogException`` guard).
         Keyed on ``(source_type, ref_value)`` so two providers sharing one opaque
@@ -137,22 +121,26 @@ class MerchantLinksService:
             key = (row["source_type"], row["ref_value"])
             groups.setdefault(key, []).append(row)
 
-        result: list[PendingMerchantLinkGroup] = []
+        result: list[MerchantLinkPendingGroup] = []
         for (source_type, ref_value), decisions in groups.items():
             first = decisions[0]
-            candidates = tuple(
-                PendingMerchantLinkCandidate(
+            candidates = [
+                MerchantLinkCandidateRow(
                     decision_id=d["decision_id"],
                     candidate_merchant_id=d["candidate_merchant_id"],
                     candidate_canonical_name=_resolve_canonical_name(
                         self._db, d["candidate_merchant_id"]
                     ),
-                    confidence=d["confidence_score"],
+                    confidence=(
+                        float(d["confidence_score"])
+                        if d["confidence_score"] is not None
+                        else None
+                    ),
                 )
                 for d in decisions
-            )
+            ]
             result.append(
-                PendingMerchantLinkGroup(
+                MerchantLinkPendingGroup(
                     ref_value=ref_value,
                     source_type=source_type,
                     provider_merchant_name=first.get("provider_merchant_name"),
@@ -279,12 +267,12 @@ class MerchantLinksService:
     # Mutations
     # ------------------------------------------------------------------
 
-    def run(self) -> HarvestResult:
+    def run(self) -> MerchantLinksRunPayload:
         """Harvest existing categorization facts into accepted merchant bindings.
 
         Delegates to ``MerchantResolver.harvest()``: binds provider entity ids
         that point unambiguously to a single canonical merchant, and routes
-        conflicts to the review queue. Returns the ``HarvestResult`` so callers
+        conflicts to the review queue. Returns the harvest counts so callers
         report silently-accepted bindings (``bound``) and queued-for-review
         conflicts (``conflicts``) distinctly — ``bound`` are NOT pending.
         """

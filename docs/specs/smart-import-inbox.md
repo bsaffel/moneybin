@@ -129,14 +129,13 @@ Pending-confirmation example:
 $ moneybin import inbox
 ✓ chase-checking/march.ofx              →  imported (118 transactions)
 👀 unknown-bank.csv                     →  pending confirmation (tier=low)
-   Account identity needed — run 'moneybin import confirm
-   pending/2026-05/unknown-bank.csv --accept --account-binding @N=<account|new>'
-   (@N is the ref beside each proposal below; =account_id adopts an existing
-   account, =new mints one; or move the file into inbox/<account-slug>/ and
-   re-sync):
      @0  account: ****hash
        9f8e7d6c5b4a  Wells Fargo Checking ••3030
 Done: 1 imported, 0 failed, 1 pending.
+
+To finish unknown-bank.csv:
+  Say which account each one is: an existing account, or 'new': `moneybin import confirm pending/2026-05/unknown-bank.csv --accept --account-binding '@0=<account|new>' --account-meta '@0:account_name=Unknown Bank'`
+  Or move the file into inbox/<account>/ and sync again, and the folder names the account.
 ```
 
 ## MCP Interface
@@ -194,7 +193,7 @@ projection of the existing `import_status` tool.
   resolver supplies a **fallback** candidate list — the institution-scoped
   accounts if any match, else all accounts (capped) — so the gate is never a
   dead end with `candidates: []`.
-- **Actions hints:** when any `account_confirmation` pending entries are returned: `"Some pending files need an account identity — run moneybin import confirm <pending-path> --accept --account-binding @N=<account|new> (--accept ratifies the settled mapping; @N is the proposal_ref on each data.pending[].account_proposals[] entry)"`. Bindings are keyed by `proposal_ref`, not `source_account_key`: that key is the institution's `<ACCTID>` on OFX, so every surface carrying these proposals masks it — including the `.pending.yml` sidecar, which outlives the session. The subfolder alternative (`", or move the file into inbox/<account-slug>/ and re-run import_inbox_sync"`) is appended only when a tabular file is among the pending entries; a label is tabular-only, so on OFX and PDF the folder hint is dropped and that move would return the file to the same gate.
+- **Actions hints:** each pending file's answers come from `import_next_steps` (`src/moneybin/services/import_next_steps.py`), the one builder the CLI, the MCP tools and the `.pending.yml` sidecar share. Commands are always `moneybin import confirm <pending-path>`, repeat what the inbox folder said, and archive the file once it imports. MCP explains the first three pending files in `actions[]` and points at the sidecars for the rest. Accounts are keyed by `proposal_ref`, not `source_account_key`: that key is the institution's `<ACCTID>` on OFX, so every surface carrying these proposals masks it — including the sidecar, which outlives the session. The subfolder alternative is offered only for a tabular file; a label is tabular-only, so on OFX and PDF that move would return the file to the same gate.
 
 ### Inbox status projection
 

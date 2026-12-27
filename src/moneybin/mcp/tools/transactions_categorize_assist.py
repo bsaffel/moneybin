@@ -11,7 +11,7 @@ from moneybin.database import get_database
 from moneybin.mcp._registration import register
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.metrics.registry import CATEGORIZE_ASSIST_CALLS_TOTAL
-from moneybin.privacy.payloads.categorize import AssistRow, CatAssistPayload
+from moneybin.privacy.payloads.categorize import CatAssistPayload
 from moneybin.privacy.sensitivity import audit_log
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
 from moneybin.services.account_service import AccountService
@@ -76,24 +76,7 @@ def transactions_categorize_assist(
         },
     )
 
-    payload = CatAssistPayload(
-        transactions=[
-            AssistRow(
-                transaction_id=r.transaction_id,
-                description_scrubbed=r.description_scrubbed,
-                memo_scrubbed=r.memo_scrubbed,
-                source_type=r.source_type,
-                transaction_type=r.transaction_type,
-                check_number=r.check_number,
-                is_transfer=r.is_transfer,
-                possible_transfer=r.possible_transfer,
-                transfer_pair_id=r.transfer_pair_id,
-                payment_channel=r.payment_channel,
-                amount_sign=r.amount_sign,
-            )
-            for r in redacted
-        ]
-    )
+    payload = CatAssistPayload(transactions=redacted)
     possible = sum(r.possible_transfer for r in redacted)
     possible_transfers = (
         [

@@ -3,6 +3,8 @@
 from typing import Any
 
 from pydantic.json_schema import models_json_schema
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
@@ -35,10 +37,20 @@ class _UnknownAPI:
 def setup_routes(*, profile: str, launch_context: LaunchContext) -> list[Route]:
     """Build the local workflow routes for one trusted invocation."""
     sessions = Sessions(profile, launch_context)
+
+    async def context(request: Request) -> Response:
+        if request.scope["query_string"]:
+            return Response(status_code=400)
+        return JSONResponse({
+            "profile": sessions.profile,
+            "launch_context": sessions.context,
+        })
+
     routes = [
         Route(path, sessions.handle, methods=methods)
         for path, methods in _ROUTES.items()
     ]
+    routes.append(Route("/context", context, methods=["GET"], include_in_schema=False))
     routes.append(Route("/api/{path:path}", _UnknownAPI(), include_in_schema=False))
     return routes
 

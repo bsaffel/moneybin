@@ -1,0 +1,1 @@
+A new profile no longer reports a pending refresh before its first import, and health checks skipped because nothing is built yet say to import data or refresh first instead of showing a database error.

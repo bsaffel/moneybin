@@ -25,11 +25,9 @@ def test_per_channel_counters_have_channel_label() -> None:
     from moneybin.metrics.registry import (
         IMPORT_KNOWN_FORMAT_REUSE_TOTAL,
         IMPORT_OVERRIDE_TOTAL,
-        IMPORT_REVALIDATION_FAILURE_TOTAL,
         IMPORT_SELF_ACCEPT_TOTAL,
     )
 
     IMPORT_SELF_ACCEPT_TOTAL.labels(channel="tabular").inc()
     IMPORT_OVERRIDE_TOTAL.labels(channel="gsheet").inc()
     IMPORT_KNOWN_FORMAT_REUSE_TOTAL.labels(channel="tabular").inc()
-    IMPORT_REVALIDATION_FAILURE_TOTAL.labels(channel="tabular").inc()

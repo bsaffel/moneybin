@@ -155,15 +155,7 @@ def _apply_rule_targets(
                     code=error_codes.MUTATION_CONFIRMATION_MISMATCH,
                 )
 
-        result = service.applier.apply_rule_targets(plan, actor="mcp", verify=verify)
-    return [
-        CategorizationRuleStateResult(
-            rule_id=item.rule_id,
-            state=item.state,
-            changed=item.changed,
-        )
-        for item in result
-    ]
+        return service.applier.apply_rule_targets(plan, actor="mcp", verify=verify)
 
 
 def _refuse_rule_conflicts(plan: RuleTargetPlan) -> NoReturn:
