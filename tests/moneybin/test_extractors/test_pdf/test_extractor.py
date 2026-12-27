@@ -1,6 +1,7 @@
 """Tests for the deterministic pdfplumber front-end (PDFExtractor)."""
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -17,6 +18,27 @@ def test_extracts_table_rows_and_text(simple_statement_pdf: Path) -> None:
     assert len(all_rows) == 3
     # Header-block text is captured in text_lines (used by later phases).
     assert any("Account Number" in line for line in doc.text_lines)
+
+
+def test_line_positions_restart_on_each_page(tmp_path: Path) -> None:
+    import pypdfium2 as pdfium
+
+    from tests.moneybin.pdf_statement_fixtures import (
+        _minimal_pdf,  # pyright: ignore[reportPrivateUsage]  # shared PDF writer
+    )
+
+    merged: Any = pdfium.PdfDocument.new()  # pypdfium2 ships no types
+    for page in (("alpha", "bravo"), (), ("charlie",)):
+        # 60 points apart, so layout extraction puts blank lines between them.
+        lines = tuple((72.0, 700.0 - 60 * n, text) for n, text in enumerate(page))
+        merged.import_pages(pdfium.PdfDocument(_minimal_pdf(lines)))
+    path = tmp_path / "pages.pdf"
+    merged.save(path)
+
+    doc = PDFExtractor().extract(path)
+
+    assert doc.text_lines == ["alpha", "bravo", "charlie"]
+    assert doc.line_positions == [(1, 1), (1, 2), (3, 1)]
 
 
 def test_extract_missing_file_raises(tmp_path: Path) -> None:
