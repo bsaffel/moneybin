@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import time
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -54,8 +55,17 @@ from moneybin.services.import_service import (
     ImportResult,
     ReviewedTabularPlan,
 )
+from moneybin.services.inbox_service import InboxService, InboxStop
 from tests.import_helpers import sent_options
-from tests.moneybin.pdf_statement_fixtures import write_card_statement_pdf
+from tests.moneybin.import_stops import import_stop
+from tests.moneybin.pdf_disclosure_helpers import (
+    drain_cards_into_pending,
+    make_inbox_settings,
+)
+from tests.moneybin.pdf_statement_fixtures import (
+    credits_first_card_bridge_response,
+    write_card_statement_pdf,
+)
 from tests.moneybin.test_mcp.schema_assertions import isolated_server, listed_tool
 
 
@@ -1095,13 +1105,7 @@ async def test_import_preview_coarse_keeps_header_position_warning_with_real_pre
 ) -> None:
     """A header-position warning must survive the placeholder-actions rewrite.
 
-    ``import_preview`` appends
-    ``header_position_ambiguous_recovery_mcp()`` to ``actions`` when the
-    signal is present and the plan is otherwise confirmable, but the later
-    step that swaps the placeholder ``preview_id`` for the real one must not
-    REASSIGN the whole ``actions`` list to a single-element list containing
-    only the confirm hint — that would silently discard the warning the
-    agent needs to see before ratifying.
+    The id is only known once the preview is stored, after the steps are built.
     """
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     csv = tmp_path / "data_before_header.csv"
@@ -1121,11 +1125,8 @@ async def test_import_preview_coarse_keeps_header_position_warning_with_real_pre
     preview_id = response.data.preview_id
     assert any(f"preview_id='{preview_id}'" in action for action in response.actions)
 
-    from moneybin.services.import_confirmation import (
-        header_position_ambiguous_recovery_mcp,
-    )
-
-    assert header_position_ambiguous_recovery_mcp() in response.actions
+    header_step = next(a for a in response.actions if "balance summary" in a)
+    assert f"import_confirm(preview_id='{preview_id}')" in header_step
 
 
 async def test_import_preview_coarse_discloses_the_disputed_rows(
@@ -2100,7 +2101,7 @@ async def test_preview_hint_asks_for_the_mapping_when_a_field_is_missing(
 
     hint = " ".join(preview.actions)
     assert "--date-format" not in hint, hint
-    assert "'<dest_field>'" in hint, hint
+    assert "'<field>'" in hint, hint
 
 
 async def test_override_does_not_promote_an_untouched_weak_match(
@@ -2894,6 +2895,7 @@ async def test_import_confirm_duration_excludes_human_confirmation_wait(
                 import_id="imp_duration",
             ),
             "imp_duration",
+            None,
         )
 
     monkeypatch.setattr(import_tools_module, "_run_import_confirm_attempt", attempt)
@@ -2904,7 +2906,8 @@ async def test_import_confirm_duration_excludes_human_confirmation_wait(
     monkeypatch.setattr(
         import_tools_module,
         "time",
-        SimpleNamespace(monotonic=MagicMock(side_effect=[10.0, 1000.0])),
+        # The call starts, the person is asked, the person answers.
+        SimpleNamespace(monotonic=MagicMock(side_effect=[10.0, 20.0, 1000.0])),
     )
 
     response = await import_confirm(preview_id=preview_id)
@@ -4617,7 +4620,7 @@ async def test_override_keeps_the_detector_tier_when_the_date_is_unreadable(
     assert preview.data.confidence != "high"
     assert preview.data.confidence == baseline.data.confidence
     hint = " ".join(preview.actions)
-    assert "not confirmable as staged" in hint, hint
+    assert "No date could be read" in hint, hint
 
 
 async def test_unreadable_date_hint_names_a_recovery_that_can_change_the_format(
@@ -4630,9 +4633,7 @@ async def test_unreadable_date_hint_names_a_recovery_that_can_change_the_format(
     When the date column is already mapped correctly but carries a real format
     the detector has no candidate for (%Y%m%d), every mapping= retry restages
     the same unconfirmable preview. MCP exposes no date-format parameter, so
-    the recovery that actually works is the CLI's --date-format — which lives
-    on `import files`, not `import confirm`. Naming the wrong command would
-    strand the agent exactly as thoroughly as naming no command.
+    the recovery that actually works is the CLI's --date-format.
     """
     csv = tmp_path / "compact-dates.csv"
     csv.write_text(
@@ -4644,11 +4645,9 @@ async def test_unreadable_date_hint_names_a_recovery_that_can_change_the_format(
 
     assert preview.data.date_format is None
     hint = " ".join(preview.actions)
-    assert "moneybin import files" in hint, hint
+    assert "moneybin import confirm" in hint, hint
     assert "--date-format" in hint, hint
-    # `import confirm` takes --accept but no --date-format; naming it would
-    # send the agent to a flag that does not exist on that command.
-    assert "import confirm" not in hint, hint
+    # Confirming the staged preview cannot change its date format.
     assert "import_confirm(" not in hint, hint
 
 
@@ -5668,6 +5667,13 @@ class TestImportFilesConfirmationRequired:
                     "tier": "high",
                 }
             ],
+            stops={
+                "statement.ofx": InboxStop(
+                    Path("pending/statement.ofx"),
+                    import_stop("account_confirmation", channel="ofx"),
+                    ImportRequest(),
+                )
+            },
             skipped=[],
             ignored=[],
             transforms_applied=True,
@@ -5745,11 +5751,7 @@ class TestImportFilesConfirmationRequired:
     ) -> None:
         """The unregistered builder must not mint a path-keyed confirm hint.
 
-        This is the level the dead-hint removal is observable at.
-        ``import_files`` used to filter ``import_confirm(file_path=``
-        out of its output, so a coarse-level assertion passes with the dead
-        hints present *or* absent and pins neither. ``import_files`` is the
-        function that built them, and nothing filters it.
+        ``import_confirm`` takes a preview id, so the file is previewed first.
         """
         from moneybin.mcp.tools.import_tools import import_files
 
@@ -5771,141 +5773,11 @@ class TestImportFilesConfirmationRequired:
             result = await import_files(paths=[str(csv_file)])
 
         joined = " ".join(result.actions or [])
-        assert "import_confirm(" not in joined
+        assert "import_confirm(file_path=" not in joined
+        assert "import_preview(" in joined
         assert "accept=True" not in joined
         assert "account_bindings=" not in joined
         assert "mapping={" not in joined
-
-    async def test_account_confirmation_action_accounts_for_every_account(
-        self, tmp_path: Path, monkeypatch: MonkeyPatch
-    ) -> None:
-        """Account for every detected account without naming a raw source key.
-
-        account_confirmation is the one reason resolvable in place — the column
-        mapping is already settled, so the hint must re-call import_confirm on
-        the same preview rather than send the agent back for a fresh one.
-
-        This test previously asserted that every raw source key appeared in the
-        hint, which pinned a leak in place: source_account_key is
-        ACCOUNT_IDENTIFIER (CRITICAL) and actions[] is never redacted. The hint
-        now reports how many accounts were detected and leaves their identifiers
-        to the masked data.account_proposals[].
-        """
-        from moneybin.mcp.tools.import_tools import (
-            _import_confirmation_actions,  # pyright: ignore[reportPrivateUsage]
-        )
-
-        outcome = _make_confirmation_error(
-            tier="high",
-            score=1.0,
-            reason="account_confirmation",
-            account_proposals=[
-                {"source_account_key": "bare-abc123", "candidates": []},
-                {"source_account_key": "bare-def456", "candidates": []},
-            ],
-        ).outcome
-
-        actions = _import_confirmation_actions(
-            "pv_123", str(tmp_path / "bare.csv"), outcome
-        )
-
-        joined = " ".join(actions)
-        assert "bare-abc123" not in joined, joined
-        assert "bare-def456" not in joined, joined
-        # Both accounts are still accounted for, by count rather than by key.
-        assert "2 source account(s)" in joined, joined
-        assert "import_confirm(preview_id='pv_123'" in joined
-        # The mapping is settled — do not send the agent back for a new preview.
-        assert "import_preview(" not in joined
-
-    async def test_account_confirmation_action_binds_by_ref_not_by_the_cli(
-        self, tmp_path: Path, monkeypatch: MonkeyPatch
-    ) -> None:
-        """The hint names the referent the agent can actually read back.
-
-        This used to send the agent to the CLI for anything past one account,
-        because binding keyed on source_account_key and that key masks. The
-        proposal now carries a positional ref that survives the mask, so the
-        multi-account answer belongs on this surface — a hint that still
-        points at the shell describes a limitation that no longer exists.
-        """
-        from moneybin.mcp.tools.import_tools import (
-            _import_confirmation_actions,  # pyright: ignore[reportPrivateUsage]
-        )
-
-        outcome = _make_confirmation_error(
-            tier="high",
-            score=1.0,
-            reason="account_confirmation",
-            account_proposals=[
-                {
-                    "source_account_key": "bare-abc123",
-                    "proposal_ref": "@0",
-                    "candidates": [],
-                },
-                {
-                    "source_account_key": "bare-def456",
-                    "proposal_ref": "@1",
-                    "candidates": [],
-                },
-            ],
-        ).outcome
-
-        actions = _import_confirmation_actions(
-            "pv_123", str(tmp_path / "bare.csv"), outcome
-        )
-
-        joined = " ".join(actions)
-        assert "account_bindings" in joined, joined
-        assert "proposal_ref" in joined, joined
-        assert "@0" in joined, joined
-        assert "moneybin import" not in joined, joined
-        # Still never the raw key — it is CRITICAL and actions[] is not redacted.
-        assert "bare-abc123" not in joined, joined
-
-    async def test_pdf_account_action_does_not_advertise_new_account(
-        self, tmp_path: Path
-    ) -> None:
-        """A hint must not name a parameter the same tool refuses.
-
-        ``import_confirm`` runs ``_reject_unsupported_pdf_account_signals``
-        before it looks at anything else, so ``new_account`` on a PDF is a hard
-        UserError. Offering it as an alternative answer sends the agent into a
-        refusal it cannot diagnose from the hint that suggested it. Tabular does
-        honor it, so the sentence is channel-conditional rather than deleted.
-        """
-        from moneybin.mcp.tools.import_tools import (
-            _import_confirmation_actions,  # pyright: ignore[reportPrivateUsage]
-        )
-
-        proposals: list[dict[str, object]] = [
-            {"source_account_key": "chase_1234", "proposal_ref": "@0", "candidates": []}
-        ]
-        pdf = _make_confirmation_error(
-            channel="pdf",
-            tier="high",
-            score=1.0,
-            reason="account_confirmation",
-            account_proposals=proposals,
-        ).outcome
-        tabular = _make_confirmation_error(
-            channel="tabular",
-            tier="high",
-            score=1.0,
-            reason="account_confirmation",
-            account_proposals=proposals,
-        ).outcome
-
-        pdf_actions = " ".join(
-            _import_confirmation_actions("pv_123", str(tmp_path / "card.pdf"), pdf)
-        )
-        tabular_actions = " ".join(
-            _import_confirmation_actions("pv_123", str(tmp_path / "bare.csv"), tabular)
-        )
-
-        assert "new_account" not in pdf_actions, pdf_actions
-        assert "account_bindings" in pdf_actions
-        assert "new_account" in tabular_actions
 
     async def test_low_tier_envelope_includes_missing_required(
         self, tmp_path: Path, monkeypatch: MonkeyPatch
@@ -6229,8 +6101,8 @@ class TestImportFilesPdfSign:
         # The in-MCP human gate leads; the terminal CLI stays as the fallback,
         # both branches named.
         assert "import_confirm(preview_id=...)" in actions
-        assert "moneybin import files" in actions
-        assert "--confirm" in actions
+        assert "moneybin import confirm" in actions
+        assert "--accept" in actions
         assert "--sign negative_is_expense" in actions
         # Dead ends must stay gone: import_confirm has no sign= or file_path=
         # parameter, and a sign confirmation is NOT a bridge, so no hint may leak.
@@ -6289,24 +6161,6 @@ async def test_pdf_text_released_without_consent_fails_closed(
 
     assert response.error is not None
     assert "COFFEE" not in response.to_json()
-
-
-def test_pdf_sign_actions_lead_with_the_mcp_confirm_path() -> None:
-    """The agent's first hint is the in-MCP human gate, not the terminal."""
-    from moneybin.mcp.tools.import_tools import (
-        _sign_confirm_actions,  # pyright: ignore[reportPrivateUsage]
-    )
-
-    actions = _sign_confirm_actions(
-        "/home/a/card.pdf", "looks like a card", channel="pdf"
-    )
-
-    assert "import_preview(file_path=...)" in actions[1]
-    assert "import_confirm(preview_id=...)" in actions[1]
-    # The agent must not answer the sign question itself.
-    assert "sign_sample_rows" in actions[1]
-    # The terminal override for "it is NOT a card" survives as the escape hatch.
-    assert any("--sign negative_is_expense" in a for a in actions)
 
 
 # ---------------------------------------------------------------------------
@@ -6937,5 +6791,306 @@ async def test_batch_asks_one_sign_question_for_one_card_layout(
     assert waiting == [3, 3, 3]
     text = "\n".join(response.actions)
     assert text.count("3 files are waiting on this same question") == 1
+    assert "Then import the others again" in text
     assert text.count("--sign negative_is_expense") == 1
-    assert text.count("Use import_preview(") == 1
+    assert text.count("import_preview(") == 1
+
+
+@pytest.fixture
+def waiting_cards(
+    mcp_db: Path, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> InboxService:
+    """Three inbox statements of one layout, each waiting on its sign question."""
+    from moneybin.database import get_database
+
+    settings = make_inbox_settings(tmp_path)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr("moneybin.config.get_settings", lambda: settings)
+    monkeypatch.setattr(import_tools_module, "get_settings", lambda: settings)
+    with get_database(read_only=False) as db:
+        return drain_cards_into_pending(
+            db,
+            tmp_path,
+            {name: (str(1000 + i), "01") for i, name in enumerate("abc")},
+        )
+
+
+def _grant(monkeypatch: MonkeyPatch) -> tuple[AsyncMock, MagicMock]:
+    """Approve every prompt; the prompt mock and the grant record their bindings."""
+    grant = MagicMock()
+    prompt = AsyncMock(return_value=grant)
+    monkeypatch.setattr(import_tools_module, "grant_confirmation_or_raise", prompt)
+    return prompt, grant
+
+
+@pytest.mark.integration
+async def test_import_confirm_retries_the_files_waiting_on_the_layout(
+    waiting_cards: InboxService, monkeypatch: MonkeyPatch, import_refresh: MagicMock
+) -> None:
+    """The person sees what one yes loads, then every retried file is listed."""
+    prompt, grant = _grant(monkeypatch)
+    path = waiting_cards.pending_dir / "2026-05" / "a.pdf"
+    preview = await import_preview(file_path=str(path))
+
+    response = await import_confirm(preview_id=preview.data.preview_id)
+
+    assert response.error is None
+    asked = prompt.await_args.kwargs  # type: ignore[union-attr]
+    assert "2 other files" in asked["message"]
+    assert "b.pdf, c.pdf" in asked["message"]
+    binding = asked["binding"]
+    assert binding.arguments["files_waiting"] == 2
+    assert binding.arguments["waiting_files"] == [
+        "pending/2026-05/b.pdf",
+        "pending/2026-05/c.pdf",
+    ]
+    assert binding.blast_radius["imports"] == 3
+    grant.verify.assert_called_once_with(binding)
+
+    data = response.data
+    assert data.kind == "pdf_sign_applied"
+    assert [(f["filename"], f["status"]) for f in data.retried_files] == [
+        ("b.pdf", "imported"),
+        ("c.pdf", "imported"),
+    ]
+    assert data.files_still_waiting == 0
+    assert data.transforms_applied
+    import_refresh.assert_called_once()
+    assert not [p for p in waiting_cards.pending_dir.rglob("*") if p.is_file()]
+    created = "\n".join(response.actions)
+    assert "3 new account" in created
+
+
+@pytest.mark.integration
+async def test_a_confirmed_bridge_recipe_retries_the_waiting_files(
+    waiting_cards: InboxService, monkeypatch: MonkeyPatch, import_refresh: MagicMock
+) -> None:
+    """A layout saved from an AI recipe answers the waiting files too."""
+    prompt, _ = _grant(monkeypatch)
+    path = waiting_cards.pending_dir / "2026-05" / "a.pdf"
+    preview_id = _issue_coarse_preview(
+        path,
+        channel="pdf",
+        data={"status": "confirmation_required", "bridge_payload": {}},
+    )
+
+    response = await import_confirm(
+        preview_id=preview_id, bridge_response=credits_first_card_bridge_response()
+    )
+
+    assert response.error is None
+    asked = prompt.await_args.kwargs["message"]  # type: ignore[union-attr]
+    assert "PDF bridge recipe" in asked
+    assert "Files: b.pdf, c.pdf." in asked
+    data = response.data
+    assert data.kind == "pdf_bridge_applied"
+    assert [(f["filename"], f["status"]) for f in data.retried_files] == [
+        ("b.pdf", "imported"),
+        ("c.pdf", "imported"),
+    ]
+    import_refresh.assert_called_once()
+    assert not [p for p in waiting_cards.pending_dir.rglob("*") if p.is_file()]
+
+
+@pytest.mark.integration
+async def test_import_confirm_does_not_charge_the_retries_for_the_persons_wait(
+    waiting_cards: InboxService, monkeypatch: MonkeyPatch
+) -> None:
+    """A slow yes still retries: only machine work uses up the budget."""
+    prompt, grant = _grant(monkeypatch)
+    real_monotonic = time.monotonic
+    waited = 0.0
+    monkeypatch.setattr(
+        import_tools_module,
+        "time",
+        SimpleNamespace(monotonic=lambda: real_monotonic() + waited),
+    )
+
+    async def person_answers_late(**_kwargs: object) -> MagicMock:
+        nonlocal waited
+        waited = 600.0
+        return grant
+
+    prompt.side_effect = person_answers_late
+    path = waiting_cards.pending_dir / "2026-05" / "a.pdf"
+    preview = await import_preview(file_path=str(path))
+
+    response = await import_confirm(preview_id=preview.data.preview_id)
+
+    assert [f["status"] for f in response.data.retried_files] == ["imported"] * 2
+
+
+@pytest.mark.integration
+async def test_import_confirm_without_saving_the_format_covers_one_file(
+    waiting_cards: InboxService, monkeypatch: MonkeyPatch
+) -> None:
+    prompt, _ = _grant(monkeypatch)
+    path = waiting_cards.pending_dir / "2026-05" / "a.pdf"
+    preview = await import_preview(file_path=str(path))
+
+    response = await import_confirm(
+        preview_id=preview.data.preview_id, save_format=False
+    )
+
+    asked = prompt.await_args.kwargs  # type: ignore[union-attr]
+    assert "other files" not in asked["message"]
+    assert asked["binding"].arguments["files_waiting"] == 0
+    assert response.data.retried_files == []
+    left = {p.name for p in waiting_cards.pending_dir.rglob("*.pdf")}
+    assert left == {"b.pdf", "c.pdf"}
+
+
+@pytest.mark.integration
+async def test_import_confirm_binds_the_approval_to_the_files_it_named(
+    waiting_cards: InboxService, monkeypatch: MonkeyPatch
+) -> None:
+    """A file that leaves after the question makes the approval stale."""
+    prompt, grant = _grant(monkeypatch)
+    folder = waiting_cards.pending_dir / "2026-05"
+
+    async def person_answers(**_kwargs: object) -> MagicMock:
+        (folder / "c.pdf").rename(folder.parent.parent / "c.pdf")
+        return grant
+
+    prompt.side_effect = person_answers
+    preview = await import_preview(file_path=str(folder / "a.pdf"))
+
+    await import_confirm(preview_id=preview.data.preview_id)
+
+    assert grant.verify.call_args.args[0] != prompt.await_args.kwargs["binding"]  # type: ignore[union-attr]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("a_file_left", [False, True])
+async def test_a_relayed_approval_names_and_holds_to_the_waiting_files(
+    waiting_cards: InboxService, a_file_left: bool
+) -> None:
+    """Without a form, the text to relay lists the files the token covers."""
+    folder = waiting_cards.pending_dir / "2026-05"
+    preview = await import_preview(file_path=str(folder / "a.pdf"))
+    preview_id = preview.data.preview_id
+
+    asked = await import_confirm(preview_id=preview_id)
+
+    assert asked.error is not None and asked.error.details is not None
+    assert "Files: b.pdf, c.pdf." in asked.error.details["approval_request"]
+    if a_file_left:
+        (folder / "c.pdf").rename(waiting_cards.root / "c.pdf")
+
+    answered = await import_confirm(
+        preview_id=preview_id,
+        confirmation_token=asked.error.details["confirmation_token"],
+        approved_sign_convention="negative_is_income",
+    )
+
+    if a_file_left:
+        assert answered.error is not None
+        assert answered.error.code == error_codes.MUTATION_CONFIRMATION_MISMATCH
+        assert (folder / "a.pdf").exists()
+    else:
+        assert answered.error is None
+        assert [f["status"] for f in answered.data.retried_files] == ["imported"] * 2
+
+
+@pytest.mark.integration
+async def test_import_files_finishes_a_retry_that_stopped(
+    waiting_cards: InboxService, monkeypatch: MonkeyPatch, import_refresh: MagicMock
+) -> None:
+    """A run out of time names the call that finishes it, and that call does."""
+    _grant(monkeypatch)
+    folder = waiting_cards.pending_dir / "2026-05"
+    preview = await import_preview(file_path=str(folder / "a.pdf"))
+    budget = import_tools_module._RETRY_BUDGET_SECONDS  # pyright: ignore[reportPrivateUsage]  # the budget itself
+    assert budget < 90  # the refresh after it can take most of a minute
+    monkeypatch.setattr(import_tools_module, "_RETRY_BUDGET_SECONDS", 0.0)
+
+    stopped = await import_confirm(preview_id=preview.data.preview_id)
+
+    assert stopped.error is None
+    assert [(f["filename"], f["status"]) for f in stopped.data.retried_files] == [
+        ("b.pdf", "waiting"),
+        ("c.pdf", "waiting"),
+    ]
+    assert stopped.data.files_still_waiting == 2
+    resume = f"import_files(paths=[{str(folder / 'b.pdf')!r}])"
+    assert any(resume in action for action in stopped.actions)
+
+    monkeypatch.setattr(import_tools_module, "_RETRY_BUDGET_SECONDS", budget)
+    import_refresh.reset_mock()
+    finished = await import_files(paths=[str(folder / "b.pdf")])
+
+    assert finished.error is None
+    assert finished.data.files[0].status == "imported"
+    assert [(f["filename"], f["status"]) for f in finished.data.retried_files] == [
+        ("c.pdf", "imported")
+    ]
+    assert finished.data.transforms_applied
+    import_refresh.assert_called_once()
+    assert not [p for p in waiting_cards.pending_dir.rglob("*") if p.is_file()]
+
+
+@pytest.mark.integration
+async def test_import_files_charges_the_preflight_to_the_retries(
+    waiting_cards: InboxService, monkeypatch: MonkeyPatch
+) -> None:
+    """The preflight counts toward the tool's limit, so it uses up the budget."""
+    _grant(monkeypatch)
+    folder = waiting_cards.pending_dir / "2026-05"
+    preview = await import_preview(file_path=str(folder / "a.pdf"))
+    with monkeypatch.context() as patched:
+        patched.setattr(import_tools_module, "_RETRY_BUDGET_SECONDS", 0.0)
+        await import_confirm(preview_id=preview.data.preview_id)
+    real_monotonic = time.monotonic
+    spent = 0.0
+
+    def slow_preflight(*_args: object, **_kwargs: object) -> None:
+        nonlocal spent
+        spent = 600.0
+
+    monkeypatch.setattr(
+        import_tools_module,
+        "time",
+        SimpleNamespace(monotonic=lambda: real_monotonic() + spent),
+    )
+    monkeypatch.setattr(import_tools_module, "supports_direct_input", lambda: True)
+    monkeypatch.setattr(import_tools_module, "_import_preview_pdf", slow_preflight)
+
+    response = await import_files(paths=[str(folder / "b.pdf")])
+
+    assert response.data.files[0].status == "imported"
+    assert [(f["filename"], f["status"]) for f in response.data.retried_files] == [
+        ("c.pdf", "waiting")
+    ]
+
+
+@pytest.mark.integration
+async def test_import_files_counts_the_inbox_files_one_answer_covers(
+    waiting_cards: InboxService,
+) -> None:
+    path = waiting_cards.pending_dir / "2026-05" / "a.pdf"
+
+    response = await import_files(paths=[str(path)])
+
+    assert any(
+        "2 other files in the inbox's pending folder" in a for a in response.actions
+    )
+
+
+@pytest.mark.integration
+async def test_import_files_refreshes_an_ofx_file_named_pdf(
+    mcp_db: Path, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """The channel comes from the content, so the refresh must follow it too."""
+    path = tmp_path / "statement.pdf"
+    path.write_bytes(Path("tests/fixtures/ofx/sample_minimal.ofx").read_bytes())
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    cascade = MagicMock(return_value=RefreshResult(applied=True, duration_seconds=2.5))
+    monkeypatch.setattr("moneybin.orchestration.refresh.refresh", cascade)
+
+    response = await import_files(paths=[str(path)])
+
+    assert response.error is None
+    assert response.data.files[0].source_type == "ofx"
+    assert response.data.files[0].status == "imported"
+    cascade.assert_called_once()
+    assert response.data.transforms_applied

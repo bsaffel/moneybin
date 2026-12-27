@@ -152,6 +152,7 @@ class TestImportFilesCommand:
             refresh=True,
             interactive=False,
             actor_kind="human",
+            include_unmaterialized_account_candidates=True,
         )
 
     def test_import_files_force_flag(

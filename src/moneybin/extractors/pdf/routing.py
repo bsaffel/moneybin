@@ -1079,7 +1079,9 @@ def _run_recipe_pipeline(
     anchors_dict: dict[str, list[str]] | None = None
     if use_recipe_anchors:
         anchors_dict = _replay_metadata_anchors(recipe, recipe_origin)
-    metadata = capture_metadata(document_text, anchors=anchors_dict)
+    metadata = capture_metadata(
+        document_text, anchors=anchors_dict, sign_convention=recipe.sign_convention
+    )
     if recipe_source == "bridge" or recipe_origin == "bridge":
         metadata = replace(metadata, account_id_complete=False)
 

@@ -81,6 +81,40 @@ def test_cli_pending_text_displays_review_evidence(
     assert re.search(r"\baccount\b", result.output) is not None
 
 
+def test_cli_review_lists_and_decides_a_proposal(
+    comparison_db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed(comparison_db)
+    refresh(comparison_db, steps=["investment_match"])
+
+    @contextmanager
+    def database_context(
+        *args: object, **kwargs: object
+    ) -> Generator[Database, None, None]:
+        yield comparison_db
+
+    monkeypatch.setattr("moneybin.cli.commands.review.get_database", database_context)
+    of_type = ["--type", "investment-matches", "--output"]
+    listed = CliRunner().invoke(app, ["review", "list", *of_type, "json"])
+    assert listed.exit_code == 0, listed.output
+    (row,) = json.loads(listed.stdout)["data"]["rows"]
+    decision_id = row["decision_id"]
+
+    text = CliRunner().invoke(app, ["review", "list", *of_type, "text"])
+    assert text.exit_code == 0, text.output
+    assert decision_id in re.sub(r"\s+", "", text.stdout)
+
+    decided = CliRunner().invoke(
+        app, ["review", "decide", decision_id, "reject", *of_type, "json"]
+    )
+    assert decided.exit_code == 0, decided.output
+    assert json.loads(decided.stdout)["data"]["results"] == [
+        {"decision_id": decision_id, "status": "rejected", "reason": None}
+    ]
+    history = CliRunner().invoke(app, ["review", "list", "--history", *of_type, "json"])
+    assert [item["decision_id"] for item in json.loads(history.stdout)["data"]["rows"]]
+
+
 @pytest.mark.parametrize("command", ["pending", "history"])
 @pytest.mark.parametrize("quiet", [False, True], ids=["stdout-only", "quiet"])
 @pytest.mark.parametrize("width", [40, 80])

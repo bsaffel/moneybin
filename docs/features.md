@@ -114,7 +114,7 @@ Guide: [Categorization](guides/categorization.md).
 
 ### With your review
 
-- **Interactive review** — `moneybin review --interactive` walks every review queue. Each item takes an explicit decision, skip, or quit. -> [Interactive review](guides/cli-reference.md#interactive-review)
+- **Interactive review** — `moneybin review --interactive` walks every review queue. Each item takes an explicit decision, skip, or quit. `moneybin review list` and `moneybin review decide` do the same from a script. -> [Interactive review](guides/cli-reference.md#interactive-review)
     - **Matches:** transaction and investment matches.
     - **Categorization:** uncategorized transactions, rule conflicts, and imported category terms.
     - **Identity:** account, merchant, and security links, and account names to confirm.
@@ -275,6 +275,7 @@ Guide: [MCP server](guides/mcp-server.md). Every tool's definition, generated fr
 
 ### Connect
 
+- **[Assistant setup on a Mac](guides/mcp-clients.md#review-assistant-setup-on-a-mac)** — `moneybin mcp remote setup --profile NAME` guides Claude and ChatGPT desktop installation or redacted report export review. Live access stays disabled.
 - **MCP install across eight clients** — `moneybin mcp install --client <name>` writes the client config. -> [MCP clients guide](guides/mcp-clients.md)
     - Claude Desktop, Claude Code, Cursor, Windsurf, VS Code, Gemini CLI, Codex (CLI / IDE), and the ChatGPT desktop app.
     - The ChatGPT desktop app has hosted Codex since the two apps merged in July 2026, and shares its config.

@@ -360,7 +360,7 @@ def _phrase_list(fields: Sequence[str]) -> str:
 
 
 _OTHER_NAME_COMMANDS = {
-    "cli": "answer no and use `moneybin accounts links set` with --keep-name",
+    "cli": "answer no and use `moneybin review decide` with --keep-name",
     "mcp": "decline and ask for the merge again with that name",
 }
 

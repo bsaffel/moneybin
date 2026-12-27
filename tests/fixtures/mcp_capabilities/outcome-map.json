@@ -635,6 +635,7 @@
       "reviews"
     ],
     "cli_commands": [
+      "review list",
       "review",
       "transactions review",
       "transactions matches pending",
@@ -675,6 +676,7 @@
       "reviews_decide"
     ],
     "cli_commands": [
+      "review decide",
       "transactions matches set",
       "transactions categorize auto accept",
       "transactions categorize rules resolve"
@@ -715,6 +717,7 @@
       "identity_links_decide"
     ],
     "cli_commands": [
+      "review decide",
       "accounts links set",
       "merchants links set",
       "investments securities links set"
@@ -777,6 +780,8 @@
       "taxonomy_set"
     ],
     "cli_commands": [
+      "review list",
+      "review decide",
       "categories mappings pending",
       "categories mappings remove",
       "categories mappings set"
@@ -1273,6 +1278,7 @@
       "mcp serve",
       "mcp config",
       "mcp config path",
+      "mcp remote setup",
       "profile create",
       "profile list",
       "profile switch",

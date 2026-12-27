@@ -82,7 +82,7 @@ dependencies = [
     # Modern CLI framework.
     "typer>=0.29.4",
     "tzdata==2026.6",
-    "tzlocal==5.4.4",
+    "tzlocal==5.4.5",
     # Imported directly by the terminal renderers and progress display.
     "rich>=15.0.0",
     # Inline, searchable choice input. Imported only for interactive prompts.
@@ -191,6 +191,8 @@ include = ["moneybin*"]
 # runtime resource on disk is missing from it. Add new resource dirs there too.
 moneybin = [
     "setup_http/static/*.js",
+    "setup_http/static/*.html",
+    "setup_http/static/*.css",
     "sql/schema/*.sql",
     "sql/schema/comment_plans.json",
     "sql/migrations/*.sql",

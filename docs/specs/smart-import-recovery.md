@@ -114,13 +114,33 @@ unexplained lines separately, and why the sign confirmation stays.
    the proposed convention and the prior convention all match. The layout is
    named by `layout_key`, a hash of the fingerprint. A layout that
    requirement 11 will not save has no key and is never grouped. The answer
-   loads the file it names; retrying the others is requirement 9. A sign
-   question names the direction to choose and is never offered as `--accept`.
-9. **Finish the rest.** After a layout is confirmed, MoneyBin retries the files
-   in `pending/` that were waiting on that question and share its fingerprint.
-   Each still runs every check in requirement 5. A file that raises a different
-   question, such as which account it belongs to, stays in `pending/` with that
-   question. The result lists every file retried.
+   loads the file it names, then requirement 9 retries the others that wait in
+   `pending/`. Files named on a command line from outside `pending/` are not
+   retried. A sign question names the direction to choose and is never offered
+   as `--accept` alone.
+9. **Finish the rest.** After a PDF imports and its layout is saved, MoneyBin
+   retries the files in `pending/` whose sidecar asks the sign question for
+   that `layout_key`. One refresh then covers the imported file and every retry.
+   - **Where.** `import confirm`, `import files` with one path, and the MCP
+     tools `import_confirm` and `import_files` with one path. A call with
+     several paths retries nothing.
+   - **Trigger.** The saved layout, not the answer. If a run stops early,
+     because the inbox is locked, the time limit passed or an error occurred,
+     importing any one of the waiting files finishes the rest.
+   - **Each file.** Every check in requirement 5 still runs. A success moves to
+     `processed/`. A file that raises a different question, such as which
+     account it belongs to, stays in `pending/` with that question. A failure
+     moves to `failed/` with an error sidecar. An error in the database or the
+     machine, not the file, stops the run and leaves the files in `pending/`.
+   - **Accounts.** A second statement of one card never creates a second
+     account. It stops with an `account_confirmation` question and stays in
+     `pending/` until a person answers.
+   - **Not retried.** Nothing is retried with `--no-save-format`, for a layout
+     requirement 11 will not save, or from a sidecar with no `layout_key`.
+   - **Result.** It lists every file retried and every file still waiting.
+
+   The imported PDF itself moves from `pending/` to `processed/` whether or not
+   its layout was saved.
 10. **Show representative rows.** A sign preview contains positive and negative
     rows when both exist, includes a payment row when one is recognized, and
     gives the count of each.
@@ -321,13 +341,28 @@ moneybin import diagnose <path> --report   # report text and a pre-filled issue 
 `needs_help` and `unsupported` exit non-zero. A batch continues past them and
 summarizes the outcomes at the end.
 
+A sign question for one PDF states how many other files in `pending/` the answer
+also retries. The receipt then has one `Retried` row per file and a
+`Still waiting` count when the run stopped early. JSON carries the same as
+`data.retried_files` and `data.files_still_waiting`, and omits both when no file
+was waiting. Retried files do not change the exit status, which describes the
+named file and the refresh.
+
 ## MCP interface
 
 No new tool. `import_files`, `import_preview`, `import_confirm` and
 `import_inbox_sync` return `outcome`, the content-free `diagnosis`, and the
 choices in `actions[]`. `import_preview` returns the report text for a file that
 needs help, and accepts `suspected_cause` for it. Multi-file responses group
-files by question and state how many files one answer covers.
+files by question and state how many files are waiting on it.
+
+`import_confirm` and single-path `import_files` return `retried_files` and
+`files_still_waiting` (requirement 9). The sign approval states how many files
+in `pending/` it also covers and names up to ten. The approval is bound to that
+set, so a file joining or leaving it before the import refuses the approval and
+the person is asked again. No retry starts more than 60 seconds into the call,
+not counting the wait for the person's answer, so the refresh fits the tool time
+limit. The rest are returned as `waiting`.
 
 ## Security and privacy
 
@@ -376,7 +411,8 @@ Requirement 24 applies to each step as it lands.
 
 - Count outcomes by file type and reason code.
 - Count AI help offered, accepted and successful.
-- Count files covered by each confirmation.
+- Count files loaded by each layout answer, the answered file included
+  (`moneybin_import_files_per_answer`).
 
 These are local metrics. They answer which reasons are common enough to deserve
 a new strategy.

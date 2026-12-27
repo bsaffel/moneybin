@@ -66,7 +66,6 @@ if TYPE_CHECKING:
     from moneybin.privacy.payloads.imports import CLIConfirmationRequiredPayload
     from moneybin.repositories.import_log_repo import ImportOutcome
     from moneybin.repositories.pdf_formats_repo import PdfFormat
-    from moneybin.services.account_resolution_types import AccountProposalDict
     from moneybin.services.import_confirmation import (
         ConfirmationRequired,
         DisclosureConsent,
@@ -78,9 +77,11 @@ if TYPE_CHECKING:
         BridgeApplyResult,
         CreatedAccount,
         ImportResult,
+        PerFileResult,
         TabularPreview,
         TabularRead,
     )
+    from moneybin.services.inbox_service import FinishedImport
 
 
 class _FormatTypeFilter(StrEnum):
@@ -424,7 +425,6 @@ def import_files_command(
     from moneybin.cli.utils import handle_cli_errors
     from moneybin.protocol.envelope import build_envelope
     from moneybin.protocol.import_envelope import mark_total_failure
-    from moneybin.services.import_confirmation import tabular_omission_fragment
     from moneybin.services.import_request import ImportRequest
     from moneybin.services.import_service import ImportService
 
@@ -513,6 +513,7 @@ def import_files_command(
 
     files_list: list[dict[str, Any]] = []
     data: dict[str, Any] = {}
+    retry_steps: list[str] = []
     # Declared out here, not in the batch branch, so the total-failure gate
     # after the try block can reach it. The single-file path also sets it, from
     # a synthesized one-file batch, when the file itself fails — that is what
@@ -570,8 +571,10 @@ def import_files_command(
 
                         attempt = ImportAttempt(db, file_paths[0])
                         refresh_error: str | None = None
+                        finished: FinishedImport | None = None
                         try:
-                            if detect_import_file_type(file_paths[0]) == "tabular":
+                            file_type = detect_import_file_type(file_paths[0])
+                            if file_type == "tabular":
                                 review_source = read_tabular_import_source(
                                     file_paths[0],
                                     db=db,
@@ -585,10 +588,22 @@ def import_files_command(
                                     file_paths[0],
                                     request,
                                     source_bytes=review_source,
-                                    refresh=refresh,
+                                    # A PDF's one refresh also covers the files
+                                    # it retries, so it runs after them.
+                                    refresh=refresh and file_type != "pdf",
                                     interactive=interactive,
                                     actor_kind="human",
+                                    include_unmaterialized_account_candidates=True,
                                 )
+                                if file_type == "pdf":
+                                    finished = _finish_pdf_import(
+                                        db,
+                                        file_paths[0],
+                                        result,
+                                        request,
+                                        refresh=refresh,
+                                    )
+                                    refresh_error = result.transforms_error
                             except ImportRefreshError as refresh_exc:
                                 # The rows landed: report the file, then exit 1
                                 # on the refresh, as a multi-file import does.
@@ -655,6 +670,13 @@ def import_files_command(
                                 file_paths[0], result, refresh, refresh_error
                             )
                             files_list, data = _batch_payload(batch_result)
+                            if finished is not None:
+                                from moneybin.config import get_settings
+
+                                data.update(_retried_fields(finished))
+                                retry_steps = _retry_steps(
+                                    finished, get_settings().profile_inbox_dir
+                                )
                             refresh_steps = batch_result.refresh_steps
                     else:
                         batch_result = svc.import_files(
@@ -694,21 +716,12 @@ def import_files_command(
                         files_list, data = _batch_payload(batch_result)
                         refresh_steps = batch_result.refresh_steps
     except Exception as _exc:  # dispatch on type below
-        import shlex
-
         from moneybin.services.import_confirmation import (
             ImportConfirmationRequiredError,
-            header_position_ambiguous_recovery,
-            unreadable_date_recovery,
         )
         from moneybin.services.import_service import (
             ImportRefreshError,
         )
-
-        read_options = request.read_options
-        omitted_fields = request.omitted_fields
-        # What a printed command repeats: with no --mapping to ratify, it accepts.
-        replay = replace(request, confirm=confirm or overrides is None)
 
         # Ahead of every dispatch below, because none of them reach the
         # success-path warning further down: the refresh reconciled inside its
@@ -726,105 +739,14 @@ def import_files_command(
             # human-readable summary with re-run instructions.
             outcome = _exc.outcome
             file_path_str = str(file_paths[0]) if len(file_paths) == 1 else ""
-            quoted_path = shlex.quote(file_path_str)
-            envelope_data = _confirmation_envelope_data(outcome)
-            confirm_actions: list[str] = []
-            if outcome.reason == "sign_convention":
-                # A card statement proposes inverting every amount. The agent must
-                # NOT blind-accept it, and there's no column mapping to preview —
-                # so name the two honest recoveries, not the tabular
-                # accept/mapping/preview hints. error_message is self-contained
-                # (it already names the commands) and leads instead of the generic
-                # "Validation failed" prefix (this is a proposal, not a failure).
-                if outcome.error_message:
-                    confirm_actions.append(outcome.error_message)
-                proposed_sign, prior_sign = _sign_direction(outcome)
-                confirm_actions.extend(
-                    _sign_recovery_commands(
-                        file_path_str,
-                        replay,
-                        channel=outcome.channel,
-                        proposed_sign=proposed_sign,
-                        prior_sign=prior_sign,
-                    )
-                )
-            else:
-                if outcome.error_message:
-                    confirm_actions.append(
-                        f"Validation failed: {outcome.error_message}"
-                    )
-                if outcome.reason == "account_confirmation":
-                    # The layout is settled; only the account identity needs
-                    # ratifying. Replay the current confirmation inputs because
-                    # retries persist no partial state, and add the missing binding.
-                    # The generic alternate mapping hints below remain irrelevant.
-                    # account_bindings rides along: retries persist no partial
-                    # state, so a two-account file answered one at a time needs
-                    # every binding re-sent together or the printed command
-                    # drops the answer already given and never converges.
-                    confirm_actions.append(
-                        f"Run `{_account_recovery_command(file_path_str, outcome, replay)}` "
-                        "to bind each proposed account (adopt an existing id, or "
-                        "'new' to keep distinct)."
-                    )
-                elif outcome.reason == "header_position_ambiguous":
-                    confirm_actions.append(
-                        header_position_ambiguous_recovery(
-                            file_path_str,
-                            read_options=read_options,
-                            omitted_fields=omitted_fields,
-                        )
-                    )
-                elif outcome.reason == "unreadable_date":
-                    confirm_actions.append(
-                        unreadable_date_recovery(
-                            file_path_str,
-                            read_options=read_options,
-                            omitted_fields=omitted_fields,
-                        )
-                    )
-                else:
-                    # resolve_or_confirm refuses Accept on low-tier proposals (the
-                    # detector couldn't form a complete one); suggesting --confirm
-                    # there would just bounce back with the same outcome. Only
-                    # surface the accept hint when the tier permits acceptance.
-                    if outcome.confidence.tier != "low":
-                        confirm_actions.append(
-                            "Re-run with --confirm to accept the proposed mapping "
-                            "as-is."
-                        )
-                    confirm_actions.append(
-                        "Re-run with --mapping <field>=<column> to override specific "
-                        "fields."
-                    )
-                    if outcome.confidence.tier != "low":
-                        read_args_str = (
-                            read_options.cli_fragment()
-                            + tabular_omission_fragment(omitted_fields)
-                        )
-                        confirm_actions.append(
-                            f"Run `moneybin import confirm {quoted_path} --accept"
-                            f"{read_args_str}` as a subcommand."
-                        )
-                # Same rule as the inbox subfolder recovery: an action is only
-                # worth printing on a channel that can run it.
-                if _can_preview(outcome):
-                    preview_args_str = (
-                        read_options.for_preview().cli_fragment()
-                        + tabular_omission_fragment(omitted_fields)
-                    )
-                    confirm_actions.append(
-                        f"Run `moneybin import preview {quoted_path}"
-                        f"{preview_args_str}` to inspect the proposal."
-                    )
             if output == OutputFormat.JSON:
                 # JSON always emits the full ResponseEnvelope so CLI --output
                 # json matches the MCP envelope shape (same top-level
                 # status/summary/data/actions wrapper), even under redirection.
                 confirm_envelope = build_envelope(
-                    data=envelope_data,
+                    data=_confirmation_envelope_data(outcome),
                     sensitivity="medium",
-                    actions=confirm_actions,
+                    actions=_confirmation_actions(outcome, file_path_str, request),
                 )
                 render_or_json(
                     confirm_envelope,
@@ -834,10 +756,7 @@ def import_files_command(
                 raise typer.Exit(1) from _exc
             # Text remains text under redirection. This receipt does not prompt;
             # it records the required confirmation and exits nonzero.
-            # The replay carries the answers already given: retries persist no
-            # partial state, so a command that omits them re-raises the gate they
-            # satisfied.
-            _render_confirmation_prompt(outcome, file_path_str, replay)
+            _render_confirmation_prompt(outcome, file_path_str, request)
             if (
                 len(file_paths) == 1
                 and not yes
@@ -845,7 +764,7 @@ def import_files_command(
                 and outcome.channel == "tabular"
                 and outcome.reason in ("unknown_layout", "validation_failure")
             ):
-                reviewed_omissions = set(omitted_fields)
+                reviewed_omissions = set(request.omitted_fields)
                 reviewed_mapping = _review_import_mapping(
                     outcome, overrides, reviewed_omissions
                 )
@@ -897,9 +816,11 @@ def import_files_command(
         if any(
             f.get("confirmation_payload")
             or f.get("error")
+            or f.get("message")
             or f.get("hint")
             or f.get("accounts_created")
-            for f in files_list
+            # A retried file's `message` and `accounts_created` rank the same.
+            for f in (*files_list, *data.get("retried_files", ()))
         )
         else "low"
     )
@@ -937,13 +858,14 @@ def import_files_command(
         classes_returned = classification.classes_returned
     # A single file that stops to ask never reaches here; this is the batch.
     sign_questions = _batch_sign_questions(
-        files_list, ImportRequest(force=force, confirm=confirm)
+        batch_result.per_file, ImportRequest(force=force, confirm=confirm)
     )
     envelope = build_envelope(
         data=data,
         sensitivity=batch_sensitivity,
         actions=[
-            *(line for q, commands in sign_questions for line in (q, *commands)),
+            *retry_steps,
+            *(line for q, steps in sign_questions for line in (q, *steps)),
             *refresh_investment_hints(refresh_steps),
         ],
         recovery_actions=refresh_step_actions(
@@ -973,15 +895,21 @@ def import_files_command(
             finite_read=False,
             receipt=True,
         )
-        for question, commands in sign_questions:
+        for question, steps in sign_questions:
             # Echoed raw so a long command stays on one copyable line.
-            typer.echo("\n".join((question, *commands)))
+            typer.echo("\n".join((question, *steps)))
+        for step in retry_steps:
+            typer.echo(step)
         for file_result in files_list:
             # Account display names are user supplied and stay off the logger
             # path.  The compact receipt identifies the file; this direct
             # stderr disclosure preserves the established account correction
             # guidance without putting labels into durable logs.
-            echo_accounts_created(file_result.get("accounts_created") or [])
+            # Only a single-file import retries others, so this adds them once.
+            echo_accounts_created([
+                *(file_result.get("accounts_created") or []),
+                *_retried_accounts(data),
+            ])
 
     # The import's refresh runs the matcher, so folding a duplicate can reverse
     # a transfer the user accepted. Same helper and sentence as the matcher
@@ -1148,35 +1076,113 @@ _RECEIPT_LABEL_WIDTH = len("Derived data")
 
 
 def _batch_sign_questions(
-    files_list: Sequence[Mapping[str, Any]], request: ImportRequest
+    per_file: Sequence[PerFileResult], request: ImportRequest
 ) -> list[tuple[str, list[str]]]:
-    """``(question, commands)`` once per distinct sign question in a batch."""
+    """``(question, steps)`` once per distinct sign question in a batch."""
     from moneybin.services.import_confirmation import (
         files_waiting_sentence,
         group_sign_questions,
     )
 
     questions: list[tuple[str, list[str]]] = []
-    payloads = [f.get("confirmation_payload") for f in files_list]
-    for group in group_sign_questions(payloads):
-        path = str(files_list[group[0]]["path"])
-        payload = cast("dict[str, Any]", payloads[group[0]])
-        count = files_waiting_sentence(len(group))
+    for group in group_sign_questions([f.confirmation_payload for f in per_file]):
+        asking = per_file[group[0]]
+        if asking.stop is None:
+            continue
         # Echoed without a renderer, so the filename is sanitized here.
-        question = f"{count} {terminal_safe_line(path)} needs a sign decision.".strip()
-        commands = (
-            _sign_recovery_commands(
-                path,
-                request,
-                channel=str(payload.get("channel")),
-                proposed_sign=payload.get("sign_convention"),
-                prior_sign=payload.get("sign_prior_convention"),
-            )
-            if path.isprintable()
+        question = f"{terminal_safe_line(asking.path)} needs a sign decision."
+        if count := files_waiting_sentence(len(group), in_inbox=False):
+            question = f"{count} {question}"
+        steps = (
+            _next_step_lines(asking.stop, asking.path, request)
+            if asking.path.isprintable()
             else []
         )
-        questions.append((question, commands))
+        questions.append((question, steps))
     return questions
+
+
+def _finish_pdf_import(
+    db: Database,
+    path: Path,
+    result: ImportResult,
+    request: ImportRequest,
+    *,
+    refresh: bool,
+) -> FinishedImport:
+    """Archive an imported PDF, retry the files waiting on its layout, refresh once."""
+    # defer imports to keep CLI cold-start light
+    from moneybin.config import get_settings
+    from moneybin.services.inbox_service import InboxService
+
+    return InboxService(db, get_settings()).finish_confirmed_import(
+        path, result, save_format=request.save_format, refresh=refresh
+    )
+
+
+def _retried_fields(finished: FinishedImport | None) -> dict[str, Any]:
+    """The retried files for a JSON envelope; nothing when none were waiting."""
+    if finished is None or not finished.files:
+        return {}
+    return {
+        "retried_files": [f.wire_fields() for f in finished.files],
+        "files_still_waiting": finished.still_waiting,
+    }
+
+
+def _retry_steps(finished: FinishedImport | None, inbox_root: Path) -> list[str]:
+    """What is left to do about the retried files, as runnable commands."""
+    if finished is None:
+        return []
+    return finished.next_steps(
+        inbox_root, lambda path: generated_cli_command("import", "files", path)
+    )
+
+
+def _retried_rows(data: Mapping[str, Any]) -> list[tuple[str, str | int]]:
+    """Receipt rows naming every file one answer retried."""
+    rows: list[tuple[str, str | int]] = []
+    for entry in cast("list[dict[str, Any]]", data.get("retried_files") or []):
+        record = entry.get("sidecar") or entry["moved_to"]
+        status = entry["status"]
+        if status == "imported":
+            what = (
+                f"{entry['row_count']:,} rows loaded "
+                f"(import {entry.get('import_id')}), now {entry['moved_to']}"
+            )
+        elif status == "already_imported":
+            what = f"already imported, now {entry['moved_to']}"
+        elif status == "confirmation_required":
+            what = f"asks another question ({entry.get('reason')}), see {record}"
+        elif status == "failed":
+            what = f"failed ({entry.get('error_code')}), see {record}"
+        else:
+            what = "still waiting"
+        rows.append(("Retried", terminal_safe_line(f"{entry['filename']} — {what}")))
+    if waiting := data.get("files_still_waiting"):
+        rows.append(("Still waiting", f"{waiting} file{'' if waiting == 1 else 's'}"))
+    return rows
+
+
+def _retried_accounts(data: Mapping[str, Any]) -> list[dict[str, str]]:
+    """Accounts the retried files created."""
+    entries = cast("list[dict[str, Any]]", data.get("retried_files") or [])
+    return [a for entry in entries for a in entry.get("accounts_created") or []]
+
+
+def _also_waiting(file_path_str: str, request: ImportRequest, proposed: object) -> str:
+    """How many inbox files answering this PDF's sign question also covers."""
+    layout_key = getattr(proposed, "layout_key", None)
+    if not request.save_format or not isinstance(layout_key, str):
+        return ""
+    # defer imports to keep CLI cold-start light
+    from moneybin.services.import_confirmation import also_waiting_sentence
+    from moneybin.services.inbox_service import InboxService
+
+    waiting = InboxService.for_active_profile_no_db().waiting_files(
+        layout_key, exclude=Path(file_path_str)
+    )
+    return also_waiting_sentence(len(waiting))
 
 
 def _batch_receipt(data: Mapping[str, Any]) -> object:
@@ -1207,7 +1213,7 @@ def _batch_receipt(data: Mapping[str, Any]) -> object:
     else:
         title = f"{symbols.success} Import complete"
 
-    details: list[tuple[str, str]] = [
+    details: list[tuple[str, str | int]] = [
         (
             "Files",
             f"{imported} of {total} imported"
@@ -1251,6 +1257,7 @@ def _batch_receipt(data: Mapping[str, Any]) -> object:
                 details.append(("Recovery", str(hint)))
         details.append(("Outcome", phrase))
 
+    details.extend(_retried_rows(data))
     if repeats:
         details.append(("Load again", "Pass --force"))
     if data["transforms_applied"]:
@@ -1559,14 +1566,6 @@ def _choose_account_bindings(
     return selected if added else None
 
 
-def _metadata_key(
-    proposal: AccountProposalDict, metadata: dict[str, dict[str, str]]
-) -> str:
-    """The key the caller's metadata already uses for this account, else its ref."""
-    source_key = proposal["source_account_key"]
-    return source_key if source_key in metadata else proposal["proposal_ref"]
-
-
 def _ask_new_account_names(
     outcome: ConfirmationRequired,
     bindings: dict[str, str],
@@ -1579,12 +1578,13 @@ def _ask_new_account_names(
     """
     from moneybin.database import get_database
     from moneybin.services.account_service import AccountService
+    from moneybin.services.import_next_steps import metadata_key
 
     named = {key: dict(fields) for key, fields in (metadata or {}).items()}
     for proposal in outcome.account_proposals:
         if bindings.get(proposal["proposal_ref"]) != "new":
             continue
-        fields = named.setdefault(_metadata_key(proposal, named), {})
+        fields = named.setdefault(metadata_key(proposal, named), {})
         siblings = [
             other["account_name"]
             for other in named.values()
@@ -1604,192 +1604,60 @@ def _ask_new_account_names(
     return named or None
 
 
-def _account_recovery_command(
-    file_path_str: str,
+def _next_step_lines(
     outcome: ConfirmationRequired,
+    file_path_str: str,
     request: ImportRequest,
     *,
     bridge_response: Path | None = None,
-) -> str:
-    """Name the command that answers this account confirmation — one, for every channel.
-
-    ``import confirm`` on all three. It takes a file path, not a staged preview
-    id (that is the MCP tool), so nothing about OFX or PDF makes it bounce, and
-    ``InboxService`` has always emitted exactly this form for an account gate
-    regardless of channel. ``--accept`` ratifies nothing on a channel with no
-    column mapping; it satisfies the command's require-an-action guard, which is
-    why the inbox's version carries it too.
-
-    OFX and PDF used to be sent to ``import files`` here — a second vocabulary
-    for one question, and worse than cosmetic: only ``import confirm`` calls
-    ``archive_confirmed_file``, so a pending inbox file answered through
-    ``import files`` stayed in ``pending/`` and was offered again on every sync.
-    """
-    # Every key this command names is a proposal_ref, never a source key: a
-    # ref names the same account and discloses nothing, and `actions[]` reaches
-    # MCP responses too.
-    #
-    # The request's own `account_bindings` is deliberately NOT read here. The
-    # replay exists for the two-account file answered one at a time, and an
-    # answered account is skipped by the gate — so it is absent from
-    # `account_proposals`, and re-keying against those alone would find no
-    # entry and fall back to echoing the caller's raw <ACCTID>. The gate hands
-    # the same answers over already keyed by ref (`ratified_bindings`), which
-    # is the only layer that still knows each account's position. Nothing is
-    # lost by ignoring the caller's dict: a key naming no account in the file
-    # raises upstream, so every answer they sent is represented there.
-    bindings = dict(outcome.ratified_bindings)
-    for proposal in outcome.account_proposals:
-        bindings.setdefault(str(proposal["proposal_ref"]), "<account|new>")
-    if not bindings:
-        bindings["<proposal_ref>"] = "<account|new>"
-    # The suggested name rides along, ready to edit; it is ignored for an
-    # account bound to an existing one. --new-account already names it.
-    metadata = request.account_metadata
-    if request.new_account is None:
-        metadata = {k: dict(v) for k, v in (metadata or {}).items()}
-        for proposal in outcome.account_proposals:
-            metadata.setdefault(_metadata_key(proposal, metadata), {}).setdefault(
-                "account_name", proposal["suggested_name"]
-            )
-
-    answered = replace(
-        request,
-        # A channel with no mapping has nothing to ratify, but the command
-        # requires an action; `confirm` is False only where a --mapping override
-        # supplies one, which is tabular-only. A bridge answer satisfies that
-        # guard with --confirm instead, and the request drops --accept for it.
-        confirm=request.confirm or outcome.channel in ("ofx", "pdf"),
-        account_bindings=bindings,
-        account_metadata=metadata,
-    )
-    return generated_cli_command(
-        *answered.confirm_command_args(file_path_str, bridge_response=bridge_response)
-    )
-
-
-def _sign_recovery_commands(
-    file_path_str: str,
-    request: ImportRequest,
-    *,
-    channel: str,
-    proposed_sign: str | None = None,
-    prior_sign: str | None = None,
+    inspected: bool = False,
 ) -> list[str]:
-    """The two honest recoveries for a sign-convention confirmation.
+    """Every way to answer ``outcome``, one line each, as commands to paste."""
+    from moneybin.services.import_next_steps import import_next_steps
 
-    The user decides by re-running with the convention they intend, never by
-    blind-accepting a proposed mapping. Shared by the JSON ``actions[]`` and the
-    interactive prompt so the CLI never drifts from the terminal command the
-    gate's ``error_message`` already names. Mirrors the MCP
-    ``_sign_confirm_actions`` recovery.
-
-    ``prior_sign`` decides the framing, because the two cases pose different
-    questions. Without one this is a first-contact card inference: the proposal
-    is always ``negative_is_income`` and the alternative always
-    ``negative_is_expense``, so "is this a credit card?" is both accurate and the
-    only question the user can actually answer. With one, a self-healed recipe
-    re-derived to the opposite polarity — which can run *either* direction, so
-    the card question may be exactly backwards. There the honest framing names
-    both conventions and what each does.
-    """
-    if channel == "tabular":
-        # `import confirm` is a usage error without --accept or --mapping.
-        request = replace(request, confirm=request.confirm or not request.overrides)
-        approve = replace(request, human_sign_confirmation=True, sign=None)
-        approve_command = generated_cli_command(
-            *approve.confirm_command_args(file_path_str)
-        )
-        keep = replace(
-            request, human_sign_confirmation=False, sign="negative_is_expense"
-        )
-        native_command = generated_cli_command(
-            *keep.confirm_command_args(file_path_str)
-        )
-        return [
-            f"Approve the inferred credit-card inversion: {approve_command}",
-            f"Keep amounts exactly as printed: {native_command}",
-        ]
-
-    from moneybin.services.import_confirmation import (
-        sign_convention_effect,
-    )
-
-    # `--force` rides along with them; the other read options do not apply to a PDF.
-    forced = ("--force",) if request.force else ()
-    command = generated_cli_command("import", "files", file_path_str, *forced)
-    # The account-identity options ride along on every one of these, exactly as
-    # the tabular branch above threads them through the confirm command. On
-    # PDF the sign gate raises BEFORE the account gate, so this is the command a
-    # caller who already passed --account gets handed; without the pin, the
-    # command MoneyBin prints re-imports under auto-matching and binds something
-    # the caller never chose.
-    acct = request.files_account_fragment()
-    note = request.dropped_answers_note()
-    if prior_sign is None:
-        return [
-            f"If it IS a credit card: {command} "
-            f"--confirm{acct} (records charges as expenses, payments as "
-            f"credits).{note}",
-            f"If it is NOT a credit card: {command} "
-            f"--sign negative_is_expense{acct} "
-            f"(records amounts exactly as printed).{note}",
-        ]
-
-    accepted = proposed_sign or "the re-derived convention"
-    # No sentence-ending period: the command runs to the end of the line, so a
-    # period would glue onto the final argument and a pasted command would carry
-    # it (`--confirm.`, or a metadata value ending in `.`). The branch above
-    # closes with a parenthetical instead, which is why it can keep its period.
     return [
-        f"Accept the change — {sign_convention_effect(accepted)}: "
-        f"{command} --confirm{acct}{note}",
-        f"Keep the previous convention — {sign_convention_effect(prior_sign)}: "
-        f"{command} --sign {prior_sign}{acct}{note}",
+        step.line(generated_cli_command)
+        for step in import_next_steps(
+            outcome,
+            file_path_str,
+            request,
+            surface="cli",
+            bridge_response=bridge_response,
+            inspected=inspected,
+        )
     ]
 
 
-def _can_preview(outcome: ConfirmationRequired) -> bool:
-    """Whether ``moneybin import preview`` can actually inspect this file.
-
-    ``import preview`` runs tabular format detection with one special route for
-    PDF; it has no OFX path at all, so offering it there names a command that
-    fails instead of inspecting anything.
-
-    A predicate rather than the fourth copy of ``outcome.channel != "ofx"``:
-    this hint is printed from four places (the ``import files`` envelope, the
-    text-mode prompt, and both of ``import confirm``'s recovery paths), the
-    first fix reached only one of them, and a reviewer found each survivor in a
-    separate round. One definition is what stops that.
-    """
-    return outcome.channel != "ofx"
-
-
-def _sign_direction(
+def _confirmation_actions(
     outcome: ConfirmationRequired,
-) -> tuple[str | None, str | None]:
-    """The (proposed, prior) conventions for the recovery renderers.
-
-    ``(None, None)`` when the outcome isn't a sign proposal, which keeps the
-    default first-contact framing.
-    """
-    # module-scope import is TYPE_CHECKING-only (cold-start hygiene)
-    from moneybin.services.import_confirmation import (
-        SignConventionProposal,
+    file_path_str: str,
+    request: ImportRequest,
+    *,
+    bridge_response: Path | None = None,
+) -> list[str]:
+    """The ``actions[]`` of a confirmation envelope: what went wrong, then steps."""
+    problem = outcome.error_message
+    if problem and outcome.reason != "sign_convention":
+        problem = f"Validation failed: {problem}"
+    waiting = _also_waiting(file_path_str, request, outcome.proposed)
+    return [line for line in (problem, waiting) if line] + _next_step_lines(
+        outcome, file_path_str, request, bridge_response=bridge_response
     )
 
-    proposed = outcome.proposed
-    if not isinstance(proposed, SignConventionProposal):
-        return (None, None)
-    return (proposed.sign_convention, proposed.prior_sign_convention)
+
+def _echo_next_steps(lines: Sequence[str]) -> None:
+    # Never the logger: a command can repeat the user's own text.
+    typer.echo("\n   To proceed:")
+    for line in lines:
+        typer.echo(f"     {line}")
+    typer.echo()
 
 
 def _render_sign_convention_prompt(
     proposed: SignConventionProposal,
     file_path_str: str,
     request: ImportRequest,
-    *,
-    channel: str,
+    steps: Sequence[str],
 ) -> None:
     """Print the interactive prompt for a sign-convention confirmation.
 
@@ -1831,16 +1699,9 @@ def _render_sign_convention_prompt(
             f"\n   Rows on statement: {proposed.positive_row_count:,} positive, "
             f"{proposed.negative_row_count:,} negative"
         )
-    typer.echo("\n   To proceed:")
-    for line in _sign_recovery_commands(
-        file_path_str,
-        request,
-        channel=channel,
-        proposed_sign=proposed.sign_convention,
-        prior_sign=proposed.prior_sign_convention,
-    ):
-        typer.echo(f"     {line}")
-    typer.echo()
+    if waiting := _also_waiting(file_path_str, request, proposed):
+        typer.echo(f"\n   {waiting}")
+    _echo_next_steps(steps)
 
 
 def _review_import_mapping(
@@ -2030,16 +1891,16 @@ def _review_import_mapping(
 
 
 def _render_confirmation_prompt(
-    outcome: ConfirmationRequired, file_path_str: str, request: ImportRequest
+    outcome: ConfirmationRequired,
+    file_path_str: str,
+    request: ImportRequest,
+    *,
+    bridge_response: Path | None = None,
 ) -> None:
     """Print the proposal and explicit-flag recovery for a confirmation gate."""
-    import shlex
-
     from moneybin.services.import_confirmation import (
         ProposedMapping,
         SignConventionProposal,
-        tabular_omission_fragment,
-        unreadable_date_recovery,
     )
 
     # defer import to keep CLI cold-start light
@@ -2049,6 +1910,9 @@ def _render_confirmation_prompt(
         stop_outcome,
     )
 
+    steps = _next_step_lines(
+        outcome, file_path_str, request, bridge_response=bridge_response
+    )
     fields = outcome_fields(stop_outcome(outcome))
     typer.echo(f"Outcome: {outcome_phrase(**fields)}")
 
@@ -2059,17 +1923,9 @@ def _render_confirmation_prompt(
     if outcome.reason == "sign_convention" and isinstance(
         outcome.proposed, SignConventionProposal
     ):
-        _render_sign_convention_prompt(
-            outcome.proposed, file_path_str, request, channel=outcome.channel
-        )
+        _render_sign_convention_prompt(outcome.proposed, file_path_str, request, steps)
         return
 
-    quoted_path = shlex.quote(file_path_str)
-    opts = request.read_options
-    omitted_fields = request.omitted_fields
-    # Leading-space fragment, like `files_account_fragment`: splices into
-    # a sentence with no double space when nothing is set.
-    read_args_str = opts.cli_fragment() + tabular_omission_fragment(omitted_fields)
     tier = outcome.confidence.tier
     symbols = get_terminal_policy().symbols
 
@@ -2130,52 +1986,7 @@ def _render_confirmation_prompt(
     if outcome.reason == "account_confirmation":
         _echo_account_proposals(outcome, err=False)
 
-    typer.echo("\n   To proceed:")
-    # Suggested commands shlex-quoted so paths with spaces survive copy-paste.
-    if outcome.reason == "account_confirmation":
-        # Replay prior confirmation inputs because retries persist no partial state.
-        typer.echo("     " + _account_recovery_command(file_path_str, outcome, request))
-    elif outcome.reason == "unreadable_date":
-        # The generic --confirm
-        # / import confirm --accept commands below would ratify the same
-        # unreadable mapping and re-raise this exact refusal, and the generic
-        # --mapping hint names the wrong destination field (description, not
-        # transaction_date). unreadable_date_recovery names both recoveries
-        # that actually work — remap transaction_date, or supply
-        # --date-format — the same text the JSON envelope path already prints
-        # for this reason, so the two surfaces agree.
-        typer.echo(
-            "     "
-            + unreadable_date_recovery(
-                file_path_str, read_options=opts, omitted_fields=omitted_fields
-            )
-        )
-    else:
-        # Accept hint is gated on tier — resolve_or_confirm refuses Accept at
-        # the low-tier gate, so suggesting --confirm there would loop.
-        if tier != "low":
-            typer.echo(
-                f"     moneybin import files {quoted_path} --confirm{read_args_str}"
-            )
-        typer.echo(
-            f"     moneybin import files {quoted_path} --mapping "
-            f"description=<column>{read_args_str}"
-        )
-        if tier != "low":
-            typer.echo(
-                f"     moneybin import confirm {quoted_path} --accept"
-                f"{read_args_str}   (dedicated confirm subcommand)"
-            )
-    if _can_preview(outcome):
-        preview_args_str = (
-            opts.for_preview().cli_fragment()
-            + tabular_omission_fragment(omitted_fields)
-        )
-        typer.echo(
-            f"     moneybin import preview {quoted_path}{preview_args_str}   "
-            "(inspect proposal in detail)"
-        )
-    typer.echo()
+    _echo_next_steps(steps)
 
 
 @app.command("confirm")
@@ -2431,13 +2242,11 @@ def _complete_import_confirmation(
     from moneybin.protocol.envelope import build_envelope
     from moneybin.services.import_confirmation import (
         TabularReadOptions,
-        tabular_omission_fragment,
     )
     from moneybin.services.import_service import (
         ImportService,
         outcome_fields,
         require_rows_imported,
-        stop_outcome,
     )
 
     if bridge_response is not None:
@@ -2570,31 +2379,27 @@ def _complete_import_confirmation(
                         })
             echo_disputed_row_fields(disputed_rows)
 
-    import shlex
-
     from moneybin.services.import_confirmation import (
         ImportConfirmationRequiredError,
-        ProposedMapping,
-        header_position_ambiguous_recovery,
-        unreadable_date_recovery,
     )
 
-    read_options = request.read_options
     omitted_fields = request.omitted_fields
-    quoted_path = shlex.quote(str(file_path))
 
     prepared_plan = None
     prepared_source = None
     prepared_read = held_read
 
+    finished: FinishedImport | None = None
+
     def run_confirmation(
         request: ImportRequest,
     ) -> tuple[ImportResult | None, BridgeApplyResult | None]:
+        nonlocal finished
         from moneybin.services.import_service import (
             ImportAttempt,
             ImportRefreshError,
             confirm_outcome_errors,
-            per_file_failure,
+            detect_import_file_type,
         )
 
         with (
@@ -2617,18 +2422,10 @@ def _complete_import_confirmation(
                     replace(request, confirm=True),
                 )
                 loaded = bridge_result.import_result
-                if refresh and loaded is not None and loaded.needs_refresh:
-                    try:
-                        service.refresh_import(loaded)
-                    except ImportRefreshError:
-                        pass  # refresh_import recorded the outcome on `loaded`
-                    except (
-                        Exception
-                    ) as exc:  # the import committed; report, don't lose it
-                        logger.warning(
-                            f"Refresh failed after import: {type(exc).__name__}"
-                        )
-                        loaded.transforms_error = per_file_failure(exc)[0]
+                if loaded is not None:
+                    finished = _finish_pdf_import(
+                        db, file_path, loaded, request, refresh=refresh
+                    )
                 return None, bridge_result
             else:
                 if prepared_plan is not None:
@@ -2636,23 +2433,28 @@ def _complete_import_confirmation(
                     request = replace(
                         request, overrides=None, omitted_fields=frozenset()
                     )
+                is_pdf = detect_import_file_type(file_path) == "pdf"
                 try:
-                    return (
-                        service.import_file(
-                            file_path,
-                            request,
-                            source_bytes=prepared_source,
-                            reviewed_plan=prepared_plan,
-                            held_read=prepared_read,
-                            refresh=refresh,
-                            actor_kind="human",
-                        ),
-                        None,
+                    imported = service.import_file(
+                        file_path,
+                        request,
+                        source_bytes=prepared_source,
+                        reviewed_plan=prepared_plan,
+                        held_read=prepared_read,
+                        # A PDF's one refresh also covers the files it retries.
+                        refresh=refresh and not is_pdf,
+                        actor_kind="human",
+                        include_unmaterialized_account_candidates=True,
                     )
                 except ImportRefreshError as exc:
                     if exc.result is None:
                         raise
                     return exc.result, None
+                if is_pdf:
+                    finished = _finish_pdf_import(
+                        db, file_path, imported, request, refresh=refresh
+                    )
+                return imported, None
 
     try:
         if reviewed and get_terminal_policy().interactive:
@@ -2690,17 +2492,8 @@ def _complete_import_confirmation(
                 pending = prepared.confirmation
                 if pending is None:
                     break
-                # These printed commands have never repeated a sign, institution
-                # or account name answered earlier in this review.
-                shown = replace(
-                    request,
-                    institution=None,
-                    sign=None,
-                    human_sign_confirmation=False,
-                    account_metadata=None,
-                )
                 if pending.reason == "sign_convention":
-                    _render_confirmation_prompt(pending, str(file_path), shown)
+                    _render_confirmation_prompt(pending, str(file_path), request)
                     selected_sign = choose_required(
                         None,
                         choices=(
@@ -2718,7 +2511,7 @@ def _complete_import_confirmation(
                         raise typer.Exit(1)
                     request = replace(request, sign=selected_sign)
                 elif pending.reason == "account_confirmation":
-                    _render_confirmation_prompt(pending, str(file_path), shown)
+                    _render_confirmation_prompt(pending, str(file_path), request)
                     selected_bindings = _choose_account_bindings(
                         pending, request, policy=get_terminal_policy()
                     )
@@ -2801,166 +2594,23 @@ def _complete_import_confirmation(
         # a structured payload instead of an unparseable stderr message.
         # Exit code stays 1: the confirm action did not succeed.
         outcome = e.outcome
-        envelope_data = _confirmation_envelope_data(outcome)
-        confirm_actions: list[str] = []
-        if outcome.error_message:
-            confirm_actions.append(f"Validation failed: {outcome.error_message}")
-        if outcome.reason == "sign_convention":
-            proposed_sign, prior_sign = _sign_direction(outcome)
-            confirm_actions.extend(
-                _sign_recovery_commands(
-                    str(file_path),
-                    request,
-                    channel=outcome.channel,
-                    proposed_sign=proposed_sign,
-                    prior_sign=prior_sign,
-                )
-            )
-        elif outcome.reason == "account_confirmation":
-            # The layout is settled; only the account identity needs ratifying.
-            # Replay the current confirmation inputs because retries persist no
-            # partial state, and add the missing binding. Generic alternate
-            # mapping hints remain irrelevant here.
-            confirm_actions.append(
-                f"Re-run `{_account_recovery_command(str(file_path), outcome, request, bridge_response=bridge_response)}` "
-                "to bind each proposed account (adopt an existing id, or 'new' "
-                "to keep distinct)."
-            )
-        elif outcome.reason == "header_position_ambiguous":
-            confirm_actions.append(
-                header_position_ambiguous_recovery(
-                    str(file_path),
-                    read_options=read_options,
-                    omitted_fields=omitted_fields,
-                )
-            )
-        elif outcome.reason == "unreadable_date":
-            confirm_actions.append(
-                unreadable_date_recovery(
-                    str(file_path),
-                    read_options=read_options,
-                    omitted_fields=omitted_fields,
-                )
-            )
-        else:
-            confirm_actions.append(
-                "Re-run with --mapping <field>=<column> to override specific fields."
-            )
-            if outcome.confidence.tier != "low":
-                read_args_str = read_options.cli_fragment() + tabular_omission_fragment(
-                    omitted_fields
-                )
-                confirm_actions.append(
-                    f"Re-run `moneybin import confirm {quoted_path} --accept"
-                    f"{read_args_str}` to accept the proposed mapping as-is."
-                )
-        if _can_preview(outcome):
-            preview_args_str = (
-                read_options.for_preview().cli_fragment()
-                + tabular_omission_fragment(omitted_fields)
-            )
-            confirm_actions.append(
-                f"Run `moneybin import preview {quoted_path}{preview_args_str}` "
-                "to inspect the proposal."
-            )
         if output == OutputFormat.JSON:
             envelope = build_envelope(
-                data=envelope_data,
+                data=_confirmation_envelope_data(outcome),
                 sensitivity="medium",
-                actions=confirm_actions,
+                actions=_confirmation_actions(
+                    outcome, str(file_path), request, bridge_response=bridge_response
+                ),
             )
             render_or_json(envelope, OutputFormat.JSON, cli_actor=cli_actor)
             # JSON confirm is a proposal/confirmation loop: exit 0 delivers the
             # next action. Unlike import files, it has not promised ingestion.
             # Keep this asymmetry; explicit text uses the refusal receipt below.
             return
-        # Interactive path: human-readable summary + exit code 1.
-        _confirm_receipt(
-            f"{get_terminal_policy().symbols.attention} Import needs confirmation",
-            [
-                ("File", str(file_path)),
-                ("Reason", outcome.reason),
-                _outcome_fact(outcome_fields(stop_outcome(outcome))),
-            ]
-            + [("Recovery", action) for action in confirm_actions],
+        logger.info(f"Import confirmation needs an answer: {outcome.reason}")
+        _render_confirmation_prompt(
+            outcome, str(file_path), request, bridge_response=bridge_response
         )
-        if outcome.reason == "sign_convention":
-            _render_confirmation_prompt(outcome, str(file_path), request)
-        elif outcome.reason == "account_confirmation":
-            # The layout is settled; replay the current inputs and add the
-            # bindings still required to finish this independent call.
-            _echo_account_proposals(outcome, err=True)
-            # Every printed command in this branch goes to stderr rather than
-            # through the logger, because each one repeats the caller's read
-            # options and two of those are arbitrary user text: a --sheet is a
-            # worksheet name out of the user's own workbook, a --format is a
-            # name they authored, and either can carry an account label. The
-            # log allowlist admits neither. The
-            # diagnostic above stays logged; only the parameterized command
-            # leaves. Same reason _echo_account_proposals is already err=True.
-            typer.echo(
-                f"{get_terminal_policy().symbols.action} Re-run `"
-                # bridge_response is forwarded for the same reason the JSON branch
-                # above does: without it the printed line loses --bridge-response
-                # and --confirm, gains an --accept this command refuses beside a
-                # bridge response, and so cannot finish the agent-authored import
-                # the user was answering the gate for.
-                + _account_recovery_command(
-                    str(file_path), outcome, request, bridge_response=bridge_response
-                )
-                + "`.",
-                err=True,
-            )
-        elif outcome.reason == "header_position_ambiguous":
-            echo_disputed_rows(
-                outcome.header_position_ambiguous_rows,
-                outcome.header_position_ambiguous_header_cells,
-                outcome.proposed.field_mapping
-                if isinstance(outcome.proposed, ProposedMapping)
-                else {},
-            )
-            # stderr, not the logger — see the account branch above.
-            typer.echo(
-                f"{get_terminal_policy().symbols.action} "
-                + header_position_ambiguous_recovery(
-                    str(file_path),
-                    read_options=read_options,
-                    omitted_fields=omitted_fields,
-                ),
-                err=True,
-            )
-        elif outcome.reason == "unreadable_date":
-            logger.error(
-                format_cli_failure("No date format could be read from the date column.")
-            )
-            # stderr, not the logger — see the account branch above.
-            typer.echo(
-                f"{get_terminal_policy().symbols.action} "
-                + unreadable_date_recovery(
-                    str(file_path),
-                    read_options=read_options,
-                    omitted_fields=omitted_fields,
-                ),
-                err=True,
-            )
-        else:
-            msg = format_cli_failure(f"Confirmation failed: {outcome.reason}") + (
-                f" — {outcome.error_message}" if outcome.error_message else ""
-            )
-            # Echoed: the error text can quote the file.
-            logger.info(f"Import confirmation failed: {outcome.reason}")
-            typer.echo(msg, err=True)
-            if _can_preview(outcome):
-                preview_args_str = read_options.for_preview().cli_fragment() + (
-                    tabular_omission_fragment(omitted_fields)
-                )
-                # stderr, not the logger — see the account branch above.
-                typer.echo(
-                    f"{get_terminal_policy().symbols.action} Inspect the proposal with `moneybin import preview "
-                    f"{quoted_path}{preview_args_str}` and re-run with a "
-                    "corrected --mapping.",
-                    err=True,
-                )
         raise typer.Exit(1) from e
 
     if bridge_result is not None:
@@ -3039,7 +2689,11 @@ def _complete_import_confirmation(
         InboxService,
     )
 
-    InboxService.for_active_profile_no_db().archive_confirmed_file(file_path)
+    inbox = InboxService.for_active_profile_no_db()
+    if finished is None:  # finishing a PDF already archived it
+        inbox.archive_confirmed_file(file_path)
+    data.update(_retried_fields(finished))
+    retry_steps = _retry_steps(finished, inbox.root)
 
     # Named exactly as `import files` names them: the same refresh ran.
     data.update({
@@ -3063,13 +2717,17 @@ def _complete_import_confirmation(
         loaded.refresh_steps is not None and loaded.refresh_steps.transform_blocked
     )
     refresh_failed = bool(loaded.transforms_error) and not transform_blocked
-    up_to_date = loaded.already_imported and not loaded.refresh_owed
+    up_to_date = (
+        loaded.already_imported
+        and not loaded.refresh_owed
+        and not (finished is not None and finished.needs_refresh)
+    )
     recovery_actions = refresh_step_actions(
         loaded.refresh_steps, apply_failed=refresh_failed
     )
 
     if output == OutputFormat.JSON:
-        actions: list[str] = []
+        actions: list[str] = [*retry_steps]
         if loaded.sign_assumed:
             actions.append(_sign_assumed_notice(loaded.sign_assumed, loaded.import_id))
         if loaded.sign_correction_suggested:
@@ -3105,7 +2763,7 @@ def _complete_import_confirmation(
         return
 
     symbols = get_terminal_policy().symbols
-    rows = [
+    rows: list[tuple[str, str | int]] = [
         ("File", str(file_path)),
         (
             ("Load again", "Pass --force")
@@ -3145,8 +2803,14 @@ def _complete_import_confirmation(
                 "Derived data",
                 "Refreshed" if loaded.core_tables_rebuilt else _REFRESH_DEFERRED_HINT,
             ))
+    rows.extend(_retried_rows(data))
     _confirm_receipt(title, rows)
-    echo_accounts_created(_accounts_created_payload(loaded.accounts_created))
+    for step in retry_steps:
+        typer.echo(step)  # raw, so a long command stays on one copyable line
+    echo_accounts_created([
+        *_accounts_created_payload(loaded.accounts_created),
+        *_retried_accounts(data),
+    ])
     if loaded.sign_assumed:
         typer.echo(
             format_cli_attention(
@@ -3498,6 +3162,7 @@ def _preview_pdf(
                     settle_cli_unreleased(obtained)
                 raise
         if isinstance(proposed, SignConventionProposal):
+            steps = _next_step_lines(outcome, str(source), ImportRequest())
             payload = confirmation_payload_dict(outcome)
             render_or_json(
                 build_envelope(
@@ -3515,13 +3180,7 @@ def _preview_pdf(
                         "sign_negative_row_count": payload["sign_negative_row_count"],
                         **outcome_fields(stop_outcome(outcome)),
                     },
-                    actions=_sign_recovery_commands(
-                        str(source),
-                        ImportRequest(),
-                        channel="pdf",
-                        proposed_sign=proposed.sign_convention,
-                        prior_sign=proposed.prior_sign_convention,
-                    ),
+                    actions=steps,
                 ),
                 output,
                 cli_actor="import_preview",
@@ -3531,7 +3190,7 @@ def _preview_pdf(
             # The shared renderer, never the logger: sample rows carry
             # descriptions and bare amounts.
             _render_sign_convention_prompt(
-                proposed, str(source), ImportRequest(), channel="pdf"
+                proposed, str(source), ImportRequest(), steps
             )
             typer.echo(would_import(stop_outcome(outcome)))
         return
@@ -3671,8 +3330,6 @@ def import_preview(
     """
     from moneybin.cli.utils import handle_cli_errors
     from moneybin.services.import_confirmation import (
-        TabularReadOptions,
-        header_position_ambiguous_recovery,
         validate_omitted_fields,
     )
     from moneybin.services.import_request import ImportRequest
@@ -3764,21 +3421,22 @@ def import_preview(
 
     overrides = _parse_overrides(override)
 
+    request = ImportRequest(
+        omitted_fields=omissions,
+        format_name=format_name,
+        overrides=overrides,
+        sheet=sheet,
+        delimiter=delimiter,
+        encoding=encoding,
+        date_format=date_format,
+        number_format=number_format,
+        no_row_limit=no_row_limit,
+        no_size_limit=no_size_limit,
+    )
     with handle_cli_errors(), preview_outcome_errors():
         previewed = preview_tabular_import(
             source,
-            ImportRequest(
-                omitted_fields=omissions,
-                format_name=format_name,
-                overrides=overrides,
-                sheet=sheet,
-                delimiter=delimiter,
-                encoding=encoding,
-                date_format=date_format,
-                number_format=number_format,
-                no_row_limit=no_row_limit,
-                no_size_limit=no_size_limit,
-            ),
+            request,
         )
         read_result = previewed.read.result
         format_info = previewed.read.format_info
@@ -3792,26 +3450,15 @@ def import_preview(
                     "A row before the detected header looks like a transaction."
                 )
             )
-            # The command goes to stderr and never to a log: a worksheet or
-            # format name in it is the user's own text.
-            typer.echo(
-                f"{get_terminal_policy().symbols.action} "
-                + header_position_ambiguous_recovery(
-                    str(source),
-                    omitted_fields=omissions,
-                    read_options=TabularReadOptions(
-                        format_name=format_name,
-                        date_format=date_format,
-                        number_format=number_format,
-                        sheet=sheet,
-                        delimiter=delimiter,
-                        encoding=encoding,
-                        no_row_limit=no_row_limit,
-                        no_size_limit=no_size_limit,
-                    ),
-                ),
-                err=True,
-            )
+        if (
+            previewed.confirmation is not None
+            and previewed.confirmation.reason == "header_position_ambiguous"
+        ):
+            # stderr, never a log: a worksheet or format name is the user's own text.
+            for line in _next_step_lines(
+                previewed.confirmation, str(source), request, inspected=True
+            ):
+                typer.echo(f"{get_terminal_policy().symbols.action} {line}", err=True)
         if len(df) == 0:
             logger.warning(format_cli_attention(f"No data rows found in {source.name}"))
         _emit_tabular_preview(source, previewed, output=output)

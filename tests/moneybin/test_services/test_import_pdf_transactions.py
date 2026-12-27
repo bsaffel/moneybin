@@ -2057,7 +2057,7 @@ def test_sign_preview_shows_both_polarities_when_credits_print_first(
     assert "2 printed positive, 4 printed negative" in message
     proposed = outcome.proposed
     assert isinstance(proposed, SignConventionProposal)
-    _render_sign_convention_prompt(proposed, str(pdf), ImportRequest(), channel="pdf")
+    _render_sign_convention_prompt(proposed, str(pdf), ImportRequest(), [])
     assert "Rows on statement: 2 positive, 4 negative" in capsys.readouterr().out
 
 
