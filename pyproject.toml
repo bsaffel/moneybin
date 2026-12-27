@@ -191,6 +191,8 @@ include = ["moneybin*"]
 # runtime resource on disk is missing from it. Add new resource dirs there too.
 moneybin = [
     "setup_http/static/*.js",
+    "setup_http/static/*.html",
+    "setup_http/static/*.css",
     "sql/schema/*.sql",
     "sql/schema/comment_plans.json",
     "sql/migrations/*.sql",
