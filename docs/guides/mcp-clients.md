@@ -1,14 +1,64 @@
 <!-- Last reviewed: 2026-12-26 -->
 # Configure MCP clients
 
-Connect MoneyBin to your AI client with one `moneybin mcp install` command, a restart, and a check. This guide covers the eight clients we test against.
+Connect MoneyBin to your AI client with one `moneybin mcp install` command, a restart if your client needs one, and a check. This guide covers the eight clients we test against. After setup and troubleshooting, it covers where your data goes, lock contention, approval prompts, and transport.
 
 The server runs over stdio today and connects to any MCP-spec-compliant client. The [MCP server guide](mcp-server.md) has the protocol details: envelope shape, tool catalog, and sensitivity tiers.
 
+## Review assistant setup on a Mac
+
+Choose Claude or ChatGPT and review either desktop installation or a redacted
+report export. Live access is disabled. The wizard grants no access and
+never installs, exports or uploads anything.
+
+1. Start setup in your local terminal with a registered profile. Replace
+   `example` with its name.
+
+   ```bash
+   moneybin mcp remote setup --profile example
+   ```
+
+   A temporary page opens in your default browser. Keep the terminal open
+   and the link private. If you lack a registered profile, run
+   `moneybin profile create NAME` first.
+
+2. Verify the profile on the page. To switch profiles, cancel and start
+   again with another name.
+3. Choose the assistant and goal. **Check profile** verifies registration.
+   Account eligibility, assistant compatibility and dashboard capture remain
+   unverified.
+4. Review the suggested command. **Finish** closes setup. Run the command
+   separately in the same terminal, keeping any original `--home` option.
+
+**Cancel setup** or Ctrl+C stops the listener. A reload loses access.
+Restart after 60 seconds without opening the page, 10 minutes without a
+successful workflow change, or 30 minutes total.
+
+### Continue without a browser
+
+If the page cannot open or you use another platform, preview either
+desktop configuration in the terminal. `--print` leaves the client configuration unchanged.
+The Claude Desktop installer always targets the macOS configuration path.
+On other platforms, keep `--print` and configure Claude Desktop manually.
+
+```bash
+moneybin --profile example mcp install --print --client claude-desktop
+moneybin --profile example mcp install --print --client chatgpt-desktop
+```
+
+For a snapshot, review [one report and its parameters](reports.md#export-a-report).
+Keep the redacted default and inspect the local file before sharing it.
+An uploaded cloud copy survives disconnect and does not refresh.
+
+```bash
+moneybin --profile example export report --help
+```
+
 ## Before you begin
 
+- **MoneyBin installed.** Follow [Getting started](getting-started.md) for a source checkout. [Homebrew](installing-with-homebrew.md) becomes available with the first release. From a source checkout, type `uv run moneybin …` wherever this page shows `moneybin …`.
 - **A MoneyBin profile.** Run `moneybin profile create <name>` if you have none.
-- **An unlocked database.** If it is locked, run `moneybin db unlock` before launching the client.
+- **An unlocked database.** If a passphrase-mode database is locked, run `moneybin db unlock` before launching the client. A locked auto-key database needs its saved key instead; see [Server doesn't start](#server-doesnt-start).
 - **A decision about your data.** Your client sends what it reads to its model provider. Read [What the AI Provider Sees](what-the-ai-sees.md) before you connect real data.
 
 ## Install into a client
@@ -59,7 +109,7 @@ moneybin mcp config path --client <name> [--profile <name>]
 
 ### Preview the snippet
 
-`--print` emits the exact bytes the command would write, without touching any file. Review it before merging into a shared config. Claude Desktop, Cursor, Windsurf, Gemini CLI, and Claude Code all take JSON under an `mcpServers` key:
+`--print` emits the exact bytes the command would write, leaving the client configuration unchanged. Review the snippet before merging it into a shared config. Claude Desktop, Cursor, Windsurf, Gemini CLI, and Claude Code all take JSON under an `mcpServers` key:
 
 ```console
 $ uv run moneybin mcp install --client cursor --print
@@ -91,13 +141,13 @@ VS Code and Codex use other shapes:
 
 With Codex, the very first connection is the one most likely to time out.
 
-A non-default profile gets a distinct entry name, such as `MoneyBin (alice)`. See [Switching profiles](#switching-profiles).
+A profile named `default` gets the entry name `MoneyBin`. Any other profile's name is added in parentheses, such as `MoneyBin (alice)`. See [Switching profiles](#switching-profiles).
 
 #### Which executable the entry runs
 
 The entry follows how the running `moneybin` is installed, not the directory you run install from:
 
-- **Source checkout.** The entry is `uv run --directory <checkout> moneybin …`. It is anchored at the main checkout when it runs from a linked worktree.
+- **Source checkout.** The entry is `uv run --directory <checkout> moneybin …`. When install runs from a linked worktree, the entry is anchored at the main checkout.
 - **Installed package.** `command` is the absolute path of the `moneybin` executable on `PATH`, for example `/opt/homebrew/bin/moneybin`. Install prints that path to stderr, and exits 1 when no `moneybin` is on `PATH`.
 
 The entry never fetches MoneyBin from PyPI. The version it runs changes only when you upgrade that install.
@@ -121,9 +171,11 @@ When install resolved a different home, an `env` block in the server entry pins 
 
 ## Per-client setup
 
+Read only your own client's section. Each one gives the install command for step 1 above, the config file it writes, and the restart rule for step 2.
+
 ### Claude Desktop
 
-Anthropic's desktop app for macOS and Windows.
+Install into Anthropic's desktop app for macOS and Windows, then quit and reopen it.
 
 ```bash
 moneybin mcp install --client claude-desktop -y
@@ -150,13 +202,13 @@ With them off, MoneyBin cannot be installed into that Claude Desktop, and the fa
 
 ### Claude Code
 
-Anthropic's CLI agent. MoneyBin attaches only when you launch a session that explicitly opts in.
+MoneyBin attaches to Claude Code, Anthropic's CLI agent, only when you launch a session that explicitly opts in.
 
 ```bash
 moneybin mcp install --client claude-code --profile <name> -y
 ```
 
-To launch Claude Code **with** MoneyBin attached, run one of:
+To launch Claude Code **with** MoneyBin attached from a MoneyBin source checkout, run one of:
 
 ```bash
 make claude-mcp                       # active profile
@@ -164,7 +216,9 @@ make claude-mcp PROFILE=<name>        # explicit profile
 ./scripts/claude-mcp.sh <name>        # equivalent without Make
 ```
 
-These resolve to `claude --mcp-config <profile-config-path>`. MoneyBin attaches to that one session **alongside** whatever MCP servers you normally have configured.
+These resolve to `claude --mcp-config <profile-config-path>`. With an installed package, run that command directly. To get the path, run `moneybin mcp config path --client claude-code --profile <name>`.
+
+MoneyBin attaches to that one session **alongside** whatever MCP servers you normally have configured.
 
 - **Config file:** `~/.moneybin/profiles/<profile>/claude-code-mcp.json`, by default.
 - **Format:** JSON, under the `mcpServers` key.
@@ -179,7 +233,7 @@ Claude's built-in **Personal Finance** feature does not reach here. Anthropic's 
 
 ### Cursor
 
-AI-first editor with native MCP support.
+Install into Cursor, an AI-first editor with native MCP support, then quit and reopen it.
 
 ```bash
 moneybin mcp install --client cursor -y
@@ -197,7 +251,7 @@ The Cursor **Settings → MCP Servers** panel shows MoneyBin with its tool count
 
 ### Windsurf
 
-Codeium's editor.
+Install into Windsurf, Codeium's editor, then quit and reopen it.
 
 ```bash
 moneybin mcp install --client windsurf -y
@@ -232,7 +286,7 @@ Outside a repo, `find_repo_root()` does not resolve and the command fails with a
 
 ### Gemini CLI
 
-Google's `gemini` command-line agent.
+Install into Google's `gemini` command-line agent. It needs no restart.
 
 ```bash
 moneybin mcp install --client gemini-cli -y
@@ -289,16 +343,16 @@ You can also add the server through that UI by hand: Add server → choose **STD
 **ChatGPT on the web cannot see this.** "ChatGPT web doesn't read local Codex configuration files." It reaches MCP only through *remote* connectors over HTTPS, and MoneyBin's server is local.
 
 > [!WARNING]
-> **Do not** reach for `moneybin mcp serve --transport streamable-http --insecure` to bridge that gap. It has no authentication at all, so anyone who can reach the port can change your data. MoneyBin withholds amounts, descriptions, and dates. ChatGPT's cloud can't reach a port on your laptop anyway. See [Transport](#transport).
+> **Do not** reach for `moneybin mcp serve --transport streamable-http --insecure` to bridge that gap. It has no authentication at all, so anyone who can reach the port can change your data. Over that listener, MoneyBin withholds amounts, descriptions, and dates. ChatGPT's cloud can't reach a port on your laptop anyway. See [Transport](#transport).
 
 ## Verifying the connection
 
-After installing and restarting the client, run one low-risk tool:
+After installing, and restarting the client if it needs it, ask the client in its chat to call one low-risk MoneyBin tool. For example: "Call MoneyBin's `system_status` tool with `sections=["overview"]`." Approve the call if the client asks. Either of these tools works:
 
 - `system_status(sections=["overview"])` — data inventory and freshness snapshot. This overview-only call is low sensitivity and contains no PII.
 - `accounts` — lists configured accounts.
 
-Both return the standard MoneyBin envelope. On the family demo profile, `system_status(sections=["overview"])` returns every block the overview carries:
+Both return the standard MoneyBin envelope, and `"status": "ok"` means the call succeeded. On the family demo profile, `system_status(sections=["overview"])` returns every block the overview carries:
 
 ```json
 {
@@ -434,23 +488,85 @@ Remove MoneyBin from a client by editing its config file by hand. There is no `m
 2. Open the file in an editor.
 3. Delete the MoneyBin entry:
     - **Claude Desktop, Cursor, Windsurf, VS Code, Gemini CLI (JSON):** delete the `"MoneyBin"` (or `"MoneyBin (<profile>)"`) entry under `mcpServers` / `servers`.
-    - **Codex:** delete the `[mcp_servers.MoneyBin]` table.
+    - **Codex:** delete the `[mcp_servers.MoneyBin]` table, or the table named for `MoneyBin (<profile>)`.
     - **Claude Code:** delete the per-profile file `~/.moneybin/profiles/<profile>/claude-code-mcp.json` outright. That file holds only MoneyBin's entry.
 4. Restart the client, per its restart rule in [Per-client setup](#per-client-setup).
 
 ### Recover from a broken config file
 
-If `mcp install` errored out with `Cannot parse existing config`, rebuild the file from a clean snippet:
+If `mcp install` errored out with `Cannot parse existing config`, rebuild the file from a clean entry:
 
-1. Rename the broken file to `<name>.bak`. Renaming preserves the original for forensics; the install path will create a fresh file alongside.
-2. Run `moneybin mcp install --client <name> --print` to get a clean snippet.
-3. Merge your prior unrelated entries back by hand.
+1. Rename the broken file to `<name>.bak`. Renaming preserves the original for forensics; the next step creates a fresh file alongside.
+2. Run `moneybin mcp install --client <name>` to write the fresh file. To see the clean snippet first, run `moneybin mcp install --client <name> --print`.
+3. Merge your prior unrelated entries back by hand from the `.bak` file.
+4. Restart the client, per its restart rule in [Per-client setup](#per-client-setup).
+
+## Troubleshooting
+
+Find the symptom you see and read only that section.
+
+### Server doesn't start
+
+Unlock the database; a locked one is the most common cause. The fix depends on the key mode, which `moneybin db info` reports without unlocking:
+
+- **Passphrase mode.** Run `moneybin db unlock` to unlock the active profile's database before launching the client.
+- **Auto-key mode (the default).** `db unlock` re-derives a key only on a passphrase-mode database. To reopen an auto-key profile that was locked, supply its saved key through `MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY` ([Database security](database-security.md#lifecycle-commands)).
+
+If the unlock prompt errors out, check that you've created a profile (`moneybin profile create <name>`) and that the profile passphrase is set up.
+
+### Client doesn't see any tools
+
+Restart the client after install; most clients read MCP config only at launch. If it is still empty:
+
+1. Run `moneybin mcp config path --client <name>` to print the resolved config path.
+2. Verify the file exists.
+3. Verify it contains a `MoneyBin` or `MoneyBin (<profile>)` entry under `mcpServers` (or `servers` for VS Code, `[mcp_servers.<name>]` for Codex).
+
+### Tools error with "no profile" or similar
+
+Install an entry for the right profile, then remove the old one. The install snippet embeds whichever profile was active when you ran `mcp install`.
+
+1. Re-run `mcp install` with `--profile <name>`. This adds a second entry (see [Switching profiles](#switching-profiles)).
+2. Delete the old entry and restart the client, per [Uninstall and reset](#uninstall-and-reset).
+
+### "Database is locked"
+
+Run `moneybin db ps` to see who holds the file and `moneybin db kill` to clear stuck processes, or switch profiles. The server fails to start, or a tool call errors, because another process is holding a conflicting lock. It has held that lock on the same profile past the ~10 s retry window.
+
+The holder is typically a long operation in progress:
+
+- a `moneybin transform apply` or large `import` running in another terminal;
+- a desktop client mid-import or mid-transform on the same profile;
+- a long-running read (a slow `sql_query` or large `reports` call) holding the read lock, which only blocks writers, not other readers;
+- a stuck process that never released the lock.
+
+If a read fails with a lock error, only a long write is the cause. If a write fails, either a long write or a long read can be.
+
+### "Cannot parse existing config" on install
+
+Fix the syntax in your editor and re-run, or [recover from a `<name>.bak` copy](#recover-from-a-broken-config-file). The target file has invalid JSON or TOML.
+
+### Slow first call after launch
+
+Expect only the first call to pay this cost. Cold start imports the MCP runtime and loads settings. Subsequent calls in the same session reuse the connection.
+
+### `make claude-mcp` reports "No active profile and --profile not supplied"
+
+Activate a profile or name one, because no profile is active and none was named. Do one of these:
+
+- Run `moneybin profile create <name>` if you have none.
+- Run `moneybin profile switch <name>` to activate an existing one.
+- Pass `PROFILE=<name>` to the make target.
+
+Once a profile is active, the bare `make claude-mcp` resolves it on its own.
 
 ## Where data goes
 
 The MCP transport is local-only and MoneyBin has no ambient telemetry or background egress, but the **client** you connect to is usually cloud-hosted. Explicit connector calls are the exception to the local default.
 
 **Treat anything you ask the agent as if you sent it directly to the model provider.**
+
+Treat every answer as sent to that client's model provider, too. Read [What the AI Provider Sees](what-the-ai-sees.md) before you connect real data.
 
 ### The server side
 
@@ -471,12 +587,14 @@ When you ask "what did I spend on groceries?", the agent receives row-level tran
 
 ### Masking and consent
 
-A client on your computer gets amounts, balances, descriptions, and dates with no consent step. Two protections apply:
+Account and routing number fields are masked, and PDF content needs your consent. A client on your computer gets amounts, balances, descriptions, and dates with no consent step.
 
-- **Masking.** Critical fields are masked now. Only account and routing numbers are masked.
+- **Masking.** Critical fields, the tier that covers account and routing numbers, are masked now. Only account and routing numbers are masked.
 - **Consent.** PDF content needs consent. No other sensitive response is gated on consent.
 
-**Sensitivity tiers** are `low` / `medium` / `high` / `critical` per [`mcp-server.md`](mcp-server.md). Static tools derive classification from typed payloads; projection-varying tools classify dynamically under a declared maximum.
+**Sensitivity tiers** label how sensitive a response is, and each response reports its tier in `sensitivity`. They are `low` / `medium` / `high` / `critical` per [`mcp-server.md`](mcp-server.md).
+
+Static tools derive classification from typed payloads; projection-varying tools classify dynamically under a declared maximum.
 
 ### Local models
 
@@ -488,9 +606,9 @@ When one becomes stable, MoneyBin will connect to it the same way it connects to
 
 MoneyBin exposes one **50-tool standard registry**. Generic clients receive all 50 tools. Reports are catalog entries behind `reports`, not additional tool slots.
 
-A capable host may defer schemas from that same registry to reduce prompt cost, without reconnect, packs, or profiles. Tool names, approvals, allowlists, annotations, and audit identity do not change. No host has been measured deferring them.
+A capable host may defer schemas from that same registry to reduce prompt cost, without reconnect, packs, or profiles. Deferring means loading a tool's definition only when it is needed. Tool names, approvals, allowlists, annotations, and audit identity do not change. No host has been measured deferring them.
 
-The current registry advertises zero output schemas. A future schema or tool must pass the admission record in [`mcp-tool-surface-scaling.md`](../specs/mcp-tool-surface-scaling.md).
+The current registry advertises zero output schemas, the machine-readable descriptions of what a tool returns. A future schema or tool must pass the admission record in [`mcp-tool-surface-scaling.md`](../specs/mcp-tool-surface-scaling.md).
 
 ## Concurrency: which clients share a server
 
@@ -509,7 +627,8 @@ How many servers run depends on the client:
 
 | Pattern | Clients | Server processes |
 |---|---|---|
-| App-shared connection | Claude Desktop, ChatGPT desktop app, Cursor, VS Code, Windsurf | One per app instance, spawned at launch and reused across all chats. |
+| App-shared connection | Claude Desktop, ChatGPT desktop app, Codex IDE extension, Cursor, Windsurf | One per app instance, spawned at launch and reused across all chats. |
+| Workspace-shared connection | VS Code | One per workspace, loaded only when that workspace is open. |
 | Per-invocation | Claude Code (via `make claude-mcp`), Codex CLI, Gemini CLI | One per CLI invocation. Each new shell session spawns a fresh server. |
 
 Per-invocation servers coexist on the same profile. They contend only when operations need conflicting locks: concurrent writes, or a write racing a long-running read.
@@ -519,13 +638,13 @@ Different *profiles* never collide, because each has its own DB and lock. `Money
 ### Avoid lock contention
 
 - **One app-based client per profile is still simplest.** Two app instances on the same profile both run fine, but their writes serialize.
-- **Writes wait during a long operation.** One issued while the other instance is mid-import or mid-transform can then fail with a lock-timeout error.
+- **Writes wait during a long operation.** A write can wait, then fail with a lock-timeout error. That happens when another app instance on the same profile is mid-import or mid-transform.
 - **CLI writes contend with a client's writes.** Examples are `moneybin import` and `moneybin transform apply`. When both write to the same profile, one of them can wait or time out.
 - **CLI reads rarely contend with writes.** Examples are `moneybin transactions` and `moneybin reports`. If a read fails with a lock error, a long write in progress is the cause.
 
 **CLI clients (codex, gemini-cli) auto-load on every invocation.** Once installed, every `codex` or `gemini` command in any terminal will try to spawn the MoneyBin server. For occasional use, prefer `mcp install --print` and paste the snippet manually only when you want it. Claude Code is the deliberate exception: `make claude-mcp` makes it explicit per-session.
 
-## Tool annotations and client rendering
+## Approve tool calls and answer prompts
 
 Read MoneyBin's tool descriptions before approving a call; they name the mutation surface explicitly. Where the client doesn't render a distinct destructive-tool confirmation, treat every tool-call approval as "yes, run this."
 
@@ -544,33 +663,33 @@ Every MoneyBin tool emits the four MCP protocol annotations (`readOnlyHint`, `de
 
 ### Confirmation and choice prompts
 
-Tool-call approval lets the client start a tool. MoneyBin separately asks you to confirm the operation or choose an option. Answer the native form.
+MoneyBin asks you to confirm an operation or choose an option. Answer the native form, the one your client displays. This is separate from tool-call approval, which lets the client start a tool.
 
 - **A declined, cancelled, expired or invalid answer** stops the operation.
 - **A failed prompt** never produces a fallback token.
-- **A refused `confirmation_token`** remains unconsumed. If MoneyBin refuses one you supplied, retry without it.
+- **A refused `confirmation_token`**, the value that confirms an operation without a form, remains unconsumed. If MoneyBin refuses one you supplied, retry without it.
 
 Only operations that allow confirmation by token return one. For a prompt-only operation, follow the terminal instructions in the refusal.
 
 On MCP 2026-07-28, the client [repeats the call with your answer](https://gofastmcp.com/docs/servers/elicitation). Let the client handle that retry. Each prompt works once for the same operation and profile. If the preview or destination changed, review it again in a fresh call.
 
-#### Exports
+#### Choose redaction for an export
 
-An explicit `redaction_mode` covers one export. When forms are unavailable, choose `redacted` or `unredacted` explicitly for an export.
+MoneyBin asks you to choose `redacted` or `unredacted` when an export omits `redaction_mode`. An explicit `redaction_mode` covers one export. When forms are unavailable, choose `redacted` or `unredacted` explicitly for an export.
 
-#### PDF imports
+#### Approve disclosure for a PDF import
 
-Approving disclosure lets the AI app see the requested material. Current remembered consent covers PDF disclosure to the identified AI app. Sign reversal needs separate approval.
+MoneyBin asks for disclosure approval before the AI app sees PDF content, unless remembered consent already covers it. Approving disclosure lets the AI app see the requested material. Current remembered consent covers PDF disclosure to the identified AI app. Sign reversal needs separate approval.
 
 On a direct MCP 2026-07-28 connection, submit PDFs individually. If `import_files` needs disclosure approval, start with `import_preview` for that PDF, then use `import_confirm`. Never repeat a whole batch to answer a prompt for one file.
 
-#### Google Sheets
+#### Confirm signs for Google Sheets
 
 For Google Sheets sign confirmation, use the suggested terminal command. MoneyBin cannot safely repeat the connection flow to collect an answer.
 
 ### Tested prompt routes
 
-Claude Code and Codex CLI displayed the prompts on the routes below. Other clients and routes remain unverified.
+Prompts are confirmed to display in Claude Code 2.1.352 and Codex CLI 0.179.0. Other clients and routes remain unverified. A route is the connection between the client and MoneyBin; `mcp install` sets up direct stdio.
 
 | Client | Route | Negotiated MCP version | Request and display evidence |
 |---|---|---|---|
@@ -604,65 +723,14 @@ A fully-supported HTTP transport is planned alongside the web UI, with real auth
 
 ### Headless and daemon use
 
-The client process needs to be on the same host so it can fork-and-pipe `moneybin mcp serve`. What works today on a headless box:
+MoneyBin works on a headless box when the client runs there too, but not as a daemon that remote clients connect to. The client process needs to be on the same host so it can fork-and-pipe `moneybin mcp serve`.
+
+What works today on a headless box:
 
 - **Headless MCP clients on the same host.** Codex CLI, Gemini CLI, and Claude Code (via `make claude-mcp`) run without a GUI. In tmux on a NAS / homelab box, they spawn MoneyBin per invocation against the local DuckDB profile.
 - **Desktop client on a workstation, data on the same workstation.** Standard install path; no networking involved.
 
 "MoneyBin as a long-running daemon with remote clients connecting in" isn't a supported deployment shape yet. You cannot run `moneybin mcp serve` as a systemd unit or Docker container and connect a Claude Desktop on a separate laptop. The `--insecure` HTTP transport is unauthenticated and localhost-only, so safe remote access waits on the planned authenticated HTTP transport.
-
-## Troubleshooting
-
-### Server doesn't start
-
-Most common: the database is locked. Run `moneybin db unlock` to unlock the active profile's database before launching the client.
-
-If the unlock prompt errors out, check that you've created a profile (`moneybin profile create <name>`) and that the profile passphrase is set up.
-
-`db unlock` re-derives a key only on a passphrase-mode database. To reopen an auto-key profile that was locked, supply its saved key through `MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY` ([Database security](database-security.md#lifecycle-commands)).
-
-### Client doesn't see any tools
-
-Restart the client after install; most clients read MCP config only at launch. If it is still empty:
-
-1. Run `moneybin mcp config path --client <name>` to print the resolved config path.
-2. Verify the file exists.
-3. Verify it contains a `MoneyBin` entry under `mcpServers` (or `servers` for VS Code, `[mcp_servers.<name>]` for Codex).
-
-### Tools error with "no profile" or similar
-
-The install snippet embeds whichever profile was active when you ran `mcp install`. To change it, re-run with `--profile <name>` (see [Switching profiles](#switching-profiles)).
-
-### "Database is locked"
-
-The server fails to start, or a tool call errors. Another process is holding a conflicting lock on the same profile past the ~10 s retry window. Run `moneybin db ps` to see who holds the file and `moneybin db kill` to clear stuck processes, or switch profiles.
-
-The holder is typically a long operation in progress:
-
-- a `moneybin transform apply` or large `import` running in another terminal;
-- a desktop client mid-import or mid-transform on the same profile;
-- a long-running read (a slow `sql_query` or large `reports` call) holding the read lock, which only blocks writers, not other readers;
-- a stuck process that never released the lock.
-
-If a read fails with a lock error, only a long write is the cause. If a write fails, either a long write or a long read can be.
-
-### "Cannot parse existing config" on install
-
-The target file has invalid JSON or TOML. Fix the syntax in your editor and re-run, or [recover from a `<name>.bak` copy](#recover-from-a-broken-config-file).
-
-### Slow first call after launch
-
-Cold start imports the MCP runtime and loads settings. Subsequent calls in the same session reuse the connection.
-
-### `make claude-mcp` reports "No active profile and --profile not supplied"
-
-No profile is active and none was named. Do one of these:
-
-- Run `moneybin profile create <name>` if you have none.
-- Run `moneybin profile switch <name>` to activate an existing one.
-- Pass `PROFILE=<name>` to the make target.
-
-Once a profile is active, the bare `make claude-mcp` resolves it on its own.
 
 ## Next steps
 
