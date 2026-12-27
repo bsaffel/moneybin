@@ -2,15 +2,17 @@
 
 # CLI Startup Flow
 
-How `moneybin <command>` actually runs from the shell to the command body. This deep technical view documents the cold-start path (the `--help` invariant), profile resolution, and the lazy-import patterns that keep cold start fast.
+Use this page when you change CLI startup, add a command, or debug a slow launch. It traces how `moneybin <command>` actually runs from the shell to the command body. This deep technical view documents the cold-start path (the `--help` invariant), profile resolution, and the lazy-import patterns that keep cold start fast.
 
-Related guides:
+If you use MoneyBin rather than work on it, start with one of these guides:
 
 - [`docs/guides/cli-reference.md`](../guides/cli-reference.md) — the user-facing command reference.
-- [`docs/guides/profiles.md`](../guides/profiles.md) — the profile model.
-- [`docs/guides/database-security.md`](../guides/database-security.md) — the encryption-key lifecycle.
+- [`docs/guides/profiles.md`](../guides/profiles.md) — the profile model, including how to select a profile per command.
+- [`docs/guides/database-security.md`](../guides/database-security.md) — the encryption-key lifecycle and headless deployments.
 
 ## The cold-start path
+
+Startup imports the CLI, handles top-level flags in `main_callback`, and leaves profile-directory and database I/O to the command body.
 
 ```mermaid
 sequenceDiagram
@@ -89,7 +91,7 @@ sequenceDiagram
 
 Three paths stay safe for different reasons:
 
-- **Explicit `--help`.** Typer short-circuits it before any callback or command body runs.
+- **Root `moneybin --help`.** Typer short-circuits it before any callback or command body runs.
 - **Bare-group invocations** (`moneybin db`, `moneybin import`). They exit via `no_args_is_help=True` before the subcommand body runs.
 - **`moneybin <subgroup> --help`.** The callback runs, but only stashes flags and registers the resolver. `main_callback` itself is inert: no `get_settings()`, no `resolve_profile()` call.
 
@@ -120,7 +122,7 @@ The same applies to anything that pulls a parser, ORM, or large package graph:
 
 The non-obvious failure mode is `from x import Y` at module top of any command file. Transitive imports from helper modules those files load count too. Either one loads the heavy graph for *every* invocation: `--help`, autocomplete, every E2E subprocess.
 
-The CLI feels fine in isolation but the test suite slows by a factor of N over time. The CI guard described [below](#cold-start-budget-and-measurement) catches regressions early.
+The CLI feels fine in isolation but the test suite slows by a factor of N over time. The CI guard described [below](#measuring-cold-start) catches regressions early.
 
 ### `main_callback` stays inert
 
@@ -136,9 +138,9 @@ The callback in [`src/moneybin/cli/main.py`](../../src/moneybin/cli/main.py) fir
 
 The `demo` guard exists because `demo` always targets the dedicated `demo` profile and rejects being pointed elsewhere. An ambient `MONEYBIN_PROFILE` env var is tolerated and overridden; only the explicit flag is rejected.
 
-## Cold-start budget and measurement
+## Measuring cold start
 
-There is no formal latency target pinned in the codebase. As a working baseline, `moneybin --help` runs in roughly **250 ms** end-to-end, best of three subprocess invocations. That figure is from a developer laptop with warm OS file caches. The underlying `import moneybin.cli.main` accounts for the bulk of it.
+Measure import cost with `-X importtime`. There is no formal latency target pinned in the codebase. As a working baseline, `moneybin --help` runs in roughly **250 ms** end-to-end, best of three subprocess invocations. That figure is from a developer laptop with warm OS file caches. The underlying `import moneybin.cli.main` accounts for the bulk of it.
 
 First invocation after a cold boot or branch switch can be 1–2 s while Python's `.pyc` cache and the OS page cache warm up. Numbers vary across machines, so measure on yours rather than trusting these.
 
@@ -165,7 +167,7 @@ The behavioral test is [`tests/moneybin/test_cli/test_help_no_wizard.py`](../../
 3. It asserts the wizard was never called.
 4. It asserts nothing wrote `profiles/` under a fake `HOME`.
 
-For a manual smoke check with a clean home:
+For a manual smoke check, point [`MONEYBIN_HOME`](../guides/profiles.md#base-directory-resolution) at a clean home:
 
 ```bash
 rm -rf /tmp/mb-test-home
@@ -175,7 +177,7 @@ ls -la /tmp/mb-test-home 2>/dev/null   # should not exist
 
 ## Profile resolution flow
 
-For subcommands, profile resolution has two paths:
+For subcommands, a profile name you supply is set before the command body runs. Without one, the name is chosen on first use:
 
 - **Eager:** the user supplies a profile name explicitly.
 - **Lazy:** the resolver fires from the first `get_settings()` call inside the command body.
@@ -222,7 +224,7 @@ When neither flag nor env var is set, `main_callback` registers the lazy resolve
 
 ### Profile-selection precedence
 
-`resolve_profile()` walks this chain top-down. The first source that produces a name wins:
+The `--profile` flag wins, and the first-run wizard is the last resort. `resolve_profile()` walks this chain top-down, and the first source that produces a name wins:
 
 | Priority | Source | Notes |
 |---|---|---|
@@ -230,6 +232,8 @@ When neither flag nor env var is set, `main_callback` registers the lazy resolve
 | 2 | `MONEYBIN_PROFILE` env var | Read once per process at resolver time, not at module import. Source = `"MONEYBIN_PROFILE env var"`. |
 | 3 | `<base>/config.yaml` → `active_profile` | Set by `moneybin profile switch <name>`. Read via `ensure_default_profile()`. |
 | 4 | First-run wizard | Interactive prompt that creates the profile and writes `config.yaml`. Only fires when (1)–(3) all miss. |
+
+`<base>` is the MoneyBin home: `~/.moneybin` on a typical install, unless `--home` or `MONEYBIN_HOME` overrides it. See [Base directory resolution](../guides/profiles.md#base-directory-resolution) for the full order.
 
 Setting both `--profile` and `MONEYBIN_PROFILE` is fine; the flag wins. To pin a profile for a long-running process, set `MONEYBIN_PROFILE` in a systemd unit or `Dockerfile` `ENV`. This is the recommended way. It overrides whatever `config.yaml` says without modifying user state.
 
@@ -246,7 +250,7 @@ After the chain returns a profile name, the resolver:
 
 ### Bare-group invocations and recovery commands
 
-`moneybin db --help`, `moneybin import` (no args), and `moneybin db` (no args) all reach `main_callback`, but none of them resolves a profile. The callback runs, stashes flags, optionally validates an explicit `--profile`, and registers the resolver.
+`moneybin db --help`, `moneybin import` (no args), and `moneybin db` (no args) all reach `main_callback`. The callback runs, stashes flags, optionally validates an explicit `--profile`, and registers the resolver.
 
 Typer then exits **before** any command body runs. It prints the group's help text (via `no_args_is_help=True`) or the `--help` output. The resolver is registered but never fires. No profile dir is read, no log file is opened.
 
@@ -254,62 +258,6 @@ When `ctx.invoked_subcommand` is `"profile"`, `"synthetic"`, or `"demo"`, `main_
 
 - **`profile` and `synthetic`** call `get_current_profile(auto_resolve=False)` internally. They never trigger the lazy chain, even if the resolver were registered. `profile create <new>` legitimately runs against a profile that doesn't exist yet.
 - **`demo`** never calls the resolver either. It always points itself at the hardcoded `demo` profile via `DemoService`. Per the [`demo` guard](#main_callback-stays-inert), it rejects an explicit `--profile` before reaching this branch.
-
-## Encryption-key resolution
-
-Cold-start does not load the encryption key. The key is only loaded on the first `get_database()` call inside the command body. [`SecretStore.get_key`](../../src/moneybin/secrets.py) then walks this chain:
-
-1. **OS keychain** — `service="moneybin-<profile>"`, `username="DATABASE__ENCRYPTION_KEY"`. The default mode on macOS/Linux desktops with a working keyring.
-2. **Profile-scoped env var** — `MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY` for `default`. This fallback supports headless deployments when the keychain entry is missing or the backend is unavailable.
-3. **`SecretNotFoundError`** — raised by `SecretStore`, wrapped by `Database` as `DatabaseKeyError` with a recovery message naming the active profile's environment variable.
-
-To name the env var for another profile, uppercase the normalized profile name and replace hyphens with underscores.
-
-The runtime read path is always "keychain → env var." There is no separate "passphrase mode" at startup. Passphrase derivation (Argon2id) happens during `moneybin db init` / `db key rotate` and writes the derived AES-256-GCM key to the keychain.
-
-The key is cached with its profile identity in `database.py:_cached_encryption_key` after the first successful read; a different profile cannot reuse it. `set_current_profile()` also invalidates this cache so profile switches re-fetch.
-
-In a container, inject the key via `--env-file` or Docker secrets and pre-set `MONEYBIN_PROFILE`. Full headless-deployment recipes live in [`docs/guides/database-security.md`](../guides/database-security.md) → "Headless and cron deployments."
-
-## Headless and non-TTY behavior
-
-Resolve the profile before the command runs, so the first-run wizard never enters the chain. Do it in one of two ways.
-
-**Set environment variables** in a container or systemd unit:
-
-```dockerfile
-ENV MONEYBIN_PROFILE=primary
-ENV MONEYBIN_PROFILE__PRIMARY__DATABASE__ENCRYPTION_KEY=<hex>
-```
-
-**Or mount a pre-initialized profile.** Mount `<base>/config.yaml` with `active_profile` set, plus a `<base>/profiles/<name>/` tree created on a machine that had a working keyring.
-
-### When the wizard fires without a terminal
-
-The command exits with code 1: a clean failure, but not a friendly one. The first-run wizard (`ensure_default_profile` → `prompt_for_profile_name`) is a raw blocking `input()` call with no `sys.stdin.isatty()` guard in front of it. In a non-interactive context where stdin is closed or empty:
-
-1. `input()` raises `EOFError`.
-2. The wizard catches it as a cancellation and raises `KeyboardInterrupt`.
-3. The resolver maps that to `typer.Abort()` (exit code 1).
-
-### Container build time
-
-`moneybin --help` during `docker build` is safe: the `--help` invariant guarantees no filesystem writes.
-
-`moneybin profile create` during build is discouraged. It touches `$HOME`, requires a keyring, and bakes the encryption key into an image layer. Run `profile create` at container start, not at image build.
-
-## Concurrency across processes
-
-DuckDB is single-writer per file:
-
-- **Readers.** Multiple `read_only=True` attaches against the same profile DB coexist freely across processes.
-- **Writers.** Multiple write-mode `Database()` opens serialize via the file lock. The second writer acquires the lock when the first releases it, or surfaces `DatabaseLockError`.
-
-The second writer retries with exponential backoff until `max_wait` seconds have passed (default 10 s, `DEFAULT_WRITE_LOCK_MAX_WAIT_SECONDS` in [`src/moneybin/config.py`](../../src/moneybin/config.py)). The error message identifies the blocking process when `lsof` is available.
-
-For containers sharing a volume, pick active-passive rather than active-active. Multiple sidecars writing to the same profile DB at once will see lock errors under load. The safe pattern is one container as the writer (sync, transform) and others as read-only consumers (MCP server, query CLI).
-
-See [`docs/specs/database-writer-coordination.md`](../specs/database-writer-coordination.md) for the full coordination model.
 
 ## Settings load
 
@@ -330,14 +278,30 @@ Database open happens inside the command body, on the first `get_database()` cal
 
 Two errors are routinely surfaced by `handle_cli_errors()`:
 
-- `DatabaseKeyError` — encryption key not in keychain or env. Recovery: `moneybin db unlock` (or set `MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY`).
+- `DatabaseKeyError` — encryption key not in keychain or env. Recovery: `moneybin db unlock` (or set `MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY` for `default`; [other profiles use their own variable](#encryption-key-resolution)).
 - `DatabaseNotInitializedError` — the `.duckdb` file does not exist for this profile. Recovery: `moneybin db init`.
 
 Both are classified user-facing errors. Stack traces are not surfaced.
 
-## Command body
+## Encryption-key resolution
 
-By the time the leaf command body runs:
+The encryption key comes from the OS keychain, then from an environment variable. It is only loaded on the first `get_database()` call inside the command body; cold-start does not load it. [`SecretStore.get_key`](../../src/moneybin/secrets.py) walks this chain:
+
+1. **OS keychain** — `service="moneybin-<profile>"`, `username="DATABASE__ENCRYPTION_KEY"`. The default mode on macOS/Linux desktops with a working keyring.
+2. **Profile-scoped env var** — `MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY` for `default`. This fallback supports headless deployments when the keychain entry is missing or the backend is unavailable.
+3. **`SecretNotFoundError`** — raised by `SecretStore`, wrapped by `Database` as `DatabaseKeyError` with a recovery message naming the active profile's environment variable.
+
+To name the env var for another profile, uppercase the normalized profile name and replace hyphens with underscores.
+
+The runtime read path is always "keychain → env var." There is no separate "passphrase mode" at startup. Passphrase derivation (Argon2id) happens during `moneybin db init` / `db key rotate` and writes the derived AES-256-GCM key to the keychain.
+
+The key is cached with its profile identity in `database.py:_cached_encryption_key` after the first successful read; a different profile cannot reuse it. `set_current_profile()` also invalidates this cache so profile switches re-fetch.
+
+In a container, inject the key via `--env-file` or Docker secrets and pre-set `MONEYBIN_PROFILE`. Full headless-deployment recipes live in [`docs/guides/database-security.md`](../guides/database-security.md) → "Headless and cron deployments."
+
+## State available to the command body
+
+The leaf command body starts with its settings and database one call away:
 
 - The profile is resolved (eagerly or lazily) and `_current_profile` is set.
 - `get_settings()` returns a frozen `MoneyBinSettings` for that profile.
@@ -349,6 +313,50 @@ Three contracts govern what the body emits:
 - **Rendering** follows the `--output {text,json}` contract from [`.claude/rules/cli.md`](../../.claude/rules/cli.md). JSON output uses the response envelope defined in `moneybin.protocol.envelope`.
 - **Streams:** diagnostic output goes to stderr; data output goes to stdout.
 - **Exit codes** follow the docker/kubectl convention (`0` success, `1` runtime error, `2` usage error). See [`docs/guides/cli-reference.md`](../guides/cli-reference.md) for the full table.
+
+## Headless and non-TTY behavior
+
+Resolve the profile before the command runs, so the first-run wizard never enters the chain. Do it in one of two ways.
+
+**Set environment variables** in a container or systemd unit:
+
+```dockerfile
+ENV MONEYBIN_PROFILE=primary
+ENV MONEYBIN_PROFILE__PRIMARY__DATABASE__ENCRYPTION_KEY=<hex>
+```
+
+- **Profile.** Its directory must already exist, or the resolver exits 1. See [Set up a headless host](../guides/profiles.md#set-up-a-headless-host).
+- **Key.** `<hex>` is the output of `moneybin db key show`. See [Supply the key through an environment variable](../guides/database-security.md#supply-the-key-through-an-environment-variable).
+- **Containers.** Inject the key via `--env-file` or Docker secrets, as [Encryption-key resolution](#encryption-key-resolution) describes.
+
+**Or mount a pre-initialized profile.** Mount `<base>/config.yaml` with `active_profile` set, plus a `<base>/profiles/<name>/` tree created on a machine that had a working keyring.
+
+### When the wizard fires without a terminal
+
+If stdin is closed or empty, the command exits with code 1: a clean failure, but not a friendly one. The first-run wizard (`ensure_default_profile` → `prompt_for_profile_name`) is a raw blocking `input()` call with no `sys.stdin.isatty()` guard in front of it. In that context:
+
+1. `input()` raises `EOFError`.
+2. The wizard catches it as a cancellation and raises `KeyboardInterrupt`.
+3. The resolver maps that to `typer.Abort()` (exit code 1).
+
+### Container build time
+
+`moneybin --help` during `docker build` is safe: the `--help` invariant guarantees no filesystem writes.
+
+`moneybin profile create` during build is discouraged. It touches `$HOME`, requires a keyring, and bakes the encryption key into an image layer. Run `profile create` at container start, not at image build.
+
+## Concurrency across processes
+
+Two `moneybin` processes can read the same profile at once, but writers take turns. DuckDB is single-writer per file:
+
+- **Readers.** Multiple `read_only=True` attaches against the same profile DB coexist freely across processes.
+- **Writers.** Multiple write-mode `Database()` opens serialize via the file lock. The second writer acquires the lock when the first releases it, or surfaces `DatabaseLockError`.
+
+The second writer retries with exponential backoff until `max_wait` seconds have passed (default 10 s, `DEFAULT_WRITE_LOCK_MAX_WAIT_SECONDS` in [`src/moneybin/config.py`](../../src/moneybin/config.py)). The error message identifies the blocking process when `lsof` is available.
+
+For containers sharing a volume, pick active-passive rather than active-active. Multiple sidecars writing to the same profile DB at once will see lock errors under load. The safe pattern is one container as the writer (sync, transform) and others as read-only consumers (MCP server, query CLI).
+
+See [`docs/specs/database-writer-coordination.md`](../specs/database-writer-coordination.md) for the full coordination model.
 
 ## Failure-mode catalog
 
@@ -362,7 +370,9 @@ Match the symptom of a regression in this layer to its likely cause and where to
 | Cold start blocks on network or DB unlock | Violation of the `--help` invariant or the inert-callback rule — something on the import path is opening a connection or hitting an API | Reproduce with `MONEYBIN_HOME=/tmp/empty moneybin --help`; if it hangs, bisect via `-X importtime` |
 | `moneybin <cmd>` in a container exits with `typer.Abort` and no obvious error | Wizard fired in a non-interactive context; stdin EOF cancelled it | Pre-set `MONEYBIN_PROFILE` and ensure the profile dir exists |
 
-## Edge cases
+## Edge cases by invocation
+
+These cases cover root and group help, commands that manage their own profile, and `logs` with no stream.
 
 - **`moneybin` (bare root).** `main_callback` prints the short menu and exits 0 without loading a profile or initializing observability. A malformed explicit `--profile` value exits 2 before rendering the menu.
 - **`moneybin --help`.** Typer prints help and exits. `main_callback` does not run. No profile resolution, no DB open.
@@ -388,7 +398,7 @@ For either root registration, update the menu entries too:
 1. Add the command and its concise summary to the appropriate section in `navigation.HELP_SECTIONS`, alphabetically within that section.
 2. Add it to `SHORT_COMMANDS` only when it belongs in the starting menu.
 3. Keep detailed help on the command or sub-app itself.
-4. When intentionally changing the menu, update the independent approved-layout expectations in `test_help_navigation.py`. Its catalog comparison catches omissions and drift.
+4. When intentionally changing the menu, update the independent approved-layout expectations in [`test_help_navigation.py`](../../tests/moneybin/test_cli/test_help_navigation.py). Its catalog comparison catches omissions and drift.
 
 If your new command needs a heavy import, put it inside the function body. Add a plain comment naming the cost (`# <dep> is not cold-start cheap`), per the pattern in `mcp.py` and `transform.py`.
 
@@ -398,4 +408,4 @@ Before opening the PR, verify cold start stays clean:
 uv run pytest tests/moneybin/test_cli/test_cold_start.py tests/moneybin/test_cli/test_help_no_wizard.py -v
 ```
 
-See CONTRIBUTING.md → "Adding a new CLI command" for the full recipe (test layer expectations, JSON-output parity, `--help` audit).
+See [CONTRIBUTING.md → "Adding a new CLI command"](../../CONTRIBUTING.md#adding-a-new-cli-command) for the full recipe (test layer expectations, JSON-output parity, `--help` audit).

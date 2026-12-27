@@ -1,7 +1,7 @@
 <!-- Last reviewed: 2026-12-26 -->
 # System Overview
 
-MoneyBin is a local-first, AI-native personal finance platform. This page is the orientation map: what each major piece does, how they fit together, and what runs when.
+MoneyBin is a local-first, AI-native personal finance platform. This page is the orientation map: what each major piece does, how they fit together, and what runs when. It also covers storage, locking, encryption keys, and network access, and ends with a [first run](#first-run).
 
 For more depth:
 
@@ -11,7 +11,15 @@ For more depth:
 
 ## Components at a glance
 
-Five runtime components plus three cross-cutting concerns share one encrypted DuckDB file per profile. The file is organized into layers (`raw` → `prep` → `core` → `reports`) plus the `app.*` overlay. The overlay is the user-state layer holding categorizations, notes, tags, manual corrections, and other locally-managed metadata.
+One store, four runtime components, and three cross-cutting concerns make up MoneyBin. They share one encrypted DuckDB file per profile, organized into layers (`raw` → `prep` → `core` → `reports`) plus the `app.*` overlay:
+
+- **`raw`** holds source data, preserved as imported.
+- **`prep`** is light staging: type casts, renames, and matched and merged rows.
+- **`core`** holds the canonical analytical tables.
+- **`reports`** holds curated presentation views.
+- **`app.*`** is the user-state layer holding categorizations, notes, tags, manual corrections, and other locally-managed metadata.
+
+Two smaller schemas sit beside them: `meta` (transaction provenance and model freshness) and `seeds` (reference data). [`data-model.md`](data-model.md#schema-layers) covers all seven.
 
 | Component | Kind | What it does | Read more |
 |---|---|---|---|
@@ -25,10 +33,6 @@ Five runtime components plus three cross-cutting concerns share one encrypted Du
 | **Migrations** | Cross-cutting | Forward-only versioned migrations in `app.schema_migrations`; self-heal stuck rows when the migration body changes; `no_auto_upgrade` gate for explicit operator control. Runs at every `Database` open. | [`docs/specs/architecture-shared-primitives.md`](../specs/architecture-shared-primitives.md) |
 
 `moneybin-sync` is not listed here because it is not part of the client install. It runs separately, either self-hosted or as a hosted reference instance. The client reaches it only through the sync client.
-
-### Privacy middleware
-
-The middleware is a tool decorator (`@mcp_tool`) plus FastMCP middleware. It classifies responses, masks critical fields, and enforces the read/write allowlist. It refuses Medium and High data to an AI app connected over a network without consent.
 
 ## Data flow
 
@@ -49,10 +53,10 @@ flowchart LR
   store --> sql
 ```
 
-The client is the only writer to the local store. Two kinds of reader reach the data:
+Files, manual entry, and Plaid pulls flow into the client, which writes them to the local store. The client is the only writer to that store. Agents and SQL clients then read it:
 
 - **Agents** use the MCP tools the client exposes.
-- **External SQL clients** read the file directly, with the encryption key from `moneybin db key show`.
+- **External SQL clients** read the file directly, with the encryption key from `moneybin db key show`. [Attach them read-only](../guides/sql-access.md#read-only-invariant).
 
 There is no ambient egress or telemetry. Explicit `sync_*` calls reach opaque `moneybin-sync` APIs, and explicit `gsheet_*` calls reach Google OAuth/Sheets APIs.
 
@@ -84,11 +88,21 @@ flowchart TD
   sync --> srv
 ```
 
-### CLI and MCP
+### CLI and MCP share one service layer
 
 CLI and MCP both call the service layer; neither invokes the other. CLI commands import services directly (e.g., `from moneybin.services.transaction_service import TransactionService`); MCP tool bodies do the same. Same redaction, same audit log, same response envelope.
 
-The privacy middleware sits in front of every MCP call, in two parts:
+### Privacy middleware
+
+Every MCP tool response passes through the privacy middleware. It classifies responses, masks critical fields, and enforces the read/write allowlist. It refuses Medium and High data to an AI app connected over a network without consent.
+
+- **Medium** covers merchant names, descriptions, notes, and transaction dates.
+- **High** covers balances and amounts.
+- **Critical** covers account and routing numbers, and fields that can carry one.
+
+[Consent rules](../guides/what-the-ai-sees.md#consent-gates-pdf-content-and-network-apps-only) covers what consent does today, for local and network apps.
+
+The middleware is a tool decorator (`@mcp_tool`) plus FastMCP middleware, and it sits in front of every MCP call:
 
 - **The `@mcp_tool` decorator** wraps each tool body with sensitivity tagging, a wall-clock timeout, error classification, and envelope assembly.
 - **FastMCP's `ValidationErrorMiddleware`** translates argument-validation failures into friendly error envelopes before the body runs.
@@ -103,7 +117,7 @@ An orchestrator imports services; a service does not import an orchestrator. `te
 
 ### SQLMesh pipeline
 
-The SQLMesh pipeline is invoked below the adapters, never from CLI/MCP code directly:
+SQLMesh builds the `prep`, `core`, and `reports` layers. It is invoked below the adapters (the CLI and MCP surfaces), never from CLI/MCP code directly:
 
 - **`services/transform_service.py`** owns the `sqlmesh_context(db)` and applies plans against the open DuckDB connection.
 - **`orchestration/refresh.py`** reaches it by composing that service alongside the matcher, the categorizer and the identity link services.
@@ -114,7 +128,7 @@ The SQLMesh pipeline is invoked below the adapters, never from CLI/MCP code dire
 
 ### Categorization service
 
-The categorization service runs from three callers:
+Refresh, the CLI, and MCP all categorize through one categorization service. Its three callers are:
 
 - the orchestrator during `refresh` (best-effort, after SQLMesh apply);
 - the `transactions categorize *` CLI commands;
@@ -123,6 +137,8 @@ The categorization service runs from three callers:
 ### Migration runner
 
 The migration runner runs at process startup (inside `Database.__init__`, gated by `no_auto_upgrade`) and as a manual command (`db migrate apply`). Every process that opens the database checks the migration log first, and refuses a database that did not reach the V082 baseline.
+
+Upgrades therefore apply on their own when a database opens. With [`MONEYBIN_DATABASE__NO_AUTO_UPGRADE`](configuration.md) set, MoneyBin refuses a database that needs an upgrade instead of applying it. If a database predates the V082 baseline, the message names the revision that can bring a copy forward. [Migrations and schema evolution](../guides/database-security.md#migrations-and-schema-evolution) has the details.
 
 ## What's running when
 
@@ -136,55 +152,20 @@ There is no daemon and no background worker. Components are either always presen
 
 **MCP connections.** Database-touching tools open a fresh short-lived connection per call. Sync authentication and other connector-only tools may open none.
 
-**Opt-in triggers.** The sync client runs only when `moneybin sync *` fires. The LLM-assist step runs only when `transactions categorize assist` runs, and only the user's hosted LLM sees the prompt. Amounts and account identifiers are stripped first.
+**Opt-in triggers.** The sync client runs only when `moneybin sync *` commands or `sync_*` MCP tools fire. The LLM-assist step runs only when `transactions categorize assist` runs, and only the user's hosted LLM sees the prompt. Amounts and account identifiers are stripped first.
 
 The whole runtime model is one sequence. A command runs, the relevant connection opens against the encrypted DuckDB file, work happens, the connection closes.
 
-## First run
+## What each surface can do
 
-Go from a fresh install to a first query, end-to-end:
-
-```bash
-# 1. Create a profile (writes ~/.moneybin/profiles/default/).
-moneybin profile create default
-
-# 2. Initialize the encrypted database. Generates the AES-256-GCM key,
-#    persists it to the OS keychain (default), and writes the empty DB file.
-#    Use --passphrase to derive the key with Argon2id from a passphrase
-#    instead — the keychain is bypassed.
-moneybin db init
-
-# 3. Land your first data. Smart-import detects format (OFX, QFX, CSV,
-#    Beancount, PDF) and prompts for account assignment.
-moneybin import files my_export.csv
-
-# 4. Run the pipeline (gsheet → match → transform → categorize → identity → rates).
-#    Most commands trigger refresh automatically; you rarely run it by hand.
-moneybin refresh
-
-# 5. Query the result.
-moneybin reports net-worth         # canned report
-moneybin db shell                  # interactive SQL against core.* / reports.*
-```
-
-Once `db init` completes, the keychain (or your passphrase) holds the key; subsequent commands unlock the database transparently.
-
-Read next:
-
-- [`data-import.md`](../guides/data-import.md) for the deeper import story.
-- [`profiles.md`](../guides/profiles.md) for multi-profile setup.
-- [`database-security.md`](../guides/database-security.md) for key management.
-
-## Surfaces
-
-The three peer surfaces (CLI, MCP, SQL) read from the same `core.*` / `reports.*` interface set and the same `app.*` overlay. They differ in what they can write:
+The three peer surfaces (CLI, MCP, SQL) read from the same `core.*` / `reports.*` interface set and the same `app.*` overlay. Write access differs by path:
 
 - **MCP:** the privacy middleware restricts writes to `app.*` (user state) and `raw.*` (imports and manual entry). The `sql_query` tool enforces read-only via SQL parsing.
-- **`moneybin db shell` and `moneybin db query`:** both attach the database **writable**. The convention forbids writes to `core.*` and `reports.*`, but the middleware does not run on those paths, so ad-hoc SQL is on you.
+- **The CLI's `moneybin db shell` and `moneybin db query`:** both attach the database **writable**. The convention forbids writes to `core.*` and `reports.*`, but the middleware does not run on those paths, so ad-hoc SQL is on you.
 
 ### CLI
 
-The CLI is built for agents driving the shell (Claude Code, Codex CLI) as much as for humans. It uses Typer, the argparse-style CLI framework. Command groups are workflow-ordered: `import`, `sync`, `refresh`, `transactions`, `reports`, `accounts`, `categorize`, `system`, `profile`, `db`, `mcp`.
+The CLI is built for agents driving the shell (Claude Code, Codex CLI) as much as for humans. It uses Typer, the argparse-style CLI framework. Command groups are workflow-ordered: `import`, `sync`, `refresh`, `transactions`, `reports`, `accounts`, `categorize`, `system`, `profile`, `db`, `mcp`. The [command tree](cli/README.md) has a page for each top-level command; `categorize` sits under `transactions`.
 
 Every command supports `--output json` for scripting and agent use. The JSON shape is the same `ResponseEnvelope` returned by the matching MCP tool. → [`cli-reference.md`](../guides/cli-reference.md)
 
@@ -201,18 +182,18 @@ The server is local and built on FastMCP, the Python MCP server library. It is s
 
 ### SQL
 
-Read-only DuckDB query. What you can reach depends on the path:
+SQL reads the same database through several paths. `sql_query` and `moneybin sql query` are read-only; `moneybin db shell` and `moneybin db query` attach writable, so use them for reads only. What you can reach depends on the path:
 
 - **`moneybin db shell` and any DuckDB-compatible client** given the profile's encryption key reach every schema.
 - **The `sql_query` MCP tool and `moneybin sql query`** admit five: `core`, `app`, `reports`, `raw`, and `prep`. They refuse `meta` and `seeds`.
 
-The second pair masks `raw`/`prep` through 68 hand-written CRITICAL declarations and returns every other value as stored.
+`sql_query` and `moneybin sql query` mask `raw`/`prep` through 68 hand-written CRITICAL declarations and return every other value as stored. A `raw` or `prep` column without a declaration therefore comes back unmasked.
 
 External clients (DBeaver, Datasette, the plain `duckdb` CLI, Python/R notebooks) need the encryption key. `moneybin db key show` prints it for the current profile. → [`sql-access.md`](../guides/sql-access.md)
 
 ## Lifecycle of an MCP tool call
 
-A single tool invocation, end-to-end:
+Every tool call has its arguments validated before the tool body runs. The result is then wrapped in an envelope and logged. A single invocation, end-to-end:
 
 1. **Session opens.** The MCP client launches the `moneybin mcp serve` process; FastMCP advertises the registered tool catalog on `tools/list`. No session-wide DuckDB connection is held.
 2. **Client invokes a tool** with arguments. FastMCP's `ValidationErrorMiddleware` runs first. Pydantic argument binding errors become a friendly error envelope (`error.code = invalid_arguments`), returned without ever reaching the tool body.
@@ -221,7 +202,7 @@ A single tool invocation, end-to-end:
 5. **Envelope wrap-up.** The decorator checks the return is a `ResponseEnvelope`, attaches sensitivity metadata, and lets the body's action hints (suggested next tools) ride along.
 6. **Audit + return.** The audit primitive logs `tool=<name> sensitivity=<tier> metadata=<...>`. FastMCP serializes the envelope and returns it to the client.
 
-When step 4 fails, the decorator decides the outcome at step 5. Classified domain exceptions become error envelopes. Timeouts become a `timed_out` envelope. Anything unclassified propagates to FastMCP.
+If the tool body fails, the decorator decides the outcome. Classified domain exceptions become error envelopes. Timeouts become a `timed_out` envelope. Anything unclassified propagates to FastMCP.
 
 Source: `src/moneybin/mcp/decorator.py`, `src/moneybin/mcp/middleware.py`, `src/moneybin/privacy/sensitivity.py`.
 
@@ -238,7 +219,7 @@ Each profile is one encrypted DuckDB file: `~/.moneybin/profiles/<name>/moneybin
   temp/              # short-lived working files
 ```
 
-The DuckDB file is the durable artifact, so back it up like any other file. The unit of sync (Git, Syncthing, NextCloud, iCloud Drive) is this file. → [`database-security.md`](../guides/database-security.md), [`profiles.md`](../guides/profiles.md)
+The DuckDB file is the durable artifact, so back it up like any other file. The unit of sync (Git, Syncthing, NextCloud, iCloud Drive) is this file. Write to it from [one host at a time](#one-host-at-a-time). The key does not travel with the file: a second machine [needs it separately](../guides/database-security.md#multi-machine-sync). → [`database-security.md`](../guides/database-security.md), [`profiles.md`](../guides/profiles.md)
 
 ## Concurrency and isolation per profile
 
@@ -266,15 +247,15 @@ A long-running MCP session and a concurrent `moneybin import files ...` against 
 - both try to write at once;
 - a write lands during a long-running read.
 
-The later operation retries on the same backoff before failing.
+The later operation retries on the same backoff before failing. [Lock contention and retry](../guides/sql-access.md#lock-contention-and-retry) gives the wait times, the paths that do not retry, and what to do when one fails.
 
 ### One host at a time
 
 Treat the file as owned by one host at a time: per-machine, not per-cluster. The encrypted DB file can be replicated across machines via Syncthing / iCloud / etc. Concurrent writes from two machines are not supported.
 
-## Identity and auth
+## Profiles and encryption keys
 
-Identity is profile-based. Each profile has its own database, encryption key, and configuration. Two key modes:
+Identity is profile-based. Each profile has its own database, encryption key, and configuration. The key is held in one of two modes, the OS keychain by default or a passphrase:
 
 - **Auto-key mode** — the encryption key is held in the OS keychain. Unlock is transparent on a trusted machine.
 - **Passphrase mode** — the key is derived via Argon2id (the password-hashing standard, OWASP-recommended) from a passphrase you supply. The keychain is bypassed; `moneybin db unlock` opens the database for the session.
@@ -298,3 +279,40 @@ Import-only flows (files, inbox watch, manual entry) require no network access.
 - Chain your own scripts against the CLI's JSON output.
 
 **Replaceability of core dependencies is not a goal.** DuckDB, SQLMesh, FastMCP, and Typer are foundational. To swap them, every model in `src/moneybin/sqlmesh/models/`, every tool, and every command would have to be rewritten. The stack is chosen to be the durable answer; see [`docs/architecture.md`](../architecture.md) for the rationale.
+
+## First run
+
+Go from a fresh install to a first query, end-to-end. [Install from source](../guides/getting-started.md#1-install-from-source) first, then prefix each command below with `uv run` and run it from the checkout's root. There, profiles live under the checkout's `.moneybin/` instead of `~/.moneybin/`, unless you set `MONEYBIN_HOME`.
+
+```bash
+# 1. Create a profile (writes ~/.moneybin/profiles/default/).
+moneybin profile create default
+
+# 2. Initialize the encrypted database. Generates the AES-256-GCM key,
+#    persists it to the OS keychain (default), and writes the empty DB file.
+#    Use --passphrase to derive the key with Argon2id from a passphrase
+#    instead — the keychain is bypassed.
+moneybin db init
+
+# 3. Land your first data. Smart-import detects format (OFX, QFX, CSV,
+#    Beancount, PDF) and prompts for account assignment.
+moneybin import files my_export.csv
+
+# 4. Run the pipeline (gsheet → match → transform → categorize → identity → rates).
+#    Most commands trigger refresh automatically; you rarely run it by hand.
+moneybin refresh
+
+# 5. Query the result.
+moneybin reports net-worth         # canned report
+moneybin db shell                  # interactive SQL against core.* / reports.*
+```
+
+Once `db init` completes, the keychain (or your passphrase) holds the key; subsequent commands unlock the database transparently. See [`database-security.md`](../guides/database-security.md) for key management and [`profiles.md`](../guides/profiles.md) for multi-profile setup.
+
+[What each stage does](../guides/data-pipeline.md#what-each-stage-does) describes the pipeline stages behind step 4, including `gsheet`, which pulls any Google Sheets you connected.
+
+## Next steps
+
+- [`data-import.md`](../guides/data-import.md) for the deeper import story.
+- [`mcp-clients.md`](../guides/mcp-clients.md) to connect an AI client.
+- [`CONTRIBUTING.md`](../../CONTRIBUTING.md) to add a tool or command.

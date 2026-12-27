@@ -3,6 +3,21 @@
 
 This page covers each user-facing table's grain, its key columns, and what they mean. For analysis, consumers (CLI, MCP, your own SQL) read `core.*`, `reports.*`, and `app.*`. For inspection, `raw.*` and `prep.*` are readable through the agent-safe SQL paths. For the pipeline that fills the tables, see [`docs/guides/data-pipeline.md`](../guides/data-pipeline.md).
 
+Start from what you need:
+
+- **Pick a report view**: [Which view should I use?](#which-view-should-i-use)
+- **Copy a query**: [Common joins](#common-joins) and [Canonical queries](#canonical-queries).
+- **Avoid a wrong total**: [Cross-cutting conventions](#cross-cutting-conventions) and [Anti-patterns](#anti-patterns).
+- **Look up a table**: [`core.*`](#core--canonical-analytical-tables), [`reports.*`](#reports--curated-presentation-views), [`app.*`](#app--user-state-surface), [`meta.*`](#meta--provenance-and-lineage), and [`seeds.*`](#seeds--reference-data).
+
+Run a query from the CLI with `moneybin sql query`:
+
+```bash
+moneybin sql query "SELECT balance_date, net_worth FROM reports.net_worth ORDER BY balance_date DESC LIMIT 1"
+```
+
+[SQL access](../guides/sql-access.md) covers the other query paths and external clients.
+
 Schema is stable but not yet frozen. See [`docs/architecture.md`](../architecture.md) for the pre-v1 evolution posture.
 
 Each table here is verified against its source, and file names match table names, so per-table file links are omitted:
@@ -15,7 +30,7 @@ Each table here is verified against its source, and file names match table names
 | Schema | Purpose | Materialization | Read? | Write? |
 |---|---|---|---|---|
 | `raw` | Source-specific tables, preserved as imported. Loaders write here. | Tables | Inspection only | Loaders only |
-| `prep` | Light staging — type casts, renames, the matched/merged intermediate. | Views | Inspection only | SQLMesh only |
+| `prep` | Light staging — type casts, renames, the matched/merged intermediate. | Views, except the materialized `int_accounts__merged` and `int_transactions__merged` | Inspection only | SQLMesh only |
 | `core` | Canonical analytical tables — `fct_*`, `dim_*`, `bridge_*`. | Views and tables | Yes | **Blocked** |
 | `app` | User state — categorizations, notes, tags, splits, budgets, settings. | Tables | Yes | Via services / MCP write tools |
 | `meta` | Cross-source provenance + lineage. | Views | **Refused** | SQLMesh / system |
@@ -24,13 +39,15 @@ Each table here is verified against its source, and file names match table names
 
 "Read?" answers for the agent-safe SQL surface: the `sql_query` MCP tool and `moneybin sql query`. Those admit `core`, `app`, `reports`, `raw`, and `prep`. They refuse `meta` and `seeds` by `DESCRIBE` as by `SELECT`.
 
-`raw` and `prep` are an inspection exception, not a widening of the analysis contract. Their shapes change without notice. They carry 68 column declarations, with every other value returned as stored.
+`raw` and `prep` are an inspection exception, not a widening of the analysis contract. Their shapes change without notice. They carry 68 column declarations, with every other value returned as stored. A declaration is what masks a column, so undeclared values come back unmasked. See [how `raw` and `prep` are masked](../guides/sql-access.md#how-raw-and-prep-are-masked).
 
 `moneybin db shell` and `moneybin db query` are raw operator access with no privacy middleware. They read every schema and mask nothing.
 
 Mutations use service-backed MCP or CLI write paths for `app.*` and loader-only `raw.*`. The general MCP SQL surface is read-only.
 
 ## Cross-cutting conventions
+
+Four rules change query results. In `core.fct_transactions`, a negative amount is an expense. Most analytics queries should filter out pending rows. Amounts in different currencies never sum. Money is `DECIMAL(18,2)`.
 
 These conventions apply across every table below. Read them once; the per-table notes assume them.
 
@@ -56,6 +73,8 @@ If you sum `outflow` from `cash_flow` and `total_spend` from `spending_trend` in
 
 ### Currency handling
 
+Never sum amounts across currencies. Group by `currency_code`, or filter to one.
+
 The `currency_code` columns on `core.fct_transactions`, `core.fct_investment_transactions`, and `core.dim_accounts` are ISO 4217 strings. Each takes the first value available:
 
 | Column | First | Then | Else |
@@ -80,6 +99,8 @@ Three views need separate handling:
 
 #### Home currency and display conversion
 
+Five reports convert to the home currency, four stay segmented by `currency_code`, and one is mixed-unit by design.
+
 `moneybin profile set home_currency <ISO 4217>` records which currency a profile treats as home. Reports price into it by default, and `--display-currency` overrides it per call. Conversion is presentation-only: nothing writes a converted amount, and every `core.*` column keeps its original.
 
 | Behavior | Reports | Why |
@@ -87,6 +108,8 @@ Three views need separate handling:
 | Converts | `core:net_worth`, `core:net_worth_currencies`, `core:net_worth_accounts`, `core:large_transactions`, `core:balance_drift` | Each row carries one amount and one date to price it on. |
 | Stays segmented by `currency_code` | `core:cash_flow`, `core:spending_trend`, `core:recurring_subscriptions`, `core:merchant_activity` | Each aggregates per `currency_code`, so pricing a row would leave several rows sharing one grain key. |
 | Mixed-unit by design | `core:realized_fx` | Display conversion does not re-price the audited row. |
+
+A `core:<name>` value is a report id, not a table in the `core` schema. Pass it to `reports(report_id=...)`. `summary` below is part of the response, beside the rows.
 
 - The four segmented reports say why in `summary.degraded_reason`.
 - In `core:realized_fx`, `disposed_amount` remains in `currency_code`. Proceeds, basis, fees, and gain/loss remain in `home_currency`.
@@ -122,6 +145,10 @@ An exchange rate is a ratio, not an amount, so it never rounds to cents.
 
 `merchant_normalized` in `reports.*` is just `core.fct_transactions.merchant_name`, with NULL bucketed as the literal `'(unknown)'` in `merchant_activity` and `recurring_subscriptions`. `merchant_name` itself is `COALESCE(core.dim_merchants.canonical_name, <source description>)`. There is no algorithmic string normalization (no lowercasing, no whitespace collapse, no POS-prefix stripping). The "normalization" is whatever curation (user, AI, rule, or Plaid bootstrap) recorded into `app.user_merchants.canonical_name`; uncurated transactions surface their raw source description.
 
+### Identifier conventions
+
+Identifiers across the model use source IDs where available, deterministic content hashes when not, and truncated UUID4 hex for opaque keys. Full rule and rationale: [`.claude/rules/identifiers.md`](../../.claude/rules/identifiers.md).
+
 ### `reports.*` refresh cadence
 
 `reports.*` are SQLMesh views (`kind VIEW`), not materialized tables. They reflect the current state of `core.*` at read time. Materialized `core.*` models rebuild on `moneybin refresh` and after any write whose value they read. An edit through a MoneyBin command is therefore visible on the next read.
@@ -146,7 +173,7 @@ This is a `VIEW` over the materialized `prep.int_transactions__merged` joined to
 | `description` | VARCHAR | Payee or merchant description from highest-priority source. |
 | `original_description` | VARCHAR | Raw, unmodified bank-statement description (Plaid `original_description`); NULL when the source has no separate raw form. Distinct from `description` (cleaned) and `memo` (supplementary). |
 | `merchant_name` | VARCHAR | `COALESCE(core.dim_merchants.canonical_name, source value)`. Display only. |
-| `merchant_id` | VARCHAR | FK → `core.dim_merchants.merchant_id`. NULL when no canonical merchant has been resolved. GROUP/PARTITION on this, not `merchant_name` (identifiers.md Guard 1). |
+| `merchant_id` | VARCHAR | FK → `core.dim_merchants.merchant_id`. NULL when no canonical merchant has been resolved. GROUP/PARTITION on this, not `merchant_name` ([identifiers.md](../../.claude/rules/identifiers.md) Guard 1). |
 | `memo` | VARCHAR | Additional notes from highest-priority source. |
 | `category` | VARCHAR | Fallback order: `category_id` → `core.dim_categories.category`; else `app.transaction_categories.category` snapshot; else source text. |
 | `subcategory` | VARCHAR | Same fallback chain. |
@@ -229,9 +256,11 @@ Logical grain key: `account_id`.
 
 #### How account columns merge across sources
 
-The three staging views union into one set, then group on the canonical id from `app.account_links`. A source record with no accepted link is left out until it is linked. `moneybin system doctor` reports it with the command that restores it.
+When sources disagree, structured bank fields favor the stronger source and descriptive fields favor the most recent one. Each column is merged across the group on its own, not taken wholesale from one winning row. The per-field merge stops a later, weaker source's `NULL` from clobbering a value a stronger source already supplied.
 
-Each column is then merged across the group on its own, not taken wholesale from one winning row. The per-field merge stops a later, weaker source's `NULL` from clobbering a value a stronger source already supplied.
+To form the groups, the three staging views union into one set, then group on the canonical id from `app.account_links`. A source record with no accepted link is left out until it is linked. `moneybin system doctor` reports it with the command that restores it.
+
+The precedence for each kind of column:
 
 - **Structured bank fields** (`routing_number`, `institution_fid`, `last_four`, and the displayed `source_type` / `source_file`): first non-null by source strength, then recency.
     - The expression is `ARG_MIN` over `(source_rank, -EPOCH_US(extracted_at))`, with `ofx` = 0, `plaid` = 1, everything else 2.
@@ -423,7 +452,9 @@ Logical grain key: `(account_id, balance_date)`.
 
 ### Investments
 
-`core.fct_investment_transactions` is the only authored/ingested investment surface. Lots, holdings, and realized gains all derive from it (Invariant 8: never write to a derived table directly). Sign convention mirrors `fct_transactions.amount`: negative = cash out, positive = cash in.
+The next eight tables, `core.dim_securities` through `core.fct_security_prices`, are the investment model.
+
+`core.fct_investment_transactions` is the only authored/ingested investment surface. Lots, holdings, and realized gains all derive from it ([Invariant 8](../specs/architecture-shared-primitives.md#architecture-invariants): never write to a derived table directly). Sign convention mirrors `fct_transactions.amount`: negative = cash out, positive = cash in.
 
 ### `core.dim_securities`
 
@@ -434,7 +465,7 @@ Canonical securities dimension. Grain: one row per `security_id`. `VIEW` over `a
 | `security_id` | VARCHAR | Stable surrogate (truncated UUID4, 12 hex); never derived from ticker. |
 | `name` | VARCHAR | Display name. |
 | `security_type` | VARCHAR | `equity` \| `etf` \| `mutual_fund` \| `bond` \| `crypto` \| `cash` \| `other`. `cash` covers money-market/sweep positions. |
-| `ticker` | VARCHAR | Display/lookup ticker; not unique (tickers get reused) — carry `security_id` for joins/aggregation (identifiers.md Guard 1). |
+| `ticker` | VARCHAR | Display/lookup ticker; not unique (tickers get reused) — carry `security_id` for joins/aggregation ([identifiers.md](../../.claude/rules/identifiers.md) Guard 1). |
 | `exchange` | VARCHAR | Listing exchange; disambiguates duplicate tickers. |
 | `cusip` | VARCHAR | Licensed identifier. User-entered, or passed through from a provider that sends one. See the column note. |
 | `isin` | VARCHAR | International identifier. |
@@ -510,7 +541,7 @@ An account whose ledger arrives from two sources at once is not a valuation stat
 
 ### `core.dim_holdings_broker_reported`
 
-What each Plaid item's newest holdings snapshot says about an account's position, reduced to one row per account. This is the broker's claim, not MoneyBin's ledger. `VIEW`. Grain: `account_id`.
+Whether the broker reports any position in an account: each Plaid item's newest holdings snapshot, reduced to one row per account. For one row per security, use [`core.dim_holdings_broker_positions`](#coredim_holdings_broker_positions). This is the broker's claim, not MoneyBin's ledger. `VIEW`. Grain: `account_id`.
 
 It closes a gap `core.dim_holdings` cannot. `dim_holdings` sums open lots, so it has no row for a broker-reported position with no matching lot. Examples are an unbound security, a declined bootstrap, and a snapshot that landed before its transactions.
 
@@ -534,8 +565,12 @@ A relinked account (several `source_origin`s) reduces in a fixed order: `TRUE`, 
 
 ### `core.dim_holdings_broker_positions`
 
-What the brokers' newest holdings snapshots say about each position: the
-broker's claim, not MoneyBin's ledger. It carries two facts `core.dim_holdings`
+How many shares the broker reports for each security in an account, and what
+they are worth. It reads the brokers' newest holdings snapshots: the broker's
+claim, not MoneyBin's ledger. For one row per account, use
+[`core.dim_holdings_broker_reported`](#coredim_holdings_broker_reported).
+
+It carries two facts `core.dim_holdings`
 cannot: a security the broker lists at zero shares, and how many of the reported
 shares have vested. `investments holdings` reads it for its company-stock
 warnings ([`investments-employer-equity.md`](../specs/investments-employer-equity.md)).
@@ -589,11 +624,13 @@ Column notes:
 - **`updated_at`** starts from the row's own staging `created_at`:
     - It is advanced by the account's `investment_source_type` change time and, on an `unreconciled` row, by the account's newest ledger row.
     - It does not advance on idempotent SQLMesh re-applies.
-    - It can fall backwards when a second source's rows are deleted (`import_revert`, a disconnect purge). See `core-updated-at-convention.md`.
+    - It can fall backwards when a second source's rows are deleted (`import_revert`, a disconnect purge). See [`core-updated-at-convention.md`](../specs/core-updated-at-convention.md).
 
 Logical grain key: `investment_transaction_id`.
 
 #### Investment transaction types
+
+The fourteen types divide by whether they affect tax lots:
 
 - **Lot-affecting**: `buy`, `sell`, `transfer_in`, `transfer_out`, `reinvest`, `split`, `return_of_capital`.
 - **Cash-only** (`quantity` NULL): `dividend`, `interest`, `capital_gain_distribution`, `deposit`, `withdrawal`, `fee`, `other`.
@@ -677,7 +714,7 @@ Only `price_basis = 'raw'` observations are eligible. An adjusted series states 
 
 #### Price sources
 
-Five sources are registered in `seeds.price_source_map`. Rank decides first, then freshness. In precedence order:
+When several sources have a close, rank decides first, then freshness. Five sources are registered in `seeds.price_source_map`. In precedence order:
 
 1. `override`: your own mark, `moneybin investments prices set`.
 2. `plaid`: the close carried on a broker snapshot.
@@ -685,11 +722,11 @@ Five sources are registered in `seeds.price_source_map`. Rank decides first, the
 4. `coingecko`: crypto.
 5. `trade_implied`: derived from an executed trade in `core.fct_investment_transactions`.
 
-The registry is a closed set for providers. A provider observation whose `source_type` is absent from it is dropped in `prep.stg_security_prices` rather than ranked. See `src/moneybin/sqlmesh/models/core/fct_security_prices.sql`.
+The registry is a closed set for providers. A provider observation whose `source_type` is absent from it is dropped in `prep.stg_security_prices` rather than ranked. See `src/moneybin/sqlmesh/models/core/fct_security_prices.sql`. For the registry's columns, see [Price-source registry columns](#price-source-registry-columns).
 
 ## `reports.*` — curated presentation views
 
-All `reports.*` are `VIEW` kind. Consumers (CLI `moneybin reports …`, MCP `reports(report_id=...)`) read these directly.
+Read a `reports.*` view when its grain matches your question, and `core.*` when you need another grain or filter. All `reports.*` are `VIEW` kind. Consumers (CLI `moneybin reports …`, MCP `reports(report_id=...)`) read these directly.
 
 ### Which view should I use?
 
@@ -706,7 +743,7 @@ All `reports.*` are `VIEW` kind. Consumers (CLI `moneybin reports …`, MCP `rep
 
 What's not categorized yet is `core.fct_transactions` filtered `WHERE is_categorizable AND category IS NULL`. `moneybin transactions categorize pending` and MCP `reviews(kind="categorization", status="pending")` use the same filter.
 
-`cash_flow`, `spending_trend`, and `merchant_activity` overlap (e.g., "spend by category last month"). Pick the one whose **grain** matches the question:
+`cash_flow`, `spending_trend`, and `merchant_activity` overlap (e.g., "spend by category last month"). Pick the one whose **grain** matches the question. Each is also split by `currency_code`:
 
 - `cash_flow` for `(month, account, category)`.
 - `spending_trend` for `(month, category)` with windowed comparisons.
@@ -788,13 +825,14 @@ An eligible account with no balance observation at all still gets a row here. Th
 
 ### `reports.cash_flow`
 
-Monthly inflow/outflow/net per account × category. Grain: one row per `(year_month, account_id, category)`. Excludes transfers (`is_transfer = FALSE`) and archived accounts.
+Monthly inflow/outflow/net per account × category. Grain: one row per `(year_month, account_id, category, currency_code)`. Excludes transfers (`is_transfer = FALSE`) and archived accounts.
 
 | Column | Type | Description |
 |---|---|---|
 | `account_id` | VARCHAR | Joinable to `core.dim_accounts.account_id`. |
 | `account_name` | VARCHAR | Resolved `dim_accounts.account_name`. |
 | `category` | VARCHAR | NULL for uncategorized. |
+| `currency_code` | VARCHAR | ISO 4217; NULL is the unknown-currency segment. |
 | `year_month` | VARCHAR | `'YYYY-MM'`. |
 | `txn_count` | INTEGER | Non-transfer transactions in this cell. |
 | `inflow` | DECIMAL(18,2) | Sum of positive amounts. |
@@ -803,11 +841,12 @@ Monthly inflow/outflow/net per account × category. Grain: one row per `(year_mo
 
 ### `reports.spending_trend`
 
-Monthly spending per category with MoM, YoY, and trailing-3mo windows. Grain: one row per `(year_month, category)`. Outflow-only — restricts to `amount < 0 AND NOT is_transfer AND NOT archived`.
+Monthly spending per category with MoM, YoY, and trailing-3mo windows. Grain: one row per `(year_month, category, currency_code)`. Outflow-only — restricts to `amount < 0 AND NOT is_transfer AND NOT archived`.
 
 | Column | Type | Description |
 |---|---|---|
 | `category` | VARCHAR | Grouping key; NULL for uncategorized. |
+| `currency_code` | VARCHAR | ISO 4217; NULL is the unknown-currency segment. |
 | `year_month` | VARCHAR | `'YYYY-MM'`. |
 | `txn_count` | INTEGER | Outflow count. |
 | `total_spend` | DECIMAL(18,2) | `SUM(ABS(amount))`; **positive**. |
@@ -821,11 +860,14 @@ Monthly spending per category with MoM, YoY, and trailing-3mo windows. Grain: on
 
 ### `reports.recurring_subscriptions`
 
-Heuristic detection of likely-recurring outflows. Grain: one row per `(merchant_normalized, amount_bucket)` cluster with ≥3 occurrences. Default window: last 18 months. Surfaces candidates with a confidence score; does not auto-classify.
+Heuristic detection of likely-recurring outflows. Grain: one row per `(account_id, merchant_id, amount_bucket, currency_code)` cluster with ≥3 occurrences. Default window: last 18 months. Surfaces candidates with a confidence score; does not auto-classify.
+
+`account_id` and `amount_bucket` are not output columns, so one merchant can have several rows.
 
 | Column | Type | Description |
 |---|---|---|
 | `merchant_normalized` | VARCHAR | `'(unknown)'` for NULL merchants. |
+| `currency_code` | VARCHAR | ISO 4217; NULL is the unknown-currency segment. |
 | `cadence` | VARCHAR | `weekly` \| `biweekly` \| `monthly` \| `quarterly` \| `yearly` \| `irregular`. |
 | `status` | VARCHAR | `'active'` if `last_seen` within `max(60 days, 2× cadence)`, else `'inactive'`. |
 | `first_seen`, `last_seen` | DATE | Earliest / most recent charge. |
@@ -836,11 +878,12 @@ Heuristic detection of likely-recurring outflows. Grain: one row per `(merchant_
 
 ### `reports.merchant_activity`
 
-Per-merchant lifetime aggregations. Grain: one row per `merchant_normalized`. NULL merchants bucketed as `'(unknown)'`. Excludes transfers and archived accounts. Subsumes "top merchants" — top-N is `ORDER BY total_spend DESC LIMIT N`.
+Per-merchant lifetime aggregations. Grain: one row per `(merchant_id, merchant_normalized, currency_code)`. NULL merchants bucketed as `'(unknown)'`. Excludes transfers and archived accounts. Subsumes "top merchants" — top-N is `ORDER BY total_spend DESC LIMIT N`.
 
 | Column | Type | Description |
 |---|---|---|
 | `merchant_normalized` | VARCHAR | `'(unknown)'` for NULL merchants. |
+| `currency_code` | VARCHAR | ISO 4217; NULL is the unknown-currency segment. |
 | `top_category` | VARCHAR | Modal category; NULL if all uncategorized. |
 | `first_seen`, `last_seen` | DATE | Date range. |
 | `txn_count`, `active_months`, `account_count` | INTEGER | Counts (transactions / distinct year-months / distinct accounts). |
@@ -877,6 +920,7 @@ Per-`(account, assertion_date)` reconciliation deltas: asserted vs computed bala
 |---|---|---|
 | `account_id` | VARCHAR | Joinable to `core.dim_accounts.account_id`. |
 | `account_name` | VARCHAR | Resolved display name. |
+| `currency_code` | VARCHAR | ISO 4217 the account is denominated in; projected, not grouped by. |
 | `status` | VARCHAR | `clean` \| `warning` \| `drift` \| `no-data` \| `currency-mismatch` \| `investment-ledger`. See [Drift status](#drift-status) below. |
 | `assertion_date` | DATE | User-asserted balance date. |
 | `days_since_assertion` | INTEGER | `CURRENT_DATE − assertion_date`. |
@@ -897,9 +941,9 @@ Column note:
 
 | Status | Meaning |
 |---|---|
-| `clean` | Drift < $1. |
-| `warning` | Drift < $10. |
-| `drift` | Drift ≥ $10. |
+| `clean` | `drift_abs` < $1. |
+| `warning` | `drift_abs` at least $1 and < $10. |
+| `drift` | `drift_abs` ≥ $10. |
 | `no-data` | The computed balance is NULL. |
 | `currency-mismatch` | The account's currency and the observation's disagree. |
 | `investment-ledger` | The account has investment ledger events, so no transaction-derived balance compares to the assertion. |
@@ -911,6 +955,10 @@ Column note:
 Realized foreign-exchange accounting at the disposal and consumed-Currency-lot
 grain. A disposal consuming multiple lots produces one row per lot. Left joins
 retain incomplete rows even when their lot or conversion lineage is missing.
+
+A Currency lot is one acquisition of currency held in an account. It carries its
+home-currency cost basis until that currency is disposed. The
+[reports guide](../guides/reports.md#realized-fx) shows the report in use.
 
 | Column | Type | Description |
 |---|---|---|
@@ -958,6 +1006,8 @@ WHERE NOT a.archived
 
 `t.category` is already resolved on the fact (fallback chain documented above). The `dim_categories` join only adds `description` / `class` if you need them.
 
+`core.dim_categories` has one row per `category_id`, so several subcategories share one `category` value. Joined on `category` alone, a transaction repeats once per matching row. Before you sum amounts, drop the join and read `t.category` and `t.subcategory` from the fact.
+
 ### Transfer pair lookup
 
 Given a `transaction_id`, find its counterparty:
@@ -975,6 +1025,8 @@ INNER JOIN core.bridge_transfers AS b
   ON t.transfer_pair_id = b.transfer_id
 WHERE t.transaction_id = ?;
 ```
+
+Replace `?` with the transaction id in single quotes. The CLI query commands bind no parameters.
 
 Convention: `debit_transaction_id` is the outgoing (negative) side, `credit_transaction_id` is the incoming (positive) side.
 
@@ -997,7 +1049,7 @@ For an exact tag, `'project:side-hustle' = ANY(tags)` is faster.
 
 ## Canonical queries
 
-Patterns that any analytics consumer will recreate. Verified against the schemas above.
+Ready-made queries for monthly spending, a net-worth snapshot, and a split check, plus steps for top merchants in a date window. Any analytics consumer will recreate these patterns. Verified against the schemas above.
 
 ### Monthly spending by category, last 12 months, excluding transfers
 
@@ -1012,6 +1064,8 @@ ORDER BY year_month, total_spend DESC;
 ```
 
 `spending_trend` already filters `amount < 0 AND NOT is_transfer AND NOT archived`. Don't re-derive from `fct_transactions` unless you need a non-monthly grain.
+
+The view has one row per month, category, and currency. On a mixed-currency profile, add `currency_code` to the `SELECT` list.
 
 ### Net-worth snapshot
 
@@ -1044,16 +1098,17 @@ HAVING t.amount <> SUM(l.line_amount);
 
 ### Top merchants in a date window
 
-`reports.merchant_activity` is lifetime-only. For a bounded window (last 90 days, current year, etc.), query `core.fct_transactions` directly:
+For a bounded window (last 90 days, current year, etc.), query `core.fct_transactions` directly. `reports.merchant_activity` is lifetime-only.
 
-1. Apply the same filters `merchant_activity` applies: `amount < 0 AND NOT is_transfer AND NOT a.archived`.
-2. Bucket NULL `merchant_name` to `'(unknown)'`.
-3. Group by `merchant_name`.
-4. Rank with `ORDER BY SUM(ABS(amount)) DESC LIMIT N`.
+1. Join `core.dim_accounts AS a` on `account_id`.
+2. Apply the same filters `merchant_activity` applies: `amount < 0 AND NOT is_transfer AND NOT a.archived`.
+3. Bucket NULL `merchant_name` to `'(unknown)'`.
+4. Group by `merchant_name` and `currency_code`.
+5. Rank with `ORDER BY SUM(ABS(amount)) DESC LIMIT N`.
 
 ## Anti-patterns
 
-What not to do, and why.
+Each of these gives a wrong total or an unreliable result. The common causes are double-counted transfers or splits, blended currencies, and mixed signs.
 
 - **Don't `SUM(amount) FROM core.fct_transactions` without filtering `is_transfer = FALSE`.** Transfers appear as a debit on one account and credit on another. They cancel in aggregate over the whole table, but they double-count within any account-level slice.
 - **Don't aggregate both `core.fct_transactions.amount` and `core.fct_transaction_lines.line_amount` in the same query.** Pick one grain. The lines view sums to the same totals as the fact (whole = parent.amount, split lines sum to parent.amount); joining both yields 2×.
@@ -1076,6 +1131,8 @@ What not to do, and why.
 Tables here capture state that cannot be re-derived from raw sources: categorization choices, notes, tags, splits, budgets, account settings. **Writes happen through services / MCP tools, not raw SQL.**
 
 Each row carries `updated_at` (and usually a `created_by` / `actor` field) so the audit log can be reconstructed.
+
+The table is partial. The DDL in [`src/moneybin/sql/schema/`](../../src/moneybin/sql/schema/) defines every `app.*` table, including the link, import-log, and profile-settings tables named elsewhere on this page.
 
 | Table | Grain | Purpose |
 |---|---|---|
@@ -1111,6 +1168,8 @@ MCP-visible app tables are tagged `audience="interface"` in [`src/moneybin/table
 
 ## `meta.*` — provenance and lineage
 
+`sql_query` and `moneybin sql query` refuse this schema. Read it with `moneybin db query` or `moneybin db shell`, which mask nothing.
+
 | Table | Grain | Purpose |
 |---|---|---|
 | `meta.fct_transaction_provenance` | One row per (gold record × contributing source row) | Links every `core.fct_transactions.transaction_id` to every source row that contributed. See [Provenance rows](#provenance-rows) below. |
@@ -1118,7 +1177,7 @@ MCP-visible app tables are tagged `audience="interface"` in [`src/moneybin/table
 
 ### Provenance rows
 
-Unmatched records have exactly one provenance row (`match_id = NULL`). Matched groups have one row per contributing source. `meta.fct_transaction_provenance` columns:
+Each row links one gold transaction to one source row that contributed to it. Matched groups have one row per contributing source. Unmatched records have exactly one provenance row (`match_id = NULL`). `meta.fct_transaction_provenance` columns:
 
 | Column | Description |
 |---|---|
@@ -1148,6 +1207,8 @@ For "how old is this data?", use `last_executed_at`. `meta.model_freshness` expo
 
 ## `seeds.*` — reference data
 
+`sql_query` and `moneybin sql query` refuse this schema. Read it with `moneybin db query` or `moneybin db shell`, which mask nothing.
+
 | Table | Grain | Backing |
 |---|---|---|
 | `seeds.categories` | One row per `category_id` | CSV-backed (`src/moneybin/sqlmesh/models/seeds/categories.csv`). 17 primary categories with ~95 subcategories. See the table note. |
@@ -1166,7 +1227,7 @@ Table notes:
 
 ### Price-source registry columns
 
-`seeds.price_source_map` is consumed by `prep.stg_security_prices` and `core.fct_security_prices`.
+These columns set each source's precedence, how it resolves a security, and which securities it fetches. `seeds.price_source_map` is consumed by `prep.stg_security_prices` and `core.fct_security_prices`. For the resulting order, see [Price sources](#price-sources).
 
 | Column | Description |
 |---|---|
@@ -1178,11 +1239,9 @@ Table notes:
 - **`source_rank`**: inserting a source ahead of an incumbent silently revalues every date where both hold a close.
 - **`security_types`** is the only column retiring a source touches.
 
-## Identifier conventions
-
-Identifiers across the model use a small set of strategies: source IDs where available, deterministic content hashes when not, truncated UUID4 hex for opaque keys. Full rule and rationale: [`.claude/rules/identifiers.md`](../../.claude/rules/identifiers.md).
-
 ## See also
+
+Next, run one of the [canonical queries](#canonical-queries) with `moneybin sql query`, or through the MCP `sql_query` tool.
 
 - [`docs/guides/data-pipeline.md`](../guides/data-pipeline.md) — how rows reach these tables (raw → prep → core), refresh semantics, dedup rules.
 - [`docs/specs/architecture-shared-primitives.md`](../specs/architecture-shared-primitives.md) — the 12 shared primitives consumers rely on.
