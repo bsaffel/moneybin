@@ -17,7 +17,6 @@ import hashlib
 import json
 import logging
 import re
-import shlex
 import time
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, replace
@@ -141,7 +140,7 @@ from moneybin.services.import_confirmation import (
     SignConventionType,
     also_waiting_sentence,
     files_waiting_sentence,
-    group_sign_questions,
+    repeated_sign_questions,
     sign_convention_effect,
 )
 from moneybin.services.import_request import ImportRequest, ProposalBindings
@@ -241,6 +240,15 @@ _NAME_NEW_ACCOUNT_HINT = (
 )
 
 
+_SIGN_APPROVAL_NOT_SAVED = (
+    "The sign-inversion approval just given is NOT persisted — it was rolled back "
+    "with this attempt. The next import_confirm call will ask the human to approve "
+    "the inversion again."
+)
+
+# Stands in for the preview's id until it is stored and has one.
+_PENDING_ID = "<preview_id>"
+
 _FORCE_ACTION = "Pass force=True only when the person wants a file loaded again."
 
 
@@ -339,67 +347,24 @@ def accounts_created_action(count: int) -> str | None:
     )
 
 
-def _sign_confirm_actions(
+def _next_steps(
+    stop: ConfirmationRequired,
     file_path: str,
-    error_message: str,
+    request: ImportRequest,
     *,
-    channel: str,
-    proposed_sign: str | None = None,
-    prior_sign: str | None = None,
+    preview_id: str | None = None,
 ) -> list[str]:
-    """The agent-facing hints for a sign-convention confirmation_required.
+    """What went wrong and every way to answer it, for ``actions[]``."""
+    from moneybin.services.import_next_steps import import_next_steps
 
-    Ratifying an inferred convention inverts every amount, and a wrong flip
-    corrupts the ledger on this import and on every future replay of the format.
-    An agent cannot ratify it — every channel routes the decision to a human, in
-    place via elicitation or by relaying the person's explicit decision.
-
-    ``prior_sign`` switches the framing for the same reason it does in the CLI's
-    ``_sign_recovery_commands`` (which this mirrors): a first-contact inference
-    always proposes ``negative_is_income``, so "is this a credit card?" is
-    accurate, but a self-healed recipe can re-derive to *either* polarity, and
-    the card framing would then name the wrong direction and offer no command
-    that keeps the convention already in force.
-    """
-    quoted = shlex.quote(file_path)
-    # Only the PDF channel populates sign_sample_rows; the tabular gate has no
-    # parsed amounts at gate time and always sends an empty list, so naming it
-    # there would send the agent to show the human nothing.
-    evidence_pointer = (
-        "sign_evidence (the amount header that triggered the inference)"
-        if channel == "tabular"
-        else "sign_sample_rows (what the statement printed vs what MoneyBin "
-        "would record)"
-    )
-    head = [
-        error_message,
-        (
-            "Stage a preview with import_preview(file_path=...), then "
-            "import_confirm(preview_id=...) for a prompt or a request to relay "
-            "the person's approval. Do not answer it yourself — show them "
-            f"{evidence_pointer} so THEY decide."
-        ),
-    ]
-    if prior_sign is not None:
-        accepted = proposed_sign or "the re-derived convention"
-        return [
-            *head,
-            f"Accept the change — {sign_convention_effect(accepted)}: "
-            f"moneybin import files {quoted} --confirm.",
-            f"Keep the previous convention — {sign_convention_effect(prior_sign)}: "
-            f"moneybin import files {quoted} --sign {prior_sign}.",
-        ]
-    return [
-        *head,
-        (
-            f"If it IS a credit card: moneybin import confirm {quoted} --accept "
-            "--confirm-sign (records charges as expenses)."
-            if channel == "tabular"
-            else f"To decide in a terminal instead: moneybin import files {quoted} "
-            "--confirm (records charges as expenses)."
-        ),
-        f"If it is NOT a credit card: moneybin import files {quoted} "
-        "--sign negative_is_expense (records amounts exactly as printed).",
+    problem = stop.error_message
+    if problem and stop.reason != "sign_convention":
+        problem = f"Validation failed: {problem}"
+    return ([problem] if problem else []) + [
+        step.line()
+        for step in import_next_steps(
+            stop, file_path, request, surface="mcp", preview_id=preview_id
+        )
     ]
 
 
@@ -463,13 +428,6 @@ def _retry_actions(finished: FinishedImport | None) -> list[str]:
 
 def _retried_account_count(finished: FinishedImport | None) -> int:
     return sum(len(f.accounts_created) for f in finished.files) if finished else 0
-
-
-def _repeated_sign_questions(
-    payloads: Sequence[Mapping[str, object] | None],
-) -> set[int]:
-    """Indexes asking a sign question an earlier file already asks."""
-    return {index for group in group_sign_questions(payloads) for index in group[1:]}
 
 
 def _batch_file_identity(path: Path) -> tuple[int, int] | Path:
@@ -804,56 +762,35 @@ def _import_batch(
     ]
 
     actions: list[str] = []
-    # When a file lands in confirmation_required, surface the per-file
-    # accept/override hints so callers see how to re-drive the load even
-    # when only one file in the batch needs confirmation. Mirrors the
-    # tier-gated logic in _confirmation_actions; inlined here so we don't
-    # need to reconstruct a ConfirmationRequired from the payload dict.
-    pending_files = [r for r in batch.per_file if r.status == "confirmation_required"]
-    # One sign question gets one block, whichever file stands for it.
-    repeats = _repeated_sign_questions([r.confirmation_payload for r in pending_files])
-    for index, pending in enumerate(pending_files):
-        if index in repeats:
-            continue
-        payload = pending.confirmation_payload or {}
-        raw_err = payload.get("error_message")
-        err_msg = raw_err if isinstance(raw_err, str) else ""
-        # PDF sign-convention channel (credit-card inversion): the agent must NOT
-        # ratify it — a wrong flip reverses every amount. MCP can't confirm the
-        # inversion in place yet, so _sign_confirm_actions points at the terminal
-        # recovery. It owns err_msg as its lead line, so skip the generic
-        # "Validation failed" prefix (this is a proposal, not a validation error).
-        if payload.get("reason") == "sign_convention":
-            channel = payload.get("channel")
-            proposed_sign = payload.get("sign_convention")
-            prior_sign = payload.get("sign_prior_convention")
-            question = (
+    # One sign question gets one block, under the first file that asks it.
+    payloads = [r.confirmation_payload for r in batch.per_file]
+    repeats = repeated_sign_questions(payloads)
+    for index, pending in enumerate(batch.per_file):
+        # import_files answers accounts itself: one retry covers every file.
+        if (
+            pending.stop is not None
+            and pending.stop.reason != "account_confirmation"
+            and index not in repeats
+        ):
+            payload = payloads[index] or {}
+            waiting = (
                 also_waiting_sentence(
-                    len(_files_waiting_on(payload, Path(pending.path)))
+                    len(
+                        _files_waiting_on(
+                            payload,
+                            Path(pending.path),
+                            save_format=request.save_format,
+                        )
+                    )
                 )
                 if len(validated) == 1
                 else files_waiting_sentence(
                     payload.get("files_waiting"), in_inbox=False
                 )
             )
-            actions.extend(
-                _sign_confirm_actions(
-                    pending.path,
-                    f"{question} {err_msg}".strip(),
-                    channel=channel if isinstance(channel, str) else "tabular",
-                    proposed_sign=proposed_sign
-                    if isinstance(proposed_sign, str)
-                    else None,
-                    prior_sign=prior_sign if isinstance(prior_sign, str) else None,
-                )
-            )
-            continue
-        # Every remaining channel resolves through the staged-preview workflow:
-        # import_preview stages an immutable proposal, import_confirm(preview_id)
-        # ratifies it. import_files appends that hint per pending row, so
-        # naming a correction here would only duplicate it.
-        if err_msg:
-            actions.append(f"Validation failed: {err_msg}")
+            if waiting:
+                actions.append(waiting)
+            actions.extend(_next_steps(pending.stop, pending.path, request))
     if any(r.sign_correction_suggested for r in batch.per_file):
         actions.append(
             "Sign convention may be inverted for one or more imports — "
@@ -992,13 +929,7 @@ def _import_preview_pdf(
                     "sign_negative_row_count": payload["sign_negative_row_count"],
                     **outcome_fields(stop_outcome(e.outcome)),
                 },
-                actions=_sign_confirm_actions(
-                    str(path),
-                    e.outcome.error_message,
-                    channel=e.outcome.channel,
-                    proposed_sign=proposed.sign_convention,
-                    prior_sign=proposed.prior_sign_convention,
-                ),
+                actions=_next_steps(e.outcome, str(path), ImportRequest()),
             )
         # Otherwise pdf_preview released a BridgePayload under consent. Content
         # without a consent is a contract break: fail closed, never forward it.
@@ -1055,14 +986,19 @@ def _import_preview_tabular(
 ) -> tuple[ResponseEnvelope[ImportPreviewPayload], ReviewedTabularPlan]:
     """Preview the import and return the plan that confirming it replays."""
     from moneybin.services.import_confirmation import disputed_row_fields
-    from moneybin.services.import_service import outcome_fields, preview_tabular_import
+    from moneybin.services.import_service import (
+        outcome_fields,
+        preview_tabular_import,
+        unloadable_plan_question,
+    )
 
+    request = ImportRequest(
+        overrides=mapping, omitted_fields=frozenset(omit_fields or ())
+    )
     try:
         previewed = preview_tabular_import(
             path,
-            ImportRequest(
-                overrides=mapping, omitted_fields=frozenset(omit_fields or ())
-            ),
+            request,
             source_bytes=source_bytes,
             actor_kind="agent",  # as import_files runs it
         )
@@ -1075,6 +1011,19 @@ def _import_preview_tabular(
         )
     plan = previewed.plan
     result = previewed.read.result
+    question = unloadable_plan_question(plan, previewed.proposal)
+    if not len(result.df):
+        actions = ["No data rows were found; check the file or export it again."]
+    elif question is not None:
+        # Confirming would only be refused, so name the correction instead.
+        actions = _next_steps(question, str(path), request, preview_id=_PENDING_ID)
+    else:
+        actions = [
+            f"Use import_confirm(preview_id={_PENDING_ID!r}) before the preview "
+            "expires."
+        ]
+        if stop is not None and stop.reason == "header_position_ambiguous":
+            actions += _next_steps(stop, str(path), request, preview_id=_PENDING_ID)
     response = build_envelope(
         data=ImportPreviewPayload(
             file=path.name,
@@ -1114,10 +1063,7 @@ def _import_preview_tabular(
         # Consistent with the PDF branches; the @mcp_tool decorator also stamps
         # medium from ImportPreviewPayload (sample_values is row-level content).
         sensitivity="medium",
-        actions=[
-            "Use import_files to import after reviewing the preview",
-            "Use import_status(sections=['formats']) for available named formats",
-        ],
+        actions=actions,
     )
     return response, plan
 
@@ -1427,73 +1373,15 @@ def _stage_preview(
     data = TypeAdapter(dict[str, Any]).validate_python(wire["data"])
     pending_id = "pending"
     expires_wire = format_utc(expires_at)
-    # Confirm rejects both of these outright, so the correction hint below has
-    # to survive the preview_id rewrite at the end of this function.
-    from moneybin.services.import_confirmation import (
-        classify_unconfirmable_plan,
-        header_position_ambiguous_recovery_mcp,
-        unreadable_date_recovery_mcp,
-    )
     from moneybin.services.import_service import would_import
 
-    plan_is_unconfirmable = reviewed_plan is not None and (
-        reviewed_plan["confidence"] == "low" or reviewed_plan["date_format"] is None
-    )
-    # One classifier, shared with both service branches: which recovery a plan
-    # needs was decided three separate ways and corrected one site at a time,
-    # and each divergence shipped a hint that could not resolve the refusal it
-    # accompanied. Deliberately NOT passing header_position_ambiguous
-    # (default False): this preview's own data.header_position_ambiguous
-    # field already disclosed the ambiguity before the caller chose to call
-    # import_confirm — see classify_unconfirmable_plan's docstring and the
-    # matching comment on the service's reviewed-plan branch.
-    plan_reason = (
-        classify_unconfirmable_plan(
-            date_format=reviewed_plan["date_format"],
-            field_mapping=dict(reviewed_plan["field_mapping"]),
-            flagged_fields=list(reviewed_plan["flagged_fields"]),
-        )
-        if reviewed_plan is not None
-        else None
-    )
     if isinstance(response.data, ImportPreviewPayload):
         payload: ImportPreviewCoarsePayload = ImportTabularPreviewCoarsePayload(
             **data,
             preview_id=pending_id,
             expires_at=expires_wire,
         )
-        # A low tier (or an unread date column) is rejected at confirm time by
-        # design, so pointing there would burn a guaranteed round trip plus a
-        # full re-parse. The tier is already known here — name the correction.
-        if not data["rows_read"]:
-            actions = ["No data rows were found; check the file or export it again."]
-        elif not plan_is_unconfirmable:
-            actions = [
-                "Use import_confirm(preview_id=...) before the preview expires.",
-            ]
-            # header_position_ambiguous does NOT force plan_is_unconfirmable —
-            # confirming this plan ratifies the detected header position. Still worth naming explicitly: the caller
-            # should look at data.header_position_ambiguous / data.samples
-            # before ratifying, not discover it only after import_confirm.
-            if reviewed_plan is not None and reviewed_plan.get(
-                "header_position_ambiguous"
-            ):
-                actions.append(header_position_ambiguous_recovery_mcp())
-        elif plan_reason == "unreadable_date":
-            actions = [
-                unreadable_date_recovery_mcp(
-                    file_path, omitted_fields=frozenset(omit_fields or ())
-                )
-            ]
-        else:
-            actions = [
-                "This mapping is not confirmable as staged. Use import_preview("
-                f"file_path={file_path!r}, mapping={{'<dest_field>': "
-                "'<source_column>'}"
-                + (f", omit_fields={omit_fields!r}" if omit_fields else "")
-                + ") to correct it; data.sample_values and "
-                "data.unmapped_columns name the file's columns.",
-            ]
+        actions = list(response.actions)
     elif data.get("status") == "confirmation_required" and "bridge_payload" in data:
         payload = ImportPdfBridgePreviewPayload(
             **data,
@@ -1535,19 +1423,7 @@ def _stage_preview(
         expires_at=expires_at,
     )
     if isinstance(final_payload, ImportTabularPreviewCoarsePayload):
-        # Only a confirmable plan gains anything from naming the real
-        # preview_id; overwriting unconditionally discarded the correction hint
-        # and sent the agent to a confirm call guaranteed to be refused.
-        # Replace only the placeholder entry (always actions[0] here — see the
-        # `not plan_is_unconfirmable` branch above) rather than the whole
-        # list: a header_position_ambiguous warning appended there is a
-        # second entry the agent must still see, and reassigning `actions`
-        # outright silently dropped it.
-        if data["rows_read"] and not plan_is_unconfirmable:
-            actions[0] = (
-                f"Use import_confirm(preview_id='{preview_id}') before the "
-                "preview expires."
-            )
+        actions = [action.replace(_PENDING_ID, preview_id) for action in actions]
     elif isinstance(final_payload, ImportPdfBridgePreviewPayload):
         actions = [
             *([disclosure_notice] if disclosure_notice else []),
@@ -2487,97 +2363,6 @@ def _refresh_confirmed_import(loaded: ImportResult) -> None:
         loaded.transforms_error = per_file_failure(exc)[0]
 
 
-def _import_confirmation_actions(
-    preview_id: str,
-    file_path: str,
-    outcome: ConfirmationRequired,
-    *,
-    sign_already_approved: bool = False,
-    omitted_fields: frozenset[str] = frozenset(),
-) -> list[str]:
-    """Build the actions[] hints for a non-sign confirmation_required envelope.
-
-    Staged previews are immutable (Req 8 in smart-import-confirmation.md): a
-    column-mapping correction requires a fresh import_preview, not a mutated
-    confirm call. Only ``account_confirmation`` is resolvable by re-calling
-    import_confirm on the SAME preview_id — the column mapping is already
-    settled and only the account identity is open.
-
-    ``sign_already_approved`` says the human ratified a sign inversion earlier
-    in this same call. That approval died with the rolled-back transaction, so
-    the next call re-enters the sign gate — say so, or the second prompt reads
-    as a bug and the agent reports one remaining step when there are two.
-    """
-    actions: list[str] = []
-    if outcome.error_message:
-        actions.append(f"Validation failed: {outcome.error_message}")
-    if sign_already_approved:
-        actions.append(
-            "The sign-inversion approval just given is NOT persisted — it was "
-            "rolled back with this attempt. The next import_confirm call will "
-            "ask the human to approve the inversion again."
-        )
-    if outcome.reason == "account_confirmation":
-        # Never interpolate source_account_key here. It is the native OFX/Plaid
-        # identifier (ACCOUNT_IDENTIFIER -> CRITICAL), and _import_dynamic_envelope
-        # redacts `data` only — a key named in this prose ships unmasked. Bind by
-        # proposal_ref instead: it rides the same proposal, survives the mask, and
-        # is what makes this answerable without leaving the surface.
-        action = (
-            f"Use import_confirm(preview_id={preview_id!r}, account_bindings=..."
-            ") to ratify the account identity. "
-            f"{len(outcome.account_proposals)} source account(s) were detected; "
-            "data.account_proposals[] describes them with identifiers masked. "
-            "Key each binding by that entry's proposal_ref and give an existing "
-            "account (name, handle or id) or the literal 'new' — e.g. account_bindings={'@0': "
-            "'new'}. " + _NAME_NEW_ACCOUNT_HINT
-        )
-        if outcome.channel == "tabular":
-            # Only tabular honors it. `_reject_unsupported_pdf_account_signals`
-            # raises on new_account for a PDF, so advertising it there names a
-            # recovery that fails — and the OFX branch never reaches this text at
-            # all, since import_confirm refuses that channel first.
-            action += (
-                " new_account='<name>' also works when the file holds one new account."
-            )
-        actions.append(action)
-        return actions
-    # Every reason the service narrows gets the same text the preview-side
-    # builder uses. Two hand-kept branch lists over one set of states is what
-    # let these drift apart for three rounds; one helper per state is what
-    # keeps them together.
-    if outcome.reason == "header_position_ambiguous":
-        from moneybin.services.import_confirmation import (
-            header_position_ambiguous_recovery_mcp,
-        )
-
-        actions.append(header_position_ambiguous_recovery_mcp())
-        return actions
-    if outcome.reason == "unreadable_date":
-        # The generic hint below prescribes a mapping= retry, which cannot
-        # change how the mapped column's values parse — for the half of this
-        # reason where the column is right, it stages the same unconfirmable
-        # preview forever.
-        from moneybin.services.import_confirmation import (
-            unreadable_date_recovery_mcp,
-        )
-
-        actions.append(
-            unreadable_date_recovery_mcp(file_path, omitted_fields=omitted_fields)
-        )
-        return actions
-    actions.append(
-        f"This preview's mapping cannot be corrected in place — staged "
-        "previews are immutable. Use import_preview(file_path="
-        f"{file_path!r}, mapping={{'<dest_field>': '<source_column>'}}"
-        + (f", omit_fields={sorted(omitted_fields)!r}" if omitted_fields else "")
-        + ") to "
-        "build a corrected preview, then import_confirm(preview_id=...) on "
-        "the new preview_id."
-    )
-    return actions
-
-
 def _naming_the_outcome[**P, R](
     fn: Callable[P, Awaitable[R]],
 ) -> Callable[P, Coroutine[Any, Any, R]]:
@@ -2747,18 +2532,31 @@ async def import_confirm(
                             **outcome_fields(stop_outcome(outcome)),
                             **cast(Any, wire),
                         ),
-                        actions=_import_confirmation_actions(
-                            preview_id,
-                            str(path),
-                            outcome,
-                            sign_already_approved=approved_sign_proposal is not None,
-                            omitted_fields=frozenset(
-                                cast(
-                                    list[str],
-                                    preview["snapshot_json"].get("omit_fields", []),
-                                )
+                        actions=[
+                            # Approval died with the rolled-back transaction, so
+                            # say why the person is about to be asked twice.
+                            *(
+                                [_SIGN_APPROVAL_NOT_SAVED]
+                                if approved_sign_proposal is not None
+                                else []
                             ),
-                        ),
+                            *_next_steps(
+                                outcome,
+                                str(path),
+                                replace(
+                                    request,
+                                    omitted_fields=frozenset(
+                                        cast(
+                                            list[str],
+                                            preview["snapshot_json"].get(
+                                                "omit_fields", []
+                                            ),
+                                        )
+                                    ),
+                                ),
+                                preview_id=preview_id,
+                            ),
+                        ],
                     ),
                 )
             if approved_sign_proposal is not None:
@@ -3122,12 +2920,8 @@ async def import_files(
     )
     actions = [*disclosure_actions, *response.actions]
     pending_accounts: dict[str, dict[str, str]] = {}
-    repeats = _repeated_sign_questions([
-        cast("Mapping[str, object] | None", row.confirmation_payload)
-        for row in response.data.files
-    ])
-    for index, row in enumerate(response.data.files):
-        if row.status == "confirmation_required" and index not in repeats:
+    for row in response.data.files:
+        if row.status == "confirmation_required":
             payload = row.confirmation_payload or {}
             if payload.get("ai_assistance"):
                 # The consent request's own actions already name the next call.
@@ -3151,11 +2945,6 @@ async def import_files(
                     for proposal in payload.get("account_proposals") or []
                     if (ref := proposal.get("proposal_ref"))
                 }
-            else:
-                actions.append(
-                    f"Use import_preview(file_path={row.path!r}) to begin the "
-                    "reviewed confirmation workflow."
-                )
         elif row.import_id is not None:
             actions.append(
                 "Use import_status(sections=['imports'], "

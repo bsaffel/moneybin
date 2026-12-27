@@ -59,14 +59,8 @@ def _minted_count(processed: Sequence[Mapping[str, object]]) -> int:
     return total
 
 
-def _tier_of(pending_entry: dict[str, object]) -> str:
-    """Extract the confidence tier from one pending-entry dict.
-
-    Defaults to ``"low"`` if absent so an unparseable entry is treated as
-    needing a mapping override rather than blindly suggesting --accept.
-    """
-    tier = pending_entry.get("tier")
-    return tier if isinstance(tier, str) else "low"
+# A drain can leave dozens of files waiting; the sidecars cover the rest.
+_PENDING_FILES_EXPLAINED = 3
 
 
 @mcp_tool(read_only=False, idempotent=False, timeout_seconds=180.0)
@@ -95,14 +89,7 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
     # the surface has to name what it created. Same helper as import_files —
     # unattended drain is where an unannounced account is least likely to be
     # noticed, not where a weaker hint is acceptable.
-    from moneybin.mcp.tools.import_tools import (
-        _sign_confirm_actions,  # pyright: ignore[reportPrivateUsage]  # one sign rendering per surface
-        accounts_created_action,
-    )
-    from moneybin.services.import_confirmation import (
-        files_waiting_sentence,
-        group_sign_questions,
-    )
+    from moneybin.mcp.tools.import_tools import accounts_created_action
 
     if minted_action := accounts_created_action(
         _minted_count([*sync_result.processed, *sync_result.failed])
@@ -116,83 +103,37 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
         sync_result.transfers_retired, operation="inbox sync"
     ):
         actions.insert(0, retired)
-    account_pending = [
-        p for p in sync_result.pending if p.get("reason") == "account_confirmation"
-    ]
-    if account_pending:
-        # The subfolder move is offered only when a tabular file is actually
-        # waiting on one: `new_account` is tabular-only, so on OFX and PDF the
-        # inbox drops the folder hint and the move returns the file to the same
-        # gate. Advertising it there costs an agent a full drain to disprove.
-        subfolder_alternative = (
-            ", or move the file into inbox/<account-slug>/ and re-run import_inbox_sync"
-            if any(p.get("channel") == "tabular" for p in account_pending)
-            else ""
+    if sync_result.stops:
+        from moneybin.services.import_confirmation import (
+            files_waiting_sentence,
+            repeated_sign_questions,
         )
-        actions.insert(
-            0,
-            # @N, not source_key: this envelope masks source_account_key (on OFX
-            # it is the institution's own <ACCTID>), so the ref is the only
-            # referent an agent reading this response can act on.
-            "Some pending files need an account identity — run `moneybin import "
-            "confirm <pending-path> --accept --account-binding "
-            "@N=<account|new>` (--accept ratifies the settled mapping; @N is "
-            "the proposal_ref on each data.pending[].account_proposals[] entry; "
-            "to name a new account, show the person its suggested_name and add "
-            "--account-meta '@N:account_name=<name>')"
-            f"{subfolder_alternative}",
-        )
-    # Mapping confirmations only — account_confirmation entries are handled
-    # above and take --accept plus --account-binding (not a --mapping override).
-    mapping_pending = [
-        p
-        for p in sync_result.pending
-        if p.get("reason") not in ("account_confirmation", "sign_convention")
-    ]
-    if mapping_pending:
-        # Tier-aware action: --accept is only meaningful when at least one
-        # pending file is non-low (resolve_or_confirm refuses Accept at the
-        # low-tier gate, so a blanket --accept hint would loop indefinitely
-        # for low-tier-only batches). Each .pending.yml sidecar carries
-        # tier-correct per-file recovery hints regardless.
-        has_non_low_pending = any(_tier_of(entry) != "low" for entry in mapping_pending)
-        if has_non_low_pending:
-            actions.insert(
-                0,
-                "Files in pending/ require confirmation — use `moneybin import "
-                "confirm <pending-path> --accept` (or `--mapping field=column`) "
-                "per entry; see the .pending.yml sidecars for the detector "
-                "proposal and recovery hints",
+        from moneybin.services.import_next_steps import import_next_steps
+
+        # A sign question is asked once, under the first file waiting on it.
+        repeats = repeated_sign_questions(sync_result.pending)
+        asking = [
+            (str(entry["filename"]), entry.get("files_waiting"))
+            for index, entry in enumerate(sync_result.pending)
+            if index not in repeats and entry["filename"] in sync_result.stops
+        ]
+        steps: list[str] = []
+        for filename, count in asking[:_PENDING_FILES_EXPLAINED]:
+            pending = sync_result.stops[filename]
+            if waiting := files_waiting_sentence(count, in_inbox=True):
+                steps.append(f"{filename}: {waiting}")
+            steps += [
+                f"{filename}: {step.line()}"
+                for step in import_next_steps(
+                    pending.stop, str(pending.path), pending.request, surface="mcp"
+                )
+            ]
+        if len(asking) > _PENDING_FILES_EXPLAINED:
+            steps.append(
+                "Every other pending file lists its own steps in the .pending.yml "
+                "beside it."
             )
-        else:
-            actions.insert(
-                0,
-                "Files in pending/ require confirmation — only `--mapping "
-                "field=column` is usable (every pending file has low-confidence "
-                "detection; --accept would be rejected). See the .pending.yml "
-                "sidecars for the detector proposal and recovery hints",
-            )
-    # A sign question is never offered --accept: it would flip signs unsaid.
-    sign_actions: list[str] = []
-    for group in group_sign_questions(sync_result.pending):
-        entry = sync_result.pending[group[0]]
-        moved_to = str(entry.get("moved_to") or f"inbox/{entry['filename']}")
-        lead = (
-            f"{files_waiting_sentence(len(group), in_inbox=True)} {moved_to} needs a person to "
-            "decide its sign convention."
-        ).strip()
-        prior = entry.get("sign_prior_convention")
-        proposed = entry.get("sign_convention")
-        sign_actions.extend(
-            _sign_confirm_actions(
-                str(service.root / moved_to),
-                lead,
-                channel=str(entry.get("channel")),
-                proposed_sign=proposed if isinstance(proposed, str) else None,
-                prior_sign=prior if isinstance(prior, str) else None,
-            )
-        )
-    actions[:0] = sign_actions
+        actions = steps + actions
     if sync_result.failed:
         actions.insert(
             0,

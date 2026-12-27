@@ -494,6 +494,48 @@ def test_a_retry_that_fails_moves_to_failed_with_its_reason(
     assert svc.recover_staging() == []
 
 
+@pytest.mark.integration
+@pytest.mark.usefixtures("bridge_forbidden", "remembered_grant")
+def test_a_retry_with_a_row_it_cannot_place_fails_alone(
+    db: Database, tmp_path: Path, refresh_runs: MagicMock
+) -> None:
+    """The saved layout reads the file, but one row does not fit: nothing loads."""
+    svc = _drain_cards(
+        db,
+        tmp_path,
+        {"a": ("1000", "01"), "bad": ("1001", "01"), "good": ("1002", "01")},
+    )
+    write_credits_first_card_statement_pdf(
+        svc.pending_dir / "2026-05",
+        name="bad",
+        account_number="1001",
+        unplaced_row=True,
+    )
+    path, result = _confirm(db, svc, "a")
+
+    finished = svc.finish_confirmed_import(path, result)
+
+    bad, good = finished.files
+    assert (bad.filename, bad.status, bad.outcome, bad.row_count) == (
+        "bad.pdf",
+        "failed",
+        "needs_help",
+        0,
+    )
+    assert bad.moved_to == "failed/2026-05/bad.pdf"
+    assert bad.sidecar is not None
+    sidecar = yaml.safe_load((svc.root / bad.sidecar).read_text())
+    for said in (str(bad.message), sidecar["message"]):
+        assert "1 of 7 rows could not be placed" in said
+        assert "more columns than the layout has" in said
+        assert "ANNUAL FEE" not in said
+        assert "73.19" not in said
+    assert good.status == "imported"
+    assert finished.still_waiting == 0
+    assert _count(db, TABULAR_TRANSACTIONS) == 2 * 6
+    assert _pending_names(svc) == set()
+
+
 _THE_FILE = "the file being retried"
 
 

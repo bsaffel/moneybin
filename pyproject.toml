@@ -82,7 +82,7 @@ dependencies = [
     # Modern CLI framework.
     "typer>=0.29.4",
     "tzdata==2026.6",
-    "tzlocal==5.4.4",
+    "tzlocal==5.4.5",
     # Imported directly by the terminal renderers and progress display.
     "rich>=15.0.0",
     # Inline, searchable choice input. Imported only for interactive prompts.

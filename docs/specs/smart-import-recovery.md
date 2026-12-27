@@ -117,7 +117,7 @@ unexplained lines separately, and why the sign confirmation stays.
    loads the file it names, then requirement 9 retries the others that wait in
    `pending/`. Files named on a command line from outside `pending/` are not
    retried. A sign question names the direction to choose and is never offered
-   as `--accept`.
+   as `--accept` alone.
 9. **Finish the rest.** After a PDF imports and its layout is saved, MoneyBin
    retries the files in `pending/` whose sidecar asks the sign question for
    that `layout_key`. One refresh then covers the imported file and every retry.

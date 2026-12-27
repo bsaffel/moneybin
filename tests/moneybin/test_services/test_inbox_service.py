@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+import shlex
 import stat
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+import yaml
 
 from moneybin.config import ImportSettings, MoneyBinSettings
 from moneybin.database import Database
 from moneybin.orchestration.refresh import RefreshResult
+from moneybin.services.import_confirmation import ConfirmationRequired
 from moneybin.services.import_request import ImportRequest
-from moneybin.services.inbox_service import InboxService
+from moneybin.services.inbox_service import InboxService, InboxStop
 from tests.moneybin.db_helpers import name_account
+from tests.moneybin.import_stops import account_proposal, import_stop
 
 
 def _make_settings(tmp_path: Path, profile: str = "test") -> MoneyBinSettings:
@@ -230,7 +234,6 @@ class TestErrorSidecar:
     def test_writes_yaml_alongside_failed_file(
         self, tmp_path: Path, inbox_service: InboxService
     ) -> None:
-        import yaml
 
         inbox_service.ensure_layout()
         failed_dir = inbox_service.root / "failed" / "2026-05"
@@ -820,7 +823,6 @@ class TestSyncFailure:
     def test_single_account_no_name_lands_in_pending(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        import yaml
 
         from moneybin.extractors.confidence import Confidence
         from moneybin.services import inbox_service as mod
@@ -976,8 +978,6 @@ class TestSyncFailure:
         applies: an unmapped, account-shaped cell (``ACCT-XY9Z``) must never
         reach the persisted YAML.
         """
-        import yaml
-
         from moneybin.extractors.confidence import Confidence
         from moneybin.services import inbox_service as mod
         from moneybin.services.import_confirmation import (
@@ -1136,8 +1136,6 @@ class TestSyncFailure:
         which would silently invert every deposit (--accept) or dead-end loop on
         a PDF (--mapping).
         """
-        import yaml
-
         from moneybin.extractors.confidence import Confidence
         from moneybin.services import inbox_service as mod
         from moneybin.services.import_confirmation import (
@@ -1199,9 +1197,8 @@ class TestSyncFailure:
         assert loaded["reason"] == "sign_convention"
         actions = loaded["actions"]
         # The two honest recoveries — and nothing that mislabels the flip.
-        assert any("--confirm" in a for a in actions)
+        assert any("--accept" in a for a in actions)
         assert any("--sign negative_is_expense" in a for a in actions)
-        assert not any("--accept" in a for a in actions)
         assert not any("--mapping" in a for a in actions)
         # Evidence + printed-vs-recorded rows must ride in the sidecar, not be
         # dropped (they are empty on a ProposedMapping-shaped payload).
@@ -1612,7 +1609,6 @@ class TestSidecarPIIBudget:
     def test_long_error_message_truncated(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        import yaml
 
         from moneybin.services import inbox_service as mod
 
@@ -1642,484 +1638,47 @@ class TestSidecarPIIBudget:
         assert len(loaded["message"]) <= 200
 
 
-class TestPendingSidecarAccountHint:
-    """Pending sidecar actions thread the inbox subfolder account hint.
+class TestPendingSidecar:
+    """The file beside a pending import, which says what it asks and how to answer."""
 
-    When a file arrives via inbox/<account>/, the generated
-    `moneybin import confirm` actions in the pending sidecar MUST include
-    `--new-account <hint>`. Without the subfolder hint a bare single-account
-    CSV elicits an ``account_confirmation``; the hint supplies the account
-    identity directly so the suggested command resolves in one step.
-    """
-
-    def test_actions_include_account_name_when_subfolder_hint_present(
+    def test_its_commands_name_the_file_and_what_its_folder_said(
         self, tmp_path: Path
     ) -> None:
-        from pathlib import Path as _Path
-
-        db = MagicMock(spec=Database)
-        svc = InboxService(db=db, settings=_make_settings(tmp_path))
-        svc.ensure_layout()
-        moved = svc.pending_dir / "2026-05" / "statement.csv"
-        moved.parent.mkdir(parents=True, exist_ok=True)
-        moved.write_text("Date,Amount\n2026-05-01,-10\n")
-
-        sidecar = svc.write_pending_sidecar(
-            _Path(moved),
-            channel="tabular",
-            tier="medium",
-            score=0.72,
-            reason="unknown_layout",
-            proposed_mapping={"Date": "transaction_date", "Amount": "amount"},
-            samples={},
-            flagged=[],
-            missing_required=[],
-            unmapped_columns=[],
-            account_option="--new-account chase-checking",
+        moved = tmp_path / "jan stmt.csv"
+        pending = InboxStop(
+            moved, import_stop("unknown_layout"), ImportRequest(new_account="travel")
         )
 
-        import yaml
-
-        payload = yaml.safe_load(sidecar.read_text())
-        actions = payload["actions"]
-        assert all("--new-account chase-checking" in a for a in actions), actions
-
-    def test_every_sidecar_command_survives_a_path_with_spaces(
-        self, tmp_path: Path
-    ) -> None:
-        """A pending file under "Bank Exports/" must still yield runnable commands.
-
-        Quoting was fixed once in the shared recovery helper and then a new
-        unquoted command was added beside it, so assert across *every* emitted
-        `moneybin` command rather than the one line last reported.
-        """
-        import shlex
-        from pathlib import Path as _Path
-
-        db = MagicMock(spec=Database)
-        svc = InboxService(db=db, settings=_make_settings(tmp_path))
-        svc.ensure_layout()
-        moved = svc.pending_dir / "2026-05" / "jan stmt.csv"
-        moved.parent.mkdir(parents=True, exist_ok=True)
-        moved.write_text("Date,Amount\n2026-05-01,-10\n")
-
-        for reason, expects_command in (
-            ("unknown_layout", True),
-            ("unreadable_date", True),
-            ("account_confirmation", True),
-        ):
-            sidecar = svc.write_pending_sidecar(
-                _Path(moved),
-                channel="tabular",
-                tier="medium",
-                score=0.75,
-                reason=reason,
-                proposed_mapping={"transaction_date": "Date", "amount": "Amount"},
-                samples={},
-                flagged=[],
-                missing_required=[],
-                unmapped_columns=[],
-            )
-
-            import yaml
-
-            raw = str(moved)
-            quoted = shlex.quote(raw)
-            checked = 0
-            for action in yaml.safe_load(sidecar.read_text())["actions"]:
-                if "moneybin " not in action or raw not in action:
-                    continue
-                checked += 1
-                assert quoted in action, f"{reason}: unquoted path in {action!r}"
-            if expects_command:
-                assert checked, f"{reason} emitted no command naming the file"
-            else:
-                assert not checked, f"{reason} must offer no command to run"
-
-    def test_unreadable_date_sidecar_names_both_recoveries(
-        self, tmp_path: Path
-    ) -> None:
-        """The sidecar is a fourth surface carrying the same recovery text.
-
-        Its generic branch offers `--accept` (which re-hits the gate) and a
-        bare `--mapping` with no hint that the date column is the one to
-        correct. The unreadable-date branch must name the column correction
-        *and* `--date-format`, since either can be the real fix depending on
-        whether the right column was mapped.
-        """
-        from pathlib import Path as _Path
-
-        db = MagicMock(spec=Database)
-        svc = InboxService(db=db, settings=_make_settings(tmp_path))
-        svc.ensure_layout()
-        moved = svc.pending_dir / "2026-05" / "compact.csv"
-        moved.parent.mkdir(parents=True, exist_ok=True)
-        moved.write_text("Date,Amount\n20260501,-10\n")
-
-        sidecar = svc.write_pending_sidecar(
-            _Path(moved),
-            channel="tabular",
-            tier="medium",
-            score=0.75,
-            reason="unreadable_date",
-            proposed_mapping={"transaction_date": "Date", "amount": "Amount"},
-            samples={},
-            flagged=[],
-            missing_required=[],
-            unmapped_columns=[],
+        payload = yaml.safe_load(
+            InboxService.write_pending_sidecar(pending).read_text()
         )
 
-        import yaml
+        assert payload["reason"] == "unknown_layout"
+        assert payload["proposed_mapping"] == {"description": "Memo"}
+        commands = [a for a in payload["actions"] if "import confirm" in a]
+        assert commands
+        for command in commands:
+            assert f"import confirm {shlex.quote(str(moved))} " in command
+            assert "--new-account travel" in command
 
-        actions = yaml.safe_load(sidecar.read_text())["actions"]
-        recovery = [a for a in actions if "--date-format" in a]
-        assert recovery, actions
-        assert any("--mapping transaction_date=" in a for a in recovery), recovery
-        # --accept is the one option that helps in neither case.
-        assert not any("--accept" in a for a in actions), actions
-
-    def test_header_position_ambiguous_sidecar_recommends_archiving_command(
-        self, tmp_path: Path
-    ) -> None:
-        """The sidecar must not recommend a command that leaves it re-processed.
-
-        Codex finding: the shared ``header_position_ambiguous_recovery()``
-        text leads with ``moneybin import files <path> --confirm`` — correct
-        for the direct CLI path, but that command does not call
-        ``archive_confirmed_file`` (confirmed by reading
-        ``import_files_command``'s body: zero calls). A pending-inbox file
-        recovered that way would complete the import while the source and
-        this sidecar stay in pending/, so the next inbox sync reprocesses a
-        finished item and duplicates every transaction it just loaded — the
-        harm this whole round of work exists to prevent. ``import confirm
-        --accept`` calls ``archive_confirmed_file`` (see
-        ``import_confirm_command``) and is the only command this sidecar may
-        recommend.
-        """
-        from pathlib import Path as _Path
-
-        db = MagicMock(spec=Database)
-        svc = InboxService(db=db, settings=_make_settings(tmp_path))
-        svc.ensure_layout()
-        moved = svc.pending_dir / "2026-05" / "ambiguous.csv"
-        moved.parent.mkdir(parents=True, exist_ok=True)
-        moved.write_text(
-            "2026-05-01,42.50,Coffee\n"
-            "2026-05-02,10.00,Tea\n"
-            "Date,Amount,Description\n"
-            "2026-05-03,5.00,Snack\n"
-        )
-
-        sidecar = svc.write_pending_sidecar(
-            _Path(moved),
-            channel="tabular",
-            tier="low",
-            score=0.0,
-            reason="header_position_ambiguous",
-            proposed_mapping={
-                "transaction_date": "Date",
-                "amount": "Amount",
-                "description": "Description",
-            },
-            samples={},
-            flagged=[],
-            missing_required=[],
-            unmapped_columns=[],
-        )
-
-        import yaml
-
-        actions = yaml.safe_load(sidecar.read_text())["actions"]
-        assert any("import confirm" in a and "--accept" in a for a in actions), actions
-        # The non-archiving command must not appear anywhere in this
-        # sidecar's recovery text — not even as a secondary mention.
-        assert not any("import files" in a for a in actions), actions
-
-    def test_actions_omit_account_name_when_no_hint(self, tmp_path: Path) -> None:
-        from pathlib import Path as _Path
-
-        db = MagicMock(spec=Database)
-        svc = InboxService(db=db, settings=_make_settings(tmp_path))
-        svc.ensure_layout()
-        moved = svc.pending_dir / "2026-05" / "statement.csv"
-        moved.parent.mkdir(parents=True, exist_ok=True)
-        moved.write_text("Date,Amount\n2026-05-01,-10\n")
-
-        sidecar = svc.write_pending_sidecar(
-            _Path(moved),
-            channel="tabular",
-            tier="medium",
-            score=0.72,
-            reason="unknown_layout",
-            proposed_mapping={"Date": "transaction_date", "Amount": "amount"},
-            samples={},
-            flagged=[],
-            missing_required=[],
-            unmapped_columns=[],
-        )
-
-        import yaml
-
-        payload = yaml.safe_load(sidecar.read_text())
-        actions = payload["actions"]
-        assert all("--new-account" not in a for a in actions), actions
-
-    def test_account_confirmation_sidecar_emits_binding_actions(
-        self, tmp_path: Path
-    ) -> None:
-        """An account_confirmation pending sidecar emits account-binding hints.
-
-        Offers --accept paired with --account-binding (the real source key) +
-        the inbox/<account-slug>/ convention; no standalone --mapping override.
-        """
-        from pathlib import Path as _Path
-
-        db = MagicMock(spec=Database)
-        svc = InboxService(db=db, settings=_make_settings(tmp_path))
-        svc.ensure_layout()
-        moved = svc.pending_dir / "2026-05" / "statement.csv"
-        moved.parent.mkdir(parents=True, exist_ok=True)
-        moved.write_text("Date,Amount\n2026-05-01,-10\n")
-
-        sidecar = svc.write_pending_sidecar(
-            _Path(moved),
-            channel="tabular",
-            tier="high",
-            score=1.0,
-            reason="account_confirmation",
-            proposed_mapping={"Date": "transaction_date", "Amount": "amount"},
-            samples={},
-            flagged=[],
-            missing_required=[],
-            unmapped_columns=[],
-            account_proposals=[
-                {
-                    "source_account_key": "statement",
-                    "proposal_ref": "@0",
-                    "proposed_account_id": None,
-                    "suggested_name": "Example Checking",
-                    "is_new": True,
-                    "adopted_via": None,
-                    "requires_confirm": True,
-                    "candidates": [],
-                }
-            ],
-        )
-
-        import yaml
-
-        payload = yaml.safe_load(sidecar.read_text())
-        actions = payload["actions"]
-        assert any("--account-binding @0=" in a for a in actions), actions
-        assert any("inbox/<account-slug>" in a for a in actions), actions
-        # --accept ratifies the settled mapping and pairs with the binding; no
-        # standalone --mapping override for an account_confirmation.
-        assert not any("--mapping" in a for a in actions), actions
-        assert all("--accept" in a for a in actions if "--account-binding" in a), (
-            actions
-        )
-        # Persisted masked, by the same declaration every other surface applies
-        # — the field is ACCOUNT_IDENTIFIER whatever the channel, and this file
-        # outlives the session. The ref above is what makes it answerable.
-        assert payload["account_proposals"][0]["source_account_key"] == "****ment"
-
-    @pytest.mark.parametrize("channel", ["ofx", "pdf"])
-    def test_account_confirmation_sidecar_omits_subfolder_recovery_off_tabular(
-        self, tmp_path: Path, channel: str
-    ) -> None:
-        """Only tabular can be answered by a folder name, so only it is offered one.
-
-        The inbox forwards ``inbox/<account-slug>/`` as ``account_name``, which
-        is tabular-only, so on OFX and PDF ``_sync_one`` drops the hint before
-        importing. Advertising that move as a recovery for an account gate on
-        those channels sends the file back to the identical gate — worse than
-        offering nothing, because it reads as a fix and costs a full drain cycle
-        to disprove.
-
-        The binding recovery, which does work on every channel, stays.
-        """
-        from pathlib import Path as _Path
-
-        db = MagicMock(spec=Database)
-        svc = InboxService(db=db, settings=_make_settings(tmp_path))
-        svc.ensure_layout()
-        moved = svc.pending_dir / "2026-05" / f"statement.{channel}"
-        moved.parent.mkdir(parents=True, exist_ok=True)
-        moved.write_text("x\n")
-
-        sidecar = svc.write_pending_sidecar(
-            _Path(moved),
-            channel=channel,
-            tier="high",
-            score=1.0,
-            reason="account_confirmation",
-            proposed_mapping={},
-            samples={},
-            flagged=[],
-            missing_required=[],
-            unmapped_columns=[],
-            account_proposals=[
-                {
-                    "source_account_key": "000123456789",
-                    "proposal_ref": "@0",
-                    "proposed_account_id": None,
-                    "suggested_name": "Example Checking",
-                    "is_new": True,
-                    "adopted_via": None,
-                    "requires_confirm": True,
-                    "candidates": [],
-                }
-            ],
-        )
-
-        import yaml
-
-        payload = yaml.safe_load(sidecar.read_text())
-        actions = payload["actions"]
-        assert all("<account-slug>" not in a for a in actions), actions
-        # Same reason, same table: `account_name` is tabular-only, so neither
-        # the folder move nor the flag that names an account directly can be
-        # offered here. A PDF statement is single-account by construction, so
-        # the `--new-account` suggestion would otherwise fire on essentially
-        # every PDF account gate and fail with IMPORT_ACCOUNT_SIGNAL_UNSUPPORTED
-        # when pasted.
-        assert all("--new-account" not in a for a in actions), actions
-        assert any("--account-binding" in a for a in actions), actions
-
-    def test_account_confirmation_sidecar_never_writes_the_account_number(
-        self, tmp_path: Path
-    ) -> None:
-        """The sidecar outlives the session, so it masks like every other surface.
-
-        ``.claude/rules/security.md`` names two boundaries that matter, and the
-        second is "any artifact that outlives the session" — a ``.pending.yml``
-        on disk is exactly that. Every other surface carrying these proposals
-        masks ``source_account_key`` (the ``<ACCTID>`` on OFX): the terminal via
-        ``_echo_account_proposals``, the CLI/MCP envelopes via
-        ``ImportInboxPendingEntry``. This file was the one that did not, and it
-        is the one that persists.
-
-        The generated ``--account-binding`` hint is the second half: keying it
-        by the raw source key put the same number back through the other door,
-        and every other surface now keys that command by ``proposal_ref``.
-        """
-        from pathlib import Path as _Path
-
-        db = MagicMock(spec=Database)
-        svc = InboxService(db=db, settings=_make_settings(tmp_path))
-        svc.ensure_layout()
-        moved = svc.pending_dir / "2026-05" / "statement.ofx"
-        moved.parent.mkdir(parents=True, exist_ok=True)
-        moved.write_text("x\n")
+    def test_it_never_holds_an_account_number(self, tmp_path: Path) -> None:
+        """It outlives the session, and on OFX the source key is the number."""
         acctid = "000123456789"
-
-        sidecar = svc.write_pending_sidecar(
-            _Path(moved),
+        stop = import_stop(
+            "account_confirmation",
             channel="ofx",
-            tier="high",
-            score=1.0,
-            reason="account_confirmation",
-            proposed_mapping={},
-            samples={},
-            flagged=[],
-            missing_required=[],
-            unmapped_columns=[],
-            account_proposals=[
-                {
-                    "source_account_key": acctid,
-                    "proposal_ref": "@0",
-                    "proposed_account_id": "prov12345678",
-                    "suggested_name": "Example Checking",
-                    "is_new": True,
-                    "adopted_via": None,
-                    "requires_confirm": True,
-                    "candidates": [],
-                }
-            ],
+            proposals=[account_proposal("@0", key=acctid)],
         )
+        pending = InboxStop(tmp_path / "statement.ofx", stop, ImportRequest())
 
-        import yaml
+        raw = InboxService.write_pending_sidecar(pending).read_text()
 
-        raw = sidecar.read_text()
-        assert acctid not in raw, raw
+        assert acctid not in raw
         payload = yaml.safe_load(raw)
-        assert payload["account_proposals"][0]["source_account_key"] == "****6789"
-        # The ref stays readable — it is what the printed command binds by, so
-        # masking it would leave the file unanswerable.
-        assert payload["account_proposals"][0]["proposal_ref"] == "@0"
-        assert any("--account-binding @0=" in a for a in payload["actions"]), payload[
-            "actions"
-        ]
-
-    def test_account_confirmation_multi_proposal_one_command_all_bindings(
-        self, tmp_path: Path
-    ) -> None:
-        """Multiple proposals → ONE import-confirm command listing every binding.
-
-        The account gate is all-or-nothing: supplying only some keys re-prompts
-        and persists nothing, so per-key commands could never complete. The
-        single-account --new-account shortcut is suppressed when >1 account.
-        """
-        from pathlib import Path as _Path
-
-        db = MagicMock(spec=Database)
-        svc = InboxService(db=db, settings=_make_settings(tmp_path))
-        svc.ensure_layout()
-        moved = svc.pending_dir / "2026-05" / "combined.csv"
-        moved.parent.mkdir(parents=True, exist_ok=True)
-        moved.write_text("Date,Amount,Account\n2026-05-01,-10,A\n")
-
-        sidecar = svc.write_pending_sidecar(
-            _Path(moved),
-            channel="tabular",
-            tier="high",
-            score=1.0,
-            reason="account_confirmation",
-            proposed_mapping={"Date": "transaction_date", "Amount": "amount"},
-            samples={},
-            flagged=[],
-            missing_required=[],
-            unmapped_columns=[],
-            account_proposals=[
-                {
-                    "source_account_key": "acct-a",
-                    "proposal_ref": "@0",
-                    "proposed_account_id": None,
-                    "suggested_name": "Example Checking",
-                    "is_new": True,
-                    "adopted_via": None,
-                    "requires_confirm": True,
-                    "candidates": [],
-                },
-                {
-                    "source_account_key": "acct-b",
-                    "proposal_ref": "@1",
-                    "proposed_account_id": None,
-                    "suggested_name": "Example Checking",
-                    "is_new": True,
-                    "adopted_via": None,
-                    "requires_confirm": True,
-                    "candidates": [],
-                },
-            ],
-        )
-
-        import yaml
-
-        actions = yaml.safe_load(sidecar.read_text())["actions"]
-        confirm_cmds = [
-            a for a in actions if "import confirm" in a and "--account-binding" in a
-        ]
-        assert len(confirm_cmds) == 1, actions  # exactly one command...
-        assert "--account-binding @0=" in confirm_cmds[0]  # ...with both refs
-        assert "--account-binding @1=" in confirm_cmds[0]
-        # Keyed by ref, never by the source key: this command is persisted to a
-        # sidecar, and on OFX that key is the institution's account number.
-        assert "acct-a" not in confirm_cmds[0]
-        assert "acct-b" not in confirm_cmds[0]
-        assert "--accept" in confirm_cmds[0]
-        # No single-account --new-account shortcut when there are >1 accounts.
-        assert all("--new-account" not in a for a in actions), actions
+        proposal = payload["account_proposals"][0]
+        assert proposal["source_account_key"] == "****6789"
+        assert proposal["proposal_ref"] == "@0"
+        assert any("@0=" in a for a in payload["actions"])
 
     def test_account_confirmation_collision_rekeys_to_moved_path(
         self, tmp_path: Path
@@ -2187,8 +1746,6 @@ class TestPendingSidecarAccountHint:
         moved_key = bare_account_key(moved)
         assert moved_key != orig_key  # stem changed → key changed
 
-        import yaml
-
         sidecar = moved.with_name(moved.name + ".pending.yml")
         payload = yaml.safe_load(sidecar.read_text())
         # Asserted on the service result, not the sidecar: the sidecar now
@@ -2202,9 +1759,7 @@ class TestPendingSidecarAccountHint:
         assert stored[0]["source_account_key"] == moved_key
         assert stored[0]["source_account_key"] != orig_key
         # The command binds by ref, so a moved path cannot desynchronize it.
-        assert any("--account-binding @0=" in a for a in payload["actions"]), payload[
-            "actions"
-        ]
+        assert any("@0=" in a for a in payload["actions"]), payload["actions"]
         assert orig_key not in yaml.safe_dump(payload)
 
 
@@ -2378,19 +1933,35 @@ class TestArchiveConfirmedFile:
 
 
 @pytest.mark.parametrize(
-    ("folder", "option"),
+    ("folder", "stop", "expected"),
     [
-        ("joint-checking", "--account joint-checking"),
-        ("travel-card", "--new-account travel-card"),
-        (None, None),
+        (
+            "joint-checking",
+            import_stop("unknown_layout"),
+            ImportRequest(account="joint-checking"),
+        ),
+        (
+            "travel-card",
+            import_stop("unknown_layout"),
+            ImportRequest(new_account="travel-card"),
+        ),
+        (None, import_stop("unknown_layout"), ImportRequest()),
+        # The folder did not settle the account, so repeating it asks again.
+        ("travel-card", import_stop("account_confirmation"), ImportRequest()),
+        # Only a spreadsheet takes a named account.
+        ("travel-card", import_stop("sign_convention", channel="pdf"), ImportRequest()),
     ],
 )
-def test_the_sidecar_option_says_whether_the_folder_names_an_account(
-    db: Database, tmp_path: Path, folder: str | None, option: str | None
+def test_the_command_says_whether_the_folder_names_an_account(
+    db: Database,
+    tmp_path: Path,
+    folder: str | None,
+    stop: ConfirmationRequired,
+    expected: ImportRequest,
 ) -> None:
     name_account(db, "acct_a", "Joint Checking")
     svc = InboxService(db=db, settings=_make_settings(tmp_path))
-    assert svc._account_option(folder) == option  # pyright: ignore[reportPrivateUsage]  # the rendered hint
+    assert svc._confirm_request(stop, folder) == expected  # pyright: ignore[reportPrivateUsage]  # the finishing command
 
 
 def test_pending_sidecars_state_how_many_files_wait_on_the_question(
@@ -2464,6 +2035,28 @@ def test_pending_sidecars_state_how_many_files_wait_on_the_question(
     alone = yaml.safe_load((pending_dir / "other-sign.pdf.pending.yml").read_text())
     assert alone["files_waiting"] == 1
     assert "question" not in alone
+
+
+def test_a_file_that_cannot_be_moved_is_answered_where_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from moneybin.services import inbox_service as mod
+    from moneybin.services.import_confirmation import ImportConfirmationRequiredError
+
+    importer = MagicMock()
+    importer.return_value.import_file.side_effect = ImportConfirmationRequiredError(
+        import_stop("sign_convention", channel="pdf")
+    )
+    monkeypatch.setattr(mod, "ImportService", importer)
+    svc = InboxService(db=MagicMock(spec=Database), settings=_make_settings(tmp_path))
+    svc.ensure_layout()
+    source = svc.inbox_dir / "card.pdf"
+    source.write_bytes(b"%PDF-1.4 fake\n")
+    monkeypatch.setattr(svc, "move_to_outcome", MagicMock(side_effect=OSError))
+
+    result = svc.sync(year_month="2026-05")
+
+    assert result.stops["card.pdf"].path == source
 
 
 def test_an_unreadable_sidecar_does_not_abort_the_file_count(

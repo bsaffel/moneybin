@@ -43,6 +43,8 @@ class PdfDocument:
     reports 1 page for every real (whitespace-aligned) statement — collapsing
     the layout fingerprint's page bucket to a constant.
     """
+    line_positions: list[tuple[int, int]] = field(default_factory=list)
+    """(page, line) of each text line, both from 1; a page's blank lines don't count."""
 
     def iter_rows(self) -> Iterator[tuple[int, dict[str, str]]]:
         """Yield (page, {header: cell}) for every row across all tables."""

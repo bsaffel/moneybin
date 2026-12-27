@@ -276,10 +276,13 @@ def write_credits_first_card_statement_pdf(
     name: str = "credits_first_card",
     account_number: str = "1234",
     month: str = "01",
+    unplaced_row: bool = False,
 ) -> Path:
     """A card statement that prints every credit before its first charge.
 
     ``month`` must have 31 days. Every variant shares one layout fingerprint.
+    ``unplaced_row`` adds a transaction with one column too many below the table;
+    the printed balances still match without it.
     """
     lines = [
         (72.0, 740.0, "Fernhollow Example Cooperative"),
@@ -300,11 +303,15 @@ def write_credits_first_card_statement_pdf(
             (x, y, text) for x, text in zip((74.0, 170.0, 362.0), row, strict=True)
         )
     rule_ys = tuple(612 - 16 * i for i in range(len(rows) + 1))
-    lines.append((
-        72.0,
-        float(rule_ys[-1] - 20),
-        f"Total Transactions: {len(rows) - 1}",
-    ))
+    below = float(rule_ys[-1] - 20)
+    if unplaced_row:
+        extra = (f"{month}/15/2024", "ANNUAL FEE", "73.19", "173.19")
+        lines.extend(
+            (x, below, text)
+            for x, text in zip((74.0, 170.0, 362.0, 470.0), extra, strict=True)
+        )
+        below -= 16
+    lines.append((72.0, below, f"Total Transactions: {len(rows) - 1}"))
     dest = tmp_path / f"{name}.pdf"
     dest.write_bytes(
         _minimal_pdf(tuple(lines), rule_xs=(72, 168, 360, 456), rule_ys=rule_ys)

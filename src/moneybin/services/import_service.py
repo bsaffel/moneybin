@@ -668,6 +668,8 @@ class PerFileResult:
     path: str
     status: Literal["imported", "already_imported", "failed", "confirmation_required"]
     source_type: str | None
+    stop: ConfirmationRequired | None = None
+    """What the import stopped to ask, for a surface that says how to answer it."""
     rows_loaded: int = 0
     rows_skipped: int = 0
     import_id: str | None = None
@@ -869,8 +871,8 @@ def _is_unreadable_statement(doc: "PdfDocument", decision: "RouteDecision") -> b
 class PDFNeedsExtractionError(UserError):
     """A PDF statement MoneyBin could not read; nothing was imported."""
 
-    def __init__(self, reason: str) -> None:
-        """Carry the route reason code; never document content."""
+    def __init__(self, reason: str, unplaced: str | None = None) -> None:
+        """Carry the route reason and unplaced-row summary; never document content."""
         if reason in _BRIDGE_ELIGIBLE_REASONS:
             hint = (
                 "Run 'moneybin import preview <file>' to get AI help reading it, or "
@@ -884,7 +886,11 @@ class PDFNeedsExtractionError(UserError):
                 "institution and import that instead."
             )
         super().__init__(
-            "This PDF looks like a statement, but MoneyBin could not read its "
+            # The rows come first: the inbox sidecar cuts a message at 200 characters.
+            f"{unplaced}. This PDF looks like a statement, and nothing was "
+            f"imported (reason: {reason})."
+            if unplaced
+            else "This PDF looks like a statement, but MoneyBin could not read its "
             f"transactions (reason: {reason}). Nothing was imported.",
             code=error_codes.IMPORT_PDF_NEEDS_HELP,
             hint=hint,
@@ -1609,7 +1615,12 @@ def _preview_tabular(
     if len(proposal.df) == 0:
         return TabularPreview(read, proposal, "needs_help")
     if db is None:  # accounts cannot be checked without one
-        return TabularPreview(read, proposal, "needs_decision")
+        return TabularPreview(
+            read,
+            proposal,
+            "needs_decision",
+            confirmation=_header_question(read, proposal),
+        )
     try:
         prepared = ImportService(db).plan_tabular_preview(
             source, read, proposal, actor_kind=actor_kind
@@ -1693,6 +1704,80 @@ def _validate_date_format_override(
     )
 
 
+def unloadable_plan_question(
+    plan: ReviewedTabularPlan, proposal: TabularProposal
+) -> ConfirmationRequired | None:
+    """What to correct in a plan that no confirmation can load, else ``None``.
+
+    Without this the transform drops every row it cannot parse and the confirm
+    "succeeds" with nothing loaded. A corrected mapping needs a fresh preview, not
+    a changed confirm call.
+    """
+    if plan.confidence != "low" and plan.date_format is not None:
+        return None
+    from moneybin.config import get_settings
+    from moneybin.extractors.confidence import tier_for
+    from moneybin.extractors.tabular.column_mapper import score_mapping
+    from moneybin.services.import_confirmation import classify_unconfirmable_plan
+
+    # The plan stores the tier, not the score. Scoring it with the preview's own
+    # flags keeps the refusal naming the fields that earned the tier.
+    score, missing_required = score_mapping(
+        plan.field_mapping, list(plan.flagged_fields), plan.date_format
+    )
+    # The tier the preview showed: an unread date alone scores medium.
+    bands = get_settings().import_.confidence
+    return ConfirmationRequired(
+        channel="tabular",
+        confidence=Confidence(
+            score=score,
+            tier="low"
+            if plan.confidence == "low"
+            else tier_for(score, t_high=bands.t_high, t_med=bands.t_med),
+            flagged=tuple(plan.flagged_fields),
+            missing_required=missing_required,
+        ),
+        # Names the file's own columns, so a caller can correct the mapping
+        # without guessing one.
+        proposed=ProposedMapping(
+            field_mapping=dict(plan.field_mapping),
+            sample_values=proposal.samples,
+            unmapped_columns=proposal.unmapped_columns,
+        ),
+        samples=proposal.samples,
+        # Not the header question: the preview shows it, and replaying the plan
+        # is what answers it.
+        reason=classify_unconfirmable_plan(
+            date_format=plan.date_format,
+            field_mapping=plan.field_mapping,
+            flagged_fields=list(plan.flagged_fields),
+        ),
+    )
+
+
+def _header_question(
+    read: TabularRead, proposal: TabularProposal
+) -> ConfirmationRequired | None:
+    """Whether the row above the detected header is a transaction, if one is in doubt."""
+    if not read.result.header_position_ambiguous:
+        return None
+    return ConfirmationRequired(
+        channel="tabular",
+        confidence=Confidence(score=0.0, tier="low", flagged=(), missing_required=()),
+        proposed=ProposedMapping(
+            field_mapping=dict(proposal.plan.field_mapping),
+            sample_values=proposal.samples,
+            unmapped_columns=proposal.unmapped_columns,
+        ),
+        reason="header_position_ambiguous",
+        samples=proposal.samples,
+        header_position_ambiguous_rows=read.result.header_position_ambiguous_rows,
+        header_position_ambiguous_header_cells=(
+            read.result.header_position_ambiguous_header_cells
+        ),
+    )
+
+
 def _gate_header_position_ambiguous(
     read: TabularRead,
     proposal: TabularProposal,
@@ -1708,7 +1793,8 @@ def _gate_header_position_ambiguous(
     for this too would accept a guess the caller was never shown. Call this before
     counting any resolution, so one refused import never counts as resolved.
     """
-    if not read.result.header_position_ambiguous:
+    question = _header_question(read, proposal)
+    if question is None:
         return
     if confirm:
         _warn_header_confirmed()
@@ -1720,25 +1806,7 @@ def _gate_header_position_ambiguous(
         labels={"channel": "tabular", "tier": tier, "outcome": "declined"},
         disposition="rollback",
     )
-    raise ImportConfirmationRequiredError(
-        ConfirmationRequired(
-            channel="tabular",
-            confidence=Confidence(
-                score=0.0, tier="low", flagged=(), missing_required=()
-            ),
-            proposed=ProposedMapping(
-                field_mapping=dict(proposal.plan.field_mapping),
-                sample_values=proposal.samples,
-                unmapped_columns=proposal.unmapped_columns,
-            ),
-            reason="header_position_ambiguous",
-            samples=proposal.samples,
-            header_position_ambiguous_rows=read.result.header_position_ambiguous_rows,
-            header_position_ambiguous_header_cells=(
-                read.result.header_position_ambiguous_header_cells
-            ),
-        )
-    )
+    raise ImportConfirmationRequiredError(question)
 
 
 def _warn_header_confirmed() -> None:
@@ -2039,6 +2107,7 @@ def confirmation_file_result(
         path=path,
         status="confirmation_required",
         source_type=None,
+        stop=exc.outcome,
         confirmation_payload=confirmation_payload_dict(exc.outcome),
         outcome=stop_outcome(exc.outcome),
     )
@@ -4220,70 +4289,21 @@ class ImportService:
         observations: MetricObservations,
     ) -> None:
         """Refuse a reviewed plan that no confirmation can make loadable."""
-        if reviewed_plan.confidence != "low" and reviewed_plan.date_format is not None:
+        question = unloadable_plan_question(reviewed_plan, proposal)
+        if question is None:
             return
-        # Without this the transform drops every row it cannot parse and the
-        # confirm "succeeds" with nothing loaded. A corrected mapping needs a
-        # fresh preview, not a changed confirm call.
-        from moneybin.config import get_settings
-        from moneybin.extractors.confidence import Confidence, tier_for
-        from moneybin.extractors.tabular.column_mapper import score_mapping
         from moneybin.metrics.registry import IMPORT_CONFIRMATIONS_TOTAL
-        from moneybin.services.import_confirmation import (
-            ConfirmationRequired,
-            ProposedMapping,
-            classify_unconfirmable_plan,
-        )
 
-        # The plan stores the tier, not the score. Scoring it with the preview's
-        # own flags keeps the refusal naming the fields that earned the tier.
-        score, missing_required = score_mapping(
-            reviewed_plan.field_mapping,
-            list(reviewed_plan.flagged_fields),
-            reviewed_plan.date_format,
-        )
-        # The tier the preview showed: an unread date alone scores medium.
-        bands = get_settings().import_.confidence
-        declined_tier = (
-            "low"
-            if reviewed_plan.confidence == "low"
-            else tier_for(score, t_high=bands.t_high, t_med=bands.t_med)
-        )
         observations.counter(
             IMPORT_CONFIRMATIONS_TOTAL,
             labels={
                 "channel": "tabular",
-                "tier": declined_tier,
+                "tier": question.confidence.tier,
                 "outcome": "declined",
             },
             disposition="rollback",
         )
-        raise ImportConfirmationRequiredError(
-            ConfirmationRequired(
-                channel="tabular",
-                confidence=Confidence(
-                    score=score,
-                    tier=declined_tier,
-                    flagged=tuple(reviewed_plan.flagged_fields),
-                    missing_required=missing_required,
-                ),
-                # Names the file's own columns, so a caller can correct the
-                # mapping without guessing one.
-                proposed=ProposedMapping(
-                    field_mapping=dict(reviewed_plan.field_mapping),
-                    sample_values=proposal.samples,
-                    unmapped_columns=proposal.unmapped_columns,
-                ),
-                samples=proposal.samples,
-                # Not the header question: the preview showed it, and replaying
-                # the plan is what answered it.
-                reason=classify_unconfirmable_plan(
-                    date_format=reviewed_plan.date_format,
-                    field_mapping=reviewed_plan.field_mapping,
-                    flagged_fields=list(reviewed_plan.flagged_fields),
-                ),
-            )
-        )
+        raise ImportConfirmationRequiredError(question)
 
     def _gate_detected_plan(
         self,
@@ -5043,7 +5063,8 @@ class ImportService:
                     proposed=AIAssistanceRequired(
                         file_path=str(canonical),
                         file_sha256=file_sha256,
-                        decision_reason=decision.reason,
+                        # The one field every consent surface already shows.
+                        decision_reason=decision.reason_detail,
                         request_kind=request_kind,
                     ),
                     reason="ai_assistance_required",
@@ -5193,8 +5214,9 @@ class ImportService:
                 "binding_id": binding_id,
                 "released": released,
                 "file_sha256s": sorted(p.file_sha256 for p in pending),
+                # The code alone: unplaced-row detail follows it after a colon.
                 "decision_reason": ",".join(
-                    sorted({p.decision_reason for p in pending})
+                    sorted({p.decision_reason.partition(":")[0] for p in pending})
                 ),
                 "refusal_code": refusal_code,
             },
@@ -5281,6 +5303,9 @@ class ImportService:
             )
 
         if decision.reason in _BRIDGE_ELIGIBLE_REASONS:
+            if decision.unplaced and disclosure_consent is None:
+                # A terminal prints warnings; its consent prompt names no reason.
+                logger.warning(f"PDF statement not read: {decision.unplaced_summary}")
             # Always raises; content leaves only under disclosure_consent.
             self._raise_pdf_bridge_escalation(
                 canonical,
@@ -5291,7 +5316,7 @@ class ImportService:
             )
 
         if _is_unreadable_statement(doc, decision):
-            raise PDFNeedsExtractionError(decision.reason)
+            raise PDFNeedsExtractionError(decision.reason, decision.unplaced_summary)
         if not doc.tables:
             raise PDFNoTablesError()
 
@@ -5480,7 +5505,7 @@ class ImportService:
                 disposition="rollback",
             )
             logger.info(
-                f"PDF bridge apply rejected: reason={decision.reason} "
+                f"PDF bridge apply rejected: reason={decision.reason_detail} "
                 f"expected_rows={expected_row_count} "
                 f"actual_rows={actual_row_count}"
             )
@@ -5492,7 +5517,7 @@ class ImportService:
                 expected_row_count=expected_row_count,
                 actual_row_count=actual_row_count,
                 rows_diverged=rows_diverged,
-                reject_reason=decision.reason,
+                reject_reason=decision.reason_detail,
             )
 
         # The bridge response is agent-authored, not a human ratification. A
@@ -6279,7 +6304,7 @@ class ImportService:
         if _is_unreadable_statement(doc, decision):
             self._log_unreadable_pdf(
                 canonical,
-                decision.reason,
+                decision.reason_detail,
                 file_sha256=file_sha256,
                 observations=observations,
             )
@@ -6298,7 +6323,7 @@ class ImportService:
                     disclosure_consent=disclosure_consent,
                     observations=observations,
                 )
-            raise PDFNeedsExtractionError(decision.reason)
+            raise PDFNeedsExtractionError(decision.reason, decision.unplaced_summary)
 
         # Sign gate: an auto-derived inversion needs ratification, an explicit
         # `sign=` overrules the detector. Sits OUTSIDE the extract/route
