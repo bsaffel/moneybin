@@ -17,13 +17,14 @@ from typer.testing import CliRunner
 from moneybin.cli.main import app
 from moneybin.cli.terminal import TerminalPolicy, TerminalSymbols
 from moneybin.errors import UserError
+from moneybin.privacy.payloads.transactions import TransactionRow
 from moneybin.services.doctor_service import DoctorReport, InvariantResult
 from moneybin.services.import_request import ImportRequest
 from moneybin.services.transaction_service import (
-    Transaction,
     TransactionGetResult,
     TransactionService,
 )
+from tests.moneybin.import_stops import import_stop
 
 runner = CliRunner()
 
@@ -53,13 +54,14 @@ def _ascii_policy() -> TerminalPolicy:
 @pytest.mark.unit
 def test_root_profile_is_replayed_in_transaction_continuation() -> None:
     """A cursor action must stay in the profile that issued it."""
-    transaction = Transaction(
+    transaction = TransactionRow(
         transaction_id="T1",
         account_id="A1",
         transaction_date="2026-04-10",
         amount=Decimal("-50.00"),
         description="Coffee Shop",
         memo=None,
+        currency_code=None,
         source_type="ofx",
         category="Food & Drink",
         subcategory=None,
@@ -106,7 +108,7 @@ def test_root_profile_is_replayed_in_fx_import_and_gsheet_actions(
         _connections_envelope,  # type: ignore[reportPrivateUsage]  # direct action seam regression
     )
     from moneybin.cli.commands.import_cmd import (
-        _sign_recovery_commands,  # type: ignore[reportPrivateUsage]  # direct recovery seam regression
+        _next_step_lines,  # type: ignore[reportPrivateUsage]  # direct recovery seam regression
     )
     from moneybin.cli.output import applied_rates_note
     from moneybin.services.currency_service import ResolvedRate
@@ -133,8 +135,8 @@ def test_root_profile_is_replayed_in_fx_import_and_gsheet_actions(
         ),
         "USD",
     )
-    import_actions = _sign_recovery_commands(
-        "statement.pdf", ImportRequest(), channel="pdf"
+    import_actions = _next_step_lines(
+        import_stop("sign_convention", channel="pdf"), "statement.pdf", ImportRequest()
     )
     row = MagicMock(connection_id="conn_abc123", status="drift_detected")
     with patch("moneybin.cli.commands.gsheet.gsheet_connection_row", return_value=row):
@@ -143,7 +145,7 @@ def test_root_profile_is_replayed_in_fx_import_and_gsheet_actions(
     assert note is not None
     assert "moneybin --profile research fx rate EUR USD 2026-05-02" in note
     assert all(
-        "moneybin --profile research import files statement.pdf" in action
+        "moneybin --profile research import confirm statement.pdf" in action
         for action in import_actions
     )
     assert gsheet_actions == [

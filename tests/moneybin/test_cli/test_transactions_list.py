@@ -10,8 +10,8 @@ import pytest
 from typer.testing import CliRunner
 
 from moneybin.cli.main import app
+from moneybin.privacy.payloads.transactions import TransactionRow
 from moneybin.services.transaction_service import (
-    Transaction,
     TransactionGetResult,
     TransactionService,
 )
@@ -19,7 +19,7 @@ from moneybin.services.transaction_service import (
 runner = CliRunner()
 
 
-def _make_txn(**overrides: object) -> Transaction:
+def _make_txn(**overrides: object) -> TransactionRow:
     """Build a Transaction with sensible defaults."""
     defaults: dict[str, object] = {
         "transaction_id": "T1",
@@ -28,6 +28,7 @@ def _make_txn(**overrides: object) -> Transaction:
         "amount": Decimal("-50.00"),
         "description": "Coffee Shop",
         "memo": None,
+        "currency_code": None,
         "source_type": "ofx",
         "category": "Food & Drink",
         "subcategory": None,
@@ -36,11 +37,11 @@ def _make_txn(**overrides: object) -> Transaction:
         "splits": None,
     }
     defaults.update(overrides)
-    return Transaction(**defaults)  # type: ignore[arg-type]
+    return TransactionRow(**defaults)  # type: ignore[arg-type]
 
 
 def _mock_result(
-    transactions: list[Transaction],
+    transactions: list[TransactionRow],
     next_cursor: str | None = None,
     total_count: int | None = None,
 ) -> TransactionGetResult:

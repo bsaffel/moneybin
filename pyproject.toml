@@ -10,7 +10,8 @@ build-backend = "setuptools.build_meta"
 name = "moneybin-finance"
 version = "0.1.0"
 description = "Local-first, AI-native personal finance data platform built on DuckDB, SQLMesh, and MCP."
-readme = "README.md"
+# The repository README links to files by relative path, which breaks on PyPI.
+readme = "packaging/pypi/README.md"
 license = "AGPL-3.0-or-later"
 license-files = ["LICENSE"]
 authors = [{ name = "Brandon Saffel", email = "brandon@prestidigital.co" }]
@@ -81,7 +82,7 @@ dependencies = [
     # Modern CLI framework.
     "typer>=0.29.4",
     "tzdata==2026.6",
-    "tzlocal==5.4.4",
+    "tzlocal==5.4.5",
     # Imported directly by the terminal renderers and progress display.
     "rich>=15.0.0",
     # Inline, searchable choice input. Imported only for interactive prompts.
@@ -190,6 +191,8 @@ include = ["moneybin*"]
 # runtime resource on disk is missing from it. Add new resource dirs there too.
 moneybin = [
     "setup_http/static/*.js",
+    "setup_http/static/*.html",
+    "setup_http/static/*.css",
     "sql/schema/*.sql",
     "sql/schema/comment_plans.json",
     "sql/migrations/*.sql",

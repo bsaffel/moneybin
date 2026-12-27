@@ -16,7 +16,7 @@ from moneybin.database import get_database
 from moneybin.privacy.payloads.consent import ConsentGrantRow, PrivacyStatusPayload
 from moneybin.protocol.envelope import build_envelope
 from moneybin.services.consent_service import ConsentService
-from moneybin.temporal import format_utc, parse_utc
+from moneybin.temporal import parse_utc
 
 
 def privacy_status(
@@ -38,18 +38,7 @@ def privacy_status(
     payload = PrivacyStatusPayload(
         default_backend=status.default_backend,
         consent_policy=status.consent_policy,
-        active_grants=[
-            ConsentGrantRow(
-                feature_category=g.feature_category,
-                backend=g.backend,
-                consent_mode=g.consent_mode.value,
-                granted_at=format_utc(g.granted_at),
-                recipient_kind=g.recipient_kind,
-                approved_via=g.approved_via,
-                terms_version=g.terms_version,
-            )
-            for g in status.active_grants
-        ],
+        active_grants=[ConsentGrantRow.from_grant(g) for g in status.active_grants],
     )
     render_or_json(
         build_envelope(

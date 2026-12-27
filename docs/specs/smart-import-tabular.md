@@ -1205,20 +1205,20 @@ Confirming a file the import log already holds loads nothing and returns
 def import_preview(file_path: str, mapping: dict[str, str] | None = None) -> PreviewResult:
     # Returns: headers, sample_rows, detected_format, delimiter, encoding,
     #          sheet_names (Excel), row_count_estimate, has_header, skip_rows,
-    #          rows_in_file (row-count reconciliation), header_row_looks_like_data
-    #          (structural red flag — forces confidence to low)
+    #          rows_in_file (row-count reconciliation)
 ```
+
+The preview runs the import's own read, saved-format match and layout decision, so the
+columns, date format, signs and row count it reports are the ones an import would use.
+It loads nothing, and it stops with the same question or error the import would.
 
 `mapping` is a partial field→column override — the same partial-merge
 validation `resolve_or_confirm`'s Override signal uses (Req 11): unrecognized
 destination fields or absent source columns raise. A validated override
-resolves the detected ambiguity and reports `confidence="high"` — except on the
-two facts an override does not answer. `header_row_looks_like_data` is orthogonal
-to the column mapping (a real transaction row was consumed as column names), so
-that structural red flag keeps the tier at `low` and the confirm gate armed; an
-override cannot clear it. A date column whose values nothing could parse
-(`date_format is None`) likewise keeps the detector's own tier, because remapping
-the column does not change how its values read.
+resolves the detected ambiguity and reports `confidence="high"` — except when
+nothing could parse the date column's values (`date_format is None`), which keeps
+the detector's own tier, because remapping the column does not change how its
+values read.
 An override that changes the amount shape also re-derives `sign_convention` and
 drops samples for the retired destination, so the persisted plan never carries a
 split rule against a single `amount` column. Staged previews are immutable

@@ -22,9 +22,9 @@ from moneybin.services.review_queues import REVIEW_QUEUES
 if TYPE_CHECKING:
     from moneybin.cli.terminal import TerminalPolicy
     from moneybin.database import Database
+    from moneybin.privacy.payloads.category_mappings import UnmappedSourceTermRow
     from moneybin.privacy.payloads.reviews import InvestmentFieldChoice
     from moneybin.services.account_name_reviews_service import PendingAccountName
-    from moneybin.services.categorization import UnmappedSourceTerm
 
 # The rest keep their service's order, which puts the most useful first.
 _SORTED_BY_ID = {"account-links", "merchant-links", "security-links", "account-names"}
@@ -93,7 +93,7 @@ class ReviewItem:
     transaction_id: str | None = None
     account_name: str | None = None
     field_choices: tuple[InvestmentFieldChoice, ...] = ()
-    source_term: UnmappedSourceTerm | None = field(default=None, compare=False)
+    source_term: UnmappedSourceTermRow | None = field(default=None, compare=False)
     # Shown with the evidence, but another decision in the same session can move
     # it without changing what this one does, so it never makes the item stale.
     context: tuple[tuple[str, str | int], ...] = field(default=(), compare=False)

@@ -12,8 +12,10 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from moneybin.privacy.consent import GrantInfo
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.row_set import NO_ROW_SET, row_set
+from moneybin.temporal import format_utc
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,6 +29,19 @@ class ConsentGrantRow:
     recipient_kind: Annotated[str, DataClass.TXN_TYPE] = "ai_backend"
     approved_via: Annotated[str | None, DataClass.TXN_TYPE] = None
     terms_version: Annotated[str | None, DataClass.TXN_TYPE] = None
+
+    @classmethod
+    def from_grant(cls, grant: GrantInfo) -> ConsentGrantRow:
+        """Project one ledger grant, leaving out its internal id and revocation."""
+        return cls(
+            feature_category=grant.feature_category,
+            backend=grant.backend,
+            consent_mode=grant.consent_mode.value,
+            granted_at=format_utc(grant.granted_at),
+            recipient_kind=grant.recipient_kind,
+            approved_via=grant.approved_via,
+            terms_version=grant.terms_version,
+        )
 
 
 @row_set("active_grants")

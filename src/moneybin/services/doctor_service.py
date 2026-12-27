@@ -421,6 +421,16 @@ def _passed(name: str) -> InvariantResult:
     return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
 
 
+def _not_built(name: str, subject: str) -> InvariantResult:
+    """Skip a check whose table or view no import or refresh has built yet."""
+    return InvariantResult(
+        name=name,
+        status="skipped",
+        detail=f"{subject} unavailable; import data or refresh first",
+        affected_ids=[],
+    )
+
+
 def _query_failed(name: str, subject: str, exc: Exception) -> InvariantResult:
     """Skip a check whose relation is absent; warn when its query broke.
 
@@ -437,12 +447,7 @@ def _query_failed(name: str, subject: str, exc: Exception) -> InvariantResult:
         f"{exception_origin(exc.__cause__ or exc)}"
     )
     if isinstance(exc, duckdb.CatalogException):
-        return InvariantResult(
-            name=name,
-            status="skipped",
-            detail=f"{subject} unavailable",
-            affected_ids=[],
-        )
+        return _not_built(name, subject)
     return InvariantResult(
         name=name,
         status="warn",
@@ -1178,6 +1183,8 @@ class DoctorService:
                 f"orphan_app_state skipped: {type(e).__name__} at "
                 f"{exception_origin(e.__cause__ or e)}"
             )
+            if isinstance(e, duckdb.CatalogException):
+                return _not_built(name, "orphan check")
             return InvariantResult(
                 name=name,
                 status="skipped",
@@ -1371,6 +1378,8 @@ class DoctorService:
             )
         if stale_error is not None:  # don't pass blind on an unread ledger
             # DEPRECATED: doctor-skip-on-any-exception
+            if isinstance(stale_error, duckdb.CatalogException):
+                return _not_built(name, "investment ledger")
             return InvariantResult(
                 name=name,
                 status="skipped",
@@ -1414,6 +1423,8 @@ class DoctorService:
             ).fetchall()
         except Exception as e:  # comparison view absent before first transform
             # DEPRECATED: doctor-skip-on-any-exception
+            if isinstance(e, duckdb.CatalogException):
+                return _not_built(name, "source comparison")
             return InvariantResult(
                 name=name,
                 status="skipped",
@@ -1749,7 +1760,9 @@ class DoctorService:
         outcomes = run_standalone_audits(self._db)
         results: list[InvariantResult] = []
         for outcome in outcomes:
-            if outcome.error is not None:
+            if outcome.missing_relation:
+                results.append(_not_built(outcome.name, "audited tables"))
+            elif outcome.error is not None:
                 results.append(
                     InvariantResult(
                         name=outcome.name,
@@ -1821,6 +1834,8 @@ class DoctorService:
                 f"dedup_reconciliation skipped: {type(e).__name__} at "
                 f"{exception_origin(e.__cause__ or e)}"
             )
+            if isinstance(e, duckdb.CatalogException):
+                return _not_built("dedup_reconciliation", "prep/core layer")
             return InvariantResult(
                 name="dedup_reconciliation",
                 status="skipped",
@@ -2597,6 +2612,8 @@ class DoctorService:
                 [settings.matching.date_window_days],
             ).fetchall()
         except Exception as e:  # prep views absent before first transform
+            if isinstance(e, duckdb.CatalogException):
+                return _not_built(name, "matcher input")
             # DEPRECATED: doctor-skip-on-any-exception
             # `detail` is returned verbatim by doctor and system_status over
             # both surfaces, and this query joins on amounts, dates, and
@@ -2757,6 +2774,8 @@ class DoctorService:
                 f"currency_integrity skipped: {type(e).__name__} at "
                 f"{exception_origin(e.__cause__ or e)}"
             )
+            if isinstance(e, duckdb.CatalogException):
+                return _not_built(name, "core layer")
             return InvariantResult(
                 name=name,
                 status="skipped",
@@ -3344,7 +3363,9 @@ class DoctorService:
         """
         try:
             coverage = CategorizationService(self._db).queries.coverage()
-        except Exception:  # core schema may not exist before first transform
+        except Exception as e:  # core schema may not exist before first transform
+            if isinstance(e, duckdb.CatalogException):
+                return _not_built("categorization_coverage", "fct_transactions")
             # DEPRECATED: doctor-skip-on-any-exception
             return InvariantResult(
                 name="categorization_coverage",
