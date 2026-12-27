@@ -175,6 +175,8 @@ def test_actual_cli_mutations_refuse_busy_remote_before_secrets(
 ) -> None:
     import importlib
 
+    import typer
+
     from moneybin.crypto_constants import KEY_NAME
 
     commands = importlib.import_module("moneybin.cli.commands.db")
@@ -185,11 +187,13 @@ def test_actual_cli_mutations_refuse_busy_remote_before_secrets(
     monkeypatch.setattr("moneybin.secrets.SecretStore", lambda: financial)
     configured.database.path.write_bytes(b"synthetic-database")
     with ProfileOwnership(state_directory(configured)):
-        with pytest.raises(quiescence.RemoteQuiescenceError):
+        with pytest.raises(typer.Exit) as refusal:
             if command == "db_key_rotate":
                 commands.db_key_rotate(yes=True)
             else:
                 getattr(commands, command)()
+    assert refusal.value.exit_code == 1
+    assert isinstance(refusal.value.__cause__, quiescence.RemoteQuiescenceError)
     assert financial.values[KEY_NAME] == "synthetic-retained-key"
     assert configured.database.path.read_bytes() == b"synthetic-database"
 

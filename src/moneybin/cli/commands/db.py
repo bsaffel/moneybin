@@ -41,6 +41,7 @@ from moneybin.cli.utils import (
     format_cli_failure,
     generated_cli_command,
     get_terminal_policy,
+    handle_cli_errors,
 )
 from moneybin.crypto_constants import ENCRYPTION_KEY_BYTES, KEY_NAME, SALT_NAME
 from moneybin.errors import exception_origin
@@ -933,7 +934,6 @@ def db_reissue_account_ids(
     everything that refers to it: balances, settings, investments, transactions,
     links and history. It cannot be undone, so a backup is made first.
     """
-    from moneybin.cli.utils import handle_cli_errors
     from moneybin.database import get_database
     from moneybin.services.account_id_reissue import AccountIdReissueService
 
@@ -1009,6 +1009,7 @@ def db_reissue_account_ids(
 
 
 @app.command("lock")
+@handle_cli_errors()
 @guard_database_mutation
 def db_lock() -> None:
     """Clear the cached encryption key from OS keychain."""
@@ -1038,6 +1039,7 @@ def db_lock() -> None:
 
 
 @app.command("unlock")
+@handle_cli_errors()
 @guard_database_mutation
 def db_unlock() -> None:
     """Derive key from passphrase and cache in OS keychain."""
@@ -1212,7 +1214,10 @@ def db_key_rotate(
         if not confirm:
             raise typer.Exit(0)
 
-    with quiesce_remote_mutation(settings=settings, database_path=db_path):
+    with (
+        handle_cli_errors(),
+        quiesce_remote_mutation(settings=settings, database_path=db_path),
+    ):
         _rotate_database_key(db_path)
 
 
@@ -1416,7 +1421,7 @@ def db_key_verify(
     quiet: bool = quiet_option,  # only result and required recovery output
 ) -> None:
     """Verify the effective credential can open the existing database read-only."""
-    from moneybin.cli.utils import handle_cli_errors, resolve_profile
+    from moneybin.cli.utils import resolve_profile
     from moneybin.config import get_settings, register_profile_resolver
     from moneybin.database import verify_database_key
     from moneybin.secrets import SecretStore
