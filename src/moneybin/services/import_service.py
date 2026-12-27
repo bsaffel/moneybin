@@ -21,7 +21,7 @@ from collections.abc import (
 )
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from functools import partial
 from pathlib import Path
@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     import polars as pl
 
     from moneybin.extractors.pdf.ir import PdfDocument
+    from moneybin.extractors.pdf.metadata import SignConvention
     from moneybin.extractors.pdf.routing import RouteDecision
     from moneybin.extractors.tabular import TabularExtractor
     from moneybin.extractors.tabular.column_mapper import MappingResult
@@ -74,6 +75,7 @@ from moneybin.extractors.pdf.identity import (
 from moneybin.extractors.pdf.metadata import to_account_number_mask
 from moneybin.extractors.pdf.routing import (
     incoming_pdf_transactions,
+    metadata_under_sign,
     normalize_pdf_amount,
     pdf_account_type,
 )
@@ -148,6 +150,7 @@ from moneybin.services.import_request import (
 )
 from moneybin.services.ledger_overlap import probe_incoming_ledger_overlap
 from moneybin.services.refresh_outcome import RefreshStepOutcome
+from moneybin.sql.seed_view import seed_view_name
 from moneybin.tables import (
     AUDIT_LOG,
     IMPORTS,
@@ -795,6 +798,39 @@ _BRIDGE_ELIGIBLE_REASONS: frozenset[str] = frozenset({
     "metadata_incomplete",
     "transaction_table_underivable",
 })
+
+
+def _pdf_statement_balances(
+    decision: "RouteDecision",
+) -> tuple[list[tuple[str, date, Decimal]], Counter[str]]:
+    """The statement's balances as ``(kind, date, amount)``, and what was skipped.
+
+    Amounts owed are negative: the statement's sign convention, which its rows
+    already reconciled under, decides the direction.
+    """
+    metadata = decision.metadata
+    if decision.recipe is None:  # pragma: no cover — only loading decisions call
+        raise ValueError("A PDF statement loaded without a recipe.")
+    factor = -1 if decision.recipe.sign_convention == "negative_is_income" else 1
+    start = metadata.period_start
+    printed = (
+        (
+            "opening",
+            start - timedelta(days=1) if start else None,
+            metadata.opening_balance,
+        ),
+        ("closing", metadata.period_end, metadata.closing_balance),
+    )
+    balances: list[tuple[str, date, Decimal]] = []
+    skipped: Counter[str] = Counter()
+    for kind, balance_date, amount in printed:
+        if amount is None:
+            skipped["unreadable_sign"] += 1
+        elif balance_date is None:
+            skipped["no_period_date"] += 1
+        else:
+            balances.append((kind, balance_date, factor * amount))
+    return balances, skipped
 
 
 def _pdf_account_identifiers(
@@ -5732,8 +5768,14 @@ class ImportService:
             # ratification: an agreeing `--sign` re-typed out of habit must not
             # revoke it.
             ratified = recipe.sign_ratified or sign != recipe.sign_convention
+            metadata = decision.metadata
+            if sign != recipe.sign_convention:
+                metadata = metadata_under_sign(
+                    decision, doc, cast("SignConvention", sign)
+                )
             return dataclasses.replace(
                 decision,
+                metadata=metadata,
                 recipe=recipe.model_copy(
                     update={"sign_convention": sign, "sign_ratified": ratified}
                 ),
@@ -6549,9 +6591,10 @@ class ImportService:
         """
         import polars as pl
 
-        from moneybin.metrics.registry import PDF_IMPORT_TOTAL
+        from moneybin.metrics.registry import PDF_BALANCES_TOTAL, PDF_IMPORT_TOTAL
         from moneybin.tables import (
             ACCOUNT_LINKS,
+            PDF_BALANCES,
             TABULAR_ACCOUNTS,
             TABULAR_TRANSACTIONS,
         )
@@ -6868,8 +6911,44 @@ class ImportService:
                 TABULAR_ACCOUNTS.full_name, account_df, on_conflict="ignore"
             )
 
+            balances, skipped_balances = _pdf_statement_balances(decision)
+            balances_recorded = 0
+            # A forced re-run of a loaded file owns no row. Balances under its
+            # id would outlive a revert of the import that owns the statement.
+            owns_rows = self._db.execute(
+                f"SELECT 1 FROM {TABULAR_ACCOUNTS.full_name} WHERE import_id = ? "  # TableRef constants, values parameterized
+                f"UNION ALL SELECT 1 FROM {TABULAR_TRANSACTIONS.full_name} "
+                "WHERE import_id = ? LIMIT 1",
+                [import_id, import_id],
+            ).fetchone()
+            if balances and owns_rows:
+                self._db.ingest_dataframe(
+                    PDF_BALANCES.full_name,
+                    pl.DataFrame([
+                        {
+                            "source_account_key": account_id,
+                            "source_type": "pdf",
+                            "source_origin": identity_origin,
+                            "balance_date": balance_date,
+                            "balance": balance,
+                            "balance_kind": kind,
+                            "currency_code": decision.metadata.currency_code,
+                            "source_file": src_file,
+                            "import_id": import_id,
+                        }
+                        for kind, balance_date, balance in balances
+                    ]),
+                    on_conflict="ignore",
+                )
+                recorded_row = self._db.execute(
+                    f"SELECT COUNT(*) FROM {PDF_BALANCES.full_name} "  # TableRef constant, value parameterized
+                    "WHERE import_id = ?",
+                    [import_id],
+                ).fetchone()
+                balances_recorded = int(recorded_row[0]) if recorded_row else 0
+
         except Exception:
-            for table_ref in (TABULAR_TRANSACTIONS, TABULAR_ACCOUNTS):
+            for table_ref in (TABULAR_TRANSACTIONS, TABULAR_ACCOUNTS, PDF_BALANCES):
                 try:
                     self._db.execute(
                         f"DELETE FROM {table_ref.full_name} WHERE import_id = ?",
@@ -7080,6 +7159,14 @@ class ImportService:
             PDF_IMPORT_TOTAL,
             labels={"outcome": "transactions", "rung": rung},
         )
+        for outcome, count in Counter({
+            "recorded": balances_recorded,
+            **skipped_balances,
+        }).items():
+            if count:
+                observations.counter(
+                    PDF_BALANCES_TOTAL, labels={"outcome": outcome}, amount=count
+                )
 
         result.outcome = pdf_outcome
         result.row_kind = "transactions"
@@ -7647,7 +7734,7 @@ class ImportService:
 
         record_committed_alias_forwarding(forwarding)
 
-        # Drop the auto-generated raw.pdf_<alias> view after row deletion
+        # Drop the auto-generated seed view after row deletion
         # succeeds. DDL is autocommit in DuckDB (cannot be inside the transaction),
         # so this runs after commit. IF EXISTS guards against re-reverts or a
         # view that was never created (zero-row import path).
@@ -7668,7 +7755,7 @@ class ImportService:
                 from sqlglot import exp
 
                 safe_view = exp.to_identifier(
-                    f"pdf_{live.source_origin}", quoted=True
+                    seed_view_name(live.source_origin), quoted=True
                 ).sql("duckdb")
                 # DDL runs post-commit (DuckDB autocommits DDL outside the
                 # transaction). The rows are already gone and import_log is
