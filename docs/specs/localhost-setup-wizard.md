@@ -49,6 +49,13 @@ launch.
 
 ### Browser workflow
 
+The [operator command](../guides/mcp-clients.md#review-assistant-setup-on-a-mac)
+checks registration before launching. After bootstrap, the page reads the
+profile and launch context from authenticated `GET /context`. This read
+requires the cookie and proof and leaves the idle deadline unchanged.
+The assistant and goal remain editable until the first check creates a
+session. Changing the selection afterward requires a fresh launch.
+
 Pass `setup_routes(profile=..., launch_context=...)` to `launch_setup` once
 per invocation. The [local OpenAPI contract](../reference/localhost-setup.openapi.json)
 covers the five browser operations under `/api/v1/admin/setup-sessions`.
@@ -90,7 +97,7 @@ profile isolation and shutdown. The dashboard integration owns capture,
 persistence and refresh. A successful connection proves neither dashboard
 creation nor refresh.
 
-The proposed entry point is `moneybin mcp remote setup --profile NAME`.
+The entry point is `moneybin mcp remote setup --profile NAME`.
 Use the existing profile resolver. If no profile is registered, explain how
 to complete first-run setup and exit without creating one. Show the resolved
 profile before any change. Changing profiles requires a fresh invocation.
