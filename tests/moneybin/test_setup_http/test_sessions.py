@@ -75,6 +75,16 @@ async def tab(routes: list[Route]) -> AsyncIterator[Browser]:
         yield browser
 
 
+async def test_profile_visible_only_to_authenticated_tab(tab: Browser) -> None:
+    assert "test-profile" not in (await tab.client.get("/")).text
+    response = await tab.client.get("/context")
+    assert response.status_code == 200
+    assert response.json() == {"profile": "test-profile", "launch_context": "harness"}
+    assert (await tab.client.get("/context?profile=other")).status_code == 400
+    del tab.client.headers["X-MoneyBin-Proof"]
+    assert (await tab.client.get("/context")).status_code == 401
+
+
 @pytest.mark.parametrize(
     ("headers", "status", "code"),
     [({}, 401, "authentication_required"), ({"Origin": "null"}, 403, "denied")],

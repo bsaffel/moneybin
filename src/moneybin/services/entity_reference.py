@@ -7,6 +7,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
+from moneybin import error_codes
+from moneybin.errors import UserError
+
 
 @dataclass(frozen=True, slots=True)
 class EntityCandidate:
@@ -78,6 +81,30 @@ def resolve_entity_reference(
         return _resolution(reference, normalized_matches, "normalized")
 
     return MissingEntity(reference=reference)
+
+
+def resolve_or_raise(
+    reference: str,
+    candidates: Iterable[EntityCandidate],
+    *,
+    singular: str,
+    plural: str,
+) -> str:
+    """Return the one matching ID, or raise without echoing the reference."""
+    resolution = resolve_entity_reference(reference, candidates)
+    if isinstance(resolution, AmbiguousEntity):
+        raise UserError(
+            f"The {singular} reference matches multiple {plural}.",
+            code=error_codes.ENTITY_REFERENCE_AMBIGUOUS,
+            details={"candidate_ids": list(resolution.candidate_ids)},
+        )
+    if isinstance(resolution, MissingEntity):
+        raise UserError(
+            f"The {singular} reference did not match a {singular}.",
+            code=error_codes.ENTITY_REFERENCE_NOT_FOUND,
+            details={"candidate_ids": []},
+        )
+    return resolution.entity_id
 
 
 def _names(candidate: EntityCandidate) -> tuple[str, ...]:

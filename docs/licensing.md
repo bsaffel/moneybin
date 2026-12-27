@@ -277,8 +277,9 @@ Honest current state — what exists today, what doesn't.
   dep to a specific version and hash. `uv sync --frozen` installs
   exactly the locked versions.
 - **No release yet.** On a version tag, `release.yml` drafts a GitHub Release
-  for a maintainer to publish. No version tag has been pushed, so installation
-  is from source. MoneyBin does not publish to PyPI.
+  for a maintainer to publish; `post-release.yml` then uploads the same wheel
+  and sdist to PyPI as `moneybin-finance`. No version tag has been pushed, so
+  installation is from source.
 - **No container image** today; no GHCR or Docker Hub publish workflow.
 - **No release signing has fired yet.** `release.yml` writes checksums
   and a Sigstore-backed build provenance attestation for every release file,

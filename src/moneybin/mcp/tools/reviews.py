@@ -52,7 +52,6 @@ from moneybin.privacy.payloads.investments import (
 )
 from moneybin.privacy.payloads.merchants import (
     MerchantLinkHistoryRow,
-    MerchantLinkPendingGroup,
 )
 from moneybin.privacy.payloads.reviews import (
     AccountLinkHistoryDetails,
@@ -665,8 +664,7 @@ def _pending_merchant_link_rows(
         for row in service.history(limit=None)
     }
     result: list[MerchantLinkReviewRow] = []
-    for group in service.pending():
-        payload = MerchantLinkPendingGroup.from_domain(group)
+    for payload in service.pending():
         if not payload.candidates:
             continue
         decision_id = payload.candidates[0].decision_id

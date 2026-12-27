@@ -31,7 +31,6 @@ from moneybin.database import get_database
 from moneybin.privacy.payloads.merchants import (
     MerchantLinksHistoryPayload,
     MerchantLinksPendingPayload,
-    MerchantLinksRunPayload,
 )
 from moneybin.protocol.envelope import build_envelope
 from moneybin.services.merchant_links_service import MerchantLinksService
@@ -61,7 +60,7 @@ def links_pending(
             groups = svc.pending()
             n_pending = svc.count_pending()
 
-    payload = MerchantLinksPendingPayload.from_service(groups, n_pending)
+    payload = MerchantLinksPendingPayload(groups=groups, n_pending=n_pending)
 
     from moneybin.cli.output import render_or_json
 
@@ -275,13 +274,11 @@ def links_run(
         with get_database(read_only=False) as db:
             result = MerchantLinksService(db, actor="cli").run()
 
-    payload = MerchantLinksRunPayload(bound=result.bound, conflicts=result.conflicts)
-
     if output == OutputFormat.JSON:
         from moneybin.cli.output import render_or_json
 
         render_or_json(
-            build_envelope(data=payload),
+            build_envelope(data=result),
             output,
             cli_actor="merchants_links_run",
         )
