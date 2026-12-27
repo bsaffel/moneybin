@@ -1577,10 +1577,13 @@ def preview_tabular_import(
     file_path: Path,
     request: ImportRequest,
     *,
-    source_bytes: bytes,
+    source_bytes: bytes | None = None,
     actor_kind: ActorKind = "human",
 ) -> TabularPreview:
-    """Show what importing this file would do. Writes nothing, needs no database."""
+    """Show what importing this file would do. Writes nothing, needs no database.
+
+    ``source_bytes`` is a snapshot the caller already read within the size limit.
+    """
     try:
         with get_database(read_only=True) as db:
             return _preview_tabular(db, file_path, request, source_bytes, actor_kind)
@@ -1592,7 +1595,7 @@ def _preview_tabular(
     db: Database | None,
     file_path: Path,
     request: ImportRequest,
-    source_bytes: bytes,
+    source_bytes: bytes | None,
     actor_kind: ActorKind,
 ) -> TabularPreview:
     source = _open_tabular(db, file_path, request, source_bytes=source_bytes)

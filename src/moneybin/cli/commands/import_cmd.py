@@ -3779,7 +3779,6 @@ def import_preview(
                 no_row_limit=no_row_limit,
                 no_size_limit=no_size_limit,
             ),
-            source_bytes=source.read_bytes(),
         )
         read_result = previewed.read.result
         format_info = previewed.read.format_info

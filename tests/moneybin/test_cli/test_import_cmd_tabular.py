@@ -447,6 +447,22 @@ class TestPreview:
 
         assert result.exit_code == 0
 
+    def test_an_oversized_file_is_refused_before_it_is_read_whole(
+        self, tmp_path: Path, mocker: Any
+    ) -> None:
+        csv_file = tmp_path / "large.csv"
+        csv_file.write_text("Date,Amount,Description\n2025-01-01,100,Test\n")
+        mocker.patch(
+            "moneybin.extractors.tabular.format_detector._check_size_limit",
+            side_effect=ValueError("over the size limit"),
+        )
+        read = mocker.spy(Path, "read_bytes")
+
+        result = runner.invoke(app, ["preview", str(csv_file)])
+
+        assert result.exit_code == 1
+        assert csv_file not in [call.args[0] for call in read.call_args_list]
+
     def test_preview_names_the_bounded_sample_scope(self, tmp_path: Path) -> None:
         """Parsed values render as rows with an explicit first-five sample bound."""
         csv_file = tmp_path / "sample.csv"
