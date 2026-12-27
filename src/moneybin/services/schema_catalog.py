@@ -20,6 +20,7 @@ from moneybin import error_codes
 from moneybin.database import Database, get_database
 from moneybin.errors import UserError
 from moneybin.privacy.sql_query import ALLOWED_QUERY_SCHEMAS
+from moneybin.sql.seed_view import seed_view_name
 from moneybin.tables import GSHEET_CONNECTIONS, IMPORT_LOG, INTERFACE_TABLES
 from moneybin.temporal import format_utc
 
@@ -797,7 +798,7 @@ EXAMPLES: dict[str, list[Example]] = {
 _BEYOND_NOTE = (
     "The tables above are the curated query surface. sql_query also reads raw "
     "ingest (raw) and staging (prep) — use them only when the curated tables "
-    "cannot answer the question, and note they carry 68 column declarations "
+    "cannot answer the question, and note they carry 69 column declarations "
     "with every other value returned as stored, and that raw.pdf_* rows need "
     "the person's remembered PDF consent. Provenance (meta) and seed data "
     "(seeds) are not readable through this surface."
@@ -1121,7 +1122,7 @@ def _pdf_seed_views(db: Database) -> list[dict[str, Any]]:
 
     entries: list[dict[str, Any]] = []
     for (alias,) in aliases:
-        view_name = f"pdf_{alias}"
+        view_name = seed_view_name(alias)
         if view_name not in live_views:
             continue
         cols = db.execute(
