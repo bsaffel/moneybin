@@ -162,7 +162,7 @@ A statement whose rows load and reconcile also stores the balances it prints, on
 - **Dates.** `closing` is dated `period_end`; `opening` is dated the day before `period_start`. A balance whose period date is missing is skipped.
 - **Sign.** The stored balance is the printed one, negated under `negative_is_income`, so an amount owed is negative. A `sign=` override re-reads the balances under the new convention; if they no longer add up with the rows, neither is stored.
 - **Identity.** The primary key includes `source_file`, so a copy imported from another path adds rows for the same account and date. Deduplication belongs to staging.
-- **Revert.** Reverting the import removes its rows. A balance for an already-imported statement is recorded by reverting it and importing again.
+- **Revert.** Reverting the import removes its rows. A forced re-import of a loaded file records no balance; one for an already-imported statement is recorded by reverting it and importing again.
 
 No model reads the table yet, so these balances do not reach `core.fct_balances`.
 

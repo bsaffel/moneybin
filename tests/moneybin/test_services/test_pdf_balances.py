@@ -218,16 +218,52 @@ def test_a_failed_import_leaves_no_balances(db: Database, tmp_path: Path) -> Non
     assert _balances(db) == []
 
 
+def _owners(db: Database) -> set[str]:
+    return {
+        row[0]
+        for row in db.execute(
+            f"SELECT import_id FROM {PDF_BALANCES.full_name}"  # noqa: S608  # TableRef constant
+        ).fetchall()
+    }
+
+
 def test_reimport_is_a_no_op_and_revert_allows_recording_again(
     db: Database, tmp_path: Path
 ) -> None:
     first = _import(db, tmp_path, _checking())
-    _import(db, tmp_path, _checking())
+    again = _import(db, tmp_path, _checking(), ImportRequest(force=True))
+    assert again.import_id != first.import_id
     assert len(_balances(db)) == 2
+    assert _owners(db) == {first.import_id}
 
-    assert first.import_id is not None
-    ImportService(db).revert_confirmed(first.import_id, verify=lambda _live: None)
+    for result in (again, first):
+        assert result.import_id is not None
+        ImportService(db).revert_confirmed(result.import_id, verify=lambda _live: None)
     assert _balances(db) == []
 
     _import(db, tmp_path, _checking())
     assert len(_balances(db)) == 2
+
+
+def test_forced_rerun_records_nothing_it_could_not_revert(
+    db: Database, tmp_path: Path
+) -> None:
+    _import(db, tmp_path, _checking())
+    # A statement imported before balances were stored.
+    db.execute(f"DELETE FROM {PDF_BALANCES.full_name}")  # noqa: S608  # TableRef constant
+
+    _import(db, tmp_path, _checking(), ImportRequest(force=True))
+
+    assert _balances(db) == []
+
+
+def test_new_rows_at_the_same_path_keep_the_first_balances(
+    db: Database, tmp_path: Path
+) -> None:
+    first = _import(db, tmp_path, _checking())
+    other_rows = _checking(rows=[("Bookshop", "-20.00"), ("Refund", "270.00")])
+
+    _import(db, tmp_path, other_rows, ImportRequest(force=True))
+
+    assert len(_balances(db)) == 2
+    assert _owners(db) == {first.import_id}

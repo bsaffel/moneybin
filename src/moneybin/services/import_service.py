@@ -7006,7 +7006,15 @@ class ImportService:
 
             balances, skipped_balances = _pdf_statement_balances(decision)
             balances_recorded = 0
-            if balances:
+            # A forced re-run of a loaded file owns no row. Balances under its
+            # id would outlive a revert of the import that owns the statement.
+            owns_rows = self._db.execute(
+                f"SELECT 1 FROM {TABULAR_ACCOUNTS.full_name} WHERE import_id = ? "  # TableRef constants, values parameterized
+                f"UNION ALL SELECT 1 FROM {TABULAR_TRANSACTIONS.full_name} "
+                "WHERE import_id = ? LIMIT 1",
+                [import_id, import_id],
+            ).fetchone()
+            if balances and owns_rows:
                 self._db.ingest_dataframe(
                     PDF_BALANCES.full_name,
                     pl.DataFrame([
