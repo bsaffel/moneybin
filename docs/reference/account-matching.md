@@ -236,7 +236,7 @@ An account's own `source_account_key`, its key within that source, works in the 
 
 `import confirm` answers the account gate on every file type. OFX and PDF have no column mapping to ratify, so `--accept` is a formality there. It satisfies the command's require-an-action guard.
 
-Use this command rather than re-running `import files`. Only `import confirm` archives a file out of the inbox's `pending/` bucket. A pending file answered any other way is offered again on the next sync.
+Use this command rather than re-running `import files` for a file in the inbox's `pending/` folder. `import confirm` moves every file type to `processed/` once it imports. `import files` does that only for a PDF imported on its own; a CSV or OFX file stays in `pending/`.
 
 ### Answer over MCP
 

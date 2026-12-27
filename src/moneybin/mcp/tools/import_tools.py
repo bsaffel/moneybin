@@ -30,7 +30,7 @@ from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 from moneybin import error_codes
 
 if TYPE_CHECKING:
-    from collections.abc import Container, Sequence
+    from collections.abc import Container, Mapping, Sequence
 
     from moneybin.repositories.import_log_repo import ImportOutcome
     from moneybin.services.import_confirmation import (
@@ -46,6 +46,7 @@ if TYPE_CHECKING:
         ReviewedTabularPlan,
         SavedFormatDeletePlan,
     )
+    from moneybin.services.inbox_service import FinishedImport
 
 from moneybin.adapters.imports_adapters import (
     pdf_format_row,
@@ -60,6 +61,7 @@ from moneybin.adapters.refresh_adapters import (
 from moneybin.adapters.rematch_report import retired_transfers_action
 from moneybin.config import get_settings
 from moneybin.database import (
+    Database,
     get_database,
 )
 from moneybin.errors import RecoveryAction, UserError
@@ -108,6 +110,7 @@ from moneybin.privacy.payloads.imports import (
     ImportPerFileRow,
     ImportPreviewCoarsePayload,
     ImportPreviewPayload,
+    ImportRetriedFile,
     ImportRevertPayload,
     ImportSavedFormatDeletePayload,
     ImportStatusCoarsePayload,
@@ -135,6 +138,7 @@ from moneybin.protocol.pagination import (
 )
 from moneybin.services.import_confirmation import (
     SignConventionType,
+    also_waiting_sentence,
     files_waiting_sentence,
     repeated_sign_questions,
     sign_convention_effect,
@@ -150,6 +154,12 @@ logger = logging.getLogger(__name__)
 # third element is not a sort column but the frozen imports-section total the
 # cursor pins; its direction is inert because the pair below must be equal.
 _IMPORT_KEY_DIRECTIONS: tuple[SortDirection, ...] = ("desc", "desc", "asc")
+
+# Retries stop starting this long into a call, so the last one and the refresh
+# after them (commonly around 40s) still fit the tools' 180s limit.
+_RETRY_BUDGET_SECONDS = 60.0
+# The approval states the full count; past this many names a prompt is unreadable.
+_MAX_WAITING_NAMES = 10
 
 _IMPORT_STATUS_SECTION_ORDER: tuple[Literal["imports", "formats", "inbox"], ...] = (
     "imports",
@@ -358,6 +368,68 @@ def _next_steps(
     ]
 
 
+def _files_waiting_on(
+    proposal: Mapping[str, object], path: Path, *, save_format: bool = True
+) -> list[str]:
+    """Inbox files that answering this sign question also retries, by inbox path."""
+    from moneybin.services.inbox_service import InboxService
+
+    key = proposal.get("layout_key")
+    if not save_format or not isinstance(key, str):
+        return []
+    inbox = InboxService.for_active_profile_no_db()
+    return [
+        str(waiting.relative_to(inbox.root))
+        for waiting in inbox.waiting_files(key, exclude=path)
+    ]
+
+
+def _finish_pdf_import(
+    db: Database,
+    path: Path,
+    loaded: ImportResult,
+    *,
+    save_format: bool,
+    refresh: bool,
+    retry_until: float,
+) -> FinishedImport:
+    """Archive an imported PDF, retry the files waiting on its layout, refresh once."""
+    from moneybin.services.inbox_service import InboxService
+
+    return InboxService(db, get_settings()).finish_confirmed_import(
+        path,
+        loaded,
+        save_format=save_format,
+        time_limit=max(0.0, retry_until - time.monotonic()),
+        refresh=refresh,
+    )
+
+
+def _retried_fields(finished: FinishedImport | None) -> dict[str, Any]:
+    """The retried files as every import payload names them."""
+    if finished is None:
+        return {}
+    return {
+        "retried_files": [
+            cast(ImportRetriedFile, retried.wire_fields()) for retried in finished.files
+        ],
+        "files_still_waiting": finished.still_waiting,
+    }
+
+
+def _retry_actions(finished: FinishedImport | None) -> list[str]:
+    """What is left to do about the retried files."""
+    if finished is None:
+        return []
+    return finished.next_steps(
+        get_settings().profile_inbox_dir, lambda path: f"import_files(paths=[{path!r}])"
+    )
+
+
+def _retried_account_count(finished: FinishedImport | None) -> int:
+    return sum(len(f.accounts_created) for f in finished.files) if finished else 0
+
+
 def _batch_file_identity(path: Path) -> tuple[int, int] | Path:
     """Catch hard links and case aliases that survive Path.resolve()."""
     try:
@@ -496,6 +568,7 @@ def _import_batch(
         account_metadata=account_metadata,
     )
 
+    started = time.monotonic()  # before the preflight, which the budget counts
     pdf_bytes = None
     if supports_direct_input() and any(p.suffix.lower() == ".pdf" for p in validated):
         if len(validated) != 1:
@@ -527,6 +600,7 @@ def _import_batch(
     # refresh failure after a successful raw load preserves the import_id —
     # the agent needs it to call import_revert on the orphaned-from-core data.
     # The multi-file path has the same structure (see ImportService.import_files).
+    finished: FinishedImport | None = None
     if len(validated) == 1:
         transforms_error: str | None = None
         refresh_steps: RefreshStepOutcome | None = None
@@ -557,13 +631,28 @@ def _import_batch(
                         source_bytes=pdf_bytes,
                         refresh=False,
                         actor_kind="agent",
+                        include_unmaterialized_account_candidates=True,
                     )
                 except Exception:
                     logged = attempt.logged()  # read while the database is open
                     raise
                 loaded = one
+                if one.file_type == "pdf":  # not the suffix: OFX can be named .pdf
+                    finished = _finish_pdf_import(
+                        db,
+                        validated[0],
+                        one,
+                        save_format=request.save_format,
+                        refresh=refresh,
+                        retry_until=started + _RETRY_BUDGET_SECONDS,
+                    )
+                    transforms_applied = one.core_tables_rebuilt
+                    transfers_retired = one.transfers_retired
+                    refresh_steps = one.refresh_steps
+                    transforms_error = one.transforms_error
+                    transforms_duration = one.transforms_duration_seconds
                 # Gate rationale: see ImportResult.needs_refresh.
-                if refresh and one.needs_refresh:
+                elif refresh and one.needs_refresh:
                     from moneybin.orchestration.refresh import refresh as _refresh
                     from moneybin.orchestration.refresh import step_outcome
 
@@ -684,7 +773,22 @@ def _import_batch(
             and index not in repeats
         ):
             payload = payloads[index] or {}
-            if waiting := files_waiting_sentence(payload.get("files_waiting")):
+            waiting = (
+                also_waiting_sentence(
+                    len(
+                        _files_waiting_on(
+                            payload,
+                            Path(pending.path),
+                            save_format=request.save_format,
+                        )
+                    )
+                )
+                if len(validated) == 1
+                else files_waiting_sentence(
+                    payload.get("files_waiting"), in_inbox=False
+                )
+            )
+            if waiting:
                 actions.append(waiting)
             actions.extend(_next_steps(pending.stop, pending.path, request))
     if any(r.sign_correction_suggested for r in batch.per_file):
@@ -712,11 +816,16 @@ def _import_batch(
         )
     if minted := accounts_created_action(
         sum(len(r.accounts_created) for r in batch.per_file)
+        + _retried_account_count(finished)
     ):
         actions.append(minted)
+    actions.extend(_retry_actions(finished))
     if (
         not batch.transforms_applied
-        and batch.imported_count > 0
+        and (
+            batch.imported_count > 0
+            or (finished is not None and finished.needs_refresh)
+        )
         and batch.refresh_steps is None
     ):
         actions.append("Run refresh_run when ready to refresh derived tables")
@@ -745,6 +854,7 @@ def _import_batch(
             files=files,
             transfers_retired=batch.transfers_retired,
             outcome_counts=batch.outcome_counts,
+            **_retried_fields(finished),
             **refresh_steps_fields(batch.refresh_steps),
         ),
         actions=actions,
@@ -1789,7 +1899,12 @@ def import_status(
 
 
 def _sign_confirmation_message(
-    payload: dict[str, Any], *, source: str, save_format: bool, relay: bool = False
+    payload: dict[str, Any],
+    *,
+    source: str,
+    save_format: bool,
+    waiting: Sequence[str] = (),
+    relay: bool = False,
 ) -> str:
     """Describe the exact ledger-wide change a human must ratify.
 
@@ -1834,6 +1949,17 @@ def _sign_confirmation_message(
         if save_format
         else "This approval covers one import. MoneyBin will not save the format."
     )
+    if waiting:
+        named = [
+            "".join(c for c in Path(name).name if c.isprintable())
+            for name in waiting[:_MAX_WAITING_NAMES]
+        ]
+        if extra := len(waiting) - len(named):
+            named.append(f"and {extra} more")
+        retention = (
+            f"{retention}\n\n{also_waiting_sentence(len(waiting))} "
+            f"Files: {', '.join(named)}."
+        )
     # Error details bypass data masking. Only the native prompt may show rows.
     if relay:
         return f"{lead}{retention}\n\n{question}"
@@ -1901,8 +2027,13 @@ def _import_sign_confirmation_binding(
     bridge_response: dict[str, Any] | None,
     request: ImportRequest,
 ) -> ConfirmationBinding:
-    """Bind one sign approval to the exact preview, proposal, and request."""
+    """Bind one sign approval to the exact preview, proposal, and request.
+
+    The inbox files it also retries are part of it: recomputed before the write,
+    so a set that changed since the person agreed needs a fresh answer.
+    """
     source_sha256 = hashlib.sha256(source_bytes).hexdigest()
+    waiting = _files_waiting_on(proposal, path, save_format=request.save_format)
     arguments = TypeAdapter(dict[str, JsonValue]).validate_python({
         "preview_id": preview_id,
         "path": str(path),
@@ -1921,6 +2052,8 @@ def _import_sign_confirmation_binding(
         "account_bindings": request.account_bindings,
         "account_metadata": request.account_metadata,
         "force": request.force,
+        "waiting_files": waiting,
+        "files_waiting": len(waiting),
     })
     return ConfirmationBinding(
         arguments=arguments,
@@ -1929,7 +2062,7 @@ def _import_sign_confirmation_binding(
         profile=get_settings().profile,
         authorization_context="local-profile",
         operation_kind="import_sign_confirmation",
-        blast_radius={"imports": 1, "source_snapshots": 1},
+        blast_radius={"imports": 1 + len(waiting), "source_snapshots": 1},
     )
 
 
@@ -1954,8 +2087,16 @@ def _run_import_confirm_attempt(
     approved_sign_proposal: dict[str, object] | None,
     confirmation_grant: ConfirmationGrant | None,
     started: float,
-) -> tuple[Any | None, Any | None, str] | ResponseEnvelope[ImportConfirmCoarsePayload]:
-    """Run one atomic import attempt off the MCP event loop."""
+    retry_until: float,
+) -> (
+    tuple[Any | None, Any | None, str, FinishedImport | None]
+    | ResponseEnvelope[ImportConfirmCoarsePayload]
+):
+    """Run one atomic import attempt off the MCP event loop.
+
+    Once a PDF commits, the inbox files waiting on its layout are retried, each
+    in its own transaction; none starts after ``retry_until``.
+    """
     from moneybin.metrics.observations import MetricObservations
     from moneybin.metrics.registry import IMPORT_DURATION_SECONDS, IMPORT_RECORDS_TOTAL
     from moneybin.repositories.import_previews_repo import ImportPreviewsRepo
@@ -2020,6 +2161,7 @@ def _run_import_confirm_attempt(
                             source_bytes=source_bytes,
                             actor_kind="agent",
                             refresh=False,
+                            include_unmaterialized_account_candidates=True,
                             in_outer_txn=True,
                             observations=channel_observations,
                         )
@@ -2178,15 +2320,25 @@ def _run_import_confirm_attempt(
             labels={"source_type": source_type},
         )
         observations.flush("commit")
+        loaded = bridge_result.import_result if bridge_result is not None else result
+        if channel == "pdf" and loaded is not None:
+            finished = _finish_pdf_import(
+                db,
+                path,
+                loaded,
+                save_format=request.save_format,
+                refresh=refresh,
+                retry_until=retry_until,
+            )
+            return bridge_result, result, import_id, finished
 
     from moneybin.services.inbox_service import InboxService
 
     if result is None or result.outcome in SUCCESS_OUTCOMES:
         InboxService.for_active_profile_no_db().archive_confirmed_file(path)
-    loaded = bridge_result.import_result if bridge_result is not None else result
     if refresh and loaded is not None and loaded.needs_refresh:
         _refresh_confirmed_import(loaded)
-    return bridge_result, result, import_id
+    return bridge_result, result, import_id, None
 
 
 def _refresh_confirmed_import(loaded: ImportResult) -> None:
@@ -2287,6 +2439,8 @@ async def import_confirm(
             confirmation_token=confirmation_token,
         )
     started = time.monotonic()
+    retry_until = started + _RETRY_BUDGET_SECONDS
+    finished: FinishedImport | None = None
     preview, path, source_bytes = await asyncio.to_thread(
         _load_import_confirm_preview,
         preview_id,
@@ -2349,6 +2503,7 @@ async def import_confirm(
                 approved_sign_proposal=approved_sign_proposal,
                 confirmation_grant=confirmation_grant,
                 started=started,
+                retry_until=retry_until,
             )
         except ImportConfirmationRequiredError as confirmation:
             raw_outcome = getattr(cast(object, confirmation), "outcome", None)
@@ -2409,7 +2564,7 @@ async def import_confirm(
         else:
             if isinstance(attempt, ResponseEnvelope):
                 return attempt
-            bridge_result, result, import_id = attempt
+            bridge_result, result, import_id, finished = attempt
             break
         source = (
             "PDF bridge recipe"
@@ -2437,12 +2592,18 @@ async def import_confirm(
             bridge_response=bridge_response,
             request=request,
         )
+        # The approval names the same files the binding holds it to.
+        waiting = cast(list[str], binding.arguments["waiting_files"])
+        asked = time.monotonic()
         if confirmation_grant is None:
             try:
                 confirmation_grant = await grant_confirmation_or_raise(
                     binding=binding,
                     message=_sign_confirmation_message(
-                        approved_sign_proposal, source=source, save_format=save_format
+                        approved_sign_proposal,
+                        source=source,
+                        save_format=save_format,
+                        waiting=waiting,
                     ),
                     confirmation_token=None,
                 )
@@ -2474,11 +2635,14 @@ async def import_confirm(
                             approved_sign_proposal,
                             source=source,
                             save_format=save_format,
+                            waiting=waiting,
                             relay=True,
                         ),
                     },
                 ) from exc
         started = time.monotonic()
+        # The tool's own time limit is paused for this wait too.
+        retry_until += started - asked
 
     if bridge_result is None and result is None:
         raise RuntimeError("confirmed import produced no channel result")
@@ -2514,7 +2678,11 @@ async def import_confirm(
     if already_imported:
         saved = outcome_fields("already_imported")
         payload = ImportAlreadyImportedPayload(
-            preview_id=preview_id, **saved, import_id=import_id, **refresh_fields
+            preview_id=preview_id,
+            **saved,
+            import_id=import_id,
+            **_retried_fields(finished),
+            **refresh_fields,
         )
     elif bridge_result is not None:
         created = _created_account_rows(bridge_result.accounts_created)
@@ -2526,6 +2694,7 @@ async def import_confirm(
             merged_mapping=merged_mapping,
             format_name=bridge_result.format_name,
             accounts_created=created,
+            **_retried_fields(finished),
             **refresh_fields,
         )
     elif channel == "pdf":
@@ -2539,6 +2708,7 @@ async def import_confirm(
             rows_loaded=rows_loaded,
             format_name=result.pdf_format_name,
             accounts_created=created,
+            **_retried_fields(finished),
             **refresh_fields,
         )
     else:
@@ -2559,7 +2729,10 @@ async def import_confirm(
         "Use import_status(sections=['imports'], "
         f"import_id='{import_id}') to verify it.",
     ]
-    if minted := accounts_created_action(len(created)):
+    actions.extend(_retry_actions(finished))
+    if minted := accounts_created_action(
+        len(created) + _retried_account_count(finished)
+    ):
         actions.insert(0, minted)
     if bridge_result is not None and bridge_result.rows_diverged:
         actions.insert(
@@ -2581,7 +2754,11 @@ async def import_confirm(
     elif (
         not transforms_applied
         and refresh_steps is None
-        and (not already_imported or refresh_owed)
+        and (
+            not already_imported
+            or refresh_owed
+            or (finished is not None and finished.needs_refresh)
+        )
     ):
         actions.append("Run refresh_run when ready to refresh derived tables")
     if retired := retired_transfers_action(transfers_retired, operation="import"):
