@@ -5,7 +5,7 @@ Bring financial data into MoneyBin from files you already have, or from connecte
 
 MoneyBin keeps the original rows, then rebuilds clean transaction and account tables from them. That rebuild is called a **refresh**. Every file lands in `raw.*`, then flows through the SQLMesh pipeline into `core.fct_transactions` and `core.dim_accounts`. The [data pipeline guide](data-pipeline.md) explains the layers.
 
-The CLI, the MCP server, and any DuckDB client can query the result there. The database is encrypted, so an outside client needs the key; see [Connect an external client](sql-access.md#connect-an-external-client).
+The CLI, the MCP server, and any DuckDB client can query the result there. The database is encrypted, so an outside client needs the key; see [Connect an external client](sql-access.md).
 
 - **Leaving another finance tool?** Start with [From your previous tool](#from-your-previous-tool).
 - **Holding a bank export?** Go to [By file format](#by-file-format).

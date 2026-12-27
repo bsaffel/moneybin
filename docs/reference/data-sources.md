@@ -318,7 +318,7 @@ Transactions are gated by a ±1¢ reconciliation check (statement balance math, 
 
 These rows use the same categorization / reports pipeline as every other tabular source.
 
-A complete account number with a validated routing number can match an account automatically. Weaker evidence is shown for review. [Account matching](account-matching.md#full-account-numbers) explains the mechanism.
+A complete account number with a validated routing number can match an account automatically. Weaker evidence is shown for review. [Account matching](account-matching.md) explains the mechanism.
 
 The account resolver uses an opaque document-content native key under an issuer-independent origin. It treats three kinds of evidence differently:
 
