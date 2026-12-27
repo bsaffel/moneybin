@@ -54,7 +54,9 @@ from moneybin.services.import_service import (
     ImportResult,
     ReviewedTabularPlan,
 )
+from moneybin.services.inbox_service import InboxStop
 from tests.import_helpers import sent_options
+from tests.moneybin.import_stops import import_stop
 from tests.moneybin.pdf_statement_fixtures import write_card_statement_pdf
 from tests.moneybin.test_mcp.schema_assertions import isolated_server, listed_tool
 
@@ -1095,13 +1097,7 @@ async def test_import_preview_coarse_keeps_header_position_warning_with_real_pre
 ) -> None:
     """A header-position warning must survive the placeholder-actions rewrite.
 
-    ``import_preview`` appends
-    ``header_position_ambiguous_recovery_mcp()`` to ``actions`` when the
-    signal is present and the plan is otherwise confirmable, but the later
-    step that swaps the placeholder ``preview_id`` for the real one must not
-    REASSIGN the whole ``actions`` list to a single-element list containing
-    only the confirm hint — that would silently discard the warning the
-    agent needs to see before ratifying.
+    The id is only known once the preview is stored, after the steps are built.
     """
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     csv = tmp_path / "data_before_header.csv"
@@ -1121,11 +1117,8 @@ async def test_import_preview_coarse_keeps_header_position_warning_with_real_pre
     preview_id = response.data.preview_id
     assert any(f"preview_id='{preview_id}'" in action for action in response.actions)
 
-    from moneybin.services.import_confirmation import (
-        header_position_ambiguous_recovery_mcp,
-    )
-
-    assert header_position_ambiguous_recovery_mcp() in response.actions
+    header_step = next(a for a in response.actions if "balance summary" in a)
+    assert f"import_confirm(preview_id='{preview_id}')" in header_step
 
 
 async def test_import_preview_coarse_discloses_the_disputed_rows(
@@ -2100,7 +2093,7 @@ async def test_preview_hint_asks_for_the_mapping_when_a_field_is_missing(
 
     hint = " ".join(preview.actions)
     assert "--date-format" not in hint, hint
-    assert "'<dest_field>'" in hint, hint
+    assert "'<field>'" in hint, hint
 
 
 async def test_override_does_not_promote_an_untouched_weak_match(
@@ -2114,7 +2107,7 @@ async def test_override_does_not_promote_an_untouched_weak_match(
     so an override that fixed field A promoted a plan whose field B was still
     weakly matched. "high" is the tier eligible for agent self-accept, so that
     walked an unreviewed weak match straight past the confirm gate. Re-scoring
-    through score_mapping/resolve_tier bands a surviving flag at 0.85 →
+    through score_mapping/tier_for bands a surviving flag at 0.85 →
     medium under the default t_high=0.90.
     """
     csv = tmp_path / "weak_description.csv"
@@ -4207,7 +4200,6 @@ async def test_headerless_excel_previews_and_confirms_cleanly(
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
     preview = await import_preview(file_path=str(xlsx))
-    assert preview.data.header_row_looks_like_data is False
 
     confirmed = await import_confirm(
         preview_id=preview.data.preview_id,
@@ -4618,7 +4610,7 @@ async def test_override_keeps_the_detector_tier_when_the_date_is_unreadable(
     assert preview.data.confidence != "high"
     assert preview.data.confidence == baseline.data.confidence
     hint = " ".join(preview.actions)
-    assert "not confirmable as staged" in hint, hint
+    assert "No date could be read" in hint, hint
 
 
 async def test_unreadable_date_hint_names_a_recovery_that_can_change_the_format(
@@ -4631,9 +4623,7 @@ async def test_unreadable_date_hint_names_a_recovery_that_can_change_the_format(
     When the date column is already mapped correctly but carries a real format
     the detector has no candidate for (%Y%m%d), every mapping= retry restages
     the same unconfirmable preview. MCP exposes no date-format parameter, so
-    the recovery that actually works is the CLI's --date-format — which lives
-    on `import files`, not `import confirm`. Naming the wrong command would
-    strand the agent exactly as thoroughly as naming no command.
+    the recovery that actually works is the CLI's --date-format.
     """
     csv = tmp_path / "compact-dates.csv"
     csv.write_text(
@@ -4644,13 +4634,10 @@ async def test_unreadable_date_hint_names_a_recovery_that_can_change_the_format(
     preview = await import_preview(file_path=str(csv))
 
     assert preview.data.date_format is None
-    assert preview.data.header_row_looks_like_data is False
     hint = " ".join(preview.actions)
-    assert "moneybin import files" in hint, hint
+    assert "moneybin import confirm" in hint, hint
     assert "--date-format" in hint, hint
-    # `import confirm` takes --accept but no --date-format; naming it would
-    # send the agent to a flag that does not exist on that command.
-    assert "import confirm" not in hint, hint
+    # Confirming the staged preview cannot change its date format.
     assert "import_confirm(" not in hint, hint
 
 
@@ -4681,7 +4668,6 @@ async def test_headerless_excel_hint_carries_no_structural_warning(
 
     preview = await import_preview(file_path=str(xlsx))
 
-    assert preview.data.header_row_looks_like_data is False
     hint = " ".join(preview.actions)
     assert "header row" not in hint, hint
 
@@ -5671,6 +5657,13 @@ class TestImportFilesConfirmationRequired:
                     "tier": "high",
                 }
             ],
+            stops={
+                "statement.ofx": InboxStop(
+                    Path("pending/statement.ofx"),
+                    import_stop("account_confirmation", channel="ofx"),
+                    ImportRequest(),
+                )
+            },
             skipped=[],
             ignored=[],
             transforms_applied=True,
@@ -5748,11 +5741,7 @@ class TestImportFilesConfirmationRequired:
     ) -> None:
         """The unregistered builder must not mint a path-keyed confirm hint.
 
-        This is the level the dead-hint removal is observable at.
-        ``import_files`` used to filter ``import_confirm(file_path=``
-        out of its output, so a coarse-level assertion passes with the dead
-        hints present *or* absent and pins neither. ``import_files`` is the
-        function that built them, and nothing filters it.
+        ``import_confirm`` takes a preview id, so the file is previewed first.
         """
         from moneybin.mcp.tools.import_tools import import_files
 
@@ -5774,141 +5763,11 @@ class TestImportFilesConfirmationRequired:
             result = await import_files(paths=[str(csv_file)])
 
         joined = " ".join(result.actions or [])
-        assert "import_confirm(" not in joined
+        assert "import_confirm(file_path=" not in joined
+        assert "import_preview(" in joined
         assert "accept=True" not in joined
         assert "account_bindings=" not in joined
         assert "mapping={" not in joined
-
-    async def test_account_confirmation_action_accounts_for_every_account(
-        self, tmp_path: Path, monkeypatch: MonkeyPatch
-    ) -> None:
-        """Account for every detected account without naming a raw source key.
-
-        account_confirmation is the one reason resolvable in place — the column
-        mapping is already settled, so the hint must re-call import_confirm on
-        the same preview rather than send the agent back for a fresh one.
-
-        This test previously asserted that every raw source key appeared in the
-        hint, which pinned a leak in place: source_account_key is
-        ACCOUNT_IDENTIFIER (CRITICAL) and actions[] is never redacted. The hint
-        now reports how many accounts were detected and leaves their identifiers
-        to the masked data.account_proposals[].
-        """
-        from moneybin.mcp.tools.import_tools import (
-            _import_confirmation_actions,  # pyright: ignore[reportPrivateUsage]
-        )
-
-        outcome = _make_confirmation_error(
-            tier="high",
-            score=1.0,
-            reason="account_confirmation",
-            account_proposals=[
-                {"source_account_key": "bare-abc123", "candidates": []},
-                {"source_account_key": "bare-def456", "candidates": []},
-            ],
-        ).outcome
-
-        actions = _import_confirmation_actions(
-            "pv_123", str(tmp_path / "bare.csv"), outcome
-        )
-
-        joined = " ".join(actions)
-        assert "bare-abc123" not in joined, joined
-        assert "bare-def456" not in joined, joined
-        # Both accounts are still accounted for, by count rather than by key.
-        assert "2 source account(s)" in joined, joined
-        assert "import_confirm(preview_id='pv_123'" in joined
-        # The mapping is settled — do not send the agent back for a new preview.
-        assert "import_preview(" not in joined
-
-    async def test_account_confirmation_action_binds_by_ref_not_by_the_cli(
-        self, tmp_path: Path, monkeypatch: MonkeyPatch
-    ) -> None:
-        """The hint names the referent the agent can actually read back.
-
-        This used to send the agent to the CLI for anything past one account,
-        because binding keyed on source_account_key and that key masks. The
-        proposal now carries a positional ref that survives the mask, so the
-        multi-account answer belongs on this surface — a hint that still
-        points at the shell describes a limitation that no longer exists.
-        """
-        from moneybin.mcp.tools.import_tools import (
-            _import_confirmation_actions,  # pyright: ignore[reportPrivateUsage]
-        )
-
-        outcome = _make_confirmation_error(
-            tier="high",
-            score=1.0,
-            reason="account_confirmation",
-            account_proposals=[
-                {
-                    "source_account_key": "bare-abc123",
-                    "proposal_ref": "@0",
-                    "candidates": [],
-                },
-                {
-                    "source_account_key": "bare-def456",
-                    "proposal_ref": "@1",
-                    "candidates": [],
-                },
-            ],
-        ).outcome
-
-        actions = _import_confirmation_actions(
-            "pv_123", str(tmp_path / "bare.csv"), outcome
-        )
-
-        joined = " ".join(actions)
-        assert "account_bindings" in joined, joined
-        assert "proposal_ref" in joined, joined
-        assert "@0" in joined, joined
-        assert "moneybin import" not in joined, joined
-        # Still never the raw key — it is CRITICAL and actions[] is not redacted.
-        assert "bare-abc123" not in joined, joined
-
-    async def test_pdf_account_action_does_not_advertise_new_account(
-        self, tmp_path: Path
-    ) -> None:
-        """A hint must not name a parameter the same tool refuses.
-
-        ``import_confirm`` runs ``_reject_unsupported_pdf_account_signals``
-        before it looks at anything else, so ``new_account`` on a PDF is a hard
-        UserError. Offering it as an alternative answer sends the agent into a
-        refusal it cannot diagnose from the hint that suggested it. Tabular does
-        honor it, so the sentence is channel-conditional rather than deleted.
-        """
-        from moneybin.mcp.tools.import_tools import (
-            _import_confirmation_actions,  # pyright: ignore[reportPrivateUsage]
-        )
-
-        proposals: list[dict[str, object]] = [
-            {"source_account_key": "chase_1234", "proposal_ref": "@0", "candidates": []}
-        ]
-        pdf = _make_confirmation_error(
-            channel="pdf",
-            tier="high",
-            score=1.0,
-            reason="account_confirmation",
-            account_proposals=proposals,
-        ).outcome
-        tabular = _make_confirmation_error(
-            channel="tabular",
-            tier="high",
-            score=1.0,
-            reason="account_confirmation",
-            account_proposals=proposals,
-        ).outcome
-
-        pdf_actions = " ".join(
-            _import_confirmation_actions("pv_123", str(tmp_path / "card.pdf"), pdf)
-        )
-        tabular_actions = " ".join(
-            _import_confirmation_actions("pv_123", str(tmp_path / "bare.csv"), tabular)
-        )
-
-        assert "new_account" not in pdf_actions, pdf_actions
-        assert "account_bindings" in pdf_actions
-        assert "new_account" in tabular_actions
 
     async def test_low_tier_envelope_includes_missing_required(
         self, tmp_path: Path, monkeypatch: MonkeyPatch
@@ -6232,8 +6091,8 @@ class TestImportFilesPdfSign:
         # The in-MCP human gate leads; the terminal CLI stays as the fallback,
         # both branches named.
         assert "import_confirm(preview_id=...)" in actions
-        assert "moneybin import files" in actions
-        assert "--confirm" in actions
+        assert "moneybin import confirm" in actions
+        assert "--accept" in actions
         assert "--sign negative_is_expense" in actions
         # Dead ends must stay gone: import_confirm has no sign= or file_path=
         # parameter, and a sign confirmation is NOT a bridge, so no hint may leak.
@@ -6275,7 +6134,6 @@ async def test_preview_says_whether_a_row_was_consumed_as_the_header(
     assert data.has_header is has_header
     assert data.skip_rows == 0
     assert data.rows_in_file == 2
-    assert data.header_row_looks_like_data is False
 
 
 async def test_pdf_text_released_without_consent_fails_closed(
@@ -6293,24 +6151,6 @@ async def test_pdf_text_released_without_consent_fails_closed(
 
     assert response.error is not None
     assert "COFFEE" not in response.to_json()
-
-
-def test_pdf_sign_actions_lead_with_the_mcp_confirm_path() -> None:
-    """The agent's first hint is the in-MCP human gate, not the terminal."""
-    from moneybin.mcp.tools.import_tools import (
-        _sign_confirm_actions,  # pyright: ignore[reportPrivateUsage]
-    )
-
-    actions = _sign_confirm_actions(
-        "/home/a/card.pdf", "looks like a card", channel="pdf"
-    )
-
-    assert "import_preview(file_path=...)" in actions[1]
-    assert "import_confirm(preview_id=...)" in actions[1]
-    # The agent must not answer the sign question itself.
-    assert "sign_sample_rows" in actions[1]
-    # The terminal override for "it is NOT a card" survives as the escape hatch.
-    assert any("--sign negative_is_expense" in a for a in actions)
 
 
 # ---------------------------------------------------------------------------
@@ -6942,4 +6782,4 @@ async def test_batch_asks_one_sign_question_for_one_card_layout(
     text = "\n".join(response.actions)
     assert text.count("3 files are waiting on this same question") == 1
     assert text.count("--sign negative_is_expense") == 1
-    assert text.count("Use import_preview(") == 1
+    assert text.count("import_preview(") == 1

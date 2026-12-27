@@ -1426,7 +1426,7 @@ def test_replay_failure_re_derives_and_recovers_the_dropped_row(
     assert decision.matched_format_name == "chase_checking_pdf"
     assert len(decision.rows) == 3
     assert decision.rederived_reason is not None
-    assert "stopped reconciling" in decision.rederived_reason
+    assert "could not place every row" in decision.rederived_reason
 
 
 def _frozen_anchor_recipe_dict() -> dict[str, Any]:
@@ -1819,3 +1819,71 @@ def test_a_repair_that_keeps_the_convention_carries_no_sign_change(
 
     assert decision.rederived is True
     assert decision.rederived_from_sign is None
+
+
+def test_a_replay_no_recipe_can_complete_keeps_its_unplaced_rows(
+    db: Database,
+) -> None:
+    """Re-derivation that also leaves the row out changes nothing: still no load."""
+    _save_chase_format(db)
+    doc = _standard_doc()
+    doc.text_lines.insert(9, "01/22/2024  Shop  12.34  1,234.56")
+
+    decision = route_pdf_import(doc, db)
+
+    assert decision.outcome == "seed"
+    assert decision.reason == "replay_reconciliation_failed"
+    assert decision.replay_guard_failed is True
+    assert decision.rederived is False
+    assert [(r.line, r.cause) for r in decision.unplaced] == [
+        (10, "more columns than the layout has")
+    ]
+    assert decision.rows_read == 3
+
+
+def test_a_repair_that_cuts_the_row_out_of_the_table_is_declined(
+    db: Database,
+) -> None:
+    """The fresh end anchor ends the table above the row the replay reported."""
+    _save_chase_format(db)
+    doc = _standard_doc()
+    doc.text_lines[9:9] = ["Total Fees  0.00", "01/25/2024 Lost 73.19"]
+    # The premise: on its own, the fresh recipe loads two rows and sees no gap.
+    fresh = derive_recipe(doc, StatementMetadata(None, None, None, None, None))
+    assert fresh is not None
+    alone = route_forced_recipe(doc, fresh)
+    assert (alone.outcome, len(alone.rows)) == ("transactions", 2)
+
+    decision = route_pdf_import(doc, db)
+
+    assert decision.outcome == "seed"
+    assert decision.rederived is False
+    assert [(r.page, r.line) for r in decision.unplaced] == [(1, 11)]
+
+
+def test_an_account_repair_that_loses_a_row_loads_the_complete_replay(
+    db: Database,
+) -> None:
+    """The fresh recipe refuses an amount the saved one reads, so the replay stands."""
+    recipe = _frozen_anchor_recipe_dict()
+    recipe["fields"] = [
+        {**f, "pattern": r"[+-]?[\d,]+\.\d{2}"} if f["name"] == "Amount" else f
+        for f in recipe["fields"]
+    ]
+    days = [f"01/{day}/2024  Shop  -1.00" for day in range(10, 15)]
+    lines = _standard_text_lines(closing="1145.00")
+    lines[1] = "Account Number: XXXX XXXX XXXX 1234"
+    # The derived Amount pattern takes no plus sign.
+    lines[9:9] = [*days, "01/25/2024  Refund  +50.00"]
+    doc = _make_doc(text_lines=lines, tables=[_standard_table()])
+    _save_chase_format(db, recipe=recipe)
+
+    decision = route_pdf_import(doc, db)
+
+    assert decision.outcome == "transactions"
+    assert decision.unplaced == ()
+    assert decision.rederived is False
+    assert len(decision.rows) == 8
+    fresh = derive_recipe(doc, StatementMetadata(None, None, None, None, None))
+    assert fresh is not None
+    assert len(route_forced_recipe(doc, fresh).unplaced) == 1

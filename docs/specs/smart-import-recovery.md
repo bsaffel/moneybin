@@ -115,7 +115,8 @@ unexplained lines separately, and why the sign confirmation stays.
    named by `layout_key`, a hash of the fingerprint. A layout that
    requirement 11 will not save has no key and is never grouped. The answer
    loads the file it names; retrying the others is requirement 9. A sign
-   question names the direction to choose and is never offered as `--accept`.
+   question names the direction to choose and is never offered as `--accept`
+   alone.
 9. **Finish the rest.** After a layout is confirmed, MoneyBin retries the files
    in `pending/` that were waiting on that question and share its fingerprint.
    Each still runs every check in requirement 5. A file that raises a different

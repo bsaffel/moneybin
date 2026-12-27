@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import re as _stdlib_re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
@@ -145,6 +146,45 @@ class Recipe(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+UnplacedCause = Literal[
+    "more columns than the layout has",
+    "fewer columns than the layout has",
+    "cut off where the layout ends the table",
+    "a value does not match the layout",
+    "no year on the date, and no statement period was found",
+    "the date does not fit the statement period",
+    "the line took too long to read",
+]
+_DATE_CAUSES: tuple[UnplacedCause, ...] = (
+    "no year on the date, and no statement period was found",
+    "the date does not fit the statement period",
+)
+
+
+@dataclass(frozen=True)
+class UnplacedRow:
+    """A transaction row the recipe could not place; carries no file text."""
+
+    page: int
+    line: int
+    cause: UnplacedCause
+
+
+# Rows named in full; the inbox sidecar keeps 200 characters, room for the first.
+_MAX_ROWS_NAMED = 5
+
+
+def describe_unplaced(unplaced: Sequence[UnplacedRow], rows_read: int) -> str:
+    """Say which rows were not placed and why, with no text from the file."""
+    named = "; ".join(
+        f"page {row.page}, line {row.line}: {row.cause}"
+        for row in unplaced[:_MAX_ROWS_NAMED]
+    )
+    if len(unplaced) > _MAX_ROWS_NAMED:
+        named += f"; and {len(unplaced) - _MAX_ROWS_NAMED} more"
+    return f"{len(unplaced)} of {rows_read} rows could not be placed ({named})"
+
+
 @dataclass
 class ExtractedRows:
     """Result of executing a recipe against document text."""
@@ -152,6 +192,15 @@ class ExtractedRows:
     rows: list[dict[str, Any]]
     # metadata is populated by Task 5 (metadata.py); empty dict until then.
     metadata: dict[str, Any] = field(default_factory=dict)
+    # Non-empty means the document must not load: rows is missing transactions.
+    unplaced: tuple[UnplacedRow, ...] = ()
+    # The (page, line) each entry of rows came from.
+    placed_at: tuple[tuple[int, int], ...] = ()
+
+    @property
+    def rows_read(self) -> int:
+        """Transaction rows seen, placed or not."""
+        return len(self.rows) + len(self.unplaced)
 
 
 # ---------------------------------------------------------------------------
@@ -164,8 +213,8 @@ def _has_nested_unbounded_quantifier(pattern: str) -> bool:
     return bool(_NESTED_UNBOUNDED_RE.search(pattern))
 
 
-def _carve_region(text: str, anchors: RegionAnchors) -> str:
-    """Return the text between start_anchor and end_anchor (exclusive).
+def _carve_region(text: str, anchors: RegionAnchors) -> tuple[int, str]:
+    """Return (offset, text) of the span between start_anchor and end_anchor.
 
     If either anchor is missing the full text is returned so the executor can
     still attempt extraction (some statements omit explicit section headers).
@@ -180,7 +229,7 @@ def _carve_region(text: str, anchors: RegionAnchors) -> str:
             "row_region start_anchor not found — "  # anchor is statement text
             "falling back to full text; reconciliation may fail downstream"
         )
-        return text
+        return 0, text
     # Search for end_anchor only AFTER start_anchor — a transaction description
     # containing the end-anchor text (e.g. "Year-to-Date Total: $5,000" or a
     # merchant named "Total Kitchen") would otherwise truncate the carve region and
@@ -202,8 +251,8 @@ def _carve_region(text: str, anchors: RegionAnchors) -> str:
         logger.debug(
             "row_region end_anchor not found after start — carving to end of document"
         )
-        return text[after_start:]
-    return text[after_start:end_idx]
+        return after_start, text[after_start:]
+    return after_start, text[after_start:end_idx]
 
 
 def _cast(field: FieldExtraction, raw: str) -> Any:
@@ -298,14 +347,13 @@ def _within_drift(day: date, period: tuple[date, date]) -> bool:
 class YearlessDateError(ValueError):
     """A year-less date row could not be resolved to a real year.
 
-    Distinct from an ordinary cast failure so ``execute_recipe`` can tell "this
-    row is junk, skip it" (bad amount, a non-row line that happened to match)
-    apart from "a real transaction row can't be placed in time." The latter must
-    fail the whole extraction rather than silently drop the row: a dropped row
-    whose amount nets ~zero against another would still reconcile, losing
-    transactions with nothing surfaced (the same silent-partial-drop class the
-    shape-width refusal closes). Routing catches this and routes to the bridge.
+    Distinct from an ordinary cast failure so ``execute_recipe`` can name the date
+    as the cause. The message never quotes the date: it is statement text.
     """
+
+
+class OutOfPeriodDateError(YearlessDateError):
+    """A year-less date is readable but beyond posting drift from the period."""
 
 
 def _resolve_yearless_date(
@@ -332,8 +380,9 @@ def _resolve_yearless_date(
     # actual year is bracketed from the period.
     try:
         parsed = datetime.strptime(f"{raw} 2000", f"{date_format} %Y")
-    except ValueError as exc:
-        raise YearlessDateError(f"cannot parse year-less date {raw!r}") from exc
+    except ValueError:
+        # from None: strptime's message quotes the date.
+        raise YearlessDateError("cannot parse year-less date") from None
     # Bracket the year with the period's own two years AND the years immediately
     # adjacent to them. The period years place a row inside the cycle; the
     # adjacent years cover a posted date that drifts just past a year boundary —
@@ -348,7 +397,7 @@ def _resolve_yearless_date(
         except ValueError:
             continue  # e.g. 02/29 in a non-leap candidate year
     if not candidates:
-        raise YearlessDateError(f"cannot place year-less date {raw!r} in period")
+        raise YearlessDateError("cannot place year-less date in period")
     within = [c for c in candidates if start <= c <= end]
     if within:
         return within[0]
@@ -359,8 +408,8 @@ def _resolve_yearless_date(
     )
     if not _within_drift(closest, period):
         drift = max((start - closest).days, (closest - end).days)
-        raise YearlessDateError(
-            f"year-less date {raw!r} resolves {drift} days outside the billing "
+        raise OutOfPeriodDateError(
+            f"year-less date resolves {drift} days outside the billing "
             f"period — beyond posting drift; refusing to guess a year"
         )
     return closest
@@ -399,6 +448,54 @@ _BARE_NUMBER_RE = _re.compile(
 # A sign or credit/debit mark the gap cut off from the amount that follows it.
 _DETACHED_SIGN_RE = _re.compile(r"[\W_]*+(?:CR|DR|DB)?+[\W_]*+", _re.IGNORECASE)
 _DATE_SHAPED_RE = _re.compile(r"\d{1,2}/\d{1,2}(?:/\d{2,4})?|\d{4}-\d{1,2}-\d{1,2}")
+
+# A transaction row starts with a date and ends with an amount. Month names and
+# dashes are included because a bridge-authored recipe may read them.
+_MONTH = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?"
+    r"|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?"
+)
+_LEADING_DATE_RE = _re.compile(
+    rf"(?:{_DATE_SHAPED_RE.pattern}|\d{{1,2}}-\d{{1,2}}-\d{{2,4}}"
+    rf"|{_MONTH}\s+\d{{1,2}}(?:,?\s+\d{{4}})?"
+    rf"|\d{{1,2}}[\s-]{_MONTH}(?:[\s-]\d{{2,4}})?)(?!\S)",
+    _re.IGNORECASE,
+)
+_TRAILING_AMOUNT_RE = _re.compile(
+    rf"(?:(?:(?<![\w.,/:])|(?<={_AMOUNT_CODE}))(?:\d[\d.,'\u2019]*)?[.,]\d{{2}}"
+    rf"|\p{{Sc}}\s?\d[\d,]*+)"
+    rf"[\s)+\p{{Pd}}\u2212*]*+{_AMOUNT_CODE}?+[\s)*]*+$",
+    _re.IGNORECASE,
+)
+# An amount with cents or a currency symbol. A bare number is not one, because it may
+# be a check or store number.
+_AMOUNT = (
+    r"(?:\p{Sc}[\s(+\p{Pd}\u2212]*+\d[\d.,'\u2019]*+"
+    r"|(?:\p{Sc}\s*+)?(?:\d[\d.,'\u2019]*)?[.,]\d{2})"
+)
+# Anywhere in a line, but not part of a percentage or a dotted date.
+_ANY_AMOUNT_RE = _re.compile(
+    rf"(?:(?<![\w.,/])|(?<={_AMOUNT_CODE})|(?=\p{{Sc}})){_AMOUNT}"
+    r"(?![\d/]|[.,]\d|\s*%)",
+    _re.IGNORECASE,
+)
+# What a balance line may hold besides its label.
+_DATE_OR_AMOUNT_RE = _re.compile(
+    rf"(?<!\S)(?:{_LEADING_DATE_RE.pattern}"
+    r"|\d{4}/\d{1,2}/\d{1,2}|\d{1,2}\.\d{1,2}\.\d{2,4}"
+    rf"|(?:{_AMOUNT_CODE}\s*+)?[(+\p{{Pd}}\u2212]*+{_AMOUNT}"
+    rf"[)+\p{{Pd}}\u2212]*+(?:\s*+{_AMOUNT_CODE})?+\)?+)(?!\S)",
+    _re.IGNORECASE,
+)
+_BALANCE_LABEL_RE = _re.compile(
+    r"(?:(?:(?:opening|beginning|starting|closing|ending|previous|prior|new|current"
+    r"|daily|average|statement|available|ledger|account|total) ){0,2}bal(?:ance|\.)?"
+    r"(?: (?:(?:brought |carried )?(?:forward|fwd)|last statement))?"
+    r"|(?:brought|carried) (?:forward|fwd))(?: as of| on)?",
+    _re.IGNORECASE,
+)
+_MAX_DATE_WORDS = 3  # "21 Jan 2025"
+_NOTE_DATE_FORMATS = ("%m/%d/%Y", "%m/%d/%y", "%Y-%m-%d", "%m/%d")
 
 
 def description_index(fields: list[FieldExtraction]) -> int | None:
@@ -450,12 +547,19 @@ def extract_row(
 
     Raises ``YearlessDateError`` when a year-less date can't be placed in *period*.
     """
+    try:
+        return _read_row(fields, cells, period)
+    except TimeoutError:
+        return None
+
+
+def _read_row(
+    fields: list[FieldExtraction], cells: list[str], period: tuple[date, date] | None
+) -> dict[str, Any] | None:
+    """``extract_row``, but a pattern that runs too long raises ``TimeoutError``."""
     row: dict[str, Any] = {}
     for fld, raw in zip(fields, cells, strict=True):
-        try:
-            m = _re.fullmatch(fld.pattern, raw.strip(), timeout=_PATTERN_TIMEOUT_SEC)
-        except TimeoutError:
-            return None
+        m = _re.fullmatch(fld.pattern, raw.strip(), timeout=_PATTERN_TIMEOUT_SEC)
         if m is None:
             return None
         try:
@@ -486,8 +590,174 @@ def extract_rejoined_row(
     return row if _within_drift(row[fields[0].name], period) else None
 
 
-def execute_recipe(recipe: Recipe, document_text: str) -> ExtractedRows:
+def _split_cells(recipe: Recipe, line: str) -> list[str] | None:
+    """Split one line into cells, or None when the pattern timed out."""
+    try:
+        return _re.split(recipe.row_split, line.strip(), timeout=_PATTERN_TIMEOUT_SEC)
+    except TimeoutError:
+        return None
+
+
+def _matches_patterns(fields: list[FieldExtraction], cells: list[str]) -> bool:
+    """True when every cell matches its field's pattern, castable or not."""
+    try:
+        return all(
+            _re.fullmatch(fld.pattern, raw.strip(), timeout=_PATTERN_TIMEOUT_SEC)
+            for fld, raw in zip(fields, cells, strict=True)
+        )
+    except TimeoutError:
+        return True  # unknown must stop the load, not drop a row
+
+
+def _holds_amount(recipe: Recipe, line: str) -> bool:
+    """True when an amount appears anywhere after the date *line* starts with."""
+    text = line.strip()
+    try:
+        # The date goes first: "15.06" would read as an amount.
+        text = text.removeprefix(_leading_date(recipe, text) or "")
+        return bool(_ANY_AMOUNT_RE.search(text, timeout=_PATTERN_TIMEOUT_SEC))
+    except TimeoutError:
+        return True
+
+
+def _place_line(
+    recipe: Recipe, line: str, period: tuple[date, date] | None
+) -> dict[str, Any] | UnplacedCause:
+    """One line as a typed row, or why it is not one."""
+    cells = _split_cells(recipe, line)
+    if cells is None:
+        return "the line took too long to read"
+    width = len(recipe.fields)
+    if len(cells) < width:
+        return "fewer columns than the layout has"
+    wide = len(cells) > width
+    if wide:
+        desc_idx = description_index(recipe.fields)
+        rejoined = (
+            None
+            if desc_idx is None
+            else rejoin_split_description(cells, width, desc_idx)
+        )
+        if rejoined is None:
+            return "more columns than the layout has"
+        cells = rejoined
+    try:
+        # Not extract_rejoined_row: it hides why a wide row was refused.
+        row = _read_row(recipe.fields, cells, period)
+    except TimeoutError:
+        return "the line took too long to read"
+    except YearlessDateError:
+        # Raised before the other columns are read; a note can open with a date too.
+        if not (
+            _matches_patterns(recipe.fields, cells)
+            or _is_transaction_line(recipe, line)
+            or _holds_amount(recipe, line)
+        ):
+            return "a value does not match the layout"
+        if period is None:
+            return "no year on the date, and no statement period was found"
+        return "the date does not fit the statement period"
+    if row is None:
+        return "a value does not match the layout"
+    if wide and period is not None:
+        # description_index guarantees the leading field is a date.
+        if not _within_drift(row[recipe.fields[0].name], period):
+            return "the date does not fit the statement period"
+    return row
+
+
+def _leading_date(recipe: Recipe, line: str) -> str | None:
+    """The date *line* starts with, in a common shape or the layout's own.
+
+    Raises ``TimeoutError`` when a pattern runs too long.
+    """
+    text = line.strip()
+    if common := _LEADING_DATE_RE.match(text, timeout=_PATTERN_TIMEOUT_SEC):
+        return common.group(0)
+    own = recipe.fields[0]
+    if own.cast != "date":
+        return None
+    # Whole words, not a prefix match: a recipe may anchor its pattern with ^ and $.
+    # The last word is the amount, so a loose pattern must not read it as a date.
+    ends = [word.end() for word in _re.finditer(r"\S+", text)]
+    for end in ends[:-1][:_MAX_DATE_WORDS]:
+        opening = text[:end].rstrip("*")  # "01/21*" points at a footnote
+        if _re.search(r"\d", opening) and _re.fullmatch(
+            own.pattern, opening, timeout=_PATTERN_TIMEOUT_SEC
+        ):
+            return opening
+    return None
+
+
+def _is_transaction_line(recipe: Recipe, line: str) -> bool:
+    """True when *line* starts with a date and ends with an amount."""
+    try:
+        return _leading_date(recipe, line) is not None and bool(
+            _TRAILING_AMOUNT_RE.search(line.strip(), timeout=_PATTERN_TIMEOUT_SEC)
+        )
+    except TimeoutError:
+        return True  # unknown must stop the load, not drop a row
+
+
+def _is_balance_line(recipe: Recipe, line: str) -> bool:
+    """True when *line* is only dates, amounts and at most a balance label.
+
+    Any other word or number makes it a row: "01/21  New Balance Store  9.00".
+    """
+    text = _re.sub(r"[:*]|\.{2,}", " ", line).strip()  # "Balance: .... 9.00"
+    try:
+        text = text.removeprefix(_leading_date(recipe, text) or "")
+        rest = _DATE_OR_AMOUNT_RE.sub(" ", text, timeout=_PATTERN_TIMEOUT_SEC)
+    except TimeoutError:
+        return False
+    label = " ".join(rest.split())
+    if not label:  # a layout with no text column prints its real rows this way
+        return any(f.cast == "str" for f in recipe.fields)
+    anchor = recipe.row_region.end_anchor.strip(" :")
+    return _BALANCE_LABEL_RE.fullmatch(label) is not None or (
+        "balance" in anchor.lower() and label == anchor
+    )
+
+
+def _is_out_of_period_note(
+    recipe: Recipe, line: str, period: tuple[date, date] | None
+) -> bool:
+    """True for a line wider than the layout whose date is far from *period*."""
+    cells = _split_cells(recipe, line)
+    if period is None or cells is None or len(cells) <= len(recipe.fields):
+        return False
+    try:
+        leading = _leading_date(recipe, line)
+    except TimeoutError:
+        return False
+    if leading is None:
+        return False
+    own = [f.date_format for f in recipe.fields[:1] if f.date_format is not None]
+    for date_format in (*own, *_NOTE_DATE_FORMATS):
+        try:
+            if is_yearless_date_format(date_format):
+                _resolve_yearless_date(leading, date_format, period)
+                return False
+            day = datetime.strptime(leading, date_format).date()
+        except OutOfPeriodDateError:
+            return True
+        except ValueError:
+            continue
+        return not _within_drift(day, period)
+    return False
+
+
+def execute_recipe(
+    recipe: Recipe,
+    document_text: str,
+    positions: Sequence[tuple[int, int]] | None = None,
+) -> ExtractedRows:
     """Run recipe against document_text and return typed rows.
+
+    A transaction row the recipe cannot place is returned in ``unplaced``, never
+    dropped. ``positions`` gives each document line's (page, line); an empty one
+    counts the document as one page. A caller that passes none is not reading
+    ``unplaced``, so a date that cannot be placed raises ``YearlessDateError``.
 
     Uses `regex` (not stdlib `re`) because stdlib has no `timeout=` parameter.
     Each match operation is bounded to _PATTERN_TIMEOUT_SEC to prevent ReDoS
@@ -502,33 +772,40 @@ def execute_recipe(recipe: Recipe, document_text: str) -> ExtractedRows:
             f"number_format={recipe.number_format!r} not yet supported by executor"
         )
     rows: list[dict[str, Any]] = []
-    region = _carve_region(document_text, recipe.row_region)
+    unplaced: list[UnplacedRow] = []
+    placed_at: list[tuple[int, int]] = []
+    offset, region = _carve_region(document_text, recipe.row_region)
     # Year-less dates take their year from the billing period, and rejoined rows must
     # sit near it; extracted from the document once here.
     period = _statement_period(recipe, document_text)
-    desc_idx = description_index(recipe.fields)
 
-    for line in region.splitlines():
+    # An anchor can sit inside a line, so a refused fragment is judged as its full line.
+    full_lines = document_text.split("\n")
+    first = document_text.count("\n", 0, offset)
+    for index, line in enumerate(region.split("\n"), start=first):
         if not line.strip():
             continue
-        try:
-            cells = _re.split(
-                recipe.row_split, line.strip(), timeout=_PATTERN_TIMEOUT_SEC
-            )
-        except TimeoutError:
+        page, line_no = positions[index] if positions else (1, index + 1)
+        placed = _place_line(recipe, line, period)
+        if isinstance(placed, dict):
+            rows.append(placed)
+            placed_at.append((page, line_no))
             continue
-
-        if len(cells) == len(recipe.fields):
-            row = extract_row(recipe.fields, cells, period)
-        else:
-            if desc_idx is None:
-                continue
-            rejoined = rejoin_split_description(cells, len(recipe.fields), desc_idx)
-            if rejoined is None:
-                continue
-            row = extract_rejoined_row(recipe.fields, rejoined, period)
-        if row is not None:
-            rows.append(row)
+        full = full_lines[index]
+        if _is_out_of_period_note(recipe, full, period) or _is_balance_line(
+            recipe, full
+        ):
+            continue
+        if placed in _DATE_CAUSES:  # _place_line has ruled out a dated note
+            if positions is None:
+                raise YearlessDateError(placed)
+        elif not _is_transaction_line(recipe, full):
+            continue
+        if not full.endswith(line):  # the end anchor cut this line short
+            placed = "cut off where the layout ends the table"
+        unplaced.append(UnplacedRow(page=page, line=line_no, cause=placed))
 
     # metadata populated by Task 5 (metadata.py) — placeholder until then
-    return ExtractedRows(rows=rows, metadata={})
+    return ExtractedRows(
+        rows=rows, metadata={}, unplaced=tuple(unplaced), placed_at=tuple(placed_at)
+    )
