@@ -508,6 +508,11 @@ class ImportResult:
     (save_format off, unsaveable layout, or save_new skipped/failed). Set only on a
     confirmed save_new so apply_pdf_bridge_response never claims a save that didn't
     land."""
+    layout_key: str | None = None
+    """``fingerprint.layout_key`` of the PDF layout these transactions were read with.
+
+    None when the layout could not be saved, or the file was not read again.
+    Says nothing about whether it *was* saved; ``app.pdf_formats`` does."""
     field_mapping: dict[str, str] | None = None
     """Authoritative destination → source column mapping the load used.
 
@@ -6986,6 +6991,7 @@ class ImportService:
         # can never drift on the naming scheme — see that helper.
         first_contact_format_name = pdf_format_name(fp)
         saveable_layout = is_saveable_layout(doc, fp)
+        result.layout_key = layout_key(fp) if saveable_layout else None
 
         # Backfill format columns on app.import_log now that routing has
         # decided. Tabular knows its format before begin_import; PDFs only
@@ -7196,6 +7202,7 @@ class ImportService:
         interactive: bool = False,
         actor_kind: ActorKind = "human",
         unattended: bool = False,
+        include_unmaterialized_account_candidates: bool = False,
         in_outer_txn: bool = False,
         observations: MetricObservations = RECORD_NOW,
         disclosure_consent: DisclosureConsent | None = None,
@@ -7228,6 +7235,9 @@ class ImportService:
             unattended: Nobody is present to act on the result (inbox drain).
                 An unreadable PDF statement raises ``PDFNeedsExtractionError``
                 and never builds a bridge request, whatever ``actor_kind`` says.
+            include_unmaterialized_account_candidates: Match a PDF's account
+                against ones loaded since the last refresh, so a caller that
+                defers the refresh across files does not mint one card twice.
             in_outer_txn: Join a caller-owned transaction for every write.
             observations: Where this import records its metrics.
             disclosure_consent: Verified consent to release a bridge-eligible
@@ -7249,6 +7259,9 @@ class ImportService:
             interactive=interactive,
             actor_kind=actor_kind,
             unattended=unattended,
+            include_unmaterialized_account_candidates=(
+                include_unmaterialized_account_candidates
+            ),
             in_outer_txn=in_outer_txn,
             observations=observations,
             disclosure_consent=disclosure_consent,
