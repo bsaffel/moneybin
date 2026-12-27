@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 import typer
@@ -246,31 +246,32 @@ def _auto_rule_items(
         if estimate
         else service.list_pending_proposals(limit=limit)
     )
-    return [
-        ReviewItem(
-            "auto-rules",
-            str(proposal["proposed_rule_id"]),
+    return [_auto_rule_item(proposal, estimate=estimate) for proposal in proposals]
+
+
+def _auto_rule_item(proposal: dict[str, Any], *, estimate: bool = True) -> ReviewItem:
+    return ReviewItem(
+        "auto-rules",
+        str(proposal["proposed_rule_id"]),
+        (
+            ("Pattern", str(proposal["merchant_pattern"])),
+            ("Match type", str(proposal["match_type"])),
             (
-                ("Pattern", str(proposal["merchant_pattern"])),
-                ("Match type", str(proposal["match_type"])),
-                (
-                    "Category",
-                    _category_label(proposal["category"], proposal["subcategory"]),
-                ),
+                "Category",
+                _category_label(proposal["category"], proposal["subcategory"]),
             ),
-            context=(
-                ("Times you chose it", int(proposal["trigger_count"])),
-                (
-                    "Transactions it matches",
-                    f"{proposal['estimated_match_count']:,}"
-                    f"{' (broad)' if proposal['is_broad'] else ''}",
-                ),
-            )
-            if estimate
-            else (),
+        ),
+        context=(
+            ("Times you chose it", int(proposal["trigger_count"])),
+            (
+                "Transactions it matches",
+                f"{proposal['estimated_match_count']:,}"
+                f"{' (broad)' if proposal['is_broad'] else ''}",
+            ),
         )
-        for proposal in proposals
-    ]
+        if estimate
+        else (),
+    )
 
 
 def load_items(
@@ -502,12 +503,30 @@ def load_items(
 
 
 def evidence_by_decision(
-    db: Database, type_: str
+    db: Database, type_: str, rows: Sequence[Any]
 ) -> dict[str, tuple[tuple[str, str | int], ...]]:
-    """What each waiting item shows, by every decision id it answers to."""
+    """What the listed ``rows`` show, by every decision id an item answers to."""
+    items = (
+        # The rows carry how far each rule reaches; reading it again would scan
+        # every transaction a second time.
+        [_auto_rule_item(asdict(row.details.proposal)) for row in rows]
+        if type_ == "auto-rules"
+        else load_items(type_, db=db)
+    )
     return {
-        decision_id: (*item.evidence, *item.context)
-        for item in load_items(type_, db=db)
+        decision_id: (
+            *item.evidence,
+            *item.context,
+            *(
+                (
+                    f"To take {conflict.leg_role} {conflict.field} {choice.value}",
+                    f"--field-choice {conflict.conflict_id}={choice.choice_id}",
+                )
+                for conflict in item.field_choices
+                for choice in conflict.choices
+            ),
+        )
+        for item in items
         for decision_id in (
             [candidate.decision_id for candidate in item.candidates] or [item.item_id]
         )
@@ -824,6 +843,9 @@ def apply_decision(item: ReviewItem, action: str, policy: TerminalPolicy) -> boo
                 # Some decisions commit before the rebuild that follows them.
                 if exc.code in _AFTER_COMMIT and _current_item(item, db=db) is None:
                     raise SavedDecisionError(exc) from None
+                if exc.code == error_codes.MUTATION_AMBIGUOUS:
+                    typer.echo(format_cli_attention(exc.message), err=True)
+                    raise LeftPendingError from None
                 if exc.code == error_codes.TAXONOMY_CATEGORY_ALREADY_EXISTS:
                     typer.echo(format_cli_attention(exc.message), err=True)
                     typer.echo(

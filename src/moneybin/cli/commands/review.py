@@ -211,12 +211,12 @@ def review_list(
             page = read_review_page(
                 db, _KINDS[type_], status, limit=limit, cursor=cursor
             )
+            rows = review_rows(page.view)
             evidence = (
-                evidence_by_decision(db, type_)
+                evidence_by_decision(db, type_, rows)
                 if output == OutputFormat.TEXT and not history
                 else {}
             )
-    rows = review_rows(page.view)
     more = (
         generated_cli_command(
             "review",

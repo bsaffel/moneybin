@@ -124,7 +124,7 @@ def _explain_refusal(exc: UserError) -> UserError:
     stale: list[str] = details.get("decision_ids") or []
     if len(errors) == 1:
         message = str(errors[0]["reason"])
-        code = _REASON_CODES.get(str(errors[0]["code"]), code)
+        code = _REASON_CODES.get(str(errors[0]["code"]), exc.code)
     elif errors:
         message = "Nothing was saved. " + " ".join(
             f"{error['decision_id']}: {error['reason']}" for error in errors

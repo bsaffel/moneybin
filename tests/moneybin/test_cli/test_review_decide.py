@@ -18,6 +18,10 @@ from moneybin.cli.commands.review_answers import ANSWERS
 from moneybin.cli.main import app
 from moneybin.database import Database
 from moneybin.orchestration.refresh import RefreshResult
+from moneybin.privacy.payloads.reviews import (
+    InvestmentFieldChoice,
+    InvestmentFieldChoiceOption,
+)
 from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisionsRepo
 from moneybin.repositories.account_name_reviews_repo import AccountNameReviewsRepo
 from moneybin.repositories.categorization_decisions_repo import (
@@ -27,6 +31,7 @@ from moneybin.repositories.category_source_map_repo import CategorySourceMapRepo
 from moneybin.repositories.securities_repo import SecuritiesRepo
 from moneybin.repositories.security_link_decisions_repo import SecurityLinkDecisionsRepo
 from moneybin.services.account_links_service import AccountLinksService
+from moneybin.services.auto_rule_service import AutoRuleService
 from moneybin.services.categorization import (
     CategorizationRuleInput,
     CategorizationService,
@@ -342,6 +347,60 @@ def test_all_rejects_every_suggested_rule(review_db: Database) -> None:
     empty = _run("decide", "--all", "reject", "--type", "auto-rules")
     assert empty.exit_code != 0
     assert "No auto-rules items are waiting" in empty.output
+
+
+def test_listing_suggested_rules_counts_their_reach_once(
+    review_db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _auto_rule(review_db)
+    calls: list[int] = []
+    estimate = AutoRuleService._estimate_match_counts  # pyright: ignore[reportPrivateUsage]
+
+    def counted(
+        self: AutoRuleService, proposals: list[dict[str, Any]]
+    ) -> dict[str, int]:
+        calls.append(len(proposals))
+        return estimate(self, proposals)
+
+    monkeypatch.setattr(AutoRuleService, "_estimate_match_counts", counted)
+    listed = _run("list", "--type", "auto-rules")
+    assert "Transactions it matches" in listed.stdout
+    assert calls == [1]
+
+
+def test_a_conflicting_investment_field_shows_the_option_that_answers_it(
+    review_db: Database,
+) -> None:
+    conflict = InvestmentFieldChoice(
+        conflict_id="conflict1",
+        leg_role="buy",
+        field="trade_date",
+        choices=[
+            InvestmentFieldChoiceOption(
+                choice_id=choice_id,
+                value=value,
+                source_type="ofx",
+                source_origin="synthetic",
+                native_reference="n1",
+                observation_version="v1",
+            )
+            for choice_id, value in (
+                ("choice1", "2026-01-01"),
+                ("choice2", "2026-01-02"),
+            )
+        ],
+    )
+    item = interactive_review.ReviewItem(
+        "investment-matches", "d1", (), field_choices=(conflict,)
+    )
+    with patch.object(interactive_review, "load_items", return_value=[item]):
+        shown = interactive_review.evidence_by_decision(
+            review_db, "investment-matches", []
+        )
+    assert shown["d1"] == (
+        ("To take buy trade_date 2026-01-01", "--field-choice conflict1=choice1"),
+        ("To take buy trade_date 2026-01-02", "--field-choice conflict1=choice2"),
+    )
 
 
 def test_a_page_prints_the_command_for_the_next(review_db: Database) -> None:

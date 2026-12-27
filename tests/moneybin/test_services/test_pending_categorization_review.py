@@ -406,7 +406,10 @@ def test_pending_attempts_use_canonical_categorizable_population(db: Database) -
 def test_interactive_category_selection_preserves_exact_taxonomy_target(
     db: Database, change: str
 ) -> None:
-    from moneybin.cli.commands.interactive_review import apply_decision
+    from moneybin.cli.commands.interactive_review import (
+        LeftPendingError,
+        apply_decision,
+    )
     from moneybin.repositories.user_categories_repo import UserCategoriesRepo
     from moneybin.services.review_decisions_service import ReviewDecisionsService
 
@@ -452,7 +455,12 @@ def test_interactive_category_selection_preserves_exact_taxonomy_target(
         ) as apply,
     ):
         item = load_items("categorize", 1)[0]
-        result = apply_decision(item, "accept", get_terminal_policy())
+        result = False
+        # A shared name leaves the item pending; the session says why and goes on.
+        with (
+            pytest.raises(LeftPendingError) if change == "duplicate" else nullcontext()
+        ):
+            result = apply_decision(item, "accept", get_terminal_policy())
     stored = db.execute("SELECT category_id FROM app.transaction_categories").fetchall()
     if change == "unchanged":
         assert result is True
