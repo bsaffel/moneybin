@@ -22,6 +22,7 @@ from moneybin.connectors.sync_encryption_models import (
     RegistrationChallenge,
     RegistrationRequest,
     RevokeRequest,
+    TriggerRequest,
 )
 
 _FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "sync_encryption"
@@ -311,13 +312,40 @@ def test_native_records_preserve_provider_extensions_and_value_shapes() -> None:
             "amount": "-1.2300",
             "currency": "XYZ",
             "available": None,
-            "provider_extension": {"unknown_future_field": [False, 0, "001"]},
+            "provider_extension": {"unknown_future_field": [False, 0, "001", 1.25]},
         }
     ]
     assert _validator("fragment").is_valid(payload)
-    assert Fragment.model_validate(payload).records == payload["records"]
-    encoded = json.dumps(payload)
+    fragment = Fragment.model_validate(payload)
+    assert fragment.records == payload["records"]
+    encoded = fragment.model_dump_json(exclude_unset=True)
     assert json.loads(encoded)["records"] == payload["records"]
+    assert Fragment.model_validate_json(encoded).records == payload["records"]
+
+
+@pytest.mark.parametrize("number", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("as_json", [False, True])
+def test_fragment_refuses_nested_nonfinite_numbers(
+    number: float, as_json: bool
+) -> None:
+    payload = _read("fragment.accepted.json")
+    payload["records"] = [{"provider_extension": [{"amount": number}]}]
+    with pytest.raises(ValidationError):
+        if as_json:
+            Fragment.model_validate_json(json.dumps(payload))
+        else:
+            Fragment.model_validate(payload)
+
+
+def test_wire_json_preserves_required_nulls_and_omitted_fields() -> None:
+    for model, payload in (
+        (Manifest, _read("manifest.accepted.json")),
+        (TriggerRequest, {}),
+        (TriggerRequest, {"reset_cursor": False}),
+    ):
+        wire = model.model_validate(payload).model_dump_json(exclude_unset=True)
+        assert json.loads(wire) == payload
+        assert model.model_validate_json(wire).model_dump(exclude_unset=True) == payload
 
 
 def test_descriptor_exact_fields_and_ciphertext_limit() -> None:

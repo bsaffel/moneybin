@@ -2,6 +2,7 @@
 
 import base64
 import binascii
+import math
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Annotated, Literal, Self, cast
@@ -405,6 +406,18 @@ class RegistrationRequest(WireModel):
         return self
 
 
+def _require_finite_numbers(value: JsonValue) -> None:
+    # JsonValue bypasses allow_inf_nan in JSON mode and serializes NaN/Inf as null.
+    if isinstance(value, dict):
+        for item in value.values():
+            _require_finite_numbers(item)
+    elif isinstance(value, list):
+        for item in value:
+            _require_finite_numbers(item)
+    elif isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("Invalid provider number")
+
+
 class Fragment(WireModel):
     """Fragment encrypted-sync contract."""
 
@@ -438,8 +451,10 @@ class Fragment(WireModel):
     records: list[dict[str, JsonValue]]
 
     @model_validator(mode="after")
-    def _validate_domain(self) -> Self:
+    def _validate_fragment(self) -> Self:
         validate_payload_kind(self.domain, self.kind)
+        for record in self.records:
+            _require_finite_numbers(record)
         return self
 
 
