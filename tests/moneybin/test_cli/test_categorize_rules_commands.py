@@ -9,22 +9,16 @@ this test only pins the CLI-to-service wiring, which had no boundary test.
 """
 
 import json
-import logging
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-import pytest
 from typer.testing import CliRunner
 
 from moneybin import error_codes
-from moneybin.cli import utils as cli_utils
 from moneybin.cli.commands.transactions.categorize import app
 from moneybin.privacy.payloads.categorize import RuleConflictDetail
 from moneybin.services.categorization import (
     CategorizationRuleInput,
-    ConflictDecision,
-    ConflictDecisionResult,
 )
 from moneybin.services.categorization.applier import RuleCreationResult
 
@@ -51,29 +45,6 @@ _ARGS = [
     "--match-type",
     "contains",
 ]
-
-
-class _Stream:
-    def __init__(self, tty: bool) -> None:
-        self.tty = tty
-        self.encoding = "utf-8"
-
-    def isatty(self) -> bool:
-        return self.tty
-
-
-def _set_terminal_streams(
-    monkeypatch: pytest.MonkeyPatch, *, stdin_tty: bool, stdout_tty: bool
-) -> None:
-    monkeypatch.setattr(
-        cli_utils,
-        "sys",
-        SimpleNamespace(
-            stdin=_Stream(stdin_tty),
-            stdout=_Stream(stdout_tty),
-            stderr=_Stream(True),
-        ),
-    )
 
 
 def _rule_result() -> RuleCreationResult:
@@ -146,236 +117,6 @@ def test_rules_apply_runs_only_the_rules_engine(
     svc.orchestrator.categorize_pending.assert_not_called()
 
 
-# --- rules resolve (MB-124) -------------------------------------------------
-
-
-def _resolution(
-    conflict_id: str = "conf_aaaaaaaaaaaaaaaa",
-    resolution: str = "replace",
-    rule_id: str | None = "r2",
-) -> ConflictDecisionResult:
-    return ConflictDecisionResult(
-        conflict_id=conflict_id,
-        resolution=resolution,  # pyright: ignore[reportArgumentType]  # test literal
-        rule_id=rule_id,
-        superseded_rule_ids=["r1"] if resolution == "replace" else [],
-    )
-
-
-@pytest.mark.parametrize("output_args", [[], ["--output", "json"]])
-@patch("moneybin.services.categorization.CategorizationService")
-@patch("moneybin.cli.commands.transactions.categorize.rules.get_database")
-def test_rules_resolve_forwards_one_replace_decision(
-    mock_get_db: MagicMock, mock_svc_cls: MagicMock, output_args: list[str]
-) -> None:
-    mock_get_db.return_value.__enter__.return_value = MagicMock()
-    svc = mock_svc_cls.return_value
-    svc.conflicts.decide.return_value = [_resolution()]
-
-    result = runner.invoke(
-        app,
-        [
-            "rules",
-            "resolve",
-            "conf_aaaaaaaaaaaaaaaa",
-            "--replace",
-            "--yes",
-            *output_args,
-        ],
-    )
-
-    assert result.exit_code == 0, result.output
-    svc.conflicts.decide.assert_called_once_with(
-        [
-            ConflictDecision(
-                conflict_id="conf_aaaaaaaaaaaaaaaa",
-                resolution="replace",
-                priority=None,
-            )
-        ],
-        actor="cli",
-    )
-
-
-@patch("moneybin.services.categorization.CategorizationService")
-@patch("moneybin.cli.commands.transactions.categorize.rules.get_database")
-def test_rules_resolve_forwards_the_reprioritize_priority(
-    mock_get_db: MagicMock, mock_svc_cls: MagicMock
-) -> None:
-    mock_get_db.return_value.__enter__.return_value = MagicMock()
-    svc = mock_svc_cls.return_value
-    svc.conflicts.decide.return_value = [_resolution(resolution="reprioritize")]
-
-    result = runner.invoke(
-        app,
-        [
-            "rules",
-            "resolve",
-            "conf_aaaaaaaaaaaaaaaa",
-            "--reprioritize",
-            "10",
-            "--yes",
-        ],
-    )
-
-    assert result.exit_code == 0, result.output
-    svc.conflicts.decide.assert_called_once_with(
-        [
-            ConflictDecision(
-                conflict_id="conf_aaaaaaaaaaaaaaaa",
-                resolution="reprioritize",
-                priority=10,
-            )
-        ],
-        actor="cli",
-    )
-
-
-@patch("moneybin.services.categorization.CategorizationService")
-@patch("moneybin.cli.commands.transactions.categorize.rules.get_database")
-def test_rules_resolve_reads_a_batch_file(
-    mock_get_db: MagicMock, mock_svc_cls: MagicMock, tmp_path: Path
-) -> None:
-    mock_get_db.return_value.__enter__.return_value = MagicMock()
-    svc = mock_svc_cls.return_value
-    svc.conflicts.decide.return_value = [
-        _resolution(),
-        _resolution("conf_bbbbbbbbbbbbbbbb", "cancel", None),
-    ]
-    batch = tmp_path / "resolutions.json"
-    batch.write_text(
-        json.dumps([
-            {"conflict_id": "conf_aaaaaaaaaaaaaaaa", "resolution": "replace"},
-            {"conflict_id": "conf_bbbbbbbbbbbbbbbb", "resolution": "cancel"},
-        ])
-    )
-
-    result = runner.invoke(
-        app, ["rules", "resolve", "--from-file", str(batch), "--yes"]
-    )
-
-    assert result.exit_code == 0, result.output
-    svc.conflicts.decide.assert_called_once_with(
-        [
-            ConflictDecision(
-                conflict_id="conf_aaaaaaaaaaaaaaaa",
-                resolution="replace",
-                priority=None,
-            ),
-            ConflictDecision(
-                conflict_id="conf_bbbbbbbbbbbbbbbb",
-                resolution="cancel",
-                priority=None,
-            ),
-        ],
-        actor="cli",
-    )
-
-
-@patch("moneybin.services.categorization.CategorizationService")
-@patch("moneybin.cli.commands.transactions.categorize.rules.get_database")
-def test_rules_resolve_refuses_two_resolutions(
-    mock_get_db: MagicMock, mock_svc_cls: MagicMock
-) -> None:
-    mock_get_db.return_value.__enter__.return_value = MagicMock()
-
-    result = runner.invoke(
-        app,
-        ["rules", "resolve", "conf_aaaaaaaaaaaaaaaa", "--replace", "--cancel", "-y"],
-    )
-
-    assert result.exit_code == 2, result.output
-    mock_svc_cls.return_value.conflicts.decide.assert_not_called()
-
-
-@patch("moneybin.services.categorization.CategorizationService")
-@patch("moneybin.cli.commands.transactions.categorize.rules.get_database")
-def test_rules_resolve_refuses_no_resolution(
-    mock_get_db: MagicMock, mock_svc_cls: MagicMock
-) -> None:
-    mock_get_db.return_value.__enter__.return_value = MagicMock()
-
-    result = runner.invoke(app, ["rules", "resolve", "conf_aaaaaaaaaaaaaaaa", "-y"])
-
-    assert result.exit_code == 2, result.output
-    mock_svc_cls.return_value.conflicts.decide.assert_not_called()
-
-
-@patch("moneybin.services.categorization.CategorizationService")
-@patch("moneybin.cli.commands.transactions.categorize.rules.get_database")
-def test_rules_resolve_declined_confirmation_changes_nothing(
-    mock_get_db: MagicMock,
-    mock_svc_cls: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A human who says no must not have the batch applied anyway."""
-    mock_get_db.return_value.__enter__.return_value = MagicMock()
-    _set_terminal_streams(monkeypatch, stdin_tty=True, stdout_tty=True)
-
-    result = runner.invoke(
-        app, ["rules", "resolve", "conf_aaaaaaaaaaaaaaaa", "--replace"], input="n\n"
-    )
-
-    assert result.exit_code == 0, result.output
-    assert "Rule conflict resolution cancelled" in result.stdout
-    assert "No rule conflicts were changed" in result.stdout
-    mock_svc_cls.return_value.conflicts.decide.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    ("output_args", "stdin_tty", "stdout_tty"),
-    [([], False, True), ([], True, False), (["--output", "json"], True, True)],
-)
-@patch("moneybin.services.categorization.CategorizationService")
-@patch("moneybin.cli.commands.transactions.categorize.rules.get_database")
-def test_rules_resolve_refuses_piped_confirmation_without_yes(
-    mock_get_db: MagicMock,
-    mock_svc_cls: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-    output_args: list[str],
-    stdin_tty: bool,
-    stdout_tty: bool,
-) -> None:
-    """A redirected ``y`` cannot apply a rule-conflict decision."""
-    mock_get_db.return_value.__enter__.return_value = MagicMock()
-    _set_terminal_streams(monkeypatch, stdin_tty=stdin_tty, stdout_tty=stdout_tty)
-
-    result = runner.invoke(
-        app,
-        [
-            "rules",
-            "resolve",
-            "conf_aaaaaaaaaaaaaaaa",
-            "--replace",
-            *output_args,
-        ],
-        input="y\n",
-    )
-
-    assert result.exit_code == 2, result.output
-    if output_args:
-        body = json.loads(result.stdout)
-        assert body["error"]["code"] == error_codes.MUTATION_CONFIRMATION_REQUIRED
-        assert "Apply 1 rule-conflict" not in result.output
-    mock_svc_cls.return_value.conflicts.decide.assert_not_called()
-
-
-@patch("moneybin.services.categorization.CategorizationService")
-@patch("moneybin.cli.commands.transactions.categorize.rules.get_database")
-def test_rules_resolve_missing_batch_file_exits_two(
-    mock_get_db: MagicMock, mock_svc_cls: MagicMock, tmp_path: Path
-) -> None:
-    mock_get_db.return_value.__enter__.return_value = MagicMock()
-
-    result = runner.invoke(
-        app,
-        ["rules", "resolve", "--from-file", str(tmp_path / "absent.json"), "-y"],
-    )
-
-    assert result.exit_code == 2, result.output
-    mock_svc_cls.return_value.conflicts.decide.assert_not_called()
-
-
 @patch("moneybin.services.categorization.CategorizationService")
 @patch("moneybin.cli.commands.transactions.categorize.rules.get_database")
 def test_rules_create_that_wrote_nothing_fails_with_a_conflict(
@@ -412,45 +153,6 @@ def test_rules_create_that_wrote_nothing_fails_with_a_conflict(
     # The refusal names no rule, so the 👀 note is the only place the reader is
     # given the conflict id to resolve.
     assert "conf_aaaaaaaaaaaaaaaa" in result.stderr
-
-
-_CONFLICT_ROW: dict[str, object] = {
-    "conflict_id": "conf_aaaaaaaaaaaaaaaa",
-    "proposed_merchant_pattern": "PRIVATEMERCHANTPATTERN",
-    "proposed_match_type": "contains",
-    "existing_rule_id": "r1",
-    "existing_category": "Shopping",
-    "existing_subcategory": None,
-    "proposed_name": "Bait Shop Weekly",
-    "proposed_category": "Food & Drink",
-    "proposed_subcategory": None,
-    "proposed_priority": 100,
-}
-
-
-@patch("moneybin.services.categorization.CategorizationService")
-@patch("moneybin.cli.commands.transactions.categorize.rules.get_database")
-def test_list_conflicts_keeps_merchant_text_out_of_the_log(
-    mock_get_db: MagicMock,
-    mock_svc_cls: MagicMock,
-    caplog: pytest.LogCaptureFixture,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The log pipeline persists to disk and cannot mask a merchant pattern."""
-    monkeypatch.setenv("COLUMNS", "240")
-    mock_get_db.return_value.__enter__.return_value = MagicMock()
-    mock_svc_cls.return_value.conflicts.list_pending.return_value = [_CONFLICT_ROW]
-
-    with caplog.at_level(logging.DEBUG):
-        result = runner.invoke(app, ["rules", "list-conflicts", "--wide"])
-
-    assert result.exit_code == 0, result.output
-    logged = "\n".join(record.getMessage() for record in caplog.records)
-    assert "PRIVATEMERCHANTPATTERN" not in logged
-    assert "Bait Shop Weekly" not in logged
-    # The reader still gets the row — this is a routing fix, not a redaction.
-    assert "PRIVATEMERCHANTPATTERN" in result.stdout
-    assert "Bait Shop Weekly" in result.stdout
 
 
 @patch("moneybin.services.categorization.CategorizationService")
@@ -567,10 +269,10 @@ def test_rules_create_conflict_hint_is_three_runnable_commands(
 
     assert result.exit_code == 1, result.output
     assert "|" not in result.stderr
-    resolve_cmd = "moneybin transactions categorize rules resolve conf_aaaaaaaaaaaaaaaa"
-    assert f"› Decide it: {resolve_cmd} --replace" in result.stderr
-    assert f"› Or: {resolve_cmd} --reprioritize <N>" in result.stderr
-    assert f"› Or: {resolve_cmd} --cancel" in result.stderr
+    decide = "moneybin review decide --type rule-conflicts conf_aaaaaaaaaaaaaaaa"
+    assert f"› Decide it: {decide} replace" in result.stderr
+    assert f"› Or: {decide} reprioritize --priority <N>" in result.stderr
+    assert f"› Or: {decide} cancel" in result.stderr
 
 
 @patch("moneybin.services.categorization.CategorizationService")
@@ -816,102 +518,6 @@ def test_rules_create_omits_recategorized_row_without_reapply(
 
     assert result.exit_code == 0, result.output
     assert "Recategorized" not in result.stdout
-
-
-@patch("moneybin.services.categorization.CategorizationService")
-@patch("moneybin.cli.commands.transactions.categorize.rules.get_database")
-def test_rules_resolve_refuses_a_negative_priority(
-    mock_get_db: MagicMock, mock_svc_cls: MagicMock
-) -> None:
-    mock_get_db.return_value.__enter__.return_value = MagicMock()
-
-    result = runner.invoke(
-        app,
-        [
-            "rules",
-            "resolve",
-            "conf_aaaaaaaaaaaaaaaa",
-            "--reprioritize=-1",
-            "--yes",
-        ],
-    )
-
-    assert result.exit_code == 2, result.output
-    mock_svc_cls.return_value.conflicts.decide.assert_not_called()
-
-
-@patch("moneybin.services.categorization.CategorizationService")
-@patch("moneybin.cli.commands.transactions.categorize.rules.get_database")
-def test_rules_resolve_refuses_a_priority_above_the_ceiling(
-    mock_get_db: MagicMock, mock_svc_cls: MagicMock
-) -> None:
-    mock_get_db.return_value.__enter__.return_value = MagicMock()
-
-    result = runner.invoke(
-        app,
-        [
-            "rules",
-            "resolve",
-            "conf_aaaaaaaaaaaaaaaa",
-            "--reprioritize",
-            "10001",
-            "--yes",
-        ],
-    )
-
-    assert result.exit_code == 2, result.output
-    mock_svc_cls.return_value.conflicts.decide.assert_not_called()
-
-
-@patch("moneybin.services.categorization.CategorizationService")
-@patch("moneybin.cli.commands.transactions.categorize.rules.get_database")
-def test_rules_resolve_batch_file_refuses_an_out_of_range_priority(
-    mock_get_db: MagicMock, mock_svc_cls: MagicMock, tmp_path: Path
-) -> None:
-    mock_get_db.return_value.__enter__.return_value = MagicMock()
-    batch = tmp_path / "resolutions.json"
-    batch.write_text(
-        json.dumps([
-            {
-                "conflict_id": "conf_aaaaaaaaaaaaaaaa",
-                "resolution": "reprioritize",
-                "priority": 999999999,
-            }
-        ])
-    )
-
-    result = runner.invoke(
-        app, ["rules", "resolve", "--from-file", str(batch), "--yes"]
-    )
-
-    assert result.exit_code == 2, result.output
-    mock_svc_cls.return_value.conflicts.decide.assert_not_called()
-
-
-@patch("moneybin.services.categorization.CategorizationService")
-@patch("moneybin.cli.commands.transactions.categorize.rules.get_database")
-def test_rules_resolve_batch_file_refuses_a_boolean_priority(
-    mock_get_db: MagicMock, mock_svc_cls: MagicMock, tmp_path: Path
-) -> None:
-    """`isinstance(True, int)` is True — a bare int check lets a bool through."""
-    mock_get_db.return_value.__enter__.return_value = MagicMock()
-    batch = tmp_path / "resolutions.json"
-    batch.write_text(
-        json.dumps([
-            {
-                "conflict_id": "conf_aaaaaaaaaaaaaaaa",
-                "resolution": "reprioritize",
-                "priority": True,
-            }
-        ])
-    )
-
-    result = runner.invoke(
-        app, ["rules", "resolve", "--from-file", str(batch), "--yes"]
-    )
-
-    assert result.exit_code == 2, result.output
-    mock_svc_cls.return_value.conflicts.decide.assert_not_called()
 
 
 @patch("moneybin.services.categorization.CategorizationService")

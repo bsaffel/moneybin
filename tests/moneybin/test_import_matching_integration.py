@@ -185,7 +185,7 @@ class TestRefreshCategorizationProposalSummary:
 
         text = "\n".join(r.message for r in caplog.records)
         assert "4 new auto-rule proposals" in text
-        assert "auto review" in text
+        assert "review list --type auto-rules" in text
         mock_auto_cls.return_value.stats.assert_called_once()
 
     @patch("moneybin.services.auto_rule_service.AutoRuleService")
@@ -234,5 +234,5 @@ class TestRefreshCategorizationProposalSummary:
 
         text = "\n".join(r.message for r in caplog.records)
         assert "auto-rule proposals" not in text
-        assert "auto review" not in text
+        assert "review list" not in text
         mock_auto_cls.return_value.stats.assert_called_once()

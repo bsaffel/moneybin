@@ -331,7 +331,7 @@ def test_review_candidates_do_not_turn_successful_sync_into_partial(
     assert result.exit_code == 0, result.output
     assert "Sync complete" in result.stdout
     assert "3 securities awaiting identity review" in result.stdout
-    assert "moneybin investments securities links pending" in result.stdout
+    assert "moneybin review list --type security-links" in result.stdout
 
 
 @pytest.mark.unit

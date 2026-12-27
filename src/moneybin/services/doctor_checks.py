@@ -586,7 +586,7 @@ INVESTMENT_ROW_CHECKS: tuple[RowCheck, ...] = (
             "bootstrap, or a snapshot that arrived before its "
             "transactions); cross-check against your broker statement "
             "and resolve any pending securities via "
-            "`moneybin investments securities links pending`"
+            "`moneybin review list --type security-links`"
         ),
         names_accounts=True,
     ),

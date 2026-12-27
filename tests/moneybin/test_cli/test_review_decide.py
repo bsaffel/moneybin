@@ -6,8 +6,9 @@ import json
 import shlex
 from collections.abc import Callable, Generator
 from contextlib import nullcontext
+from dataclasses import replace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from typer.testing import CliRunner, Result
@@ -31,6 +32,7 @@ from moneybin.repositories.category_source_map_repo import CategorySourceMapRepo
 from moneybin.repositories.securities_repo import SecuritiesRepo
 from moneybin.repositories.security_link_decisions_repo import SecurityLinkDecisionsRepo
 from moneybin.services.account_links_service import AccountLinksService
+from moneybin.services.account_service import AccountService
 from moneybin.services.auto_rule_service import AutoRuleService
 from moneybin.services.categorization import (
     CategorizationRuleInput,
@@ -324,6 +326,26 @@ def test_a_merge_without_confirmation_writes_nothing(review_db: Database) -> Non
     assert error["code"] == error_codes.MUTATION_CONFIRMATION_REQUIRED
     assert "--yes" in error["hint"]
     assert "Everyday" in result.stderr
+    assert _json("list", "--type", "account-links")["summary"]["total_count"] == 1
+
+
+def test_a_merge_that_changed_while_asking_writes_nothing(
+    review_db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    *answer, _yes = _account_link(review_db)
+    policy = replace(review.get_terminal_policy(), interactive=True)
+
+    def rename_then_agree(*_args: object, **_kwargs: object) -> bool:
+        AccountService(review_db).settings_update(
+            "acct_a", account_name="Renamed meanwhile", actor="test"
+        )
+        return True
+
+    monkeypatch.setattr(review, "get_terminal_policy", MagicMock(return_value=policy))
+    monkeypatch.setattr(interactive_review.typer, "confirm", rename_then_agree)
+    result = _run("decide", *answer, "--type", "account-links")
+    assert result.exit_code == 1, result.output
+    assert "This merge changed while the confirmation was open" in result.stderr
     assert _json("list", "--type", "account-links")["summary"]["total_count"] == 1
 
 

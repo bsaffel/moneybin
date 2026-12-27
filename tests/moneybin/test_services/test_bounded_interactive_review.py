@@ -299,7 +299,7 @@ def test_match_revalidates_source_after_acquiring_writable_connection(
 ) -> None:
     from moneybin.cli.commands.interactive_review import apply_decision
     from moneybin.cli.utils import get_terminal_policy
-    from moneybin.services.matching_service import MatchDecisionOutcome, MatchingService
+    from moneybin.services.review_decisions_service import ReviewDecisionsService
 
     create_core_tables(db)
     db.execute("CREATE SCHEMA IF NOT EXISTS prep")
@@ -329,9 +329,7 @@ def test_match_revalidates_source_after_acquiring_writable_connection(
     monkeypatch.setattr(
         "moneybin.cli.commands.interactive_review.get_database", open_database
     )
-    with patch.object(
-        MatchingService, "set_status", return_value=MatchDecisionOutcome("accepted", 0)
-    ) as mutation:
+    with patch.object(ReviewDecisionsService, "apply_ordinary") as mutation:
         item = load_items("matches", 1)[0]
         assert apply_decision(item, "accept", get_terminal_policy()) is False
         assert writable_opened

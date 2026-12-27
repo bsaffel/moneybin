@@ -2510,7 +2510,7 @@ async def test_identity_mixed_batch_refusal_names_the_decisions_left_to_resubmit
 
     assert mixed.error is not None
     assert mixed.error.hint is not None
-    assert "moneybin accounts links set" in mixed.error.hint
+    assert "moneybin review decide" in mixed.error.hint
     assert "merchant_link" in mixed.error.hint
     # An account-only batch has nothing left over, so it must not grow the
     # sentence -- the note is about the remainder, not decoration.
@@ -2523,7 +2523,7 @@ async def test_identity_mixed_batch_refusal_names_the_decisions_left_to_resubmit
 
 
 async def test_identity_refusal_counts_a_second_merge_the_cli_will_not_reach() -> None:
-    """`accounts links set` decides one link, so a second merge stays pending.
+    """`review decide` merges one link, so a second merge stays pending.
 
     Both decisions are `account_link`, so a remainder derived from the batch's
     deduplicated kinds collapses them into the one excluded entry and reports

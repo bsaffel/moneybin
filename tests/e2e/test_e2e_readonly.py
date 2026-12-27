@@ -16,6 +16,7 @@ from typer.testing import CliRunner
 
 from moneybin import error_codes
 from moneybin.cli.main import app
+from moneybin.services.review_queues import REVIEW_QUEUES
 from moneybin.tables import FCT_TRANSACTION_PROVENANCE
 from tests.e2e.conftest import FIXTURES_DIR, run_cli
 
@@ -407,12 +408,6 @@ class TestDBReadOnlyCommands:
         result = run_cli("transactions", "categorize", "rules", "list", env=e2e_profile)
         result.assert_success()
 
-    def test_categorize_rules_list_conflicts(self, e2e_profile: dict[str, str]) -> None:
-        result = run_cli(
-            "transactions", "categorize", "rules", "list-conflicts", env=e2e_profile
-        )
-        result.assert_success()
-
     # ── privacy (read paths) ─────────────────────────────────────────────
 
     def test_privacy_status(self, e2e_profile: dict[str, str]) -> None:
@@ -422,12 +417,6 @@ class TestDBReadOnlyCommands:
 
     def test_privacy_log(self, e2e_profile: dict[str, str]) -> None:
         result = run_cli("privacy", "log", env=e2e_profile)
-        result.assert_success()
-
-    # ── matches ─────────────────────────────────────────────────────────
-
-    def test_matches_history(self, e2e_profile: dict[str, str]) -> None:
-        result = run_cli("transactions", "matches", "history", env=e2e_profile)
         result.assert_success()
 
     # ── system ──────────────────────────────────────────────────────────
@@ -554,14 +543,19 @@ class TestDBReadOnlyCommands:
         assert suggestions == payload.pop("auto_rules_pending")
         assert total == sum(payload.values())
 
-    def test_review_type_account_names(self, e2e_profile: dict[str, str]) -> None:
-        """`moneybin review --type account-names` reads the queue it counts."""
-        result = run_cli(
-            "review", "--type", "account-names", "--output", "json", env=e2e_profile
-        )
-        result.assert_success()
-        payload = json.loads(result.stdout)["data"]
-        assert payload["account_names_pending"] == len(payload["accounts"])
+    @pytest.mark.parametrize("type_", sorted(queue.cli_type for queue in REVIEW_QUEUES))
+    def test_review_list(self, e2e_profile: dict[str, str], type_: str) -> None:
+        """Every queue lists its waiting items and its past ones on a fresh profile."""
+        for extra in ([], ["--history"]):
+            result = run_cli(
+                *("review", "list", "--type", type_, *extra, "--output", "json"),
+                env=e2e_profile,
+            )
+            result.assert_success()
+            assert json.loads(result.stdout)["data"]["rows"] == []
+            run_cli(
+                *("review", "list", "--type", type_, *extra), env=e2e_profile
+            ).assert_success()
 
     def test_review_type_account_links_status(
         self, e2e_profile: dict[str, str]
@@ -573,106 +567,6 @@ class TestDBReadOnlyCommands:
         result.assert_success()
         out = result.stdout.lower()
         assert "account" in out or "link" in out or "decision" in out
-
-    # ── accounts links (read-only) ───────────────────────────────────────
-
-    def test_accounts_links_pending(self, e2e_profile: dict[str, str]) -> None:
-        """`moneybin accounts links pending` exits 0 on an empty queue."""
-        result = run_cli("accounts", "links", "pending", env=e2e_profile)
-        result.assert_success()
-
-    def test_accounts_links_pending_json(self, e2e_profile: dict[str, str]) -> None:
-        """`moneybin accounts links pending --output json` returns an envelope with groups[] and n_pending."""
-        import json
-
-        result = run_cli(
-            "accounts", "links", "pending", "--output", "json", env=e2e_profile
-        )
-        result.assert_success()
-        envelope = json.loads(result.stdout)
-        assert "data" in envelope
-        assert "groups" in envelope["data"]
-        assert isinstance(envelope["data"]["groups"], list)
-        assert "n_pending" in envelope["data"]
-
-    def test_accounts_links_history(self, e2e_profile: dict[str, str]) -> None:
-        """`moneybin accounts links history` exits 0 on a fresh profile."""
-        result = run_cli("accounts", "links", "history", env=e2e_profile)
-        result.assert_success()
-
-    def test_accounts_links_history_json(self, e2e_profile: dict[str, str]) -> None:
-        """`moneybin accounts links history --output json` returns an envelope with decisions[]."""
-        import json
-
-        result = run_cli(
-            "accounts", "links", "history", "--output", "json", env=e2e_profile
-        )
-        result.assert_success()
-        envelope = json.loads(result.stdout)
-        assert "data" in envelope
-        assert "decisions" in envelope["data"]
-        assert isinstance(envelope["data"]["decisions"], list)
-
-    # ── merchants links (read-only) ──────────────────────────────────────
-
-    def test_merchants_links_pending(self, e2e_profile: dict[str, str]) -> None:
-        """`moneybin merchants links pending` exits 0 on an empty queue."""
-        result = run_cli("merchants", "links", "pending", env=e2e_profile)
-        result.assert_success()
-
-    def test_merchants_links_pending_json(self, e2e_profile: dict[str, str]) -> None:
-        """`moneybin merchants links pending --output json` returns an envelope with groups[] and n_pending."""
-        import json
-
-        result = run_cli(
-            "merchants", "links", "pending", "--output", "json", env=e2e_profile
-        )
-        result.assert_success()
-        envelope = json.loads(result.stdout)
-        assert "data" in envelope
-        assert "groups" in envelope["data"]
-        assert isinstance(envelope["data"]["groups"], list)
-        assert "n_pending" in envelope["data"]
-
-    def test_merchants_links_history(self, e2e_profile: dict[str, str]) -> None:
-        """`moneybin merchants links history` exits 0 on a fresh profile."""
-        result = run_cli("merchants", "links", "history", env=e2e_profile)
-        result.assert_success()
-
-    def test_merchants_links_history_json(self, e2e_profile: dict[str, str]) -> None:
-        """`moneybin merchants links history --output json` returns an envelope with decisions[]."""
-        import json
-
-        result = run_cli(
-            "merchants", "links", "history", "--output", "json", env=e2e_profile
-        )
-        result.assert_success()
-        envelope = json.loads(result.stdout)
-        assert "data" in envelope
-        assert "decisions" in envelope["data"]
-        assert isinstance(envelope["data"]["decisions"], list)
-
-    # ── categories mappings (read-only) ──────────────────────────────────
-
-    def test_categories_mappings_pending(self, e2e_profile: dict[str, str]) -> None:
-        """`moneybin categories mappings pending` exits 0 on a fresh profile."""
-        result = run_cli("categories", "mappings", "pending", env=e2e_profile)
-        result.assert_success()
-
-    def test_categories_mappings_pending_json(
-        self, e2e_profile: dict[str, str]
-    ) -> None:
-        """`moneybin categories mappings pending --output json` returns an envelope with terms[]."""
-        import json
-
-        result = run_cli(
-            "categories", "mappings", "pending", "--output", "json", env=e2e_profile
-        )
-        result.assert_success()
-        envelope = json.loads(result.stdout)
-        assert "data" in envelope
-        assert "terms" in envelope["data"]
-        assert isinstance(envelope["data"]["terms"], list)
 
     # ── investments prices (read-only) ─────────────────────────────────────
 
@@ -755,69 +649,6 @@ class TestDBReadOnlyCommands:
         result = run_cli("fx", "rate", "US", "EUR", "2026-03-13", env=e2e_profile)
         assert result.exit_code == 1
         assert "Traceback (most recent call last)" not in result.stderr
-
-    # ── investments securities links (read-only) ───────────────────────────
-
-    def test_investments_securities_links_pending(
-        self, e2e_profile: dict[str, str]
-    ) -> None:
-        """`moneybin investments securities links pending` exits 0 on an empty queue."""
-        result = run_cli(
-            "investments", "securities", "links", "pending", env=e2e_profile
-        )
-        result.assert_success()
-
-    def test_investments_securities_links_pending_json(
-        self, e2e_profile: dict[str, str]
-    ) -> None:
-        """`moneybin investments securities links pending --output json` returns an envelope with groups[] and n_pending."""
-        import json
-
-        result = run_cli(
-            "investments",
-            "securities",
-            "links",
-            "pending",
-            "--output",
-            "json",
-            env=e2e_profile,
-        )
-        result.assert_success()
-        envelope = json.loads(result.stdout)
-        assert "data" in envelope
-        assert "groups" in envelope["data"]
-        assert isinstance(envelope["data"]["groups"], list)
-        assert "n_pending" in envelope["data"]
-
-    def test_investments_securities_links_history(
-        self, e2e_profile: dict[str, str]
-    ) -> None:
-        """`moneybin investments securities links history` exits 0 on a fresh profile."""
-        result = run_cli(
-            "investments", "securities", "links", "history", env=e2e_profile
-        )
-        result.assert_success()
-
-    def test_investments_securities_links_history_json(
-        self, e2e_profile: dict[str, str]
-    ) -> None:
-        """`moneybin investments securities links history --output json` returns an envelope with decisions[]."""
-        import json
-
-        result = run_cli(
-            "investments",
-            "securities",
-            "links",
-            "history",
-            "--output",
-            "json",
-            env=e2e_profile,
-        )
-        result.assert_success()
-        envelope = json.loads(result.stdout)
-        assert "data" in envelope
-        assert "decisions" in envelope["data"]
-        assert isinstance(envelope["data"]["decisions"], list)
 
     # ── stats ───────────────────────────────────────────────────────────
 
