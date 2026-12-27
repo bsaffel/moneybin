@@ -76,6 +76,7 @@ from moneybin.extractors.pdf.fingerprint import compute_fingerprint, match_forma
 from moneybin.extractors.pdf.ir import PdfDocument
 from moneybin.extractors.pdf.metadata import (
     DEFAULT_ANCHORS,
+    SignConvention,
     StatementMetadata,
     capture_metadata,
 )
@@ -226,6 +227,9 @@ class RouteDecision:
     rows_read: int = 0
     # The (page, line) of each row on a decision that loads.
     placed_at: tuple[tuple[int, int], ...] = ()
+    # The anchors ``metadata`` was captured with, to re-read it under another
+    # sign convention. None means the default anchors.
+    metadata_anchors: dict[str, list[str]] | None = None
 
     @property
     def unplaced_summary(self) -> str | None:
@@ -371,6 +375,27 @@ def amount_shape_matches_sign_convention(
     return any(
         f.cast in ("decimal", "int") and _canonical_key(f) in ("debit", "credit")
         for f in fields
+    )
+
+
+def metadata_under_sign(
+    decision: RouteDecision, doc: PdfDocument, sign_convention: SignConvention
+) -> StatementMetadata:
+    """Re-read the balances of a loading statement under an overriding sign.
+
+    CR and DR swap meaning with the convention. Balances that then stop adding
+    up with the rows have no knowable sign, so both come back None.
+    """
+    reread = capture_metadata(
+        "\n".join(doc.text_lines),
+        anchors=decision.metadata_anchors,
+        sign_convention=sign_convention,
+    )
+    known = reconcile(decision.rows, reread, sign_convention).passed
+    return replace(
+        decision.metadata,
+        opening_balance=reread.opening_balance if known else None,
+        closing_balance=reread.closing_balance if known else None,
     )
 
 
@@ -1121,6 +1146,7 @@ def _run_recipe_pipeline(
             fp=fp,
             card_markers=card_markers,
             placed_at=extracted.placed_at,
+            metadata_anchors=anchors_dict,
         )
 
     # Reconciliation failed.
