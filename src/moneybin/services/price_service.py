@@ -45,6 +45,12 @@ from moneybin.metrics.registry import (
     PRICE_ROWS_WRITTEN_TOTAL,
 )
 from moneybin.price_sources import price_source, source_for_security_type
+from moneybin.privacy.payloads.investments import (
+    InvestmentFailedSourceEntry,
+    InvestmentPriceRow,
+    InvestmentPricesPayload,
+    InvestmentUnpricedEntry,
+)
 from moneybin.repositories.security_link_decisions_repo import (
     SecurityLinkDecisionsRepo,
 )
@@ -193,41 +199,6 @@ class HeldSecurity:
 
 
 @dataclass(frozen=True, slots=True)
-class PriceRow:
-    """One resolved price from core.fct_security_prices."""
-
-    price_date: date
-    quote_currency: str
-    close: Decimal
-    source_type: str
-    price_basis: str
-
-
-@dataclass(frozen=True, slots=True)
-class PricesResult:
-    """The resolved series for one security, newest first."""
-
-    security_id: str
-    rows: tuple[PriceRow, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class UnpricedSecurity:
-    """A held security no observation was stored for, and why."""
-
-    security_id: str
-    reason: str
-
-
-@dataclass(frozen=True, slots=True)
-class FailedSource:
-    """One price source that failed as a whole, and the message to act on."""
-
-    source_type: str
-    message: str
-
-
-@dataclass(frozen=True, slots=True)
 class PullResult:
     """What one refresh did. Partial success is the normal outcome."""
 
@@ -235,8 +206,8 @@ class PullResult:
     observations: int
     securities_priced: int
     queued_for_review: int
-    unpriced: tuple[UnpricedSecurity, ...]
-    failed_sources: tuple[FailedSource, ...] = ()
+    unpriced: tuple[InvestmentUnpricedEntry, ...]
+    failed_sources: tuple[InvestmentFailedSourceEntry, ...] = ()
 
 
 class _PriceAdapter(Protocol):
@@ -396,7 +367,7 @@ class PriceService:
             )
         start = since or end - timedelta(days=_DEFAULT_LOOKBACK_DAYS)
         held = self.held_securities(security_ids)
-        unpriced: list[UnpricedSecurity] = []
+        unpriced: list[InvestmentUnpricedEntry] = []
         queued = 0
         by_source: dict[str, list[tuple[HeldSecurity, str]]] = {}
         # Sources whose key derivation hit a whole-batch condition, keyed to the
@@ -407,7 +378,7 @@ class PriceService:
             source_type, adapter = self._route(security)
             if adapter is None:
                 unpriced.append(
-                    UnpricedSecurity(security.security_id, "no_price_source")
+                    InvestmentUnpricedEntry(security.security_id, "no_price_source")
                 )
                 PRICE_REFRESH_SECURITIES_TOTAL.labels(
                     source_type=source_type, outcome="skipped"
@@ -418,7 +389,7 @@ class PriceService:
                 # error and spends another request — and on a rate limit, deepens
                 # the very limit that caused it.
                 unpriced.append(
-                    UnpricedSecurity(security.security_id, "price_feed_error")
+                    InvestmentUnpricedEntry(security.security_id, "price_feed_error")
                 )
                 PRICE_REFRESH_SECURITIES_TOTAL.labels(
                     source_type=source_type, outcome="failed"
@@ -441,7 +412,7 @@ class PriceService:
                 )
                 derivation_failures[source_type] = str(exc)
                 unpriced.append(
-                    UnpricedSecurity(security.security_id, "price_feed_error")
+                    InvestmentUnpricedEntry(security.security_id, "price_feed_error")
                 )
                 PRICE_REFRESH_SECURITIES_TOTAL.labels(
                     source_type=source_type, outcome="failed"
@@ -455,11 +426,13 @@ class PriceService:
                     if self._queue_review(security, source_type, derivation):
                         queued += 1
                     unpriced.append(
-                        UnpricedSecurity(security.security_id, "queued_for_review")
+                        InvestmentUnpricedEntry(
+                            security.security_id, "queued_for_review"
+                        )
                     )
                 else:
                     unpriced.append(
-                        UnpricedSecurity(
+                        InvestmentUnpricedEntry(
                             security.security_id,
                             derivation.unpriced_reason or "no_feed_key",
                         )
@@ -472,7 +445,7 @@ class PriceService:
 
         observations: list[PriceObservation] = []
         priced_keys: set[tuple[str, str]] = set()
-        failed_sources: list[FailedSource] = []
+        failed_sources: list[InvestmentFailedSourceEntry] = []
         for source_type, entries in by_source.items():
             adapter = self._adapter_for(source_type)
             if adapter is None:  # pragma: no cover — routed above
@@ -500,10 +473,12 @@ class PriceService:
                     f"{source_type} price fetch failed for {len(refs)} "
                     f"securities ({type(exc).__name__}) — other sources continue"
                 )
-                failed_sources.append(FailedSource(source_type, str(exc)))
+                failed_sources.append(
+                    InvestmentFailedSourceEntry(source_type, str(exc))
+                )
                 for sec, _key in entries:
                     unpriced.append(
-                        UnpricedSecurity(sec.security_id, "price_feed_error")
+                        InvestmentUnpricedEntry(sec.security_id, "price_feed_error")
                     )
                     PRICE_REFRESH_SECURITIES_TOTAL.labels(
                         source_type=source_type, outcome="failed"
@@ -538,9 +513,13 @@ class PriceService:
             for sec, key in entries:
                 priced = (source_type, key) in priced_keys
                 if key in failed:
-                    unpriced.append(UnpricedSecurity(sec.security_id, failed[key]))
+                    unpriced.append(
+                        InvestmentUnpricedEntry(sec.security_id, failed[key])
+                    )
                 elif key in unstorable and not priced:
-                    unpriced.append(UnpricedSecurity(sec.security_id, unstorable[key]))
+                    unpriced.append(
+                        InvestmentUnpricedEntry(sec.security_id, unstorable[key])
+                    )
                 # Exhaustive and disjoint over the fetched set: a security the
                 # adapter answered for neither way returned no data without
                 # calling it an error, which is a skip, not a failure.
@@ -559,7 +538,7 @@ class PriceService:
         # preferring the fetch message already collected: contained failures are
         # only useful if the remedy still reaches the user.
         failed_sources.extend(
-            FailedSource(source_type, message)
+            InvestmentFailedSourceEntry(source_type, message)
             for source_type, message in derivation_failures.items()
             if all(failed.source_type != source_type for failed in failed_sources)
         )
@@ -815,7 +794,7 @@ class PriceService:
         *,
         since: date | None = None,
         source_type: str | None = None,
-    ) -> PricesResult:
+    ) -> InvestmentPricesPayload:
         """The resolved series for one security, newest first.
 
         Reads ``core.fct_security_prices`` rather than ``raw``: the question a user
@@ -842,11 +821,11 @@ class PriceService:
             logger.warning(
                 "core.fct_security_prices is absent — run 'moneybin refresh'"
             )
-            return PricesResult(security_id=security_id, rows=())
-        return PricesResult(
+            return InvestmentPricesPayload(security_id=security_id, rows=[])
+        return InvestmentPricesPayload(
             security_id=security_id,
-            rows=tuple(
-                PriceRow(
+            rows=[
+                InvestmentPriceRow(
                     price_date=row[0],
                     quote_currency=str(row[1]),
                     close=row[2],
@@ -854,7 +833,7 @@ class PriceService:
                     price_basis=str(row[4]),
                 )
                 for row in rows
-            ),
+            ],
         )
 
     # --------------------------- key derivation ---------------------------

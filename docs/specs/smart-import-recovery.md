@@ -108,7 +108,14 @@ unexplained lines separately, and why the sign confirmation stays.
 
 8. **Ask once per layout.** When several files in one run share a layout
    fingerprint and the same question, MoneyBin asks once and states how many
-   files the answer covers.
+   files are waiting on it, on the CLI, in MCP results and in the pending
+   sidecar. Only PDF sign-convention questions group; account, AI-assistance
+   and bridge questions stay per file. Files share a question when the layout,
+   the proposed convention and the prior convention all match. The layout is
+   named by `layout_key`, a hash of the fingerprint. A layout that
+   requirement 11 will not save has no key and is never grouped. The answer
+   loads the file it names; retrying the others is requirement 9. A sign
+   question names the direction to choose and is never offered as `--accept`.
 9. **Finish the rest.** After a layout is confirmed, MoneyBin retries the files
    in `pending/` that were waiting on that question and share its fingerprint.
    Each still runs every check in requirement 5. A file that raises a different
@@ -117,9 +124,14 @@ unexplained lines separately, and why the sign confirmation stays.
 10. **Show representative rows.** A sign preview contains positive and negative
     rows when both exist, includes a payment row when one is recognized, and
     gives the count of each.
-11. **Do not save a layout that could match another issuer.** A fingerprint with
-    an unknown issuer and no transaction headers is not saved. The file can still
-    load.
+11. **Do not save a layout that could match another issuer.** A fingerprint
+    with an unknown issuer and no printed transaction headers is not saved.
+    Printed means the fingerprint's headers appear as written in the document,
+    so headers MoneyBin synthesizes under different names (for example, from a
+    wrapped header) do not count. The file can still load, with no format
+    name. A format saved for such a layout before this rule still replays, but
+    first contact never overwrites it, even with a corrected bridge recipe,
+    because the failing statement may belong to another issuer.
 
 ### Diagnosis
 

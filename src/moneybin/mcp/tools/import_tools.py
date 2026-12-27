@@ -31,7 +31,7 @@ from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 from moneybin import error_codes
 
 if TYPE_CHECKING:
-    from collections.abc import Container, Sequence
+    from collections.abc import Container, Mapping, Sequence
 
     from moneybin.repositories.import_log_repo import ImportOutcome
     from moneybin.services.import_confirmation import (
@@ -138,6 +138,8 @@ from moneybin.protocol.pagination import (
 )
 from moneybin.services.import_confirmation import (
     SignConventionType,
+    files_waiting_sentence,
+    group_sign_questions,
     sign_convention_effect,
 )
 from moneybin.services.import_request import ImportRequest, ProposalBindings
@@ -391,6 +393,13 @@ def _sign_confirm_actions(
         f"If it is NOT a credit card: moneybin import files {quoted} "
         "--sign negative_is_expense (records amounts exactly as printed).",
     ]
+
+
+def _repeated_sign_questions(
+    payloads: Sequence[Mapping[str, object] | None],
+) -> set[int]:
+    """Indexes asking a sign question an earlier file already asks."""
+    return {index for group in group_sign_questions(payloads) for index in group[1:]}
 
 
 def _batch_file_identity(path: Path) -> tuple[int, int] | Path:
@@ -714,7 +723,11 @@ def _import_batch(
     # tier-gated logic in _confirmation_actions; inlined here so we don't
     # need to reconstruct a ConfirmationRequired from the payload dict.
     pending_files = [r for r in batch.per_file if r.status == "confirmation_required"]
-    for pending in pending_files:
+    # One sign question gets one block, whichever file stands for it.
+    repeats = _repeated_sign_questions([r.confirmation_payload for r in pending_files])
+    for index, pending in enumerate(pending_files):
+        if index in repeats:
+            continue
         payload = pending.confirmation_payload or {}
         raw_err = payload.get("error_message")
         err_msg = raw_err if isinstance(raw_err, str) else ""
@@ -727,10 +740,11 @@ def _import_batch(
             channel = payload.get("channel")
             proposed_sign = payload.get("sign_convention")
             prior_sign = payload.get("sign_prior_convention")
+            question = files_waiting_sentence(payload.get("files_waiting"))
             actions.extend(
                 _sign_confirm_actions(
                     pending.path,
-                    err_msg,
+                    f"{question} {err_msg}".strip(),
                     channel=channel if isinstance(channel, str) else "tabular",
                     proposed_sign=proposed_sign
                     if isinstance(proposed_sign, str)
@@ -1966,6 +1980,9 @@ def _sign_confirmation_message(
             "become negative expenses and negative payments become credits.\n\n"
         )
         question = "Approve this sign inversion?"
+    # First contact with a layout MoneyBin cannot save must not promise a save.
+    if payload.get("channel") == "pdf" and not prior and not payload.get("layout_key"):
+        save_format = False
     retention = (
         "MoneyBin will try to save this format. Future files recognized as "
         "the same layout can reuse the convention without asking again."
@@ -2969,8 +2986,12 @@ async def import_files(
     )
     actions = [*disclosure_actions, *response.actions]
     pending_accounts: dict[str, dict[str, str]] = {}
-    for row in response.data.files:
-        if row.status == "confirmation_required":
+    repeats = _repeated_sign_questions([
+        cast("Mapping[str, object] | None", row.confirmation_payload)
+        for row in response.data.files
+    ])
+    for index, row in enumerate(response.data.files):
+        if row.status == "confirmation_required" and index not in repeats:
             payload = row.confirmation_payload or {}
             if payload.get("ai_assistance"):
                 # The consent request's own actions already name the next call.

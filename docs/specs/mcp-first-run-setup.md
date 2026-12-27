@@ -16,7 +16,11 @@ installed MoneyBin that has **no profile configured**, the server must come up
 cleanly and guide the user through one-question setup — never corrupt the
 JSON-RPC stream, never require a manual terminal step before the surface works.
 
-On clients that support elicitation, the agent asks the user for a profile
+When the launcher already asked for a name, MoneyBin uses it. The Claude Desktop
+bundle does this on its install screen, because Claude Desktop launched the
+bundle on a Mac without offering the elicitation prompt (observed 2026-12-26).
+
+Otherwise, on clients that support elicitation, the agent asks the user for a profile
 name, MoneyBin creates the profile, and the original tool call proceeds — no
 restart. On clients that don't, the server returns one clear, structured
 "run this command, then reconnect" message instead of failing.
@@ -52,8 +56,7 @@ Related code: `src/moneybin/cli/commands/mcp.py` (`serve`),
 ## Key enabling facts (verified against installed deps)
 
 - **FastMCP 3.3.1 / mcp 1.27.1.** `ctx.elicit(message, response_type=...)`
-  is available (FastMCP since 2.10.0). Claude Desktop renders the dialog with
-  no client-side config.
+  is available (FastMCP since 2.10.0). Support depends on the client.
 - **Clean capability detection.** `session.check_client_capability(
   ClientCapabilities(elicitation=ElicitationCapability()))` returns `bool`
   (`mcp/server/session.py:120`). The fallback is deterministic — no
@@ -76,16 +79,23 @@ Related code: `src/moneybin/cli/commands/mcp.py` (`serve`),
    profile. The interactive wizard is never reachable from the MCP path.
 2. When no profile is configured, tools are still registered so the surface is
    visible and the first call can drive setup.
-3. On the first tool call with no profile, on an **elicitation-capable**
-   client: elicit a profile name, create the profile + encrypted DB, set it
+3. On the first tool call with no profile, when `MONEYBIN_FIRST_PROFILE` holds a
+   usable name: create that profile, or adopt it if it exists, set it active and
+   proceed with the original call. An active profile always wins, so the variable
+   is ignored once one exists. Without a usable name, on an
+   **elicitation-capable** client: elicit a profile name, create the profile + encrypted DB, set it
    active in `config.yaml` and in-process, then proceed with the original
    call. No restart.
 4. On a client that does **not** support elicitation (or when the user
    declines/cancels): return the standard MoneyBin response envelope with
    `error.hint` telling the user to run `moneybin profile create <name>` and
-   reconnect. Do not execute the original call.
+   reconnect. When `MONEYBIN_FIRST_PROFILE` is set, even blank, the hint names
+   the app's MoneyBin settings instead, because a bundle user has no `moneybin`
+   command. `error.details` carries `version`, `revision` and `data_directory`
+   (home shown as `~`), since no other tool can report them in this state. Do not
+   execute the original call.
 5. No secret material crosses the LLM context: only the profile **name** is
-   elicited. The encryption key is generated server-side into the keychain by
+   elicited, or passed by the launcher. The encryption key is generated server-side into the keychain by
    `ProfileService.create` and never appears in any tool argument or response.
 6. No new `profile_*` MCP tool is registered. First-run is startup/middleware
    behavior, so the `profile_*`-is-CLI-only rule (`.claude/rules/mcp.md`)

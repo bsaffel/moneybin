@@ -41,6 +41,11 @@ def serialize_fingerprint(fp: dict[str, Any]) -> str:
     return json.dumps(fp, sort_keys=True)
 
 
+def layout_key(fp: dict[str, Any]) -> str:
+    """Content hash naming a statement layout, with no issuer or header text."""
+    return hashlib.sha256(serialize_fingerprint(fp).encode()).hexdigest()[:16]
+
+
 if TYPE_CHECKING:
     from moneybin.repositories.pdf_formats_repo import PdfFormat, PdfFormatsRepo
 
@@ -154,6 +159,14 @@ def compute_fingerprint(doc: PdfDocument) -> dict[str, Any]:
         "headers": _unique_table_headers(doc),
         "page_bucket": _page_bucket(page_count),
     }
+
+
+def is_saveable_layout(doc: PdfDocument, fp: dict[str, Any]) -> bool:
+    """False when *fp* could match another issuer's layout, so it is not saved."""
+    from moneybin.extractors.pdf.auto_derive import prints_transaction_headers
+
+    # Not fp["headers"]: that can hold another table's or synthesized headers.
+    return fp["issuer"] != "unknown" or prints_transaction_headers(doc)
 
 
 def match_format(fp: dict[str, Any], repo: PdfFormatsRepo) -> PdfFormat | None:

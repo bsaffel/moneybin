@@ -1,4 +1,4 @@
-<!-- Last reviewed: 2026-10-07 -->
+<!-- Last reviewed: 2026-12-26 -->
 # Reports
 
 Ten built-in reports answer the standing questions: what am I worth, where does the money go, what recurs, and what is unusual. The last one answers what you gained or lost converting currency. All of them read the canonical tables, and you can save your own SQL beside them.
@@ -778,7 +778,11 @@ Masking applies on the way out; `--unredacted` is an explicit per-run choice. A 
 |---|---|---|
 | Column names | Real names | `redacted_column_1`, `redacted_column_2`, and so on |
 | Parameter names | Real names | `redacted_parameter_*` |
+| Parameter values | Kept | `*****` in the receipt |
 | SQL | Kept | Left out of the receipt |
+| Rows | As the report returns them | As the report returns them |
+
+The rows are not edited. A column you wrote to return a parameter or a fixed value, such as `$account AS echoed` or `'checking' AS kind`, appears in the file as written. Remove that column from the report before you share a redacted export of it.
 
 The [export section of the CLI reference](cli-reference.md#export) and the [Google Sheets guide](connect-gsheet.md) cover destinations.
 

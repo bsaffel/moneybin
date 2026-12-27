@@ -53,13 +53,47 @@ def clean_environment() -> dict[str, str]:
     return env
 
 
+def _durable(args: tuple[str, ...], *paths: Path) -> tuple[str, ...]:
+    """Return the launcher, refusing one that lives in a temporary directory."""
+    temporary_roots = {
+        Path("/tmp").resolve(),  # noqa: S108  # rejection boundary, never a write target
+        Path("/var/tmp").resolve(),  # noqa: S108  # rejection boundary, never a write target
+        Path(tempfile.gettempdir()).resolve(),
+    }
+    if any(
+        not p.exists() or any(p.is_relative_to(t) for t in temporary_roots)
+        for p in paths
+    ):
+        raise schedule_error("Scheduling requires a durable installation or checkout.")
+    return args
+
+
+def _homebrew_console(prefix: Path) -> Path | None:
+    """Return Homebrew's stable launcher when it installed this environment.
+
+    `opt/moneybin` follows an upgrade; the versioned Cellar path it points at is
+    removed, which would strand a schedule bound to it.
+    """
+    prefix = prefix.resolve()
+    keg = prefix.parent
+    if prefix.name != "libexec" or keg.parent.parent.name != "Cellar":
+        return None
+    console = keg.parents[2] / "opt" / keg.parent.name / "bin/moneybin"
+    if console.resolve() != (prefix / "bin/moneybin").resolve():
+        return None
+    return console
+
+
 def resolve_schedule_launcher() -> tuple[str, ...]:
-    """Bind the canonical checkout or the current persistent tool executable."""
+    """Bind the canonical checkout or the current persistent executable."""
+    root = running_checkout_root()
+    prefix = Path(sys.prefix).absolute()
+    if root is None and (console := _homebrew_console(prefix)) is not None:
+        return _durable((str(console),), prefix, console)
     uv = shutil.which("uv")
     if uv is None:
         raise schedule_error("An absolute uv executable is required for scheduling.")
     executable = Path(uv).resolve()
-    root = running_checkout_root()
     if root is not None:
         root = canonical_checkout_root(root).resolve()
         paths = (executable, root)
@@ -88,7 +122,6 @@ def resolve_schedule_launcher() -> tuple[str, ...]:
                 check=False,
             )
             tools = Path(result.stdout.strip())
-            prefix = Path(sys.prefix).absolute()
             console = prefix / "bin/moneybin"
             if (
                 result.returncode
@@ -102,23 +135,13 @@ def resolve_schedule_launcher() -> tuple[str, ...]:
                 raise ValueError
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
             raise schedule_error(
-                "Scheduling requires the current persistent uv tool installation."
+                "Scheduling requires a Homebrew or persistent uv tool installation."
             ) from exc
         # Keep the tool entrypoint in its venv; resolving its Python symlink
         # instead would discard the installed package environment.
         paths = (executable, prefix, console)
         args = (str(console),)
-    temporary_roots = {
-        Path("/tmp").resolve(),  # noqa: S108  # rejection boundary, never a write target
-        Path("/var/tmp").resolve(),  # noqa: S108  # rejection boundary, never a write target
-        Path(tempfile.gettempdir()).resolve(),
-    }
-    if any(
-        not p.exists() or any(p.is_relative_to(t) for t in temporary_roots)
-        for p in paths
-    ):
-        raise schedule_error("Scheduling requires a durable installation or checkout.")
-    return args
+    return _durable(args, *paths)
 
 
 class ScheduleDefinition(BaseModel):

@@ -1,0 +1,1 @@
+Importing several PDF statements of one layout now asks their sign-convention question once and says how many files are waiting on it, on the CLI, in MCP results and in the pending sidecar; sign questions from `import inbox` now offer `--confirm` or `--sign` instead of `--accept`, which flipped signs without saying so.
