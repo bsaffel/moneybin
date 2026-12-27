@@ -3,10 +3,11 @@
 
 Record a brokerage account's events once, and MoneyBin works out tax lots, positions, and realized gain or loss from them. The ledger of events is the source of truth. Everything else is derived from it on every refresh, under one of four cost-basis methods. Nothing derived is ever stored as authoritative.
 
-Prices come from four places:
+Prices come from five sources:
 
 - the broker's own closes;
-- Tiingo and CoinGecko;
+- Tiingo;
+- CoinGecko;
 - the trades you recorded;
 - a mark you set by hand.
 
@@ -16,11 +17,13 @@ This guide adds a brokerage account by hand and records seven events into it, so
 
 ## Before you begin
 
-To follow along, build the family demo persona:
+[Install MoneyBin](getting-started.md#1-install-from-source) first. Then, to follow along, build the family demo persona:
 
 ```bash
 uv run moneybin demo --persona family
 ```
+
+The demo never touches a real profile. It makes `demo` the active profile and, when another profile was active, prints the command to switch back.
 
 The build ends with a `Demo profile ready` receipt:
 
@@ -44,10 +47,12 @@ Date,Description,Amount
 2024-07-01,ACH deposit from checking,5000.00
 ```
 
-A bare Date, Description, Amount file names no account, so the import stops twice. The first stop confirms the column mapping. The second asks which account the rows belong to. Two arguments answer it:
+A bare Date, Description, Amount file names no account, so the import stops twice. The first stop confirms the column mapping. The second asks which account the rows belong to. The command below answers both, so you can run it first:
 
+- `--accept` accepts the column mapping.
 - `--new-account` names the new account.
 - `@0=new` mints it rather than adopting one of the four the demo already has.
+- `--account-meta '@0:account_subtype=brokerage'` sets the new account's subtype.
 
 ```console
 $ uv run moneybin import confirm brokerage-cash.csv --accept --new-account Brokerage --account-binding '@0=new' --account-meta '@0:account_subtype=brokerage'
@@ -68,7 +73,7 @@ Two earlier commands are cut above: the first `import files brokerage-cash.csv`,
 
 This file carries no currency column, so the account has no currency. `moneybin system doctor` fails `currency_integrity` naming the account rather than assuming USD. Every event recorded into the account would inherit that unknown, and its amounts would sit outside every total.
 
-The confirm already refreshed the derived tables, so assign the currency once:
+The confirm already refreshed the derived tables, so assign the currency once. Replace each id in this guide's commands with the one your own run prints. An account's name works in place of its id:
 
 ```console
 $ uv run moneybin accounts set ec363a17c16f --currency USD
@@ -82,7 +87,7 @@ A brokerage that arrives through OFX or Plaid states its currency and skips this
 
 ## Catalog the securities
 
-Add each security you hold to the catalog, which is yours to maintain by hand. A Plaid sync mints entries into it as it meets new securities.
+For an account you keep by hand, add each security you hold to the catalog. The catalog is yours to maintain by hand; a Plaid sync mints entries into it as it meets new securities.
 
 ```console
 $ uv run moneybin investments securities add --name "Northwind Industries" --type equity --ticker NWND --exchange NYSE
@@ -110,7 +115,7 @@ Seven types are accepted: `equity`, `etf`, `mutual_fund`, `bond`, `crypto`, `cas
 
 `--method` elects a cost-basis method for one security. When it is omitted, the account's default applies. The account's default is FIFO until `accounts set --default-cost-basis-method` says otherwise.
 
-`average` cost is accepted for `mutual_fund` and `etf` only, which is where the IRS allows it. [Choosing lots](#choosing-lots) compares the four methods.
+`average` cost is accepted for `mutual_fund` and `etf` only, which is where the IRS allows it. [Choose which lots a sale consumes](#choose-which-lots-a-sale-consumes) compares the four methods.
 
 ### Change a catalog entry
 
@@ -159,7 +164,7 @@ A merger or spin-off is recorded as a `transfer_out` and `transfer_in` pair carr
 
 ### Rebuild the derived tables
 
-The ledger is the only authored surface. `moneybin refresh` rebuilds lots, holdings, and gains from it:
+Run `moneybin refresh` after recording events to rebuild lots, holdings, and gains. All three are derived from the ledger, the only authored surface:
 
 ```console
 $ uv run moneybin refresh --step transform
@@ -188,7 +193,11 @@ A `--step transform` request always runs `investment_match` first, because the t
 
 ### Undo a recorded event
 
-There is no edit and no delete for a recorded event. Each write is its own import batch, so `import revert <import_id>` is the undo.
+To undo a recorded event, revert its import batch with `import revert <import_id>`. Each write is its own batch. There is no edit and no delete for a recorded event.
+
+[`moneybin import history`](data-import.md#import-history) lists recent batches with their import ids. The id that `investments add` prints is the event's, not the batch's.
+
+A batch used by an accepted [Match](#review-potential-duplicates) must have that acceptance undone first.
 
 To correct a wrong `--currency`:
 
@@ -196,13 +205,13 @@ To correct a wrong `--currency`:
 2. Re-record the event with the correct value.
 3. Run `moneybin refresh`.
 
-If an accepted Match uses the batch, undo that acceptance first. Revert retires standalone membership with the Raw deletion and rebuilds derived data. If rebuilding fails, financial reads remain blocked until refresh succeeds.
+Revert retires standalone membership with the Raw deletion and rebuilds derived data. If rebuilding fails, financial reads remain blocked until refresh succeeds.
 
 ### Read the tables
 
 Every table on this page names a security by its ticker, or by its catalog name when it has none. `--wide` adds the catalog id as `security id`, and `securities list` maps one to the other. A ticker two catalog entries share is written with its exchange (`UMAX.AX`), the same form `securities set` accepts.
 
-Quantities are stored with ten decimal places, because a mutual fund or a crypto position is fractional. `--output json` returns all ten. The text tables trim the trailing zeros, so a whole-share position prints as `100` and a fractional one as `0.0513`.
+Quantities are stored with ten decimal places, because a mutual fund or a crypto position is fractional. `--output json` returns all ten. The text tables trim the trailing zeros, so a whole-share position prints as `100` and a fractional one as `0.0513`. Most tables on this page come from an [older capture](#about-these-transcripts) and still show the zeros.
 
 ## Positions and lots
 
@@ -255,11 +264,12 @@ The `status` column says how each value was reached:
 
 | Status | Meaning | Value shown |
 |---|---|---|
+| `valued` | The close used is dated today | Market value |
 | `carried_forward` | The close used predates today | Market value |
 | `unpriced` | The position has no observation at all | `-` |
 | `withheld` | A known-wrong share count, or lots that disagree on currency | `-` |
 
-The last two are `-` and never zero, since zero and unknown would otherwise be the same figure in every total.
+`unpriced` and `withheld` show `-` and never zero, since zero and unknown would otherwise be the same figure in every total.
 
 ## Prices
 
@@ -275,7 +285,14 @@ Five sources compete for each date, in precedence order:
 
 `investments prices pull` refreshes Tiingo and CoinGecko for every open position. Tiingo needs a free token stored with `investments prices token`; CoinGecko needs none.
 
-A symbol the provider might resolve to a different security is not bound to a guess. It is queued under `investments securities links pending`.
+A symbol the provider might resolve to a different security is not bound to a guess. It is queued under `investments securities links pending`. Decide each one with [`investments securities links set`](../reference/cli/investments.md#moneybin-investments-securities-links-set).
+
+Store the token, then pull:
+
+```bash
+uv run moneybin investments prices token
+uv run moneybin investments prices pull
+```
 
 ### Set a price by hand
 
@@ -330,14 +347,14 @@ Security: 78a2a9e9fc16
 
 `prices delete <security> <date>` withdraws a mark. A provider observation reappears for that date only if one exists for the same date and currency. `core.fct_security_prices` has no row for a date with neither a provider close nor a trade.
 
-NWND's 2026-09-10 mark is one such date: no Tiingo pull covers it and no trade fell on it. `prices delete NWND 2026-09-10` would leave the position priced from the 2025-08-01 trade-implied close instead. That close is over a year stale for an equity's four-day window, and `moneybin system doctor` flags it.
+NWND's 2026-09-10 mark is one such date: no Tiingo pull covers it and no trade fell on it. `prices delete NWND 2026-09-10` would leave the position priced from the 2025-08-01 trade-implied close instead. That close is over a year stale for an equity's four-day window, and `moneybin system doctor` flags it. The window is the age limit in the [next section](#check-the-price-series).
 
 ### Check the price series
 
 `moneybin system doctor` runs four checks over the series:
 
 - two sources more than 2% apart on one date;
-- a position still valued from a close older than its security type allows;
+- a position still valued from a close older than its security type allows, four days for an equity;
 - a held position with no usable price;
 - a price row whose source it cannot resolve.
 
@@ -368,9 +385,9 @@ Treat `investments gains` as a number to check against your broker's 1099-B, not
 - **No IRS enforcement.** MoneyBin mirrors whatever method your broker reports. It enforces no IRS election lock-in, average-cost switching rule, or wash-sale adjustment.
 - **No wash-sale detection, Schedule D, or Form 8949.** Lot selection is the tax-loss-harvesting primitive. The workflow around it is planned as a reference package on top of this ledger.
 
-### Choosing lots
+### Choose which lots a sale consumes
 
-Four methods are computations over the same lots:
+To name the lots a sale consumes, elect `specific` for the security, then run `investments lots select`. Specific identification is one of four methods, all computations over the same lots:
 
 | Method | Lots consumed |
 |---|---|
@@ -379,7 +396,9 @@ Four methods are computations over the same lots:
 | Average cost | Pools the basis |
 | Specific identification | The lots you name, then FIFO for any remainder |
 
-Only specific identification reads a lot selection. The selection is refused until the security elects it, and the refusal names the command:
+Only specific identification reads a lot selection. The selection is refused until the security elects it, and the refusal names the command.
+
+`investments lots list --all` prints the lot ids, closed lots included. Here `lot_344a7999c6fa82c3` is the March lot and `lot_f926ec921b3ab897` the closed January lot:
 
 ```console
 $ uv run moneybin investments lots select 62a1c3dd74758bc6 --lot lot_344a7999c6fa82c3:50 --lot lot_f926ec921b3ab897:70
@@ -422,14 +441,16 @@ The selection is declarative. The listed pairs replace any earlier selection, an
 
 A method change is retroactive too. `securities set --method` and `accounts set --default-cost-basis-method` re-derive every past disposal on the next refresh.
 
-## Net worth
+## Include the account in net worth
 
-`reports net-worth` reads balance observations, not positions. `investments holdings` is the only place market value appears.
+An account you keep by hand does not reach net worth until you assert its balance and rebuild. `reports net-worth` reads balance observations, not positions. `investments holdings` is the only place market value appears.
 
 - **A brokerage synced through Plaid** reports a balance that already is its total position value, so it counts once at that figure.
 - **A brokerage you keep by hand** has no balance until you assert one, and the report reads the assertion only after a rebuild.
 
-Until both, a hand-kept brokerage appears on `reports net-worth-accounts` with an empty balance, and `reports net-worth` prints no total. Assert the balance and rebuild:
+Until both, a hand-kept brokerage appears on `reports net-worth-accounts` with an empty balance, and `reports net-worth` prints no total. The total also needs a home currency, which the demo has not set. The [reports guide](reports.md#net-worth-needs-a-home-currency) shows how to set one.
+
+Assert the balance and rebuild:
 
 ```console
 $ uv run moneybin accounts balance assert ec363a17c16f 2025-12-31 17125.00 --notes "year-end statement: cash plus positions" --yes
@@ -470,7 +491,7 @@ Folding market value into net worth without counting a brokerage twice is design
 
 ### Why balance drift is empty
 
-`reports balance-drift` has nothing to reconcile the asserted figure against. The ledger's cash legs are not transactions, and valuing the positions on 2025-12-31 needs a price history nothing keeps. It says so rather than reporting the shares as drift:
+An empty drift is deliberate for this account. `reports balance-drift` has nothing to reconcile the asserted figure against. The ledger's cash legs are not transactions, and valuing the positions on 2025-12-31 needs a price history nothing keeps. It says so rather than reporting the shares as drift:
 
 ```console
 $ uv run moneybin reports balance-drift
@@ -485,9 +506,11 @@ $ uv run moneybin reports balance-drift
 › Showing drift rows: moneybin reports balance-drift --status drift
 ```
 
-The empty drift is deliberate. The row's `status`, under `--wide` or `--output json`, is `investment-ledger`, and its `computed_balance` is empty too. `--status investment-ledger` lists every account in that state.
+The row's `status`, under `--wide` or `--output json`, is `investment-ledger`, and its `computed_balance` is empty too. `--status investment-ledger` lists every account in that state.
 
 ## Employer stock
+
+If your broker does not share your stock plan, shares you own may be missing from holdings. [Record vested shares by hand](#record-vested-shares-by-hand) in a separate account.
 
 Employer stock often sits with a plan administrator that shares little or nothing over a bank connection. That covers restricted stock units (RSUs), employee stock purchase plan (ESPP) shares, and stock options. `investments holdings` warns on two signs of that in your broker's newest data:
 
@@ -519,7 +542,7 @@ Date,Description,Amount
 2025-03-15,Stock plan account opened,0.00
 ```
 
-Import it, rebuild, and set the account's type and currency:
+Import it, rebuild, and set the account's type and currency. `stock-plan` is the new account's handle; commands accept an account's name, handle, or id:
 
 ```bash
 uv run moneybin import confirm stock-plan.csv --accept --new-account "Stock plan" --account-binding '@0=new'
@@ -566,11 +589,13 @@ $ uv run moneybin investments holdings
 portfolio market_value=3,396.25 USD max_days_since_observed=358
 ```
 
-The warning is gone because the shares are now on record. Add a `transfer_in` after each vest and a new balance when the value moves.
+The warning is gone because the shares are now on record. The output lists only this account's shares. If you recorded the events earlier in this guide, your list includes those positions too.
+
+Add a `transfer_in` after each vest and a new balance when the value moves.
 
 ### When the broker counts unvested shares
 
-Here the synced account already lists the stock, so recording the vested shares elsewhere counts them twice until you stop using the synced history:
+First [record the vested shares by hand](#record-vested-shares-by-hand), including the balance. The synced account already lists the stock, so the shares count twice until you stop using the synced history:
 
 ```bash
 uv run moneybin accounts set <synced account> --investment-source-type manual
@@ -594,7 +619,7 @@ uv run moneybin refresh --step transform
 
 ## Review potential duplicates
 
-Plan matches between histories that may describe the same event, then review the evidence:
+When you record by hand into an account that also syncs, the same event can exist twice. Plan matches between the two histories, then review the evidence:
 
 ```sh
 moneybin investments matches run
@@ -602,13 +627,20 @@ moneybin investments matches pending
 moneybin investments matches history --output json
 ```
 
+These terms appear in the output and below:
+
+- **Proposal:** two or more recorded events that may be the same one, offered for your decision and not applied.
+- **Match:** rows judged to be the same real-world event. An accepted Match collapses its events to one source.
+- **Leg:** one investment-transaction row of an event. A `reinvest` you record by hand has two.
+- **Golden ledger:** the canonical events the core tables expose. A Golden ID names one of these events, or one leg of it.
+
 The planner compares complete source events and saves review evidence. Pending Proposals show corresponding legs, confidence, material field choices, competing alternatives, and downstream effects. Repeated planning retains an unchanged Proposal; changed evidence moves the old Proposal to history.
 
 These commands do not accept matches or change the Golden ledger. The existing source-overlap guard remains in place. If comparison inputs are unavailable, run `moneybin refresh` to build them before planning again.
 
 ### Accept a Proposal
 
-Decide Proposals one at a time with `moneybin review --interactive --type investment-matches`. To accept one directly, run `moneybin review --type investment-matches --confirm <review-id>`. For material conflicts, repeat `--field-choice <conflict-id>=<choice-id>`.
+Decide Proposals one at a time with `moneybin review --interactive --type investment-matches`. To accept one directly, run `moneybin review --type investment-matches --confirm <review-id>`. For material conflicts, add `--field-choice <conflict-id>=<choice-id>` to that `--confirm` command and repeat it for each conflict.
 
 Acceptance consolidates exact reviewed evidence under stable Golden IDs. It preserves complete lot selections or refuses atomically. Undo reconstructs current successors; it never copies old membership rows back into service.
 
@@ -618,11 +650,11 @@ If rebuilding fails after saving a decision, refresh before reading investment-d
 
 Reject a complete Proposal with `moneybin review --type investment-matches --reject <review-id>`. Its exact relationship stays excluded after replanning, including unchanged supersets.
 
-`moneybin system audit undo <operation-id>` removes that exclusion and invalidates affected pending evidence so the next run can plan again. That undo cannot itself be undone. To reject the relationship again, rerun matching and review the current Proposal.
+`moneybin system audit undo <operation-id>` removes that exclusion and invalidates affected pending evidence so the next run can plan again. That undo cannot itself be undone. `moneybin system audit history` lists recent operations. To reject the relationship again, rerun matching and review the current Proposal.
 
 ### Choose which history counts
 
-Recording by hand into an account Plaid also syncs makes every unmatched event exist twice. An accepted Match collapses its events to one source. Unmatched overlapping histories still require a source choice: `moneybin accounts set <account> --investment-source-type manual|plaid` (or `accounts_set`).
+If you record by hand into an account Plaid also syncs, choose one source: `moneybin accounts set <account> --investment-source-type manual|plaid` (or `accounts_set`). Recording into both makes every unmatched event exist twice. An accepted Match collapses its events to one source, but unmatched overlapping histories still require the choice.
 
 Until you choose, every derived row for that account still publishes its figures but carries `reconciliation_status = unreconciled`. That covers holdings, lots, realized gains, and the currency lots and FX gains its foreign-currency sales open. Each surface says so:
 
@@ -635,7 +667,7 @@ Nothing is deleted, and every row reads `reconciled` once the setting's rebuild 
 
 ### Switch the source later
 
-Switching `manual`/`plaid` preserves accepted Matches and existing Golden IDs. Review the source-switch preview, including changed values and lot selections, then confirm once. An unsafe selection blocks the switch without writes. Clearing the setting restores eligible evidence and retained field choices.
+You can switch between `manual` and `plaid` later. Switching preserves accepted Matches and existing Golden IDs. Review the source-switch preview, including changed values and lot selections, then confirm once. An unsafe selection blocks the switch without writes. Clearing the setting restores eligible evidence and retained field choices.
 
 ## From an AI client
 
@@ -646,7 +678,7 @@ One read tool and three write tools cover the surface:
 | `investments(view=...)` | Returns `events`, `holdings`, `lots`, `gains`, or `securities`, with the same filters as the commands above |
 | `investments_record(events=[...])` | Records ledger events in a batch |
 | `investments_securities_set` | Creates or updates a catalog entry, including its method |
-| `investments_lots_select` | Makes the [lot selection](#choosing-lots) above |
+| `investments_lots_select` | Makes the [lot selection](#choose-which-lots-a-sale-consumes) above |
 
 The per-account default method is a field on `accounts_set`. Pulling prices and storing the Tiingo token are CLI-only, the token because a credential must not travel through a model. The [MCP tool reference](../reference/mcp-tools.md#investments) lists every parameter.
 
@@ -655,8 +687,10 @@ The per-account default method is a field on `accounts_set`. Pulling prices and 
 The holdings payload carries `total_market_value`, `market_value_by_currency`, `max_days_since_observed`, and a `warnings` list. The list holds:
 
 - a count of the unpriced and withheld rows;
-- a second warning, plus `summary.degraded_reason`, naming the unreconciled rows;
+- a second warning naming the unreconciled rows;
 - the [employer stock](#employer-stock) warnings when they apply.
+
+`summary.degraded_reason` also names the unreconciled rows.
 
 ### Record events in a batch
 
@@ -677,11 +711,13 @@ An AI client can use `refresh_run(steps=["investment_match"])` and then `reviews
 reviews_decide(decisions=[{"kind":"investment_match", "decision_id":"<review-id>","decision":"reject"}])
 ```
 
-Every batch containing an investment decision requires your response to a human prompt. No confirmation token can substitute for the prompt. Clients without that capability must use the CLI.
+Every batch containing an investment decision requires your response to a human prompt. Clients that cannot show that prompt must use the CLI. No confirmation token can substitute for the prompt.
 
 ## Next steps
 
-The [investments overview](../specs/investments-overview.md) and its [data-model spec](../specs/investments-data-model.md) hold the design, the shipped decisions, and what each unbuilt part above waits on.
+Switch back to your own profile, [add your brokerage account](#get-a-brokerage-account), and record its events. Then check `investments gains` against your broker's 1099-B.
+
+For background, the [investments overview](../specs/investments-overview.md) and its [data-model spec](../specs/investments-data-model.md) hold the design, the shipped decisions, and what each unbuilt part above waits on.
 
 ## About these transcripts
 

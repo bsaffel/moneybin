@@ -1,8 +1,10 @@
 <!-- Last reviewed: 2026-12-26 -->
 # Multi-currency
 
-Every transaction, balance, and investment event keeps the currency it arrived
-in. No report adds currencies into one figure without a stored rate behind it.
+Set a home currency, and MoneyBin reports your net worth in it once the rates it
+needs are stored. Every transaction, balance, and investment event keeps the
+currency it arrived in. No report adds currencies into one figure without a
+stored rate behind it.
 
 - **Set a home currency** to price the reports whose rows are single dated
   events at read time. Aggregated reports retain a subtotal for each currency.
@@ -11,6 +13,9 @@ in. No report adds currencies into one figure without a stored rate behind it.
 - **Source amounts** are not altered by report-time conversions.
 
 ## Where a currency comes from
+
+MoneyBin uses the currency the source states. A tabular file or manual entry
+that states none takes the account's currency.
 
 | Source | Currency read from |
 |---|---|
@@ -22,17 +27,29 @@ in. No report adds currencies into one figure without a stored rate behind it.
 | The account | `accounts set <id> --currency`, else what its source reported |
 
 An account with no currency in that chain is unknown. `moneybin system doctor`
-reports it rather than guessing. Set the account currency and run
-`moneybin refresh` (or `moneybin transform apply`) to rebuild the canonical
-account table.
+reports it rather than guessing, and lists the affected account ids. Match an id
+to its account with `moneybin accounts list --wide`, then set the currency:
+
+```bash
+moneybin accounts set '<ACCOUNT>' --currency EUR
+```
+
+Replace `<ACCOUNT>` with the account's name, handle, or id, and `EUR` with its
+currency. Then run `moneybin refresh` (or `moneybin transform apply`) to rebuild
+the canonical account table.
 
 Two currencies on one account are drift. A transaction whose currency differs
 from its account stays out of that account's carried balance.
 
-## A reproducible synthetic profile
+## Follow along with a synthetic profile (optional)
 
-To follow along, create a fresh, isolated profile, then generate the
-`international` persona into it with seed 42:
+The transcripts in this guide were captured from a fresh, isolated profile with
+the `international` persona and seed 42. To build one like it, start with
+[MoneyBin installed](getting-started.md#1-install-from-source). Commands use
+`uv run` from a source checkout; with
+[Homebrew](installing-with-homebrew.md), leave out `uv run`.
+
+Create the profile before generating into it:
 
 ```bash
 uv run moneybin profile create cli-ux-international --no-init-inbox
@@ -40,7 +57,9 @@ uv run moneybin --profile cli-ux-international synthetic generate --persona inte
 ```
 
 The profile contains five accounts in AED, CAD, EUR, GBP, and USD. The capture
-generated history from 2024-01-01 through 2025-12-31.
+generated history from 2024-01-01 through 2025-12-31. The range ends at the
+calendar year before the current one, so a run in a later year gives
+[different dates](synthetic-data.md#date-range-and-volume) and balances.
 
 The profile started with no home currency, so net worth stayed split by
 currency. `reports net-worth-currencies` prints one row per currency and
@@ -85,9 +104,10 @@ The `*_home` columns stay `-` until a home currency is set. Replace `<CODE>`
 with the home currency you choose. Each hint repeats the
 `--profile cli-ux-international` the command was run with.
 
-The doctor reports this state as a warning. The profile is internally coherent,
-but it cannot produce one combined figure until it has rates for the requested
-conversion.
+`moneybin system doctor` reports this state as a warning. The profile is
+internally coherent, but it cannot produce one combined figure until it has
+rates for the requested conversion. Set a home currency first, then record the
+rates; the sections below do both.
 
 ## Choose a home currency
 
@@ -106,18 +126,39 @@ home_currency: USD
 - **What it defaults:** it becomes the default target for read-time conversion.
 
 Each setting write has an audit row. `moneybin system audit undo <operation_id>`
-can reverse one subject to the normal later-write guard.
+can reverse one subject to the normal later-write guard: it refuses when a later
+operation modified the same rows. `moneybin system audit history` lists recent
+operations.
 
-## Rates and fixture overrides
+### Request another currency for one report
 
-Reports only read stored rates. `moneybin refresh --step rates` fetches rate
-series during a write operation, and the normal refresh command contacts
-Frankfurter. It fetches one span for each foreign currency used by the profile,
-into the home currency and any declared display-currency target.
+`--display-currency <CODE>` prices one run of a
+[report that converts](#which-reports-convert) into that currency. Omit it, and
+the target is the home currency. For refresh to gather rates into a currency
+other than home, declare it as a display target first:
+
+```bash
+moneybin profile set display_currency_targets EUR,GBP
+```
+
+The [reports guide](reports.md#one-display-currency) covers the option in full.
+
+## Get and correct exchange rates
+
+Rates are stored by a refresh, an `fx rate` lookup, or your own corrections.
+Reports only read stored rates. `moneybin refresh --step rates` fetches rate series during a write
+operation, and the normal refresh command contacts Frankfurter. It fetches one
+span for each foreign currency used by the profile, into the home currency and
+any declared display-currency target.
 
 An unsupported pair or a missing date remains visible to the report as
-incomplete coverage. Coverage is checked at span edges, so a missing interior
-provider weekday can surface only when a report needs that date.
+incomplete coverage. Coverage is checked at span edges; checking inside a span
+is not built yet. A missing interior provider weekday can surface only when a
+report needs that date.
+
+The synthetic profile needs no rates refresh until
+[When the market was closed](#when-the-market-was-closed). Its figures before
+that section use overrides only.
 
 ### Correct a rate
 
@@ -146,6 +187,9 @@ Stored rates: 1
 
 ### Look up or withdraw a rate
 
+`fx rate` and `fx list` look up rates. `fx delete` withdraws an override you
+recorded with `fx set`.
+
 - **`fx rate`** answers a single pair and date. Its precedence is an override,
   then a cached provider rate, then a live provider fetch that it caches.
 - **`fx list`** never fetches.
@@ -163,6 +207,17 @@ explicit overrides at its latest report date:
 | GBP/USD | 1.25000000 |
 | CAD/USD | 0.75000000 |
 | AED/USD | 0.27200000 |
+
+[Correct a rate](#correct-a-rate) recorded AED/USD. To follow along, record the
+other three:
+
+```bash
+uv run moneybin --profile cli-ux-international fx set EUR USD 2025-12-27 1.10000000
+uv run moneybin --profile cli-ux-international fx set GBP USD 2025-12-27 1.25000000
+uv run moneybin --profile cli-ux-international fx set CAD USD 2025-12-27 0.75000000
+```
+
+Net worth is then one USD row, and the currency report has five:
 
 ```console
 $ uv run moneybin --profile cli-ux-international reports net-worth --from-date 2025-12-27 --to-date 2025-12-27 --no-pager
@@ -200,6 +255,9 @@ of them, or `--output json` for all.
 `reports net-worth-accounts` takes the same dates and prices each account the
 same way.
 
+Investment positions do not count toward net worth; including them is not built
+yet. `investments holdings` values them; `reports net-worth` reads balances only.
+
 ### Which reports convert
 
 Five reports convert because their rows are dated events:
@@ -213,15 +271,17 @@ Five reports convert because their rows are dated events:
 `merchant-activity` retain `currency_code` in their grouping key. Their totals
 remain per currency whatever home currency is set.
 
-Investment positions do not count toward net worth. `investments holdings`
-values them; `reports net-worth` reads balances only.
-
 ### When a rate is missing
 
 If any required rate is missing, a converting report falls back to
 per-currency subtotals rather than mixing converted and original values. An
 explicitly requested display currency discloses the degradation in text and
 `summary.degraded_reason` in JSON.
+
+In `net-worth-currencies`, `net_worth_home` is still filled for each row that has
+a rate and stays `-` for the rest. `net_worth` stays in the row's own currency.
+[Fix a pair that cannot be priced](#fix-a-pair-that-cannot-be-priced) shows AED
+in that state.
 
 ### Trace the rates in JSON
 
@@ -240,9 +300,10 @@ a value in one.
 
 ### Net worth over time
 
-Net worth over time is not per currency. `net-worth --interval` buckets the
-single home-currency total, so a bucket whose last day holds an unpriced
-currency reports no figure. Here the four overrides cover 2025-12-27 only:
+`net-worth --interval` gives one home-currency total per period. Net worth over
+time is not per currency: the command buckets the single home-currency total.
+A bucket whose last day holds an unpriced currency reports no figure. Here the
+four overrides cover 2025-12-27 only:
 
 ```console
 $ uv run moneybin --profile cli-ux-international reports net-worth --interval monthly --from-date 2025-10-01 --to-date 2025-12-31 --no-pager
@@ -278,7 +339,18 @@ Two conditions apply:
 - **Stored rates bracket the date.** They must sit on both sides, no more
   than a week apart. They must come from the same provider that answered.
 
-Past the newest stored rate a date stays unpriced. `fx rate` names both days:
+Past the newest stored rate a date stays unpriced.
+
+The transcripts in this section continue the same profile after a live rates
+refresh, so the CAD, EUR, and GBP rates are Frankfurter's own. To follow along,
+run that refresh first:
+
+```bash
+uv run moneybin --profile cli-ux-international refresh --step rates
+```
+
+For a date inside a closure, `fx rate` names both days: the one requested and
+the earlier one whose rate applied:
 
 ```console
 $ uv run moneybin --profile cli-ux-international fx rate EUR USD 2025-12-26
@@ -319,10 +391,9 @@ record the rate with 'moneybin fx set AED USD <date> <rate>'
 The command depends on the cause:
 
 - **Unsupported pair:** record the rate with `moneybin fx set`.
-- **Unfetched pair:** run `moneybin refresh`.
-- **Display currency not declared:** when it is neither the home currency nor a
-  declared display target, run the command it names, then a refresh. The
-  `profile set display_currency_targets` command adds the currency.
+- **Unfetched pair:** run `moneybin refresh`. If the display currency is neither
+  the home currency nor a declared display target, first add it. The report names
+  the `profile set display_currency_targets` command that does.
 
 With the AED rate recorded, every row converts. The closing note counts the
 rates that were published before the date they price:
@@ -360,9 +431,13 @@ names the publication behind each row's `net_worth_home`.
 
 ## Realized FX gain or loss
 
-`moneybin reports realized-fx` reports per consumed lot. It lacks a deliberate
-statement tie-out: it still needs a bank-statement expectation checked within
-$0.01.
+`moneybin reports realized-fx` shows what gain or loss a deliberate currency
+conversion realized. It reports per consumed lot: acquiring a foreign currency
+opens a lot, and converting it away consumes from the lots you hold. The
+[reports guide](reports.md#realized-fx) covers its columns and filters.
+
+A deliberate statement tie-out is not built yet. The report still needs a
+bank-statement expectation checked within $0.01.
 
 ## From an AI client
 
@@ -378,13 +453,16 @@ parameters.
 
 ## Next steps
 
+- **On your own profile,** run `moneybin profile set home_currency <CODE>`, then
+  `moneybin refresh`, then `moneybin reports net-worth`.
+- [Reports](reports.md) covers every built-in report and its columns.
 - The [multi-currency spec](../specs/multi-currency.md) holds the design and
   the shipped-record boundary.
 
 ## About these transcripts
 
 The transcripts were captured from the synthetic profile above. Retained table
-and receipt excerpts are from the original captures described in each section.
+and receipt excerpts are from the original captures.
 The affected next-step lines were refreshed separately at 100 columns with the
 current renderer and report actions, without reopening the profile.
 

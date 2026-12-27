@@ -1,13 +1,89 @@
 <!-- Last reviewed: 2026-12-26 -->
 # Categorization
 
+This guide shows how to categorize your transactions, turn repeated patterns into rules, and undo a bad batch.
+
 MoneyBin categorizes transactions with deterministic rules and merchant mappings first. LLM-assist is the human helper for what's left. Source precedence is enforced on every write, so your manual choices outrank automation.
 
-The same workflow is reachable from the CLI (`moneybin transactions categorize ...`) and the bounded MCP categorization tools. Both call the same services. The CLI's `--output json` returns the same response envelope MCP returns.
+The same workflow is reachable from the CLI (`moneybin transactions categorize ...`) and the bounded MCP categorization tools. Both call the same services. The CLI's `--output json` returns the same [response envelope](../architecture.md#response-envelope) MCP returns.
 
-## The model
+## A typical session
 
-Every transaction either has a category in `app.transaction_categories` or doesn't. Reads from `core.fct_transactions` show `Uncategorized` for missing rows. A category row carries:
+One session imports transactions and commits reviewed proposals for the rows no rule or merchant covers. Over time, MoneyBin proposes rules from your manual categorizations.
+
+Before you start, install MoneyBin and create a profile. [Get started](getting-started.md) covers both.
+
+1. **Import.** Drop OFX/CSV files into the inbox or run `moneybin sync pull`. Refresh runs automatically. Rules and merchant exemplars from prior sessions take care of the recurring transactions. An exemplar is a row's exact normalized text, [stored on a merchant](#merchant-exemplars-one-row-covers-its-matches).
+
+2. **Check the gap.** See coverage and the per-source breakdown. Anything left in `Uncategorized` is what assist is for.
+
+   ```console
+   $ moneybin transactions categorize stats
+   Categorization coverage
+   Transactions:    2,886
+   Categorized:     2,473 (85.7%)
+   Uncategorized:   413
+   By merchant_map: 2,473
+   Plaid unmapped:  0
+   Scope: excludes transfers, archived and unresolved accounts.
+   ```
+
+   The breakdown keys are `categorized_by` values, with one split. A `rule` write that carries a `merchant_id` but no `rule_id` came from a merchant exemplar. It reports as `merchant_map` so it reconciles against an empty `rules list`.
+
+3. **Export the PII-scrubbed batch.**
+
+   ```bash
+   moneybin transactions categorize export-uncategorized -o proposals.json
+   ```
+
+   One export holds up to `categorization.assist_default_batch_size` rows (default 100). Pass `--limit` to change that, up to the [batch cap](#batch-size). Repeat steps 3 to 6 for the rest.
+
+   Or stream via stdout: `moneybin transactions categorize assist --limit 100 --output json > proposals.json`.
+
+4. **Have an LLM annotate.** Each row needs `category` and optionally `subcategory` and `canonical_merchant_name`. See [the `proposals.json` shape](#proposalsjson-input-to-commit-from-file).
+
+   Categories must already exist in your taxonomy. `moneybin categories list` prints the valid names to give the LLM.
+
+   From an MCP-aware client (Claude Code, Codex, etc.), the same loop runs via the `transactions_categorize_assist` tool. The LLM gets the PII-scrubbed batch in-context and you confirm before commit.
+
+5. **Review.** Open `proposals.json`, scan the proposed mappings, and fix anything wrong. This one-shot human review is the only gate before the commit lands at `ai`, rung 7 of 7.
+
+   MoneyBin attaches no confidence score to an LLM proposal and applies no threshold to it. The one confidence threshold in categorization is Plaid's, on the `provider_native` path. It is `PLAID_MIN_CONFIDENCE = 0.70`, Plaid's MEDIUM, in `src/moneybin/services/categorization/_shared.py`.
+
+6. **Commit.** Write the categorizations as `ai`-source. For curated historical data, read [Bulk commits write `ai`, not `user`](#bulk-commits-write-ai-not-user) first.
+
+   ```bash
+   moneybin transactions categorize commit-from-file proposals.json
+   ```
+
+   For each row that proposes a merchant identity, MoneyBin accumulates an exemplar on `app.user_merchants`. The next import then covers the same pattern automatically — see [Merchant exemplars](#merchant-exemplars-one-row-covers-its-matches).
+
+7. **Let the snowball run.** After the batch commits, the deterministic cascade runs once over remaining uncategorized rows. Any rule, auto-rule, or merchant exemplar gets a chance to apply, including ones created in this batch.
+
+   Categorize one `PAYPAL INST XFER` for YouTube and every other identical PayPal-for-YouTube row picks up the category in the same session.
+
+8. **Promote patterns to rules.** Over time MoneyBin watches your manual categorizations and proposes auto-rules: broad patterns it inferred from your edits. Review them, then accept the good ones with `... auto accept --accept <id>` (or `--accept-all`).
+
+   The queue starts empty and stays empty until your manual corrections accumulate. A fresh profile with no edit history reports nothing to review:
+
+   ```console
+   $ moneybin transactions categorize auto review
+   Result: No pending auto-rule proposals.
+   Next: moneybin transactions categorize auto rules
+   $ moneybin transactions categorize auto stats
+   Auto-rule health
+   Active auto-rules:        0
+   Pending proposals:        0
+   Transactions categorized: 0
+   ```
+
+   Accepted proposals become active rules at `categorized_by='auto_rule'` and apply on every subsequent refresh. They also promote your data out of `ai`-source on the rows they cover.
+
+   [Auto-rule pipeline](../reference/auto-rule-pipeline.md) describes which writes feed the proposer and when a proposal appears.
+
+## How a category is stored and which source wins
+
+The source that wrote a category decides what can overwrite it. Every transaction either has a category in `app.transaction_categories` or doesn't. Reads from `core.fct_transactions` show `Uncategorized` for missing rows. A category row carries:
 
 - `category` and optional `subcategory` (resolved against `core.dim_categories`)
 - `categorized_by` — the source that wrote it
@@ -20,6 +96,8 @@ Every transaction either has a category in `app.transaction_categories` or doesn
 ```
 user > rule > auto_rule > migration > ml > provider_native > ai
 ```
+
+**`rule`** also covers merchant matches: a merchant exemplar writes `categorized_by='rule'` with a `merchant_id` and no `rule_id`. `transactions categorize stats` reports those rows as `merchant_map`.
 
 **`provider_native`** is an aggregator's own categorization. Today that is Plaid's Personal Finance Category, mapped to your categories through the category-source bridge. It is applied only when Plaid is confident.
 
@@ -38,7 +116,9 @@ Enforcement happens in the SQL write path, not after the fact. A write at any so
 
 The low rank is by design. The LLM is a probabilistic proposer, and `ai`-source means "anything else can override this." That is the right default for a guess.
 
-### Tables you touch directly
+### Where rules, merchants, and assignments live
+
+Three `app` tables hold your rules, merchants, and category assignments:
 
 | Table | What lives there |
 |---|---|
@@ -53,6 +133,8 @@ Categories themselves live in `core.dim_categories`: seeded defaults plus user-c
 The primitives this guide builds on (`TableRef`, source-precedence, response envelope) are in [`docs/architecture.md`](../architecture.md).
 
 ## What runs when
+
+`refresh` applies your rules and merchant mappings, by default after each import. Assist and commit handle the rows still uncategorized.
 
 ```mermaid
 flowchart TD
@@ -76,164 +158,14 @@ The scrubbed records keep merchant text as the categorization signal. They are s
 
 ### When a new rule applies
 
-Newly created rules apply on the next refresh. Creating a rule does not retroactively categorize old rows unless you opt in:
+Newly created rules apply on the next refresh. Creating a rule does not retroactively categorize old rows unless you opt in to an immediate run:
 
 - **CLI.** Pass `--reapply` on `rules create`.
 - **MCP.** Update the complete rule target state with `transactions_categorize_rules_set`. Invoke `transactions_categorize_run` when you need an immediate run.
 
-## A typical session
-
-One session imports transactions, commits reviewed proposals for the rows no rule or merchant covers, and turns repeated patterns into rules.
-
-1. **Import.** Drop OFX/CSV files into the inbox or run `moneybin sync pull`. Refresh runs automatically. Rules and merchant exemplars from prior sessions take care of the recurring transactions.
-
-2. **Check the gap.** See coverage and the per-source breakdown. Anything left in `Uncategorized` is what assist is for.
-
-   ```console
-   $ moneybin transactions categorize stats
-   Categorization coverage
-   Transactions:    2,886
-   Categorized:     2,473 (85.7%)
-   Uncategorized:   413
-   By merchant_map: 2,473
-   Plaid unmapped:  0
-   Scope: excludes transfers, archived and unresolved accounts.
-   ```
-
-   The breakdown keys are `categorized_by` values, with one split. A `rule` write that carries a `merchant_id` but no `rule_id` came from a merchant exemplar. It reports as `merchant_map` so it reconciles against an empty `rules list`.
-
-3. **Export the PII-scrubbed batch.**
-
-   ```bash
-   moneybin transactions categorize export-uncategorized -o proposals.json
-   ```
-
-   Or stream via stdout: `moneybin transactions categorize assist --limit 100 --output json > proposals.json`.
-
-4. **Have an LLM annotate.** Each row needs `category` and optionally `subcategory` and `canonical_merchant_name`.
-
-   From an MCP-aware client (Claude Code, Codex, etc.), the same loop runs via the `transactions_categorize_assist` tool. The LLM gets the PII-scrubbed batch in-context and you confirm before commit.
-
-5. **Review.** Open `proposals.json`, scan the proposed mappings, and fix anything wrong. This one-shot human review is the only gate before the commit lands at `ai`, rung 7 of 7.
-
-   MoneyBin attaches no confidence score to an LLM proposal and applies no threshold to it. The one confidence threshold in categorization is Plaid's, on the `provider_native` path. It is `PLAID_MIN_CONFIDENCE = 0.70`, Plaid's MEDIUM, in `src/moneybin/services/categorization/_shared.py`.
-
-6. **Commit.** Write the categorizations as `ai`-source. For curated historical data, read [Bulk commits write `ai`, not `user`](#bulk-commits-write-ai-not-user) first.
-
-   ```bash
-   moneybin transactions categorize commit-from-file proposals.json
-   ```
-
-   For each row that proposes a merchant identity, MoneyBin accumulates an exemplar on `app.user_merchants`. The next import then covers the same pattern automatically — see [Merchant exemplars](#merchant-exemplars-and-the-snowball).
-
-7. **Let the snowball run.** After the batch commits, the deterministic cascade runs once over remaining uncategorized rows. Any rule, auto-rule, or merchant exemplar gets a chance to apply, including ones created in this batch.
-
-   Categorize one `PAYPAL INST XFER` for YouTube and every other identical PayPal-for-YouTube row picks up the category in the same session.
-
-8. **Promote patterns to rules.** Over time MoneyBin watches your manual categorizations and proposes auto-rules: broad patterns it inferred from your edits. Review them, then accept the good ones with `... auto accept --accept <id>` (or `--accept-all`).
-
-   The queue starts empty and stays empty until your manual corrections accumulate. A fresh profile with no edit history reports nothing to review:
-
-   ```console
-   $ moneybin transactions categorize auto review
-   Result: No pending auto-rule proposals.
-   Next: moneybin transactions categorize auto rules
-   $ moneybin transactions categorize auto stats
-   Auto-rule health
-   Active auto-rules:        0
-   Pending proposals:        0
-   Transactions categorized: 0
-   ```
-
-   Accepted proposals become active rules at `categorized_by='auto_rule'` and apply on every subsequent refresh. They also promote your data out of `ai`-source on the rows they cover.
-
-## Surfaces
-
-### CLI
-
-All commands live under `moneybin transactions categorize ...`. Every read command accepts `-o/--output {text,json}` and `-q/--quiet`. JSON is the same response envelope MCP returns.
-
-Every command, flag, and default is generated from the code in these references:
-
-- [`docs/reference/cli/transactions.md`](../reference/cli/transactions.md), under `moneybin transactions categorize`
-- [`docs/reference/cli/categories.md`](../reference/cli/categories.md) for the category taxonomy itself
-- [`docs/reference/cli/review.md`](../reference/cli/review.md) for the unified queue
-
-What `--help` cannot tell you:
-
-- **`commit` and `commit-from-file`** write `categorized_by='ai'` — rung 7 of 7. Read [Bulk commits write `ai`, not `user`](#bulk-commits-write-ai-not-user) before committing curated history.
-- **`rules apply`** is `run --methods rules`. It skips the merchant and provider-native passes.
-- **`improve-ai`** re-looks-up every `categorized_by='ai'` row against the Plaid category bridge. It upgrades the row to `provider_native` where the bridge match is MEDIUM confidence or higher. It never touches `user`, `rule`, or `auto_rule` rows.
-- **`rules create`** refuses two things:
-    - A `contains` pattern shorter than 4 characters, unless you pass `--allow-broad`. See [Auto-rule safety guards](#auto-rule-safety-guards).
-    - A matcher an active rule already owns under a different category. See [Rule conflicts](#rule-conflicts).
-- **`ml status`, `ml train`, and `ml apply`** (`transactions categorize ml {status,train,apply}`) are registered but hidden from `--help`. Each prints a not-implemented notice and exits 1.
-
-### MCP
-
-MCP uses the bounded standard surface rather than one tool for every CLI subcommand.
-
-| Tool | Purpose |
-|---|---|
-| `transactions_categorize_assist` | Return PII-scrubbed candidates for a human or model to propose. |
-| `transactions_categorize_commit` | Commit reviewed categorizations, including an optional `canonical_merchant_name` per item. |
-| `transactions_categorize_rules` | Inspect the current or historical categorization-rule projection. |
-| `transactions_categorize_rules_set` | Set the complete reviewed rule target state. |
-| `transactions_categorize_run` | Run the deterministic engines, or the `improve-ai` upgrade pass. See [Run operations](#run-operations). |
-| `system_status` | Return categorization coverage and queue counts with `sections=["categorization"]`. |
-| `reviews` | Read the pending categorization, auto-rule, or rule-conflict queue with `kind="categorization"`, `kind="auto_rules"`, or `kind="rule_conflicts"`. |
-| `reviews_decide` | Decide categorization proposals, auto-rule proposals, or rule conflicts in one `decisions` batch. See [Review decisions](#review-decisions). |
-| `taxonomy` / `taxonomy_set` | Read or declare category and merchant target state with `view="categories"` or `view="merchants"`. |
-
-Every tool returns the standard response envelope (`summary`, `data`, `actions`). `summary.display_currency` carries the currency for any amount-bearing data. Amounts follow the accounting convention: negative = expense, positive = income; transfers exempt.
-
-#### Run operations
-
-`transactions_categorize_run` takes one of two operations:
-
-- `operation="categorize"` (default) runs the deterministic engines (`methods=["rules","merchants"]`).
-- `operation="improve_ai"` runs the `improve-ai` upgrade pass instead (forbids `methods`).
-
-#### Review decisions
-
-`reviews_decide` accepts or rejects reviewed proposals:
-
-- **Categorization proposals** are accepted or rejected.
-- **`kind="auto_rule"`** decisions are accepted or rejected, and may set a per-decision `allow_broad` field. See [Auto-rule safety guards](#auto-rule-safety-guards).
-- **`kind="rule_conflict"`** decisions take `replace`, `reprioritize` (with `priority`), or `cancel`. See [Rule conflicts](#rule-conflicts).
-
-Submit categorization, auto-rule, and rule-conflict decisions in separate `reviews_decide` calls. An atomic decision batch cannot mix them. It may contain one of:
-
-- ordinary review kinds together
-- only `kind="auto_rule"` items
-- only `kind="rule_conflict"` items
-
-#### Rule writes
-
-For rule lifecycle writes, use one discriminated `rules` batch:
-
-- **Create or update:** `{"kind": "rule", "state": "present", "rule_id": ..., "matcher": {"type": "contains", "value": "..."}, "category": "...", "priority": 200}`. Omit `rule_id` for a new rule.
-- **Disable:** `{"kind": "rule", "state": "inactive", "rule_id": ...}`.
-- **Remove:** `{"kind": "rule", "state": "absent", "rule_id": ...}`.
-
-Read the relevant projection first:
-
-- `transactions_categorize_rules(view="active")`
-- `transactions_categorize_rules(view="inactive")`
-- `transactions_categorize_rules(view="history")`
-
-#### Taxonomy and annotation writes
-
-Taxonomy writes follow the same target-state discipline. `taxonomy_set` accepts two kinds of item:
-
-- `kind="category"` with `state="present" | "inactive" | "absent"`
-- `kind="merchant"` with `state="present" | "absent"`
-
-Transaction notes, tags, splits, and tag renames share `transactions_annotate(requests=[...])`. Each request has a `kind` of `note_add`, `note_edit`, `note_delete`, `tags_set`, `splits_set`, or `tag_rename`.
-
 ## Migrating curated categories
 
-The goal of a migration is to land at `categorized_by='user'`, the only source that nothing else can overwrite. That applies if you're moving from Tiller, Beancount, hledger, Mint exports, or another tool with years of hand-curated `(transaction, category)` pairs.
+Author rules to carry curated history across: they are the durable answer available today. The goal of a migration is to land at `categorized_by='user'`, the only source that nothing else can overwrite. That applies if you're moving from Tiller, Beancount, hledger, Mint exports, or another tool with years of hand-curated `(transaction, category)` pairs.
 
 Today, there is **no bulk "set existing rows to user-source" path** in either CLI or MCP. Four options exist:
 
@@ -258,6 +190,8 @@ This is the durable answer. For each pattern that produced your prior categoriza
 
 ### Commit, then promote
 
+Commit the rows as `ai`, then accept the auto-rules MoneyBin proposes from them.
+
 Use `commit-from-file` as a stepping stone only if you understand the trade-off: the commit lands as `ai`-source (overwritable).
 
 Over your next few sessions, the auto-rule proposer surfaces patterns it inferred from those categorizations. Accepting them at `auto review` promotes the data to `auto_rule`-source. Anything still on `ai`-source after a few cycles is genuinely one-off. Author a rule for it manually or leave it.
@@ -273,148 +207,19 @@ The category must already exist. A name that matches none is refused with the cl
 A category your old tool wrote into the file is not shown as a MoneyBin category on its own. Until you map it, those transactions read as uncategorized.
 
 1. List each distinct term once, with suggestions: `moneybin categories mappings pending`.
-2. Map a term to a MoneyBin category (or create one): `moneybin categories mappings set`. This categorizes every transaction that carries the term.
+2. Map a term to a MoneyBin category (or create one): `moneybin categories mappings set`. This categorizes every transaction that carries the term. For example:
+
+   ```bash
+   moneybin categories mappings set --namespace mint --category "Home Improvement" --new "Housing"
+   ```
+
+   `--into <category_id>` maps to an existing category instead. See the [`mappings set` reference](../reference/cli/categories.md#moneybin-categories-mappings-set).
 
 Mappings write `categorized_by='provider_native'`, the lowest rank, so any rule or merchant mapping you add later overrides them.
 
-## JSON shapes
+## Write and manage rules
 
-### `proposals.json` (input to `commit-from-file`)
-
-A top-level JSON array. Each item:
-
-```json
-[
-  {
-    "transaction_id": "csv_a1b2c3d4e5f60718",
-    "category": "Food & Dining",
-    "subcategory": "Restaurants",
-    "canonical_merchant_name": "Chipotle"
-  },
-  {
-    "transaction_id": "ofx_FITID_20250412_0042",
-    "category": "Transportation"
-  }
-]
-```
-
-| Field | Type | Required | Notes |
-|---|---|---|---|
-| `transaction_id` | string (1–64) | yes | Must exist in `core.fct_transactions`. Unknown IDs surface as per-row errors; the batch continues. |
-| `category` | string (1–100) | yes | Must match a row in `core.dim_categories` (active). Misspellings get "did you mean" suggestions. |
-| `subcategory` | string (1–100) | no | Must pair validly with `category` in the taxonomy if present. |
-| `canonical_merchant_name` | string (1–200) | no | Accepted by `commit`, `commit-from-file`, and `transactions_categorize_commit`. It merges the row's exact match text into the canonical merchant's exemplar set. |
-
-Export rows from `export-uncategorized` carry additional keys for the LLM to read (`description_scrubbed`, `memo_scrubbed`, `transaction_type`, `is_transfer`, etc.). The CLI `commit-from-file` silently drops keys outside `{transaction_id, category, subcategory, canonical_merchant_name}` at the boundary. You can pipe the export → annotated payload back through unchanged.
-
-### `rules.json` (input to `rules create --from-file`)
-
-A top-level JSON array. Each item:
-
-```json
-[
-  {
-    "name": "Whole Foods groceries",
-    "merchant_pattern": "WHOLE FOODS",
-    "match_type": "contains",
-    "category": "Food & Dining",
-    "subcategory": "Groceries",
-    "priority": 100
-  },
-  {
-    "name": "Costco refunds only",
-    "merchant_pattern": "COSTCO",
-    "match_type": "contains",
-    "category": "Refunds",
-    "min_amount": 0.01,
-    "account_id": "acct_chase_visa",
-    "priority": 50
-  }
-]
-```
-
-| Field | Type | Required | Notes |
-|---|---|---|---|
-| `name` | string (1–200) | yes | Human-readable label; not part of the dedup key. |
-| `merchant_pattern` | string (1–500) | yes | Pattern to match against the normalized `match_text`. |
-| `category` | string (1–100) | yes | Target category. |
-| `subcategory` | string (1–100) | no | Target subcategory. |
-| `match_type` | `"exact"` / `"contains"` / `"regex"` | no (default `contains`) | Match strategy. |
-| `priority` | int (0–10000) | no (default 100) | Lower runs first. |
-| `min_amount`, `max_amount` | float | no | Absolute-value bounds on signed amount. |
-| `account_id` | string (1–64) | no | Pin the rule to one account. |
-
-## Idempotency and re-runs
-
-### Re-run `commit-from-file`
-
-Re-running the same `proposals.json` is safe and idempotent. Each row attempts a write at `ai`-priority:
-
-- **First run.** The write lands.
-- **Second run.** It finds an existing row already at `ai`-priority. The SQL precedence guard (`<=`) lets it overwrite with identical values.
-
-No new exemplars accrue. The merchant accumulator only creates a new merchant or appends a new exemplar when the row's `match_text` isn't already covered (`list_distinct(list_append(...))`).
-
-If a rule or `user` write covered a row between the two runs, the second `ai` write is rejected. It surfaces as a per-row `lower_priority_source` skip — no overwrite, no error. See [Error taxonomy](#error-taxonomy).
-
-### Re-run `rules create`
-
-Retrying the same payload returns the existing `rule_id` and creates no new rows. Active rules are deduped by these fields:
-
-- their *canonical matcher*: `merchant_pattern`, `match_type`, `min_amount`, `max_amount`, `account_id`
-- `category` and `subcategory`
-
-`name` and `priority` are metadata. The same matcher with a *different* category is a conflict, not a second rule — see [Rule conflicts](#rule-conflicts).
-
-The matcher is canonical, not literal:
-
-- **`contains` and `exact` patterns** compare case-insensitively. This matches the matcher's own behavior, which lower-cases both sides.
-- **Amount bounds** compare at the stored `DECIMAL(18,2)` grain.
-- **A `regex` pattern** compares verbatim.
-
-The result envelope reports `created`, `existing`, `skipped`, and `conflicts` separately:
-
-- **Partial batch.** A batch that creates one rule and refuses another reports both counts, keeps `status="ok"`, and exits 1 from the CLI.
-- **Nothing written.** The batch fails with `taxonomy_rule_conflict` instead.
-
-### Re-run `run` or `rules apply`
-
-`run` executes its selected deterministic engines. `rules apply` executes only rules. Both are idempotent against a stable database: a second run with no new uncategorized rows writes nothing.
-
-  ```console
-  $ moneybin transactions categorize run
-  Categorization run complete
-  rules:         0
-  merchants:     0
-  Total applied: 0
-  ```
-
-That run followed the `--reapply` in [Create a rule and re-read coverage](#create-a-rule-and-re-read-coverage), which had already applied every matching rule.
-
-## Error taxonomy
-
-`commit-from-file` returns partial-success — bad rows don't abort the batch. The response envelope's `data.error_details` is a list of per-row failures with `transaction_id`, `reason`, and an `error` code:
-
-| `error` code | Meaning |
-|---|---|
-| (parse error) | The row was malformed JSON or failed Pydantic validation (missing `transaction_id`, `category` too long, unknown extra keys, etc.). Surfaced first in `error_details`. |
-| `invalid_category` | `category` not in the active `core.dim_categories`. The error carries `did_you_mean` suggestions and the full `valid_categories` list. |
-| `lower_priority_source` | A higher-precedence source already covers this row. The write was rejected and the existing categorization stands. |
-| (unhandled) | DuckDB raised an untyped error during the write (FK violation, constraint failure). Logged; the row is counted as an error. |
-
-A `lower_priority_source` row is not a failure. It's the precedence guard doing its job.
-
-The counts sum to the input row count:
-
-- `applied` — writes that landed
-- `skipped` — precedence-blocked
-- `errors` — parse/validation/runtime
-
-Exit code is `1` if any row landed in `errors` or `skipped`, and `0` only when every row applied.
-
-## Rules in depth
-
-A rule has:
+A rule matches transactions by pattern and filters, then assigns a category. The first match in priority order wins. A rule has:
 
 - `name` — human-readable label, displayed in `rules list`
 - `merchant_pattern` — the text to match against `match_text` (description + memo, both normalized)
@@ -426,6 +231,8 @@ A rule has:
 Rules today match per-row. Rules that consider sequences (e.g., "this transaction is a refund of an earlier one") would need a new condition primitive.
 
 ### How a rule matches
+
+A rule matches when its pattern fits the normalized transaction text and its filters pass.
 
 **Match input.** The matcher concatenates the normalized description and memo into a single `match_text` (`description + "\n" + memo`) and tries patterns against the concatenation.
 
@@ -448,7 +255,7 @@ Rules write `categorized_by='rule'` (or `auto_rule` for system-promoted rules). 
 
 ### Create a regex rule
 
-This example carries a case-insensitive flag:
+This example carries a case-insensitive flag, which is redundant because [matching ignores case](#how-a-rule-matches):
 
 ```bash
 moneybin transactions categorize rules create "Spotify subscription" \
@@ -527,10 +334,9 @@ In JSON and over MCP, a call that activated nothing fails with `taxonomy_rule_co
 
 ### What counts as the same matcher
 
-Sameness is canonical, so a case variant of an existing pattern is the same rule, not a second one. It mirrors the matcher exactly, which has two consequences:
+Sameness is canonical, so a case variant of an existing pattern is the same rule, not a second one. It mirrors the matcher exactly, which is why surrounding whitespace is *significant*. `contains "CAFE "` matches strictly fewer descriptions than `contains "CAFE"`, so they are two matchers rather than two spellings of one.
 
-- **Surrounding whitespace is *significant*.** `contains "CAFE "` matches strictly fewer descriptions than `contains "CAFE"`, so they are two matchers rather than two spellings of one.
-- **A `regex` pattern is the exception** and is compared verbatim. Lower-casing it would rewrite `\D` (non-digit) into `\d` (digit) and invert what it matches.
+A `regex` pattern is the exception and is compared verbatim. Lower-casing it would rewrite `\D` (non-digit) into `\d` (digit) and invert what it matches.
 
 ### Resolve a conflict
 
@@ -592,7 +398,9 @@ Agents use the same queue and decisions through `reviews(kind="rule_conflicts")`
 
 **Conflicts go stale on purpose.** A recorded conflict binds to the existing rule's `updated_at`. Edit or deactivate that rule and the comparison no longer describes anything live. The conflict leaves the queue, and a resolution quoting it is refused rather than applied against a rule you never saw. Re-read `rules list-conflicts` and decide again.
 
-**Resolutions are reversible.** Every write — the recorded conflict, the deactivation, the new rule — is audited. Reverse one with `moneybin system audit` / `system_audit_undo`.
+**Resolutions are reversible.** Every write — the recorded conflict, the deactivation, the new rule — is audited.
+
+To reverse one from the CLI, find its operation id with `moneybin system audit history`. Then run `moneybin system audit undo <operation_id>`. The MCP equivalent is `system_audit_undo`. See the [`system audit` reference](../reference/cli/system.md#moneybin-system-audit).
 
 ## Auto-rule safety guards
 
@@ -630,7 +438,9 @@ Without the field, `reviews_decide` leaves each refused proposal `pending` with 
 - **Partial batch.** The response stays `ok`.
 - **Nothing applied.** The response is `status: "error"` with code `mutation_constraint_violation` and the same `details` lists. `data.results[]` still carries every outcome and `reason`.
 
-## Merchant exemplars and the snowball
+## Merchant exemplars: one row covers its matches
+
+Commit one row with a merchant name, and uncategorized rows with identical normalized text can pick up its category.
 
 An exemplar is a row's exact normalized `match_text`, stored on a merchant as evidence. Take a row with `canonical_merchant_name='Google YouTube'`, processed by `commit`, `commit-from-file`, or MCP `transactions_categorize_commit`. MoneyBin creates a merchant in `app.user_merchants` with that name and stores the row's `match_text` as a `oneOf` exemplar.
 
@@ -738,12 +548,14 @@ $ moneybin transactions categorize assist --limit 2 --output json | jq .
 
 ### Batch size
 
-Two settings are the only knobs the service exposes. Both live under `MoneyBinSettings.categorization`:
+An assist batch holds 100 rows by default, capped at 200 unless you change the setting. Two settings are the only knobs the service exposes. Both live under `MoneyBinSettings.categorization`:
 
 - `categorization.assist_default_batch_size` (default 100)
 - `assist_max_batch_size` (default 200, hard cap)
 
 ## Privacy posture
+
+`assist` gives the LLM scrubbed descriptions and memos, structural fields, the source type, and the transaction ID. It does not send the full amount, the transaction date, or the account ID.
 
 What crosses to the LLM on `assist`:
 
@@ -776,7 +588,9 @@ Bulk paths (`commit-from-file`, `run`, rule reapply) are deliberately audit-sile
 
 ### Undo a single user edit
 
-The audit row carries `before` and `after` JSON. Rewrite the row by hand via the MCP `transactions_categorize_commit` path or by direct SQL.
+Rewrite the row by hand from the audit row, which carries `before` and `after` JSON. Use the MCP `transactions_categorize_commit` path or direct SQL.
+
+The commit path writes `ai`. If the row is still at `user`, the commit is skipped as `lower_priority_source`, so use direct SQL.
 
 ### Undo a rule batch
 
@@ -788,14 +602,240 @@ moneybin transactions categorize rules delete <rule_id> --reapply
 
 ### Undo a `commit-from-file` batch
 
-No first-class path exists. The pragmatic approach:
+Correct or clear the affected rows by hand; no first-class path exists.
+
+> [!WARNING]
+> The `DELETE` below removes the category rows, and no `categorize revert` command brings them back. Merchant exemplars the batch created stay stored, so the next refresh can apply the same categories again. [Prune them](#inspect-and-prune-exemplars) first.
+
+The pragmatic approach:
 
 1. Identify the affected `transaction_id`s from your input file.
 2. Correct or clear the rows in one of two ways:
     - Author a higher-priority rule that corrects them.
     - Use `moneybin db query` to `DELETE FROM app.transaction_categories WHERE transaction_id IN (...)` and let the next refresh re-evaluate.
 
+## Surfaces
+
+### CLI
+
+All commands live under `moneybin transactions categorize ...`. Every read command accepts `-o/--output {text,json}` and `-q/--quiet`. On `export-uncategorized`, `-o` names the output file instead. JSON is the same response envelope MCP returns.
+
+Every command, flag, and default is generated from the code in these references:
+
+- [`docs/reference/cli/transactions.md`](../reference/cli/transactions.md), under `moneybin transactions categorize`
+- [`docs/reference/cli/categories.md`](../reference/cli/categories.md) for the category taxonomy itself
+- [`docs/reference/cli/review.md`](../reference/cli/review.md) for the unified queue
+
+What `--help` cannot tell you:
+
+- **`commit` and `commit-from-file`** write `categorized_by='ai'` — rung 7 of 7. Read [Bulk commits write `ai`, not `user`](#bulk-commits-write-ai-not-user) before committing curated history.
+- **`rules apply`** is `run --methods rules`. It skips the merchant and provider-native passes.
+- **`improve-ai`** re-looks-up every `categorized_by='ai'` row against the Plaid category bridge. It upgrades the row to `provider_native` where the bridge match is MEDIUM confidence or higher. It never touches `user`, `rule`, or `auto_rule` rows.
+- **`rules create`** refuses two things:
+    - A `contains` pattern shorter than 4 characters, unless you pass `--allow-broad`. See [Auto-rule safety guards](#auto-rule-safety-guards).
+    - A matcher an active rule already owns under a different category. See [Rule conflicts](#rule-conflicts).
+- **`ml status`, `ml train`, and `ml apply`** (`transactions categorize ml {status,train,apply}`) are registered but hidden from `--help`. Each prints a not-implemented notice and exits 1.
+
+### MCP
+
+MCP uses the bounded standard surface rather than one tool for every CLI subcommand.
+
+| Tool | Purpose |
+|---|---|
+| `transactions_categorize_assist` | Return PII-scrubbed candidates for a human or model to propose. |
+| `transactions_categorize_commit` | Commit reviewed categorizations, including an optional `canonical_merchant_name` per item. |
+| `transactions_categorize_rules` | Inspect the current or historical categorization-rule projection. |
+| `transactions_categorize_rules_set` | Set the complete reviewed rule target state. |
+| `transactions_categorize_run` | Run the deterministic engines, or the `improve-ai` upgrade pass. See [Run operations](#run-operations). |
+| `system_status` | Return categorization coverage and queue counts with `sections=["categorization"]`. |
+| `reviews` | Read the pending categorization, auto-rule, or rule-conflict queue with `kind="categorization"`, `kind="auto_rules"`, or `kind="rule_conflicts"`. |
+| `reviews_decide` | Decide reviewed categorization proposals, auto-rule proposals, or rule conflicts. Rule conflicts and auto-rules each need their own `decisions` batch. See [Review decisions](#review-decisions). |
+| `taxonomy` / `taxonomy_set` | Read or declare category and merchant target state with `view="categories"` or `view="merchants"`. |
+
+Every tool returns the standard response envelope (`summary`, `data`, `actions`). `summary.display_currency` carries the currency for any amount-bearing data. Amounts follow the accounting convention: negative = expense, positive = income; transfers exempt.
+
+#### Run operations
+
+`transactions_categorize_run` takes one of two operations:
+
+- `operation="categorize"` (default) runs the deterministic engines (`methods=["rules","merchants"]`).
+- `operation="improve_ai"` runs the `improve-ai` upgrade pass instead (forbids `methods`).
+
+#### Review decisions
+
+The decisions `reviews_decide` takes depend on the kind:
+
+- **Categorization proposals** are accepted or rejected.
+- **`kind="auto_rule"`** decisions are accepted or rejected, and may set a per-decision `allow_broad` field. See [Auto-rule safety guards](#auto-rule-safety-guards).
+- **`kind="rule_conflict"`** decisions take `replace`, `reprioritize` (with `priority`), or `cancel`. See [Rule conflicts](#rule-conflicts).
+
+Submit categorization, auto-rule, and rule-conflict decisions in separate `reviews_decide` calls. An atomic decision batch cannot mix them. It may contain one of:
+
+- ordinary review kinds together
+- only `kind="auto_rule"` items
+- only `kind="rule_conflict"` items
+
+#### Rule writes
+
+For rule lifecycle writes, use one discriminated `rules` batch:
+
+- **Create or update:** `{"kind": "rule", "state": "present", "rule_id": ..., "matcher": {"type": "contains", "value": "..."}, "category": "...", "priority": 200}`. Omit `rule_id` for a new rule.
+- **Disable:** `{"kind": "rule", "state": "inactive", "rule_id": ...}`.
+- **Remove:** `{"kind": "rule", "state": "absent", "rule_id": ...}`.
+
+Read the relevant projection first:
+
+- `transactions_categorize_rules(view="active")`
+- `transactions_categorize_rules(view="inactive")`
+- `transactions_categorize_rules(view="history")`
+
+#### Taxonomy and annotation writes
+
+Taxonomy writes follow the same target-state discipline. `taxonomy_set` accepts two kinds of item:
+
+- `kind="category"` with `state="present" | "inactive" | "absent"`
+- `kind="merchant"` with `state="present" | "absent"`
+
+Transaction notes, tags, splits, and tag renames share `transactions_annotate(requests=[...])`. Each request has a `kind` of `note_add`, `note_edit`, `note_delete`, `tags_set`, `splits_set`, or `tag_rename`.
+
+## JSON shapes
+
+### `proposals.json` (input to `commit-from-file`)
+
+A top-level JSON array. Category names here are examples; use the names `moneybin categories list` prints. Each item:
+
+```json
+[
+  {
+    "transaction_id": "csv_a1b2c3d4e5f60718",
+    "category": "Food & Dining",
+    "subcategory": "Restaurants",
+    "canonical_merchant_name": "Chipotle"
+  },
+  {
+    "transaction_id": "ofx_FITID_20250412_0042",
+    "category": "Transportation"
+  }
+]
+```
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `transaction_id` | string (1–64) | yes | Must exist in `core.fct_transactions`. Unknown IDs surface as per-row errors; the batch continues. |
+| `category` | string (1–100) | yes | Must match a row in `core.dim_categories` (active). Misspellings get "did you mean" suggestions. |
+| `subcategory` | string (1–100) | no | Must pair validly with `category` in the taxonomy if present. |
+| `canonical_merchant_name` | string (1–200) | no | Accepted by `commit`, `commit-from-file`, and `transactions_categorize_commit`. It merges the row's exact match text into the canonical merchant's exemplar set. |
+
+Export rows from `export-uncategorized` carry additional keys for the LLM to read (`description_scrubbed`, `memo_scrubbed`, `transaction_type`, `is_transfer`, etc.). The CLI `commit-from-file` silently drops keys outside `{transaction_id, category, subcategory, canonical_merchant_name}` at the boundary. You can pipe the export → annotated payload back through unchanged.
+
+### `rules.json` (input to `rules create --from-file`)
+
+A top-level JSON array. Category names here are examples too. Each item:
+
+```json
+[
+  {
+    "name": "Whole Foods groceries",
+    "merchant_pattern": "WHOLE FOODS",
+    "match_type": "contains",
+    "category": "Food & Dining",
+    "subcategory": "Groceries",
+    "priority": 100
+  },
+  {
+    "name": "Costco refunds only",
+    "merchant_pattern": "COSTCO",
+    "match_type": "contains",
+    "category": "Refunds",
+    "min_amount": 0.01,
+    "account_id": "acct_chase_visa",
+    "priority": 50
+  }
+]
+```
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `name` | string (1–200) | yes | Human-readable label; not part of the dedup key. |
+| `merchant_pattern` | string (1–500) | yes | Pattern to match against the normalized `match_text`. |
+| `category` | string (1–100) | yes | Target category. |
+| `subcategory` | string (1–100) | no | Target subcategory. |
+| `match_type` | `"exact"` / `"contains"` / `"regex"` | no (default `contains`) | Match strategy. |
+| `priority` | int (0–10000) | no (default 100) | Lower runs first. |
+| `min_amount`, `max_amount` | float | no | Absolute-value bounds on signed amount. |
+| `account_id` | string (1–64) | no | Pin the rule to one account. |
+
+## Idempotency and re-runs
+
+### Re-run `commit-from-file`
+
+Re-running the same `proposals.json` is safe and idempotent. Each row attempts a write at `ai`-priority:
+
+- **First run.** The write lands.
+- **Second run.** It finds an existing row already at `ai`-priority. The SQL precedence guard (`<=`) lets it overwrite with identical values.
+
+No new exemplars accrue. The merchant accumulator only creates a new merchant or appends a new exemplar when the row's `match_text` isn't already covered (`list_distinct(list_append(...))`).
+
+If a rule or `user` write covered a row between the two runs, the second `ai` write is rejected. It surfaces as a per-row `lower_priority_source` skip — no overwrite, no error. See [Error taxonomy](#error-taxonomy).
+
+### Re-run `rules create`
+
+Retrying the same payload returns the existing `rule_id` and creates no new rows. Active rules are deduped by these fields:
+
+- their *canonical matcher*: `merchant_pattern`, `match_type`, `min_amount`, `max_amount`, `account_id`
+- `category` and `subcategory`
+
+`name` and `priority` are metadata. The same matcher with a *different* category is a conflict, not a second rule — see [Rule conflicts](#rule-conflicts).
+
+The matcher is canonical, not literal:
+
+- **`contains` and `exact` patterns** compare case-insensitively. This matches the matcher's own behavior, which lower-cases both sides.
+- **Amount bounds** compare at the stored `DECIMAL(18,2)` grain.
+- **A `regex` pattern** compares verbatim.
+
+The result envelope reports `created`, `existing`, `skipped`, and `conflicts` separately:
+
+- **Partial batch.** A batch that creates one rule and refuses another reports both counts, keeps `status="ok"`, and exits 1 from the CLI.
+- **Nothing written.** The batch fails with `taxonomy_rule_conflict` instead.
+
+### Re-run `run` or `rules apply`
+
+`run` executes its selected deterministic engines. `rules apply` executes only rules. Both are idempotent against a stable database: a second run with no new uncategorized rows writes nothing.
+
+  ```console
+  $ moneybin transactions categorize run
+  Categorization run complete
+  rules:         0
+  merchants:     0
+  Total applied: 0
+  ```
+
+That run followed the `--reapply` in [Create a rule and re-read coverage](#create-a-rule-and-re-read-coverage), which had already applied every matching rule.
+
+## Error taxonomy
+
+`commit-from-file` returns partial-success — bad rows don't abort the batch. The response envelope's `data.error_details` is a list of per-row failures with `transaction_id`, `reason`, and an `error` code:
+
+| `error` code | Meaning |
+|---|---|
+| (parse error) | The row was malformed JSON or failed Pydantic validation (missing `transaction_id`, `category` too long, unknown extra keys, etc.). Surfaced first in `error_details`. |
+| `invalid_category` | `category` not in the active `core.dim_categories`. The error carries `did_you_mean` suggestions and the full `valid_categories` list. |
+| `lower_priority_source` | A higher-precedence source already covers this row. The write was rejected and the existing categorization stands. |
+| (unhandled) | DuckDB raised an untyped error during the write (FK violation, constraint failure). Logged; the row is counted as an error. |
+
+A `lower_priority_source` row is not a failure. It's the precedence guard doing its job.
+
+The counts sum to the input row count:
+
+- `applied` — writes that landed
+- `skipped` — precedence-blocked
+- `errors` — parse/validation/runtime
+
+Exit code is `1` if any row landed in `errors` or `skipped`, and `0` only when every row applied.
+
 ## Next steps
+
+Run `moneybin transactions categorize stats` to see your coverage, then work the uncategorized rows through [a typical session](#a-typical-session).
 
 - [`docs/guides/data-import.md`](data-import.md) — where imports + refresh fit together
 - [`docs/guides/cli-reference.md`](cli-reference.md) — full CLI command list
