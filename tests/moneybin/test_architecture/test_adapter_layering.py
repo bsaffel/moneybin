@@ -67,13 +67,6 @@ ADAPTER_LAYERING_ALLOWLIST: frozenset[tuple[str, str, str]] = frozenset({
         "moneybin.extractors.tabular.field_aliases",
         "FIELD_ALIASES",
     ),
-    # VALID_MATCH_TYPES is a frozenset of valid match_type values used for
-    # CLI argument validation. Pure data, no DB access.
-    (
-        "cli/commands/transactions/matches.py",
-        "moneybin.matching.persistence",
-        "VALID_MATCH_TYPES",
-    ),
     # --- Dependency injection -------------------------------------------
     # PlaidExtractor is constructed by the sync adapters and passed into
     # SyncService(loader=...) as a constructor argument. The adapter
@@ -111,27 +104,15 @@ ADAPTER_LAYERING_ALLOWLIST: frozenset[tuple[str, str, str]] = frozenset({
         "RETIRED_SIDES_COLLAPSED",
     ),
     (
-        "cli/commands/transactions/review.py",
-        "moneybin.matching.reconciliation",
-        "RETIRED_SIDES_COLLAPSED",
-    ),
-    (
         "cli/commands/refresh.py",
         "moneybin.matching.reconciliation",
         "RETIRED_SIDES_COLLAPSED",
     ),
-    # why: same pure text cause as the noninteractive review adapter; no writes.
+    # why: same pure text as above; no writes.
     (
         "cli/commands/interactive_review.py",
         "moneybin.matching.reconciliation",
         "RETIRED_SIDES_COLLAPSED",
-    ),
-    # why: SELECT-only readback after a committed decision's FX rebuild fails;
-    # no writes or orchestration, and the receipt must report authoritative state.
-    (
-        "cli/commands/interactive_review.py",
-        "moneybin.matching.persistence",
-        "get_match_decision",
     ),
     # The four embedded refresh callers. Each reaches the same reconciliation
     # the dedicated refresh surfaces do — three by running the full cascade,
@@ -160,7 +141,7 @@ ADAPTER_LAYERING_ALLOWLIST: frozenset[tuple[str, str, str]] = frozenset({
         "RETIRED_SIDES_COLLAPSED",
     ),
     (
-        "cli/commands/accounts/links.py",
+        "cli/commands/interactive_review.py",
         "moneybin.matching.reconciliation",
         "RETIRED_SIDES_OR_ACCOUNTS_COLLAPSED",
     ),

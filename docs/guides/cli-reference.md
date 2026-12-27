@@ -127,7 +127,7 @@ The CLI has a few task-shaped overlaps; this section disambiguates the common on
 
 - **`transactions list`** — filtered scanning ("show me April groceries"). Supports `--account`, `--from`/`--to`, `--category`, `--uncategorized`, `--limit`. Returns raw rows; no workflow.
 - **`transactions categorize pending`** — specifically hunting uncategorized rows for a categorization pass. Supports `--sort {date,impact}`, `--min-amount`, and `--account`.
-- **`review`** — the curator queue across every pending decision: dedup/transfer and investment matches, uncategorized rows, account/merchant/security links, account names to confirm, suggested automatic rules, rule conflicts, and imported category terms to map. A bare `moneybin review` prints the counts, `--interactive` decides any of them, `--type` narrows to one queue, and `--confirm`/`--reject` drive matches from a script.
+- **`review`** — the curator queue across every pending decision: dedup/transfer and investment matches, uncategorized rows, account/merchant/security links, account names to confirm, suggested automatic rules, rule conflicts, and imported category terms to map. A bare `moneybin review` prints the counts, `--interactive` decides any of them in a terminal, and `review list` and `review decide` do the same from a script.
 
 **"Refresh / transform / categorize run — which?"**
 
@@ -190,22 +190,15 @@ Commands: [`reference/cli/system.md`](../reference/cli/system.md).
 
 What needs your attention, across every queue that holds a pending decision.
 A bare `moneybin review` prints the counts for every queue: matches,
-investment-matches, uncategorized, account-links, merchant-links,
+investment-matches, categorize, account-links, merchant-links,
 security-links, account-names, auto-rules, rule-conflicts,
 source-categories. The total covers the items that need you; suggested automatic
 rules are optional and counted separately. `--type` narrows to one queue.
 `--interactive` decides items from every queue in a terminal, with skip and quit
 on each; `--limit` bounds the items shown.
-For scripted match decisions, use `--type matches` with `--confirm <id>`,
-`--reject <id>`, or `--confirm-all`. To reject a categorization attempt, discover
-its ID with `transactions categorize pending --pending-only`, then pass
-`--type categorize --reject <decision-id>`. To inspect the queues, use
-`transactions matches pending`, `transactions categorize pending`,
-`accounts links pending`, `merchants links pending`, `investments securities
-links pending`, or `review --type account-names`. Scripts decide the last three
-queues with `transactions categorize auto accept` for suggested automatic rules,
-`transactions categorize rules resolve` for rule conflicts, and `categories
-mappings set` for imported category terms. Commands: [`reference/cli/review.md`](../reference/cli/review.md).
+From a script, `review list` shows one queue's items or its past decisions, and
+`review decide` answers them by id. See [Review from a
+script](#review-from-a-script).
 
 ## Ingestion
 
@@ -331,8 +324,8 @@ and uncategorized state; its `--cursor` takes the `next_cursor` from a previous
 `--output json` response — treat it as opaque and restart from page one if it
 is rejected. `transactions create <amount> <description>` records a manual
 transaction with no upstream source. `transactions audit <transaction-id>`
-shows one transaction's audit chain. `transactions review` is a deprecated
-alias for the top-level `review`, removed after one minor release. Commands:
+shows one transaction's audit chain. Pending
+matches are answered in [`review`](#review). Commands:
 [`reference/cli/transactions.md`](../reference/cli/transactions.md).
 
 ### `transactions notes`
@@ -380,11 +373,9 @@ by source).
 
 `rules create <name>` takes a single pattern or `--from-file <path>` for a
 batch; `rules apply` applies only active rules to uncategorized transactions;
-`rules delete` can `--reapply` afterwards. `auto review` lists pending auto-rule
-proposals with sample transactions; `auto accept` accepts or rejects proposals
-by id or every pending one at once, and refuses a proposal that would match
-broadly unless `--allow-broad` is passed; `auto rules` and `auto stats` show
-the rules created from proposals and the activity summary. The `ml` commands
+`rules delete` can `--reapply` afterwards. `auto rules` and `auto stats` show
+the rules created from proposals and the activity summary. Suggested rules and
+rule conflicts are answered in [`review`](#review). The `ml` commands
 are stubs hidden from `--help`.
 
 **Related guides:** [`categorization.md`](categorization.md).
@@ -396,22 +387,16 @@ are stubs hidden from `--help`.
 Category taxonomy: list, create (with `--parent`), set, delete. Default
 (seeded) categories cannot be deleted — disable them with `set --inactive`.
 `delete` refuses a category that is still referenced unless `--force` is
-passed. `mappings pending` lists distinct imported category-source vocabulary
-terms with no curated mapping (grouped by term, not by transaction) with
-`did_you_mean` suggestions; `mappings set` maps one term via
-`--into <category_id>` or `--new <name>`, or ignores it with `--ignore` (the
-term leaves the pending list and categorizes nothing); `mappings remove`
-deletes a term's mapping or ignore and returns it to pending. An imported
-term is never shown as a category by itself: until it is mapped, its
-transactions read as uncategorized. The mapping applies at
-once: its transactions are categorized, and when a term's mapping changes, the
-categories it assigned earlier are withdrawn and re-evaluated — ones you set by
-hand, by rule, or by merchant are never touched. `set` accepts a term only when an
-imported transaction carries it or it is already mapped, so a mistyped term is
-refused rather than stored as a mapping that never matches. It also refuses an
-inactive `--into` category. A term belongs to one source type (`csv`, `excel`,
-…), shown by `pending`; `set` derives it, and asks for `--source-type` when the
-same term arrives in more than one. Commands:
+passed.
+
+A category word from an imported file is never shown as a category by itself:
+until you map it, its transactions read as uncategorized. `review list --type
+source-categories` lists each unmapped word once, with suggestions, and `review
+decide` maps it, creates a category for it, or ignores it. The answer
+applies at once: transactions are categorized, and when a word's mapping changes,
+the categories it assigned earlier are withdrawn and re-evaluated. Categories you
+set by hand, by rule, or by merchant are never touched. `mappings remove` deletes
+a mapping or ignore and returns the word to the queue. Commands:
 [`reference/cli/categories.md`](../reference/cli/categories.md).
 
 ### `merchants`
@@ -433,11 +418,9 @@ history` a daily series with carry-forward interpolation, `balance assert
 <account> <date> <amount>` a point-in-time assertion that reconciles through
 a delta row, `balance assertion-delete` its removal, and `balance reconcile`
 the observed days whose reconciliation delta is non-zero. `accounts links
-pending` lists provisional accounts and the merges proposed for them with the
-ledger evidence behind each; `links set <decision-id>` merges the provisional
-into a candidate or keeps it standalone; `links run` with no ids sweeps every
-account for duplicates, and with two ids proposes exactly that pair — the
-escape hatch for a duplicate no signal reaches. Commands:
+run` with no ids sweeps every account for duplicates, and with two ids proposes
+exactly that pair — the escape hatch for a duplicate no signal reaches. Proposed
+merges are answered in [`review`](#review). Commands:
 [`reference/cli/accounts.md`](../reference/cli/accounts.md).
 
 `accounts set`'s `--archive`/`--unarchive` and `--include`/`--exclude` are
@@ -485,11 +468,9 @@ Behaviour to know before reading the tables there:
   <disposal-txn-id>` sets the full specific-identification lot selection for a
   disposal as a declarative replace, requires the security to resolve to the
   `specific` cost-basis method, and `--clear` reverts to FIFO.
-- `investments securities links pending` lists the security merges the Plaid
-  sync resolver could not auto-bind (identifier tie, stripped ticker, fuzzy
-  name); `links set <decision-id> --accept --into <candidate-security-id>`
-  merges, where `--into` must equal the decision's own candidate, and
-  `--reject` declines.
+- Security merges the Plaid sync resolver could not auto-bind (identifier tie,
+  stripped ticker, fuzzy name) wait in `review list --type security-links`.
+  Accepting one takes the candidate the item names in `--into`.
 
 The per-account cost-basis default is a field on `accounts set
 --default-cost-basis-method`; the per-security override is `investments
@@ -846,21 +827,50 @@ The session limit counts every displayed item, including skipped items; one
 identity group counts as one item. Changed decisions are skipped for fresh review.
 Each authorized decision commits separately, so quitting or cancelling keeps
 earlier decisions and prints their saved count. JSON output and redirected input
-reject interactive mode before opening a writable database. Use the existing
-`transactions matches set`, `transactions categorize`, `accounts links set`,
-`merchants links set`, and `investments securities links set` commands for
-scripted decisions. Categorization rejection uses the existing review command:
+reject interactive mode before opening a writable database.
+
+### Review from a script
+
+`moneybin review list` shows one queue with the id and evidence of each item, and
+`moneybin review decide` answers items by id. The answer is the last word:
+
+```bash
+moneybin review list --type matches
+moneybin review decide <id> accept --type matches
+moneybin review decide <id> <id> reject --type merchant-links
+moneybin review list --type matches --history
+```
+
+| `--type` | Answers |
+|---|---|
+| `matches`, `investment-matches` | `accept`, `reject` |
+| `categorize` | `accept --into <category-id>`, `reject` |
+| `account-links` | `accept --into <account>`, `reject` |
+| `merchant-links`, `security-links` | `accept --into <id>`, `reject` |
+| `account-names` | `keep`, `rename --name <name>` |
+| `rule-conflicts` | `replace`, `reprioritize --priority <n>`, `cancel` |
+| `source-categories` | `map --into <category-id>`, `new --name <name>`, `ignore` |
+| `auto-rules` | `accept`, `reject` |
+
+- **Account merges** show what moves and ask first; pass `--yes` in a script.
+- **Imported categories** that are already mapped can be answered again. Their
+  transactions move to the new category at once.
+- **Broad suggested rules** stay pending unless you add `--allow-broad`.
+- **Several at once:** `--all` accepts every waiting match, and accepts or rejects
+  every suggested rule.
+
+An item that does not end up as you asked is named in the result, and the command
+exits with 1. To reject a categorization attempt from the uncategorized list:
 
 ```bash
 moneybin transactions categorize pending --pending-only --output json
-moneybin review --type categorize --reject <decision-id> --output json
+moneybin review decide <decision-id> reject --type categorize --output json
 ```
 
 Use `data.transactions[].decision_id` from the pending response, or the complete
 Decision ID in its text output. IDs are projected without creating decisions;
 `null` means the transaction has no pending review attempt, including after a
 rejection. The transaction remains uncategorized until an assignment is committed.
-JSON review decisions require an explicit `--type` and never prompt for it.
 
 `--pending-only` filters eligible review attempts before applying the limit, so
 closed rejections cannot hide older pending items. Without that flag, the command

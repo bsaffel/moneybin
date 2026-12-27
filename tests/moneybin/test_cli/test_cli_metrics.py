@@ -302,7 +302,7 @@ def test_implemented_interactive_review_is_not_counted_as_a_stub(
         return []
 
     monkeypatch.setattr(
-        "moneybin.cli.commands.transactions.review.get_terminal_policy",
+        "moneybin.cli.commands.review.get_terminal_policy",
         terminal_policy,
     )
     monkeypatch.setattr(

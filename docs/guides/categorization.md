@@ -144,14 +144,14 @@ kinds together, or only `kind="auto_rule"` items, or only
    ```
    Writes the categorizations as `ai`-source (review the `ai`-source note in [The model](#the-model) before doing this for curated historical data). For each row that proposes a merchant identity, MoneyBin accumulates an exemplar on `app.user_merchants` so the next import covers the same pattern automatically — see [Merchant exemplars](#merchant-exemplars-and-the-snowball).
 7. **Snowball.** After the batch commits, the deterministic cascade runs once over remaining uncategorized rows: any rule, auto-rule, or merchant exemplar (including ones created in this batch) gets a chance to apply. Categorize one `PAYPAL INST XFER` for YouTube and every other identical PayPal-for-YouTube row picks up the category in the same session.
-8. **Promote patterns to rules.** Over time MoneyBin watches your manual categorizations and proposes auto-rules (broad patterns it inferred from your edits). Review with `moneybin transactions categorize auto review` and accept the good ones with `... auto accept --accept <id>` (or `--accept-all`). Accepted proposals become active rules at `categorized_by='auto_rule'` and apply on every subsequent refresh — they also promote your data out of `ai`-source on the rows they cover.
+8. **Promote patterns to rules.** Over time MoneyBin watches your manual categorizations and proposes auto-rules (broad patterns it inferred from your edits). Review with `moneybin review list --type auto-rules` and accept the good ones with `moneybin review decide <id> accept --type auto-rules` (or `--all accept`). Accepted proposals become active rules at `categorized_by='auto_rule'` and apply on every subsequent refresh — they also promote your data out of `ai`-source on the rows they cover.
 
    The queue starts empty and stays empty until your manual corrections accumulate — a fresh profile with no edit history reports nothing to review:
 
    ```console
-   $ moneybin transactions categorize auto review
-   Result: No pending auto-rule proposals.
-   Next: moneybin transactions categorize auto rules
+   $ moneybin review list --type auto-rules
+   auto-rules: waiting
+   Items: 0 of 0
    $ moneybin transactions categorize auto stats
    Auto-rule health
    Active auto-rules:        0
@@ -169,11 +169,11 @@ If you're moving from Tiller, Beancount, hledger, Mint exports, or another tool 
    ```
    `--reapply` immediately runs the deterministic cascade so the rules retroactively cover all matching uncategorized rows.
 
-2. **Commit through `commit-from-file` as a stepping stone, then promote.** Acceptable if you understand the trade-off: the commit lands as `ai`-source (overwritable). Then over your next few sessions, the auto-rule proposer surfaces patterns it inferred from those categorizations; accepting them at `auto review` promotes the data to `auto_rule`-source. Anything still on `ai`-source after a few cycles is genuinely one-off — author a rule for it manually or leave it.
+2. **Commit through `commit-from-file` as a stepping stone, then promote.** Acceptable if you understand the trade-off: the commit lands as `ai`-source (overwritable). Then over your next few sessions, the auto-rule proposer surfaces patterns it inferred from those categorizations; accepting them promotes the data to `auto_rule`-source. Anything still on `ai`-source after a few cycles is genuinely one-off — author a rule for it manually or leave it.
 
 3. **`moneybin transactions create` for new manual entries.** New transactions you enter via `moneybin transactions create --category X` write `categorized_by='user'` at creation time. The category must already exist: a name that matches none is refused with the closest matches, and nothing is saved. This is the only path that writes user-source today, and it applies to *new* transactions, not imported historical rows.
 
-4. **Map the category column your export carries.** A category your old tool wrote into the file is not shown as a MoneyBin category on its own: until you map it, those transactions read as uncategorized. `moneybin categories mappings pending` lists each distinct term once, with suggestions, and `moneybin categories mappings set` maps a term to a MoneyBin category (or creates one), categorizing every transaction that carries it. Mappings write `categorized_by='provider_native'`, the lowest rank, so any rule or merchant mapping you add later overrides them.
+4. **Map the category column your export carries.** A category your old tool wrote into the file is not shown as a MoneyBin category on its own: until you map it, those transactions read as uncategorized. `moneybin review list --type source-categories` lists each distinct term once, with suggestions, and `moneybin review decide <id> map --into <category-id> --type source-categories` maps a term to a MoneyBin category (`new --name <name>` creates one), categorizing every transaction that carries it. Mappings write `categorized_by='provider_native'`, the lowest rank, so any rule or merchant mapping you add later overrides them.
 
 A unified bulk-import-as-user CLI does not exist yet. If you need it for a migration today, file an issue with your data shape — the existing `set_category_in_active_txn` service method already supports user-source writes, so the gap is a CLI/MCP entry point, not a database constraint.
 
@@ -363,7 +363,7 @@ creation reports success. MoneyBin refuses that.
 - **Same matcher, different category or subcategory** → a conflict. No rule is
   activated. The refused proposal is recorded in `app.rule_conflicts`, the CLI
   prints an `Attention:` line naming the existing rule and both categories
-  followed by one runnable `rules resolve` command per resolution, and the
+  followed by one runnable `review decide` command per resolution, and the
   command exits 1. In JSON and over MCP, a call that activated nothing fails
   with `taxonomy_rule_conflict` — its `details.conflict_ids` names each refusal.
 
@@ -378,9 +378,9 @@ invert what it matches.
 **Captured run.** With the `TARGET` rule above already active, proposing the lower-case
 same matcher under a different category is refused — creation, queue, and
 resolution in one pass. Nothing is trimmed. The first command prints its receipt
-to stdout, then names the existing rule `c18e2fc140f3`, both categories, and one
+to stdout, then names the existing rule `be7f29711a4a`, both categories, and one
 runnable command per resolution on stderr, so the conflict id need not be read
-off `rules list-conflicts` first.
+off the queue first.
 
 ```console
 $ moneybin transactions categorize rules create "Target groceries" \
@@ -390,25 +390,23 @@ Created:   0
 Existing:  0
 Skipped:   0
 Conflicts: 1
-Attention: Target groceries: Rule c18e2fc140f3 already matches this pattern and assigns Shopping / Department Stores; the proposal assigns Food & Drink / Groceries.
-› Decide it: moneybin transactions categorize rules resolve conf_8e226a6b9bbed962 --replace
-› Or: moneybin transactions categorize rules resolve conf_8e226a6b9bbed962 --reprioritize <N>
-› Or: moneybin transactions categorize rules resolve conf_8e226a6b9bbed962 --cancel
-$ moneybin transactions categorize rules list-conflicts
-Rule conflicts
-Conflicts: 1
-┏━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃ conflict              ┃ pattern ┃ assigns                      ┃ wants                    ┃
-┡━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━┩
-│ conf_8e226a6b9bbed962 │ target  │ Shopping / Department Stores │ Food & Drink / Groceries │
-└───────────────────────┴─────────┴──────────────────────────────┴──────────────────────────┘
-4 of 8 columns shown — --wide for all
-Next: moneybin transactions categorize rules resolve <conflict-id> --replace
-$ moneybin transactions categorize rules resolve conf_8e226a6b9bbed962 --cancel --yes
-Rule conflicts resolved
-Resolved:   1
-Activated:  0
-Superseded: 0
+Attention: Target groceries: Rule be7f29711a4a already matches this pattern and assigns Shopping / Department Stores; the proposal assigns Food & Drink / Groceries.
+› Decide it: moneybin review decide --type rule-conflicts conf_3aca9c43698066b7 replace
+› Or: moneybin review decide --type rule-conflicts conf_3aca9c43698066b7 reprioritize --priority <N>
+› Or: moneybin review decide --type rule-conflicts conf_3aca9c43698066b7 cancel
+$ moneybin review list --type rule-conflicts
+rule-conflicts: waiting
+Items: 1 of 1
+Id:           conf_3aca9c43698066b7
+Pattern:      target
+Match type:   contains
+Active rule:  Department stores: Shopping / Department Stores (priority 100)
+Refused rule: Target groceries: Food & Drink / Groceries (priority 100)
+Next: moneybin review decide --type rule-conflicts <id> replace | reprioritize --priority <number> | cancel
+$ moneybin review decide conf_3aca9c43698066b7 cancel --type rule-conflicts
+rule-conflicts answered
+Answer: cancel
+Saved:  1
 ```
 
 The refusal exits 1. Case is not a distinguisher: `target` and `TARGET` are one
@@ -418,26 +416,26 @@ second rule.
 The other two resolutions take the same shape:
 
 ```bash
-moneybin transactions categorize rules resolve <conflict_id> --replace
-moneybin transactions categorize rules resolve <conflict_id> --reprioritize 50
+moneybin review decide <conflict_id> replace --type rule-conflicts
+moneybin review decide <conflict_id> reprioritize --priority 50 --type rule-conflicts
 ```
 
 | Resolution | Effect |
 |---|---|
 | `replace` | Deactivates *every* active rule sharing the matcher — a prior `reprioritize` can have left more than one — and activates the refused rule at its own priority. |
-| `reprioritize N` | Activates the refused rule *beside* the existing one at priority `N`. Both stay active, so the lower number decides. |
+| `reprioritize --priority N` | Activates the refused rule *beside* the existing one at priority `N`. Both stay active, so the lower number decides. |
 | `cancel` | Discards the refused rule. Live state is unchanged. |
 
 Agents use the same queue and decisions through
 `reviews(kind="rule_conflicts")` and `reviews_decide` with
-`kind="rule_conflict"`. `--from-file` (CLI) and one `decisions` batch (MCP)
-apply several resolutions atomically.
+`kind="rule_conflict"`. Several ids in one `review decide`, or one `decisions`
+batch over MCP, apply together or not at all.
 
 **Conflicts go stale on purpose.** A recorded conflict binds to the existing
 rule's `updated_at`. Edit or deactivate that rule and the comparison no longer
 describes anything live: the conflict leaves the queue, and a resolution
 quoting it is refused rather than applied against a rule you never saw.
-Re-read `rules list-conflicts` and decide again.
+List the queue again and decide.
 
 Every write — the recorded conflict, the deactivation, the new rule — is
 audited, so a resolution is reversible with `moneybin system audit` /
@@ -448,9 +446,9 @@ audited, so a resolution is reversible with `moneybin system audit` /
 Two independent guards run on the write/accept path itself — refused before the row lands, not merely flagged in review output, so a caller that skips the review step still cannot push a ledger-wrecking rule through.
 
 - **Specificity floor.** A `contains` pattern shorter than `auto_rule_min_contains_length` (default 4 characters) is refused: a 2-character `contains "TO"` rule matches `STORE`, `AUTO`, and `TOTAL`. Applies to both manually authored rules (`rules create`) and auto-rule proposals at accept time. CLI `rules create --allow-broad` overrides it for a manual rule (use `--match-type exact` instead where possible); the MCP `transactions_categorize_rules_set` tool has no override.
-- **Blast-radius guard (auto-rule proposals only).** `moneybin transactions categorize auto review` flags a proposal broad when its `estimated_match_count` exceeds `auto_rule_broad_match_factor` (default 10) times its `trigger_count` — the pattern would recategorize far more rows than the evidence that produced it. Proposals matching fewer than `auto_rule_broad_match_min` (default 20) transactions are never flagged, however thin the evidence. The review listing marks a flagged proposal `Broad — requires --allow-broad` in its `review` column, against `Ready` for the rest, and repeats `Broad proposals require --allow-broad to accept.` below the table.
+- **Blast-radius guard (auto-rule proposals only).** `moneybin review list --type auto-rules` marks a proposal `(broad)` when its `estimated_match_count` exceeds `auto_rule_broad_match_factor` (default 10) times its `trigger_count` — the pattern would recategorize far more rows than the evidence that produced it. Proposals matching fewer than `auto_rule_broad_match_min` (default 20) transactions are never flagged, however thin the evidence.
 
-`auto accept --allow-broad` (CLI) and `reviews_decide`'s per-decision `allow_broad` field for `kind="auto_rule"` items (MCP) both bypass the specificity floor and the blast-radius guard together for the accepted proposal — there is no way to waive one without the other on that path. Without the flag, `auto accept` skips each refused proposal, names it on stderr with the guard that refused it, and exits 1; `--output json` lists the ids under `error.details.refused_broad` and `error.details.refused_unselective`. `reviews_decide` leaves each refused proposal `pending` with `changed: false` and a result `reason` naming the guard; the rest of the batch still applies. When nothing in the batch applied, the response is `status: "error"` with code `mutation_constraint_violation` and the same `details` lists, and `data.results[]` still carries every outcome and `reason`; a partial batch stays `ok`. Both thresholds live under `MoneyBinSettings.categorization` in `src/moneybin/config.py`.
+`review decide --allow-broad` (CLI) and `reviews_decide`'s per-decision `allow_broad` field for `kind="auto_rule"` items (MCP) both bypass the specificity floor and the blast-radius guard together for the accepted proposal — there is no way to waive one without the other on that path. Without the flag, `review decide` leaves each refused proposal pending, names it with the guard that refused it, and exits 1. `reviews_decide` leaves each refused proposal `pending` with `changed: false` and a result `reason` naming the guard; the rest of the batch still applies. When nothing in the batch applied, the response is `status: "error"` with code `mutation_constraint_violation` and the same `details` lists, and `data.results[]` still carries every outcome and `reason`; a partial batch stays `ok`. Both thresholds live under `MoneyBinSettings.categorization` in `src/moneybin/config.py`.
 
 ## Merchant exemplars and the snowball
 
@@ -475,7 +473,7 @@ Two design choices that matter:
 - `transaction_type` — `DEBIT` / `CREDIT` / `CHECK` / `XFER` / `ATM` / ...
 - `check_number` — for handwritten checks
 - `is_transfer`, `transfer_pair_id` — flagged by the transfer-detection subsystem
-- `possible_transfer` — true when the source typed the row a transfer (`XFER`) but no other leg is confirmed; look for one in `moneybin review --type matches` before categorizing it as spending or income
+- `possible_transfer` — true when the source typed the row a transfer (`XFER`) but no other leg is confirmed; look for one in `moneybin review list --type matches` before categorizing it as spending or income
 - `payment_channel` — `online` / `in_store` / `other` (Plaid-only today)
 - `amount_sign` — `+`, `-`, or `0` (no magnitude, no currency)
 

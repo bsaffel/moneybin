@@ -179,8 +179,8 @@ MoneyBin preserves the source columns each format profile knows about. Everythin
 
 Source category text from a file is preserved verbatim in `prep.int_transactions__merged`, not in `core.fct_transactions.category`. Until you map a term, that text categorizes nothing.
 
-- `moneybin categories mappings pending` lists each distinct term.
-- `moneybin categories mappings set` maps one to a MoneyBin category.
+- `moneybin review list --type source-categories` lists each distinct term.
+- `moneybin review decide --type source-categories` maps one to a MoneyBin category.
 
 See the [categorization guide](categorization.md).
 
@@ -280,7 +280,7 @@ moneybin import confirm <file> --accept --account-binding @0=<account|new>
 
 **Naming a new account.** The stop also shows the name MoneyBin would give a new account. In a terminal you can accept or change it. Elsewhere, pass `--account-meta '@0:account_name=Joint Checking'` next to `@0=new`.
 
-When MoneyBin has to name an account without asking, it asks once afterwards. `moneybin review --type account-names` lists those accounts.
+When MoneyBin has to name an account without asking, it asks once afterwards. `moneybin review list --type account-names` lists those accounts.
 
 [Account matching](../reference/account-matching.md) has the full ladder.
 
@@ -801,7 +801,7 @@ Review each account's identity, type and subtype before trusting totals. SimpleF
 moneybin accounts list
 moneybin accounts set <cash-account> --type depository --subtype checking
 moneybin accounts set <credit-account> --type credit --subtype "credit card"
-moneybin accounts links pending
+moneybin review list --type account-links
 moneybin system doctor
 ```
 
