@@ -47,6 +47,7 @@ from moneybin.cli.utils import (
     get_terminal_policy,
     handle_cli_errors,
     terminal_safe_line,
+    terminal_safe_step,
     warn_refresh_steps,
     warn_transfers_retired,
 )
@@ -1649,7 +1650,7 @@ def _echo_next_steps(lines: Sequence[str]) -> None:
     # Never the logger: a command can repeat the user's own text.
     typer.echo("\n   To proceed:")
     for line in lines:
-        typer.echo(f"     {line}")
+        typer.echo(f"     {terminal_safe_step(line)}")
     typer.echo()
 
 

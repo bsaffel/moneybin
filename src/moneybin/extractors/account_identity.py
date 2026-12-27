@@ -173,7 +173,11 @@ def written_label(label: str | None) -> str | None:
     separator nor a letter in the middle hides an account number. None when no
     letter is left or the result could never be an account's handle.
     """
-    text = _MASKED_FRAGMENT.sub(" ", label or "")
+    text = "".join(
+        " " if unicodedata.category(character) == "Cc" else character
+        for character in label or ""
+    )
+    text = _MASKED_FRAGMENT.sub(" ", text)
     for pattern in (_WORD, _DIGIT_WORD_RUN):
         text = pattern.sub(
             lambda match: _REMOVED if _decimal_digits(match[0]) >= 4 else match[0],

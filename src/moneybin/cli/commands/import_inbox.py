@@ -444,7 +444,11 @@ def inbox_default(
         if _drain_needs_attention(result):
             raise typer.Exit(1)
         return
-    from moneybin.cli.utils import get_terminal_policy, terminal_safe_line
+    from moneybin.cli.utils import (
+        get_terminal_policy,
+        terminal_safe_line,
+        terminal_safe_step,
+    )
     from moneybin.services.import_confirmation import repeated_sign_questions
 
     emit_human_result(
@@ -461,7 +465,7 @@ def inbox_default(
         if stop and index not in repeats and str(stop.path).isprintable():
             typer.echo(f"To finish {terminal_safe_line(filename)}:")
             for line in _pending_steps(stop):
-                typer.echo(f"  {line}")
+                typer.echo(f"  {terminal_safe_step(line)}")
     if _drain_needs_attention(result):
         raise typer.Exit(1)
 

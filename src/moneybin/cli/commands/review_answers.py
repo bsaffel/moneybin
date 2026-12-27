@@ -8,11 +8,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Container, Generator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from moneybin import error_codes
 from moneybin.cli.prompts import Choice
+from moneybin.cli.utils import terminal_safe_line
 from moneybin.errors import UserError
 
 if TYPE_CHECKING:
@@ -23,6 +24,7 @@ if TYPE_CHECKING:
         IdentityDecisionRequest,
         OrdinaryReviewDecisionRequest,
     )
+    from moneybin.services.identity_confirmation import AccountLedgerFacts
     from moneybin.services.review_decisions_service import IdentityDecisionPlan
 
 # Every declared queue's answers, by its ``--type`` value.
@@ -321,6 +323,18 @@ def identity_requests(
     return requests
 
 
+def _one_line_names(side: AccountLedgerFacts) -> AccountLedgerFacts:
+    """Keep a source's text from adding lines or escapes to the merge prompt."""
+    return replace(
+        side,
+        account_name=terminal_safe_line(side.account_name),
+        subtype=terminal_safe_line(side.subtype) if side.subtype else None,
+        currency_code=(
+            terminal_safe_line(side.currency_code) if side.currency_code else None
+        ),
+    )
+
+
 def preview_account_merge(
     db: Database, decision_id: str, answer: Answer
 ) -> tuple[IdentityDecisionPlan, str]:
@@ -338,6 +352,11 @@ def preview_account_merge(
         absorbed_account_id=item.source_id,
         survivor_account_id=item.target_id,
         keep_name=answer.keep_name,
+    )
+    facts = replace(
+        facts,
+        absorbed=_one_line_names(facts.absorbed),
+        survivor=_one_line_names(facts.survivor),
     )
     return plan, identity_confirm_message(
         plan.blast_radius, surface="cli", merges=[facts], kinds=["account_link"]
