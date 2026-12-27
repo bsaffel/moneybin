@@ -1339,9 +1339,12 @@ names the account of each one bound this way. All of these must hold:
 - the PDF issuer detector recognizes the institution both statements print, as a
   whole word;
 - the last four match, and the waiting statement prints either only those or
-  exactly the digits the confirmed one prints;
+  exactly the letters and digits the confirmed one prints, mask characters aside;
+- any account name the waiting statement prints is one the confirmed statement
+  also prints, or the confirmed account's own name;
 - no account other than the confirmed one is proposed;
-- the account name the statement prints, if any, matches no other account; and
+- the account name the statement prints, if any, matches no other account,
+  including a linked one not yet refreshed into core; and
 - the statement is not already linked to an account.
 
 The name check is separate because the candidate pass stops at a shared

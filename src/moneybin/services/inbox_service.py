@@ -633,8 +633,8 @@ class InboxService:
         file's sidecar. A file whose card is unknown matches nothing.
 
         An upper bound on the files an answer binds. A sidecar never holds more
-        than the last four, so a file printing a longer number is counted, though
-        it keeps its question unless the confirmed file prints that same number.
+        than the last four, so a file is counted even when the longer number or
+        account name it prints means it keeps its question.
         """
         card = card or _sidecar_card(self._sign_question(path))
         if card is None:

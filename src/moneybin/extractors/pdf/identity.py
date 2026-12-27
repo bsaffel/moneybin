@@ -20,7 +20,9 @@ from moneybin.extractors.account_identity import (
     AccountNameFacts,
     SourceAccount,
     account_category,
+    account_handle,
     normalize_account_identifier,
+    written_label,
 )
 from moneybin.extractors.pdf.metadata import (
     ACCOUNT_ID_MASK_CHARACTERS,
@@ -81,32 +83,55 @@ class PrintedCard:
     institution: str
     """A key to compare, not a name to show."""
     last_four: str
-    digits: str = field(repr=False)
-    """Every digit printed. Can be a whole account number, so never write it out."""
+    identifier: str = field(repr=False)
+    """``printed_identifier``. Can be a whole account number, so never write it out."""
+    label: str | None = field(default=None, repr=False)
+    """``printed_label_key``, or None. A person's own text, so never write it out."""
 
-    def covers(self, waiting: PrintedCard) -> bool:
+    def covers(self, waiting: PrintedCard, *, account_key: str | None = None) -> bool:
         """Whether an answer about this card also answers for a waiting statement's.
 
-        One-way on purpose. A longer number this statement did not print could be
-        any account with its ending, and two such numbers can be two accounts.
+        One-way on purpose. A longer identifier this statement did not print could
+        be any account with its ending, and two of those can be two accounts. So
+        can a statement printing a name that is neither this one's nor
+        ``account_key``, the confirmed account's own.
         """
         if (self.institution, self.last_four) != (
             waiting.institution,
             waiting.last_four,
         ):
             return False
-        return waiting.digits in (self.digits, waiting.last_four)
+        if waiting.label and waiting.label not in (self.label, account_key):
+            return False
+        return waiting.identifier in (self.identifier, waiting.last_four)
 
 
-def printed_digits(identifier: str | None) -> str:
-    """The digits of a printed account number, masked or not."""
-    return "".join(character for character in identifier or "" if character.isdigit())
+def printed_identifier(identifier: str | None) -> str:
+    """The letters and digits of a printed account number, without its mask.
+
+    Letters count: ``JNT-1234`` and ``SAV-1234`` can be two accounts.
+    """
+    return "".join(
+        character.upper()
+        for character in identifier or ""
+        if character.isalnum() and character not in ACCOUNT_ID_MASK_CHARACTERS
+    )
 
 
 def printed_last_four(identifier: str | None) -> str | None:
     """The last four digits printed, or None when there are fewer."""
-    digits = printed_digits(identifier)
+    digits = "".join(character for character in identifier or "" if character.isdigit())
     return digits[-4:] if len(digits) >= 4 else None
+
+
+def printed_label_key(label: str | None) -> str | None:
+    """A printed account name in a form to compare, or None when it names nothing.
+
+    ``account_handle`` rather than ``slugify``, which drops every non-ASCII letter
+    and so would make two different names equal.
+    """
+    cleaned = written_label(label)
+    return account_handle(cleaned) if cleaned else None
 
 
 def legacy_pdf_identifier_key(*, issuer: str, identifier: str | None) -> str | None:

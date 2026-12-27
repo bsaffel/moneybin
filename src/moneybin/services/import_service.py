@@ -73,7 +73,8 @@ from moneybin.extractors.pdf.identity import (
     PrintedCard,
     derive_pdf_source_account,
     legacy_pdf_identifier_key,
-    printed_digits,
+    printed_identifier,
+    printed_label_key,
     printed_last_four,
 )
 from moneybin.extractors.pdf.metadata import to_account_number_mask
@@ -2759,7 +2760,8 @@ def _printed_card(decision: "RouteDecision", doc: "PdfDocument") -> PrintedCard 
     return PrintedCard(
         institution=institution,
         last_four=last_four,
-        digits=printed_digits(decision.metadata.account_id),
+        identifier=printed_identifier(decision.metadata.account_id),
+        label=printed_label_key(decision.metadata.account_label),
     )
 
 
@@ -2770,6 +2772,7 @@ def _confirmed_card_binding(
     *,
     resolver: AccountResolver,
     confirmed: ConfirmedCard,
+    account_name: str,
 ) -> ProposalBindings | None:
     """Answer this file's account question with the account its card is already on.
 
@@ -2777,7 +2780,9 @@ def _confirmed_card_binding(
     an account, or any other account it could belong to.
     """
     card = _printed_card(decision, doc)
-    if card is None or not confirmed.card.covers(card):
+    if card is None or not confirmed.card.covers(
+        card, account_key=printed_label_key(account_name)
+    ):
         return None
     proposal = resolver.propose(identity.source, fallback=identity.identity_unknown)
     if proposal.adopted_via is not None:
@@ -6485,19 +6490,19 @@ class ImportService:
             )
             bindings = request.account_bindings
             if confirmed_card is not None and not bindings:
+                account_name = fetch_account_name(self._db, confirmed_card.account_id)
                 bindings = _confirmed_card_binding(
                     decision,
                     doc,
                     identity,
                     resolver=pdf_resolver,
                     confirmed=confirmed_card,
+                    account_name=account_name,
                 )
                 if bindings is not None:
                     result.bound_account = BoundAccount(
                         account_id=confirmed_card.account_id,
-                        account_name=fetch_account_name(
-                            self._db, confirmed_card.account_id
-                        ),
+                        account_name=account_name,
                     )
             gated = self._gate_account_proposals(
                 pdf_resolver,

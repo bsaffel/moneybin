@@ -772,8 +772,11 @@ institution and last four digits. The receipt names that account beside the file
 MoneyBin still asks in these cases:
 
 - It does not recognize the institution printed on the statement.
-- The statement prints a longer account number than its last four, and the
-  confirmed file did not print that same number.
+- The statement prints more of its account number than the last four, and the
+  confirmed file did not print that same number. Letters count, so `SAV-1234`
+  and `JNT-1234` differ.
+- The statement prints an account name that is neither on the confirmed
+  statement nor the confirmed account's name.
 - The statement could belong to another account you have, such as one with the
   account name it prints.
 

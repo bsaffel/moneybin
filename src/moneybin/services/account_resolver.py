@@ -593,6 +593,27 @@ class AccountResolver:
             if account_id in accounts
         ]
 
+    def _linked_account_names(self, exclude_account_id: str) -> set[tuple[str, str]]:
+        """``(account_id, name)`` for every stored name of the other accounts.
+
+        An id is an account only through an accepted link, so a name left behind
+        by an undone import is not one.
+        """
+        rows = self._db.execute(
+            f"""
+            SELECT names.account_id, names.account_name
+            FROM {ACCOUNT_NAMES.full_name} AS names
+            WHERE names.account_id != ?
+              AND EXISTS (
+                  SELECT 1 FROM {ACCOUNT_LINKS.full_name} AS links
+                  WHERE links.account_id = names.account_id
+                    AND links.status = 'accepted'
+              )
+            """,  # TableRef constants + parameterized value
+            [exclude_account_id],
+        ).fetchall()
+        return {(str(row[0]), str(row[1])) for row in rows}
+
     def name_matches_another_account(
         self, src: SourceAccount, *, account_id: str
     ) -> bool:
@@ -602,20 +623,25 @@ class AccountResolver:
         the candidate pass stops at a shared institution and last four, before it
         compares names. Broader than that pass's name rung: a last four that
         disagrees does not excuse the match, because here doubt costs one question.
+        For the same reason it reads the stored names of accounts that core lacks
+        until the next refresh, which ``_known_names`` leaves out.
         """
         label = written_label(src.source_label)
         if not label:
             return False
+        others = self._linked_account_names(account_id)
         try:
-            others = self._known_names(account_id)
+            others |= {
+                (known.account_id, known.name)
+                for known in self._known_names(account_id)
+            }
         except duckdb.CatalogException:
-            logger.debug("core.dim_accounts unavailable; no names to compare")
-            return False
+            logger.debug("core.dim_accounts unavailable; comparing stored names only")
         match = match_account(
             label,
             existing_accounts=[
-                {"account_id": other.account_id, "account_name": other.name}
-                for other in others
+                {"account_id": other_id, "account_name": name}
+                for other_id, name in sorted(others)
             ],
         )
         return match.matched or bool(match.candidates)

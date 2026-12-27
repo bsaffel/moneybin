@@ -141,12 +141,20 @@ unexplained lines separately, and why the sign confirmation stays.
      - both print the same last four and the same institution, and the PDF
        issuer detector recognizes that institution as a whole word (an unknown
        issuer never matches, and "Purchases" is not Chase);
-     - it prints only the last four, or exactly the digits the imported file
-       prints. A longer number the imported file did not print could be another
-       account with that ending, so it asks, whatever order the files run in;
+     - it prints only the last four, or exactly the letters and digits the
+       imported file prints, ignoring mask characters. Anything longer that the
+       imported file did not print, such as `SAV-1234` after `1234`, could be
+       another account with that ending, so it asks, whatever order the files
+       run in;
+     - any account name it prints is one the imported file also prints, or the
+       confirmed account's own name. Names
+       are cleaned of account numbers and compared without case or punctuation.
+       A file that prints none passes;
      - no other account is proposed for it; and
      - the account name it prints, if any, resembles no other account's name.
-       This holds even when that account states a different last four.
+       This holds even when that account states a different last four, and covers
+       accounts loaded since the last refresh. Those are read from
+       `app.account_names`, for account ids with an accepted link.
 
      A statement already linked to an account keeps that account. Any other
      statement with an account question stays in `pending/` with it. A different
@@ -362,8 +370,8 @@ summarizes the outcomes at the end.
 A sign question for one PDF states how many other files in `pending/` the answer
 also retries and, when any do, how many print the same institution and last
 four. That count is an upper bound: a counted file can still ask or fail. The
-sidecar records only the last four, so a file printing a longer number is
-counted too.
+sidecar records only the last four, so a file printing a longer number or
+another account name is counted too.
 
 The receipt then has one `Retried` row per file and a `Still waiting` count when
 the run stopped early. A row for a file bound under the approval names its
