@@ -1,19 +1,9 @@
-"""Structural guardrail: recovery hints must name a command that still works.
+"""Structural guardrail: recovery hints must name a command that still exists.
 
-`moneybin transactions review` is a deprecated alias (see the shim in
-`src/moneybin/cli/commands/transactions/review.py`). Five production messages
-told users to run it after a successful matching run, so the product's own
-next-step hint printed a deprecation warning and then a not-implemented stub —
-the two worst answers a CLI can give, in that order.
-
-A grep-shaped guard is the right shape here because the defect is a *string*:
-the hint sites are `logger.info` literals and MCP `actions[]` entries, so no
-type, import, or call-graph check can see them. Repointing them is a one-line
-edit, which is exactly why the wrong name creeps back.
-
-Scope is `src/moneybin/` — strings the program can print. A line may still name
-the alias when it is labelling it *as* deprecated, which is what the shim and
-its cross-references do.
+`moneybin review` replaced the per-queue commands below. A grep-shaped guard is
+the right shape here because the defect is a *string*: the hint sites are
+messages and MCP `actions[]` entries, so no type, import, or call-graph check
+can see them, and the wrong name creeps back one line at a time.
 """
 
 from __future__ import annotations
@@ -23,25 +13,35 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SOURCE_ROOT = REPO_ROOT / "src" / "moneybin"
 
-DEPRECATED_INVOCATION = "moneybin transactions review"
+REMOVED_COMMANDS = (
+    "transactions review",
+    "transactions matches pending",
+    "transactions matches history",
+    "transactions matches set",
+    "categorize auto review",
+    "categorize auto accept",
+    "rules list-conflicts",
+    "rules resolve",
+    "links pending",
+    "links history",
+    "links set",
+    "investments matches pending",
+    "investments matches history",
+    "mappings pending",
+    "mappings set",
+)
 
-# The shim and its cross-references have to name what they deprecate. Keying the
-# exemption on the word rather than on a file keeps a future hint added to an
-# already-exempt module from slipping through.
-EXEMPTING_WORD = "deprecat"
 
-
-def test_no_message_routes_users_to_the_deprecated_review_alias() -> None:
+def test_no_message_names_a_removed_review_command() -> None:
     offenders = [
         f"{path.relative_to(REPO_ROOT)}:{lineno}"
         for path in sorted(SOURCE_ROOT.rglob("*.py"))
         for lineno, line in enumerate(
             path.read_text(encoding="utf-8").splitlines(), start=1
         )
-        if DEPRECATED_INVOCATION in line and EXEMPTING_WORD not in line.lower()
+        if any(command in line for command in REMOVED_COMMANDS)
     ]
     assert not offenders, (
-        f"These sites name the deprecated `{DEPRECATED_INVOCATION}` alias. "
-        f"Point them at `moneybin review` or `moneybin transactions matches "
-        f"pending` instead:\n  " + "\n  ".join(offenders)
+        "These lines name a command that `moneybin review list` and `moneybin "
+        "review decide` replaced:\n  " + "\n  ".join(offenders)
     )

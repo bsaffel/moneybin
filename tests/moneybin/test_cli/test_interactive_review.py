@@ -29,7 +29,7 @@ def no_unavailable_matches() -> Generator[None, None, None]:
 
 @pytest.mark.parametrize("args", [["--output", "json"], [], ["--limit", "0"]])
 def test_interactive_rejects_invalid_mode_before_database(args: list[str]) -> None:
-    with patch("moneybin.cli.commands.transactions.review.get_database") as database:
+    with patch("moneybin.cli.commands.review.get_database") as database:
         result = runner.invoke(app, ["review", "--interactive", *args])
     assert result.exit_code == 2
     database.assert_not_called()
@@ -168,7 +168,9 @@ def test_failed_account_refresh_reports_saved_then_exits(
         ),
         patch("moneybin.cli.commands.interactive_review.get_database"),
         patch("moneybin.cli.commands.interactive_review.confirm_account_merge"),
-        patch("moneybin.cli.commands.accounts.links.report_rematch", return_value=[]),
+        patch(
+            "moneybin.cli.commands.interactive_review._report_rematch", return_value=[]
+        ),
         patch(
             "moneybin.cli.commands.interactive_review.save_answer",
             return_value=SavedAnswer(
@@ -497,6 +499,10 @@ def test_categorization_loader_projects_attempt_without_persisting() -> None:
             {
                 "transaction_id": "transaction",
                 "decision_id": "cat_attempt",
+                "txn_date": "2026-10-01",
+                "account_name": "Synthetic account",
+                "source_type": "manual",
+                "pending_transfer_match": False,
                 "description": "Synthetic purchase",
                 "amount": "-1.00",
                 "currency_code": "USD",
@@ -584,13 +590,13 @@ def test_rejected_newest_does_not_hide_older_pending_next_session(db: object) ->
     ):
         first = load_items("categorize", 1)
         assert len(first) == 1
-        assert dict(first[0].evidence)["transaction id"] == "a"
+        assert dict(first[0].evidence)["Transaction"] == "a"
         assert apply_decision(
             first[0], "reject", replace(get_terminal_policy(), interactive=True)
         )
         next_session = load_items("categorize", 1)
     assert len(next_session) == 1
-    assert dict(next_session[0].evidence)["transaction id"] == "b"
+    assert dict(next_session[0].evidence)["Transaction"] == "b"
 
 
 def test_match_load_and_render_show_both_actual_source_observations(
@@ -678,6 +684,8 @@ def test_unavailable_match_observations_never_authorize_writes(
 
     row = {
         "match_id": "pending",
+        "match_type": "dedup",
+        "confidence_score": None,
         "account_id": "account",
         "source_type_a": "manual",
         "source_type_b": "csv",
@@ -685,6 +693,8 @@ def test_unavailable_match_observations_never_authorize_writes(
         "source_transaction_id_b": "b",
     }
     observation = {
+        "transaction_date": "2026-10-01",
+        "account_name": "Synthetic account",
         "amount": "-1.00",
         "currency_code": "USD",
         "description": "Synthetic observation",

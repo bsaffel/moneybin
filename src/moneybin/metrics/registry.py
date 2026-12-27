@@ -161,6 +161,12 @@ PDF_SEED_ROWS_TOTAL = Counter(
     ["alias"],
 )
 
+PDF_BALANCES_TOTAL = Counter(
+    "moneybin_pdf_balances_total",
+    "Opening and closing balances of loaded PDF statements, by what happened.",
+    ["outcome"],  # recorded | no_period_date | unreadable_sign
+)
+
 # Phase 2b — bridge egress events. Outcomes: "released" (consented, redacted
 # content left in a response), "applied" (agent returned a vetted recipe + rows
 # that landed), "declined" (agent or user rejected the proposal), "invalid"
@@ -602,7 +608,7 @@ CATEGORIZE_PROVIDER_NATIVE_TOTAL = Counter(
 CATEGORY_SOURCE_MAPPING_OUTCOMES_TOTAL = Counter(
     "moneybin_category_source_mapping_outcomes_total",
     "Outcomes of curating one imported category term into "
-    "app.category_source_map (categories mappings set/remove, taxonomy_set).",
+    "app.category_source_map (review decide, categories mappings remove, taxonomy_set).",
     # outcome: added | updated | removed | refused
     ["outcome"],
 )
@@ -1333,6 +1339,7 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_pdf_replay_guard_failure": "Tabular import",
     "moneybin_pdf_self_heal": "Tabular import",
     "moneybin_pdf_seed_rows": "Tabular import",
+    "moneybin_pdf_balances": "Tabular import",
     "moneybin_pdf_bridge_egress": "Tabular import",
     "moneybin_pdf_disclosure_consent": "Tabular import",
     "moneybin_pdf_sign_gate": "Tabular import",

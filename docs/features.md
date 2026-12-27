@@ -62,9 +62,8 @@ Design: [`smart-import-pdf.md`](specs/smart-import-pdf.md).
     - For a duplicate no signal reaches, `accounts links run <id> <id>` proposes the pair you name. It queues for the same review and merges nothing by itself.
 - **Cross-source merchant identity** — One real merchant = one canonical `merchant_id`, resolved by Plaid's stable `merchant_entity_id` before name matching. -> [Merchant links reference](reference/cli/merchants.md#moneybin-merchants-links)
     - Strong signals (remembered binding, exact name) adopt silently; a fuzzy match is surfaced, never silently merged.
-    - Proposals queue under `merchants links pending`; accept or decline them with `merchants links set`.
+    - Proposals wait in `moneybin review list --type merchant-links`; accept or decline them with `moneybin review decide`.
     - `merchants links run` backfills over existing Plaid history.
-    - `moneybin review --type merchant-links --status` reports the pending count.
 
 ## Storage and security
 
@@ -124,8 +123,8 @@ Guide: [Categorization](guides/categorization.md).
     - The redactor strips amounts, dates, and account identifiers before any prompt leaves the machine. Structural fields are exposed as signals.
     - Auto-created merchants accumulate `oneOf` exemplars instead of inventing over-general patterns.
 - **Imported category text** — Category text from a CSV or other tabular import is never passed through as a category. Until you map it, its transactions read as uncategorized. -> [`categories` reference](guides/cli-reference.md#categories)
-    - `moneybin categories mappings pending` lists each distinct term once, with suggestions.
-    - `moneybin categories mappings set` maps a term to a category, creates a new one, or ignores the term.
+    - `moneybin review list --type source-categories` lists each distinct term once, with suggestions.
+    - `moneybin review decide --type source-categories` maps a term to a category, creates a new one, or ignores the term.
 - **Bulk operations** — CLI, MCP, and service-layer parity for batch categorize, rule create / delete, and merchant operations.
 
 ## Curation (transaction-level user state)
@@ -180,7 +179,7 @@ Guide: [Investments](guides/investments.md).
     - It covers equity, ETF, mutual fund, bond, crypto, cash, and other.
     - Ticker, CUSIP, ISIN, FIGI, and CoinGecko id are optional attributes.
 - **Plaid Investments sync** — `moneybin sync pull` also loads securities, investment transactions, and dated holdings snapshots for connected brokerage and retirement accounts.
-    - Exact matches (ticker, CUSIP, ISIN) resolve automatically. Anything ambiguous is never silently merged; it queues under `investments securities links pending`.
+    - Exact matches (ticker, CUSIP, ISIN) resolve automatically. Anything ambiguous is never silently merged; it queues under `moneybin review list --type security-links`.
     - A long-held position with no transactions in Plaid's ~24-month window is seeded from its first holdings snapshot. A later sale then doesn't realize a false zero-basis gain.
     - Stock splits are held for manual review rather than auto-applied, and corporate-action compound construction is unsupported. Both surface through `moneybin system doctor`.
 - **Investment match review** — `moneybin investments matches run` plans whole-event matches across sources. `pending` and `history` show the evidence and alternatives. -> [Review potential duplicates](guides/investments.md#review-potential-duplicates)
@@ -329,7 +328,7 @@ Guide: [SQL access](guides/sql-access.md). Schemas: [Data model reference](refer
     - They read five schemas: `core`, `app`, `reports`, `raw`, and `prep`. `meta` and `seeds` are refused.
     - Writes, file-access functions, `PRAGMA`, and `EXPLAIN` are blocked. The schema limit binds catalog statements as well as `SELECT`.
     - Account and routing numbers are replaced with stand-ins before the query runs, such as `****5678~a3b54a21`. No query returns the stored number.
-    - In `raw` and `prep`, 68 columns across 34 tables are declared CRITICAL by hand. Every other value there is returned as stored.
+    - In `raw` and `prep`, 69 columns across 35 tables are declared CRITICAL by hand. Every other value there is returned as stored.
     - An AI app also needs a remembered consent before it can read rows stored from a PDF.
     - Neither surface is a way around the masking the typed tools apply, but both reach importer output no typed tool exposes.
 - **Direct database access** — Connect any DuckDB client to the encrypted profile file, or open it with `moneybin db shell` or DuckDB UI.

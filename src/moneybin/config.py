@@ -797,8 +797,7 @@ class CategorizationSettings(BaseModel):
         ge=1,
         description=(
             "Default LIMIT applied to auto-rule listing endpoints "
-            "(categorize auto review, categorize auto rules) when no explicit "
-            "--limit is given. "
+            "(`categorize auto rules`) when no explicit --limit is given. "
             "Caps memory and response size for unbounded queues."
         ),
     )
