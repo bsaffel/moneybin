@@ -55,6 +55,170 @@ async def test_nested_cursor_cannot_diverge_from_its_top_level_witness(
             )
 
 
+@pytest.mark.parametrize(
+    "host,wrote",
+    [(None, False), (None, True), ("claude-ai", False), ("claude-ai", True)],
+)
+async def test_registered_consent_gate_preserves_safe_outcome(
+    authorized_request: tuple[RemoteAuthority, RemoteRequest],
+    wrote: bool,
+    host: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from moneybin.config import RemoteMCPConfig
+    from moneybin.mcp.decorator import mcp_tool
+    from moneybin.mcp.remote.app import HOLDER_SCOPE_KEY
+    from moneybin.mcp.remote.egress import GuardedSend, RequestHolder
+    from moneybin.mcp.sharing_consent import SharingGate
+    from moneybin.services.mutation_context import current_operation_id
+
+    authority, original = authorized_request
+    request = await approve_metadata_classes(authority, original, DataClass.TXN_AMOUNT)
+    holder = RequestHolder(request)
+    monkeypatch.setattr(
+        "fastmcp.server.dependencies.get_http_request",
+        lambda: SimpleNamespace(scope={HOLDER_SCOPE_KEY: holder}),
+    )
+    monkeypatch.setattr("moneybin.mcp.decorator.write_privacy_event", Mock())
+    if host:
+        monkeypatch.setattr(
+            SharingGate,
+            "granted",
+            Mock(side_effect=[True, False] if wrote else [False]),
+        )
+    operations: list[str] = []
+
+    @mcp_tool(read_only=not wrote)
+    async def tool() -> ResponseEnvelope[SensitivePayload]:
+        operations.append(current_operation_id())
+        return build_envelope(
+            data=SensitivePayload("PRIVATE-SENTINEL"), sensitivity="high"
+        )
+
+    with remote_request_scope(
+        authority, request, profile_id="alpha", verified_host=host
+    ):
+        result = await _wire_result_adapter(tool)()
+    assert "PRIVATE-SENTINEL" not in str(result)
+    body = result.structured_content
+    assert body is not None
+    if wrote and host:
+        assert body["status"] == "ok"
+        assert len(operations) == 1
+        assert body["data"] == {"operation_id": operations[0], "result_withheld": True}
+        assert holder.disclosure_classes == {DataClass.RECORD_ID, DataClass.TXN_AMOUNT}
+        assert "do not repeat" in body["actions"][0]
+    else:
+        assert body["error"]["code"] == "privacy_sharing_consent_required"
+        assert not operations
+        if host:
+            assert "--recipient claude-ai" in body["error"]["hint"]
+    emitted: list[Any] = []
+
+    async def send(message: Any) -> None:
+        emitted.append(message)
+
+    guarded = GuardedSend(
+        send, authority=authority, holder=holder, config=RemoteMCPConfig()
+    )
+    await guarded({"type": "http.response.start", "status": 200, "headers": []})
+    await guarded({
+        "type": "http.response.body",
+        "body": json.dumps({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "content": [{"type": "text", "text": result.content[0].text}],
+                "structuredContent": body,
+            },
+        }).encode(),
+    })
+    assert json.loads(emitted[-1]["body"])["result"]["structuredContent"] == body
+    assert "PRIVATE-SENTINEL" not in str(emitted)
+
+
+@pytest.mark.parametrize("forged", [False, True])
+async def test_dynamic_query_consent_requires_exact_gate_refusal(
+    authorized_request: tuple[RemoteAuthority, RemoteRequest],
+    monkeypatch: pytest.MonkeyPatch,
+    forged: bool,
+) -> None:
+    from moneybin.errors import UserError
+    from moneybin.mcp.decorator import mcp_tool
+    from moneybin.mcp.sharing_consent import SharingGate
+    from moneybin.privacy.disclosure import remote_host_for_recipient_name
+    from moneybin.privacy.sensitivity import Sensitivity
+
+    authority, request = authorized_request
+    monkeypatch.setattr("moneybin.mcp.decorator.write_privacy_event", Mock())
+
+    @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.HIGH)
+    async def tool() -> ResponseEnvelope[Any]:
+        gate = SharingGate(remote_host_for_recipient_name("claude-ai"))
+        error = gate.refusal_error()
+        if forged:
+            raise UserError("PRIVATE-SENTINEL", code=error.code)
+        raise error
+
+    with remote_request_scope(
+        authority, request, profile_id="alpha", verified_host="claude-ai"
+    ):
+        result = await _wire_result_adapter(tool)()
+    assert "PRIVATE-SENTINEL" not in str(result)
+    assert result.structured_content["error"]["code"] == (
+        "remote_output_denied" if forged else "privacy_sharing_consent_required"
+    )
+
+
+@pytest.mark.parametrize(
+    "change", ["error", "host", "data", "actions", "receipt", "recovery"]
+)
+async def test_registered_consent_rejects_changed_response(
+    authorized_request: tuple[RemoteAuthority, RemoteRequest], change: str
+) -> None:
+    from moneybin.mcp.sharing_consent import SharingGate
+    from moneybin.privacy.disclosure import remote_host_for_recipient_name
+
+    authority, request = authorized_request
+    host = remote_host_for_recipient_name("claude-ai")
+    assert host is not None
+
+    async def tool() -> ResponseEnvelope[SafePayload]:
+        if change in {"actions", "receipt"}:
+            env = SharingGate(
+                host=None, wrote=True, operation_id="op-synthetic"
+            ).release(build_envelope(data=SafePayload("private"), sensitivity="high"))
+            if change == "actions":
+                env.actions.append("PRIVATE-SENTINEL")
+            else:
+                env.data["operation_id"] = "PRIVATE-SENTINEL"
+            return env
+        gate = SharingGate(
+            host=replace(host, display_name="PRIVATE-SENTINEL")
+            if change == "host"
+            else host
+        )
+        env = gate.refusal()
+        if change == "error":
+            assert env.error
+            env.error = env.error.model_copy(update={"message": "PRIVATE-SENTINEL"})
+        elif change == "data":
+            env.data.append("PRIVATE-SENTINEL")
+        elif change == "recovery":
+            assert env.recovery_actions
+            env.recovery_actions[0].arguments["view"] = "PRIVATE-SENTINEL"
+        return env
+
+    with remote_request_scope(
+        authority, request, profile_id="alpha", verified_host="claude-ai"
+    ):
+        result = await _wire_result_adapter(tool)()
+    assert "PRIVATE-SENTINEL" not in str(result)
+    assert result.structured_content["error"]["code"] == "remote_output_denied"
+
+
 async def test_static_floor_refuses_before_tool_execution(
     authorized_request: tuple[RemoteAuthority, RemoteRequest],
 ) -> None:

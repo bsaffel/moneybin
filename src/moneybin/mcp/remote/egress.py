@@ -176,9 +176,9 @@ def _authorize_metadata(
     if disclosures is not None and not isinstance(cast(object, disclosures), Mapping):
         raise RemoteEgressDeniedError("Remote metadata facts are not valid.")
     raw_facts = dict(disclosures or {})
-    if set(raw_facts) - _METADATA_PATHS:
+    if set(raw_facts) - _METADATA_PATHS - {"data"}:
         raise RemoteEgressDeniedError("Remote metadata fact path is unknown.")
-    values = {
+    values: dict[str, object] = {
         **{key: value for key, value in document.items() if key in _METADATA_PATHS},
         **{
             f"summary.{key}": value
@@ -186,6 +186,10 @@ def _authorize_metadata(
             if f"summary.{key}" in _METADATA_PATHS
         },
     }
+    # A gate-authored substitute can additionally pin its entire payload.
+    # This never replaces the tool's static or dynamic authorization.
+    if "data" in raw_facts and "data" in document:
+        values["data"] = document["data"]
     facts: dict[str, ClassifiedValue] = {}
     for path, raw in raw_facts.items():
         if (
