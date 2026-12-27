@@ -16,10 +16,9 @@ import logging
 import os
 import platform
 import re
-import shlex
 import time
-from collections.abc import Generator
-from dataclasses import dataclass, field
+from collections.abc import Generator, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -40,7 +39,7 @@ from moneybin.metrics.registry import (
 from moneybin.privacy.payloads.imports import ImportInboxPendingPayload
 from moneybin.repositories.account_names_repo import AccountNamesRepo
 from moneybin.repositories.import_log_repo import ImportOutcome
-from moneybin.services.account_resolution_types import AccountProposalDict
+from moneybin.services.import_confirmation import ConfirmationRequired
 from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import (
     SUCCESS_OUTCOMES,
@@ -103,42 +102,17 @@ def _created_accounts_field(import_result: ImportResult) -> dict[str, object]:
     }
 
 
-def _sign_sidecar_actions(
-    moved_path: Path, *, proposed_sign: str | None, prior_sign: str | None
-) -> list[str]:
-    """The honest recoveries for a sign gate, written into the pending sidecar.
-
-    Third rendering of the same decision (CLI ``_sign_recovery_commands``, MCP
-    ``_sign_confirm_actions``, here), so it branches on ``prior_sign`` the same
-    way they do: the credit-card question is only accurate for a first-contact
-    inference, where the proposal is always ``negative_is_income``. A self-healed
-    recipe can re-derive to either polarity, and the card framing would then name
-    the wrong direction and leave no command that keeps the convention in force.
-    """
-    from moneybin.services.import_confirmation import (
-        sign_convention_effect,
-    )
-
-    quoted = shlex.quote(str(moved_path))
-    if prior_sign is None:
-        return [
-            f"If it IS a credit card: moneybin import files {quoted} "
-            "--confirm (records charges as expenses, payments as credits).",
-            f"If it is NOT a credit card: moneybin import files "
-            f"{quoted} --sign negative_is_expense (records amounts "
-            "exactly as printed).",
-        ]
-    accepted = proposed_sign or "the re-derived convention"
-    return [
-        f"Accept the change — {sign_convention_effect(accepted)}: "
-        f"moneybin import files {quoted} --confirm.",
-        f"Keep the previous convention — {sign_convention_effect(prior_sign)}: "
-        f"moneybin import files {quoted} --sign {prior_sign}.",
-    ]
-
-
 class InboxBusyError(Exception):
     """Another sync is in progress for this profile."""
+
+
+@dataclass(frozen=True)
+class InboxStop:
+    """A file waiting in ``pending/``: where it is, what it asks, how it was read."""
+
+    path: Path
+    stop: ConfirmationRequired
+    request: ImportRequest
 
 
 @dataclass
@@ -157,6 +131,8 @@ class InboxSyncResult:
     processed: list[dict[str, object]] = field(default_factory=list)
     failed: list[dict[str, object]] = field(default_factory=list)
     pending: list[dict[str, object]] = field(default_factory=list)
+    # By ``pending`` filename, for a surface that says how to answer. Not payload.
+    stops: dict[str, InboxStop] = field(default_factory=dict[str, InboxStop])
     skipped: list[dict[str, object]] = field(default_factory=list)
     ignored: list[dict[str, object]] = field(default_factory=list)
     transforms_applied: bool = False
@@ -864,6 +840,10 @@ class InboxService:
             moved = self.move_to_outcome(src, outcome="pending", year_month=year_month)
         except OSError as move_err:
             result.pending.append(_base_entry())
+            # Still answerable where it is.
+            result.stops[rel_filename] = InboxStop(
+                src, outcome_obj, self._confirm_request(outcome_obj, account_hint)
+            )
             INBOX_SYNC_TOTAL.labels(outcome="pending").inc()
             logger.warning(
                 f"{log_line} (could not move to pending/: "
@@ -871,36 +851,17 @@ class InboxService:
             )
             return
 
-        proposed_mapping: dict[str, str] = {}
-        unmapped_columns: list[str] = []
-        # A sign-convention gate carries no column mapping — it proposes inverting
-        # every amount's sign. Carry the matched-disclosure evidence and the
-        # printed-vs-recorded rows into the sidecar so the "magic" (a whole-ledger
-        # flip) stays visible to whoever ratifies it. See write_pending_sidecar.
-        sign_convention: str | None = None
-        sign_prior_convention: str | None = None
-        sign_evidence: list[str] = []
-        sign_sample_rows: list[dict[str, str]] = []
-        sign_row_counts: tuple[int | None, int | None] = (None, None)
-        if isinstance(outcome_obj.proposed, ProposedMapping):
-            proposed_mapping = dict(outcome_obj.proposed.field_mapping)
-            unmapped_columns = list(outcome_obj.proposed.unmapped_columns)
-        elif isinstance(outcome_obj.proposed, SignConventionProposal):
-            sign_convention = outcome_obj.proposed.sign_convention
-            sign_prior_convention = outcome_obj.proposed.prior_sign_convention
-            sign_evidence = list(outcome_obj.proposed.evidence)
-            sign_sample_rows = [dict(r) for r in outcome_obj.proposed.sample_rows]
-            sign_row_counts = (
-                outcome_obj.proposed.positive_row_count,
-                outcome_obj.proposed.negative_row_count,
-            )
-
         # move_to_outcome may have appended a collision suffix, changing the stem
         # after the proposal's bare content-key was built from the original name.
         # Repoint it so the sidecar's --account-binding command matches the key
         # `import confirm <moved>` will recompute.
         pending_proposals = list(outcome_obj.account_proposals)
         rekey_bare_proposals_for_path(pending_proposals, moved)
+        stop = InboxStop(
+            moved,
+            replace(outcome_obj, account_proposals=pending_proposals),
+            self._confirm_request(outcome_obj, account_hint),
+        )
 
         # Computed once, used for BOTH the persisted sidecar and the transient
         # live-drain entry below — the same allowlisted projection
@@ -915,31 +876,12 @@ class InboxService:
             disputed_fields = disputed_row_fields(
                 outcome_obj.header_position_ambiguous_rows,
                 outcome_obj.header_position_ambiguous_header_cells,
-                proposed_mapping,
+                outcome_obj.proposed.field_mapping
+                if isinstance(outcome_obj.proposed, ProposedMapping)
+                else {},
             )
 
-        sidecar = self.write_pending_sidecar(
-            moved,
-            channel=outcome_obj.channel,
-            tier=outcome_obj.confidence.tier,
-            score=outcome_obj.confidence.score,
-            reason=outcome_obj.reason,
-            proposed_mapping=proposed_mapping,
-            samples=outcome_obj.samples,
-            flagged=list(outcome_obj.confidence.flagged),
-            missing_required=list(outcome_obj.confidence.missing_required),
-            unmapped_columns=unmapped_columns,
-            account_option=self._account_option(account_hint),
-            account_proposals=pending_proposals,
-            sign_convention=sign_convention,
-            sign_prior_convention=sign_prior_convention,
-            sign_evidence=sign_evidence,
-            sign_sample_rows=sign_sample_rows,
-            sign_positive_row_count=sign_row_counts[0],
-            sign_negative_row_count=sign_row_counts[1],
-            error_message=outcome_obj.error_message,
-            header_position_ambiguous_rows=disputed_fields,
-        )
+        sidecar = self.write_pending_sidecar(stop, disputed_rows=disputed_fields)
         entry = _base_entry()
         entry["moved_to"] = str(moved.relative_to(self.root))
         entry["sidecar"] = str(sidecar.relative_to(self.root))
@@ -952,15 +894,10 @@ class InboxService:
         # it every surface rendering these entries has to re-derive the file
         # type from a name, and would get a .pdf holding OFX text wrong.
         entry["channel"] = outcome_obj.channel
-        if outcome_obj.reason == "sign_convention":
-            proposal = outcome_obj.proposed
-            entry["sign_convention"] = sign_convention
-            entry["sign_prior_convention"] = sign_prior_convention
-            entry["layout_key"] = (
-                proposal.layout_key
-                if isinstance(proposal, SignConventionProposal)
-                else None
-            )
+        if isinstance(outcome_obj.proposed, SignConventionProposal):
+            entry["sign_convention"] = outcome_obj.proposed.sign_convention
+            entry["sign_prior_convention"] = outcome_obj.proposed.prior_sign_convention
+            entry["layout_key"] = outcome_obj.proposed.layout_key
             entry["files_waiting"] = 1  # sync() raises it once every file is known
         # The live drain summary AND the persisted sidecar now carry the same
         # allowlisted projection (date/amount/description cells only, via the
@@ -971,6 +908,7 @@ class InboxService:
         if disputed_fields:
             entry["header_position_ambiguous_rows"] = disputed_fields
         result.pending.append(entry)
+        result.stops[rel_filename] = stop
         INBOX_SYNC_TOTAL.labels(outcome="pending").inc()
         logger.info(log_line)
 
@@ -1067,246 +1005,90 @@ class InboxService:
         sidecar.chmod(_FILE_MODE)
         return sidecar
 
-    def _account_option(self, hint: str | None) -> str | None:
-        """The ``import confirm`` option that says what the inbox folder says."""
-        if hint is None:
-            return None
+    def _confirm_request(
+        self, stop: ConfirmationRequired, folder: str | None
+    ) -> ImportRequest:
+        """The request that finishes this file, saying what its inbox folder said."""
+        # Only a spreadsheet takes a named account, and the account question
+        # means the folder did not settle it.
+        if (
+            folder is None
+            or not channel_honors_new_account(stop.channel)
+            or stop.reason == "account_confirmation"
+        ):
+            return ImportRequest()
         exists = self._db is not None and AccountNamesRepo(self._db).find(
-            account_handle(hint)
+            account_handle(folder)
         )
-        return f"--account {hint}" if exists else f"--new-account {hint}"
+        return (
+            ImportRequest(account=folder)
+            if exists
+            else ImportRequest(new_account=folder)
+        )
 
     @staticmethod
     def write_pending_sidecar(
-        moved_path: Path,
-        *,
-        channel: str,
-        tier: str,
-        score: float,
-        reason: str,
-        proposed_mapping: dict[str, str],
-        samples: dict[str, list[str]],
-        flagged: list[str],
-        missing_required: list[str],
-        unmapped_columns: list[str],
-        account_option: str | None = None,
-        account_proposals: list[AccountProposalDict] | None = None,
-        sign_convention: str | None = None,
-        sign_prior_convention: str | None = None,
-        sign_evidence: list[str] | None = None,
-        sign_sample_rows: list[dict[str, str]] | None = None,
-        sign_positive_row_count: int | None = None,
-        sign_negative_row_count: int | None = None,
-        error_message: str = "",
-        header_position_ambiguous_rows: list[dict[str, str]] | None = None,
+        pending: InboxStop, *, disputed_rows: Sequence[dict[str, str]] = ()
     ) -> Path:
-        """Write a <filename>.pending.yml sidecar with the detector proposal.
+        """Write ``<filename>.pending.yml``: what was detected and how to answer.
 
-        The sidecar carries enough context for a human (or agent) to run
-        ``moneybin import confirm <pending-path>`` with `--accept` or
-        `--mapping field=column` to ratify or override the detector's
-        proposal. Sample values are bounded by the upstream
-        ``_SAMPLE_SIZE`` cap; no extra truncation is applied here.
-
-        ``header_position_ambiguous_rows`` is the already-allowlisted
-        projection (``disputed_row_fields`` output — date/amount/description
-        cells only, NEVER raw rows) for ``reason="header_position_ambiguous"``.
-        Defaults to ``None``/empty for every other reason. A reader (e.g.
-        ``import confirm``) that finds no such key at all — an old sidecar
-        written before this field existed — treats a missing key the same as
-        an empty list: no evidence to show, exactly as before this change.
-
-        ``account_option`` (the inbox subdirectory as a command-line option,
-        e.g. ``--new-account joint-checking``) is appended to the action lines
-        so a single-account CSV that arrived via ``inbox/<account>/`` confirms
-        cleanly when the user runs the suggested command verbatim. Without
-        it, a single-account CSV with no subfolder hint elicits an
-        ``account_confirmation`` — the hint supplies the identity directly.
-
-        ``account_proposals`` is passed for ``reason="account_confirmation"``
-        so the sidecar can name the real source key in the --account-binding
-        hint. For other reasons it is not used to build actions and serializes as an empty list in the payload.
-
-        ``reason="sign_convention"`` (a card statement proposing to invert every
-        amount) is special-cased: the mapping/``--accept`` language does not
-        apply — there is no column mapping, and ``--accept`` would silently flip
-        the whole ledger. The sidecar instead names the honest recovery
-        (``import files <path> --confirm`` if it IS a card / ``--sign
-        negative_is_expense`` if it is NOT) and carries the matched-disclosure
-        evidence (``sign_evidence``) plus the printed-vs-recorded rows
-        (``sign_sample_rows``, with the statement's per-polarity row counts) so
-        the flip is visible before anyone ratifies it.
-        Mirrors the MCP ``_sign_confirm_actions`` treatment.
+        ``disputed_rows`` is the allowlisted ``disputed_row_fields`` projection,
+        never raw rows. ``import confirm`` reads the sidecar back, so an answer
+        given days later still has the evidence to show.
         """
         from moneybin.privacy.payloads.imports import (
             ImportConfirmationAccountProposal,
         )
         from moneybin.privacy.redaction import redact_typed
         from moneybin.services.import_confirmation import (
-            header_position_ambiguous_recovery_sidecar,
-            unreadable_date_recovery,
+            ProposedMapping,
+            SignConventionProposal,
         )
+        from moneybin.services.import_next_steps import import_next_steps
 
-        # Every suggested command interpolates this path; a pending file under
-        # "Bank Exports/" otherwise emits a command the reader cannot paste.
-        quoted_path = shlex.quote(str(moved_path))
-        sidecar = moved_path.with_name(moved_path.name + ".pending.yml")
-        if reason == "sign_convention":
-            # "magic stays visible": a whole-ledger sign inversion the user can't
-            # see the evidence for must never be applied. Show the disclosures +
-            # the printed-vs-recorded rows, and offer the two honest recoveries —
-            # never the tabular --accept/--mapping hints (--accept would flip
-            # silently; --mapping is a dead-end loop for a PDF).
-            payload: dict[str, object] = {
-                "channel": channel,
-                "tier": tier,
-                "score": round(float(score), 4),
-                "reason": reason,
-                "error_message": error_message,
-                "sign_convention": sign_convention,
-                "sign_prior_convention": sign_prior_convention,
-                "sign_evidence": list(sign_evidence or []),
-                "sign_sample_rows": [dict(r) for r in (sign_sample_rows or [])],
-                "sign_positive_row_count": sign_positive_row_count,
-                "sign_negative_row_count": sign_negative_row_count,
-                "actions": _sign_sidecar_actions(
-                    moved_path,
-                    proposed_sign=sign_convention,
-                    prior_sign=sign_prior_convention,
-                ),
-            }
-            sidecar.write_text(yaml.safe_dump(payload, sort_keys=False))
-            sidecar.chmod(_FILE_MODE)
-            return sidecar
-        proposals = account_proposals or []
-        actions: list[str] = []
-        if reason == "account_confirmation":
-            # The column layout is settled; only the account identity is open.
-            # --accept ratifies the settled mapping (the confirm guard requires
-            # --accept or --mapping); the account answer rides alongside it as
-            # --account-binding/--new-account. We don't offer a standalone
-            # --accept/--mapping action (an --accept with no binding loops back
-            # to the account gate). Also offer the inbox/<account-slug>/ path.
-            # Keyed by proposal_ref, never by source_account_key: on OFX that
-            # key is the institution's <ACCTID>, and this command is written
-            # into a sidecar that outlives the session. Every other surface
-            # emitting this command already binds by ref; this was the last one
-            # keying it by the raw value.
-            keys = [str(p.get("proposal_ref", "")) for p in proposals] or [
-                "<proposal_ref>"
-            ]
-            # One command must carry a binding for every proposal — the gate is
-            # all-or-nothing, so supplying only some keys re-prompts and persists
-            # nothing. Emit a single command listing all bindings.
-            bindings = " ".join(
-                f"--account-binding {key}=<account|new>" for key in keys
-            )
-            # Each suggested name, ready to edit; ignored for an adopted account.
-            names = "".join(
-                " --account-meta "
-                + shlex.quote(f"{p['proposal_ref']}:account_name={p['suggested_name']}")
-                for p in proposals
-                if p.get("suggested_name")
-            )
-            actions.append(
-                f"moneybin import confirm {quoted_path} --accept {bindings}{names} "
-                "(adopt existing accounts, or 'new' to mint distinct ones; "
-                "supply every proposal ref in this one command)"
-            )
-            # Both remaining recoveries answer the gate with a *name*, so both
-            # ask the one channel table whether this channel would honor one.
-            # Naming an account directly is refused outright off tabular
-            # (IMPORT_ACCOUNT_SIGNAL_UNSUPPORTED), and `_sync_one` drops the
-            # folder hint there too — either one printed here reads as a fix and
-            # costs a full drain cycle to disprove. A PDF is single-account by
-            # construction, so `len(keys) == 1` holds for essentially every PDF
-            # account gate: without the channel check this was the *usual*
-            # printed recovery, not an edge case.
-            if channel_honors_new_account(channel):
-                if len(keys) == 1:
-                    actions.append(
-                        f"moneybin import confirm {quoted_path} --accept "
-                        "--new-account <name> (name a new account directly)"
-                    )
-                actions.append(
-                    "Or move the file into inbox/<account-slug>/ and re-run sync "
-                    "(the subfolder names the account)."
-                )
-        elif reason == "header_position_ambiguous":
-            # --accept ratifies the detected header position.
-            # header_position_ambiguous_recovery_sidecar (not the general
-            # CLI/MCP variant, which names `import files --confirm` too —
-            # see that function's own docstring for why that command is
-            # wrong in this lifecycle) is the one recovery string for this
-            # context, shared with import_inbox.py's drain summary.
-            actions.append(header_position_ambiguous_recovery_sidecar(str(moved_path)))
-        elif reason == "unreadable_date":
-            # Two halves, and only one stays inside the inbox lifecycle. A
-            # wrong-column correction runs through `import confirm`, which
-            # archives on success. An unrecognized format needs --date-format,
-            # which only `import files` carries — and that command does not
-            # call archive_confirmed_file, so the file and this sidecar stay
-            # in pending/ and the next sync re-processes a finished item. Say
-            # so rather than leaving the user to discover it.
-            actions.append(
-                f"moneybin import confirm {quoted_path} "
-                "--mapping transaction_date=<source_column> (if a status "
-                "column claimed the date alias — this path archives the file "
-                "on success)"
-            )
-            actions.append(unreadable_date_recovery(str(moved_path)))
-            actions.append(
-                "If you recover via `import files --date-format`, delete this "
-                f"sidecar and move {moved_path.name} out of pending/ "
-                "afterwards — that command does not archive, so the next sync "
-                "would process it again."
-            )
-        else:
-            account_suffix = f" {account_option}" if account_option else ""
-            # resolve_or_confirm refuses --accept on low-tier proposals; omit the
-            # accept hint there so the user (or agent) doesn't loop back with the
-            # same outcome. Override is always available as a recovery path.
-            if tier != "low":
-                actions.append(
-                    f"moneybin import confirm {quoted_path} --accept{account_suffix} "
-                    "(accept the proposed mapping as-is)"
-                )
-            actions.append(
-                f"moneybin import confirm {quoted_path} "
-                f"--mapping <dest_field>=<source_column>{account_suffix} "
-                "(partial-merge override; repeatable)"
-            )
-        payload = {
-            "channel": channel,
-            "tier": tier,
-            "score": round(float(score), 4),
-            "reason": reason,
-            "proposed_mapping": dict(proposed_mapping),
-            "samples": {k: list(v) for k, v in samples.items()},
-            # Already-allowlisted (disputed_row_fields output — never raw
-            # rows), same data class as `samples` above. Populated only for
-            # reason="header_position_ambiguous"; empty for every other
-            # reason. See this method's docstring for the old-sidecar default.
-            "header_position_ambiguous_rows": [
-                dict(r) for r in (header_position_ambiguous_rows or [])
-            ],
-            "flagged": list(flagged),
-            "missing_required": list(missing_required),
-            "unmapped_columns": list(unmapped_columns),
-            # Masked by the same declaration every other surface uses. A
-            # sidecar is the one artifact here that outlives the session, which
-            # `.claude/rules/security.md` names as a boundary that matters in
-            # its own right — so it is the last place a raw <ACCTID> should
-            # persist, not the one place exempt because the statement sits
-            # beside it.
-            "account_proposals": [
-                redact_typed(
-                    p, consent=None, declared_type=ImportConfirmationAccountProposal
-                )
-                for p in proposals
-            ],
-            "actions": actions,
+        stop, proposed = pending.stop, pending.stop.proposed
+        payload: dict[str, object] = {
+            "channel": stop.channel,
+            "tier": stop.confidence.tier,
+            "score": round(float(stop.confidence.score), 4),
+            "reason": stop.reason,
         }
+        if isinstance(proposed, SignConventionProposal):
+            # No columns to correct: show what would flip, so it never happens unseen.
+            payload |= {
+                "error_message": stop.error_message,
+                "sign_convention": proposed.sign_convention,
+                "sign_prior_convention": proposed.prior_sign_convention,
+                "sign_evidence": list(proposed.evidence),
+                "sign_sample_rows": [dict(r) for r in proposed.sample_rows],
+                "sign_positive_row_count": proposed.positive_row_count,
+                "sign_negative_row_count": proposed.negative_row_count,
+            }
+        else:
+            mapping = proposed if isinstance(proposed, ProposedMapping) else None
+            payload |= {
+                "proposed_mapping": dict(mapping.field_mapping) if mapping else {},
+                "samples": {k: list(v) for k, v in stop.samples.items()},
+                "header_position_ambiguous_rows": [dict(r) for r in disputed_rows],
+                "flagged": list(stop.confidence.flagged),
+                "missing_required": list(stop.confidence.missing_required),
+                "unmapped_columns": list(mapping.unmapped_columns) if mapping else [],
+                # A sidecar outlives the session, so it is the last place a raw
+                # account number should persist.
+                "account_proposals": [
+                    redact_typed(
+                        p, consent=None, declared_type=ImportConfirmationAccountProposal
+                    )
+                    for p in stop.account_proposals
+                ],
+            }
+        payload["actions"] = [
+            step.line()
+            for step in import_next_steps(
+                stop, str(pending.path), pending.request, surface="inbox"
+            )
+        ]
+        sidecar = pending.path.with_name(pending.path.name + ".pending.yml")
         sidecar.write_text(yaml.safe_dump(payload, sort_keys=False))
         sidecar.chmod(_FILE_MODE)
         return sidecar

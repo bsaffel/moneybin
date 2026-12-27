@@ -736,27 +736,15 @@ class TestPreview:
         assert "not detected" not in line, line
 
     @pytest.mark.parametrize("omit_status", [False, True])
-    def test_preview_header_position_ambiguous_uses_shared_recovery_text(
+    def test_preview_shows_the_disputed_rows_and_how_to_accept_them(
         self, tmp_path: Path, caplog: LogCaptureFixture, omit_status: bool
     ) -> None:
-        """`import preview` has no --confirm flag.
+        """The rows and the command go to the terminal, never the log.
 
-        The hand-rolled warning this replaced told the user to "re-run with
-        --confirm to proceed" — a flag `import preview` itself does not
-        register (it lives on `import files` / `import confirm`). Reusing
-        the shared ``header_position_ambiguous_recovery`` helper names the
-        commands that actually clear the gate. The recovery command goes to
-        stderr and never a log record: it repeats the caller's read options,
-        and ``--sheet``/``--format`` are arbitrary user text the log
-        allowlist does not admit. The disputed row(s) go the same way,
-        through ``echo_disputed_rows`` (allowlisted via ``disputed_row_
-        fields``). Only the static diagnostic is logged.
+        A row can carry an account number, and a command repeats the caller's own
+        text. Only the static diagnostic is logged.
         """
         import logging
-
-        from moneybin.services.import_confirmation import (
-            header_position_ambiguous_recovery,
-        )
 
         csv_file = tmp_path / "data_before_header.csv"
         value_suffix = ",WA" if omit_status else ""
@@ -780,13 +768,12 @@ class TestPreview:
             )
 
         assert result.exit_code == 0
-        expected = header_position_ambiguous_recovery(
-            str(csv_file),
-            omitted_fields=frozenset({"status"}) if omit_status else frozenset(),
+        command = next(
+            line for line in result.output.splitlines() if "`moneybin import" in line
         )
-        assert expected in result.output, result.output
-        # ...and never a log record, for the reason in the docstring.
-        assert not any(expected in r.message for r in caplog.records), caplog.text
+        assert f"import confirm {csv_file} --accept" in command
+        assert ("--omit-field status" in command) is omit_status
+        assert "import confirm" not in caplog.text
         # The static diagnostic is what the log keeps.
         assert any("looks like a transaction" in r.message for r in caplog.records), (
             caplog.text
@@ -1688,12 +1675,9 @@ class TestDeclaredDateFormatConfirmConverges:
         tmp_path: Path,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """The TTY branch's `💡 Inspect the proposal` hint is a command too.
+        """The terminal's preview step is a command too.
 
-        It goes to stderr rather than the envelope, so it is only reachable
-        with a terminal attached — and it interpolates the same path.
-
-        stderr specifically, never the logger: the hint repeats the caller's
+        Printed only with a terminal attached, and never logged: the hint repeats the caller's
         read options, and `--sheet`/`--format` are arbitrary user text that
         the log allowlist does not admit. The caplog assertion below is the
         half that fails if it is ever logged again.
@@ -1722,8 +1706,8 @@ class TestDeclaredDateFormatConfirmConverges:
             )
 
         assert result.exit_code == 1, result.output
-        match = re.search(r"`(moneybin import preview[^`]*)`", result.stderr)
-        assert match, result.stderr
+        match = re.search(r"`(moneybin import preview[^`]*)`", result.stdout)
+        assert match, result.stdout
         # The command carries the caller's read options, so it must not have
         # reached the log pipeline on its way to the terminal.
         assert "moneybin import preview" not in caplog.text, caplog.text
