@@ -293,11 +293,11 @@ async def run_worker(
             owner.check()
             if stopping:
                 raise WorkerUnavailableError(_UNAVAILABLE)
+            issuer_base = spec.deployment.identity_issuer.rstrip("/")
             metadata = BoundedMetadataClient(
                 allowed_urls=(
-                    spec.deployment.identity_issuer
-                    + "/.well-known/openid-configuration",
-                    spec.deployment.identity_issuer + "/.well-known/jwks.json",
+                    issuer_base + "/.well-known/openid-configuration",
+                    issuer_base + "/.well-known/jwks.json",
                 ),
                 config=spec.config,
                 transport=PrivateIdentityTransport(

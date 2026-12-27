@@ -182,7 +182,7 @@ async def main():
     resource = f"https://mcp-{profile}.example.test"
     deployment = ProfileDeployment(
         profile_id=profile, resource_url=resource+"/mcp",
-        identity_issuer=f"https://id-{profile}.example.test", owner_subject="synthetic-owner",
+        identity_issuer=f"https://id-{profile}.example.test" + ("/" if profile == "slash-issuer" else ""), owner_subject="synthetic-owner",
         state_dir=Path.cwd(),
     )
     config = RemoteMCPConfig(
@@ -211,9 +211,9 @@ async def main():
         verify_calls.append(True)
     key = RSAKey.generate_key(2048, parameters={"kid":"synthetic-key"})
     metadata_calls = []
-    issuer = deployment.identity_issuer
+    issuer = deployment.identity_issuer.rstrip("/")
     document = {
-        "issuer":issuer,"authorization_endpoint":issuer+"/authorize",
+        "issuer":deployment.identity_issuer,"authorization_endpoint":issuer+"/authorize",
         "token_endpoint":issuer+"/api/oidc/token",
         "jwks_uri":issuer+"/.well-known/jwks.json",
         "response_types_supported":["code"],"subject_types_supported":["public"],
@@ -339,7 +339,9 @@ asyncio.run(main())
 '''
 
 
-@pytest.mark.parametrize("stop_mode", ["control", "signal", "interrupt", "observer"])
+@pytest.mark.parametrize(
+    "stop_mode", ["control", "signal", "interrupt", "observer", "slash-issuer"]
+)
 def test_real_worker_private_identity_http_owner_loss_restart_and_stop(
     tmp_path: Path, stop_mode: str
 ) -> None:
@@ -351,7 +353,17 @@ def test_real_worker_private_identity_http_owner_loss_restart_and_stop(
 
     with tempfile.TemporaryDirectory(prefix="mb-worker-", dir="/tmp") as directory:
         result = subprocess.run(  # noqa: S603  # fixed synthetic isolated script
-            [sys.executable, "-I", "-c", _SYNTHETIC_WORKER, stop_mode],
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                _SYNTHETIC_WORKER,
+                *(
+                    ["control", "slash-issuer"]
+                    if stop_mode == "slash-issuer"
+                    else [stop_mode]
+                ),
+            ],
             cwd=directory,
             capture_output=True,
             text=True,
