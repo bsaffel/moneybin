@@ -8,10 +8,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 from pytest import MonkeyPatch
 
+import moneybin.extractors.pdf.fingerprint as fingerprint_module
 import moneybin.mcp.pdf_disclosure as disclosure_module
 from moneybin.config import ImportSettings, MoneyBinSettings
 from moneybin.database import Database
 from moneybin.services.inbox_service import InboxService
+from moneybin.tables import ACCOUNT_LINKS, TABULAR_TRANSACTIONS
 from tests.moneybin.pdf_statement_fixtures import write_credits_first_card_statement_pdf
 
 
@@ -75,3 +77,27 @@ def drain_cards_into_pending(
     assert {e["reason"] for e in drained.pending} == {"sign_convention"}
     assert len(drained.pending) == len(cards)
     return svc
+
+
+def name_card_institution(monkeypatch: MonkeyPatch) -> None:
+    """Let MoneyBin name the institution the synthetic card statement prints."""
+    monkeypatch.setattr(fingerprint_module, "_KNOWN_ISSUERS", ["Fernhollow"])
+
+
+def statement_account(db: Database, filename: str) -> str:
+    """The one account a loaded statement's rows belong to."""
+    rows = db.execute(
+        f"""
+        SELECT DISTINCT link.account_id
+        FROM {TABULAR_TRANSACTIONS.full_name} AS txn
+        JOIN {ACCOUNT_LINKS.full_name} AS link
+          ON link.status = 'accepted'
+         AND link.source_type = txn.source_type
+         AND link.source_origin = txn.source_origin
+         AND link.ref_value = txn.source_account_key
+        WHERE ENDS_WITH(txn.source_file, ?)
+        """,  # noqa: S608  # TableRef constants
+        [f"/{filename}"],
+    ).fetchall()
+    assert len(rows) == 1
+    return str(rows[0][0])

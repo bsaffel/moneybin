@@ -15,7 +15,7 @@ import shlex
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -60,6 +60,8 @@ from tests.moneybin.import_stops import import_stop
 from tests.moneybin.pdf_disclosure_helpers import (
     drain_cards_into_pending,
     make_inbox_settings,
+    name_card_institution,
+    statement_account,
 )
 from tests.moneybin.pdf_statement_fixtures import credits_first_card_bridge_response
 
@@ -5472,6 +5474,10 @@ class TestImportConfirmCommand:
 class TestAnsweringOneFileRetriesTheRest:
     """One PDF layout answer loads the inbox files waiting on it (Req 9)."""
 
+    CARDS: ClassVar[dict[str, tuple[str | None, str]]] = {
+        name: (str(1000 + i), "01") for i, name in enumerate("abc")
+    }
+
     @pytest.fixture
     def pending(
         self, db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -5484,9 +5490,7 @@ class TestAnsweringOneFileRetriesTheRest:
         def open_db(**_kwargs: object) -> Generator[Database]:
             yield db
 
-        svc = drain_cards_into_pending(
-            db, tmp_path, {name: (str(1000 + i), "01") for i, name in enumerate("abc")}
-        )
+        svc = drain_cards_into_pending(db, tmp_path, self.CARDS)
         settings = make_inbox_settings(tmp_path)
         monkeypatch.setattr("moneybin.database.get_database", open_db)
         monkeypatch.setattr("moneybin.config.get_settings", lambda: settings)
@@ -5621,6 +5625,66 @@ class TestAnsweringOneFileRetriesTheRest:
         assert envelope["data"]["reason"] == "sign_convention"
         counted = [a for a in envelope["actions"] if "2 other files" in a]
         assert len(counted) == 1
+
+    @pytest.fixture
+    def same_card(
+        self, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+    ) -> InboxService:
+        """Three waiting statements: ``a`` and ``b`` print one card, ``c`` another."""
+        name_card_institution(monkeypatch)
+        monkeypatch.setattr(
+            TestAnsweringOneFileRetriesTheRest,
+            "CARDS",
+            {"a": ("1234", "01"), "b": ("1234", "03"), "c": ("5678", "01")},
+        )
+        return request.getfixturevalue("pending")
+
+    @pytest.mark.integration
+    @pytest.mark.parametrize("output", ["text", "json"])
+    @pytest.mark.parametrize(
+        ("flags", "asked_of", "stated"),
+        [
+            ((), "a", True),
+            ((), "c", False),
+            # Nothing is retried, so nothing is counted.
+            (("--no-save-format",), "a", False),
+        ],
+    )
+    def test_the_question_counts_the_files_that_share_its_account(
+        self,
+        same_card: InboxService,
+        output: str,
+        flags: tuple[str, ...],
+        asked_of: str,
+        stated: bool,
+    ) -> None:
+        asked = runner.invoke(
+            app,
+            ["files", self._file(same_card, asked_of), *flags, "--output", output],
+        )
+
+        text = " ".join(
+            asked.stdout.split()
+            if output == "text"
+            else json.loads(asked.stdout)["actions"]
+        )
+        said = "1 of them prints the same institution and account ending"
+        assert (said in text) is stated
+        assert ("same institution" in text) is stated
+
+    @pytest.mark.integration
+    def test_one_answer_loads_the_same_card_into_one_account(
+        self, same_card: InboxService, refresh_runs: MagicMock, db: Database
+    ) -> None:
+        """The files the question counted go where the answered one went."""
+        result = runner.invoke(
+            app, ["files", self._file(same_card, "a"), "--confirm", "--output", "json"]
+        )
+
+        assert result.exit_code == 0, result.output
+        retried = json.loads(result.stdout)["data"]["retried_files"]
+        assert ("b.pdf", "imported") in {(f["filename"], f["status"]) for f in retried}
+        assert statement_account(db, "b.pdf") == statement_account(db, "a.pdf")
 
     @pytest.mark.integration
     def test_a_confirmed_bridge_recipe_retries_the_waiting_files(

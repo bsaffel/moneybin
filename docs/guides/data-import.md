@@ -759,11 +759,23 @@ The receipt lists each file retried and where it is now:
 
 - **Imported** files move to `processed/`. One refresh covers them all.
 - **Files with another question**, such as which account they belong to, stay in
-  `pending/`.
+  `pending/`. Statements of the same card skip the account question, as described
+  below.
 - **Failed** files move to `failed/` with an error sidecar.
 - **Still waiting** files were not reached, because another inbox run was in
   progress, an MCP call ran out of time, or the retry hit an error. Import any one
   of them to finish the rest.
+
+Your answer also settles the account for other statements of the same card. A
+waiting statement joins the confirmed file's account when both print the same
+institution and last four digits. MoneyBin still asks in these cases:
+
+- It does not recognize the institution printed on the statement.
+- Both statements print longer account numbers, and those differ.
+- The statement could belong to another account you have.
+
+Your answer does not cover a statement with a different last four. The first one
+from another card can load as its own new account, listed in the result.
 
 This works for `import confirm`, for `import files` with one path, and for the
 same two tools over MCP. It needs the layout to be saved, so `--no-save-format`
@@ -835,9 +847,12 @@ Approving PDF disclosure for AI assistance is a separate decision.
   the person's answer honestly.
 
 For a PDF, one approval can cover more than one file. The question states how
-many inbox files are waiting on the same layout and names up to ten. If that set
-changes before the import, MoneyBin refuses the approval; ask the person again.
-The result lists them in `retried_files`. Retries stop starting 60 seconds into
+many inbox files are waiting on the same layout and names up to ten. When some
+print the same institution and last four, it says how many, because those can
+join the same account. If the files or that count change before the import,
+MoneyBin refuses the approval; ask the person again.
+
+The result lists the retried files in `retried_files`. Retries stop starting 60 seconds into
 the call, and `files_still_waiting` counts the rest. See
 [Import the other statements waiting on a PDF layout](#import-the-other-statements-waiting-on-a-pdf-layout).
 

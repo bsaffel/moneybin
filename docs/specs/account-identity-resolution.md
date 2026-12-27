@@ -1,7 +1,8 @@
 # Cross-Source Account Identity Resolution
 
-> Last updated: 2026-12-19 — staging requires an accepted link; unlinked rows are
-> withheld and reported. 2026-08-29 — last-four rung no longer requires an
+> Last updated: 2026-12-27 — one PDF approval also binds waiting statements of
+> the same card (Decision 7). 2026-12-19 — staging requires an accepted link;
+> unlinked rows are withheld and reported. 2026-08-29 — last-four rung no longer requires an
 > institution; the reissue signal requires sequential ledgers (#450);
 > accounts_created reports the stored display name (#446)
 > Status: implemented (architecture M1S.1–.6 + the capture/bind-first
@@ -108,7 +109,8 @@ The source data establishes the constraints directly:
 2. **`institution + last4` is evidence, not identity.** A mask is often—but not
    always—the last four digits, and the same combination can describe more than
    one account. A composite-only match therefore creates a review candidate; it
-   never auto-merges accounts.
+   never auto-merges accounts. Decision 7 records one exception, for waiting PDF
+   statements.
 3. **The account is bound, not detected.** Auto-resolve only on a remembered ref
    or a strong confirmer. Ask once — with candidates and a "new account" escape —
    whenever the import is about to *adopt* an account that already exists on a
@@ -1327,6 +1329,21 @@ account *merge* is unrecoverable-by-surprise in a way a silent column guess is
 not. This applies the project rule *match every increment of magic with a visible,
 dismissible confirm* (`design-principles.md` → "Magic stays visible").
 
+**Exception — waiting PDF statements under one approval.** After a confirmed PDF
+import, the retry of waiting files with the same layout binds a statement to the
+confirmed file's account on `institution+last4`, without a second question. The
+person's approval is the confirm. The import result lists every retried file. All
+of these must hold:
+
+- the PDF issuer detector recognizes the institution both statements print;
+- the last four match, and any longer printed numbers agree;
+- no account other than the confirmed one is proposed; and
+- the statement is not already linked to an account.
+
+Otherwise the usual gate applies. The exception covers only that retry, never a
+first import, a sync or the review queue. Contract:
+[`smart-import-recovery.md`](smart-import-recovery.md) requirement 9.
+
 **Institution determination (best-effort).** Generalize the OFX-only
 `institution_resolution` chain (`src/moneybin/extractors/institution_resolution.py`)
 to tabular: **format metadata** (Tiller's `Institution`; a registered format's
@@ -1406,7 +1423,8 @@ All identity signals collapse into three tiers by how much trust each earns:
 - **Tier B — weak signals, one review bar.** Filename-parsed name/last4, the
   account-column value (`Everyday Spending (...7777)`), a user-typed `account_name`,
   a masked-number column. **All parsed uniformly, all feed candidates into one
-  confirm/mapping step, none auto-binds.** last4 corroborates and makes a
+  confirm/mapping step, none auto-binds** (except waiting PDF statements,
+  Decision 7). last4 corroborates and makes a
   candidate recognizable; it is never a key (Plaid's mask≠number rule).
 - **Tier C — nothing → explicit account required.** A bare bank CSV
   (`<date>.csv`, Date/Description/Amount only) carries no identity; the account

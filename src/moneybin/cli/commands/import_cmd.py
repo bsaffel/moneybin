@@ -1176,13 +1176,20 @@ def _also_waiting(file_path_str: str, request: ImportRequest, proposed: object) 
     if not request.save_format or not isinstance(layout_key, str):
         return ""
     # defer imports to keep CLI cold-start light
-    from moneybin.services.import_confirmation import also_waiting_sentence
+    from moneybin.services.import_confirmation import (
+        also_waiting_sentence,
+        sign_question_card,
+    )
     from moneybin.services.inbox_service import InboxService
 
-    waiting = InboxService.for_active_profile_no_db().waiting_files(
-        layout_key, exclude=Path(file_path_str)
+    inbox = InboxService.for_active_profile_no_db()
+    path = Path(file_path_str)
+    return also_waiting_sentence(
+        len(inbox.waiting_files(layout_key, exclude=path)),
+        same_card=inbox.count_waiting_same_card(
+            layout_key, path, card=sign_question_card(proposed)
+        ),
     )
-    return also_waiting_sentence(len(waiting))
 
 
 def _batch_receipt(data: Mapping[str, Any]) -> object:

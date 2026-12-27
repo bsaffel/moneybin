@@ -21,7 +21,6 @@ import yaml
 from prometheus_client import REGISTRY
 
 import moneybin.extractors.pdf.bridge as bridge_mod
-import moneybin.extractors.pdf.fingerprint as fingerprint_mod
 from moneybin.database import Database
 from moneybin.orchestration.refresh import RefreshResult
 from moneybin.privacy.disclosure import host_for_recipient_name
@@ -46,7 +45,11 @@ from tests.moneybin.db_helpers import create_core_tables, link_dim_accounts
 from tests.moneybin.pdf_disclosure_helpers import (
     drain_cards_into_pending as _drain_cards,
 )
-from tests.moneybin.pdf_disclosure_helpers import make_inbox_settings
+from tests.moneybin.pdf_disclosure_helpers import (
+    make_inbox_settings,
+    name_card_institution,
+    statement_account,
+)
 from tests.moneybin.pdf_statement_fixtures import (
     credits_first_card_bridge_response,
     write_credits_first_card_statement_pdf,
@@ -285,7 +288,7 @@ def test_an_institution_moneybin_cannot_name_still_asks_about_each_statement(
 @pytest.fixture
 def named_institution(monkeypatch: pytest.MonkeyPatch) -> None:
     """Let MoneyBin name the institution the synthetic card statement prints."""
-    monkeypatch.setattr(fingerprint_mod, "_KNOWN_ISSUERS", ["Fernhollow"])
+    name_card_institution(monkeypatch)
 
 
 def _account_ids(db: Database) -> set[str]:
@@ -295,25 +298,6 @@ def _account_ids(db: Database) -> set[str]:
             f"SELECT DISTINCT account_id FROM {ACCOUNT_LINKS.full_name}"  # noqa: S608  # TableRef constant
         ).fetchall()
     }
-
-
-def _account_of(db: Database, filename: str) -> str:
-    """The one account a loaded statement's rows belong to."""
-    rows = db.execute(
-        f"""
-        SELECT DISTINCT link.account_id
-        FROM {TABULAR_TRANSACTIONS.full_name} AS txn
-        JOIN {ACCOUNT_LINKS.full_name} AS link
-          ON link.status = 'accepted'
-         AND link.source_type = txn.source_type
-         AND link.source_origin = txn.source_origin
-         AND link.ref_value = txn.source_account_key
-        WHERE ENDS_WITH(txn.source_file, ?)
-        """,  # noqa: S608  # TableRef constants
-        [f"/{filename}"],
-    ).fetchall()
-    assert len(rows) == 1
-    return str(rows[0][0])
 
 
 @pytest.mark.integration
@@ -383,8 +367,8 @@ def test_a_different_last_four_is_not_covered(
         ("other-b.pdf", "confirmation_required", "account_confirmation"),
     ]
     assert _pending_names(svc) == {"other-b"}
-    assert _account_of(db, "b.pdf") == _account_of(db, "a.pdf")
-    assert _account_of(db, "other-a.pdf") != _account_of(db, "a.pdf")
+    assert statement_account(db, "b.pdf") == statement_account(db, "a.pdf")
+    assert statement_account(db, "other-a.pdf") != statement_account(db, "a.pdf")
     assert len(_account_ids(db)) == 2
 
 
@@ -452,7 +436,7 @@ def test_a_card_confirmed_into_an_existing_account_takes_its_statements_there(
 
     svc.finish_confirmed_import(path, result)
 
-    assert _account_of(db, "b.pdf") == account_id
+    assert statement_account(db, "b.pdf") == account_id
     assert _account_ids(db) == {account_id}
 
 
@@ -483,7 +467,7 @@ def test_accounts_already_in_core_are_weighed_too(
     ]
     assert _account_ids(db) == set(accounts)
     if matching == 1:
-        assert _account_of(db, "b.pdf") == accounts[0]
+        assert statement_account(db, "b.pdf") == accounts[0]
 
 
 @pytest.mark.integration
@@ -524,7 +508,7 @@ def test_a_confirmed_card_never_moves_a_statement_already_on_an_account(
     )
 
     assert again.outcome is not None
-    assert _account_of(db, "b.pdf") == first.accounts_created[0].account_id
+    assert statement_account(db, "b.pdf") == first.accounts_created[0].account_id
 
 
 @pytest.mark.integration
