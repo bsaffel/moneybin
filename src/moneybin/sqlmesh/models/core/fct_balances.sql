@@ -1,9 +1,10 @@
 /* One row per balance observation from OFX, PDF statements, tabular running
-   balances, user-entered assertions, Plaid, or SimpleFIN. No unique key is declared here:
-   multiple observations may share (account_id, balance_date), so joining on
-   account/date can multiply rows. Balances are alternative point-in-time claims,
-   never amounts to sum across observations or dates. core.fct_balances_daily owns
-   source selection, carry-forward, reconciliation, and one account/day grain. */
+   balances, user-entered assertions, Plaid, or SimpleFIN. No unique key is
+   declared here: multiple observations may share (account_id, balance_date), so
+   joining on account/date can multiply rows. Balances are alternative
+   point-in-time claims, never amounts to sum across observations or dates.
+   core.fct_balances_daily owns source selection, carry-forward, reconciliation,
+   and one account/day grain. */
 MODEL (
   name core.fct_balances,
   kind VIEW
