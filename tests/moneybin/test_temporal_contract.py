@@ -75,6 +75,7 @@ _PERSISTED_INSTANTS = {
     "raw.ofx_balances": "statement_start_date statement_end_date ledger_balance_date extracted_at loaded_at",
     "raw.ofx_transactions": "date_posted extracted_at loaded_at",
     "raw.pdf_seeds": "loaded_at",
+    "raw.pdf_balances": "extracted_at loaded_at",
     "raw.plaid_accounts": "extracted_at loaded_at",
     "raw.plaid_balances": "last_updated_datetime extracted_at loaded_at",
     "raw.plaid_investment_holding_lots": "original_purchase_datetime extracted_at loaded_at",
