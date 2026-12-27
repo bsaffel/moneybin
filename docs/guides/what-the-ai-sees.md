@@ -52,7 +52,7 @@ A *declared* column is one MoneyBin's code marks CRITICAL, the [sensitivity tier
 |---|---|---|---|
 | Transaction reads (`transactions`) | Descriptions, merchant names, amounts, dates, notes, tags, categories | Account/routing numbers | Per-call event |
 | Report views (`reports(report_id="core:net_worth")`, `reports(report_id="core:spending_trend")`, …) | Balances, totals, amounts, merchant names, dates | Account/routing numbers | Per-call event |
-| Ad-hoc SQL (`sql_query`) | Whatever your `SELECT` returns from `core`/`app`/`reports`/`raw`/`prep` (amounts, descriptions, merchants, dates, locations, untouched importer output). Connected-sheet cells and consented PDF rows go out as stored | Account/routing numbers in declared columns | Per-call event |
+| Ad-hoc SQL (`sql_query`) | Whatever your `SELECT` returns from `core`/`app`/`reports`/`raw`/`prep` (amounts, descriptions, merchants, dates, locations, untouched importer output). Connected-sheet cells and consented `raw.pdf_*` rows go out as stored | Account/routing numbers in declared columns | Per-call event |
 | Categorization assist (`transactions_categorize_assist`) | Scrubbed description (**merchant kept**, amount as a sign) + structural fields incl. `check_number` | Amount value, date, account ID, locations, embedded PII | Per-call event |
 | Mutations (categorize, note, tag, split, …) | The values you're writing + confirmation | Account/routing numbers | Per-call event **+ audit row** (app-state mutations are undoable; `import_revert` [is not](#audit-log-for-mutations)) |
 | Exports (`export_run`, `exports_set`) | Export configuration and the receipt (destination, format, row counts, checksums, and export ID) — no row data | Nothing to mask in the receipt; the artifact itself masks account/routing numbers when `redacted` | Per-call event; destination changes also create an audit row |
@@ -119,13 +119,13 @@ A raw account number that rides *inside* a field classified as something else is
 - **Free-text notes and descriptions**: an account number you typed into a note, or one a bank embedded in a description, reaches the model verbatim. See [Not masked](#not-masked-stated-plainly) below.
 - **Import samples and PDF hand-offs**: both carry content from the file being imported.
     - **Samples.** `import_preview` / `import_files` return a `sample_values` preview of the file, classified as description text. A raw account-number column in that file shows up in the sample.
-    - **PDF consent.** When MoneyBin cannot read a PDF's layout itself, it can hand the document to your AI app. It asks for [your consent](#consent-gates-pdf-content-and-network-apps-only) before it sends anything from the document.
+    - **PDF consent.** When MoneyBin cannot read a PDF's layout itself, it can hand the document to your AI app. It asks for [your consent](#consent-gates-some-pdf-content-and-network-apps-only) before it sends anything from the document.
     - **PDF payload.** The payload is then the statement's full text and the first rows of each table. Account numbers, routing numbers, and SSNs MoneyBin identified are redacted to their last four digits. One it did not identify goes as written.
     - **PDF record.** Every hand-off writes an `app.audit_log` row (`action: smart_import_parse`). Replay them with `moneybin system audit list`.
 - **Audit snapshots**: `system_audit` list and detail views return the before/after row of a change with its account and routing keys masked. A number inside any other key, such as a note's text, passes as stored.
 - **`raw` and `prep` columns with no declaration**: [returned as stored](#what-comes-back-as-stored).
 - **Connected sheets**: cells in a `raw.gsheet_<alias>` view go out [as you typed them](#what-comes-back-as-stored).
-- **Rows stored from a PDF**: once you consent, they go out [with nothing masked](#what-comes-back-as-stored).
+- **`raw.pdf_*` rows**: once you consent, they go out [with nothing masked](#what-comes-back-as-stored).
 
 Masking protects the typed account/routing *fields*. It does not scrub account numbers out of free text, file samples, or other audit keys. There the field's own class governs, and it isn't `critical`.
 
@@ -220,7 +220,7 @@ PDF tables (`raw.pdf_<alias>`) are listed without their columns until you have c
 
 **A sheet you connect is readable as you typed it.** `raw.gsheet_<alias>` views hold your own cells with nothing masked. An account number in a cell reaches the model. If a sheet's cells should not reach a model, disconnect it with `moneybin gsheet disconnect <connection-id> --purge`.
 
-**Rows stored from a PDF** are refused to an AI app until you have given remembered consent for that app to receive PDF content. The refusal covers `raw.pdf_<alias>` views and saved reports over them. After consent they go out with nothing masked, account numbers included. `moneybin privacy revoke smart-import-parsing --recipient <host>` closes them again. [Consent](#consent-gates-pdf-content-and-network-apps-only) shows how to give it.
+**`raw.pdf_*` rows** are refused to an AI app until you have given remembered consent for that app to receive PDF content. The refusal covers `raw.pdf_<alias>` views and saved reports over them. After consent they go out with nothing masked, account numbers included. `moneybin privacy revoke smart-import-parsing --recipient <host>` closes them again. [Consent](#consent-gates-some-pdf-content-and-network-apps-only) shows how to give it.
 
 **Saved PDF layouts follow the same consent.** `app.pdf_formats` keeps statement headers and lines in `layout_fingerprint` and `extraction_recipe`. `sql_query` hides them until that consent exists.
 
@@ -272,11 +272,12 @@ Four options, ranked from strongest guarantee to smallest change:
 
 ---
 
-## Consent gates PDF content and network apps only
+## Consent gates some PDF content and network apps only
 
-Today MoneyBin's consent ledger **gates** PDF content and network connections, and is only a **record** for an app on your own computer. You reach it through `privacy_consent_set` and `privacy(view="status")`. Grants and revocations are stored and audited.
+Today MoneyBin's consent ledger **gates** some PDF content and network connections, and is only a **record** for an app on your own computer. You reach it through `privacy_consent_set` and `privacy(view="status")`. Grants and revocations are stored and audited.
 
-- **PDF content is gated.** Statement text, and rows stored from a PDF, reach an AI app only after you consent (`smart-import-parsing`).
+- **Some PDF content is gated.** Statement text and `raw.pdf_*` rows reach an AI app only after you consent (`smart-import-parsing`).
+- **PDF transactions are not gated.** A statement imported as transactions reads like any other source. A local app needs no consent for those rows.
 - **Network connections are gated.** An app connected over a network gets Low data only. No grant lifts that yet, because MoneyBin cannot verify which app is calling. Running `moneybin privacy grant mcp-data-sharing --recipient <app>` does not lift it either.
 - **Nothing else is gated for a local app.** Granting or revoking `mcp-data-sharing` does not change what any tool returns to it: the full (CRITICAL-masked) result.
 

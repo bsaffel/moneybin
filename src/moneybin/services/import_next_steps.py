@@ -62,8 +62,9 @@ def import_next_steps(
 
     Commands are always ``import confirm``: it takes every answer, repeats the
     options and answers already given, and moves a finished inbox file out of
-    ``pending/``, which ``import files`` does not. ``preview_id`` is the staged
-    preview an MCP caller is confirming; without one its first step is to stage one.
+    ``pending/``, which ``import files`` does only for a PDF. ``preview_id`` is the
+    staged preview an MCP caller is confirming; without one its first step is to
+    stage one.
     ``inspected`` drops the step that previews the file, for a preview's own steps.
     """
     request, dropped = _without_account_numbers(request, stop)

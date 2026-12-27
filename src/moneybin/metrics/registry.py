@@ -51,7 +51,7 @@ IMPORT_ERRORS_TOTAL = Counter(
 
 INBOX_SYNC_TOTAL = Counter(
     "moneybin_inbox_sync_total",
-    "Inbox file outcomes per sync",
+    "Inbox file outcomes, per sync and per retry after a confirmed layout",
     ["outcome"],
 )
 
@@ -63,6 +63,12 @@ INBOX_SYNC_DURATION_SECONDS = Histogram(
 IMPORT_BATCH_SIZE = Histogram(
     "moneybin_import_batch_size",
     "Files per ImportService.import_files() call",
+    buckets=(1, 2, 5, 10, 20, 50, 100, 500),
+)
+
+IMPORT_FILES_PER_ANSWER = Histogram(
+    "moneybin_import_files_per_answer",
+    "Files loaded by one answered PDF layout question, the answered file included",
     buckets=(1, 2, 5, 10, 20, 50, 100, 500),
 )
 
@@ -1255,8 +1261,9 @@ HISTOGRAM_UNITS: dict[str, str] = {
     "moneybin_db_query_duration_seconds": "s",
     "moneybin_sync_pull_duration_seconds": "s",
     "moneybin_price_refresh_duration_seconds": "s",
-    # The nine that are not durations — the reason this table exists.
+    # The ten that are not durations — the reason this table exists.
     "moneybin_import_batch_size": "files",
+    "moneybin_import_files_per_answer": "files",
     "moneybin_categorize_apply_post_commit_rows_affected": "rows",
     "moneybin_pdf_extraction_confidence": "score",
     "moneybin_import_detection_score": "score",
@@ -1311,6 +1318,7 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_import_duration_seconds": "Import pipeline",
     "moneybin_import_errors": "Import pipeline",
     "moneybin_import_batch_size": "Import pipeline",
+    "moneybin_import_files_per_answer": "Import pipeline",
     "moneybin_inbox_sync": "Import pipeline",
     "moneybin_inbox_sync_duration_seconds": "Import pipeline",
     # Tabular import
