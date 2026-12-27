@@ -26,6 +26,7 @@ at "Total:".
 from __future__ import annotations
 
 import logging
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -1887,3 +1888,94 @@ def test_an_account_repair_that_loses_a_row_loads_the_complete_replay(
     fresh = derive_recipe(doc, StatementMetadata(None, None, None, None, None))
     assert fresh is not None
     assert len(route_forced_recipe(doc, fresh).unplaced) == 1
+
+
+# ---------------------------------------------------------------------------
+# Printed balance signs
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("sign_convention", "doc", "opening", "closing"),
+    [
+        (
+            "negative_is_income",
+            _card_statement_doc(opening="25.00 CR", closing="75.00"),
+            Decimal("-25.00"),
+            Decimal("75.00"),
+        ),
+        (
+            "negative_is_expense",
+            _standard_doc(opening="25.00 CR", closing="125.00"),
+            Decimal("25.00"),
+            Decimal("125.00"),
+        ),
+    ],
+)
+def test_recipe_sign_convention_decides_what_cr_means(
+    sign_convention: str, doc: PdfDocument, opening: Decimal, closing: Decimal
+) -> None:
+    decision = route_forced_recipe(doc, _recipe(sign_convention))
+
+    assert decision.outcome == "transactions"
+    assert decision.metadata.opening_balance == opening
+    assert decision.metadata.closing_balance == closing
+
+
+def test_negative_balances_keep_their_sign_when_rows_net_to_zero(
+    db: Database,
+) -> None:
+    """Reconciliation passes with or without the signs, so it cannot guard them."""
+    _save_chase_format(
+        db,
+        recipe={
+            **_valid_recipe_dict(),
+            "metadata_anchors": _legacy_default_metadata_anchors(),
+        },
+    )
+    text_lines = [
+        line.replace("Paycheck  150.00", "Refund  50.00")
+        for line in _standard_text_lines("-1000.00", "-1000.00")
+    ]
+    table = _standard_table([
+        ["01/15/2024", "Coffee Shop", "-50.00"],
+        ["01/20/2024", "Refund", "50.00"],
+    ])
+
+    decision = route_pdf_import(_make_doc(text_lines, [table]), db)
+
+    assert decision.outcome == "transactions"
+    assert decision.metadata.opening_balance == Decimal("-1000.00")
+    assert decision.metadata.closing_balance == Decimal("-1000.00")
+
+
+def test_customised_balance_anchors_are_kept_and_read_the_sign(db: Database) -> None:
+    anchors = [
+        {
+            "name": "opening_balance",
+            "pattern": r"Funds\s+at\s+start:\s+\$?([\d,]+\.\d{2})",
+            "cast": "decimal",
+        },
+        {
+            "name": "closing_balance",
+            "pattern": r"Funds\s+at\s+end:\s+\$?([\d,]+\.\d{2})",
+            "cast": "decimal",
+        },
+    ]
+    _save_chase_format(db, recipe={**_valid_recipe_dict(), "metadata_anchors": anchors})
+    text_lines = [
+        line.replace("Beginning Balance: $1000.00", "Funds at start: -$100.00").replace(
+            "Ending Balance: $1100.00", "Funds at end: $0.00"
+        )
+        for line in _standard_text_lines()
+    ]
+
+    decision = route_pdf_import(_make_doc(text_lines, [_standard_table()]), db)
+
+    assert decision.outcome == "transactions"
+    assert decision.metadata.opening_balance == Decimal("-100.00")
+    assert decision.recipe is not None
+    assert decision.recipe.metadata_anchors is not None
+    assert [a.pattern for a in decision.recipe.metadata_anchors] == [
+        a["pattern"] for a in anchors
+    ]
