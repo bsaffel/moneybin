@@ -1,0 +1,1 @@
+A PDF statement with a transaction row MoneyBin cannot place, including a date with no year, now stops with nothing imported and names each row's page, line and cause. Such a row used to be left out without notice, and the rest of the statement loaded as complete when the balances still matched.

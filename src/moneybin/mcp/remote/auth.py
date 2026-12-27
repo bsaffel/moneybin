@@ -71,7 +71,7 @@ from moneybin.services.remote_access.state import RemoteStateError, RemoteStateS
 
 _TOKEN_BINDINGS = "moneybin-remote-token-bindings"  # noqa: S105  # collection name only
 _CONNECTIONS = "moneybin-remote-connections"
-_ADMITTED_FASTMCP_VERSION = "4.1.6"
+_ADMITTED_FASTMCP_VERSION = "4.2.11"
 CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback"
 
 
@@ -140,13 +140,13 @@ class RemoteOAuthClient(AsyncOAuth2Client):
         config: RemoteMCPConfig,
         transport: httpx2.AsyncBaseTransport | None = None,
     ) -> None:
-        """Configure the pinned 4.1.6 constructor seam without a default client."""
+        """Configure the pinned 4.2.11 constructor seam without a default client."""
         self.client_id = client_id
         self.client_secret = client_secret
         self.token_endpoint_auth_method = (
             token_endpoint_auth_method or "client_secret_basic"
         )
-        # FastMCP 4.1.6 exposes no HTTP client injection; all OAuth methods stay inherited.
+        # FastMCP 4.2.11 exposes no HTTP client injection; all OAuth methods stay inherited.
         self._client = httpx2.AsyncClient(
             timeout=config.metadata_timeout_seconds,
             trust_env=False,

@@ -446,6 +446,47 @@ async def _probe(browser: httpx2.AsyncClient, access: str) -> httpx2.Response:
     )
 
 
+async def test_unattended_workload_grant_is_not_advertised_or_dispatched(
+    flow: _Flow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    grant_type = "urn:ietf:params:oauth:grant-type:jwt-bearer"
+    async with flow.browser() as (proxy, browser):
+        metadata = await browser.get("/.well-known/oauth-authorization-server")
+        assert metadata.status_code == 200
+        assert set(metadata.json()["grant_types_supported"]) == {
+            "authorization_code",
+            "refresh_token",
+        }
+        exchange = AsyncMock(wraps=proxy.exchange_workload_grant)
+        monkeypatch.setattr(proxy, "exchange_workload_grant", exchange)
+        assertion = jwt.encode(
+            {"typ": "oauth-wag+jwt", "alg": "RS256", "kid": "synthetic-key"},
+            {
+                "iss": flow.deployment.identity_issuer,
+                "sub": "synthetic-workload",
+                "aud": flow.deployment.resource_url,
+                "exp": int(time.time()) + 60,
+            },
+            flow.key,
+        )
+        for client_id in (None, await _register(browser)):
+            form = {
+                "grant_type": grant_type,
+                "assertion": assertion,
+                "resource": flow.deployment.resource_url,
+            }
+            if client_id is not None:
+                form["client_id"] = client_id
+            response = await browser.post("/token", data=form)
+            assert response.status_code in {400, 401}
+            assert "access_token" not in response.json()
+            assert "refresh_token" not in response.json()
+            exchange.assert_not_called()
+        assert not flow.token_forms
+
+
 async def test_browser_consent_pkce_identity_approval_refresh_and_revocation(
     flow: _Flow,
 ) -> None:

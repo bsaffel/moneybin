@@ -108,7 +108,7 @@ cover imported aliases, filename-derived view names, headers, and catalog
 comments. Its existing aggregate label does not establish that runtime metadata
 is public. Tool discovery remains unchanged; local schema behavior is preserved.
 
-The optional `remote` dependency extra selects FastMCP 4.1.6. Remote startup
+The optional `remote` dependency extra selects FastMCP 4.2.11. Remote startup
 refuses untested FastMCP versions; local stdio retains its existing dependency
 contract. The OAuth adapter inherits the maintained provider's protocol methods
 and configures a bounded HTTP client with environment proxies and redirects

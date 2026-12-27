@@ -471,7 +471,6 @@ class ImportPreviewPayload:
     skip_rows: Annotated[int, DataClass.AGGREGATE]
     has_header: Annotated[bool, DataClass.AGGREGATE]
     rows_in_file: Annotated[int, DataClass.AGGREGATE]
-    header_row_looks_like_data: Annotated[bool, DataClass.AGGREGATE]
     outcome: Annotated[str, DataClass.TXN_TYPE]
     row_count: Annotated[int, DataClass.AGGREGATE]
     row_kind: Annotated[str, DataClass.TXN_TYPE]
@@ -514,7 +513,6 @@ class ImportTabularPreviewCoarsePayload(_ResultOutcome):
     skip_rows: Annotated[int, DataClass.AGGREGATE]
     has_header: Annotated[bool, DataClass.AGGREGATE]
     rows_in_file: Annotated[int, DataClass.AGGREGATE]
-    header_row_looks_like_data: Annotated[bool, DataClass.AGGREGATE]
     header_position_ambiguous: Annotated[bool, DataClass.AGGREGATE] = False
     header_position_ambiguous_rows: Annotated[
         list[dict[str, str]], DataClass.DESCRIPTION
@@ -920,8 +918,7 @@ class ImportInboxPendingEntry(TypedDict, total=False):
     # (disputed_row_fields) where the entry is built, same as
     # ImportConfirmationPayload's field of the same name. This is the live
     # drain summary; the persisted `.pending.yml` sidecar carries the
-    # identical projection under the same key (see
-    # header_position_ambiguous_recovery_sidecar) so a later
+    # identical projection under the same key so a later
     # `import confirm --accept` also has evidence to show.
     header_position_ambiguous_rows: Annotated[
         list[dict[str, str]], DataClass.DESCRIPTION
@@ -1221,11 +1218,10 @@ class ImportConfirmRequiredPayload(_ResultOutcome):
     )
     # The disputed row(s) behind reason='header_position_ambiguous', already
     # allowlisted by confirmation_payload_dict (disputed_row_fields).
-    # Declared here because
-    # header_position_ambiguous_recovery_mcp() names this exact field — a
+    # Declared here because import_next_steps() names this exact field — a
     # Pydantic model silently drops an undeclared kwarg (its default
-    # extra='ignore'), so omitting this would let that recovery text point
-    # at a field this response never carries.
+    # extra='ignore'), so omitting this would let that step point at a field
+    # this response never carries.
     header_position_ambiguous_rows: Annotated[
         list[dict[str, str]], DataClass.DESCRIPTION
     ] = Field(default_factory=list)

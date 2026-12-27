@@ -83,7 +83,7 @@ dependencies = [
     # Modern CLI framework.
     "typer>=0.29.4",
     "tzdata==2026.6",
-    "tzlocal==5.4.4",
+    "tzlocal==5.4.5",
     # Imported directly by the terminal renderers and progress display.
     "rich>=15.0.0",
     # Inline, searchable choice input. Imported only for interactive prompts.
@@ -156,7 +156,7 @@ dependencies = [
 
 [project.optional-dependencies]
 remote = [
-    "fastmcp==4.1.6",
+    "fastmcp==4.2.11",
     "uvicorn==0.53.0",
     "pyobjc-core==12.2.2; sys_platform == 'darwin'",
     "pyobjc-framework-Cocoa==12.2.2; sys_platform == 'darwin'",

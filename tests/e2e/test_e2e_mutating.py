@@ -747,8 +747,8 @@ class TestImportMutating:
         )
         assert result.exit_code == 1, result.output
         assert "Confirmation required" in result.stdout
-        assert "moneybin import files" in result.stdout
-        assert "--confirm" in result.stdout
+        assert f"moneybin import confirm {fixture} --accept" in result.stdout
+        assert "--new-account smoke-acct" in result.stdout
 
         # Revert with a fake ID — should fail gracefully, not crash
         result = run_cli("import", "revert", "nonexistent-id", "--yes", env=env)
