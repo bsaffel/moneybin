@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, cast
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any
 
 import typer
 
 from moneybin import error_codes
+from moneybin.cli.commands.review_answers import (
+    ANSWERS,
+    Answer,
+    SavedAnswer,
+    preview_account_merge,
+    save_answer,
+)
 from moneybin.cli.output import emit_human_result, share_count
 from moneybin.cli.prompts import Choice, choose_required
 from moneybin.cli.render import build_summary, compose_human_result, format_money
@@ -25,39 +32,15 @@ if TYPE_CHECKING:
     from moneybin.privacy.payloads.category_mappings import UnmappedSourceTermRow
     from moneybin.privacy.payloads.reviews import InvestmentFieldChoice
     from moneybin.services.account_name_reviews_service import PendingAccountName
+    from moneybin.services.review_decisions_service import IdentityDecisionPlan
 
 # The rest keep their service's order, which puts the most useful first.
-_SORTED_BY_ID = {"account-links", "merchant-links", "security-links", "account-names"}
-_CHOICES = (Choice("accept", "Accept"), Choice("reject", "Reject"))
-# What accepting and rejecting mean where the plain words would mislead.
-_QUEUE_CHOICES = {
-    "account-links": (
-        Choice("accept", "Accept"),
-        Choice("reject", "Keep standalone (reject all candidates)"),
-    ),
-    "merchant-links": (
-        Choice("accept", "Accept"),
-        Choice("reject", "New merchant (reject all candidates)"),
-    ),
-    "account-names": (
-        Choice("keep", "Keep this name"),
-        Choice("rename", "Give another name"),
-    ),
-    "rule-conflicts": (
-        Choice("replace", "Replace the active rule with the refused one"),
-        Choice("reprioritize", "Keep both, with a priority for the refused rule"),
-        Choice("cancel", "Keep the active rule and discard the refused one"),
-    ),
-    "source-categories": (
-        Choice("map", "Map to an existing category"),
-        Choice("new", "Create a new category and map to it"),
-        Choice("ignore", "Ignore this term"),
-    ),
-    "auto-rules": (
-        Choice("accept", "Create this rule"),
-        Choice("reject", "Dismiss this suggestion"),
-    ),
+# Raised only once a decision is committed, unless the item is still waiting.
+_AFTER_COMMIT = {
+    error_codes.REFRESH_MODEL_FAILED,
+    error_codes.REFRESH_CATEGORIZE_FAILED,
 }
+_SORTED_BY_ID = {"account-links", "merchant-links", "security-links", "account-names"}
 
 
 @dataclass(frozen=True)
@@ -518,6 +501,19 @@ def load_items(
     return items
 
 
+def evidence_by_decision(
+    db: Database, type_: str
+) -> dict[str, tuple[tuple[str, str | int], ...]]:
+    """What each waiting item shows, by every decision id it answers to."""
+    return {
+        decision_id: (*item.evidence, *item.context)
+        for item in load_items(type_, db=db)
+        for decision_id in (
+            [candidate.decision_id for candidate in item.candidates] or [item.item_id]
+        )
+    }
+
+
 def _current_item(item: ReviewItem, *, db: Database | None = None) -> ReviewItem | None:
     """Revalidate the displayed decision or complete group, independent of rank."""
     if item.queue == "categorize" and item.transaction_id is not None:
@@ -574,7 +570,7 @@ def run_review(type_: str, limit: int, policy: TerminalPolicy) -> None:
                 action = choose_required(
                     None,
                     choices=(
-                        *_QUEUE_CHOICES.get(item.queue, _CHOICES),
+                        *ANSWERS[item.queue],
                         Choice("skip", "Skip"),
                         Choice("quit", "Quit"),
                     ),
@@ -611,27 +607,6 @@ def run_review(type_: str, limit: int, policy: TerminalPolicy) -> None:
                     if exc.error is not None:
                         raise exc.error from exc.error.__cause__
                     raise typer.Exit(1) from None
-                except UserError as exc:
-                    if (
-                        item.queue == "matches"
-                        and exc.code == error_codes.REFRESH_MODEL_FAILED
-                    ):
-                        from moneybin.matching.persistence import get_match_decision
-
-                        with get_database(read_only=True) as db:
-                            committed = get_match_decision(db, item.item_id)
-                        if committed is not None:
-                            state = str(committed["match_status"])
-                            if state == (
-                                "accepted" if action == "accept" else "rejected"
-                            ):
-                                saved += 1
-                            _show(
-                                [("Match", item.item_id), ("Committed status", state)],
-                                "Match decision committed; FX accounting stale",
-                                policy,
-                            )
-                    raise
     except (typer.Abort, KeyboardInterrupt, EOFError):
         outcome = "cancelled"
         raise typer.Abort() from None
@@ -679,12 +654,16 @@ def _ask_name(account_id: str) -> str:
                 typer.echo(exc.hint, err=True)
 
 
-def _choose_category(policy: TerminalPolicy) -> dict[str, str | bool | None]:
-    """Ask for one active category."""
+def _active_categories(db: Database) -> list[dict[str, str | bool | None]]:
     from moneybin.services.categorization import CategorizationService
 
+    return CategorizationService(db).queries.get_active_categories()
+
+
+def _choose_category(policy: TerminalPolicy) -> dict[str, str | bool | None]:
+    """Ask for one active category."""
     with get_database(read_only=True) as db:
-        categories = CategorizationService(db).queries.get_active_categories()
+        categories = _active_categories(db)
     category_id = choose_required(
         None,
         choices=tuple(
@@ -701,36 +680,32 @@ def _choose_category(policy: TerminalPolicy) -> dict[str, str | bool | None]:
 
 
 @contextmanager
-def _open_to_decide(item: ReviewItem) -> Generator[Database | None, None, None]:
-    """Open for writing, or yield None when the item is no longer as displayed.
+def _open_to_decide(
+    item: ReviewItem, category: dict[str, str | bool | None] | None
+) -> Generator[Database | None, None, None]:
+    """Open for writing, or yield None when what was displayed has changed.
 
     The check runs under the writer lock, after every prompt has been answered.
     """
     with get_database(read_only=False) as db:
-        if _current_item(item, db=db) == item:
+        if _current_item(item, db=db) == item and (
+            category is None or category in _active_categories(db)
+        ):
             yield db
             return
         typer.echo("Decision changed before writing; no decision saved.", err=True)
         yield None
 
 
-def _decide_investment(item: ReviewItem, action: str, policy: TerminalPolicy) -> bool:
-    from moneybin.protocol.write_contracts import (
-        InvestmentFieldChoiceRequest,
-        InvestmentMatchDecisionRequest,
-    )
-    from moneybin.services.investment_matching_service import InvestmentMatchingService
-    from moneybin.services.review_decisions_service import ReviewDecisionsService
-
-    if action == "accept":
-        request = InvestmentMatchDecisionRequest(
-            kind="investment_match",
-            decision_id=item.item_id,
-            decision="accept",
-            field_choices=[
-                InvestmentFieldChoiceRequest(
-                    conflict_id=conflict.conflict_id,
-                    choice_id=choose_required(
+def _ask(item: ReviewItem, action: str, policy: TerminalPolicy) -> Answer:
+    """Ask for whatever an answer needs besides the word itself."""
+    if item.queue == "investment-matches" and action == "accept":
+        return Answer(
+            action,
+            field_choices=tuple(
+                (
+                    conflict.conflict_id,
+                    choose_required(
                         None,
                         choices=tuple(
                             Choice(
@@ -745,348 +720,164 @@ def _decide_investment(item: ReviewItem, action: str, policy: TerminalPolicy) ->
                     ),
                 )
                 for conflict in item.field_choices
-            ],
+            ),
         )
-    else:
-        request = InvestmentMatchDecisionRequest(
-            kind="investment_match", decision_id=item.item_id, decision="reject"
-        )
-    with _open_to_decide(item) as db:
-        if db is None:
-            return False
-        try:
-            ReviewDecisionsService(db, actor="cli").apply_ordinary([request])
-        except UserError as exc:
-            # The decision commits before the reports that read it are rebuilt.
-            if exc.code == error_codes.REFRESH_MODEL_FAILED and all(
-                row["proposal_id"] != item.item_id
-                for row in InvestmentMatchingService(db).pending()
-            ):
-                raise SavedDecisionError(exc) from None
-            raise
-    return True
+    if action == "reprioritize":
+        return Answer(action, priority=_ask_priority())
+    if action == "rename":
+        return Answer(action, name=_ask_name(item.item_id))
+    if action == "new":
+        return Answer(action, name=typer.prompt("New category name"))
+    return Answer(action)
 
 
-def _decide_rule_conflict(
-    item: ReviewItem, action: str, policy: TerminalPolicy
-) -> bool:
-    from moneybin.services.categorization import (
-        CategorizationService,
-        ConflictDecision,
-    )
-
-    priority: int | None = None
-    while action == "reprioritize" and priority is None:
+def _ask_priority() -> int:
+    while True:
         answer = typer.prompt(
             f"Priority for the refused rule ({RULE_PRIORITY_MIN}-{RULE_PRIORITY_MAX}, "
             "lower runs first)",
             type=int,
         )
         if RULE_PRIORITY_MIN <= answer <= RULE_PRIORITY_MAX:
-            priority = answer
-        else:
-            typer.echo(
-                f"{answer} is outside {RULE_PRIORITY_MIN}-{RULE_PRIORITY_MAX}.",
-                err=True,
-            )
-    with _open_to_decide(item) as db:
-        if db is None:
-            return False
-        CategorizationService(db).conflicts.decide(
-            [
-                ConflictDecision(
-                    conflict_id=item.item_id,
-                    resolution=cast(
-                        Literal["replace", "reprioritize", "cancel"], action
-                    ),
-                    priority=priority,
-                )
-            ],
-            actor="cli",
-        )
-    return True
-
-
-def _decide_source_category(
-    item: ReviewItem, action: str, policy: TerminalPolicy
-) -> bool:
-    from moneybin.services.categorization import CategorizationService
-
-    term = item.source_term
-    if term is None:
-        raise ValueError("A source-category item carries its term")
-    category_id = (
-        str(_choose_category(policy)["category_id"]) if action == "map" else None
-    )
-    new_category = typer.prompt("New category name") if action == "new" else None
-    with _open_to_decide(item) as db:
-        if db is None:
-            return False
-        try:
-            mapping = CategorizationService(db).resolve_source_term(
-                source_type=term.source_type,
-                source_origin=term.source_origin,
-                category=term.category,
-                subcategory=term.subcategory,
-                category_id=category_id,
-                new_category=new_category,
-                ignore=action == "ignore",
-                actor="cli",
-            )
-        except UserError as exc:
-            if exc.code == error_codes.REFRESH_CATEGORIZE_FAILED:
-                raise SavedDecisionError(exc) from None
-            if exc.code == error_codes.TAXONOMY_CATEGORY_ALREADY_EXISTS:
-                typer.echo(format_cli_attention(exc.message), err=True)
-                typer.echo("The term stays pending; map it to that category.", err=True)
-                raise LeftPendingError from None
-            raise
-    if action != "ignore":
-        typer.echo(f"Transactions categorized: {mapping.categorized:,}")
-    return True
-
-
-def _decide_auto_rule(item: ReviewItem, action: str, policy: TerminalPolicy) -> bool:
-    from moneybin.services.auto_rule_service import AutoRuleService
-
-    accepted = [item.item_id] if action == "accept" else []
-    allowed: set[str] = set()
-    while True:
-        with _open_to_decide(item) as db:
-            if db is None:
-                return False
-            impact = (
-                AutoRuleService(db)
-                .decide(
-                    expected_pending_ids=[item.item_id],
-                    accept=accepted,
-                    reject=[] if accepted else [item.item_id],
-                    actor="cli",
-                    allow_broad_ids=allowed,
-                )
-                .impact
-            )
-        if not (impact.refused_broad or impact.refused_unselective):
-            break
-        # The service refuses these until someone takes the risk explicitly, so
-        # ask with the connection closed and send the answer back.
+            return answer
         typer.echo(
-            format_cli_attention(
-                "This rule matches far more transactions than the evidence behind it."
-                if impact.refused_broad
-                else "This rule's pattern is too short to match one merchant."
-            ),
-            err=True,
+            f"{answer} is outside {RULE_PRIORITY_MIN}-{RULE_PRIORITY_MAX}.", err=True
         )
-        if (
-            choose_required(
-                None,
-                choices=(
-                    Choice("keep", "Leave it pending"),
-                    Choice("allow", "Create it anyway"),
-                ),
-                flag="what to do",
-                policy=policy,
+
+
+def _choose_candidate(
+    item: ReviewItem, action: str, policy: TerminalPolicy
+) -> ReviewCandidate:
+    """Which of a link's candidates the answer is about."""
+    if action == "reject" and item.queue != "security-links":
+        # The service rejects every sibling in this explicitly rejected group.
+        return item.candidates[0]
+    selected = choose_required(
+        None,
+        choices=tuple(
+            Choice(
+                c.decision_id, f"{c.label} [{c.target_id}] (decision {c.decision_id})"
             )
-            == "keep"
-        ):
-            raise LeftPendingError
-        allowed = {item.item_id}
-    if accepted:
-        typer.echo(f"Transactions categorized: {impact.newly_categorized}")
-    return True
+            for c in item.candidates
+        ),
+        flag="identity target",
+        policy=policy,
+    )
+    return next(c for c in item.candidates if c.decision_id == selected)
 
 
-_DECIDERS: dict[str, Callable[[ReviewItem, str, TerminalPolicy], bool]] = {
-    "investment-matches": _decide_investment,
-    "rule-conflicts": _decide_rule_conflict,
-    "source-categories": _decide_source_category,
-    "auto-rules": _decide_auto_rule,
-}
+def _accept_risky_rule(problem: str, policy: TerminalPolicy) -> bool:
+    """Ask before creating a rule its guard refused, with no connection open."""
+    typer.echo(format_cli_attention(f"This rule: {problem}."), err=True)
+    return (
+        choose_required(
+            None,
+            choices=(
+                Choice("keep", "Leave it pending"),
+                Choice("allow", "Create it anyway"),
+            ),
+            flag="what to do",
+            policy=policy,
+        )
+        == "allow"
+    )
+
+
+def confirm_account_merge(decision_id: str, answer: Answer) -> IdentityDecisionPlan:
+    """Show what a merge moves and ask; the plan returned is what was approved."""
+    with get_database(read_only=True) as db:
+        plan, message = preview_account_merge(db, decision_id, answer)
+    typer.echo(message, err=True)
+    if not typer.confirm("Merge these accounts?", default=False, err=True):
+        typer.echo("Cancelled — nothing was merged.", err=True)
+        raise typer.Exit(0)
+    return plan
 
 
 def apply_decision(item: ReviewItem, action: str, policy: TerminalPolicy) -> bool:
-    """Use each domain's existing decision service and confirmation boundary."""
-    if item.queue in _DECIDERS:
-        return _DECIDERS[item.queue](item, action, policy)
-    target: str | None = None
-    category: dict[str, str | bool | None] | None = None
+    """Ask for the rest of one answer and save it; False when the item moved."""
+    answer = _ask(item, action, policy)
     decision_id = item.item_id
+    category: dict[str, str | bool | None] | None = None
     if item.candidates:
-        if action == "accept" or item.queue == "security-links":
-            selected = choose_required(
-                None,
-                choices=tuple(
-                    Choice(
-                        c.decision_id,
-                        f"{c.label} [{c.target_id}] (decision {c.decision_id})",
-                    )
-                    for c in item.candidates
-                ),
-                flag="identity target",
-                policy=policy,
-            )
-            candidate = next(c for c in item.candidates if c.decision_id == selected)
-        else:
-            # The service rejects every sibling in this explicitly rejected group.
-            candidate = item.candidates[0]
+        candidate = _choose_candidate(item, action, policy)
         decision_id = candidate.decision_id
         if action == "accept":
-            target = candidate.target_id
-    if item.queue == "categorize" and action == "accept":
+            answer = replace(answer, into=candidate.target_id)
+    elif action == "map" or (item.queue == "categorize" and action == "accept"):
         category = _choose_category(policy)
-    new_name = item.account_name
-    if action == "rename":
-        new_name = _ask_name(item.item_id)
-    # The last prompt can span a concurrent decision/import, so re-read again.
-    if _current_item(item) != item:
-        typer.echo(
-            "Decision changed while choosing its target; no decision saved.", err=True
-        )
-        return False
-    if item.queue == "account-links":
-        from moneybin.cli.commands.accounts.links import (
-            confirm_merge,
-            merge_drift_check,
-            report_rematch,
-        )
-        from moneybin.orchestration.refresh import step_outcome
-        from moneybin.services.account_links_service import AccountLinksService
-
-        approved = confirm_merge(decision_id, target) if target is not None else None
-        with get_database(read_only=False) as db:
-            if _current_item(item, db=db) != item:
-                typer.echo(
-                    "Decision changed before writing; no decision saved.", err=True
-                )
+        answer = replace(answer, into=str(category["category_id"]))
+    approved = (
+        confirm_account_merge(decision_id, answer)
+        if item.queue == "account-links" and action == "accept"
+        else None
+    )
+    while True:
+        with _open_to_decide(item, category) as db:
+            if db is None:
                 return False
-            rematch = AccountLinksService(db, actor="cli").set(
-                decision_id,
-                target_account_id=target,
-                decided_by="user",
-                verify_accept=merge_drift_check(db, decision_id, approved),
-            )
-        for note in report_rematch(rematch):
-            typer.echo(note, err=True)
-        # The merge is durable even when its follow-up refresh fails.
-        if rematch is not None and (
-            rematch.error is not None or step_outcome(rematch).transform_blocked
-        ):
-            typer.echo("Account decision saved; follow-up rebuild failed.", err=True)
-            raise SavedDecisionError()
-        return True
-    with get_database(read_only=False) as db:
-        # The writer lock closes the gap after the last read-only check.
-        if _current_item(item, db=db) != item:
-            typer.echo("Decision changed before writing; no decision saved.", err=True)
-            return False
-        if item.queue == "matches":
-            from moneybin.cli.utils import warn_transfers_retired
-            from moneybin.matching.reconciliation import RETIRED_SIDES_COLLAPSED
-            from moneybin.services.matching_service import MatchingService
-
-            result = MatchingService(db).set_status(
-                item.item_id,
-                status="accepted" if action == "accept" else "rejected",
-                actor="cli",
-            )
-            warn_transfers_retired(
-                result.transfers_retired,
-                cause=RETIRED_SIDES_COLLAPSED,
-                rematch_follow_up=True,
-            )
-            if result.match_status != (
-                "accepted" if action == "accept" else "rejected"
-            ):
-                typer.echo(
-                    f"Requested decision did not stand: {result.match_status}.",
-                    err=True,
+            try:
+                saved = save_answer(
+                    db, item.queue, [decision_id], answer, approved=approved
                 )
-                raise typer.Exit(1)
-        elif item.queue == "categorize":
-            if category is not None:
-                from moneybin.services.categorization import CategorizationService
-
-                # The review service resolves labels; they must still name the chosen ID.
-                targets = [
-                    row
-                    for row in CategorizationService(db).queries.get_active_categories()
-                    if row["category"] == category["category"]
-                    and row["subcategory"] == category["subcategory"]
-                ]
-                if len(targets) != 1 or any(
-                    targets[0].get(field) != category.get(field)
-                    for field in ("category_id", "category", "subcategory", "class")
-                ):
+            except UserError as exc:
+                # Some decisions commit before the rebuild that follows them.
+                if exc.code in _AFTER_COMMIT and _current_item(item, db=db) is None:
+                    raise SavedDecisionError(exc) from None
+                if exc.code == error_codes.TAXONOMY_CATEGORY_ALREADY_EXISTS:
+                    typer.echo(format_cli_attention(exc.message), err=True)
                     typer.echo(
-                        "Category target changed or is ambiguous; no decision saved.",
-                        err=True,
+                        "The term stays pending; map it to that category.", err=True
                     )
-                    return False
-            from moneybin.protocol.write_contracts import CategorizationDecisionRequest
-            from moneybin.services.review_decisions_service import (
-                ReviewDecisionsService,
-            )
+                    raise LeftPendingError from None
+                raise
+        (result,) = saved.items
+        if item.queue != "auto-rules" or result.problem is None:
+            break
+        if not _accept_risky_rule(result.problem, policy):
+            raise LeftPendingError
+        answer = replace(answer, allow_broad=True)
+    if result.problem is not None:
+        typer.echo(
+            f"Requested decision did not stand: {result.status} — {result.problem}.",
+            err=True,
+        )
+        raise typer.Exit(1)
+    if not show_effects(saved):
+        typer.echo("Account decision saved; follow-up rebuild failed.", err=True)
+        raise SavedDecisionError()
+    return True
 
-            request = (
-                CategorizationDecisionRequest(
-                    kind="categorization",
-                    decision_id=item.item_id,
-                    decision="accept" if action == "accept" else "reject",
-                )
-                if category is None
-                else CategorizationDecisionRequest(
-                    kind="categorization",
-                    decision_id=item.item_id,
-                    decision="accept",
-                    category=cast(str, category["category"]),
-                    subcategory=cast(str | None, category["subcategory"]),
-                )
-            )
-            ReviewDecisionsService(db, actor="cli").apply_ordinary([request])
-        elif item.queue == "account-names":
-            from moneybin.services.account_service import AccountService
 
-            AccountService(db).settings_update(
-                item.item_id, account_name=new_name, actor="cli"
-            )
-        elif item.queue == "merchant-links":
-            from moneybin.services.merchant_links_service import MerchantLinksService
+def show_effects(saved: SavedAnswer, *, quiet: bool = False) -> bool:
+    """Print what a saved answer also did; False when its follow-up failed.
 
-            MerchantLinksService(db, actor="cli").set(
-                decision_id, target_merchant_id=target, decided_by="user"
-            )
-        elif item.queue == "security-links":
-            from moneybin.services.security_links_service import SecurityLinksService
+    ``quiet`` keeps standard output for JSON, which carries the same counts.
+    """
+    from moneybin.cli.commands.accounts.links import report_rematch
+    from moneybin.cli.utils import warn_transfers_retired
 
-            service = SecurityLinksService(db, actor="cli")
-            if target is not None:
-                try:
-                    result_kind = service.accept(
-                        decision_id, into=target, decided_by="user"
-                    )
-                except UserError as exc:
-                    if exc.code == error_codes.REFRESH_MODEL_FAILED:
-                        committed = service.decision_by_id(decision_id)
-                        if (
-                            committed is not None
-                            and committed["status"] == "accepted"
-                            and committed.get("reversed_at") is None
-                            and committed["candidate_security_id"] == target
-                        ):
-                            _show(
-                                [
-                                    ("Decision", decision_id),
-                                    ("Committed status", "accepted"),
-                                ],
-                                "Security decision committed; reports stale",
-                                policy,
-                            )
-                            raise SavedDecisionError(exc) from None
-                    raise
-                typer.echo(f"Security decision saved: {result_kind}.")
-            else:
-                service.reject_merge(decision_id, decided_by="user")
-        else:
-            raise ValueError(f"No interactive decision for {item.queue!r}")
+    if saved.note and not quiet:
+        typer.echo(saved.note)
+    if saved.categorized is not None and not quiet:
+        typer.echo(f"Transactions categorized: {saved.categorized:,}")
+    if saved.recategorized and not quiet:
+        typer.echo(f"Earlier categories withdrawn: {saved.recategorized:,}")
+    if saved.rematch is not None:
+        from moneybin.orchestration.refresh import step_outcome
+
+        for note in report_rematch(saved.rematch):
+            typer.echo(note, err=True)
+        return not (
+            saved.rematch.error is not None
+            or step_outcome(saved.rematch).transform_blocked
+        )
+    if saved.transfers_retired:
+        from moneybin.matching.reconciliation import RETIRED_SIDES_COLLAPSED
+
+        warn_transfers_retired(
+            saved.transfers_retired,
+            cause=RETIRED_SIDES_COLLAPSED,
+            rematch_follow_up=True,
+        )
     return True

@@ -114,7 +114,7 @@ Guide: [Categorization](guides/categorization.md).
 
 ### With your review
 
-- **Interactive review** — `moneybin review --interactive` walks every review queue. Each item takes an explicit decision, skip, or quit. -> [Interactive review](guides/cli-reference.md#interactive-review)
+- **Interactive review** — `moneybin review --interactive` walks every review queue. Each item takes an explicit decision, skip, or quit. `moneybin review list` and `moneybin review decide` do the same from a script. -> [Interactive review](guides/cli-reference.md#interactive-review)
     - **Matches:** transaction and investment matches.
     - **Categorization:** uncategorized transactions, rule conflicts, and imported category terms.
     - **Identity:** account, merchant, and security links, and account names to confirm.

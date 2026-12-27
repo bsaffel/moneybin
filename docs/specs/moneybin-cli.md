@@ -232,18 +232,12 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   The interactive loop decides every queue. A suggested rule the broad or
 |   short-pattern guard refuses asks a second question before it is created, and an
 |   investment match asks for each field its sources disagree on.
-|   Shipped noninteractive review accepts --reject for matches or categorize;
-|   categorization assignments use transactions categorize commit. Pending
-|   categorization output includes nullable versioned decision_id for rejection.
+|   Pending categorization output includes the nullable versioned decision_id that
+|   `review decide` takes; assignments in bulk use transactions categorize commit.
 |   Review counts include current pending attempts, excluding closed rejections.
 |   categorize pending retains uncategorized inventory by default; --pending-only
 |   filters canonical attempt eligibility before ordering and limiting.
-|   Counts are what a bare invocation prints; drill into
-|   `accounts links pending`, `merchants links pending`, `investments securities links pending`,
-|   `investments matches pending`, `transactions matches pending`, or
-|   `transactions categorize pending` for queue contents.
-|   `--type account-names` lists the accounts to name; `accounts set <account>
-|   --account-name <name>` settles one without a prompt (the current name keeps it).
+|   Counts are what a bare invocation prints; `review list` shows a queue's contents.
 |   At most one explicit primary action among `--status`, `--interactive`, `--confirm`,
 |   `--reject`, and `--confirm-all` may be supplied; passing two is a usage error (exit 2),
 |   while omitting all of them selects the default status/counts read. `--field-choice` is a
@@ -254,6 +248,19 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   partial batch look complete.
 |   Investment rejection is available with audited undo. Investment confirmation requires
 |   the complete observed field-choice set.
+|   +-- list                       -- One queue's waiting items, or its decisions
+|   |     --type <queue> [--history] [--limit N] [--cursor TOKEN] [--output text|json] [-q] [--no-pager]
+|   |     JSON is the same view MCP `reviews(kind=..., status=...)` returns.
+|   +-- decide <id>... <answer>    -- Answer items of one queue; the answer is the last word
+|         --type <queue> [--into REF] [--name NAME] [--priority N]
+|         [--field-choice <conflict-id>=<choice-id>] [--keep-name survivor|absorbed]
+|         [--allow-broad] [--all] [--yes] [--output text|json]
+|         The answers are the ones `--interactive` offers, and both save them the same way.
+|         An option the answer needs, or does not take, is a usage error (exit 2).
+|         An account merge shows what moves and asks; without a prompt it needs `--yes`.
+|         `--all` covers accepting matches, and accepting or rejecting suggested rules.
+|         An imported term that is already mapped can be mapped again in one step.
+|         An item that did not end up as asked, or a failed follow-up rebuild, exits 1.
 |
 +-- accounts                       -- <account> is a name, handle or account_id everywhere
 |   +-- list                       -- List accounts [--include-archived] [--type TYPE] [--wide]
@@ -818,6 +825,8 @@ selectors to preserve bounded agent context.
 | Pending matches | `transactions matches pending` | `reviews(kind="matches", status="pending")` | `GET /transactions/matches/pending` |
 | Match history | `transactions matches history` | `reviews(kind="matches", status="history")` | `GET /transactions/matches` |
 | Locate an accepted match operation | `transactions matches history` | `system_audit(view="history", ...)` or `system_audit(view="events", ...)` | `GET /transactions/matches` |
+| List any review queue | `review list --type <queue> [--history]` | `reviews(kind=..., status=...)` | — |
+| Answer review items | `review decide <id>... <answer> --type <queue>` | the decide tool each `reviews` page names | — |
 | Undo a match | `transactions matches undo <match_id>` | `system_audit_undo(operation_id=<operation_id>)` after locating the audit operation | `POST /transactions/matches/{match_id}/undo` |
 | Run matching | `transactions matches run` | `refresh_run(steps=["match"])` | `POST /refresh/match` |
 | Run investment matching after M1J.7 slice 2 | `investments matches run` | `refresh_run`, with `steps` set to `investment_match` | `POST /refresh/investment-match` (after M1J.7 slice 2) |

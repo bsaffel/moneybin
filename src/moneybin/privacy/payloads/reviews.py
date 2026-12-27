@@ -955,6 +955,38 @@ class ReviewsDecidePayload(BaseModel):
     transfers_retired: Annotated[int | None, DataClass.AGGREGATE] = None
 
 
+class ReviewAnswerOutcome(BaseModel):
+    """What one item committed as after `moneybin review decide`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    decision_id: Annotated[str, DataClass.RECORD_ID]
+    status: Annotated[str, DataClass.TXN_TYPE]
+    # Set only when the item did not end up as asked.
+    reason: Annotated[str | None, DataClass.TXN_TYPE] = None
+
+
+@row_set("results")
+class ReviewAnswerPayload(BaseModel):
+    """One answer given to one or more items of one queue."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Annotated[ReviewQueueKind, DataClass.TXN_TYPE]
+    answer: Annotated[str, DataClass.TXN_TYPE]
+    results: list[ReviewAnswerOutcome]
+    applied_count: Annotated[int, DataClass.AGGREGATE]
+    operation_id: Annotated[str, DataClass.RECORD_ID]
+    # Null where the queue has no such effect, or nothing ran that could have one.
+    transactions_categorized: Annotated[int | None, DataClass.AGGREGATE] = None
+    categories_withdrawn: Annotated[int | None, DataClass.AGGREGATE] = None
+    transfers_retired: Annotated[int | None, DataClass.AGGREGATE] = None
+    rule_conflict_impact: RuleConflictImpact | None = None
+    rematch_auto_merged: Annotated[int | None, DataClass.AGGREGATE] = None
+    rematch_pending_review: Annotated[int | None, DataClass.AGGREGATE] = None
+    rematch_pending_transfers: Annotated[int | None, DataClass.AGGREGATE] = None
+
+
 class IdentityDecisionOutcome(BaseModel):
     """Outcome for one identity-link decision."""
 

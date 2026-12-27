@@ -1453,7 +1453,13 @@ class ReviewDecisionsService:
                     if not item.changed:
                         continue
                     request = item.request
-                    decided_by = "user" if request.decision == "accept" else "auto"
+                    # Only an accept is sure to have been confirmed by a person;
+                    # an agent rejects unprompted. Nobody but a person is the CLI.
+                    decided_by = (
+                        "user"
+                        if request.decision == "accept" or self._actor == "cli"
+                        else "auto"
+                    )
                     if isinstance(request, AccountLinkDecisionRequest):
                         account_service.set(
                             request.decision_id,
