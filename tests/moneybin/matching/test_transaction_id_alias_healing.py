@@ -53,6 +53,7 @@ from tests.moneybin.db_helpers import (
     CORE_DIM_ACCOUNTS_DDL,
     CORE_DIM_CATEGORIES_STUB_DDL,
     CORE_DIM_MERCHANTS_STUB_DDL,
+    decide_match,
 )
 from tests.moneybin.doctor_helpers import run_row_check
 from tests.moneybin.sqlmesh_model_helpers import rendered_model_sql
@@ -382,7 +383,7 @@ def _accept_dedup(
         decided_by="auto",
         actor="system",
     )
-    MatchingService(db).set_status(match_id, status="accepted", actor="cli")
+    decide_match(db, match_id, "accepted", actor="cli")
 
 
 class TestRevertStrandsCurationAndTheHealPassRecoversIt:

@@ -15,7 +15,11 @@ def test_run_and_inspect_review_only_planner_from_cli(tmp_path: Path) -> None:
     planned = run_cli("investments", "matches", "run", "--output", "json", env=env)
     planned.assert_success()
     assert json.loads(planned.stdout)["data"]["stages"][0]["step"] == "investment_match"
-    for command in ("pending", "history"):
-        result = run_cli("investments", "matches", command, "--output", "json", env=env)
+    for extra in ([], ["--history"]):
+        result = run_cli(
+            *("review", "list", "--type", "investment-matches", *extra),
+            *("--output", "json"),
+            env=env,
+        )
         result.assert_success()
         assert json.loads(result.stdout)["data"]["rows"] == []

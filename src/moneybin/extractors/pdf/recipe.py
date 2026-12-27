@@ -689,6 +689,18 @@ def _leading_date(recipe: Recipe, line: str) -> str | None:
     return None
 
 
+def transaction_line_date(line: str) -> str | None:
+    """The date a transaction-shaped *line* starts with, judged without a layout."""
+    text = line.strip()
+    try:
+        opening = _LEADING_DATE_RE.match(text, timeout=_PATTERN_TIMEOUT_SEC)
+        if opening and _TRAILING_AMOUNT_RE.search(text, timeout=_PATTERN_TIMEOUT_SEC):
+            return opening.group(0)
+    except TimeoutError:
+        pass
+    return None
+
+
 def _is_transaction_line(recipe: Recipe, line: str) -> bool:
     """True when *line* starts with a date and ends with an amount."""
     try:
@@ -699,7 +711,7 @@ def _is_transaction_line(recipe: Recipe, line: str) -> bool:
         return True  # unknown must stop the load, not drop a row
 
 
-def _is_balance_line(recipe: Recipe, line: str) -> bool:
+def is_balance_line(recipe: Recipe, line: str) -> bool:
     """True when *line* is only dates, amounts and at most a balance label.
 
     Any other word or number makes it a row: "01/21  New Balance Store  9.00".
@@ -792,7 +804,7 @@ def execute_recipe(
             placed_at.append((page, line_no))
             continue
         full = full_lines[index]
-        if _is_out_of_period_note(recipe, full, period) or _is_balance_line(
+        if _is_out_of_period_note(recipe, full, period) or is_balance_line(
             recipe, full
         ):
             continue

@@ -217,7 +217,7 @@ def _render_sync_pull_receipt(
         typer.echo(f"{terminal.symbols.action} moneybin sync pull")
     if awaiting_identity:
         typer.echo(
-            f"{terminal.symbols.action} moneybin investments securities links pending"
+            f"{terminal.symbols.action} moneybin review list --type security-links"
         )
     if result.investment_source_overlap_accounts:
         typer.echo(f"{terminal.symbols.action} moneybin system doctor")

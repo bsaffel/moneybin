@@ -140,7 +140,7 @@ The migration question that matters: **what carries over from your old tool, and
 
 **A few specifics to set expectations:**
 
-- **Source category text from a file is preserved verbatim** in `prep.int_transactions__merged`, not in `core.fct_transactions.category`. Until you map a term, that text categorizes nothing. `moneybin categories mappings pending` lists each distinct term, and `moneybin categories mappings set` maps one to a MoneyBin category. See the [categorization guide](categorization.md).
+- **Source category text from a file is preserved verbatim** in `prep.int_transactions__merged`, not in `core.fct_transactions.category`. Until you map a term, that text categorizes nothing. `moneybin review list --type source-categories` lists each distinct term, and `moneybin review decide --type source-categories` maps one to a MoneyBin category. See the [categorization guide](categorization.md).
 - **YNAB envelope state** (budgeted-but-unspent, Age of Money, scheduled transactions) does not survive — MoneyBin's budgeting surface is on the roadmap, not shipped.
 - **Splits** in the source file are not parsed as separate child rows on import. The parent row's amount lands intact; you rebuild splits via `moneybin transactions splits add` if you want them broken out.
 - **Transfers** are detected *after* import by the matching pipeline (`core.bridge_transfers`), not from any source column. Two rows on opposite sides of the same transfer collapse into one logical event after refresh, whether they came from one file or two different sources.
@@ -186,7 +186,7 @@ If you're working from raw bank or institution exports rather than another perso
 moneybin import confirm <file> --accept --account-binding @0=<account|new>
 ```
 
-`@0` is the first account the file declares, `@1` the second; `new` mints a distinct account rather than adopting the candidate. The stop also shows the name MoneyBin would give a new account. In a terminal you can accept or change it; elsewhere pass `--account-meta '@0:account_name=Joint Checking'` next to `@0=new`. When MoneyBin has to name an account without asking, it asks once afterwards: `moneybin review --type account-names` lists those accounts. Agents get the same stop, not a pass. A file matching nothing has only one possible answer, so it loads and reports the account it created instead of asking — except a bare Date/Description/Amount CSV, which names no account at all and is asked with a pick-list. Full ladder: [account matching](../reference/account-matching.md).
+`@0` is the first account the file declares, `@1` the second; `new` mints a distinct account rather than adopting the candidate. The stop also shows the name MoneyBin would give a new account. In a terminal you can accept or change it; elsewhere pass `--account-meta '@0:account_name=Joint Checking'` next to `@0=new`. When MoneyBin has to name an account without asking, it asks once afterwards: `moneybin review list --type account-names` lists those accounts. Agents get the same stop, not a pass. A file matching nothing has only one possible answer, so it loads and reports the account it created instead of asking — except a bare Date/Description/Amount CSV, which names no account at all and is asked with a pick-list. Full ladder: [account matching](../reference/account-matching.md).
 
 ### OFX / QFX / QBO
 
@@ -502,7 +502,7 @@ Available balance is separate from current balance.
 moneybin accounts list
 moneybin accounts set <cash-account> --type depository --subtype checking
 moneybin accounts set <credit-account> --type credit --subtype "credit card"
-moneybin accounts links pending
+moneybin review list --type account-links
 moneybin system doctor
 ```
 

@@ -1578,7 +1578,7 @@ class InvestmentService:
                 code=error_codes.INVESTMENT_SECURITY_NOT_BOUND,
                 hint=(
                     "Bind the security first — review the pending link with "
-                    "'moneybin investments securities links pending', accept "
+                    "'moneybin review list --type security-links', accept "
                     "it, then run 'moneybin refresh' so the ledger carries the "
                     "binding, and retry the selection."
                 ),

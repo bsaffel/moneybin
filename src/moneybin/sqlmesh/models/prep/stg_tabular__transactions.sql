@@ -7,7 +7,7 @@ MODEL (
    stg_plaid__accounts states for its own free-text columns, and the reason
    currency below already is: '' passes a NULL check while rendering as a
    malformed label. Here the NULL check that matters is the one
-   `categories mappings pending` applies before offering a term: a category of
+   `review --type source-categories` applies before offering a term: a category of
    spaces would be offered as a term nobody can read, and mapped as one.
 
    These two use a regex rather than the bare TRIM their siblings use, because

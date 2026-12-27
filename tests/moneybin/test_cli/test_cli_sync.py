@@ -206,7 +206,7 @@ def test_sync_pull_text_output(mock_build: MagicMock) -> None:
         ),
         (
             lambda: _fake_pull_result(security_resolution={"pending": 1}),
-            "moneybin investments securities links pending",
+            "moneybin review list --type security-links",
             0,
         ),
         (
@@ -406,7 +406,7 @@ def test_sync_pull_text_output_names_review_command_when_awaiting(
     result = runner.invoke(app, ["sync", "pull"])
     assert result.exit_code == 0, result.output
     assert "3 securities awaiting identity review" in result.stdout
-    assert "moneybin investments securities links pending" in result.stdout
+    assert "moneybin review list --type security-links" in result.stdout
 
 
 @pytest.mark.unit

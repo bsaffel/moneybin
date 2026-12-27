@@ -404,7 +404,7 @@ def warn_match_decisions_committed(partial: MatchResult) -> None:
         format_cli_attention(
             f"Committed {partial.summary().lower()} before matching failed - "
             "those decisions are durable; review them with "
-            "'moneybin transactions matches pending'"
+            "'moneybin review list --type matches'"
         )
     )
 
@@ -480,21 +480,6 @@ def parse_cli_decimal(
             cli_actor=cli_actor,
         )
     return parsed
-
-
-def confidence_cell(confidence: float | None) -> str:
-    """One candidate's match score, or a dash when the signal carries none.
-
-    One helper because the three review queues — merchant links, security
-    links, transaction matches — all render this column, and a score that reads
-    one way in one queue and another way in the next is the drift the coherence
-    rule exists to stop.
-
-    A dash rather than ``0.00``: an exact-id match records no score, and a
-    printed zero reads as the engine having compared the pair and found nothing
-    in common — evidence against the link, where in fact none was gathered.
-    """
-    return f"{confidence:.2f}" if confidence is not None else "-"
 
 
 @contextmanager

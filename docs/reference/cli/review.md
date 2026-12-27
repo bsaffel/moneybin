@@ -8,30 +8,101 @@ Optional suggestions, such as automatic rules, are counted apart.
 Use --type to filter to a specific queue and --interactive to decide the
 items of any queue one at a time.
 
-To decide without prompting: --confirm/--reject/--confirm-all decide matches;
---type categorize --reject \<decision-id> rejects a categorization attempt;
---type investment-matches --confirm or --reject decides one investment
-Proposal, and --field-choice resolves its conflicts. The other queues have
-their own commands: accounts links set, merchants links set, investments
-securities links set, accounts set --account-name, categories mappings set,
-transactions categorize rules resolve, and transactions categorize auto accept.
+`moneybin review list` shows what is waiting in one queue, and `moneybin
+review decide` answers it without prompting.
 
 Generated from the registered command tree, so every option below is one the command declares; `--help` on any command prints the same text. Shared flags, exit codes, and JSON envelopes: [CLI reference](../../guides/cli-reference.md).
 
-Usage: `moneybin review [OPTIONS]`
+Usage: `moneybin review [OPTIONS] COMMAND [ARGS]...`
+
+**Commands**
+
+| Command | Purpose |
+|---|---|
+| [`moneybin review list`](#moneybin-review-list) | List one queue's waiting items, or its past decisions with --history. |
+| [`moneybin review decide`](#moneybin-review-decide) | Answer one or more waiting items of one queue. |
 
 **Options**
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--type` | text |  | all \| matches \| investment-matches \| categorize \| account-links \| merchant-links \| security-links \| account-names \| rule-conflicts \| source-categories \| auto-rules |
+| `--type` | text | `all` | all \| matches \| investment-matches \| categorize \| account-links \| merchant-links \| security-links \| account-names \| rule-conflicts \| source-categories \| auto-rules |
 | `--status` | flag |  | Show queue counts (the default) |
 | `--interactive` | flag |  | Review pending items with explicit decisions, skip, or quit |
-| `--confirm` | text, repeatable |  | Confirm exactly one item by ID; repeats are invalid |
-| `--reject` | text |  | Non-interactive: reject one match or categorization decision by ID |
-| `--confirm-all` | flag |  | Non-interactive: confirm all items in scope |
-| `--field-choice` | text, repeatable |  | Investment confirmation: conflict-id=choice-id (repeatable) |
 | `--limit` | int | `50` | Cap items per session |
 | `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
+
+## moneybin review list
+
+List one queue's waiting items, or its past decisions with --history.
+
+Each waiting item shows its evidence and the id that `moneybin review decide`
+takes.
+
+Examples:
+
+```console
+moneybin review list --type matches
+moneybin review list --type merchant-links --history
+```
+
+Usage: `moneybin review list [OPTIONS]`
+
+**Options**
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `--type` | text |  | Required. matches \| investment-matches \| categorize \| account-links \| merchant-links \| security-links \| account-names \| rule-conflicts \| source-categories \| auto-rules |
+| `--history` | flag |  | Show what was decided instead of what is waiting |
+| `--limit, -n` | int (≥ 1) | `50` | Max items to show |
+| `--cursor` | text |  | Continue after an earlier page |
+| `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
+| `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
+
+## moneybin review decide
+
+Answer one or more waiting items of one queue.
+
+The answer is the last word. Several ids given together get the same answer.
+Accepting an account link merges two accounts, so it first shows what moves
+and asks. Accepting a security link moves the provider's references, lots,
+manual entries and prices to the chosen security and deletes the provisional
+one, unless the item only links a price symbol.
+
+An imported category that is already mapped can be answered again: its
+transactions move to the new category at once.
+
+Examples:
+
+```console
+moneybin review decide 1a2b accept --type matches
+moneybin review decide 1a2b accept --type merchant-links --into merch01
+moneybin review decide 1a2b 3c4d replace --type rule-conflicts
+moneybin review decide --all reject --type auto-rules
+```
+
+Usage: `moneybin review decide [OPTIONS] {ID... ANSWER}...`
+
+**Arguments**
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `ID... ANSWER` | text, repeatable | yes | Item ids, then one answer. matches: accept, reject; investment-matches: accept, reject; categorize: accept --into \<id>, reject; account-links: accept --into \<id>, reject; merchant-links: accept --into \<id>, reject; security-links: accept --into \<id>, reject; account-names: keep, rename --name \<name>; rule-conflicts: replace, reprioritize --priority \<number>, cancel; source-categories: map --into \<id>, new --name \<name>, ignore; auto-rules: accept, reject |
+
+**Options**
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `--type` | text |  | Required. matches \| investment-matches \| categorize \| account-links \| merchant-links \| security-links \| account-names \| rule-conflicts \| source-categories \| auto-rules |
+| `--into` | text |  | What to accept into: an account (name, handle or id), or a merchant, security or category id |
+| `--name` | text |  | The new name, for rename and new |
+| `--priority` | int (≥ 0, ≤ 10000) |  | For reprioritize (0-10000, lower runs first) |
+| `--field-choice` | text, repeatable |  | For an investment match: conflict-id=choice-id (repeatable) |
+| `--keep-name` | one of `survivor`, `absorbed` |  | For an account merge: whose name to keep (survivor unless given) |
+| `--allow-broad` | flag |  | Accept a suggested rule even if it matches far more than its evidence |
+| `--all` | flag |  | Every waiting item: matches accept, or auto-rules |
+| `--yes, -y` | flag |  | Skip the account merge confirmation |
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |

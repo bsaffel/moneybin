@@ -284,8 +284,8 @@ json_fields_option: str | None = typer.Option(
 def derive_cli_actor() -> str | None:
     """The running command's audit actor, read off its click command path.
 
-    ``moneybin transactions matches pending`` becomes
-    ``transactions_matches_pending``; hyphens in a command name normalize to
+    ``moneybin transactions matches run`` becomes
+    ``transactions_matches_run``; hyphens in a command name normalize to
     underscores so ``mcp list-tools`` audits as ``mcp_list_tools`` — the
     spelling the hand-written actors and the report framework's
     ``f"reports_{spec.name}"`` both already use.
