@@ -126,6 +126,8 @@ _LEADING_SIGN = (
     rf"|(?<!\w){_SIGN_WORD}(?![A-Za-z])"
 )
 _SIGN = _re.compile(_LEADING_SIGN)
+# "CR Limit" names a credit limit column; it does not mark the balance.
+_NOT_LIMIT = rf"(?!\.?{_GAP}*+(?i:limit|line|lmt)(?!\w))"
 # "$", "US$" or "USD"; a hyphenated label such as "PREV-BAL" is not a currency.
 _CURRENCY = rf"(?:(?<![A-Za-z])[A-Z]{{1,3}})?\p{{Sc}}|(?<!\w{_DASH}?)[A-Z]{{3}}(?!\w)"
 _LEADING_SIGNS = _re.compile(
@@ -140,20 +142,26 @@ _SIGNS_BEFORE = _re.compile(
 # A sign, or a currency that isn't the start of the next column's amount.
 _SIGN_AFTER = _re.compile(
     rf"(?P<sign>{_DASH})(?=[\s)]|\Z)"
-    rf"|{_GAP}*+(?:(?P<sign>\)|(?i:CR|DR)(?!\w))"
+    rf"|{_GAP}*+(?:(?P<sign>\)|(?i:CR|DR)(?!\w){_NOT_LIMIT})"
     rf"|\p{{Sc}}(?!{_GAP}*+(?:{_DASH}|\()?{_GAP}*+\.?\d)"
     rf"|[A-Z]{{3}}(?=[\s)]|{_DASH}(?:\s|\Z)|\Z))"
 )
-# Anything else joined to the amount, or a sign standing alone after it. A
+# Anything else joined to the amount, or a marker after it that may be a sign. A
 # footnote mark, or a word or dash that leads into other text ("Credit Limit",
 # "-$10.00"), is ordinary.
+_FOOTNOTE = r"\[\d{1,2}\]|\((?:\d{1,2}|[a-z]|as of [^)\n]{0,20})\)"
 _UNRECOGNISED_AFTER = _re.compile(
-    rf"[^\s.,;:|'\"†‡§¹²³]"
-    rf"|{_GAP}*+(?:\({_SIGN_WORD}\)|(?i:OD|DB)(?!\w)"
+    rf"(?!{_FOOTNOTE})[^\s.,;:|'\"*^#+®™†‡§¹²³]"
+    rf"|{_GAP}*+(?:[(\[*]++{_GAP}*+{_SIGN_WORD}(?![A-Za-z]){_NOT_LIMIT}"
+    rf"|(?i:OD|DB)(?!\w)"
     rf"|(?i:Credit|Debit|Overdrawn)"
     rf"(?={_GAP}{{2}}|{_GAP}*+(?:\Z|[.,;)]|\p{{Sc}}?\.?\d))"
-    rf"|(?:{_DASH}|[*+<>±])+(?={_GAP}{{2}}|{_GAP}*+\Z))"
+    rf"|(?:{_DASH}|[<>±])+(?={_GAP}{{2}}|{_GAP}*+\Z))"
+    rf"|{_GAP}(?i:Credit|Debit){_GAP}(?i:bal)"
 )
+# A dash set apart from the amount, or joined to the label before it.
+_SEPARATOR_DASH = _re.compile(rf"{_DASH}{_GAP}|(?<=[A-Za-z]){_DASH}(?=\p{{Sc}}?\d)")
+_PARENTHESIS_BEFORE = _re.compile(rf"\({_GAP}*+(?:\p{{Sc}}{_GAP}*+)?\Z")
 
 
 @dataclass(frozen=True)
@@ -287,22 +295,33 @@ def _capture_balance(
     # out the sign themselves. The earliest of the two matches wins.
     unsigned, origins = _drop_leading_signs(text)
     for pattern in patterns:
-        spans: list[tuple[int, int, int]] = []
         try:
-            m = _re.search(pattern, text, _re.MULTILINE, timeout=_TIMEOUT_SEC)
-            if m is not None:
-                spans.append((m.start(), *m.span(1)))
-            m = _re.search(pattern, unsigned, _re.MULTILINE, timeout=_TIMEOUT_SEC)
-            if m is not None:
-                start, end = m.span(1)
+            written = _re.search(pattern, text, _re.MULTILINE, timeout=_TIMEOUT_SEC)
+            copied = _re.search(pattern, unsigned, _re.MULTILINE, timeout=_TIMEOUT_SEC)
+            spans: list[tuple[int, int, int]] = []
+            if written is not None:
+                spans.append((written.start(), *written.span(1)))
+            if copied is not None:
+                start, end = copied.span(1)
                 # An empty or unmatched group holds no amount to map back.
                 last = origins[end - 1] + 1 if end > start else origins[start]
-                spans.append((origins[m.start()], origins[start], last))
+                label = origins[copied.start()]
+                # "New Balance - $5 is due" only mentions a balance written elsewhere.
+                separated = _SEPARATOR_DASH.search(text[label : origins[start] + 1])
+                if not (spans and separated):
+                    spans.append((label, origins[start], last))
         except (TimeoutError, _re.error, IndexError):
             continue
-        if spans:
-            _, start, end = min(spans)
-            return _read_balance(text, start, end, sign_convention)
+        if not spans:
+            continue
+        _, start, end = min(spans)
+        value = _read_balance(text, start, end, sign_convention)
+        # "(30.00)" may be an aside; a plain mention of the same label that
+        # reads differently leaves no telling which one is the balance.
+        if len(spans) > 1 and _PARENTHESIS_BEFORE.search(text[:start][-8:]):
+            plain = _read_balance(text, *spans[0][1:], sign_convention)
+            return value if value == plain else None
+        return value
     return None
 
 

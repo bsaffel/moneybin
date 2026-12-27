@@ -457,8 +457,6 @@ def test_credit_and_debit_markers_follow_the_sign_convention(
         "(25.00",
         "25.00)",
         # Unrecognised markers.
-        "25.00*",
-        "25.00 CR*",
         "25.00OD",
         "25.00 OD",
         "25.00DB",
@@ -503,7 +501,7 @@ def test_neighbouring_text_does_not_suppress_a_plain_balance(printed: str) -> No
 
 
 @pytest.mark.parametrize(
-    "printed", ["25.00*", "-25.00 CR", "OD 25.00", "- $25.00", "<25.00", "$25.00 CR"]
+    "printed", ["-25.00 CR", "OD 25.00", "- $25.00", "<25.00", "$25.00 CR"]
 )
 def test_unreadable_balance_is_not_replaced_by_a_later_pattern(printed: str) -> None:
     text = f"Beginning Balance: {printed}\nPrevious Balance: $99.00\n"
@@ -560,3 +558,65 @@ def test_a_footnote_mark_does_not_hide_the_balance(mark: str) -> None:
     md = capture_metadata(f"Ending Balance: $25.00{mark}")
 
     assert md.closing_balance == Decimal("25.00")
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        " Cr Limit $5,000.00",
+        " CR LIMIT $5,000.00",
+        " CR Line $5,000.00",
+        " Cr. Limit $5,000.00",
+        "*",
+        "**",
+        "^",
+        "#",
+        "®",
+        "™",
+        "[1]",
+        "(1)",
+        "(a)",
+        "(as of 01/31/24)",
+        " +",
+    ],
+)
+def test_text_that_is_not_a_sign_leaves_the_balance_positive(tail: str) -> None:
+    md = capture_metadata(
+        f"New Balance: $25.00{tail}", sign_convention="negative_is_income"
+    )
+
+    assert md.closing_balance == Decimal("25.00")
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        " (Cr.)",
+        " [CR]",
+        " *CR",
+        " Credit Balance",
+        " CREDIT BALANCE",
+        " (credit balance)",
+    ],
+)
+def test_a_wrapped_or_worded_credit_marker_is_not_read_as_positive(tail: str) -> None:
+    md = capture_metadata(
+        f"New Balance: $25.00{tail}", sign_convention="negative_is_income"
+    )
+
+    assert md.closing_balance is None
+
+
+@pytest.mark.parametrize(
+    "lead", ["Your New Balance - $1,200.00 is due", "New Balance-$0.00"]
+)
+def test_a_dashed_mention_does_not_displace_the_balance_line(lead: str) -> None:
+    md = capture_metadata(f"{lead}\nNew Balance $1,200.00")
+
+    assert md.closing_balance == Decimal("1200.00")
+
+
+def test_a_parenthesised_aside_does_not_override_the_balance_line() -> None:
+    md = capture_metadata("Ending Balance (30.00) fee waived\nEnding Balance: $900.00")
+
+    assert md.closing_balance is None
