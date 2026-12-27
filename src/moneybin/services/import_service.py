@@ -70,7 +70,6 @@ from moneybin.extractors.pdf.fingerprint import (
 from moneybin.extractors.pdf.identity import (
     PdfAccountIdentity,
     derive_pdf_source_account,
-    legacy_pdf_identifier_key,
 )
 from moneybin.extractors.pdf.metadata import to_account_number_mask
 from moneybin.extractors.pdf.routing import (
@@ -105,7 +104,6 @@ from moneybin.metrics.registry import (
 )
 from moneybin.orchestration.refresh import refresh as _refresh
 from moneybin.orchestration.refresh import step_outcome as _step_outcome
-from moneybin.repositories.account_id_reissue_repo import ALIAS_ACTION
 from moneybin.repositories.account_names_repo import (
     AccountNamesRepo,
     check_account_name,
@@ -811,14 +809,12 @@ def _pdf_account_identifiers(
     from moneybin.extractors.pdf.identity import derive_pdf_account_identity
     from moneybin.extractors.pdf.metadata import capture_metadata
 
-    issuer = (decision.fp or {}).get("issuer", "unknown")
     found: list[str] = []
     for metadata in (decision.metadata, capture_metadata("\n".join(doc.text_lines))):
         identifier = (metadata.account_id or "").strip()
         if not identifier or identifier in found:
             continue
         identity = derive_pdf_account_identity(
-            issuer=issuer,
             identifier=identifier,
             document_sha256=file_sha256,
             identifier_is_complete=metadata.account_id_complete,
@@ -2714,10 +2710,8 @@ def _pdf_source_account(
     decision: "RouteDecision",
     *,
     resolver: AccountResolver,
-    resolved_alias: str,
     account_id_override: str | None,
     document_sha256: str,
-    source_file: str | None = None,
 ) -> PdfAccountIdentity:
     """Resolve the identity a PDF statement presents, then apply pin key-borrowing.
 
@@ -2772,10 +2766,8 @@ def _pdf_source_account(
     """
     identity = derive_pdf_source_account(
         decision,
-        resolved_alias=resolved_alias,
         account_id_override=account_id_override,
         document_sha256=document_sha256,
-        source_file=source_file,
     )
     source = identity.source
     document_owner = resolver.accepted_native_account_id(source)
@@ -5338,10 +5330,8 @@ class ImportService:
         identity = _pdf_source_account(
             decision,
             resolver=resolver,
-            resolved_alias=file_alias(canonical),
             account_id_override=None,
             document_sha256=file_sha256,
-            source_file=str(canonical),
         )
         try:
             self._gate_account_proposals(
@@ -5564,10 +5554,8 @@ class ImportService:
         identity = _pdf_source_account(
             decision,
             resolver=pdf_resolver,
-            resolved_alias=resolved_alias,
             account_id_override=account_id,
             document_sha256=file_sha256,
-            source_file=str(canonical),
         )
         metadata = _resolve_metadata_keys(
             [identity.source], request.account_metadata or {}
@@ -6384,10 +6372,8 @@ class ImportService:
             identity = _pdf_source_account(
                 decision,
                 resolver=pdf_resolver,
-                resolved_alias=resolved_alias,
                 account_id_override=account_id,
                 document_sha256=file_sha256,
-                source_file=str(canonical),
             )
             metadata = _resolve_metadata_keys(
                 [identity.source], request.account_metadata or {}
@@ -6626,97 +6612,36 @@ class ImportService:
         if minted := _created_account(resolved_account):
             result.accounts_created = (minted,)
 
-        # Accepted links preserve every historical PDF source tuple now owned by
-        # this account. Their reversed predecessors preserve prior canonical ids.
-        # Both can appear in old transaction hashes; today's issuer detector and
-        # current merge target are therefore insufficient migration evidence.
-        current_file_refs = {
-            (str(row[0]), str(row[1]))
+        # A transaction id folds the account id of its day. A merge moves the
+        # links and leaves a reversed one behind, naming the id older rows used.
+        former_account_ids = {
+            str(row[0])
             for row in self._db.execute(
-                f"SELECT DISTINCT source_origin, source_account_key "  # TableRef + parameterized source path
-                f"FROM {TABULAR_TRANSACTIONS.full_name} "
-                "WHERE source_type = 'pdf' AND source_file = ?",
-                [str(canonical)],
-            ).fetchall()
-        }
-        legacy_identifier_refs = {
-            (str(row[0]), str(row[1]))
-            for row in self._db.execute(
-                f"SELECT DISTINCT source_origin, source_account_key, account_number_masked "  # TableRef only
-                f"FROM {TABULAR_ACCOUNTS.full_name} "
-                "WHERE source_type = 'pdf' AND account_number_masked IS NOT NULL"
-            ).fetchall()
-            if legacy_pdf_identifier_key(issuer=str(row[0]), identifier=str(row[2]))
-            == str(row[1])
-        }
-        legacy_alias_refs = {
-            (str(row[0]), str(row[1]))
-            for row in self._db.execute(
-                f"SELECT DISTINCT source_origin, source_account_key "  # TableRef only
-                f"FROM {TABULAR_ACCOUNTS.full_name} "
-                "WHERE source_type = 'pdf' AND account_number_masked IS NULL"
-            ).fetchall()
-        }
-        # `db reissue-account-ids` replaces an account's id and leaves the old one
-        # as the key of a reversed link.
-        replaced_ids: dict[str, set[str]] = {}
-        for replaced_account_id, replaced_id in self._db.execute(
-            f"SELECT links.account_id, links.ref_value "  # TableRef constants
-            f"FROM {ACCOUNT_LINKS.full_name} AS links "
-            f"JOIN {AUDIT_LOG.full_name} AS audit "
-            "ON audit.target_id = links.link_id "
-            "WHERE audit.action = ? AND links.source_type = 'pdf'",
-            [ALIAS_ACTION],
-        ).fetchall():
-            replaced_ids.setdefault(str(replaced_account_id), set()).add(
-                str(replaced_id)
-            )
-        pdf_hash_namespaces: dict[tuple[str, str], set[str]] = {}
-        for (
-            historical_origin,
-            historical_ref,
-            historical_account_id,
-        ) in self._db.execute(
-            f"SELECT current.source_origin, current.ref_value, "  # TableRef + parameterized account id
-            "historical.account_id "
-            f"FROM {ACCOUNT_LINKS.full_name} AS current "
-            f"JOIN {ACCOUNT_LINKS.full_name} AS historical "
-            "ON historical.ref_kind = current.ref_kind "
-            "AND historical.source_type = current.source_type "
-            "AND historical.source_origin = current.source_origin "
-            "AND historical.ref_value = current.ref_value "
-            "WHERE current.status = 'accepted' "
-            "AND current.ref_kind = 'source_native' "
-            "AND current.source_type = 'pdf' AND current.account_id = ?",
-            [resolved_account.account_id],
-        ).fetchall():
-            source_ref = (str(historical_origin), str(historical_ref))
-            legacy_key = source_account.legacy_source_account_key
-            if former_ids := replaced_ids.get(str(historical_account_id)):
-                # Every statement of the account, since a copy of one can arrive
-                # under a new key. Before the repair both hashed to one id.
-                pdf_hash_namespaces.setdefault(source_ref, set()).update(former_ids)
-            if not (
-                source_ref == (identity_origin, account_id)
-                or source_ref in current_file_refs
-                or str(historical_account_id) != resolved_account.account_id
-                or (
-                    legacy_key is not None
-                    and source_ref[1] == legacy_key
-                    and (
-                        source_ref in legacy_identifier_refs
-                        or (
-                            source_account.legacy_source_account_key_is_filename_alias
-                            and source_ref in legacy_alias_refs
-                        )
-                    )
+                f"""
+                WITH former AS (
+                    SELECT DISTINCT historical.account_id
+                    FROM {ACCOUNT_LINKS.full_name} AS current
+                    JOIN {ACCOUNT_LINKS.full_name} AS historical
+                      USING (ref_kind, source_type, source_origin, ref_value)
+                    WHERE current.status = 'accepted'
+                      AND current.ref_kind = 'source_native'
+                      AND current.source_type = 'pdf'
+                      AND current.account_id = $account
                 )
-            ):
-                continue
-            pdf_hash_namespaces.setdefault(source_ref, set()).update((
-                source_ref[1],
-                str(historical_account_id),
-            ))
+                SELECT account_id FROM former
+                UNION
+                -- Left by a one-time repair, since removed, that replaced ids.
+                SELECT links.ref_value
+                FROM {ACCOUNT_LINKS.full_name} AS links
+                JOIN {AUDIT_LOG.full_name} AS audit
+                  ON audit.target_id = links.link_id
+                WHERE audit.action = 'account_link.alias'
+                  AND links.source_type = 'pdf'
+                  AND links.account_id IN (SELECT account_id FROM former)
+                """,  # TableRef constants, value parameterized
+                {"account": resolved_account.account_id},
+            ).fetchall()
+        } | {resolved_account.account_id}
 
         sign_conv: str = decision.recipe.sign_convention
 
@@ -6747,9 +6672,8 @@ class ImportService:
             )
         content_dup_counter: dict[str, int] = {}
         rows_list: list[dict[str, Any]] = []
-        historical_transaction_ids: dict[tuple[str, str], list[set[str]]] = {
-            ref: [] for ref in pdf_hash_namespaces
-        }
+        # Per row, its transaction id under each id the account has had.
+        known_ids_by_row: list[set[str]] = []
         _zero = Decimal("0")
         for idx, row in enumerate(decision.rows, start=1):
             amt = normalize_pdf_amount(row, sign_conv)
@@ -6776,32 +6700,22 @@ class ImportService:
             raw_amount = row.get("amount", _zero)
             raw_debit = row.get("debit", _zero)
             raw_credit = row.get("credit", _zero)
-            content_key = (
+            row_content = (
                 f"{period_marker}|{date_iso}|{raw_amount}|{raw_debit}|"
-                f"{raw_credit}|{desc}|{resolved_account.account_id}"
+                f"{raw_credit}|{desc}"
             )
-            dup_idx = content_dup_counter.get(content_key, 0)
-            content_dup_counter[content_key] = dup_idx + 1
-            raw_hash = content_key if dup_idx == 0 else f"{content_key}|{dup_idx}"
-            digest = hashlib.sha256(raw_hash.encode()).hexdigest()[:16]
-            transaction_id = f"pdf_{digest}"
-            for source_ref, hash_namespaces in pdf_hash_namespaces.items():
-                row_ids: set[str] = set()
-                for hash_namespace in hash_namespaces:
-                    historical_content_key = (
-                        f"{period_marker}|{date_iso}|{raw_amount}|{raw_debit}|"
-                        f"{raw_credit}|{desc}|{hash_namespace}"
-                    )
-                    historical_raw_hash = (
-                        historical_content_key
-                        if dup_idx == 0
-                        else f"{historical_content_key}|{dup_idx}"
-                    )
-                    historical_digest = hashlib.sha256(
-                        historical_raw_hash.encode()
-                    ).hexdigest()[:16]
-                    row_ids.add(f"pdf_{historical_digest}")
-                historical_transaction_ids[source_ref].append(row_ids)
+            dup_idx = content_dup_counter.get(row_content, 0)
+            content_dup_counter[row_content] = dup_idx + 1
+            occurrence = f"|{dup_idx}" if dup_idx else ""
+            ids_by_account = {
+                owner: "pdf_"
+                + hashlib.sha256(
+                    f"{row_content}|{owner}{occurrence}".encode()
+                ).hexdigest()[:16]
+                for owner in former_account_ids
+            }
+            transaction_id = ids_by_account[resolved_account.account_id]
+            known_ids_by_row.append(set(ids_by_account.values()))
 
             rows_list.append({
                 "transaction_id": transaction_id,
@@ -6822,43 +6736,36 @@ class ImportService:
         transactions_extracted = len(rows_list)
 
         try:
-            # The account-identity upgrade changed the account token inside PDF
-            # transaction hashes. If the exact legacy hash already exists, keep
-            # that raw row authoritative instead of inserting its replacement
-            # under a second id and double-counting the statement after refresh.
-            superseded_row_indexes: set[int] = set()
-            for (
-                historical_origin,
-                historical_key,
-            ), row_id_sets in historical_transaction_ids.items():
-                historical_ids: set[str] = set()
-                for row_ids in row_id_sets:
-                    historical_ids.update(row_ids)
-                transaction_ids = sorted(historical_ids)
-                historical_placeholders = ",".join(["?"] * len(transaction_ids))
-                historical_rows = self._db.execute(
-                    f"SELECT transaction_id, source_file FROM {TABULAR_TRANSACTIONS.full_name} "  # placeholders are code-owned; values parameterized
-                    "WHERE source_type = 'pdf' AND source_origin = ? AND source_account_key = ? "
-                    f"AND transaction_id IN ({historical_placeholders})",
-                    [
-                        historical_origin,
-                        historical_key,
-                        *transaction_ids,
-                    ],
-                ).fetchall()
-                existing_historical_ids = {str(row[0]) for row in historical_rows}
-                current_file_ids = {
-                    str(row[0])
-                    for row in historical_rows
-                    if str(row[1]) == str(canonical)
-                }
-                superseded_row_indexes.update(
-                    index
-                    for index, row_ids in enumerate(row_id_sets)
-                    if row_ids & current_file_ids
-                    or (row_ids - {str(rows_list[index]["transaction_id"])})
-                    & existing_historical_ids
-                )
+            # Keep a row this account already has: one loaded from this file under
+            # another document key, or from any file under a former account id.
+            # Inserting it again would count the statement twice.
+            candidate_ids = sorted({i for ids in known_ids_by_row for i in ids})
+            placeholders = ",".join(["?"] * len(candidate_ids))
+            existing_rows = self._db.execute(
+                f"""
+                SELECT loaded.transaction_id, loaded.source_file
+                FROM {TABULAR_TRANSACTIONS.full_name} AS loaded
+                JOIN {ACCOUNT_LINKS.full_name} AS link
+                  ON link.status = 'accepted' AND link.ref_kind = 'source_native'
+                 AND link.source_type = loaded.source_type
+                 AND link.source_origin = loaded.source_origin
+                 AND link.ref_value = loaded.source_account_key
+                WHERE loaded.source_type = 'pdf' AND link.account_id = ?
+                  AND loaded.transaction_id IN ({placeholders})
+                """,  # TableRef constants and placeholders; values parameterized
+                [resolved_account.account_id, *candidate_ids],
+            ).fetchall()
+            existing_ids = {str(row[0]) for row in existing_rows}
+            current_file_ids = {
+                str(row[0]) for row in existing_rows if str(row[1]) == str(canonical)
+            }
+            superseded_row_indexes = {
+                index
+                for index, known_ids in enumerate(known_ids_by_row)
+                if known_ids & current_file_ids
+                or (known_ids - {str(rows_list[index]["transaction_id"])})
+                & existing_ids
+            }
             rows_list = [
                 row
                 for index, row in enumerate(rows_list)

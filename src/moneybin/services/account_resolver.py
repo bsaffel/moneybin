@@ -24,7 +24,6 @@ from moneybin.extractors.account_identity import (
     written_label,
 )
 from moneybin.extractors.institution_resolution import slug_for_institution_name
-from moneybin.extractors.pdf.identity import legacy_pdf_identifier_key
 from moneybin.extractors.tabular.account_matching import AccountMatch, match_account
 from moneybin.metrics.observations import RECORD_NOW, MetricObservations
 from moneybin.metrics.registry import (
@@ -47,7 +46,6 @@ from moneybin.tables import (
     INT_ACCOUNTS_MERGED,
     PLAID_ACCOUNTS,
     TABULAR_ACCOUNTS,
-    TABULAR_TRANSACTIONS,
 )
 from moneybin.utils import slugify
 
@@ -146,7 +144,7 @@ class _Candidate:
     """
 
     account_id: str
-    # "legacy_pdf_identity" | "institution_last4" | "name" |
+    # "institution_identifier" | "institution_last4" | "name" |
     # "institution_reissue" | "institution" | "fallback" — the last two are
     # the gate's last-resort pick-list.
     signal: str
@@ -962,7 +960,6 @@ class AccountResolver:
         empty set. Off by default so ``accounts_links_run`` isn't flooded with an
         all-accounts proposal for every provisional account.
         """
-        legacy_candidates = self._legacy_source_candidates(src, exclude_account_id)
         pending_candidates = (
             self._pending_pdf_candidates(src, exclude_account_id)
             if self._include_unmaterialized_candidates
@@ -983,7 +980,7 @@ class AccountResolver:
             if pending_candidates or any(
                 c.signal == "institution_last4" for c in last_four_candidates
             ):
-                return _dedupe_candidates(out, legacy_candidates)
+                return _dedupe_candidates(out)
             label = written_label(src.source_label)
             known_names = self._known_names(exclude_account_id) if label else []
             existing = [
@@ -1049,11 +1046,11 @@ class AccountResolver:
                 )
             if not out and fallback:
                 out = self._fallback_candidates(src, exclude_account_id)
-                return _dedupe_candidates(legacy_candidates, out)
-            return _dedupe_candidates(out, legacy_candidates)
+                return out
+            return _dedupe_candidates(out)
         except duckdb.CatalogException:
             logger.debug("core.dim_accounts unavailable; using raw candidates only")
-            return _dedupe_candidates(pending_candidates, legacy_candidates)
+            return pending_candidates
 
     def _last_four_candidates(
         self, src: SourceAccount, exclude_account_id: str
@@ -1263,8 +1260,7 @@ class AccountResolver:
         if src.source_type != "pdf" or not src.institution:
             return []
         target_institution = _institution_key(src.institution)
-        legacy_key = src.legacy_source_account_key
-        if target_institution is None or (not src.last_four and not legacy_key):
+        if target_institution is None or not (src.last_four or src.printed_identifier):
             return []
         try:
             materialized_ids = {
@@ -1307,16 +1303,10 @@ class AccountResolver:
                 signal = "institution_last4"
                 value = f"{target_institution}:{src.last_four}"
             else:
-                candidate_legacy_key = legacy_pdf_identifier_key(
-                    issuer=str(institution), identifier=str(masked_number)
-                )
-                if candidate_legacy_key != legacy_key:
+                if slugify(str(masked_number)) != slugify(src.printed_identifier or ""):
                     continue
-                # Keep the literal out of the decision payload. The exact
-                # issuer-scoped pre-document key is evidence only, never a
-                # source_native or full_number ref.
-                signal = "legacy_pdf_identity"
-                value = "legacy_pdf_identity"
+                # Keep the literal out of the decision payload.
+                signal = value = "institution_identifier"
             candidates.append(
                 _Candidate(
                     account_id=str(account_id),
@@ -1325,98 +1315,6 @@ class AccountResolver:
                     confidence=0.5,
                 )
             )
-        return _dedupe_candidates(candidates)
-
-    def _legacy_source_candidates(
-        self, src: SourceAccount, exclude_account_id: str
-    ) -> list[_Candidate]:
-        """Return superseded PDF native links as review-only evidence.
-
-        A historical tuple must be proven by raw account metadata or the same
-        source path. Filename aliases and suffixes are not account identity.
-        """
-        legacy_key = src.legacy_source_account_key
-        if not legacy_key or legacy_key == src.source_account_key:
-            return []
-        rows = self._db.execute(
-            f"SELECT account_id, source_origin, ref_value "  # TableRef + parameterized values
-            f"FROM {ACCOUNT_LINKS.full_name} "
-            "WHERE status = 'accepted' AND ref_kind = 'source_native' "
-            "AND source_type = ? ORDER BY account_id, source_origin, ref_value",
-            [src.source_type],
-        ).fetchall()
-        try:
-            identifier_refs = {
-                (str(row[0]), str(row[1]))
-                for row in self._db.execute(
-                    f"SELECT DISTINCT source_origin, source_account_key, "  # TableRef only
-                    f"account_number_masked FROM {TABULAR_ACCOUNTS.full_name} "
-                    "WHERE source_type = 'pdf' AND account_number_masked IS NOT NULL"
-                ).fetchall()
-                if legacy_pdf_identifier_key(issuer=str(row[0]), identifier=str(row[2]))
-                == str(row[1])
-            }
-        except duckdb.CatalogException:
-            identifier_refs = set()
-        try:
-            alias_refs = {
-                (str(row[0]), str(row[1]))
-                for row in self._db.execute(
-                    f"SELECT DISTINCT source_origin, source_account_key "  # TableRef only
-                    f"FROM {TABULAR_ACCOUNTS.full_name} "
-                    "WHERE source_type = 'pdf' AND account_number_masked IS NULL"
-                ).fetchall()
-            }
-        except duckdb.CatalogException:
-            alias_refs = set()
-        expected_origin = src.legacy_source_origin or src.source_origin
-        exact = [
-            row
-            for row in rows
-            if str(row[1]) == expected_origin
-            and str(row[2]) == legacy_key
-            and (
-                (str(row[1]), str(row[2])) in identifier_refs
-                or (
-                    src.legacy_source_account_key_is_filename_alias
-                    and (str(row[1]), str(row[2])) in alias_refs
-                )
-            )
-        ]
-        if src.source_type == "pdf":
-            try:
-                provenance_refs = (
-                    {
-                        (str(row[0]), str(row[1]))
-                        for row in self._db.execute(
-                            f"SELECT DISTINCT source_origin, source_account_key "  # TableRef + parameterized source path
-                            f"FROM {TABULAR_TRANSACTIONS.full_name} "
-                            "WHERE source_type = 'pdf' AND source_file = ?",
-                            [src.source_file],
-                        ).fetchall()
-                    }
-                    if src.source_file
-                    else set()
-                )
-            except duckdb.CatalogException:
-                provenance_refs = set()
-            historical = [
-                row
-                for row in rows
-                if row not in exact and (str(row[1]), str(row[2])) in provenance_refs
-            ]
-        else:
-            historical = []
-        candidates = [
-            _Candidate(
-                account_id=str(row[0]),
-                signal="legacy_pdf_identity",
-                value="legacy_pdf_identity",
-                confidence=0.5,
-            )
-            for row in [*exact, *historical]
-            if str(row[0]) != exclude_account_id
-        ]
         return _dedupe_candidates(candidates)
 
     def _reissue_candidates(

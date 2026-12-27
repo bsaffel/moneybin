@@ -229,9 +229,7 @@ the existing repo-enforced-invariant pattern):**
   derivation primitive owns that classification and returns no usable identity
   evidence; import orchestration consumes its verdict without re-parsing the
   captured token, then stops for explicit account binding before loading the
-  statement. The former
-  issuer-plus-last-four PDF derivation is consulted only as
-  `legacy_pdf_identity` review evidence and does not suppress current candidates.
+  statement.
 
 ### `app.account_link_decisions` — the merge-proposal review queue
 
@@ -529,7 +527,7 @@ signal reliability:
 | Adopt (pinned) | explicit `account_id` | bind to the named canonical | accepted mapping (`decided_by=user`¹) |
 | Auto-adopt | remembered `source_native`, scoped full number, or persistent token | reuse existing canonical | accepted mapping (`auto`) |
 | Mint new | no candidate at all | new standalone canonical account | accepted `source_native` + any scoped strong ref (`auto`) |
-| Propose / review | legacy PDF link, `institution+last4`, fuzzy name, or reissue evidence | new account + `pending` decision(s) | accepted `source_native` + any scoped strong ref **plus** pending decision(s) |
+| Propose / review | `institution+last4`, fuzzy name, or reissue evidence | new account + `pending` decision(s) | accepted `source_native` + any scoped strong ref **plus** pending decision(s) |
 
 ¹ `decided_by` is `auto | user | system`; **agent ratification maps to `user`**
 (consistent with `match_decisions_repo`) — `actor_kind` is a runtime distinction,
@@ -1058,7 +1056,7 @@ Guard-2 free-text resolution):
     reason silence does — a statement that fills its currency column only on
     foreign rows leaves the domestic ones empty, not NULL.
   - **`confidence_score` is not a review surface.** Its value is fixed per
-    signal — 0.5 `institution_last4` and `legacy_pdf_identity`, 0.45
+    signal — 0.5 `institution_last4` and `institution_identifier`, 0.45
     `last_four`, 0.4 `name`, 0.3 `institution_reissue`, 0.2 `institution`, 0.1
     `fallback` — so it restates `signal` in a less legible form; no input moves
     it. The corroborated and bare last-four rungs are the pair that shows why
@@ -1211,7 +1209,8 @@ remembered, so re-imports are silent.
 account an `account_proposal` (`{proposal_ref, proposed_account_id, is_new,
 candidates:[{account_id, account_name, signal, overlap_matched?,
 overlap_comparable?, overlap_window_start?, overlap_window_end?}]}`) plus
-`actions[]`. `legacy_pdf_identity` is a review-only signal; overlap fields are
+`actions[]`. `institution_identifier` marks two PDF statements of one import that print the
+same identifier with too few digits for a last four. Overlap fields are
 aggregate/date-window evidence and never change the confirmation requirement.
 There is no `confidence` field: it was a per-signal constant, so ranking on it
 tied a candidate sharing every transaction with one sharing none. Rank on
@@ -1512,11 +1511,7 @@ accounts and two savings):
 - **Correction** — `accounts links undo` reverses a decision (audited);
   re-resolution re-proposes.
 
-### Replacing ids MoneyBin did not issue
-
-A profile from before opaque ids (Decision 1) can still hold a source's account
-number as an `account_id`, which every surface shows unmasked. Two rules keep
-one from being created, and one command replaces those already stored.
+### Ids MoneyBin did not issue
 
 - **An id is an account only through an accepted link.**
   `AccountResolver.knows_account_id` reads `app.account_links` and nothing else,
@@ -1525,44 +1520,19 @@ one from being created, and one command replaces those already stored.
   links, so it proves nothing. An account whose rows reached the models without
   the resolver reads as unknown until it has a link. Accepting a merge checks
   its target the same way; such a proposal can only be rejected.
-- **What counts as unissued.** Any id that is not 12 lowercase hex characters
-  with at least one letter. New ids always have a letter, so a 12-digit number
-  is never mistaken for one. Demo ids (`SYN` and 8 digits) are left alone.
-- **`moneybin db reissue-account-ids`** shows counts, asks, makes a backup,
-  replaces the ids in one transaction and rebuilds the models. `system doctor`
-  (`account_ids_issued`) points to it.
+- **New ids always contain a letter**, so a 12-digit account number is never
+  mistaken for one.
+- **Old profiles are rebuilt, not repaired.** A profile from before opaque ids
+  (Decision 1) can still hold a source's account number as an `account_id`,
+  which every surface shows unmasked. Re-importing its files into a new profile
+  replaces it.
 
-| The old id | What happens |
-|---|---|
-| Has an accepted link, or was merged into another account | It gets a new random id. A merged-away id keeps its merge. |
-| Has no link of its own, and one account is linked to a source key spelled the same | A later import gave that account a new id and left the curation behind. The rows join that account, which keeps its own name and settings and takes only the settings it lacks. |
-| Belongs to two possible accounts, to raw rows not linked yet, or to a bound sheet MoneyBin cannot identify | It stays and is counted, because choosing would be a guess. |
-
-Four properties keep the user's work attached:
-
-- **Transaction ids do not change.** Most fold the source key, not the account
-  id. Hand-entered rows store the account id *as* that key, so their raw rows are
-  left alone and a `manual` link translates the old value. The link is accepted,
-  or reversed when the account was merged away before the repair: that account
-  must not count as live again, and undoing the merge brings its rows back.
-  `source_account_key` is a masked column. A bound sheet likewise keeps stamping
-  the key its link records.
-- **A PDF statement loaded before the repair is not counted twice.** A PDF
-  transaction id does hash the account id of its day. The old id stays as the key
-  of a reversed `pdf` link, where a re-import looks for rows it already loaded.
-- **Investment match decisions hold.** Accepted ones stay accepted. A rejection
-  keeps suppressing its match, and can still be undone: its fingerprint covers
-  the account id, so the stored row and its audit images get the new one. Ids inside match evidence and
-  audit history change together, so identity generations still agree. The
-  translating link's audit action, `account_link.alias`, is not an identity
-  change, and `prep.int_manual__investment_identity` skips it.
-- **Chosen lots follow.** A lot id hashes the account id, so each saved selection
-  is recomputed from the built lots table. An account with a selection that table
-  does not explain is held.
-
-The operation writes one audit row with counts only, and `system audit undo`
-refuses it. Before-images would write the number back into `app.audit_log`. The
-backup is the way back, and it still holds the old ids.
+A command that replaced such ids in place existed briefly before the first
+release. Profiles that ran it hold links from an old id to the new one, recorded
+under the audit action `account_link.alias`. These readers keep using them:
+`prep.stg_manual__transactions` and `prep.int_manual__investment_identity` for
+hand-entered rows, the undo of old hand-entered investment edits, and the check
+that keeps a PDF statement from loading twice.
 
 ## Migration (re-import to adopt)
 
@@ -1605,8 +1575,6 @@ Per [`observability.md`](observability.md), mirror the `DEDUP_*` family
 - `ACCOUNT_LINK_OUTCOMES_TOTAL` — Counter, labels
   `result ∈ {adopted_strong, minted_new, pending_review, merged, rejected}`.
 - `ACCOUNT_LINK_REVIEW_PENDING` — Gauge, provisional accounts awaiting review.
-- `ACCOUNT_IDS_REISSUED_TOTAL` — Counter, label `outcome ∈ {replaced, held}`,
-  from `db reissue-account-ids`.
 - `ACCOUNT_LINK_CONFIDENCE` — Histogram of resolution confidence. Records the
   score written with a proposal, which is where that number is still meaningful;
   it is deliberately not the review surfaces' evidence (Decision 5). Because the

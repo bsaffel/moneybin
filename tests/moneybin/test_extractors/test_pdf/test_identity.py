@@ -32,7 +32,6 @@ def _decision(*, issuer: str) -> RouteDecision:
 
 def test_complete_identifier_without_routing_is_not_a_strong_ref() -> None:
     identity = derive_pdf_account_identity(
-        issuer="Chase Bank",
         identifier="0012 3456-7890",
         document_sha256="A" * 64,
         identifier_is_complete=True,
@@ -42,14 +41,11 @@ def test_complete_identifier_without_routing_is_not_a_strong_ref() -> None:
     assert identity.source_origin == "document"
     assert identity.last_four == "7890"
     assert identity.scoped_full_number is None
-    assert identity.legacy_source_account_key == "chase-bank_7890"
-    assert identity.legacy_source_origin == "chase-bank"
     assert "001234567890" not in identity.source_account_key
 
 
 def test_masked_identifier_never_produces_scoped_full_number() -> None:
     identity = derive_pdf_account_identity(
-        issuer="Chase Bank",
         identifier="XXXX XXXX XXXX 7890",
         document_sha256="b" * 64,
         identifier_is_complete=True,
@@ -59,12 +55,10 @@ def test_masked_identifier_never_produces_scoped_full_number() -> None:
     assert identity.has_usable_identifier is True
     assert identity.last_four == "7890"
     assert identity.scoped_full_number is None
-    assert identity.legacy_source_account_key == "chase-bank_7890"
 
 
 def test_last_four_identifier_never_produces_scoped_full_number() -> None:
     identity = derive_pdf_account_identity(
-        issuer="Chase Bank",
         identifier="0075",
         document_sha256="c" * 64,
         identifier_is_complete=False,
@@ -72,12 +66,10 @@ def test_last_four_identifier_never_produces_scoped_full_number() -> None:
 
     assert identity.last_four == "0075"
     assert identity.scoped_full_number is None
-    assert identity.legacy_source_account_key == "chase-bank_0075"
 
 
 def test_complete_but_short_identifier_never_produces_scoped_full_number() -> None:
     identity = derive_pdf_account_identity(
-        issuer="Chase Bank",
         routing_number="021000021",
         identifier="0075",
         document_sha256="9" * 64,
@@ -87,21 +79,8 @@ def test_complete_but_short_identifier_never_produces_scoped_full_number() -> No
     assert identity.scoped_full_number is None
 
 
-def test_legacy_key_preserves_empty_issuer_slug() -> None:
-    identity = derive_pdf_account_identity(
-        issuer="!!!",
-        identifier="****1234",
-        document_sha256="0" * 64,
-        identifier_is_complete=False,
-    )
-
-    assert identity.legacy_source_account_key == "_1234"
-    assert identity.legacy_source_origin == ""
-
-
 def test_missing_identifier_has_no_account_match_keys() -> None:
     identity = derive_pdf_account_identity(
-        issuer="Chase Bank",
         identifier=None,
         document_sha256="d" * 64,
         identifier_is_complete=False,
@@ -111,12 +90,10 @@ def test_missing_identifier_has_no_account_match_keys() -> None:
     assert identity.has_usable_identifier is False
     assert identity.last_four is None
     assert identity.scoped_full_number is None
-    assert identity.legacy_source_account_key is None
 
 
 def test_mask_only_identifier_has_no_account_match_keys() -> None:
     identity = derive_pdf_account_identity(
-        issuer="Chase Bank",
         identifier="XXXX XXXX XXXX XXXX",
         document_sha256="8" * 64,
         identifier_is_complete=False,
@@ -125,13 +102,10 @@ def test_mask_only_identifier_has_no_account_match_keys() -> None:
     assert identity.has_usable_identifier is False
     assert identity.last_four is None
     assert identity.scoped_full_number is None
-    assert identity.legacy_source_account_key is None
-    assert identity.legacy_source_origin is None
 
 
 def test_unproven_long_suffix_never_produces_scoped_full_number() -> None:
     identity = derive_pdf_account_identity(
-        issuer="Chase Bank",
         identifier="123456",
         document_sha256="e" * 64,
         identifier_is_complete=False,
@@ -143,7 +117,6 @@ def test_unproven_long_suffix_never_produces_scoped_full_number() -> None:
 
 def test_unknown_issuer_never_scopes_a_complete_identifier_by_unknown() -> None:
     identity = derive_pdf_account_identity(
-        issuer="unknown",
         identifier="001234567890",
         document_sha256="f" * 64,
         identifier_is_complete=True,
@@ -154,7 +127,6 @@ def test_unknown_issuer_never_scopes_a_complete_identifier_by_unknown() -> None:
 
 def test_routing_number_scopes_complete_identifier_when_issuer_is_unknown() -> None:
     identity = derive_pdf_account_identity(
-        issuer="unknown",
         routing_number="021000021",
         identifier="001234567890",
         document_sha256="1" * 64,
@@ -166,14 +138,12 @@ def test_routing_number_scopes_complete_identifier_when_issuer_is_unknown() -> N
 
 def test_valid_routing_scope_is_independent_of_heuristic_issuer() -> None:
     unknown_issuer = derive_pdf_account_identity(
-        issuer="unknown",
         routing_number="021000021",
         identifier="001234567890",
         document_sha256="3" * 64,
         identifier_is_complete=True,
     )
     known_issuer = derive_pdf_account_identity(
-        issuer="Chase Bank",
         routing_number="021000021",
         identifier="001234567890",
         document_sha256="4" * 64,
@@ -186,13 +156,11 @@ def test_valid_routing_scope_is_independent_of_heuristic_issuer() -> None:
 
 def test_document_origin_is_independent_of_heuristic_issuer() -> None:
     unknown_issuer = derive_pdf_account_identity(
-        issuer="unknown",
         identifier="001234567890",
         document_sha256="7" * 64,
         identifier_is_complete=True,
     )
     known_issuer = derive_pdf_account_identity(
-        issuer="Chase Bank",
         identifier="001234567890",
         document_sha256="7" * 64,
         identifier_is_complete=True,
@@ -210,14 +178,12 @@ def test_pdf_source_native_tuple_survives_issuer_detector_changes(
     unknown_issuer = _pdf_source_account(
         _decision(issuer="unknown"),
         resolver=resolver,
-        resolved_alias="statement",
         account_id_override=None,
         document_sha256="8" * 64,
     ).source
     known_issuer = _pdf_source_account(
         _decision(issuer="Chase Bank"),
         resolver=resolver,
-        resolved_alias="statement",
         account_id_override=None,
         document_sha256="8" * 64,
     ).source
@@ -236,7 +202,6 @@ def test_pdf_source_native_tuple_survives_issuer_detector_changes(
 
 def test_checksum_invalid_routing_number_cannot_create_strong_scope() -> None:
     identity = derive_pdf_account_identity(
-        issuer="unknown",
         routing_number="021000022",
         identifier="001234567890",
         document_sha256="2" * 64,
@@ -248,7 +213,6 @@ def test_checksum_invalid_routing_number_cannot_create_strong_scope() -> None:
 
 def test_checksum_valid_zero_routing_placeholder_cannot_create_strong_scope() -> None:
     identity = derive_pdf_account_identity(
-        issuer="unknown",
         routing_number="000000000",
         identifier="001234567890",
         document_sha256="5" * 64,
@@ -260,7 +224,6 @@ def test_checksum_valid_zero_routing_placeholder_cannot_create_strong_scope() ->
 
 def test_checksum_valid_reserved_routing_prefix_cannot_create_strong_scope() -> None:
     identity = derive_pdf_account_identity(
-        issuer="unknown",
         routing_number="990000000",
         identifier="001234567890",
         document_sha256="6" * 64,

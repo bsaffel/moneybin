@@ -1328,213 +1328,6 @@ def test_regenerated_pdf_reuses_transactions_when_document_bytes_change(
 
 
 @pytest.mark.integration
-def test_reimport_retires_pre_document_identity_pdf_transaction_hashes(
-    db: Database, tmp_path: Path
-) -> None:
-    """A same-path post-upgrade reimport must not double-count legacy PDF rows."""
-    from moneybin.repositories.account_links_repo import AccountLinksRepo
-
-    doc = _standard_doc()
-    svc, pdf = _service_with_fake_pdf(db, doc, tmp_path)
-    create_core_tables(db)
-    db.execute(
-        "INSERT INTO core.dim_accounts "
-        "(account_id, account_name, institution_slug, last_four) "
-        "VALUES ('acct_legacy_pdf', 'Chase account', 'chase', '1234')"
-    )
-    link_dim_accounts(db)
-    AccountLinksRepo(db).insert(
-        link_id="legacy_pdf_link",
-        account_id="acct_legacy_pdf",
-        ref_kind="source_native",
-        ref_value="unknown_1234",
-        source_type="pdf",
-        source_origin="unknown",
-        decided_by="auto",
-        actor="system",
-    )
-    period = "2024-01-01-2024-01-31"
-    for row_number, (day, description, amount) in enumerate(
-        (("2024-01-15", "Coffee Shop", "-50.00"), ("2024-01-20", "Paycheck", "150.00")),
-        start=1,
-    ):
-        content_key = f"{period}|{day}|{amount}|0|0|{description}|unknown_1234"
-        transaction_id = f"pdf_{hashlib.sha256(content_key.encode()).hexdigest()[:16]}"
-        db.execute(
-            "INSERT INTO raw.tabular_transactions "
-            "(transaction_id, source_account_key, transaction_date, amount, description, "
-            "source_file, source_type, source_origin, import_id, row_number) "
-            "VALUES (?, 'unknown_1234', ?, ?, ?, ?, 'pdf', 'unknown', "
-            "'legacy_import', ?)",
-            [
-                transaction_id,
-                day,
-                amount,
-                description,
-                str(pdf),
-                row_number,
-            ],
-        )
-
-    with (
-        patch(
-            "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
-            return_value=doc,
-        ),
-        pytest.raises(ImportConfirmationRequiredError) as exc,
-    ):
-        svc.import_file(pdf, refresh=False)
-    [proposal] = exc.value.outcome.account_proposals
-    with patch(
-        "moneybin.extractors.pdf.extractor.PDFExtractor.extract", return_value=doc
-    ):
-        result = svc.import_file(
-            pdf,
-            ImportRequest(
-                account_bindings={proposal["source_account_key"]: "acct_legacy_pdf"}
-            ),
-            refresh=False,
-        )
-
-    assert result.transactions == 0
-    assert db.execute(
-        "SELECT COUNT(*) FROM raw.tabular_transactions WHERE source_type = 'pdf'"
-    ).fetchone() == (2,)
-
-
-@pytest.mark.integration
-def test_reimport_keeps_new_rows_beside_superseded_legacy_pdf_rows(
-    db: Database, tmp_path: Path
-) -> None:
-    """Legacy retirement is per row; it cannot discard new statement content."""
-    from moneybin.repositories.account_links_repo import AccountLinksRepo
-
-    doc = _standard_doc()
-    svc, pdf = _service_with_fake_pdf(db, doc, tmp_path)
-    create_core_tables(db)
-    db.execute(
-        "INSERT INTO core.dim_accounts "
-        "(account_id, account_name, institution_slug, last_four) "
-        "VALUES ('acct_legacy_pdf', 'Chase account', 'chase', '1234')"
-    )
-    link_dim_accounts(db)
-    AccountLinksRepo(db).insert(
-        link_id="legacy_pdf_partial_link",
-        account_id="acct_legacy_pdf",
-        ref_kind="source_native",
-        ref_value="unknown_1234",
-        source_type="pdf",
-        source_origin="unknown",
-        decided_by="auto",
-        actor="system",
-    )
-    content_key = "2024-01-01-2024-01-31|2024-01-15|-50.00|0|0|Coffee Shop|unknown_1234"
-    transaction_id = f"pdf_{hashlib.sha256(content_key.encode()).hexdigest()[:16]}"
-    db.execute(
-        "INSERT INTO raw.tabular_transactions "
-        "(transaction_id, source_account_key, transaction_date, amount, description, "
-        "source_file, source_type, source_origin, import_id, row_number) "
-        "VALUES (?, 'unknown_1234', '2024-01-15', -50, 'Coffee Shop', ?, "
-        "'pdf', 'unknown', 'legacy_import', 1)",
-        [transaction_id, str(pdf)],
-    )
-
-    with (
-        patch(
-            "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
-            return_value=doc,
-        ),
-        pytest.raises(ImportConfirmationRequiredError) as exc,
-    ):
-        svc.import_file(pdf, refresh=False)
-    [proposal] = exc.value.outcome.account_proposals
-    with patch(
-        "moneybin.extractors.pdf.extractor.PDFExtractor.extract", return_value=doc
-    ):
-        result = svc.import_file(
-            pdf,
-            ImportRequest(
-                account_bindings={proposal["source_account_key"]: "acct_legacy_pdf"}
-            ),
-            refresh=False,
-        )
-
-    assert result.transactions == 1
-    assert db.execute(
-        "SELECT COUNT(*) FROM raw.tabular_transactions WHERE source_type = 'pdf'"
-    ).fetchone() == (2,)
-
-
-@pytest.mark.integration
-def test_filename_alias_collision_cannot_retire_account_identifier_rows(
-    db: Database, tmp_path: Path
-) -> None:
-    """An unproven filename key cannot suppress a current account's transaction."""
-    from moneybin.repositories.account_links_repo import AccountLinksRepo
-
-    doc = _make_doc(
-        text_lines=[
-            line.replace("Account Number: 1234", "Account Number: 2024")
-            for line in _standard_text_lines()
-        ],
-        tables=[_standard_table()],
-    )
-    svc, pdf = _service_with_fake_pdf(db, doc, tmp_path)
-    create_core_tables(db)
-    db.execute(
-        "INSERT INTO core.dim_accounts "
-        "(account_id, account_name, institution_slug, last_four) "
-        "VALUES ('acct_existing', 'Chase account', 'chase', '2024')"
-    )
-    link_dim_accounts(db)
-    AccountLinksRepo(db).insert(
-        link_id="filename_alias_collision",
-        account_id="acct_existing",
-        ref_kind="source_native",
-        ref_value="chase_2024",
-        source_type="pdf",
-        source_origin="chase",
-        decided_by="auto",
-        actor="system",
-    )
-    content_key = "2024-01-01-2024-01-31|2024-01-15|-50.00|0|0|Coffee Shop|chase_2024"
-    transaction_id = f"pdf_{hashlib.sha256(content_key.encode()).hexdigest()[:16]}"
-    db.execute(
-        "INSERT INTO raw.tabular_transactions "
-        "(transaction_id, source_account_key, transaction_date, amount, description, "
-        "source_file, source_type, source_origin, import_id, row_number) "
-        "VALUES (?, 'chase_2024', '2024-01-15', -50, 'Coffee Shop', "
-        "'/unrelated/chase_2024.pdf', 'pdf', 'chase', 'legacy_import', 1)",
-        [transaction_id],
-    )
-
-    with (
-        patch(
-            "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
-            return_value=doc,
-        ),
-        pytest.raises(ImportConfirmationRequiredError) as exc,
-    ):
-        svc.import_file(pdf, refresh=False)
-    [proposal] = exc.value.outcome.account_proposals
-    with patch(
-        "moneybin.extractors.pdf.extractor.PDFExtractor.extract", return_value=doc
-    ):
-        result = svc.import_file(
-            pdf,
-            ImportRequest(
-                account_bindings={proposal["source_account_key"]: "acct_existing"}
-            ),
-            refresh=False,
-        )
-
-    assert result.transactions == 2
-    assert db.execute(
-        "SELECT COUNT(*) FROM raw.tabular_transactions WHERE source_type = 'pdf'"
-    ).fetchone() == (3,)
-
-
-@pytest.mark.integration
 def test_reimport_after_account_merge_keeps_existing_pdf_transaction_ids(
     db: Database, tmp_path: Path
 ) -> None:
@@ -1586,8 +1379,8 @@ def test_reimport_after_the_account_id_is_replaced_adds_nothing(
     db: Database, tmp_path: Path, merged: bool
 ) -> None:
     from moneybin.repositories.account_links_repo import AccountLinksRepo
-    from moneybin.services.account_id_reissue import AccountIdReissueService
     from moneybin.services.account_resolver import AccountResolver
+    from moneybin.services.audit_service import AuditService
 
     number = "400012345678"
     doc = _make_doc(
@@ -1619,8 +1412,28 @@ def test_reimport_after_the_account_id_is_replaced_adds_nothing(
                 actor="system",
             )
 
-    reissue = AccountIdReissueService(db, actor="cli")
-    assert reissue.apply().replaced == 1
+    # What the removed `db reissue-account-ids` left in a repaired profile.
+    db.execute(
+        "UPDATE app.account_links SET account_id = 'f0e1d2c3b4a5' WHERE account_id = ?",
+        [number],
+    )
+    db.execute(
+        """
+        INSERT INTO app.account_links (
+            link_id, account_id, ref_kind, ref_value, source_type, source_origin,
+            status, decided_by, decided_at, reversed_at, reversed_by
+        ) VALUES ('alias1', 'f0e1d2c3b4a5', 'source_native', ?, 'pdf', 'pdf',
+                  'reversed', 'system', NOW(), NOW(), 'system')
+        """,
+        [number],
+    )
+    AuditService(db).record_audit_event(
+        action="account_link.alias",
+        target=("app", "account_links", "alias1"),
+        before=None,
+        after={"link_id": "alias1"},
+        actor="cli",
+    )
     assert not AccountResolver(db, actor="system").knows_account_id(number)
 
     copy = tmp_path / "copy.pdf"
@@ -3057,83 +2870,6 @@ def test_pdf_with_no_account_anchor_gates_before_minting(
     assert proposal["is_new"] is True
     assert _count(db, "SELECT COUNT(*) FROM raw.tabular_transactions") == 0
     assert _count(db, "SELECT COUNT(*) FROM app.account_links") == 0
-
-
-@pytest.mark.integration
-def test_anchorless_pdf_surfaces_pre_document_identity_binding(
-    db: Database,
-    tmp_path: Path,
-) -> None:
-    from moneybin.repositories.account_links_repo import AccountLinksRepo
-
-    _seed_chase_twin(db)
-    AccountLinksRepo(db).insert(
-        link_id="legacy_anchorless_pdf",
-        account_id="acct_existing01",
-        ref_kind="source_native",
-        ref_value="statement",
-        source_type="pdf",
-        source_origin="chase",
-        decided_by="user",
-        actor="system",
-    )
-    doc = _anchorless_doc()
-    svc, fake_pdf = _service_with_fake_pdf(db, doc, tmp_path)
-    db.execute(
-        "INSERT INTO raw.tabular_accounts "
-        "(source_account_key, account_name, account_number_masked, institution_name, "
-        "source_file, source_type, source_origin, import_id) VALUES "
-        "('statement', 'Legacy statement', NULL, 'Chase', "
-        "'/legacy/location/statement.pdf', 'pdf', 'chase', 'legacy_import')"
-    )
-    period = "2024-01-01-2024-01-31"
-    for row_number, (day, description, amount) in enumerate(
-        (("2024-01-15", "Coffee Shop", "-50.00"), ("2024-01-20", "Paycheck", "150.00")),
-        start=1,
-    ):
-        content_key = f"{period}|{day}|{amount}|0|0|{description}|statement"
-        transaction_id = f"pdf_{hashlib.sha256(content_key.encode()).hexdigest()[:16]}"
-        db.execute(
-            "INSERT INTO raw.tabular_transactions "
-            "(transaction_id, source_account_key, transaction_date, amount, description, "
-            "source_file, source_type, source_origin, import_id, row_number) "
-            "VALUES (?, 'statement', ?, ?, ?, '/legacy/location/statement.pdf', "
-            "'pdf', 'chase', 'legacy_import', ?)",
-            [transaction_id, day, amount, description, row_number],
-        )
-
-    with (
-        patch(
-            "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
-            return_value=doc,
-        ),
-        pytest.raises(ImportConfirmationRequiredError) as exc,
-    ):
-        svc.import_file(
-            fake_pdf, ImportRequest(confirm=True), refresh=False, actor_kind="human"
-        )
-
-    [proposal] = exc.value.outcome.account_proposals
-    assert [
-        (candidate["account_id"], candidate["signal"])
-        for candidate in proposal["candidates"]
-    ] == [("acct_existing01", "legacy_pdf_identity")]
-
-    with patch(
-        "moneybin.extractors.pdf.extractor.PDFExtractor.extract", return_value=doc
-    ):
-        result = svc.import_file(
-            fake_pdf,
-            ImportRequest(
-                account_bindings={proposal["source_account_key"]: "acct_existing01"}
-            ),
-            refresh=False,
-        )
-
-    assert result.transactions == 0
-    assert db.execute(
-        "SELECT COUNT(*) FROM raw.tabular_transactions WHERE source_type = 'pdf'"
-    ).fetchone() == (2,)
 
 
 @pytest.mark.integration
