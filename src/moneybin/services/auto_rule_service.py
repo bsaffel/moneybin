@@ -524,52 +524,6 @@ class AutoRuleService:
             return limit
         return get_settings().categorization.auto_rule_list_default_limit
 
-    def accept(
-        self,
-        accept: list[str] | None = None,
-        reject: list[str] | None = None,
-        *,
-        actor: str = "system",
-        allow_broad: bool = False,
-        allow_broad_ids: set[str] | None = None,
-    ) -> AutoConfirmResult:
-        """Accept and/or reject pending proposals; returns aggregate counts.
-
-        IDs appearing in both lists are dropped from ``accept`` so an explicit
-        reject always wins. The CLI does the same dedup before calling, but
-        applying it here keeps direct service callers (MCP, scripts) safe.
-        ``actor`` is threaded onto the audit rows (CLI/MCP pass their surface).
-
-        ``allow_broad`` is required to accept a proposal flagged ``is_broad``.
-        Without it those ids land in ``skipped`` — an accept-all can never sweep
-        one in unnoticed.
-        """
-        approve_set = set(accept or [])
-        reject_set = set(reject or [])
-        approve_set -= reject_set
-        with self._db.transaction():
-            a = self.approve(
-                sorted(approve_set),
-                actor=actor,
-                allow_broad=allow_broad,
-                allow_broad_ids=allow_broad_ids,
-                in_outer_txn=True,
-            )
-            r = self.reject(
-                sorted(reject_set),
-                actor=actor,
-                in_outer_txn=True,
-            )
-        return AutoConfirmResult(
-            approved=a.approved,
-            rejected=r.rejected,
-            skipped=a.skipped + r.skipped,
-            newly_categorized=a.newly_categorized,
-            rule_ids=a.rule_ids,
-            refused_broad=a.refused_broad,
-            refused_unselective=a.refused_unselective,
-        )
-
     def decide(
         self,
         *,
@@ -654,13 +608,12 @@ class AutoRuleService:
         proposed_rule_ids: list[str],
         *,
         actor: str = "system",
-        allow_broad: bool = False,
         allow_broad_ids: set[str] | None = None,
         in_outer_txn: bool = False,
     ) -> ApproveResult:
         """Promote pending proposals to active rules and immediately categorize matching transactions.
 
-        A proposal is refused (unless ``allow_broad`` is set) on either of two
+        A proposal is refused (unless ``allow_broad_ids`` names it) on either of two
         independent grounds:
 
         - **Broad** (``_is_broad``): blast radius outruns the evidence behind it.
@@ -683,10 +636,7 @@ class AutoRuleService:
         result = ApproveResult()
         broad_ids: set[str] = set()
         unselective_ids: set[str] = set()
-        explicitly_allowed = (
-            set(proposed_rule_ids) if allow_broad else set(allow_broad_ids or ())
-        )
-        guarded_ids = set(proposed_rule_ids) - explicitly_allowed
+        guarded_ids = set(proposed_rule_ids) - (allow_broad_ids or set())
         if guarded_ids:
             pending: list[dict[str, Any]] = [
                 p

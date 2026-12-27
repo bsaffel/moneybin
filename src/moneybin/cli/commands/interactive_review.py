@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING, Any
@@ -17,29 +17,36 @@ from moneybin.cli.commands.review_answers import (
     preview_account_merge,
     save_answer,
 )
-from moneybin.cli.output import emit_human_result, share_count
+from moneybin.cli.output import currency_label, emit_human_result, share_count
 from moneybin.cli.prompts import Choice, choose_required
 from moneybin.cli.render import build_summary, compose_human_result, format_money
-from moneybin.cli.utils import format_cli_attention, handle_cli_errors
+from moneybin.cli.utils import (
+    format_cli_attention,
+    handle_cli_errors,
+    warn_refresh_steps,
+)
 from moneybin.database import get_database
 from moneybin.errors import UserError
 from moneybin.limits import RULE_PRIORITY_MAX, RULE_PRIORITY_MIN
+from moneybin.matching.reconciliation import RETIRED_SIDES_OR_ACCOUNTS_COLLAPSED
 from moneybin.services.review_queues import REVIEW_QUEUES
 
 if TYPE_CHECKING:
     from moneybin.cli.terminal import TerminalPolicy
     from moneybin.database import Database
+    from moneybin.orchestration.refresh import RefreshResult
     from moneybin.privacy.payloads.category_mappings import UnmappedSourceTermRow
     from moneybin.privacy.payloads.reviews import InvestmentFieldChoice
     from moneybin.services.account_name_reviews_service import PendingAccountName
+    from moneybin.services.ledger_overlap import LedgerOverlap
     from moneybin.services.review_decisions_service import IdentityDecisionPlan
 
-# The rest keep their service's order, which puts the most useful first.
 # Raised only once a decision is committed, unless the item is still waiting.
 _AFTER_COMMIT = {
     error_codes.REFRESH_MODEL_FAILED,
     error_codes.REFRESH_CATEGORIZE_FAILED,
 }
+# The rest keep their service's order, which puts the most useful first.
 _SORTED_BY_ID = {"account-links", "merchant-links", "security-links", "account-names"}
 
 
@@ -268,9 +275,51 @@ def _auto_rule_item(proposal: dict[str, Any], *, estimate: bool = True) -> Revie
                 f"{proposal['estimated_match_count']:,}"
                 f"{' (broad)' if proposal['is_broad'] else ''}",
             ),
+            ("Example transactions", ", ".join(proposal["sample_txn_ids"]) or "-"),
         )
         if estimate
         else (),
+    )
+
+
+def _overlap_cell(overlap: LedgerOverlap) -> str:
+    """One cell of measured evidence, or an honest dash when there is none.
+
+    "0 of 0" would read as two ledgers with nothing in common — evidence against
+    the merge — where no comparable period means the probe could not look.
+
+    The tolerance rides along because the ratio does not mean what it looks
+    like without it: two sources date the same purchase differently, so these
+    are amounts agreeing within a posting-lag window, not on an exact date. Read
+    from the measurement rather than from the module default, so a caller that
+    widened the window cannot render a number under a width it never used.
+    """
+    if not overlap.measurable:
+        return "no shared period"
+    return f"{overlap.matched:,} of {overlap.comparable:,} ±{overlap.window_days}d"
+
+
+def score_cell(score: float | None) -> str:
+    """A match score, or a dash: an exact-id match records none, which is not 0."""
+    return "-" if score is None else f"{score:.2f}"
+
+
+def _amount(row: Mapping[str, Any]) -> str:
+    amount = format_money(row["amount"], "flow", minus="-")
+    return f"{amount} {currency_label(row['currency_code'])}"
+
+
+def _match_side(
+    side: str, source: str, transaction: Mapping[str, Any]
+) -> tuple[tuple[str, str], ...]:
+    """What decides whether this side is the same money as the other one."""
+    label = f"Transaction {side.upper()}"
+    return (
+        (f"{label} date", str(transaction["transaction_date"])),
+        (f"{label} account", str(transaction["account_name"] or "-")),
+        (f"{label} amount", _amount(transaction)),
+        (f"{label} description", str(transaction["description"] or "-")),
+        (f"{label} source", source),
     )
 
 
@@ -308,28 +357,30 @@ def load_items(
                 for row in match_service.get_pending(
                     limit=remaining, match_id=match_id
                 ):
-                    evidence = [
-                        (key.replace("_", " "), str(value))
-                        for key, value in sorted(row.items())
-                        if key not in {"transaction_a", "transaction_b"}
-                    ]
-                    for side in ("a", "b"):
-                        observation = row[f"transaction_{side}"]
-                        if observation is None:
-                            break
-                        evidence.extend(
+                    sides = (row["transaction_a"], row["transaction_b"])
+                    if None in sides:
+                        continue
+                    pending.append(
+                        ReviewItem(
+                            queue,
+                            str(row["match_id"]),
                             (
-                                f"Transaction {side.upper()} {key.replace('_', ' ')}",
-                                format_money(value, "flow", minus="-")
-                                if key == "amount"
-                                else str(value or "-"),
-                            )
-                            for key, value in observation.items()
+                                ("Match type", str(row["match_type"] or "dedup")),
+                                ("Score", score_cell(row["confidence_score"])),
+                                *(
+                                    fact
+                                    for side, transaction in zip(
+                                        "ab", sides, strict=True
+                                    )
+                                    for fact in _match_side(
+                                        side,
+                                        str(row[f"source_type_{side}"]),
+                                        transaction,
+                                    )
+                                ),
+                            ),
                         )
-                    else:
-                        pending.append(
-                            ReviewItem(queue, str(row["match_id"]), tuple(evidence))
-                        )
+                    )
             elif queue == "categorize":
                 svc = CategorizationService(db)
                 rows = (
@@ -343,23 +394,23 @@ def load_items(
                         ReviewItem(
                             queue,
                             str(row["decision_id"]),
-                            tuple(
-                                (
-                                    key.replace("_", " "),
-                                    format_money(value, "flow")
-                                    if key == "amount"
-                                    else str(value),
-                                )
-                                for key, value in sorted(row.items())
-                                if key
-                                not in {"age_days", "priority_score", "decision_id"}
+                            (
+                                ("Date", str(row["txn_date"])),
+                                ("Account", str(row["account_name"] or "-")),
+                                ("Amount", _amount(row)),
+                                ("Description", str(row["description"] or "-")),
+                                ("Source", str(row["source_type"])),
+                                ("Transaction", str(row["transaction_id"])),
+                                *(
+                                    [("Pending transfer match", "Yes")]
+                                    if row["pending_transfer_match"]
+                                    else []
+                                ),
                             ),
                             transaction_id=str(row["transaction_id"]),
                         )
                     )
             elif queue == "account-links":
-                from moneybin.cli.commands.accounts.links import overlap_cell
-
                 for group in AccountLinksService(db).pending(
                     limit=remaining, decision_id=decision_id
                 ):
@@ -377,7 +428,7 @@ def load_items(
                                 *(
                                     (
                                         f"Candidate [{c.decision_id}]",
-                                        f"{c.candidate_account_name} [{c.candidate_account_id}]; {c.signal}; {overlap_cell(c.overlap)}",
+                                        f"{c.candidate_account_name} [{c.candidate_account_id}]; {c.signal}; {_overlap_cell(c.overlap)}",
                                     )
                                     for c in candidates
                                 ),
@@ -871,12 +922,138 @@ def apply_decision(item: ReviewItem, action: str, policy: TerminalPolicy) -> boo
     return True
 
 
+def _report_rematch(rematch: RefreshResult | None) -> list[str]:
+    """Say what the post-merge match pass did — it may have merged rows unasked.
+
+    ``None`` means no pass ran (a standalone reject repoints nothing), and
+    printing nothing is then the honest output.
+    """
+    if rematch is None:
+        return []
+    notices: list[str] = []
+    # Deferred, and below the guard: matching_service pulls duckdb and the match
+    # engine, this module is on the CLI cold-start path (.claude/rules/cli.md),
+    # and the reject path reaches here needing none of it.
+    from moneybin.adapters.rematch_report import rematch_recovery_actions
+    from moneybin.orchestration.refresh import step_outcome
+    from moneybin.services.matching_service import (
+        PENDING_MATCHES_HINT,
+    )
+
+    outcome = step_outcome(rematch)
+    match_retry = (
+        "moneybin refresh --step match"
+        if outcome.transform_blocked
+        else "moneybin refresh"
+    )
+
+    # The two failures are independent — refresh() attempts the transform step
+    # whether or not the match step raised, so one call can carry both — and
+    # they say different things: nothing was proposed, *and* the merge itself
+    # is not visible yet. Neither may short-circuit the other.
+    match = rematch.stage("match")
+    if match is None or not match.ran:
+        # Zero counts here mean nothing was examined, not that nothing was
+        # found — so the clean-run line below would be inventing a result. An
+        # absent stage lands here for the same reason: this caller always asks
+        # for the match step, so a missing entry is no more evidence of a clean
+        # pass than a declined one is.
+        notices.append(
+            "Attention: re-match after the merge could not run — its matching views "
+            "were missing or stale, so the newly co-resident rows were never "
+            f"examined; re-run '{match_retry}'"
+        )
+    elif match.error is not None:
+        # Not "still unproposed": the matcher commits each edge as it goes and
+        # wraps no transaction around the run, so a crash mid-pass leaves
+        # earlier tiers' decisions durable. `MatchRunError` carries those counts
+        # and `refresh` copies them into the stage, so this branch can name
+        # them exactly instead of hedging — and zero is trustworthy too, because
+        # a run that committed nothing raises unwrapped and never reaches the
+        # branch that would populate them.
+        landed = ", ".join(
+            f"{count} {noun}"
+            for count, noun in (
+                (match.count("auto_merged"), "auto-merged"),
+                (match.count("pending_review"), "new proposal(s)"),
+                (match.count("pending_transfers"), "possible transfer(s)"),
+            )
+            if count
+        )
+        committed = (
+            f"after committing {landed}, which are durable"
+            if landed
+            else "before it had committed anything"
+        )
+        notices.append(
+            f"Attention: re-match after the merge stopped partway {committed}; its "
+            f"remaining counts are incomplete — re-run '{match_retry}', then "
+            "check 'moneybin review list --type matches' and "
+            "'moneybin system audit list'"
+        )
+    else:
+        merged = match.count("auto_merged")
+        pending = match.count("pending_review")
+        # The pass is a full match run, so it raises Tier 4 transfer candidates
+        # too. Judging it clean on the dedup counters alone would report "no new
+        # duplicates" over a merge that just queued transfers for review.
+        transfers = match.count("pending_transfers")
+        if not merged and not pending and not transfers:
+            notices.append("Re-matched after the merge: no new duplicates found.")
+        else:
+            notices.append(
+                f"Re-matched after the merge: {merged} auto-merged, "
+                f"{pending} new proposal(s) to review, "
+                f"{transfers} possible transfer(s)"
+            )
+            if pending:
+                notices.append(PENDING_MATCHES_HINT)
+            if transfers:
+                notices.append(
+                    "Review possible transfers with 'moneybin review list --type matches'"
+                )
+    # Independent of every branch above: this is a decision the *user* made being
+    # undone, so it must be stated whether or not the pass was otherwise clean,
+    # and it must name the way back.
+    if rematch.transfers_retired:
+        notices.append(
+            f"Attention: retired {rematch.transfers_retired} previously accepted "
+            f"transfer(s) — {RETIRED_SIDES_OR_ACCOUNTS_COLLAPSED}; inspect with "
+            "'moneybin system audit list' and restore with 'moneybin system audit "
+            "undo <operation-id>' if that was wrong"
+        )
+    warn_refresh_steps(outcome)
+    if outcome.transform_blocked:
+        notices.append(
+            "The account merge committed, but investment planning prevented its "
+            "rebuild from running, so the merge is not reflected in your accounts "
+            "or totals yet."
+        )
+        for recovery in rematch_recovery_actions(rematch):
+            if recovery.tool == "refresh_run":
+                for step in recovery.arguments["steps"]:
+                    if step != "match":
+                        notices.append(f"Re-run 'moneybin refresh --step {step}'.")
+    if rematch.error is not None:
+        # The counts above are true — match decisions were written — but the
+        # SQLMesh apply that follows them is what rebuilds core.dim_accounts,
+        # a kind FULL model. Without it the merge is invisible: the accounts
+        # dimension still lists both, which reads as a merge that never
+        # happened. Reporting the counts and stopping would describe a
+        # collapse the user cannot find anywhere.
+        notices.append(
+            "Attention: the rebuild after the merge failed, so the merge is not "
+            "reflected in your accounts or totals yet; re-run "
+            "'moneybin refresh'"
+        )
+    return notices
+
+
 def show_effects(saved: SavedAnswer, *, quiet: bool = False) -> bool:
     """Print what a saved answer also did; False when its follow-up failed.
 
     ``quiet`` keeps standard output for JSON, which carries the same counts.
     """
-    from moneybin.cli.commands.accounts.links import report_rematch
     from moneybin.cli.utils import warn_transfers_retired
 
     if saved.note and not quiet:
@@ -888,7 +1065,7 @@ def show_effects(saved: SavedAnswer, *, quiet: bool = False) -> bool:
     if saved.rematch is not None:
         from moneybin.orchestration.refresh import step_outcome
 
-        for note in report_rematch(saved.rematch):
+        for note in _report_rematch(saved.rematch):
             typer.echo(note, err=True)
         return not (
             saved.rematch.error is not None

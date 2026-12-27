@@ -4,9 +4,6 @@ Its queues are declared in ``moneybin.services.review_queues``.
 
 Bare `moneybin review` prints counts and `--interactive` walks the items in a
 terminal. `list` and `decide` do the same one command at a time, for any queue.
-
-See also: `moneybin transactions review` (deprecated alias — removed after
-one minor release; points here).
 """
 
 from __future__ import annotations
@@ -18,13 +15,20 @@ import typer
 from moneybin import error_codes
 from moneybin.cli.output import (
     OutputFormat,
+    currency_label,
     emit_human_result,
     no_pager_option,
     output_option,
     quiet_option,
     render_or_json,
 )
-from moneybin.cli.render import build_rows, build_summary, compose_human_result
+from moneybin.cli.render import (
+    Money,
+    MoneyWithCurrency,
+    build_rows,
+    build_summary,
+    compose_human_result,
+)
 from moneybin.cli.utils import (
     abort_cli_error,
     generated_cli_command,
@@ -38,20 +42,17 @@ from moneybin.protocol.envelope import build_envelope
 from moneybin.services.review_queues import CLI_TYPE_HELP, REVIEW_QUEUES
 
 from .review_answers import ANSWERS, Answer, save_answer
-from .transactions.review import review_impl
 
 if TYPE_CHECKING:
     from moneybin.cli.commands.review_answers import SavedAnswer
     from moneybin.database import Database
-    from moneybin.privacy.payloads.reviews import ReviewQueueKind
+    from moneybin.privacy.payloads.transactions import MatchPendingRow
     from moneybin.services.review_decisions_service import IdentityDecisionPlan
 
 app = typer.Typer()
 
-_KINDS: dict[str, ReviewQueueKind] = {
-    queue.cli_type: queue.kind for queue in REVIEW_QUEUES
-}
-_type_option = typer.Option(..., "--type", help=" | ".join(_KINDS))
+_QUEUES = {queue.cli_type: queue for queue in REVIEW_QUEUES}
+_type_option = typer.Option(..., "--type", help=" | ".join(_QUEUES))
 
 
 # What each answer needs besides its word, and what it may also take.
@@ -103,8 +104,8 @@ _ANSWER_HELP = "; ".join(
 @app.callback(invoke_without_command=True)
 def review_command(
     ctx: typer.Context,
-    type_: str | None = typer.Option(
-        None,
+    type_: str = typer.Option(
+        "all",
         "--type",
         help=CLI_TYPE_HELP,
     ),
@@ -115,22 +116,6 @@ def review_command(
         False,
         "--interactive",
         help="Review pending items with explicit decisions, skip, or quit",
-    ),
-    confirm_id: list[str] | None = typer.Option(
-        None, "--confirm", help="Confirm exactly one item by ID; repeats are invalid"
-    ),
-    reject_id: str | None = typer.Option(
-        None,
-        "--reject",
-        help="Non-interactive: reject one match or categorization decision by ID",
-    ),
-    confirm_all: bool = typer.Option(
-        False, "--confirm-all", help="Non-interactive: confirm all items in scope"
-    ),
-    field_choice: list[str] | None = typer.Option(
-        None,
-        "--field-choice",
-        help="Investment confirmation: conflict-id=choice-id (repeatable)",
     ),
     limit: int = typer.Option(50, "--limit", help="Cap items per session"),
     no_pager: bool = no_pager_option,
@@ -149,19 +134,95 @@ def review_command(
     """
     if ctx.invoked_subcommand is not None:
         return
-    review_impl(
-        type_=type_,
-        status=status,
-        interactive=interactive,
-        confirm_id=confirm_id[0] if confirm_id else None,
-        confirm_count=len(confirm_id or []),
-        field_choices=field_choice,
-        reject_id=reject_id,
-        confirm_all=confirm_all,
-        limit=limit,
+    if type_ != "all" and type_ not in _QUEUES:
+        raise typer.BadParameter(
+            f"--type must be one of {sorted(['all', *_QUEUES])}, got {type_!r}"
+        )
+    if status and interactive:
+        raise typer.BadParameter("--status and --interactive are different modes")
+    if not interactive:
+        _print_status(type_, output, no_pager=no_pager)
+        return
+    if limit < 1:
+        raise typer.BadParameter("--limit must be at least 1", param_hint="--limit")
+    policy = get_terminal_policy(no_pager=True)
+    if output != OutputFormat.TEXT or not policy.interactive:
+        raise typer.BadParameter(
+            "--interactive requires a terminal and text output; use 'moneybin "
+            "review list' and 'moneybin review decide' in scripts."
+        )
+    from moneybin.cli.commands.interactive_review import run_review
+
+    run_review(type_, limit, policy)
+
+
+def _print_status(type_: str, output: OutputFormat, *, no_pager: bool) -> None:
+    from moneybin.services.review_service import ReviewService
+
+    with handle_cli_errors(cli_actor="review"):
+        with get_database(read_only=True) as db:
+            s = ReviewService(db).status()
+
+    # Subset per --type filter so the JSON shape matches the documented
+    # per-type contract.
+    if type_ == "all":
+        data: object = {
+            **s.by_field(),
+            "total": s.total,
+            "suggestions": s.suggestions,
+        }
+    else:
+        data = {_QUEUES[type_].count_field: s.counts[_QUEUES[type_].kind]}
+    render_or_json(
+        build_envelope(data=data, sensitivity="low"),
+        output,
+        cli_actor="review",
+    )
+    if output == OutputFormat.JSON:
+        return
+
+    selected = [queue for queue in REVIEW_QUEUES if type_ in ("all", queue.cli_type)]
+    pairs: list[tuple[str, str | int]] = [
+        (queue.label, s.counts[queue.kind])
+        for queue in selected
+        if type_ != "all" or not queue.is_suggestion
+    ]
+    if type_ == "all":
+        pairs.append(("Total", s.total))
+    if not any(s.counts[queue.kind] for queue in selected):
+        if type_ == "matches":
+            action = "Run 'moneybin transactions matches run' to find new matches."
+        elif type_ == "all":
+            action = "No review items are pending. Run 'moneybin review --status' after your next import."
+        else:
+            action = "Use 'moneybin review --status' to refresh these counts."
+    elif type_ != "all":
+        action = f"Next: moneybin review list --type {type_}"
+    elif s.total:
+        action = "Next: run 'moneybin review --interactive' to decide them."
+    else:
+        action = (
+            "Nothing needs a decision. Run 'moneybin review --interactive' to go "
+            "through the optional suggestions."
+        )
+    policy = get_terminal_policy(no_pager=no_pager)
+    parts: list[object] = [build_summary(pairs, title="Review queue")]
+    if type_ == "all":
+        parts.append(
+            build_summary(
+                [
+                    (queue.label, s.counts[queue.kind])
+                    for queue in selected
+                    if queue.is_suggestion
+                ],
+                title="Optional suggestions",
+            )
+        )
+    emit_human_result(
+        compose_human_result(parts, disclosures=[action]),
+        policy=policy,
+        finite_read=True,
         no_pager=no_pager,
-        output=output,
-        quiet=quiet,
     )
 
 
@@ -174,8 +235,78 @@ def _usage_error(message: str, output: OutputFormat, hint: str | None = None) ->
 
 
 def _check_type(type_: str, output: OutputFormat) -> None:
-    if type_ not in _KINDS:
-        _usage_error(f"--type must be one of: {', '.join(_KINDS)}.", output)
+    if type_ not in _QUEUES:
+        _usage_error(f"--type must be one of: {', '.join(_QUEUES)}.", output)
+
+
+def _match_table(matches: list[MatchPendingRow]) -> object:
+    """Both transactions of each match, side A above side B.
+
+    Stacked rather than spread across eight columns, so the two amounts and
+    dates line up and fit an 80-column terminal. Matches that share a component
+    are copies of one transaction, so they sit together under a heading.
+    """
+    from moneybin.cli.commands.interactive_review import score_cell
+
+    columns = (
+        "id",
+        "type",
+        "score",
+        "source",
+        "date",
+        "account",
+        "amount",
+        "description",
+    )
+    groups: dict[str, list[MatchPendingRow]] = {}
+    for match in matches:
+        groups.setdefault(match.component_key, []).append(match)
+    lines: list[tuple[object, ...]] = []
+    for group in groups.values():
+        if len(group) > 1:
+            lines.append((
+                f"{len(group):,} matches",
+                *(None,) * (len(columns) - 3),
+                " ",  # a blank amount; None would print a dash
+                "Possible copies of one transaction:",
+            ))
+        for match in group:
+            head = (
+                match.match_id,
+                match.match_type,
+                score_cell(match.confidence_score),
+            )
+            for lead, source, side in (
+                (head, match.source_type_a, match.transaction_a),
+                ((None,) * len(head), match.source_type_b, match.transaction_b),
+            ):
+                evidence = (
+                    ("-", "-", None, "Transaction not loaded")
+                    if side is None
+                    else (
+                        side.transaction_date,
+                        side.account_name,
+                        MoneyWithCurrency(
+                            side.amount, currency_label(side.currency_code)
+                        ),
+                        side.description,
+                    )
+                )
+                lines.append((*lead, source, *evidence))
+    shown = [
+        at
+        for at in range(len(columns))
+        if any(line[at] not in (None, "-", " ") for line in lines)
+    ]
+    names = [columns[at] for at in shown]
+    return build_rows(
+        names,
+        [[line[at] for at in shown] for line in lines],
+        money={"amount": Money("flow")} if "amount" in names else None,
+        numeric=[name for name in ("score",) if name in names],
+        nowrap=[name for name in ("id", "date") if name in names],
+        optional=[name for name in ("type", "score", "source") if name in names],
+    )
 
 
 @app.command("list")
@@ -209,12 +340,12 @@ def review_list(
     with handle_cli_errors():
         with get_database(read_only=True) as db:
             page = read_review_page(
-                db, _KINDS[type_], status, limit=limit, cursor=cursor
+                db, _QUEUES[type_].kind, status, limit=limit, cursor=cursor
             )
             rows = review_rows(page.view)
             evidence = (
                 evidence_by_decision(db, type_, rows)
-                if output == OutputFormat.TEXT and not history
+                if output == OutputFormat.TEXT and not history and type_ != "matches"
                 else {}
             )
     more = (
@@ -233,7 +364,7 @@ def review_list(
         else None
     )
     decide = (
-        f"moneybin review decide <id> {' | '.join(_answer_words(type_))} --type {type_}"
+        f"moneybin review decide --type {type_} <id> {' | '.join(_answer_words(type_))}"
     )
     # An imported term can be answered again, which changes its category.
     can_decide = bool(rows) and (not history or type_ == "source-categories")
@@ -257,6 +388,11 @@ def review_list(
 
     policy = get_terminal_policy(no_pager=no_pager)
     title = f"{type_}: {'decided' if history else 'waiting'}"
+    matches: list[MatchPendingRow] = (
+        [row.details.match for row in rows]
+        if type_ == "matches" and not history
+        else []
+    )
     parts: list[object] = [
         build_summary(
             [("Items", f"{len(rows):,} of {page.total_count:,}")], title=title
@@ -279,6 +415,8 @@ def review_list(
                 terminal=policy,
             )
         )
+    elif matches:
+        parts.append(_match_table(matches))
     elif not history:
         parts.extend(
             build_summary([
@@ -291,6 +429,12 @@ def review_list(
         compose_human_result(
             parts,
             disclosures=[
+                # A group cut by the page shows no sign of its missing part.
+                *(
+                    ["Later pages may hold more copies of these transactions."]
+                    if more and any(match.match_type == "dedup" for match in matches)
+                    else []
+                ),
                 *([f"More: {more}"] if more else []),
                 *([f"Next: {decide}"] if can_decide and not quiet else []),
             ],
@@ -527,7 +671,7 @@ def _report_answer(
     operation_id = current_operation_id()
     envelope = build_envelope(
         data=ReviewAnswerPayload(
-            kind=_KINDS[type_],
+            kind=_QUEUES[type_].kind,
             answer=word,
             results=[
                 ReviewAnswerOutcome(

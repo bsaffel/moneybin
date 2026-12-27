@@ -172,8 +172,8 @@ def format_money(value: object, kind: MoneyKind, *, minus: str = MINUS) -> str:
     Thousands separators always, two decimal places always. A missing amount
     renders ``-``: a NULL cell is absent, and printing ``0.00`` would invent a
     number nobody stored. It is a dash rather than a blank because that is what
-    absence is already spelled as across this CLI — ``confidence_cell``, the
-    review queues, ``accounts list`` — and because a blank money cell beside a
+    absence is already spelled as across this CLI — the review queues,
+    ``accounts list`` — and because a blank money cell beside a
     dashed one reads as two different facts. The first bucket of a
     ``net-worth --interval`` series has no prior to difference against, so this
     is the common case, not an edge.

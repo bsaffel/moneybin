@@ -9,7 +9,7 @@ import pytest
 from pytest_mock import MockerFixture
 
 from moneybin import error_codes
-from moneybin.cli.commands.accounts import links as cli_links
+from moneybin.cli.commands import review_answers
 from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.investments.cost_basis import compute_lot_id
@@ -54,12 +54,11 @@ def test_account_merge_confirmation_binds_exact_selections(
         [other_lot],
     )
     mocker.patch.object(AccountLinksService, "rematch_after_merge", return_value=None)
-    mocker.patch.object(cli_links, "get_database", return_value=nullcontext(db))
     mocker.patch.object(mcp_reviews, "get_database", return_value=nullcontext(db))
     service = AccountLinksService(db)
     impact = service.accept_impact("a_b_", target_account_id="b")
-    preview = cli_links._merge_preview("a_b_", "b", "survivor")  # pyright: ignore[reportPrivateUsage]  # test exercises confirmation seam
-    assert preview is not None
+    answer = review_answers.Answer("accept", into="b")
+    approved, _ = review_answers.preview_account_merge(db, "a_b_", answer)
     decisions: list[IdentityDecisionRequest] = [
         AccountLinkDecisionRequest(
             kind="account_link",
@@ -107,10 +106,8 @@ def test_account_merge_confirmation_binds_exact_selections(
 
     def apply() -> None:
         if surface == "cli":
-            service.set(
-                "a_b_",
-                target_account_id="b",
-                verify_accept=cli_links.merge_drift_check(db, "a_b_", preview[0]),  # pyright: ignore[reportPrivateUsage]  # test exercises confirmation seam
+            review_answers.save_answer(
+                db, "account-links", ["a_b_"], answer, approved=approved
             )
         else:
             mcp_reviews._apply_identity_decisions(  # pyright: ignore[reportPrivateUsage]  # test exercises confirmation seam
