@@ -19,6 +19,12 @@ _SAFE_SQL_TYPES = frozenset({
 })
 
 
+def seed_view_name(alias: str) -> str:
+    """The ``raw`` view name for a seed alias, clear of the PDF tables."""
+    # A file named balances.pdf or seeds.pdf would otherwise claim a table's name.
+    return f"pdf__{alias}" if alias in ("balances", "seeds") else f"pdf_{alias}"
+
+
 def generate_seed_view_sql(
     *,
     source_table: str,

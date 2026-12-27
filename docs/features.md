@@ -329,7 +329,7 @@ Guide: [SQL access](guides/sql-access.md). Schemas: [Data model reference](refer
     - They read five schemas: `core`, `app`, `reports`, `raw`, and `prep`. `meta` and `seeds` are refused.
     - Writes, file-access functions, `PRAGMA`, and `EXPLAIN` are blocked. The schema limit binds catalog statements as well as `SELECT`.
     - Account and routing numbers are replaced with stand-ins before the query runs, such as `****5678~a3b54a21`. No query returns the stored number.
-    - In `raw` and `prep`, 68 columns across 34 tables are declared CRITICAL by hand. Every other value there is returned as stored.
+    - In `raw` and `prep`, 69 columns across 35 tables are declared CRITICAL by hand. Every other value there is returned as stored.
     - An AI app also needs a remembered consent before it can read rows stored from a PDF.
     - Neither surface is a way around the masking the typed tools apply, but both reach importer output no typed tool exposes.
 - **Direct database access** — Connect any DuckDB client to the encrypted profile file, or open it with `moneybin db shell` or DuckDB UI.

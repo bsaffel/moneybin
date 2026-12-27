@@ -155,6 +155,19 @@ CREATE TABLE IF NOT EXISTS raw.pdf_seeds (
 
 **Carry columns + system-column boundary.** The auto-generated `raw.pdf_<alias>` view projects inferred typed columns from the `data` JSON, plus a small set of *carry columns* lifted from row metadata: today `_page` and `_loaded_at` for PDF, `_page`/`_row_number`/`_deleted_from_source_at`/`_loaded_at` for gsheet. Carry columns are emitted with a leading underscore by the shared `generate_seed_view_sql` builder so they never collide with extracted field names and so any consumer (SQL/MCP/recipe) can tell a system column from extracted content by syntax alone. Phase 2 recipes MUST treat any `_`-prefixed key in the IR as system-owned and never map it to a destination field.
 
+### New table: `raw.pdf_balances` (statement balances)
+
+A statement whose rows load and reconcile also stores the balances it prints, one row each. A rejected or pending statement stores none. DDL: `src/moneybin/sql/schema/raw_pdf_balances.sql`.
+
+- **Dates.** `closing` is dated `period_end`; `opening` is dated the day before `period_start`. A balance whose period date is missing is skipped.
+- **Sign.** The stored balance is the printed one, negated under `negative_is_income`, so an amount owed is negative. A `sign=` override re-reads the balances under the new convention; if they no longer add up with the rows, neither is stored.
+- **Identity.** The primary key includes `source_file`, so a copy imported from another path adds rows for the same account and date. Deduplication belongs to staging.
+- **Revert.** Reverting the import removes its rows. A balance for an already-imported statement is recorded by reverting it and importing again.
+
+No model reads the table yet, so these balances do not reach `core.fct_balances`.
+
+A non-statement file named `balances.pdf` or `seeds.pdf` gets the view `raw.pdf__<alias>`, which keeps the table names free.
+
 ### New table: `app.pdf_formats` (learned layouts) — Phase 2
 
 Parallels `app.tabular_formats`; shares the field-mapping / sign / date / number concepts, adds the PDF-specific fingerprint, front-end, recipe, and routing.
@@ -196,7 +209,7 @@ CREATE TABLE IF NOT EXISTS app.pdf_formats (
 
 ### `tables.py` constants
 
-`PDF_SEEDS = TableRef("raw", "pdf_seeds")` (Phase 1, shipped). `PDF_FORMATS = TableRef("app", "pdf_formats")` (Phase 2).
+`PDF_SEEDS = TableRef("raw", "pdf_seeds")` (Phase 1, shipped). `PDF_BALANCES = TableRef("raw", "pdf_balances")`. `PDF_FORMATS = TableRef("app", "pdf_formats")` (Phase 2).
 
 ## Architecture
 
@@ -261,6 +274,7 @@ Per `observability.md` and `src/moneybin/metrics/registry.py`, instrument the im
 | `pdf_bridge_escalation_total` | counter | Imports that needed the bridge. Ratio to `recipe_hit_total` tracks learning payoff. |
 | `pdf_replay_guard_failure_total` | counter | Saved recipe drifted and re-escalated. Rising values flag fingerprint or recipe brittleness. |
 | `pdf_seed_rows_total{alias}` | counter | Rows landed in `raw.pdf_seeds` per alias. |
+| `pdf_balances_total{outcome}` | counter | Statement balances `recorded`, or skipped for `no_period_date` or `unreadable_sign`. |
 | `pdf_bridge_egress_total` | counter | Documents surfaced to the bridge — the observable companion to the `smart_import_parse` audit rows. |
 
 ## Surface Design

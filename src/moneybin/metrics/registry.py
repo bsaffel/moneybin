@@ -161,6 +161,12 @@ PDF_SEED_ROWS_TOTAL = Counter(
     ["alias"],
 )
 
+PDF_BALANCES_TOTAL = Counter(
+    "moneybin_pdf_balances_total",
+    "Opening and closing balances of loaded PDF statements, by what happened.",
+    ["outcome"],  # recorded | no_period_date | unreadable_sign
+)
+
 # Phase 2b — bridge egress events. Outcomes: "released" (consented, redacted
 # content left in a response), "applied" (agent returned a vetted recipe + rows
 # that landed), "declined" (agent or user rejected the proposal), "invalid"
