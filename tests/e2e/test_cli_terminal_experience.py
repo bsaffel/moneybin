@@ -168,7 +168,7 @@ def test_registration_inventory_keeps_generated_reports_aliases_and_no_assets_le
     root = get_command(app)
     leaves = set(_leaves(root))
 
-    assert len(leaves) == 222
+    assert len(leaves) == 223
     assert ("assets",) not in leaves
     assert {
         ("sync", "connect"),
@@ -188,6 +188,7 @@ def test_registration_inventory_keeps_generated_reports_aliases_and_no_assets_le
         ("reports", "net-worth-currencies"),
         ("reports", "net-worth-accounts"),
         ("mcp", "config", "path"),
+        ("mcp", "remote", "setup"),
         ("logs",),
     } <= leaves
     assert isinstance(root, TyperGroup)
@@ -326,6 +327,7 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
         "live_or_modeful": _paths(
             """
             logs
+            mcp remote setup
             mcp serve
             mcp remote serve
             db shell
@@ -485,6 +487,7 @@ def test_native_artifact_and_callback_modes_keep_their_explicit_exceptions() -> 
     assert "--no-pager" not in preview
     assert "--output" not in _options(root, ("privacy", "redact"))
     assert "--output" not in _options(root, ("mcp", "install"))
+    assert _options(root, ("mcp", "remote", "setup")) == {"--profile", "-p"}
     assert "--no-pager" not in _options(root, ("mcp", "serve"))
     assert "--follow" in _options(root, ("logs",))
 

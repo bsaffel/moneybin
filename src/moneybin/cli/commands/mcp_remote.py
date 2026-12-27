@@ -14,6 +14,7 @@ import typer
 from pydantic import JsonValue
 
 from moneybin import error_codes
+from moneybin.cli.commands.mcp_setup import remote_setup
 from moneybin.cli.output import (
     OutputFormat,
     emit_human_result,
@@ -38,9 +39,10 @@ if TYPE_CHECKING:
     from moneybin.services.remote_access.control_client import RemoteOperatorClient
 
 app = typer.Typer(
-    help="Start or control this profile's remote session", no_args_is_help=True
+    help="Guide local assistant setup or control this profile's remote session.",
+    no_args_is_help=True,
 )
-
+app.command("setup")(remote_setup)
 
 logger = logging.getLogger(__name__)
 

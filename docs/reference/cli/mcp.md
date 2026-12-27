@@ -15,7 +15,7 @@ Usage: `moneybin mcp [OPTIONS] COMMAND [ARGS]...`
 | [`moneybin mcp list-tools`](#moneybin-mcp-list-tools) | List all registered MCP tools. |
 | [`moneybin mcp list-prompts`](#moneybin-mcp-list-prompts) | List all registered MCP prompts. |
 | [`moneybin mcp serve`](#moneybin-mcp-serve) | Start the MoneyBin MCP server. |
-| [`moneybin mcp remote`](#moneybin-mcp-remote) | Start or control this profile's remote session |
+| [`moneybin mcp remote`](#moneybin-mcp-remote) | Guide local assistant setup or control this profile's remote session. |
 | [`moneybin mcp config`](#moneybin-mcp-config) | MCP server configuration |
 
 ## moneybin mcp install
@@ -156,7 +156,7 @@ Usage: `moneybin mcp serve [OPTIONS]`
 
 ## moneybin mcp remote
 
-Start or control this profile's remote session
+Guide local assistant setup or control this profile's remote session.
 
 Usage: `moneybin mcp remote [OPTIONS] COMMAND [ARGS]...`
 
@@ -164,6 +164,7 @@ Usage: `moneybin mcp remote [OPTIONS] COMMAND [ARGS]...`
 
 | Command | Purpose |
 |---|---|
+| [`moneybin mcp remote setup`](#moneybin-mcp-remote-setup) | Review desktop setup or a redacted report export on this Mac. |
 | [`moneybin mcp remote serve`](#moneybin-mcp-remote-serve) | Run this configured profile in the foreground. |
 | [`moneybin mcp remote status`](#moneybin-mcp-remote-status) | Read safe session status. |
 | [`moneybin mcp remote connections`](#moneybin-mcp-remote-connections) | Read one page of complete recipient terms. |
@@ -171,6 +172,20 @@ Usage: `moneybin mcp remote [OPTIONS] COMMAND [ARGS]...`
 | [`moneybin mcp remote lock`](#moneybin-mcp-remote-lock) | Withdraw unlock authority and drain admitted work. |
 | [`moneybin mcp remote disable`](#moneybin-mcp-remote-disable) | Stop this profile's deployment and keep remote access disabled on restart. |
 | [`moneybin mcp remote revoke`](#moneybin-mcp-remote-revoke) | Withdraw one grant or all grants after explicit confirmation. |
+
+## moneybin mcp remote setup
+
+Review desktop setup or a redacted report export on this Mac.
+
+Opens one temporary local page. No installation, export or live access.
+
+Usage: `moneybin mcp remote setup [OPTIONS]`
+
+**Options**
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `--profile, -p` | text |  | Existing MoneyBin profile. |
 
 ## moneybin mcp remote serve
 

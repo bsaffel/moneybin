@@ -1303,6 +1303,7 @@
       "mcp serve",
       "mcp config",
       "mcp config path",
+      "mcp remote setup",
       "profile create",
       "profile list",
       "profile switch",
