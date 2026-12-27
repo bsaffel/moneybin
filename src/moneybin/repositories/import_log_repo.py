@@ -47,6 +47,7 @@ from moneybin.tables import (
     OFX_ACCOUNTS,
     OFX_BALANCES,
     OFX_TRANSACTIONS,
+    PDF_BALANCES,
     PDF_SEEDS,
     TABULAR_ACCOUNTS,
     TABULAR_TRANSACTIONS,
@@ -95,12 +96,11 @@ REVERT_TABLES: dict[str, list[TableRef]] = {
     # and each batch's rows live in exactly one table, so listing both is safe
     # (a cash-only batch deletes 0 investment rows and vice versa).
     "manual": [MANUAL_TRANSACTIONS, MANUAL_INVESTMENT_TRANSACTIONS],
-    # Phase 2a: PDF imports can land in either pdf_seeds (Phase 1 fallback) or
-    # tabular_transactions + tabular_accounts (deterministic path). All three
-    # are listed so revert clears whichever tables the import wrote to. The
-    # revert logic filters by import_id, so non-PDF rows in the tabular tables
-    # are never touched.
-    "pdf": [PDF_SEEDS, TABULAR_TRANSACTIONS, TABULAR_ACCOUNTS],
+    # A PDF import writes pdf_seeds (not a statement) or the transaction,
+    # account and balance tables. All are listed so revert clears whichever the
+    # import wrote to. The delete filters by import_id, so non-PDF rows in the
+    # tabular tables are never touched.
+    "pdf": [PDF_SEEDS, TABULAR_TRANSACTIONS, TABULAR_ACCOUNTS, PDF_BALANCES],
 }
 
 
