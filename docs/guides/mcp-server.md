@@ -18,7 +18,7 @@ You need these first:
 
 Then connect the client:
 
-1. Install a client entry with `moneybin mcp install --client <name>`. The values for `<name>` are under [Supported clients](mcp-clients.md#supported-clients). For Claude Desktop:
+1. Install a client entry with `moneybin mcp install --client <name>`. The values for `<name>` are under [Supported clients](mcp-clients.md). For Claude Desktop:
 
    ```bash
    uv run moneybin mcp install --client claude-desktop
