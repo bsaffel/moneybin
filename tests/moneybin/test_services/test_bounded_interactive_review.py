@@ -365,7 +365,6 @@ def test_unchanged_match_evidence_commits_once_on_existing_connection(
         commit.assert_called_once()
         assert [call.kwargs["read_only"] for call in opens.call_args_list] == [
             True,
-            True,
             False,
         ]
     decision = get_match_decision(db, "match-00")

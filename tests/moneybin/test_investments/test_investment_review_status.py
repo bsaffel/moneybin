@@ -5,7 +5,7 @@ from collections.abc import Generator
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from typer.testing import CliRunner
@@ -104,6 +104,9 @@ def test_review_session_asks_for_every_conflicting_field(
     ):
         (loaded,) = interactive_review.load_items("investment-matches")
         item = replace(loaded, field_choices=(conflict,))
+        apply.return_value = Mock(
+            items=[Mock(status="accepted")], transfers_retired=None
+        )
         with patch.object(interactive_review, "load_items", return_value=[item]):
             assert interactive_review.apply_decision(item, "accept", _session_policy())
 
