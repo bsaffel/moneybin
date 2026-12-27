@@ -5,7 +5,7 @@ from collections.abc import Generator
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from typer.testing import CliRunner
@@ -44,9 +44,7 @@ def test_cli_investment_status_reads_its_queue(
     def connection(*args: Any, **kwargs: Any) -> Generator[Database, None, None]:
         yield comparison_db
 
-    monkeypatch.setattr(
-        "moneybin.cli.commands.transactions.review.get_database", connection
-    )
+    monkeypatch.setattr("moneybin.cli.commands.review.get_database", connection)
     args = ["review", "--type", "investment-matches", "--status"]
     if output == "json":
         args += ["--output", "json"]
@@ -104,6 +102,9 @@ def test_review_session_asks_for_every_conflicting_field(
     ):
         (loaded,) = interactive_review.load_items("investment-matches")
         item = replace(loaded, field_choices=(conflict,))
+        apply.return_value = Mock(
+            items=[Mock(status="accepted")], transfers_retired=None
+        )
         with patch.object(interactive_review, "load_items", return_value=[item]):
             assert interactive_review.apply_decision(item, "accept", _session_policy())
 

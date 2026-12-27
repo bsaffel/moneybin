@@ -152,7 +152,7 @@ No price has been fetched or set, yet both positions carry a value, because an e
 
 ## Prices
 
-Five sources compete for each date, in precedence order: a mark you set by hand, the close a connected broker sent, Tiingo, CoinGecko, and the trade-implied price above. `investments prices pull` refreshes Tiingo and CoinGecko for every open position; Tiingo needs a free token stored with `investments prices token`, CoinGecko needs none, and a symbol the provider might resolve to a different security is queued under `investments securities links pending` rather than bound to a guess. A mark records the number on a statement, or a valuation no feed will ever carry, and outranks every provider close for its own date:
+Five sources compete for each date, in precedence order: a mark you set by hand, the close a connected broker sent, Tiingo, CoinGecko, and the trade-implied price above. `investments prices pull` refreshes Tiingo and CoinGecko for every open position; Tiingo needs a free token stored with `investments prices token`, CoinGecko needs none, and a symbol the provider might resolve to a different security is queued under `moneybin review list --type security-links` rather than bound to a guess. A mark records the number on a statement, or a valuation no feed will ever carry, and outranks every provider close for its own date:
 
 ```console
 $ uv run moneybin investments prices set NWND 2026-09-10 52.25 --note "closing price from the broker statement"
@@ -393,8 +393,8 @@ The first command drops the synced account's positions from holdings without del
 
 ```sh
 moneybin investments matches run
-moneybin investments matches pending
-moneybin investments matches history --output json
+moneybin review list --type investment-matches
+moneybin review list --type investment-matches --history --output json
 ```
 
 The planner compares complete source events and saves review evidence. Pending
@@ -409,7 +409,7 @@ run `moneybin refresh` to build them before planning again. An AI client can use
 `reviews(kind="investment_matches")` to inspect the same durable evidence.
 
 Reject a complete Proposal with
-`moneybin review --type investment-matches --reject <review-id>`. Its exact
+`moneybin review decide <review-id> reject --type investment-matches`. Its exact
 relationship stays excluded after replanning, including unchanged supersets.
 `moneybin system audit undo <operation-id>` removes that exclusion and invalidates
 affected pending evidence so the next run can plan again.
@@ -421,8 +421,8 @@ An AI client submits `reviews_decide(decisions=[{"kind":"investment_match",
 investment decision requires your response to a human prompt; clients without
 that capability must use the CLI. No confirmation token can substitute for the
 prompt. Decide Proposals one at a time with `moneybin review --interactive --type
-investment-matches`, or accept one with `moneybin review --type investment-matches
---confirm <review-id>` and repeat `--field-choice <conflict-id>=<choice-id>` for
+investment-matches`, or accept one with `moneybin review decide <review-id> accept
+--type investment-matches` and repeat `--field-choice <conflict-id>=<choice-id>` for
 material conflicts. Acceptance consolidates exact reviewed evidence under stable
 Golden IDs, preserving complete lot selections or refusing atomically. Undo
 reconstructs current successors; it never copies old membership rows back into

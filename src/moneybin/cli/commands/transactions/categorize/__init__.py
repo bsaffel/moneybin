@@ -91,7 +91,7 @@ def categorize_pending(
 
     Excludes transfer pairs and archived accounts. The default is uncategorized
     inventory; --pending-only filters current review attempts before --limit.
-    Decision IDs name those attempts; reject one with review --type categorize --reject.
+    Decision IDs name those attempts; `moneybin review decide` takes them.
 
       moneybin transactions categorize pending
       moneybin transactions categorize pending --sort impact

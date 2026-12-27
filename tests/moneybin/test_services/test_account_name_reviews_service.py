@@ -195,17 +195,16 @@ def test_cli_review_skip_leaves_the_question_open(named: Database) -> None:
 @pytest.mark.parametrize("output", ["text", "json"])
 def test_cli_review_lists_the_accounts_to_name(named: Database, output: str) -> None:
     with patch(
-        "moneybin.cli.commands.transactions.review.get_database",
+        "moneybin.cli.commands.review.get_database",
         return_value=nullcontext(named),
     ):
         result = CliRunner().invoke(
-            app, ["review", "--type", "account-names", "--output", output]
+            app, ["review", "list", "--type", "account-names", "--output", output]
         )
     assert result.exit_code == 0, result.output
     if output == "text":
         assert "Example Checking" in result.output
-        assert "--account-name" in result.output
+        assert "rename --name <name>" in " ".join(result.output.split())
         return
-    data = json.loads(result.stdout)["data"]
-    assert data["account_names_pending"] == 2
-    assert [a["account_id"] for a in data["accounts"]] == ["acct_a", "acct_b"]
+    rows = json.loads(result.stdout)["data"]["rows"]
+    assert [row["decision_id"] for row in rows] == ["acct_a", "acct_b"]

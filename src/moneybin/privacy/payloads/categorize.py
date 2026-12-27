@@ -18,7 +18,6 @@ Tier derivation summary:
                                     account_id = RECORD_ID per spec D6)
   - ``CatPendingPayload``          → Tier.HIGH (via PendingTxnRow)
   - ``AutoReviewProposalRow``      → Tier.MEDIUM (merchant_pattern = MERCHANT_NAME)
-  - ``AutoReviewPayload``          → Tier.MEDIUM (via AutoReviewProposalRow)
   - ``AutoAcceptPayload``          → Tier.LOW  (AGGREGATE only — counts + IDs)
   - ``AutoStatsPayload``           → Tier.LOW  (AGGREGATE only — counts)
   - ``AutoRuleRow``                → Tier.MEDIUM (merchant_pattern = MERCHANT_NAME)
@@ -296,11 +295,6 @@ class RulesCreatePayload:
 
 
 # ---------------------------------------------------------------------------
-# transactions_categorize_rules_delete
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
 # transactions_categorize_auto_review
 # ---------------------------------------------------------------------------
 
@@ -311,7 +305,6 @@ class AutoReviewProposalRow:
     """One pending auto-rule proposal row."""
 
     proposed_rule_id: Annotated[str, DataClass.RECORD_ID]
-    # MERCHANT_NAME — drives AutoReviewPayload to Tier.MEDIUM
     merchant_pattern: Annotated[str | None, DataClass.MERCHANT_NAME]
     match_type: Annotated[str | None, DataClass.TXN_TYPE]
     category: Annotated[str | None, DataClass.CATEGORY]
@@ -320,14 +313,6 @@ class AutoReviewProposalRow:
     sample_txn_ids: Annotated[list[str], DataClass.RECORD_ID]
     estimated_match_count: Annotated[int, DataClass.AGGREGATE]
     is_broad: Annotated[bool, DataClass.AGGREGATE]
-
-
-@row_set("proposals")
-@dataclass(frozen=True, slots=True)
-class AutoReviewPayload:
-    """Payload for transactions_categorize_auto_review."""
-
-    proposals: list[AutoReviewProposalRow]
 
 
 # ---------------------------------------------------------------------------

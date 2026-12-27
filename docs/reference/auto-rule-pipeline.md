@@ -22,8 +22,8 @@ flowchart LR
     user[User or LLM<br/>categorizes a txn] --> orch[CategorizationOrchestrator<br/>.categorize_items]
     orch -->|record_categorization| obs[AutoRuleService<br/>observe + propose]
     obs --> staged[(app.proposed_rules<br/>tracking → pending)]
-    staged --> cli[transactions categorize auto review]
-    cli --> accept[transactions categorize auto accept]
+    staged --> cli[review list --type auto-rules]
+    cli --> accept[review decide ID accept]
     accept --> rule[(app.categorization_rules<br/>created_by='auto_rule')]
     rule --> apply[CategorizationOrchestrator<br/>.apply_rules]
     apply --> txn[(app.transaction_categories<br/>categorized_by='auto_rule')]
@@ -43,8 +43,8 @@ stateDiagram-v2
     [*] --> tracking: first observation<br/>(threshold > 1)
     [*] --> pending: first observation<br/>(threshold == 1)
     tracking --> pending: trigger_count >= proposal_threshold
-    pending --> approved: user runs auto accept --accept
-    pending --> rejected: user runs auto accept --reject
+    pending --> approved: user accepts it
+    pending --> rejected: user rejects it
     pending --> superseded: new proposal with different category replaces
     superseded --> [*]
     rejected --> [*]
@@ -155,14 +155,14 @@ Distinct-`transaction_id` dedup matters because retries and re-imports can repla
 
 ## Stage 4 — Review queue and acceptance
 
-A `pending` proposal categorizes nothing until you accept it. You accept or reject it with `auto accept` or the MCP `reviews_decide` tool. Every CLI command in this table starts with `moneybin`; `auto accept` is short for `moneybin transactions categorize auto accept`.
+A `pending` proposal categorizes nothing until you accept it. You accept or reject it with `review decide` or the MCP `reviews_decide` tool. Every CLI command in this table starts with `moneybin`.
 
 | Operation | CLI | MCP | Mutation | Idempotent? |
 |---|---|---|---|---|
-| List pending proposals | `transactions categorize auto review` | `reviews(kind="auto_rules", status="pending")` | None | Yes |
-| Promote proposal → rule, back-fill matching rows | `transactions categorize auto accept --accept <id>` | `reviews_decide(decisions=[{"kind": "auto_rule", "decision_id": "...", "decision": "accept"}])` | Write | Yes (per proposal ID) |
-| Mark proposal `rejected` | `transactions categorize auto accept --reject <id>` | `reviews_decide(decisions=[{"kind": "auto_rule", "decision_id": "...", "decision": "reject"}])` | Write | Yes |
-| Bulk promote (expands to a list) | `transactions categorize auto accept --accept-all` | None (CLI-only convenience) | Write | Yes |
+| List pending proposals | `review list --type auto-rules` | `reviews(kind="auto_rules", status="pending")` | None | Yes |
+| Promote proposal → rule, back-fill matching rows | `review decide <id> accept --type auto-rules` | `reviews_decide(decisions=[{"kind": "auto_rule", "decision_id": "...", "decision": "accept"}])` | Write | No second effect; a repeat is refused |
+| Mark proposal `rejected` | `review decide <id> reject --type auto-rules` | `reviews_decide(decisions=[{"kind": "auto_rule", "decision_id": "...", "decision": "reject"}])` | Write | No second effect; a repeat is refused |
+| Promote every pending proposal (expands to a list) | `review decide --all accept --type auto-rules` | None (CLI-only convenience) | Write | Yes |
 | Active auto-rules, pending proposals, and auto-categorized transaction count | `transactions categorize auto stats` | `system_status(sections=["categorization"], detail="full")` | None | Yes |
 | List active auto-rules | `transactions categorize auto rules` | — | None | Yes |
 | Soft-delete a rule and re-categorize affected rows | `transactions categorize rules delete <id> --reapply` | — | Write | Yes |
@@ -172,9 +172,7 @@ A dash marks an operation with no MCP call listed here. Two MCP tools work on ca
 - [`transactions_categorize_rules`](mcp-tools.md#transactions_categorize_rules) reads active, inactive, or historical rules.
 - [`transactions_categorize_rules_set`](mcp-tools.md#transactions_categorize_rules_set) declares rules present, inactive, or absent.
 
-`--accept-all --reject <id>` means "accept everything pending except `<id>`". The CLI subtracts `reject_set` from `accept_set` before calling the service. The service repeats the dedup, so direct service callers (MCP, scripts) inherit the guarantee.
-
-The CLI verb is `accept`; the underlying service method is named `approve`. They are the same operation. The naming is a historical artifact, preserved because external scripts already call the CLI. The service has both names: `AutoRuleService.accept` takes the accept batch, and `AutoRuleService.approve` runs the guards and promotes.
+Both surfaces decide through `AutoRuleService.decide`, which refuses the whole batch if any id is no longer pending. To accept all but one, reject that one first and then use `--all accept`.
 
 ### Acceptance is atomic
 
@@ -193,14 +191,13 @@ The two independent guards run inside `AutoRuleService.approve` before a `pendin
 - Its `estimated_match_count` exceeds `auto_rule_broad_match_factor` (default `10`) times its `trigger_count`.
 - The match count is at or above the `auto_rule_broad_match_min` floor (default `20`). Thin-evidence proposals under that floor are never flagged, regardless of ratio.
 
-A refused proposal is not rejected. It stays `pending` and counts toward `skipped` in the accept result.
+A refused proposal is not rejected. It stays `pending` and the result names it with the guard that refused it.
 
 #### Override the guards
 
 `allow_broad` waives *both* guards together; there is no way to waive just one (`auto_rule_service.py:667-675`). Its scope depends on the surface:
 
-- **CLI `auto accept`:** `--allow-broad` covers the whole accept batch.
-- **`AutoRuleService.accept`:** `allow_broad=True` covers the whole accept batch.
+- **CLI `review decide`:** `--allow-broad` covers every id in the command.
 - **MCP `reviews_decide`:** per-decision `allow_broad` covers only the decision that sets it.
 
 #### Guards on direct rule creation
@@ -245,7 +242,7 @@ FROM core.fct_transactions
 WHERE transaction_id IN (?, ?, ?, ?, ?);
 ```
 
-The CLI text output of `auto review` prints the same IDs after `samples:` on each row.
+The CLI text output of `review list --type auto-rules` prints the same IDs as `Example transactions`.
 
 ## Stage 5 — Override detection
 
@@ -353,7 +350,7 @@ All settings live under `MoneyBinSettings.categorization` in `src/moneybin/confi
 | `auto_rule_override_threshold` | `2` | User overrides needed to deactivate an active auto-rule. Must be `>= auto_rule_proposal_threshold`. |
 | `auto_rule_default_priority` | `200` | `priority` assigned to newly-promoted rules. Higher number = lower priority; user-authored rules at the default `100` win conflicts. |
 | `auto_rule_sample_txn_cap` | `5` | Maximum `transaction_id`s retained per proposal in `sample_txn_ids`. Older samples drop off when capacity is hit; the newest survive. |
-| `auto_rule_list_default_limit` | `100` | Default `LIMIT` applied to `auto review` and `auto rules` when no `--limit` is given. |
+| `auto_rule_list_default_limit` | `100` | Default `LIMIT` applied to `auto rules` when no `--limit` is given. |
 | `auto_rule_backfill_scan_cap` | `50_000` | Maximum uncategorized rows scanned during the accept back-fill. Rows beyond the cap stay uncategorized until the next `apply_rules` run. |
 | `auto_rule_min_contains_length` | `4` | Specificity floor. A `contains` pattern shorter than this is refused at promotion. |
 | `auto_rule_broad_match_min` | `20` | Blast-radius floor. A proposal matching fewer transactions than this is never flagged broad, however thin its evidence. |
@@ -386,7 +383,7 @@ User rules and auto-rules coexist in the same `app.categorization_rules` table. 
 
 When bulk-importing years of history for the first time, raise the thresholds *before* the import. The observation hook runs during `categorize_items`, so retroactively tightening them does not retract already-staged proposals.
 
-### What a bad proposal looks like in `auto review`
+### What a bad proposal looks like
 
 The [refusal guards](#refusal-guards-on-promotion) catch some bad patterns automatically at accept time, but they are not a substitute for review. A proposal can pass both the specificity floor and the blast-radius guard and still be wrong. A pattern like `PAYMENT` clears the 4-character specificity floor. Whether it crosses the blast-radius ratio depends on its `estimated_match_count` relative to its `trigger_count`.
 
@@ -415,7 +412,7 @@ This scan bound is separate from the promotion-time blast-radius [*refusal* guar
 
 To preview before accepting:
 
-- **Inspect the samples.** `transactions categorize auto review` prints the `sample_txn_ids` for each proposal. Those are real transactions. Run `transactions show <id>` on each to confirm the pattern matches what you think it matches.
+- **Inspect the samples.** `review list --type auto-rules` prints the `sample_txn_ids` for each proposal. Those are real transactions. Run `transactions show <id>` on each to confirm the pattern matches what you think it matches.
 - **Count the candidates.** To count uncategorized rows a pattern would match, run an ad-hoc read query against `core.fct_transactions` filtered to `category_id IS NULL`. The third [audit recipe](#audit-recipes) tests for a missing category row instead.
 
 ### Rollback
@@ -524,9 +521,9 @@ For a stricter policy (minimum sample diversity, category filtering), inspect `s
 The queue can also be polled from the CLI directly with `--output json`. This version filters on `trigger_count` alone. It skips the generic-pattern and `is_broad` checks above, so do not run it unattended:
 
 ```bash
-moneybin transactions categorize auto review --output json \
-  | jq -r '.data.proposals[] | select(.trigger_count >= 5) | .proposed_rule_id' \
-  | xargs -r -I {} moneybin transactions categorize auto accept --accept {}
+moneybin review list --type auto-rules --output json \
+  | jq -r '.data.rows[] | select(.details.proposal.trigger_count >= 5) | .decision_id' \
+  | xargs -r -I {} moneybin review decide {} accept --type auto-rules
 ```
 
 ## Idempotency and re-runs
@@ -534,9 +531,8 @@ moneybin transactions categorize auto review --output json \
 | Operation | Re-runnable | Notes |
 |---|---|---|
 | `record_categorization` (replay same `transaction_id`) | Yes | `trigger_count` only increments for `transaction_id` not already in `sample_txn_ids`; replays of a retained ID don't promote `tracking` → `pending`. |
-| `auto review` | Yes | Read-only. |
-| `auto accept --accept <id>` | Yes | Skips proposals not in `status='pending'` and increments `skipped` instead. A second call after a successful approve is a no-op. |
-| `auto accept --reject <id>` | Yes | Rejects only fire on `pending` rows. |
+| `review list --type auto-rules` | Yes | Read-only. |
+| `review decide <id> accept` or `reject` | No second effect | Only `pending` proposals can be decided. A repeat says the proposal is already decided, writes nothing and exits 1. |
 | Back-fill at acceptance | Effectively idempotent | Each row goes through the precedence-guarded writer; second runs either re-confirm or skip. |
 | `check_overrides` | Yes | Re-evaluates every active auto-rule each batch. A rule that hasn't crossed threshold this cycle won't deactivate; one that has deactivates once (atomic). |
 
@@ -557,7 +553,7 @@ In the second case, the higher-priority user rule wins on every overlap row. The
 
 The most recent categorization wins for proposal purposes; there is no merging. The second observation triggers the "existing proposal, different category" branch. The old proposal is marked `superseded`, and a new proposal is created carrying the latest `(category, subcategory)`.
 
-The user sees only the latest version in `auto review`. The superseded row remains in `app.proposed_rules` for audit.
+The user sees only the latest version in the review queue. The superseded row remains in `app.proposed_rules` for audit.
 
 ### Rejected proposal can re-surface
 
@@ -577,5 +573,5 @@ The `categorization_rule.deactivate` event in `app.audit_log` is the durable rec
 
 ## Next steps
 
-- Run `moneybin transactions categorize auto review` to see your pending proposals.
+- Run `moneybin review list --type auto-rules` to see your pending proposals.
 - Follow the [categorization guide](../guides/categorization.md) for the everyday workflow, from import to reviewed categories.

@@ -9,17 +9,16 @@ from __future__ import annotations
 
 import pytest
 
-from moneybin.database import Database
-from moneybin.extractors.account_identity import UNNAMED_ACCOUNT_LABEL
-
 # Reached privately on purpose. reviews.py holds seven sibling row-projections,
 # all module-private; exporting two of them to suit a test would leave the module
 # with two conventions for one job. The public entry point wraps these in consent
 # and envelope machinery irrelevant to what the summary string says.
-from moneybin.mcp.tools.reviews import (
+from moneybin.adapters.review_views import (
     _account_link_history_rows,  # pyright: ignore[reportPrivateUsage]
     _pending_account_link_rows,  # pyright: ignore[reportPrivateUsage]
 )
+from moneybin.database import Database
+from moneybin.extractors.account_identity import UNNAMED_ACCOUNT_LABEL
 from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisionsRepo
 from moneybin.services.account_links_service import AccountLinksService
 from tests.moneybin.db_helpers import create_core_tables, name_account

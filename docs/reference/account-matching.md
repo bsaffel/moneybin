@@ -263,16 +263,16 @@ The gate does not ask about a file that names an account nothing in your book re
 When the same account arrives from a second source and only matches *weakly* (institution + last 4), MoneyBin files a proposal instead of merging:
 
 ```bash
-moneybin accounts links pending                    # see proposals: provisional account, candidate, signal, last4
-moneybin accounts links set <decision_id> --into <account_id>   # accept the merge (asks first)
-moneybin accounts links set <decision_id> --into <account_id> --yes  # answer the prompt in advance
-moneybin accounts links set <decision_id> --standalone           # keep it as its own account
-moneybin accounts links run                        # re-scan existing accounts for twins
+moneybin review list --type account-links    # see proposals: provisional account, candidate, signal, overlap
+moneybin review decide <decision_id> accept --into <account> --type account-links        # merge (asks first)
+moneybin review decide <decision_id> accept --into <account> --yes --type account-links  # answer the prompt in advance
+moneybin review decide <decision_id> reject --type account-links                         # keep it as its own account
+moneybin accounts links run                  # re-scan existing accounts for twins
 ```
 
-The [`accounts links set` reference](cli/accounts.md#moneybin-accounts-links-set) covers what a merge shows before it asks, and whose name is kept.
+The [`review decide` reference](cli/review.md#moneybin-review-decide) covers what a merge shows before it asks, and whose name is kept.
 
-`moneybin review --type account-links --status` shows the pending count across queues.
+`moneybin review` shows how many proposals wait in each queue.
 
 ### Decide over MCP
 
@@ -300,7 +300,7 @@ The [`accounts links set` reference](cli/accounts.md#moneybin-accounts-links-set
 
 ## Next steps
 
-Run `moneybin accounts links pending` to see whether any proposed merges are waiting for your decision.
+Run `moneybin review list --type account-links` to see whether any proposed merges are waiting for your decision.
 
 - [Data Import](../guides/data-import.md) — how to import each format, step by step.
 - [Data Sources](data-sources.md) — per-source identifiers, formats, and sign conventions.
