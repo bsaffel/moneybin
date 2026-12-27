@@ -26,6 +26,7 @@ from moneybin.privacy.disclosure import AIHost
 from moneybin.services.account_resolution_types import AccountProposalDict
 
 if TYPE_CHECKING:
+    from moneybin.services.import_diagnosis import ImportDiagnosis
     from moneybin.services.import_service import TabularRead
 
 Channel = Literal["tabular", "gsheet", "pdf", "ofx"]
@@ -106,6 +107,8 @@ class AIAssistanceRequired:
     file_sha256: str
     decision_reason: str
     request_kind: str
+    diagnosis: ImportDiagnosis | None = None
+    """Why the file needs help; not in ``confirmation_payload_dict``."""
 
 
 @dataclass(frozen=True)

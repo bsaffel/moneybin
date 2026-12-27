@@ -157,10 +157,16 @@ unexplained lines separately, and why the sign confirmation stays.
 
 12. **MoneyBin states the reason itself.** Every `needs_help` result carries a
     diagnosis built locally, without AI:
-    - a reason code from a closed list;
-    - the stage that failed: text, table, dates, amounts or balances;
-    - for row-level failures, the page, the line number and the cause; and
-    - counts: rows read, rows not placed, and whether balances were found.
+    - a reason code from a closed list (`ReasonCode` in
+      `services/import_diagnosis.py`); a reason outside it becomes
+      `unrecognized`;
+    - the stage that failed: text, table, dates, amounts or balances. It is
+      empty when reading the file is not what failed, such as a refused option
+      or a database error while saving;
+    - for row-level failures, the page (PDF only), the line number and the
+      cause; and
+    - counts: rows read, rows not placed, and whether balances were found. A
+      count is empty when the import stopped before it was known.
 13. **The diagnosis has two views.** The terminal may show the person the
     unreadable line from their own file. MCP results, logs, sidecars and reports
     carry only the content-free fields in requirement 12, because an MCP result
@@ -331,6 +337,10 @@ statement.pdf: needs help
        moneybin import diagnose statement.pdf --report
 ```
 
+JSON carries the same on the file's row, as `diagnosis` and `choices`, and omits
+both for a file that does not need help. A choice has a `kind` (`download`,
+`ai_help` or `leave`), a `text` and a `command`, which is null for `leave`.
+
 One new command:
 
 ```bash
@@ -381,7 +391,8 @@ Each step ships on its own, in this order:
 
 1. **No junk.** Requirements 1 to 3. Statements stop being seeded everywhere.
    Delivered on `import files`, `preview`, `confirm` and `inbox`.
-2. **Reasons and choices.** Requirements 7 and 12 to 16.
+2. **Reasons and choices.** Requirements 7 and 12 to 16. Delivered on
+   `import files`, and on `import confirm` for a rejected AI layout.
 3. **One question per layout.** Requirements 8 to 11.
 4. **More local strategies.** Requirements 4 to 6.
 5. **Problem reports.** Requirements 17 to 21.
@@ -409,7 +420,8 @@ Requirement 24 applies to each step as it lands.
 
 ## Observability
 
-- Count outcomes by file type and reason code.
+- Count files that need help by file type and reason code
+  (`moneybin_import_needs_help_total`).
 - Count AI help offered, accepted and successful.
 - Count files loaded by each layout answer, the answered file included
   (`moneybin_import_files_per_answer`).

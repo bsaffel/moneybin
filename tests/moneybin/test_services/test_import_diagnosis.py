@@ -1,0 +1,535 @@
+"""Every ``needs_help`` file carries a content-free diagnosis and ordered choices.
+
+smart-import-recovery.md Requirements 12 to 16, on ``import files`` and the
+rejected-layout path of ``import confirm``.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any, get_args
+
+import openpyxl
+import pytest
+from pytest import LogCaptureFixture, MonkeyPatch
+from typer.testing import CliRunner
+
+from moneybin.cli.commands.import_cmd import app
+from moneybin.database import Database
+from moneybin.extractors.pdf import routing
+from moneybin.extractors.pdf.ir import PdfDocument
+from moneybin.extractors.pdf.recipe import UnplacedCause, UnplacedRow
+from moneybin.metrics.registry import IMPORT_NEEDS_HELP_TOTAL
+from moneybin.services.import_diagnosis import (
+    BRIDGE_ELIGIBLE_REASONS,
+    CAUSE_STAGES,
+    ReasonCode,
+    choices_for,
+    diagnose,
+)
+from tests.moneybin.pdf_disclosure_helpers import use_mcp_host
+from tests.moneybin.pdf_statement_fixtures import (
+    CANARIES,
+    CANARY_RECIPE,
+    CANARY_ROWS,
+    write_canary_statement_pdf,
+    write_card_text_only_pdf,
+    write_debit_credit_statement_pdf,
+    write_european_statement_pdf,
+    write_scanned_statement_pdf,
+)
+from tests.moneybin.test_services.test_inbox_outcomes import (
+    _balances_only_ofx,  # pyright: ignore[reportPrivateUsage]  # synthetic statement
+)
+
+_STAGES: dict[str, str | None] = {
+    "low_confidence": "table",
+    "no_transaction_table": "table",
+    "transaction_table_underivable": "table",
+    "reconciliation_failed": "balances",
+    "replay_reconciliation_failed": "balances",
+    "metadata_incomplete": "balances",
+    "no_rows": "table",
+    "unsupported_number_format": "amounts",
+    "file_not_opened": "text",
+    "file_unreadable": "text",
+    "date_format_mismatch": "dates",
+    "rows_rejected": "table",
+    "transform_failed": "table",
+    "balances_only": "table",
+    "load_failed": None,
+    "import_refused": None,
+    "unrecognized": None,
+}
+_NO_DOWNLOAD = {"file_not_opened", "load_failed", "import_refused"}
+
+
+def test_every_reason_has_an_expected_stage() -> None:
+    assert set(_STAGES) == set(get_args(ReasonCode))
+    assert set(CAUSE_STAGES) == set(get_args(UnplacedCause))
+
+
+def test_every_routing_reason_that_blocks_a_load_is_a_reason_code() -> None:
+    routed = set(get_args(routing._Reason))  # pyright: ignore[reportPrivateUsage]  # the closed list under test
+
+    assert routed - {"passed"} <= set(get_args(ReasonCode))
+
+
+@pytest.mark.parametrize(("reason", "stage"), _STAGES.items())
+def test_each_reason_names_its_stage_and_only_the_choices_that_apply(
+    reason: str, stage: str | None
+) -> None:
+    diagnosis = diagnose(reason)
+
+    assert (diagnosis.reason, diagnosis.stage) == (reason, stage)
+    assert diagnosis.summary
+    for file_type in ("pdf", "csv", "excel", "ofx"):
+        kinds = [c.kind for c in choices_for(diagnosis, "a file", file_type)]
+        expected = [] if reason in _NO_DOWNLOAD else ["download"]
+        if file_type == "pdf" and reason in BRIDGE_ELIGIBLE_REASONS:
+            expected.append("ai_help")
+        assert kinds == [*expected, "leave"]
+
+
+def test_an_unknown_reason_fails_closed() -> None:
+    diagnosis = diagnose("CANARY reason from the file")
+
+    assert diagnosis.reason == "unrecognized"
+    assert "CANARY" not in json.dumps(diagnosis.to_dict())
+    assert "ai_help" not in [c.kind for c in choices_for(diagnosis, "a.pdf", "pdf")]
+
+
+@pytest.mark.parametrize(
+    ("causes", "stage"),
+    [
+        (["the date does not fit the statement period"], "dates"),
+        (["the amount could not be read"], "amounts"),
+        (["more columns than the layout has"], "table"),
+        (
+            [
+                "the date does not fit the statement period",
+                "the amount could not be read",
+            ],
+            "table",
+        ),
+    ],
+)
+def test_unplaced_rows_decide_the_stage(
+    causes: list[UnplacedCause], stage: str
+) -> None:
+    rows = tuple(UnplacedRow(3, 12 + i, cause) for i, cause in enumerate(causes))
+
+    diagnosis = diagnose("replay_reconciliation_failed", unplaced=rows, rows_read=57)
+
+    assert diagnosis.stage == stage
+    assert f"{len(rows)} of 57 rows could not be placed" in diagnosis.summary
+    assert "page 3, line 12" in diagnosis.summary
+    fields = diagnosis.to_dict()
+    assert (fields["rows_read"], fields["rows_not_placed"]) == (57, len(rows))
+    assert fields["rows"][0] == {"page": 3, "line": 12, "cause": causes[0]}
+
+
+# ── The command line ─────────────────────────────────────────────────────────
+
+_TILLER = (
+    "Date,Description,Category,Amount,Account,Account #,Institution,Transaction ID"
+)
+_CANARY_CELLS = (
+    "31/45/2093",
+    "CANARYFINCH TAILOR",
+    "CANARYCAT",
+    "-7319.53",
+    "CANARYNAME Everyday",
+    "886644220",
+    "CANARYBANK",
+    "canary-1",
+)
+
+Writer = Callable[[Path], Path]
+
+
+def _text(name: str, content: str | bytes) -> Writer:
+    def _write(folder: Path) -> Path:
+        path = folder / name
+        path.write_bytes(content if isinstance(content, bytes) else content.encode())
+        return path
+
+    return _write
+
+
+def _missing(folder: Path) -> Path:
+    return folder / "missing.csv"
+
+
+def _workbook(name: str, *rows: Sequence[str]) -> Writer:
+    def _write(folder: Path) -> Path:
+        path = folder / name
+        book = openpyxl.Workbook()
+        sheet = book.active
+        assert sheet is not None
+        for row in rows:
+            sheet.append(list(row))
+        book.save(path)
+        return path
+
+    return _write
+
+
+_BAD_DATE_CSV = _text("dates.csv", f"{_TILLER}\n{','.join(_CANARY_CELLS)}\n")
+_BAD_DATE_XLSX = _workbook("dates.xlsx", _TILLER.split(","), _CANARY_CELLS)
+# Dates load and amounts do not, so rows are rejected one by one. The account is
+# plain: a new account's name is disclosed whether or not a row loads.
+_BAD_AMOUNT_CELLS = (
+    "04/17/2091",
+    "CANARYFINCH TAILOR",
+    "CANARYCAT",
+    "-7319.53canary",
+    "Everyday",
+    "886644220",
+    "CANARYBANK",
+    "canary-1",
+)
+_BAD_AMOUNT_CSV = _text("amounts.csv", f"{_TILLER}\n{','.join(_BAD_AMOUNT_CELLS)}\n")
+_CORRUPT_OFX = _text(
+    "corrupt.ofx", "OFXHEADER:100\n" + "\n".join(_CANARY_CELLS) + "\nnot ofx\n"
+)
+
+# write -> (reason, stage, file type, choices)
+_CASES = [
+    pytest.param(
+        _CORRUPT_OFX, "file_unreadable", "text", "ofx", ["download"], id="corrupt-ofx"
+    ),
+    pytest.param(
+        _text("balances.ofx", _balances_only_ofx()),
+        "balances_only",
+        "table",
+        "ofx",
+        ["download"],
+        id="ofx-balances-only",
+    ),
+    pytest.param(
+        _text("header.csv", "Date,Amount,Description\n"),
+        "no_rows",
+        "table",
+        "csv",
+        ["download"],
+        id="header-only-csv",
+    ),
+    pytest.param(
+        _text("empty.csv", ""), "no_rows", "table", "csv", ["download"], id="empty-csv"
+    ),
+    pytest.param(
+        _BAD_DATE_CSV,
+        "date_format_mismatch",
+        "dates",
+        "csv",
+        ["download"],
+        id="csv-dates",
+    ),
+    pytest.param(
+        _BAD_DATE_XLSX,
+        "date_format_mismatch",
+        "dates",
+        "excel",
+        ["download"],
+        id="xlsx-dates",
+    ),
+    pytest.param(
+        _BAD_AMOUNT_CSV,
+        "rows_rejected",
+        "amounts",
+        "csv",
+        ["download"],
+        id="csv-amounts",
+    ),
+    pytest.param(
+        _text("corrupt.xlsx", b"not a workbook"),
+        "file_unreadable",
+        "text",
+        "excel",
+        ["download"],
+        id="corrupt-xlsx",
+    ),
+    pytest.param(
+        _text("corrupt.pdf", b"%PDF-1.4\nnot a pdf body\n"),
+        "file_unreadable",
+        "text",
+        "pdf",
+        ["download"],
+        id="corrupt-pdf",
+    ),
+    pytest.param(
+        write_card_text_only_pdf,
+        "no_transaction_table",
+        "table",
+        "pdf",
+        ["download"],
+        id="card-text-pdf",
+    ),
+    pytest.param(
+        write_european_statement_pdf,
+        "unsupported_number_format",
+        "amounts",
+        "pdf",
+        ["download"],
+        id="european-pdf",
+    ),
+    pytest.param(
+        write_debit_credit_statement_pdf,
+        "transaction_table_underivable",
+        "table",
+        "pdf",
+        ["download", "ai_help"],
+        id="debit-credit-pdf",
+    ),
+    pytest.param(
+        _missing,
+        "file_not_opened",
+        "text",
+        "csv",
+        [],
+        id="missing-csv",
+    ),
+]
+
+
+@pytest.fixture
+def profile(consent_db: Path, tmp_path: Path, monkeypatch: MonkeyPatch) -> Path:
+    """An isolated profile database and an empty folder for its files."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    use_mcp_host(monkeypatch, None)
+    folder = tmp_path / "statements"
+    folder.mkdir()
+    return folder
+
+
+def _files(*paths: Path) -> tuple[int, list[dict[str, Any]]]:
+    result = CliRunner().invoke(
+        app, ["files", *map(str, paths), "--no-refresh", "-o", "json"]
+    )
+    return result.exit_code, json.loads(result.stdout)["data"]["files"]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("batch", [False, True], ids=["single", "batch"])
+@pytest.mark.parametrize(("write", "reason", "stage", "file_type", "offers"), _CASES)
+def test_import_files_explains_every_file_that_needs_help(
+    profile: Path,
+    write: Writer,
+    reason: str,
+    stage: str,
+    file_type: str,
+    offers: list[str],
+    batch: bool,
+) -> None:
+    source = write(profile)
+    others = [_text("notes.xyz", "not importable\n")(profile)] if batch else []
+    count = IMPORT_NEEDS_HELP_TOTAL.labels(file_type=file_type, reason=reason)
+    before = count._value.get()  # pyright: ignore[reportPrivateUsage]  # no public read
+
+    exit_code, [row, *rest] = _files(source, *others)
+
+    assert exit_code == 1
+    assert row["outcome"] == "needs_help"
+    assert (row["diagnosis"]["reason"], row["diagnosis"]["stage"]) == (reason, stage)
+    assert [c["kind"] for c in row["choices"]] == [*offers, "leave"]
+    assert count._value.get() == before + 1  # pyright: ignore[reportPrivateUsage]  # no public read
+    # Only needs_help carries them.
+    assert not any("diagnosis" in r or "choices" in r for r in rest)
+
+
+@pytest.mark.integration
+def test_an_ofx_institution_question_is_a_refusal_not_a_bad_file(profile: Path) -> None:
+    import re
+
+    text = re.sub(r"<FI>.*?</FI>", "", _balances_only_ofx(), flags=re.S)
+
+    _, [row] = _files(_text("download.qfx", text)(profile))
+
+    assert row["diagnosis"]["reason"] == "import_refused"
+    assert [c["kind"] for c in row["choices"]] == ["leave"]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("batch", [False, True], ids=["single", "batch"])
+def test_a_load_that_fails_partway_says_rows_may_be_saved(
+    profile: Path, monkeypatch: MonkeyPatch, batch: bool
+) -> None:
+    def _fail(*_: Any, **__: Any) -> int:
+        raise RuntimeError("CANARY disk full")
+
+    monkeypatch.setattr(Database, "ingest_dataframe", _fail)
+    source = _text(
+        "good.csv",
+        f"{_TILLER}\n01/05/2026,Cafe,Food,-1.00,Everyday,1234,Test Bank,t1\n",
+    )(profile)
+    others = [_text("notes.xyz", "not importable\n")(profile)] if batch else []
+
+    exit_code, [row, *_rest] = _files(source, *others)
+
+    assert exit_code == 1
+    assert row["diagnosis"]["reason"] == "load_failed"
+    assert "CANARY" not in json.dumps(row)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "reason",
+    [r for r in get_args(routing._Reason) if r != "passed"],  # pyright: ignore[reportPrivateUsage]  # the closed list under test
+)
+def test_every_routing_reason_reaches_the_command_line(
+    profile: Path, monkeypatch: MonkeyPatch, reason: str
+) -> None:
+    real_route = routing.route_pdf_import
+
+    def _route(doc: PdfDocument, db: Database) -> routing.RouteDecision:
+        return dataclasses.replace(
+            real_route(doc, db),
+            reason=reason,  # type: ignore[arg-type]  # parametrized literal
+            unplaced=(),
+            card_markers=("credit limit",),
+        )
+
+    monkeypatch.setattr(routing, "route_pdf_import", _route)
+
+    _, [row] = _files(write_debit_credit_statement_pdf(profile))
+
+    assert row["diagnosis"]["reason"] == reason
+    assert row["diagnosis"]["stage"] == _STAGES[reason]
+    assert ("ai_help" in [c["kind"] for c in row["choices"]]) == (
+        reason in BRIDGE_ELIGIBLE_REASONS
+    )
+
+
+@pytest.mark.integration
+def test_text_output_prints_the_reason_and_numbered_choices(profile: Path) -> None:
+    source = write_debit_credit_statement_pdf(profile)
+
+    result = CliRunner().invoke(app, ["files", str(source), "--no-refresh"])
+
+    assert result.exit_code == 1
+    lines = result.stdout.splitlines()
+    start = lines.index(f"{source}: needs help")
+    block = "\n".join(lines[start:])
+    assert lines[start + 1].startswith("  Reason: ")
+    assert lines[start + 2] == "  Nothing was imported."
+    order = [block.index(f"\n  {n}. ") for n in (1, 2, 3)]
+    assert order == sorted(order)
+    assert f"\n       moneybin import preview {source}\n" in block
+    # The numbered choices replace the prose hint that says the same thing.
+    assert result.stdout.count("moneybin import preview") == 1
+
+
+@pytest.mark.integration
+def test_text_output_never_claims_saved_balances_were_not_written(
+    profile: Path,
+) -> None:
+    source = _text("balances.ofx", _balances_only_ofx())(profile)
+
+    result = CliRunner().invoke(app, ["files", str(source), "--no-refresh"])
+
+    assert f"{source}: needs help" in result.stdout
+    assert "Nothing was imported" not in result.stdout
+
+
+@pytest.mark.integration
+def test_an_unsupported_file_has_no_needs_help_block(profile: Path) -> None:
+    source = write_scanned_statement_pdf(profile)
+
+    result = CliRunner().invoke(app, ["files", str(source), "--no-refresh"])
+
+    assert result.exit_code == 1
+    assert ": needs help" not in result.stdout
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("output", ["text", "json"])
+@pytest.mark.parametrize("batch", [False, True], ids=["single", "batch"])
+@pytest.mark.parametrize(
+    ("write", "canaries"),
+    [
+        pytest.param(_BAD_DATE_CSV, _CANARY_CELLS, id="csv"),
+        pytest.param(
+            _BAD_AMOUNT_CSV,
+            tuple(c for c in _BAD_AMOUNT_CELLS if c != "Everyday"),
+            id="csv-amounts",
+        ),
+        pytest.param(_BAD_DATE_XLSX, _CANARY_CELLS, id="excel"),
+        pytest.param(_CORRUPT_OFX, _CANARY_CELLS, id="ofx"),
+        pytest.param(write_canary_statement_pdf, CANARIES, id="pdf"),
+    ],
+)
+def test_no_text_from_a_failed_file_reaches_output_or_logs(
+    profile: Path,
+    caplog: LogCaptureFixture,
+    write: Writer,
+    canaries: tuple[str, ...],
+    batch: bool,
+    output: str,
+) -> None:
+    caplog.set_level("DEBUG", logger="moneybin")
+    paths = [write(profile)]
+    if batch:
+        paths.append(_text("notes.xyz", "not importable\n")(profile))
+
+    result = CliRunner().invoke(
+        app, ["files", *map(str, paths), "--no-refresh", "-o", output]
+    )
+
+    assert result.exit_code == 1
+    assert "needs_help" in result.stdout
+    for canary in canaries:
+        assert canary not in result.output
+        assert canary not in caplog.text
+
+
+@pytest.mark.integration
+def test_a_read_error_quoting_the_file_is_not_repeated(
+    profile: Path, monkeypatch: MonkeyPatch
+) -> None:
+    def _quote_a_cell(*_: Any, **__: Any) -> None:
+        raise ValueError("invalid literal for int(): 'CANARYFINCH'")
+
+    monkeypatch.setattr("moneybin.extractors.tabular.readers.read_file", _quote_a_cell)
+
+    _, [row] = _files(_BAD_DATE_CSV(profile))
+
+    assert row["diagnosis"]["reason"] == "file_unreadable"
+    assert "CANARYFINCH" not in json.dumps(row)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("output", ["text", "json"])
+def test_a_rejected_ai_layout_is_explained_again(profile: Path, output: str) -> None:
+    source = write_canary_statement_pdf(profile)
+    # The balance anchors are last; without them nothing can be checked.
+    anchors = CANARY_RECIPE["metadata_anchors"][:-2]
+    recipe = {**CANARY_RECIPE, "metadata_anchors": anchors}
+    response = profile / "response.json"
+    response.write_text(json.dumps({"recipe": recipe, "rows": CANARY_ROWS}))
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "confirm",
+            str(source),
+            "--confirm",
+            "--bridge-response",
+            str(response),
+            "-o",
+            output,
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    if output == "json":
+        data = json.loads(result.stdout)["data"]
+        assert data["diagnosis"]["reason"] == "metadata_incomplete"
+        assert data["diagnosis"]["stage"] == "balances"
+        assert data["diagnosis"]["balances_found"] is False
+        assert data["choices"][0]["kind"] == "download"
+    else:
+        assert f"{source}: needs help" in result.stdout

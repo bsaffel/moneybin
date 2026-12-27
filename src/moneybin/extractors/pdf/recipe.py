@@ -154,6 +154,9 @@ UnplacedCause = Literal[
     "no year on the date, and no statement period was found",
     "the date does not fit the statement period",
     "the line took too long to read",
+    # CSV and Excel rows, whose columns are already settled.
+    "the date could not be read",
+    "the amount could not be read",
 ]
 _DATE_CAUSES: tuple[UnplacedCause, ...] = (
     "no year on the date, and no statement period was found",
@@ -163,9 +166,12 @@ _DATE_CAUSES: tuple[UnplacedCause, ...] = (
 
 @dataclass(frozen=True)
 class UnplacedRow:
-    """A transaction row the recipe could not place; carries no file text."""
+    """A transaction row MoneyBin could not place; carries no file text.
 
-    page: int
+    ``page`` is None for a CSV or Excel row.
+    """
+
+    page: int | None
     line: int
     cause: UnplacedCause
 
@@ -177,7 +183,8 @@ _MAX_ROWS_NAMED = 5
 def describe_unplaced(unplaced: Sequence[UnplacedRow], rows_read: int) -> str:
     """Say which rows were not placed and why, with no text from the file."""
     named = "; ".join(
-        f"page {row.page}, line {row.line}: {row.cause}"
+        (f"page {row.page}, " if row.page is not None else "")
+        + f"line {row.line}: {row.cause}"
         for row in unplaced[:_MAX_ROWS_NAMED]
     )
     if len(unplaced) > _MAX_ROWS_NAMED:

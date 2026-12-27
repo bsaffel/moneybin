@@ -325,7 +325,8 @@ def test_pdf_extraction_failure_metric_can_be_buffered(
             "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
             side_effect=ValueError("bad PDF"),
         ),
-        pytest.raises(ValueError, match="bad PDF"),
+        # The parser's own words can quote the file, so they are replaced.
+        pytest.raises(ValueError, match="Could not read this file: ValueError"),
     ):
         import_answering_gate(
             svc,
