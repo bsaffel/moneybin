@@ -49,6 +49,13 @@ IMPORT_ERRORS_TOTAL = Counter(
     ["source_type", "error_type"],
 )
 
+# reason: import_diagnosis.ReasonCode; both labels come from closed lists.
+IMPORT_NEEDS_HELP_TOTAL = Counter(
+    "moneybin_import_needs_help_total",
+    "Files an import could not read on its own, by file type and reason code",
+    ["file_type", "reason"],
+)
+
 INBOX_SYNC_TOTAL = Counter(
     "moneybin_inbox_sync_total",
     "Inbox file outcomes, per sync and per retry after a confirmed layout",
@@ -1316,6 +1323,7 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_import_records": "Import pipeline",
     "moneybin_import_duration_seconds": "Import pipeline",
     "moneybin_import_errors": "Import pipeline",
+    "moneybin_import_needs_help": "Import pipeline",
     "moneybin_import_batch_size": "Import pipeline",
     "moneybin_import_files_per_answer": "Import pipeline",
     "moneybin_inbox_sync": "Import pipeline",

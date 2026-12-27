@@ -31,8 +31,8 @@ from moneybin.services.import_confirmation import (
     AIAssistanceRequired,
     ImportConfirmationRequiredError,
 )
+from moneybin.services.import_diagnosis import BRIDGE_ELIGIBLE_REASONS
 from moneybin.services.import_service import (
-    _BRIDGE_ELIGIBLE_REASONS,  # pyright: ignore[reportPrivateUsage]  # the set under test
     ImportService,
     PDFNeedsExtractionError,
     PDFNoTablesError,
@@ -237,7 +237,7 @@ def test_error_offers_ai_help_only_where_it_can_help(
     assert error.reason == reason
     assert error.hint is not None
     assert ("moneybin import preview" in error.hint) == (
-        reason in _BRIDGE_ELIGIBLE_REASONS
+        reason in BRIDGE_ELIGIBLE_REASONS
     )
     assert counter._value.get() == before + 1  # type: ignore[reportPrivateUsage]  # prometheus internals
 
