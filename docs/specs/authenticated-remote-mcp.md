@@ -652,6 +652,18 @@ identity, local stdio, and financial data. Report unverified shutdown separately
 from a stopped deployment whose durable disable could not be verified. A failed
 durability check must not report success or restore enablement.
 
+Each profile stores grants and OAuth records in one owner-only
+`authority/authority.fernet` file. MoneyBin bounds the encrypted file before
+reading it and authenticates it with Fernet before parsing JSON. Updates sync
+the temporary file, atomically replace the document, sync the directory and
+verify the result against the revision in the secure store. Interrupted writes
+leave remote access blocked until recovery. OAuth expiry survives restart.
+
+**Earlier test connections require fresh remote setup.** MoneyBin refuses
+legacy cache directories without opening, migrating or deleting their contents.
+Use a fresh remote deployment and reconnect clients. No financial database
+reset is needed.
+
 Protect proxy signing keys, OIDC client secrets, stored tokens, and browser/session
 state with maintained encrypted storage. Keep authentication recovery separate
 from financial-data recovery. Restore must invalidate grants unless current

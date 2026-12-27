@@ -10,8 +10,6 @@ import pytest
 import time_machine
 from cryptography.fernet import Fernet
 from key_value.aio.protocols.key_value import AsyncKeyValue
-from key_value.aio.stores.disk import DiskStore
-from key_value.aio.wrappers.encryption.fernet import FernetEncryptionWrapper
 
 from moneybin.services.remote_access.state import RemoteStateError, RemoteStateStore
 from tests.moneybin.test_mcp.remote.test_state import (
@@ -42,15 +40,12 @@ async def test_oauth_records_survive_restart_inside_encrypted_authority(
     assert await reopened.oauth_storage().get(
         "synthetic-refresh", collection="refresh"
     ) == {"token": "synthetic-token"}
-    raw = DiskStore(
-        directory=deployment.authority_dir, max_size=_LIMIT, auto_create=False
-    )
-    payload = await raw.get("authority")
+    raw = deployment.authority_dir / "authority.fernet"
+    payload = raw.read_bytes()
     assert payload is not None
     assert "synthetic-refresh" not in str(payload)
     assert "synthetic-token" not in str(payload)
-    assert await raw.get("synthetic-refresh", collection="refresh") is None
-    await raw.close()
+    assert list(deployment.authority_dir.iterdir()) == [raw]
     await reopened.close()
 
 
@@ -140,16 +135,11 @@ async def test_grant_write_purges_expired_oauth_records(tmp_path: Path) -> None:
         await state.oauth_storage().put("expired-marker", {"v": 1}, ttl=1)
     with time_machine.travel(now + timedelta(seconds=1), tick=False):
         await state.put_grant(make_approval(deployment))
-        raw = DiskStore(
-            directory=deployment.authority_dir, max_size=_LIMIT, auto_create=False
-        )
-        decrypted = FernetEncryptionWrapper(
-            raw, fernet=Fernet(secrets.values["remote-mcp:storage"].encode("ascii"))
-        )
-        document = await decrypted.get("authority")
+        raw = deployment.authority_dir / "authority.fernet"
+        cipher = Fernet(secrets.values["remote-mcp:storage"].encode("ascii"))
+        document = cipher.decrypt(raw.read_bytes())
         assert document is not None
         assert "expired-marker" not in str(document)
-        await raw.close()
         await state.close()
 
 
@@ -164,7 +154,7 @@ async def test_failed_oauth_mutation_poisons_store_and_restart(
     )
     storage = state.oauth_storage()
     await storage.put("existing", {"value": "before"}, collection="transactions")
-    with patch("key_value.aio.stores.disk.store._disk_cache_set", return_value=False):
+    with patch("os.replace", return_value=None):
         with pytest.raises(RemoteStateError):
             if operation == "put":
                 await storage.put(
@@ -187,17 +177,17 @@ async def test_readback_failure_denies_oauth_authority(tmp_path: Path) -> None:
     state = await RemoteStateStore.initialize(
         deployment, MemorySecrets(), max_size_bytes=_LIMIT
     )
-    original_get = DiskStore.get
+    original_get = Fernet.decrypt
     reads = 0
 
-    async def fail_readback(self: DiskStore, key: str, **kwargs: object) -> object:
+    def fail_readback(self: Fernet, token: bytes) -> bytes:
         nonlocal reads
         reads += 1
         if reads == 2:
             raise OSError("PRIVATE")
-        return await original_get(self, key)
+        return original_get(self, token)
 
-    with patch.object(DiskStore, "get", fail_readback):
+    with patch.object(Fernet, "decrypt", fail_readback):
         with pytest.raises(RemoteStateError) as caught:
             await state.oauth_storage().put("client", {"v": 1}, collection="clients")
     assert "PRIVATE" not in str(caught.value)
@@ -215,17 +205,14 @@ async def test_restoring_older_oauth_document_cannot_restore_a_deleted_token(
     )
     storage = state.oauth_storage()
     await storage.put("token", {"active": True}, collection="refresh")
-    raw = DiskStore(
-        directory=deployment.authority_dir, max_size=_LIMIT, auto_create=False
-    )
-    snapshot = await raw.get("authority")
+    raw = deployment.authority_dir / "authority.fernet"
+    snapshot = raw.read_bytes()
     assert snapshot is not None
     await storage.delete("token", collection="refresh")
-    await raw.put("authority", snapshot)
+    raw.write_bytes(snapshot)
     with pytest.raises(RemoteStateError):
         await storage.get("token", collection="refresh")
     assert state.is_available is False
-    await raw.close()
     await state.close()
 
 
@@ -237,19 +224,14 @@ async def test_oauth_read_does_not_treat_damaged_authority_as_empty(
     state = await RemoteStateStore.initialize(
         deployment, MemorySecrets(), max_size_bytes=_LIMIT
     )
-    raw = DiskStore(
-        directory=deployment.authority_dir, max_size=_LIMIT, auto_create=False
-    )
+    raw = deployment.authority_dir / "authority.fernet"
     if damage == "missing":
-        await raw.delete("authority")
+        raw.unlink()
     else:
-        await raw.put(
-            "authority", {"__encrypted_data__": "bad", "__encryption_version__": 1}
-        )
+        raw.write_bytes(b"invalid-ciphertext")
     with pytest.raises(RemoteStateError):
         await state.oauth_storage().get("unknown")
     assert state.is_available is False
-    await raw.close()
     await state.close()
 
 
@@ -348,15 +330,8 @@ async def test_oauth_records_are_isolated_between_profile_deployments(
         "owner": "beta"
     }
     # Copying valid encrypted state and its keys still cannot rebind a profile.
-    alpha_raw = DiskStore(
-        directory=alpha.authority_dir, max_size=_LIMIT, auto_create=False
-    )
-    beta_raw = DiskStore(
-        directory=beta.authority_dir, max_size=_LIMIT, auto_create=False
-    )
-    snapshot = await alpha_raw.get("authority")
-    assert snapshot is not None
-    await beta_raw.put("authority", snapshot)
+    snapshot = (alpha.authority_dir / "authority.fernet").read_bytes()
+    (beta.authority_dir / "authority.fernet").write_bytes(snapshot)
     beta_secrets.values = dict(alpha_secrets.values)
     with pytest.raises(RemoteStateError):
         await second.oauth_storage().get("same", collection="clients")
@@ -364,7 +339,5 @@ async def test_oauth_records_are_isolated_between_profile_deployments(
     assert await first.oauth_storage().get("same", collection="clients") == {
         "owner": "alpha"
     }
-    await alpha_raw.close()
-    await beta_raw.close()
     await first.close()
     await second.close()

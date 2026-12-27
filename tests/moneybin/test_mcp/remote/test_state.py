@@ -7,12 +7,10 @@ import json
 import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import pytest
 from cryptography.fernet import Fernet
-from key_value.aio.stores.disk import DiskStore
-from key_value.aio.wrappers.encryption.fernet import FernetEncryptionWrapper
 
 from moneybin.privacy.authorization import VerifiedConnection
 from moneybin.privacy.taxonomy import DataClass
@@ -151,20 +149,15 @@ async def test_encrypted_roundtrip_survives_restart(tmp_path: Path) -> None:
     await store.close()
     reopened = await RemoteStateStore.open(deployment, secrets, max_size_bytes=_LIMIT)
     assert await reopened.get_grant(make_connection(deployment)) == grant
-    raw = DiskStore(
-        directory=deployment.authority_dir, max_size=_LIMIT, auto_create=False
-    )
-    payload = await raw.get("authority")
+    raw = deployment.authority_dir / "authority.fernet"
+    payload = raw.read_bytes()
     assert payload is not None
-    assert "__encrypted_data__" in payload
+    assert payload.startswith(b"gAAAA")
     assert "Synthetic analysis" not in str(payload)
-    upstream = FernetEncryptionWrapper(
-        raw, fernet=Fernet(secrets.values["remote-mcp:storage"].encode("ascii"))
-    )
-    document = await upstream.get("authority")
+    cipher = Fernet(secrets.values["remote-mcp:storage"].encode("ascii"))
+    document = cipher.decrypt(raw.read_bytes())
     assert document is not None
     assert "lease" not in str(document)
-    await raw.close()
     await reopened.close()
 
 
@@ -187,26 +180,18 @@ async def test_missing_plaintext_or_corrupt_authority_denies(
         deployment, secrets, max_size_bytes=_LIMIT
     )
     await store.put_grant(make_approval(deployment))
-    raw = DiskStore(
-        directory=deployment.authority_dir, max_size=_LIMIT, auto_create=False
-    )
+    raw = deployment.authority_dir / "authority.fernet"
     if damage == "missing":
-        await raw.delete("authority")
+        raw.unlink()
     elif damage == "plaintext":
-        upstream = FernetEncryptionWrapper(
-            raw, fernet=Fernet(secrets.values["remote-mcp:storage"].encode("ascii"))
-        )
-        plaintext = await upstream.get("authority")
+        cipher = Fernet(secrets.values["remote-mcp:storage"].encode("ascii"))
+        plaintext = cipher.decrypt(raw.read_bytes())
         assert plaintext is not None
-        await raw.put("authority", plaintext)
+        raw.write_bytes(plaintext)
     else:
-        await raw.put(
-            "authority",
-            {"__encrypted_data__": "bad", "__encryption_version__": 1},
-        )
+        raw.write_bytes(b"invalid-ciphertext")
     with pytest.raises(RemoteStateError):
         await store.get_grant(make_connection(deployment))
-    await raw.close()
     await store.close()
 
 
@@ -235,13 +220,11 @@ async def test_restored_pre_revocation_document_cannot_restore_authority(
         deployment, secrets, max_size_bytes=_LIMIT
     )
     grant = await store.put_grant(make_approval(deployment))
-    raw = DiskStore(
-        directory=deployment.authority_dir, max_size=_LIMIT, auto_create=False
-    )
-    snapshot = await raw.get("authority")
+    raw = deployment.authority_dir / "authority.fernet"
+    snapshot = raw.read_bytes()
     assert snapshot is not None
     await store.revoke(grant.id)
-    await raw.put("authority", snapshot)
+    raw.write_bytes(snapshot)
     with pytest.raises(RemoteStateError):
         await store.get_grant(make_connection(deployment))
     with pytest.raises(RemoteStateError):
@@ -250,7 +233,6 @@ async def test_restored_pre_revocation_document_cannot_restore_authority(
     assert await store.get_grant(make_connection(deployment)) is None
     replacement = await store.put_grant(make_approval(deployment))
     assert replacement.epoch != grant.epoch
-    await raw.close()
     await store.close()
 
 
@@ -263,8 +245,8 @@ async def test_silent_disk_write_failure_invalidates_previous_document(
         deployment, secrets, max_size_bytes=_LIMIT
     )
     grant = await store.put_grant(make_approval(deployment))
-    # DiskStore 0.4.6 ignores a false set result: anchor/readback must catch it.
-    with patch("key_value.aio.stores.disk.store._disk_cache_set", return_value=False):
+    # A replacement that silently does nothing must fail authenticated readback.
+    with patch("os.replace", return_value=None):
         with pytest.raises(RemoteStateError):
             await store.revoke(grant.id)
     with pytest.raises(RemoteStateError):
@@ -283,7 +265,7 @@ async def test_disk_error_is_sanitized_and_old_grant_not_used(tmp_path: Path) ->
         deployment, secrets, max_size_bytes=_LIMIT
     )
     grant = await store.put_grant(make_approval(deployment))
-    with patch.object(DiskStore, "put", AsyncMock(side_effect=OSError("PRIVATE"))):
+    with patch("os.replace", side_effect=OSError("PRIVATE")):
         with pytest.raises(RemoteStateError) as caught:
             await store.revoke(grant.id)
     assert "PRIVATE" not in str(caught.value)
@@ -405,17 +387,17 @@ async def test_failed_readback_poisoned_until_explicit_recovery(tmp_path: Path) 
         deployment, MemorySecrets(), max_size_bytes=_LIMIT
     )
     # First get loads existing state; the second is the persistence readback.
-    original = DiskStore.get
+    original = Fernet.decrypt
     reads = 0
 
-    async def failed_readback(self: DiskStore, key: str, **kwargs: object) -> object:
+    def failed_readback(self: Fernet, token: bytes) -> bytes:
         nonlocal reads
         reads += 1
         if reads == 2:
             raise OSError("PRIVATE")
-        return await original(self, key)
+        return original(self, token)
 
-    with patch.object(DiskStore, "get", failed_readback):
+    with patch.object(Fernet, "decrypt", failed_readback):
         with pytest.raises(RemoteStateError):
             await store.put_grant(make_approval(deployment))
     with pytest.raises(RemoteStateError):
@@ -514,14 +496,11 @@ async def test_observed_corrupt_state_marks_store_unavailable(tmp_path: Path) ->
     store = await RemoteStateStore.initialize(
         deployment, MemorySecrets(), max_size_bytes=_LIMIT
     )
-    raw = DiskStore(
-        directory=deployment.authority_dir, max_size=_LIMIT, auto_create=False
-    )
-    await raw.delete("authority")
+    raw = deployment.authority_dir / "authority.fernet"
+    raw.unlink()
     with pytest.raises(RemoteStateError):
         await store.get_grant(make_connection(deployment))
     assert store.is_available is False
-    await raw.close()
     await store.close()
 
 
@@ -551,7 +530,7 @@ async def test_authority_namespace_preserves_bootstrapped_provider_state(
         )
         await store.put_grant(make_approval(deployment))
         await store.close()
-        assert (deployment.state_dir / "authority" / "cache.db").is_file()
+        assert (deployment.state_dir / "authority" / "authority.fernet").is_file()
         assert not (deployment.state_dir / "cache.db").exists()
         for name in ("tailscale", "identity-data"):
             assert (deployment.state_dir / name / "provider-state").read_bytes() == (
@@ -626,7 +605,7 @@ async def test_open_rejects_unsafe_namespace_without_creating_or_rotating_keys(
     with pytest.raises(RemoteStateError):
         await RemoteStateStore.initialize(deployment, secrets, max_size_bytes=_LIMIT)
     assert secrets.values == before
-    assert (tmp_path / "preserved-authority" / "cache.db").is_file()
+    assert (tmp_path / "preserved-authority" / "authority.fernet").is_file()
     if damage == "missing":
         assert not authority.exists()
     elif damage == "file":
@@ -727,3 +706,89 @@ async def test_initialization_accepts_existing_empty_private_namespace(
     assert deployment.state_dir.stat().st_mode & 0o777 == 0o700
     assert deployment.authority_dir.stat().st_mode & 0o777 == 0o700
     await store.close()
+
+
+@pytest.mark.parametrize(
+    "damage", ["legacy", "mixed", "symlink", "hardlink", "mode", "oversize"]
+)
+async def test_authority_rejects_unsafe_files_before_decryption(
+    tmp_path: Path, damage: str
+) -> None:
+    deployment = make_deployment(tmp_path)
+    secrets = MemorySecrets()
+    store = await RemoteStateStore.initialize(deployment, secrets, max_size_bytes=65536)
+    await store.close()
+    path = deployment.authority_dir / "authority.fernet"
+    assert list(deployment.authority_dir.iterdir()) == [path]
+    assert path.stat().st_mode & 0o777 == 0o600
+    outside = tmp_path / "preserved"
+    legacy = deployment.authority_dir / "cache.db"
+    if damage in {"legacy", "mixed"}:
+        if damage == "legacy":
+            path.rename(outside)
+        legacy.write_bytes(b"opaque legacy state")
+    elif damage == "symlink":
+        path.rename(outside)
+        path.symlink_to(outside)
+    elif damage == "hardlink":
+        outside.hardlink_to(path)
+    elif damage == "mode":
+        path.chmod(0o644)
+    else:
+        path.write_bytes(b"x" * 100000)
+    before = secrets.values.copy()
+    with patch.object(Fernet, "decrypt") as decrypt:
+        with pytest.raises(RemoteStateError):
+            await RemoteStateStore.open(deployment, secrets, max_size_bytes=65536)
+        decrypt.assert_not_called()
+    assert secrets.values == before
+    if damage in {"legacy", "mixed"}:
+        assert legacy.read_bytes() == b"opaque legacy state"
+
+
+@pytest.mark.parametrize("failure", ["file", "replace", "directory"])
+async def test_authority_durability_failure_blocks_restart(
+    tmp_path: Path, failure: str
+) -> None:
+    deployment = make_deployment(tmp_path)
+    secrets = MemorySecrets()
+    store = await RemoteStateStore.initialize(
+        deployment, secrets, max_size_bytes=_LIMIT
+    )
+    grant = await store.put_grant(make_approval(deployment))
+    path = deployment.authority_dir / "authority.fernet"
+    before = path.read_bytes()
+    operation = "os.replace" if failure == "replace" else "os.fsync"
+    effects = [None, OSError()] if failure == "directory" else [OSError()]
+    with patch(operation, side_effect=effects):
+        with pytest.raises(RemoteStateError):
+            await store.revoke(grant.id)
+    assert not store.is_available
+    assert list(deployment.authority_dir.iterdir()) == [path]
+    assert (path.read_bytes() == before) is (failure != "directory")
+    with pytest.raises(RemoteStateError):
+        await RemoteStateStore.open(deployment, secrets, max_size_bytes=_LIMIT)
+    await store.close()
+
+
+async def test_restrictive_umask_keeps_private_authority_readable(
+    tmp_path: Path,
+) -> None:
+    import os
+
+    deployment = make_deployment(tmp_path)
+    secrets = MemorySecrets()
+    store = await RemoteStateStore.initialize(
+        deployment, secrets, max_size_bytes=_LIMIT
+    )
+    previous = os.umask(0o777)
+    try:
+        grant = await store.put_grant(make_approval(deployment))
+    finally:
+        os.umask(previous)
+    await store.close()
+    path = deployment.authority_dir / "authority.fernet"
+    assert path.stat().st_mode & 0o777 == 0o600
+    reopened = await RemoteStateStore.open(deployment, secrets, max_size_bytes=_LIMIT)
+    assert await reopened.get_grant(make_connection(deployment)) == grant
+    await reopened.close()
