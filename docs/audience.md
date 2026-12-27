@@ -55,7 +55,7 @@ MoneyBin reads your Tiller export directly, removes duplicates across overlappin
 
 **Data exit:** `moneybin export bundle` writes a 13-table canonical bundle: a fixed set of MoneyBin's cleaned-up tables. It goes out as CSV, Parquet, or XLSX, to a local file or Google Sheets. The bundle covers accounts, transactions, balances, categories, merchants, securities, and investment activity.
 
-Beyond that closed set, the database itself is portable: one encrypted file per profile, in the DuckDB database format. Any DuckDB client can [query it](guides/sql-access.md#connect-an-external-client) with your encryption key.
+Beyond that closed set, the database itself is portable: one encrypted file per profile, in the DuckDB database format. Any DuckDB client can [query it](guides/sql-access.md) with your encryption key.
 
 **What's still rough:** The install path is still `git clone` + `uv` + `make setup`. No visual UI yet — see the tracker persona below.
 
@@ -68,7 +68,7 @@ MoneyBin answers money questions inside Claude Code or Cursor and shows the SQL 
 **Job to be done:** Ask "what did I spend on AWS last quarter?" inside the same chat window where they write code. Get back a real answer with SQL behind it, not a hosted vendor's summary. When the built-in answer isn't enough, have the agent *build* the missing piece.
 
 **Why MoneyBin fits today:**
-- A wide [MCP surface](guides/mcp-server.md) across accounts, transactions, reports, categories, merchants, system, sync, and transform — installable via `moneybin mcp install --client claude-code` ([eight clients supported](guides/mcp-clients.md#supported-clients)).
+- A wide [MCP surface](guides/mcp-server.md) across accounts, transactions, reports, categories, merchants, system, sync, and transform — installable via `moneybin mcp install --client claude-code` ([eight clients supported](guides/mcp-clients.md)).
 - MCP and the CLI offer the same capabilities and outcomes, though not always through matching one-to-one commands. `--output json` keeps the CLI a first-class agent surface.
 - The agent answers with SQL it wrote against canonical fact and dimension tables — and you can read that SQL and verify it.
 - Anthropic's own Personal Finance feature cannot be used from Claude Code, scheduled tasks, or Cowork ([Anthropic's help article](https://support.claude.com/en/articles/18185620-use-personal-finance-in-claude)). MoneyBin attaches to a Claude Code session with `make claude-mcp` and answers there, with the SQL.
@@ -102,7 +102,7 @@ MoneyBin imports your bank's OFX files without Plaid and stores the data in an e
 **Why MoneyBin fits today:**
 - OFX/QFX/QBO import has full parity with tabular — re-import detection, batch revert, institution auto-resolution. No Plaid required.
 - LLM-assisted categorization strips amounts, dates, and account identifiers before any prompt leaves your machine. Structural signals only — the model sees the shape of the description, not your money.
-- That reduction covers [categorization assist](guides/what-the-ai-sees.md#categorization-assist-sends-a-reduced-payload) only. When you ask an assistant about your finances, the model sees the rows it reads. Only the fields MoneyBin classifies as account or routing numbers are masked.
+- That reduction covers [categorization assist](guides/what-the-ai-sees.md) only. When you ask an assistant about your finances, the model sees the rows it reads. Only the fields MoneyBin classifies as account or routing numbers are masked.
 - The [threat model](guides/threat-model.md) is documented — what encryption protects against, what it doesn't (forgotten passphrase, malware on your machine, the AI vendor's data flow).
 
 **What's still rough:** Categorization assist still routes through whatever model your AI client is using. You choose the model, but you also accept its data-flow terms. The redaction layer narrows that exposure; it doesn't eliminate it.
