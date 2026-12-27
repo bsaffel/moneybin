@@ -7,7 +7,11 @@ from decimal import Decimal
 
 import pytest
 
-from moneybin.extractors.pdf.metadata import StatementMetadata, capture_metadata
+from moneybin.extractors.pdf.metadata import (
+    SignConvention,
+    StatementMetadata,
+    capture_metadata,
+)
 
 # ---------------------------------------------------------------------------
 # Fixture text blocks
@@ -364,3 +368,255 @@ def test_capture_metadata_parses_iso_period_date() -> None:
     meta = capture_metadata("Cycle 2024-12-23 - 2025-01-22", anchors=custom)
     assert meta.period_start == date(2024, 12, 23)
     assert meta.period_end == date(2025, 1, 22)
+
+
+# ---------------------------------------------------------------------------
+# Printed balance signs
+# ---------------------------------------------------------------------------
+
+
+def _opening(
+    printed: str,
+    sign_convention: SignConvention | None = None,
+    pattern: str | None = None,
+) -> Decimal | None:
+    """Capture the opening balance printed after a ``Beginning Balance:`` label."""
+    return capture_metadata(
+        f"Beginning Balance: {printed}\n",
+        anchors={"opening_balance": [pattern]} if pattern else None,
+        sign_convention=sign_convention,
+    ).opening_balance
+
+
+@pytest.mark.parametrize(
+    "printed",
+    [
+        "-$25.00",
+        "$-25.00",
+        "$ -25.00",
+        "-25.00",
+        "\u2212$25.00",
+        "\u2013$25.00",
+        "$\u221225.00",
+        "25.00-",
+        "$25.00-",
+        "25.00\u2212",
+        "($25.00)",
+        "$(25.00)",
+        "$ (25.00)",
+        "( 25.00 )",
+        "-$25.00 Ending Balance: $30.00",
+        "($25.00)  Ending Balance: $30.00",
+        "\n-$25.00",
+    ],
+)
+def test_minus_and_parentheses_are_negative(printed: str) -> None:
+    assert _opening(printed) == Decimal("-25.00")
+
+
+def test_closing_balance_keeps_its_sign() -> None:
+    meta = capture_metadata("Ending Balance: ($1,234.56)\n")
+    assert meta.closing_balance == Decimal("-1234.56")
+
+
+@pytest.mark.parametrize(
+    ("sign_convention", "credit", "debit"),
+    [
+        ("negative_is_income", Decimal("-25.00"), Decimal("25.00")),
+        ("negative_is_expense", Decimal("25.00"), Decimal("-25.00")),
+        ("split_debit_credit", Decimal("25.00"), Decimal("-25.00")),
+        (None, None, None),
+    ],
+)
+@pytest.mark.parametrize(
+    "template", ["$25.00 {}", "25.00{}", "$25.00 {}  Total", "{} $25.00"]
+)
+def test_credit_and_debit_markers_follow_the_sign_convention(
+    template: str,
+    sign_convention: SignConvention | None,
+    credit: Decimal | None,
+    debit: Decimal | None,
+) -> None:
+    assert _opening(template.format("CR"), sign_convention) == credit
+    assert _opening(template.format("DR"), sign_convention) == debit
+
+
+@pytest.mark.parametrize(
+    "printed",
+    [
+        # Two markers.
+        "-25.00 CR",
+        "(25.00) DR",
+        "(25.00 CR)",
+        "(-25.00)",
+        "-25.00-",
+        "--25.00",
+        "25.00 CR DR",
+        "25.00 CR/DR",
+        # Unbalanced parentheses.
+        "(25.00",
+        "25.00)",
+        # Unrecognised markers.
+        "25.00OD",
+        "25.00 OD",
+        "25.00DB",
+        "25.00 DB",
+        "OD 25.00",
+        "+25.00",
+        "<25.00>",
+        "25.00 Credit",
+        "25.00 Overdrawn  Ending Balance: 30.00",
+        # A dash that could as easily be a separator.
+        "- $25.00",
+        "$25.00 -",
+        "25.00-30.00",
+        # The amount continues past the match.
+        "25.005",
+    ],
+)
+def test_undeterminable_sign_captures_no_balance(printed: str) -> None:
+    assert _opening(printed, "negative_is_expense") is None
+
+
+def test_dash_joined_to_the_label_is_not_read_as_a_minus() -> None:
+    assert capture_metadata("Beginning Balance-$25.00\n").opening_balance is None
+
+
+@pytest.mark.parametrize(
+    "printed",
+    [
+        "$25.00",
+        "$ 25.00",
+        "25.00 USD",
+        "25.00.",
+        "$25.00 Ending Balance: $30.00",
+        "$25.00 Credit Limit: $5,000.00",
+        "$25.00  -$10.00",
+        "$25.00  ($10.00)",
+        "$25.00 $30.00",
+    ],
+)
+def test_neighbouring_text_does_not_suppress_a_plain_balance(printed: str) -> None:
+    assert _opening(printed) == Decimal("25.00")
+
+
+@pytest.mark.parametrize(
+    "printed", ["-25.00 CR", "OD 25.00", "- $25.00", "<25.00", "$25.00 CR"]
+)
+def test_unreadable_balance_is_not_replaced_by_a_later_pattern(printed: str) -> None:
+    text = f"Beginning Balance: {printed}\nPrevious Balance: $99.00\n"
+    assert capture_metadata(text).opening_balance is None
+
+
+def test_signed_balance_is_not_replaced_by_a_later_plain_one() -> None:
+    text = (
+        "Beginning Balance: -$25.00\n"
+        "Beginning Balance: $99.00\n"
+        "Previous Balance: $98.00\n"
+    )
+    assert capture_metadata(text).opening_balance == Decimal("-25.00")
+
+
+def test_pattern_that_does_not_match_still_falls_through() -> None:
+    text = "Beginning Balance: see page 2\nPrevious Balance: -$99.00\n"
+    assert capture_metadata(text).opening_balance == Decimal("-99.00")
+
+
+_DIGITS_ONLY = r"Beginning Balance:\s*\$?([\d,]+\.\d{2})"
+
+
+@pytest.mark.parametrize(
+    ("printed", "pattern", "expected"),
+    [
+        # The pattern consumes the sign outside its digits-only group.
+        ("-$25.00", r"Balance: -?\$?([\d,]+\.\d{2})", Decimal("-25.00")),
+        ("($25.00)", r"Balance: \(?\$([\d,]+\.\d{2})\)?", Decimal("-25.00")),
+        ("25.00-", _DIGITS_ONLY, Decimal("-25.00")),
+        ("$25.00 CR", _DIGITS_ONLY, Decimal("25.00")),
+        ("$25.00 DR", _DIGITS_ONLY, Decimal("-25.00")),
+        ("-USD 25.00", r"Balance: -?USD ([\d.]+)", Decimal("-25.00")),
+        # The currency symbol is required, and the sign sits on either side.
+        ("$-25.00", r"Balance:\s*\$([\d.]+)", Decimal("-25.00")),
+        # The sign is inside the group.
+        ("-$25.00", r"Balance: (-?\$?[\d.]+)", Decimal("-25.00")),
+        ("($25.00)", r"Balance: (\S+)", Decimal("-25.00")),
+        ("$25.00 DR", r"Balance: (.+)", Decimal("-25.00")),
+        # The group stops short of the printed amount, hiding its sign.
+        ("25.00-", r"Balance: ([\d,]+)", None),
+        ("1,234.56-", r"Balance: .*?(\d{3}\.\d{2})", None),
+        ("25.00 30.00", r"Balance: (.+)", None),
+    ],
+)
+def test_custom_anchor_never_loses_a_sign(
+    printed: str, pattern: str, expected: Decimal | None
+) -> None:
+    assert _opening(printed, "negative_is_expense", pattern) == expected
+
+
+@pytest.mark.parametrize("mark", ["†", "‡", "§", "¹"])
+def test_a_footnote_mark_does_not_hide_the_balance(mark: str) -> None:
+    md = capture_metadata(f"Ending Balance: $25.00{mark}")
+
+    assert md.closing_balance == Decimal("25.00")
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        " Cr Limit $5,000.00",
+        " CR LIMIT $5,000.00",
+        " CR Line $5,000.00",
+        " Cr. Limit $5,000.00",
+        "*",
+        "**",
+        "^",
+        "#",
+        "®",
+        "™",
+        "[1]",
+        "(1)",
+        "(a)",
+        "(as of 01/31/24)",
+        " +",
+    ],
+)
+def test_text_that_is_not_a_sign_leaves_the_balance_positive(tail: str) -> None:
+    md = capture_metadata(
+        f"New Balance: $25.00{tail}", sign_convention="negative_is_income"
+    )
+
+    assert md.closing_balance == Decimal("25.00")
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        " (Cr.)",
+        " [CR]",
+        " *CR",
+        " Credit Balance",
+        " CREDIT BALANCE",
+        " (credit balance)",
+    ],
+)
+def test_a_wrapped_or_worded_credit_marker_is_not_read_as_positive(tail: str) -> None:
+    md = capture_metadata(
+        f"New Balance: $25.00{tail}", sign_convention="negative_is_income"
+    )
+
+    assert md.closing_balance is None
+
+
+@pytest.mark.parametrize(
+    "lead", ["Your New Balance - $1,200.00 is due", "New Balance-$0.00"]
+)
+def test_a_dashed_mention_does_not_displace_the_balance_line(lead: str) -> None:
+    md = capture_metadata(f"{lead}\nNew Balance $1,200.00")
+
+    assert md.closing_balance == Decimal("1200.00")
+
+
+def test_a_parenthesised_aside_does_not_override_the_balance_line() -> None:
+    md = capture_metadata("Ending Balance (30.00) fee waived\nEnding Balance: $900.00")
+
+    assert md.closing_balance is None

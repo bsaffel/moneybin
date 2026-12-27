@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from typer.testing import CliRunner
 
+from moneybin.cli.commands.review_answers import Answer, SavedAnswer, SavedItem
 from moneybin.cli.main import app
 from moneybin.cli.utils import get_terminal_policy
 from moneybin.services.review_queues import REVIEW_QUEUES
@@ -28,7 +29,7 @@ def no_unavailable_matches() -> Generator[None, None, None]:
 
 @pytest.mark.parametrize("args", [["--output", "json"], [], ["--limit", "0"]])
 def test_interactive_rejects_invalid_mode_before_database(args: list[str]) -> None:
-    with patch("moneybin.cli.commands.transactions.review.get_database") as database:
+    with patch("moneybin.cli.commands.review.get_database") as database:
         result = runner.invoke(app, ["review", "--interactive", *args])
     assert result.exit_code == 2
     database.assert_not_called()
@@ -145,6 +146,17 @@ def test_failed_account_refresh_reports_saved_then_exits(
         (),
         candidates=(ReviewCandidate("decision", "target", "Candidate"),),
     )
+    rematch = RefreshResult(
+        applied=False,
+        duration_seconds=None,
+        error=None if planner_blocked else "rebuild failed",
+        requested_steps=("investment_match", "transform"),
+        stages=(
+            (StageOutcome("investment_match", ran=True, error="planner failed"),)
+            if planner_blocked
+            else ()
+        ),
+    )
     policy = replace(get_terminal_policy(), interactive=True)
     with (
         patch(
@@ -155,22 +167,17 @@ def test_failed_account_refresh_reports_saved_then_exits(
             side_effect=["accept", "decision"],
         ),
         patch("moneybin.cli.commands.interactive_review.get_database"),
-        patch("moneybin.cli.commands.accounts.links.confirm_merge"),
-        patch("moneybin.cli.commands.accounts.links.merge_drift_check"),
-        patch("moneybin.cli.commands.accounts.links.report_rematch", return_value=[]),
-        patch("moneybin.services.account_links_service.AccountLinksService") as service,
-    ):
-        service.return_value.set.return_value = RefreshResult(
-            applied=False,
-            duration_seconds=None,
-            error=None if planner_blocked else "rebuild failed",
-            requested_steps=("investment_match", "transform"),
-            stages=(
-                (StageOutcome("investment_match", ran=True, error="planner failed"),)
-                if planner_blocked
-                else ()
+        patch("moneybin.cli.commands.interactive_review.confirm_account_merge"),
+        patch(
+            "moneybin.cli.commands.interactive_review._report_rematch", return_value=[]
+        ),
+        patch(
+            "moneybin.cli.commands.interactive_review.save_answer",
+            return_value=SavedAnswer(
+                (SavedItem("decision", "accepted"),), rematch=rematch
             ),
-        )
+        ),
+    ):
         with pytest.raises(typer.Exit) as stopped:
             run_review("account-links", 1, policy)
     assert stopped.value.exit_code == 1
@@ -179,16 +186,8 @@ def test_failed_account_refresh_reports_saved_then_exits(
     assert re.search(r"Decisions saved:?\s+1\b", out)
 
 
-@pytest.mark.parametrize(
-    "queue,target,method",
-    [
-        ("merchant-links", "merchant", "set"),
-        ("security-links", "security", "accept"),
-    ],
-)
-def test_explicit_identity_targets_reach_domain_service(
-    queue: str, target: str, method: str
-) -> None:
+@pytest.mark.parametrize("queue", ["merchant-links", "security-links"])
+def test_the_chosen_link_target_is_what_gets_saved(queue: str) -> None:
     from moneybin.cli.commands.interactive_review import (
         ReviewCandidate,
         ReviewItem,
@@ -199,12 +198,7 @@ def test_explicit_identity_targets_reach_domain_service(
         queue,
         "group",
         (),
-        candidates=(ReviewCandidate("decision", target, "Candidate"),),
-    )
-    module = (
-        "merchant_links_service.MerchantLinksService"
-        if queue == "merchant-links"
-        else "security_links_service.SecurityLinksService"
+        candidates=(ReviewCandidate("decision", "target", "Candidate"),),
     )
     with (
         patch(
@@ -215,15 +209,25 @@ def test_explicit_identity_targets_reach_domain_service(
             return_value="decision",
         ) as choose,
         patch("moneybin.cli.commands.interactive_review.get_database"),
-        patch(f"moneybin.services.{module}") as service,
+        patch(
+            "moneybin.cli.commands.interactive_review.save_answer",
+            return_value=SavedAnswer((SavedItem("decision", "accepted"),)),
+        ) as save,
     ):
         assert apply_decision(
             item, "accept", replace(get_terminal_policy(), interactive=True)
         )
     assert choose.call_args.kwargs["choices"][0].value == "decision"
-    called = getattr(service.return_value, method).call_args
-    assert called.args == ("decision",)
-    assert target in called.kwargs.values()
+    assert save.call_args.args[1:] == (
+        queue,
+        ["decision"],
+        Answer("accept", into="target"),
+    )
+
+
+def _applied(status: str) -> MagicMock:
+    """What the review service returns for one decided item."""
+    return MagicMock(items=[MagicMock(status=status)], transfers_retired=0)
 
 
 def test_categorization_uses_versioned_id_and_explicit_category() -> None:
@@ -250,6 +254,7 @@ def test_categorization_uses_versioned_id_and_explicit_category() -> None:
         categories.return_value.queries.get_active_categories.return_value = [
             {"category_id": "cat-id", "category": "Food", "subcategory": "Dining"}
         ]
+        decisions.return_value.apply_ordinary.return_value = _applied("accepted")
         assert apply_decision(
             item, "accept", replace(get_terminal_policy(), interactive=True)
         )
@@ -272,12 +277,11 @@ def test_match_counts_committed_outcome(committed: str, saved: bool) -> None:
             "moneybin.cli.commands.interactive_review.load_items", return_value=[item]
         ),
         patch("moneybin.cli.commands.interactive_review.get_database"),
-        patch("moneybin.cli.utils.warn_transfers_retired"),
-        patch("moneybin.services.matching_service.MatchingService") as service,
+        patch(
+            "moneybin.services.review_decisions_service.ReviewDecisionsService"
+        ) as decisions,
     ):
-        service.return_value.set_status.return_value = MagicMock(
-            match_status=committed, transfers_retired=0
-        )
+        decisions.return_value.apply_ordinary.return_value = _applied(committed)
         if saved:
             assert apply_decision(
                 item, "accept", replace(get_terminal_policy(), interactive=True)
@@ -316,7 +320,7 @@ def test_account_decline_never_opens_writable_database() -> None:
             return_value="decision",
         ),
         patch(
-            "moneybin.cli.commands.accounts.links.confirm_merge",
+            "moneybin.cli.commands.interactive_review.confirm_account_merge",
             side_effect=typer.Abort(),
         ),
         patch("moneybin.cli.commands.interactive_review.get_database") as database,
@@ -354,8 +358,9 @@ def test_identity_group_chooses_one_of_all_candidates() -> None:
         ) as choose,
         patch("moneybin.cli.commands.interactive_review.get_database"),
         patch(
-            "moneybin.services.merchant_links_service.MerchantLinksService"
-        ) as service,
+            "moneybin.cli.commands.interactive_review.save_answer",
+            return_value=SavedAnswer((SavedItem("decision-b", "accepted"),)),
+        ) as save,
     ):
         assert apply_decision(
             item, "accept", replace(get_terminal_policy(), interactive=True)
@@ -364,8 +369,11 @@ def test_identity_group_chooses_one_of_all_candidates() -> None:
         "decision-a",
         "decision-b",
     ]
-    service.return_value.set.assert_called_once_with(
-        "decision-b", target_merchant_id="merchant-b", decided_by="user"
+    save.assert_called_once()
+    assert save.call_args.args[1:] == (
+        "merchant-links",
+        ["decision-b"],
+        Answer("accept", into="merchant-b"),
     )
 
 
@@ -382,7 +390,9 @@ def test_fx_refresh_failure_keeps_committed_match_receipt(
     policy = replace(get_terminal_policy(), interactive=True)
     with (
         patch(
-            "moneybin.cli.commands.interactive_review.load_items", return_value=[item]
+            "moneybin.cli.commands.interactive_review.load_items",
+            # The committed decision has left the queue by the last read.
+            side_effect=[[item], [item], [item], []],
         ),
         patch(
             "moneybin.cli.commands.interactive_review.choose_required",
@@ -390,16 +400,16 @@ def test_fx_refresh_failure_keeps_committed_match_receipt(
         ),
         patch("moneybin.cli.commands.interactive_review.get_database"),
         patch(
-            "moneybin.matching.persistence.get_match_decision",
-            return_value={"match_status": "accepted"},
+            "moneybin.cli.commands.interactive_review.save_answer",
+            side_effect=UserError(
+                "Match committed; FX rebuild failed",
+                code=error_codes.REFRESH_MODEL_FAILED,
+                hint="Run moneybin refresh",
+            ),
         ),
         patch("moneybin.services.matching_service.MatchingService") as service,
     ):
-        service.return_value.set_status.side_effect = UserError(
-            "Match committed; FX rebuild failed",
-            code=error_codes.REFRESH_MODEL_FAILED,
-            hint="Run moneybin refresh",
-        )
+        service.return_value.count_unavailable.return_value = 0
         with pytest.raises(typer.Exit) as stopped:
             run_review("matches", 1, policy)
     assert stopped.value.exit_code == 1
@@ -424,6 +434,7 @@ def test_categorization_reject_omits_result_fields() -> None:
             "moneybin.services.review_decisions_service.ReviewDecisionsService"
         ) as decisions,
     ):
+        decisions.return_value.apply_ordinary.return_value = _applied("rejected")
         assert apply_decision(
             item, "reject", replace(get_terminal_policy(), interactive=True)
         )
@@ -488,6 +499,10 @@ def test_categorization_loader_projects_attempt_without_persisting() -> None:
             {
                 "transaction_id": "transaction",
                 "decision_id": "cat_attempt",
+                "txn_date": "2026-10-01",
+                "account_name": "Synthetic account",
+                "source_type": "manual",
+                "pending_transfer_match": False,
                 "description": "Synthetic purchase",
                 "amount": "-1.00",
                 "currency_code": "USD",
@@ -575,13 +590,13 @@ def test_rejected_newest_does_not_hide_older_pending_next_session(db: object) ->
     ):
         first = load_items("categorize", 1)
         assert len(first) == 1
-        assert dict(first[0].evidence)["transaction id"] == "a"
+        assert dict(first[0].evidence)["Transaction"] == "a"
         assert apply_decision(
             first[0], "reject", replace(get_terminal_policy(), interactive=True)
         )
         next_session = load_items("categorize", 1)
     assert len(next_session) == 1
-    assert dict(next_session[0].evidence)["transaction id"] == "b"
+    assert dict(next_session[0].evidence)["Transaction"] == "b"
 
 
 def test_match_load_and_render_show_both_actual_source_observations(
@@ -666,10 +681,11 @@ def test_unavailable_match_observations_never_authorize_writes(
     missing_at: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from moneybin.cli.commands.interactive_review import run_review
-    from moneybin.services.matching_service import MatchDecisionOutcome
 
     row = {
         "match_id": "pending",
+        "match_type": "dedup",
+        "confidence_score": None,
         "account_id": "account",
         "source_type_a": "manual",
         "source_type_b": "csv",
@@ -677,6 +693,8 @@ def test_unavailable_match_observations_never_authorize_writes(
         "source_transaction_id_b": "b",
     }
     observation = {
+        "transaction_date": "2026-10-01",
+        "account_name": "Synthetic account",
         "amount": "-1.00",
         "currency_code": "USD",
         "description": "Synthetic observation",
@@ -685,18 +703,16 @@ def test_unavailable_match_observations_never_authorize_writes(
     missing = {**row, "transaction_a": observation, "transaction_b": None}
     reads = {"initial": 0, "after_display": 1, "before_write": 2}[missing_at]
     with (
-        patch("moneybin.cli.commands.interactive_review.get_database") as database,
+        patch("moneybin.cli.commands.interactive_review.get_database"),
         patch("moneybin.services.matching_service.MatchingService") as service,
         patch(
             "moneybin.cli.commands.interactive_review.choose_required",
             return_value="accept",
         ),
+        patch("moneybin.cli.commands.interactive_review.save_answer") as save,
     ):
         service.return_value.get_pending.side_effect = chain(
             [[present]] * reads, repeat([missing])
-        )
-        service.return_value.set_status.return_value = MatchDecisionOutcome(
-            "accepted", 0
         )
         run_review("matches", 1, replace(get_terminal_policy(), interactive=True))
     output = capsys.readouterr().out
@@ -705,8 +721,7 @@ def test_unavailable_match_observations_never_authorize_writes(
         rf"Items shown:?\s+{0 if missing_at == 'initial' else 1}\b", output
     )
     assert re.search(r"Decisions saved:?\s+0\b", output)
-    service.return_value.set_status.assert_not_called()
-    assert all(call.kwargs.get("read_only") is True for call in database.call_args_list)
+    save.assert_not_called()
 
 
 def test_stale_decision_diagnostic_goes_to_stderr(
@@ -740,15 +755,16 @@ def test_target_change_diagnostic_goes_to_stderr(
     item = ReviewItem("matches", "match", ())
     with (
         patch("moneybin.cli.commands.interactive_review.load_items", return_value=[]),
-        patch("moneybin.cli.commands.interactive_review.get_database") as database,
+        patch("moneybin.cli.commands.interactive_review.get_database"),
+        patch("moneybin.cli.commands.interactive_review.save_answer") as save,
     ):
         assert not apply_decision(
             item, "accept", replace(get_terminal_policy(), interactive=True)
         )
     captured = capsys.readouterr()
-    assert "Decision changed while choosing" in captured.err
-    assert "Decision changed while choosing" not in captured.out
-    database.assert_not_called()
+    assert "Decision changed before writing" in captured.err
+    assert "Decision changed while writing" not in captured.out
+    save.assert_not_called()
 
 
 @pytest.mark.parametrize(

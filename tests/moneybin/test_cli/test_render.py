@@ -1739,7 +1739,7 @@ def test_a_warned_note_never_wraps_mid_token_or_leaves_trailing_whitespace(
     monkeypatch.setattr("moneybin.cli.render.color_enabled", _always_colored)
     monkeypatch.setenv("COLUMNS", "40")
     long_message = (
-        "› moneybin transactions matches pending --profile "
+        "› moneybin transactions matches run --profile "
         "very-long-single-token-profile-name-that-exceeds-a-narrow-terminal-width"
     )
 

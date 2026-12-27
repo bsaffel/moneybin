@@ -11,7 +11,7 @@ from collections.abc import Callable, Collection
 from contextlib import AbstractContextManager
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import MagicMock
 
 import duckdb
@@ -21,7 +21,27 @@ from sqlglot import exp
 
 from moneybin import migrations
 from moneybin.database import SQLMESH_ROOT, Database
+from moneybin.protocol.write_contracts import MatchDecisionRequest
+from moneybin.services.review_decisions_service import ReviewDecisionsService
 from moneybin.tables import TableRef
+
+
+def decide_match(
+    db: Database,
+    match_id: str,
+    status: Literal["accepted", "rejected"],
+    *,
+    actor: str = "test",
+) -> tuple[str, int | None]:
+    """Decide one match as the review commands do; its status and transfers retired."""
+    outcome = ReviewDecisionsService(db, actor=actor).apply_ordinary([
+        MatchDecisionRequest(
+            kind="match",
+            decision_id=match_id,
+            decision="accept" if status == "accepted" else "reject",
+        )
+    ])
+    return outcome.items[0].status, outcome.transfers_retired
 
 
 def mock_database() -> MagicMock:

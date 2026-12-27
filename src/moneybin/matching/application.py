@@ -78,14 +78,6 @@ class MatchApplicationEffects:
         return (self.reconciliation_reversals or 0) - self.immediate_reversals
 
     @property
-    def accepted_count(self) -> int:
-        """Changed requests that remained accepted after reconciliation."""
-        return sum(
-            change.changed and change.effective_status == "accepted"
-            for change in self.changes
-        )
-
-    @property
     def effective_statuses(self) -> dict[str, str]:
         """Effective statuses keyed by the ids requested in this application."""
         return {change.match_id: change.effective_status for change in self.changes}
@@ -137,14 +129,11 @@ class MatchDecisionApplication:
         self._decided_by = decided_by
         self._requested: list[tuple[str, SettableMatchStatus, str, bool]] = []
         self._seen: set[str] = set()
-        self._bulk_called = False
         self._closed = False
 
     def set_status(self, match_id: str, *, status: SettableMatchStatus) -> None:
         """Request one idempotent or pending-to-terminal status change."""
         self._ensure_open()
-        if self._bulk_called:
-            raise ValueError("cannot mix bulk and explicit match decision requests")
         if match_id in self._seen:
             raise ValueError(f"match decision {match_id!r} appears more than once")
         row = get_match_decision(self._db, match_id)
@@ -166,22 +155,6 @@ class MatchDecisionApplication:
             changed = True
         self._seen.add(match_id)
         self._requested.append((match_id, status, prior, changed))
-
-    def accept_ids(self, match_ids: tuple[str, ...]) -> None:
-        """Request acceptance of the already-validated ids in their preview order."""
-        self._ensure_open()
-        if self._requested:
-            raise ValueError("cannot accept ids after explicit match decision requests")
-        self._bulk_called = True
-        accepted_ids = self._decisions.accept_ids(
-            match_ids,
-            decided_by=self._decided_by,
-            actor=self._actor,
-            in_outer_txn=True,
-        )
-        for match_id in accepted_ids:
-            self._seen.add(match_id)
-            self._requested.append((match_id, "accepted", "pending", True))
 
     def finalize(self) -> MatchApplicationEffects:
         """Run reconciliation and alias forwarding; return transaction-local facts."""

@@ -120,7 +120,7 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
         steps: list[str] = []
         for filename, count in asking[:_PENDING_FILES_EXPLAINED]:
             pending = sync_result.stops[filename]
-            if waiting := files_waiting_sentence(count):
+            if waiting := files_waiting_sentence(count, in_inbox=True):
                 steps.append(f"{filename}: {waiting}")
             steps += [
                 f"{filename}: {step.line()}"

@@ -235,7 +235,7 @@ to review, and so does `CARD SHELL` inside `CARD SHELLY'S CAFE`, where the only
 whole word shared is boilerplate:
 
 - `>= high_confidence_threshold` (default `0.95`) **and descriptions agree** → auto-accept, written to `app.match_decisions` with `match_status = 'accepted'`.
-- Anything else, cross-source → the review queue (`moneybin transactions matches pending` lists them; `moneybin review --type matches --status` reports the count). No cross-source candidate is discarded for scoring low.
+- Anything else, cross-source → the review queue (`moneybin review list --type matches` lists them). No cross-source candidate is discarded for scoring low.
 - Anything else, within one source → not merged; both rows stay in the ledger, since that tier has no review queue.
 
 `review_threshold` (default `0.70`) no longer admits or discards a duplicate
@@ -243,27 +243,27 @@ candidate. It bounds the scoring weights and is validated against
 `high_confidence_threshold`; tuning it will not move a pair between auto-merge
 and review. Transfer detection uses `transfer_review_threshold` instead.
 
-`transactions matches pending` lists the queue with both transactions of each match, one above the other, so the dates, accounts, amounts and descriptions can be compared directly:
+`review list --type matches` lists the queue with both transactions of each match, one above the other, so the dates, accounts, amounts and descriptions can be compared directly:
 
 ```console
-$ uv run moneybin transactions matches pending
-Pending matches
-Scope: Showing 50 of 108 pending matches
-┏━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃ match id     ┃ type     ┃ score ┃ source ┃ date       ┃ account                ┃        amount ┃ description               ┃
-┡━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
-│ 03b448af2913 │ transfer │  0.92 │ ofx    │ 2023-05-20 │ Chase Bank Checking    │   −659.55 USD │ ONLINE PAYMENT CITI       │
-│              │          │       │ csv    │ 2023-05-20 │ Citi Credit Card       │   +659.55 USD │ ONLINE PAYMENT CITI       │
-│ 042f5985c2c4 │ transfer │  0.92 │ ofx    │ 2024-11-22 │ Chase Bank Checking    │   −453.10 USD │ ONLINE PAYMENT CHASE CARD │
-│              │          │       │ csv    │ 2024-11-22 │ Chase Bank Credit Card │   +453.10 USD │ ONLINE PAYMENT CHASE CARD │
-│ 0628cc25b752 │ transfer │  0.92 │ ofx    │ 2023-11-05 │ Chase Bank Checking    │   −500.00 USD │ TRANSFER TO SAVINGS       │
-│              │          │       │ ofx    │ 2023-11-05 │ Ally Bank Savings      │   +500.00 USD │ TRANSFER TO SAVINGS       │
-└──────────────┴──────────┴───────┴────────┴────────────┴────────────────────────┴───────────────┴───────────────────────────┘
-More pending matches remain; raise --limit to review them.
-Use 'moneybin transactions matches set <match-id> --status accepted|rejected' to decide a match.
+$ uv run moneybin review list --type matches --limit 3
+matches: waiting
+Items: 3 of 36
+┏━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ id           ┃ type     ┃ score ┃ source ┃ date       ┃ account                 ┃      amount ┃ description                ┃
+┡━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ 0362eabcb306 │ transfer │  0.92 │ ofx    │ 2023-09-20 │ Chase Bank Checking     │ −537.53 USD │ ONLINE PAYMENT CAPITAL ONE │
+│              │          │       │ csv    │ 2023-09-20 │ Capital One Credit Card │ +537.53 USD │ ONLINE PAYMENT CAPITAL ONE │
+│ 055c732fbd91 │ transfer │  0.92 │ ofx    │ 2023-04-20 │ Chase Bank Checking     │ −353.85 USD │ ONLINE PAYMENT CAPITAL ONE │
+│              │          │       │ csv    │ 2023-04-20 │ Capital One Credit Card │ +353.85 USD │ ONLINE PAYMENT CAPITAL ONE │
+│ 07dcaa569876 │ transfer │  0.92 │ ofx    │ 2024-04-20 │ Chase Bank Checking     │ −631.08 USD │ ONLINE PAYMENT CAPITAL ONE │
+│              │          │       │ csv    │ 2024-04-20 │ Capital One Credit Card │ +631.08 USD │ ONLINE PAYMENT CAPITAL ONE │
+└──────────────┴──────────┴───────┴────────┴────────────┴─────────────────────────┴─────────────┴────────────────────────────┘
+More: moneybin review list --type matches --limit 3 --cursor <token>
+Next: moneybin review decide --type matches <id> accept | reject
 ```
 
-`--limit` defaults to 50, so this run reads the first 50 of 108 pending matches on this profile, and the `Scope:` line says so. The table above is cut to its first three matches. On a narrow terminal `source`, then `score`, then `type` are left out, and a line under the table says so. When one transaction has several possible copies, those matches are kept together under a `Possible copies of one transaction` row that says how many there are. `--output json` carries the same details for each side. Raise `--limit` to read the rest of the queue. A pending match is left out while either of its transactions is not loaded, for example after `import revert`; it returns when you import the file again.
+`--limit` defaults to 50. This run asks for the first 3 of 36 pending matches on the demo profile, and the `Items:` line says so. The cursor token is shortened here. On a narrow terminal `source`, then `score`, then `type` are left out, and a line under the table says so. When one transaction has several possible copies, those matches are kept together under a `Possible copies of one transaction` row that says how many there are. `--output json` carries the same details for each side. Raise `--limit`, or run the `More:` command, to read the rest of the queue. A pending match is left out while either of its transactions is not loaded, for example after `import revert`; it returns when you import the file again.
 
 Notably **not** part of the comparison: payee fuzzy match (description similarity does the work), merchant ID, category, or any field that the matcher itself is supposed to harmonize downstream. Dedup is identity, not normalization.
 
@@ -430,7 +430,7 @@ Every MCP response is classified and its critical fields are masked. An AI app c
 Symptom-to-fix, in rough order of how often they come up.
 
 - **A new transaction is in `raw.*` but not `core.*`.** Run `moneybin refresh`. The import probably ran with `--no-refresh`.
-- **A row appears twice in `core.fct_transactions`.** Two sources contributed without being matched. Run `moneybin transactions matches pending` to list the candidates, then accept them with `moneybin review --type matches --confirm <match_id>` (or `--confirm-all`) and `refresh`. The bare `moneybin review --type matches` reports the count; `moneybin review --interactive --type matches` walks the pending matches in a terminal, showing source evidence before each decision.
+- **A row appears twice in `core.fct_transactions`.** Two sources contributed without being matched. Run `moneybin review list --type matches` to list the candidates, then accept them with `moneybin review decide <id> accept --type matches` (or `--all accept`) and `refresh`. `moneybin review --interactive --type matches` walks the pending matches in a terminal, showing source evidence before each decision.
 - **A row is missing entirely after a successful import.** Check `moneybin import status` for the batch counts, then `moneybin import history --import-id <id>` for per-file detail. If the row is in `raw.*` but not flowing through, run `moneybin refresh` and watch for SQLMesh errors.
 - **Numbers don't reconcile against your statement.** Run `moneybin system doctor` for integrity checks. Look at `meta.fct_transaction_provenance` to see which sources contributed to a given `transaction_id`. Balance assertions in `app.balance_assertions` let you pin known-good checkpoints.
 - **Numbers look out of date after an update.** The first command, or the first start of an AI app's MCP server, applies pending migrations and rebuilds the calculated tables if their definitions changed (both skipped under `no_auto_upgrade`). If a migration failed, `moneybin db migrate status` names it and `moneybin db migrate apply` tries it again. To rebuild by hand, run `moneybin refresh`.

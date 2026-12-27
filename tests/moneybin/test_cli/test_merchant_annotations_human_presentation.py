@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Generator
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 import pytest
 from typer.testing import CliRunner
@@ -27,11 +26,7 @@ def db(
 
 def test_merchant_lists_offer_a_pager_escape_without_initializing_runtime() -> None:
     """Every finite merchant read exposes the shared pager control."""
-    for command in (
-        ["merchants", "list", "--help"],
-        ["merchants", "links", "pending", "--help"],
-        ["merchants", "links", "history", "--help"],
-    ):
+    for command in (["merchants", "list", "--help"],):
         result = CliRunner().invoke(app, command)
         assert result.exit_code == 0, result.output
         assert "--no-pager" in result.stdout
@@ -150,24 +145,6 @@ def test_annotation_mutations_render_unpaged_receipts(
     assert "Note added" in result.stdout
 
 
-@patch("moneybin.cli.commands.merchants.links.get_database")
-@patch("moneybin.services.merchant_links_service.MerchantLinksService.set")
-def test_merchant_link_set_renders_a_receipt(
-    set_link: MagicMock, database: MagicMock
-) -> None:
-    """A decision write gives the human the target and the applied outcome."""
-    database.return_value.__enter__.return_value = MagicMock()
-
-    result = CliRunner().invoke(
-        app,
-        ["merchants", "links", "set", "decision-1", "--into", "merchant-1"],
-    )
-
-    assert result.exit_code == 0, result.output
-    assert "decision-1" in result.stdout
-    assert "merchant-1" in result.stdout
-
-
 def test_annotation_mutation_receipts_name_the_target_and_effect(
     runner: CliRunner, db: Database
 ) -> None:
@@ -197,26 +174,3 @@ def test_annotation_mutation_receipts_name_the_target_and_effect(
     removed_tags = runner.invoke(app, ["transactions", "tags", "remove", "T1", "food"])
     assert removed_tags.exit_code == 0, removed_tags.output
     assert "Tags removed" in removed_tags.stdout
-
-
-def test_empty_merchant_history_keeps_a_nonrepeating_next_action(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The empty history tells the user how to generate reviewable results."""
-    from moneybin.cli.commands.merchants import links
-
-    database = MagicMock()
-    database.return_value.__enter__.return_value = MagicMock()
-    monkeypatch.setattr(links, "get_database", database)
-    with patch(
-        "moneybin.services.merchant_links_service.MerchantLinksService.history",
-        return_value=[],
-    ):
-        normal = CliRunner().invoke(app, ["merchants", "links", "history"])
-        quiet = CliRunner().invoke(app, ["merchants", "links", "history", "--quiet"])
-
-    assert normal.exit_code == quiet.exit_code == 0
-    assert "No merchant-link decisions found" in normal.stdout
-    assert normal.stdout.count("merchants links run") == 1
-    assert "No merchant-link decisions found" in quiet.stdout
-    assert "merchants links run" not in quiet.stdout

@@ -53,6 +53,7 @@ from moneybin.extractors.pdf.auto_derive import (
     credit_card_markers,
     derivation_failure_reason,
     derive_recipe,
+    locate_underivable_rows,
     recipe_polarity_fits,
 )
 from moneybin.extractors.pdf.column_names import (
@@ -562,6 +563,12 @@ def route_pdf_import(doc: PdfDocument, db: Database) -> RouteDecision:
             # so the three outcomes stay apart — not a statement, a locale the
             # executor can't replay (the bridge provably can't help), or a
             # statement the deterministic rung couldn't crack (bridge).
+            reason = derivation_failure_reason(doc)
+            unplaced, rows_read = (
+                locate_underivable_rows(doc, _EMPTY_METADATA)
+                if reason == "transaction_table_underivable"
+                else ((), 0)
+            )
             return RouteDecision(
                 outcome="seed",
                 recipe=None,
@@ -574,7 +581,9 @@ def route_pdf_import(doc: PdfDocument, db: Database) -> RouteDecision:
                     closing_balance=None,
                 ),
                 confidence=0.0,
-                reason=derivation_failure_reason(doc),
+                reason=reason,
+                unplaced=unplaced,
+                rows_read=rows_read,
                 # matched_format_name stays None: early return before saved_format lookup
                 fp=fp,
                 card_markers=credit_card_markers(doc),
@@ -1070,7 +1079,9 @@ def _run_recipe_pipeline(
     anchors_dict: dict[str, list[str]] | None = None
     if use_recipe_anchors:
         anchors_dict = _replay_metadata_anchors(recipe, recipe_origin)
-    metadata = capture_metadata(document_text, anchors=anchors_dict)
+    metadata = capture_metadata(
+        document_text, anchors=anchors_dict, sign_convention=recipe.sign_convention
+    )
     if recipe_source == "bridge" or recipe_origin == "bridge":
         metadata = replace(metadata, account_id_complete=False)
 

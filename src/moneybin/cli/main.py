@@ -55,7 +55,7 @@ class _MoneyBinRoot(RootGroup):
         "categories": LazyCommand(f"{_COMMANDS}.categories", "app"),
         "fx": LazyCommand(f"{_COMMANDS}.fx", "app"),
         "merchants": LazyCommand(f"{_COMMANDS}.merchants", "app"),
-        "review": LazyCommand(f"{_COMMANDS}.review", "review_command"),
+        "review": LazyCommand(f"{_COMMANDS}.review", "app"),
         "export": LazyCommand(f"{_COMMANDS}.export", "export_app"),
         "gsheet": LazyCommand(f"{_COMMANDS}.gsheet", "app"),
         "import": LazyCommand(f"{_COMMANDS}.import_cmd", "app"),

@@ -57,8 +57,6 @@ from moneybin.temporal import format_utc
 # rather than repeating it.)
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
-
     from moneybin.services.investment_service import (
         GainsResult,
         HoldingsResult,
@@ -497,18 +495,9 @@ class SecurityLinkPendingGroup:
     candidates: list[SecurityLinkCandidateRow]
 
 
-@row_set("groups")
-@dataclass(frozen=True, slots=True)
-class SecurityLinksPendingPayload:
-    """Payload for ``investments securities links pending`` — pending queue grouped by provider ref."""
-
-    groups: list[SecurityLinkPendingGroup]
-    n_pending: Annotated[int, DataClass.AGGREGATE]
-
-
 @dataclass(frozen=True, slots=True)
 class SecurityLinkHistoryRow:
-    """One past security-link decision (``investments securities links history`` result)."""
+    """One past security-link decision."""
 
     decision_id: Annotated[str, DataClass.RECORD_ID]
     ref_kind: Annotated[str, DataClass.TXN_TYPE]
@@ -545,21 +534,6 @@ class SecurityLinkHistoryRow:
                 else None
             ),
             match_reason=r.get("match_reason"),
-        )
-
-
-@row_set("decisions")
-@dataclass(frozen=True, slots=True)
-class SecurityLinksHistoryPayload:
-    """Payload for ``investments securities links history`` — decision log, newest first."""
-
-    decisions: list[SecurityLinkHistoryRow]
-
-    @classmethod
-    def from_rows(cls, rows: Iterable[dict[str, Any]]) -> SecurityLinksHistoryPayload:
-        """Build the history payload from ``SecurityLinksService.history()`` rows."""
-        return cls(
-            decisions=[SecurityLinkHistoryRow.from_decision_row(r) for r in rows]
         )
 
 

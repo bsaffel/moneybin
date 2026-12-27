@@ -3,6 +3,7 @@
 from collections.abc import Generator
 from contextlib import nullcontext
 from dataclasses import replace
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -201,8 +202,14 @@ def test_term_saved_before_a_failed_sweep_counts_as_saved(
 ) -> None:
     item = _term(review_db)
     failure = UserError("sweep", code=error_codes.REFRESH_CATEGORIZE_FAILED)
+    save = CategorizationService.resolve_source_term
+
+    def save_then_fail(service: CategorizationService, **kwargs: Any) -> None:
+        save(service, **kwargs)
+        raise failure
+
     with (
-        patch.object(CategorizationService, "resolve_source_term", side_effect=failure),
+        patch.object(CategorizationService, "resolve_source_term", save_then_fail),
         pytest.raises(SavedDecisionError) as saved,
     ):
         apply_decision(item, "ignore", policy)
