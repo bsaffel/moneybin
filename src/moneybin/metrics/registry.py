@@ -262,19 +262,6 @@ IMPORT_KNOWN_FORMAT_REUSE_TOTAL = Counter(
     ("channel",),
 )
 
-IMPORT_REVALIDATION_FAILURE_TOTAL = Counter(
-    "moneybin_import_revalidation_failure_total",
-    "Known layout that failed the replay/validation guard and re-surfaced.",
-    ("channel",),
-)
-# Wired: ImportService._import_tabular refuses a saved layout that no longer
-# fits its file — the header position it implies lands on a transaction row —
-# and records it here. That is
-# the first replay check to land; column-presence and header-drift checks on
-# the matched_format path are still trusted without verification, so a rise
-# here means a saved format stopped reading its own file, not that every kind
-# of drift is caught.
-
 
 # ── SQLMesh transforms ───────────────────────────────────────────────────────
 
@@ -1359,7 +1346,6 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_import_self_accept": "Smart import confirmation",
     "moneybin_import_override": "Smart import confirmation",
     "moneybin_import_known_format_reuse": "Smart import confirmation",
-    "moneybin_import_revalidation_failure": "Smart import confirmation",
     # SQLMesh transforms
     "moneybin_sqlmesh_run_duration_seconds": "SQLMesh transforms",
     "moneybin_materialized_restate": "SQLMesh transforms",

@@ -500,7 +500,6 @@ class ImportPreviewPayload:
     skip_rows: Annotated[int, DataClass.AGGREGATE]
     has_header: Annotated[bool, DataClass.AGGREGATE]
     rows_in_file: Annotated[int, DataClass.AGGREGATE]
-    header_row_looks_like_data: Annotated[bool, DataClass.AGGREGATE]
     outcome: Annotated[str, DataClass.TXN_TYPE]
     row_count: Annotated[int, DataClass.AGGREGATE]
     row_kind: Annotated[str, DataClass.TXN_TYPE]
@@ -543,7 +542,6 @@ class ImportTabularPreviewCoarsePayload(_ResultOutcome):
     skip_rows: Annotated[int, DataClass.AGGREGATE]
     has_header: Annotated[bool, DataClass.AGGREGATE]
     rows_in_file: Annotated[int, DataClass.AGGREGATE]
-    header_row_looks_like_data: Annotated[bool, DataClass.AGGREGATE]
     header_position_ambiguous: Annotated[bool, DataClass.AGGREGATE] = False
     header_position_ambiguous_rows: Annotated[
         list[dict[str, str]], DataClass.DESCRIPTION

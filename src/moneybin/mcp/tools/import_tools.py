@@ -44,10 +44,10 @@ if TYPE_CHECKING:
         CreatedAccount,
         ImportResult,
         ImportRevertPlan,
+        ReviewedTabularPlan,
         SavedFormatDeletePlan,
     )
     from moneybin.services.inbox_service import FinishedImport
-    from moneybin.services.tabular_preparation import TabularPreviewPreparation
 
 from moneybin.adapters.imports_adapters import (
     pdf_format_row,
@@ -63,8 +63,6 @@ from moneybin.adapters.rematch_report import retired_transfers_action
 from moneybin.config import get_settings
 from moneybin.database import (
     Database,
-    DatabaseKeyError,
-    DatabaseNotInitializedError,
     get_database,
 )
 from moneybin.errors import RecoveryAction, UserError
@@ -1051,40 +1049,33 @@ def _import_preview_pdf(
 def _import_preview_tabular(
     path: Path,
     *,
-    source_bytes: bytes | None = None,
+    source_bytes: bytes,
     mapping: dict[str, str] | None = None,
     omit_fields: list[str] | None = None,
-    _prepared: TabularPreviewPreparation | None = None,
-) -> ResponseEnvelope[ImportPreviewPayload]:
-    """Render shared read-only preparation with the existing privacy envelope."""
-    from moneybin.services.import_service import ImportService, outcome_fields
-    from moneybin.services.tabular_preparation import prepare_tabular_preview
+) -> tuple[ResponseEnvelope[ImportPreviewPayload], ReviewedTabularPlan]:
+    """Preview the import and return the plan that confirming it replays."""
+    from moneybin.services.import_confirmation import disputed_row_fields
+    from moneybin.services.import_service import outcome_fields, preview_tabular_import
 
-    if source_bytes is None:
-        source_bytes = _read_tabular_preview_bytes(path)
-    plan, sample_values, disputed_rows, rows_read = (
-        _prepared
-        or prepare_tabular_preview(
-            path, source_bytes=source_bytes, mapping=mapping, omit_fields=omit_fields
+    try:
+        previewed = preview_tabular_import(
+            path,
+            ImportRequest(
+                overrides=mapping, omitted_fields=frozenset(omit_fields or ())
+            ),
+            source_bytes=source_bytes,
+            actor_kind="agent",  # as import_files runs it
         )
-    )
-    outcome: ImportOutcome = "needs_help"
-    importable = 0
-    if rows_read:
-        try:
-            with get_database(read_only=True) as db:
-                outcome, importable = ImportService(db).predict_tabular_outcome(
-                    path,
-                    ImportRequest(
-                        overrides=mapping,
-                        omitted_fields=frozenset(omit_fields or ()),
-                    ),
-                    source_bytes=source_bytes,
-                    actor_kind="agent",  # as import_files runs it
-                )
-        except (DatabaseNotInitializedError, DatabaseKeyError):
-            outcome = "needs_decision"  # accounts cannot be checked without one
-    return build_envelope(
+    except ValueError as e:
+        raise UserError(str(e), code=error_codes.IMPORT_PREVIEW_ERROR) from e
+    stop = previewed.confirmation
+    if stop is not None and stop.reason == "validation_failure":
+        raise UserError(
+            stop.error_message, code=error_codes.IMPORT_PREVIEW_MAPPING_INVALID
+        )
+    plan = previewed.plan
+    result = previewed.read.result
+    response = build_envelope(
         data=ImportPreviewPayload(
             file=path.name,
             format=ImportFormatInfoPayload(
@@ -1099,25 +1090,26 @@ def _import_preview_tabular(
             number_format=plan.number_format,
             sign_convention=plan.sign_convention,
             is_multi_account=plan.is_multi_account,
-            unmapped_columns=[
-                c for c in plan.header_signature if c not in plan.field_mapping.values()
-            ],
+            unmapped_columns=sorted(previewed.proposal.unmapped_columns),
             flagged_fields=plan.flagged_fields,
-            sample_values=sample_values,
-            rows_read=rows_read,
+            sample_values=previewed.proposal.samples,
+            rows_read=len(result.df),
             rows_skipped_trailing=plan.rows_skipped_trailing,
             skip_rows=plan.skip_rows,
             has_header=plan.has_header,
             rows_in_file=plan.rows_in_file,
-            header_row_looks_like_data=plan.header_row_looks_like_data,
-            **outcome_fields(outcome, importable),
+            **outcome_fields(previewed.outcome, previewed.importable_rows),
             header_position_ambiguous=plan.header_position_ambiguous,
             # DataClass.DESCRIPTION drives sensitivity-tier classification only
             # (privacy/redaction.py's _TRANSFORMS maps it to _passthrough), not
             # value masking — so this field needs its own selection pass.
             # field_mapping is the FINAL mapping here (the render above
             # already used it), so the disputed row reflects what imports.
-            header_position_ambiguous_rows=disputed_rows,
+            header_position_ambiguous_rows=disputed_row_fields(
+                result.header_position_ambiguous_rows,
+                result.header_position_ambiguous_header_cells,
+                plan.field_mapping,
+            ),
         ),
         # Consistent with the PDF branches; the @mcp_tool decorator also stamps
         # medium from ImportPreviewPayload (sample_values is row-level content).
@@ -1127,6 +1119,7 @@ def _import_preview_tabular(
             "Use import_status(sections=['formats']) for available named formats",
         ],
     )
+    return response, plan
 
 
 def _file_identity(path: Path) -> tuple[str, int]:
@@ -1411,20 +1404,11 @@ def _prepare_tabular_preview_response(
     omit_fields: list[str] | None,
 ) -> tuple[bytes, ResponseEnvelope[ImportPreviewPayload], dict[str, Any]]:
     """Read one tabular snapshot and build its preview; blocking, run off the loop."""
-    from moneybin.services.tabular_preparation import prepare_tabular_preview
-
     source_bytes = _read_tabular_preview_bytes(path)
-    prepared = prepare_tabular_preview(
+    response, plan = _import_preview_tabular(
         path, source_bytes=source_bytes, mapping=mapping, omit_fields=omit_fields
     )
-    response = _import_preview_tabular(
-        path,
-        source_bytes=source_bytes,
-        mapping=mapping,
-        omit_fields=omit_fields,
-        _prepared=prepared,
-    )
-    return source_bytes, response, prepared[0].to_dict()
+    return source_bytes, response, plan.to_dict()
 
 
 def _stage_preview(
@@ -1448,7 +1432,6 @@ def _stage_preview(
     from moneybin.services.import_confirmation import (
         classify_unconfirmable_plan,
         header_position_ambiguous_recovery_mcp,
-        header_row_consumed_recovery_mcp,
         unreadable_date_recovery_mcp,
     )
     from moneybin.services.import_service import would_import
@@ -1466,9 +1449,6 @@ def _stage_preview(
     # matching comment on the service's reviewed-plan branch.
     plan_reason = (
         classify_unconfirmable_plan(
-            header_row_looks_like_data=bool(
-                reviewed_plan["header_row_looks_like_data"]
-            ),
             date_format=reviewed_plan["date_format"],
             field_mapping=dict(reviewed_plan["field_mapping"]),
             flagged_fields=list(reviewed_plan["flagged_fields"]),
@@ -1492,17 +1472,13 @@ def _stage_preview(
                 "Use import_confirm(preview_id=...) before the preview expires.",
             ]
             # header_position_ambiguous does NOT force plan_is_unconfirmable —
-            # unlike header_row_looks_like_data, confirming this plan ratifies
-            # the detected header position rather than restaging an
-            # unconfirmable one. Still worth naming explicitly: the caller
+            # confirming this plan ratifies the detected header position. Still worth naming explicitly: the caller
             # should look at data.header_position_ambiguous / data.samples
             # before ratifying, not discover it only after import_confirm.
             if reviewed_plan is not None and reviewed_plan.get(
                 "header_position_ambiguous"
             ):
                 actions.append(header_position_ambiguous_recovery_mcp())
-        elif plan_reason == "header_row_consumed":
-            actions = [header_row_consumed_recovery_mcp()]
         elif plan_reason == "unreadable_date":
             actions = [
                 unreadable_date_recovery_mcp(
@@ -2570,13 +2546,6 @@ def _import_confirmation_actions(
     # builder uses. Two hand-kept branch lists over one set of states is what
     # let these drift apart for three rounds; one helper per state is what
     # keeps them together.
-    if outcome.reason == "header_row_consumed":
-        from moneybin.services.import_confirmation import (
-            header_row_consumed_recovery_mcp,
-        )
-
-        actions.append(header_row_consumed_recovery_mcp())
-        return actions
     if outcome.reason == "header_position_ambiguous":
         from moneybin.services.import_confirmation import (
             header_position_ambiguous_recovery_mcp,

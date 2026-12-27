@@ -54,7 +54,6 @@ from moneybin.errors import UserError
 from moneybin.extractors.tabular.formats import (
     NumberFormatType,
     SignConventionType,
-    resolve_read_settings,
 )
 from moneybin.matching.reconciliation import RETIRED_SIDES_COLLAPSED
 from moneybin.services.refresh_outcome import RefreshStepOutcome
@@ -72,7 +71,6 @@ if TYPE_CHECKING:
         ConfirmationRequired,
         DisclosureConsent,
         SignConventionProposal,
-        TabularReadOptions,
     )
     from moneybin.services.import_request import ImportRequest
     from moneybin.services.import_service import (
@@ -80,6 +78,7 @@ if TYPE_CHECKING:
         BridgeApplyResult,
         CreatedAccount,
         ImportResult,
+        TabularPreview,
         TabularRead,
     )
     from moneybin.services.inbox_service import FinishedImport
@@ -723,7 +722,6 @@ def import_files_command(
         from moneybin.services.import_confirmation import (
             ImportConfirmationRequiredError,
             header_position_ambiguous_recovery,
-            header_row_consumed_recovery,
             unreadable_date_recovery,
         )
         from moneybin.services.import_service import (
@@ -798,18 +796,6 @@ def import_files_command(
                         "to bind each proposed account (adopt an existing id, or "
                         "'new' to keep distinct)."
                     )
-                elif outcome.reason == "header_row_consumed":
-                    confirm_actions.append(
-                        header_row_consumed_recovery(
-                            file_path_str,
-                            format_name=format_name,
-                            # Prefer what the read actually resolved; fall back
-                            # to the caller's own flags when the confirmation
-                            # carries none.
-                            read_options=outcome.retry_read_options or read_options,
-                            omitted_fields=omitted_fields,
-                        )
-                    )
                 elif outcome.reason == "header_position_ambiguous":
                     confirm_actions.append(
                         header_position_ambiguous_recovery(
@@ -852,9 +838,10 @@ def import_files_command(
                 # Same rule as the inbox subfolder recovery: an action is only
                 # worth printing on a channel that can run it.
                 if _can_preview(outcome):
-                    preview_args_str = _preview_read_options(
-                        outcome, read_options
-                    ).cli_fragment() + tabular_omission_fragment(omitted_fields)
+                    preview_args_str = (
+                        read_options.for_preview().cli_fragment()
+                        + tabular_omission_fragment(omitted_fields)
+                    )
                     confirm_actions.append(
                         f"Run `moneybin import preview {quoted_path}"
                         f"{preview_args_str}` to inspect the proposal."
@@ -1901,30 +1888,6 @@ def _can_preview(outcome: ConfirmationRequired) -> bool:
     return outcome.channel != "ofx"
 
 
-def _preview_read_options(
-    outcome: ConfirmationRequired,
-    caller_options: TabularReadOptions,
-) -> TabularReadOptions:
-    """The options the ``import preview`` hint should replay.
-
-    Gated on the reason, not on whether ``retry_read_options`` is present.
-    Those are not the same test: ``_import_tabular`` builds that field once,
-    before any raise, and attaches it at all four sites that *can* produce
-    ``header_row_consumed`` — but three of them take their reason from
-    ``classify_unconfirmable_plan``, which also returns
-    ``header_position_ambiguous``, ``unreadable_date`` and ``unknown_layout``.
-    So a truthiness check reaches outcomes this correction does not describe.
-
-    It matters because ``header_position_ambiguous``'s own recovery *keeps*
-    ``--format`` — the format is not what caused that refusal — and this hint
-    prints directly beneath it. Dropping the flag here would preview a
-    different read than the line above it names.
-    """
-    if outcome.reason == "header_row_consumed" and outcome.retry_read_options:
-        return outcome.retry_read_options.for_preview()
-    return caller_options.for_preview()
-
-
 def _sign_direction(
     outcome: ConfirmationRequired,
 ) -> tuple[str | None, str | None]:
@@ -2200,7 +2163,6 @@ def _render_confirmation_prompt(
     from moneybin.services.import_confirmation import (
         ProposedMapping,
         SignConventionProposal,
-        header_row_consumed_recovery,
         tabular_omission_fragment,
         unreadable_date_recovery,
     )
@@ -2298,23 +2260,8 @@ def _render_confirmation_prompt(
     if outcome.reason == "account_confirmation":
         # Replay prior confirmation inputs because retries persist no partial state.
         typer.echo("     " + _account_recovery_command(file_path_str, outcome, request))
-    elif outcome.reason == "header_row_consumed":
-        # The generic --confirm / --mapping / import confirm --accept commands
-        # below all replay read_args_str, which still carries --format — the
-        # exact input that made the reader eat a real row as the header. Printing
-        # any of them here would hand the user a command that re-raises this
-        # same refusal, so this reason gets its own recovery text instead.
-        typer.echo(
-            "     "
-            + header_row_consumed_recovery(
-                file_path_str,
-                format_name=opts.format_name,
-                read_options=outcome.retry_read_options or opts,
-                omitted_fields=omitted_fields,
-            )
-        )
     elif outcome.reason == "unreadable_date":
-        # Same shape as header_row_consumed just above: the generic --confirm
+        # The generic --confirm
         # / import confirm --accept commands below would ratify the same
         # unreadable mapping and re-raise this exact refusal, and the generic
         # --mapping hint names the wrong destination field (description, not
@@ -2345,9 +2292,10 @@ def _render_confirmation_prompt(
                 f"{read_args_str}   (dedicated confirm subcommand)"
             )
     if _can_preview(outcome):
-        preview_args_str = _preview_read_options(
-            outcome, opts
-        ).cli_fragment() + tabular_omission_fragment(omitted_fields)
+        preview_args_str = (
+            opts.for_preview().cli_fragment()
+            + tabular_omission_fragment(omitted_fields)
+        )
         typer.echo(
             f"     moneybin import preview {quoted_path}{preview_args_str}   "
             "(inspect proposal in detail)"
@@ -2753,7 +2701,6 @@ def _complete_import_confirmation(
         ImportConfirmationRequiredError,
         ProposedMapping,
         header_position_ambiguous_recovery,
-        header_row_consumed_recovery,
         unreadable_date_recovery,
     )
 
@@ -2913,10 +2860,6 @@ def _complete_import_confirmation(
                 else:
                     raise ImportConfirmationRequiredError(pending)
 
-            if prepared_plan is None:
-                raise RuntimeError(
-                    "a prepared import has neither a plan nor a question"
-                )
             review_facts = [
                 (f"Mapping: {destination}", source)
                 for destination, source in prepared_plan.field_mapping.items()
@@ -3017,17 +2960,6 @@ def _complete_import_confirmation(
                 "to bind each proposed account (adopt an existing id, or 'new' "
                 "to keep distinct)."
             )
-        elif outcome.reason == "header_row_consumed":
-            confirm_actions.append(
-                header_row_consumed_recovery(
-                    str(file_path),
-                    format_name=request.format_name,
-                    # Prefer what the read actually resolved; fall back to the
-                    # caller's own flags when the confirmation carries none.
-                    read_options=outcome.retry_read_options or read_options,
-                    omitted_fields=omitted_fields,
-                )
-            )
         elif outcome.reason == "header_position_ambiguous":
             confirm_actions.append(
                 header_position_ambiguous_recovery(
@@ -3057,9 +2989,10 @@ def _complete_import_confirmation(
                     f"{read_args_str}` to accept the proposed mapping as-is."
                 )
         if _can_preview(outcome):
-            preview_args_str = _preview_read_options(
-                outcome, read_options
-            ).cli_fragment() + tabular_omission_fragment(omitted_fields)
+            preview_args_str = (
+                read_options.for_preview().cli_fragment()
+                + tabular_omission_fragment(omitted_fields)
+            )
             confirm_actions.append(
                 f"Run `moneybin import preview {quoted_path}{preview_args_str}` "
                 "to inspect the proposal."
@@ -3110,24 +3043,6 @@ def _complete_import_confirmation(
                     str(file_path), outcome, request, bridge_response=bridge_response
                 )
                 + "`.",
-                err=True,
-            )
-        elif outcome.reason == "header_row_consumed":
-            logger.error(
-                format_cli_failure("A transaction row was consumed as the header.")
-            )
-            # stderr, not the logger: this text now carries the read options the
-            # retry needs, and two of those are arbitrary user text — a --sheet
-            # is a worksheet name out of the user's own workbook and a --format
-            # is a name they authored. The log allowlist admits neither.
-            typer.echo(
-                f"{get_terminal_policy().symbols.action} "
-                + header_row_consumed_recovery(
-                    str(file_path),
-                    format_name=request.format_name,
-                    read_options=outcome.retry_read_options or read_options,
-                    omitted_fields=omitted_fields,
-                ),
                 err=True,
             )
         elif outcome.reason == "header_position_ambiguous":
@@ -3903,25 +3818,19 @@ def import_preview(
         moneybin import preview statement.pdf --allow-ai-disclosure 0123456789abcdef -o json
     """
     from moneybin.cli.utils import handle_cli_errors
-    from moneybin.extractors.tabular.column_mapper import map_columns
-    from moneybin.extractors.tabular.format_detector import detect_format
-    from moneybin.extractors.tabular.readers import (
-        normalize_excel_date_columns_after_mapping,
-        normalize_excel_date_columns_for_detection,
-        read_file,
-    )
     from moneybin.services.import_confirmation import (
-        disputed_row_fields,
+        TabularReadOptions,
+        header_position_ambiguous_recovery,
         validate_omitted_fields,
     )
     from moneybin.services.import_request import ImportRequest
     from moneybin.services.import_service import (
         REPEAT_NOT_CHECKED,
         SUCCESS_OUTCOMES,
-        ImportService,
         outcome_fields,
         outcome_phrase,
         preview_outcome_errors,
+        preview_tabular_import,
         require_previewable,
         would_import,
     )
@@ -4004,207 +3913,35 @@ def import_preview(
     overrides = _parse_overrides(override)
 
     with handle_cli_errors(), preview_outcome_errors():
-        # Load built-in + user-saved formats once, before the read: an
-        # explicitly named --format's date_format must reach header
-        # detection (read_file), matching how ImportService's own
-        # --format/--date-format path already feeds it. matches_headers
-        # still needs the read's own columns, so that fallback stays below.
-        from moneybin.database import (
-            DatabaseKeyError,
-            DatabaseNotInitializedError,
-            get_database,
-        )
-
-        try:
-            with get_database(read_only=True) as preview_db:
-                all_formats, _ = _load_all_formats(preview_db)
-        except (DatabaseNotInitializedError, DatabaseKeyError):
-            all_formats, _ = _load_all_formats(None)
-
-        matched_format = None
-        if format_name:
-            matched_format = all_formats.get(format_name)
-            if matched_format is None:
-                logger.warning(
-                    format_cli_attention(
-                        f"Format {format_name!r} not found in available formats"
-                    )
-                )
-
-        # Every read setting a named format carries, resolved the one way
-        # ImportService resolves them — a preview that applied only some of
-        # them (auto-selecting an Excel sheet the format names, or skipping
-        # its preamble rows) would report a row count and proposal the import
-        # it previews never produces.
-        read_settings = resolve_read_settings(
-            matched_format,
-            delimiter=delimiter,
-            encoding=encoding,
-            sheet=sheet,
-            date_format=date_format,
-            number_format=number_format,
-        )
-        declared_date_format = read_settings.date_format
-
-        # Stage 1: Detect format
-        format_info = detect_format(
+        previewed = preview_tabular_import(
             source,
-            format_override=read_settings.format_override,
-            delimiter_override=read_settings.delimiter,
-            encoding_override=read_settings.encoding,
-            no_size_limit=no_size_limit,
-        )
-
-        # Stage 2: Read file. The limit overrides carry the same weight here as
-        # the settings above: a file large enough to need them reached its
-        # confirmation only because `import files` was given them, so a preview
-        # that dropped them would refuse the very file it was printed to explain.
-        read_result = read_file(
-            source,
-            format_info,
-            sheet=read_settings.sheet,
-            skip_rows=read_settings.skip_rows,
-            skip_trailing_patterns=read_settings.skip_trailing_patterns,
-            declared_date_format=declared_date_format,
-            no_row_limit=no_row_limit,
-        )
-        df = read_result.df
-
-        if len(df) == 0:
-            logger.warning(format_cli_attention(f"No data rows found in {source.name}"))
-            _emit_tabular_preview(source, df, {}, "needs_help", 0, output=output)
-            if output != OutputFormat.JSON:
-                typer.echo(would_import("needs_help"))
-            raise typer.Exit(1)
-
-        # Stage 3: Column mapping — match by headers only when no --format
-        # was named; needs the read's own columns, so this runs after read_file.
-        if not format_name:
-            headers = list(df.columns)
-            for fmt in all_formats.values():
-                if fmt.matches_headers(headers):
-                    matched_format = fmt
-                    break
-            # A signature match can only land here, after the read, so the
-            # format it carries informs the mapping stages below but never
-            # the read above — its other read settings are already spent.
-            # An explicit --date-format still wins.
-            declared_date_format = resolve_read_settings(
-                matched_format, date_format=date_format
-            ).date_format
-
-        # detection_df is a throwaway copy — never imported, never shown as
-        # a sample — that only exists so map_columns below can recognize a
-        # native-typed date column's content; df itself stays untouched
-        # until the final render, after the mapping resolves.
-        detection_df = normalize_excel_date_columns_for_detection(
-            df,
-            file_type=format_info.file_type,
-            date_format=declared_date_format,
-        )
-
-        preview_metadata = [
-            ("File", source.name),
-            ("Type", str(format_info.file_type)),
-            (
-                "Delimiter",
-                repr(format_info.delimiter) if format_info.delimiter else "not set",
+            ImportRequest(
+                omitted_fields=omissions,
+                format_name=format_name,
+                overrides=overrides,
+                sheet=sheet,
+                delimiter=delimiter,
+                encoding=encoding,
+                date_format=date_format,
+                number_format=number_format,
+                no_row_limit=no_row_limit,
+                no_size_limit=no_size_limit,
             ),
-            ("Encoding", str(format_info.encoding)),
-            ("Parsed rows", f"{len(df):,}"),
-            ("Trailing rows skipped", read_result.rows_skipped_trailing),
-            ("Header row detected", str(read_result.has_header)),
-            ("Inspection", f"Header row detected: {read_result.has_header}"),
-            (
-                "Row reconciliation",
-                f"{read_result.rows_in_file:,} in file = {read_result.skip_rows:,} skipped + "
-                f"{1 if read_result.has_header else 0} header + {len(df):,} read + "
-                f"{read_result.rows_skipped_trailing:,} trailing",
-            ),
-            ("Columns", ", ".join(df.columns)),
-        ]
-        if read_result.header_row_looks_like_data:
-            # A warning (diagnostic) → stderr via logger, not stdout, per
-            # cli.md; the ⚠️ icon is reserved for logger.warning messages.
-            # No runnable command belongs on this line — see the split below.
-            logger.warning(
-                format_cli_attention(
-                    "The row consumed as the header also parses as a transaction "
-                    "(date + amount) — this may be a headerless file misread as having "
-                    "a header."
-                )
-            )
-            # The runnable retry is echoed to stderr and never reaches the log
-            # file, same split as header_position_ambiguous just below: it
-            # repeats the caller's read options, and a --sheet (a worksheet
-            # name from the user's own workbook) or --format (a name they
-            # authored) is not log-allowlisted.
-            # Reuses header_row_consumed_recovery — the one shared text for
-            # "a real row was consumed as the header" — instead of hand-
-            # writing a fourth copy that names "a corrected --format" as the
-            # fix; no surface creates or edits a format's header position, so
-            # a corrected --format would name nothing that exists (see
-            # header_row_consumed_recovery's docstring for the full
-            # reachability story). retry_command="import preview" because
-            # preview has nothing to load — re-previewing without --format is
-            # preview's equivalent of import_files_command's "re-run without
-            # --format".
-            from moneybin.services.import_confirmation import (
-                TabularReadOptions,
-                header_row_consumed_recovery,
-            )
+        )
+        read_result = previewed.read.result
+        format_info = previewed.read.format_info
+        plan = previewed.plan
+        df = previewed.proposal.df
+        failed = previewed.outcome in ("needs_help", "unsupported")
 
-            # Unlike header_position_ambiguous below, this recovery drops
-            # --format from the printed retry — so it must read read_settings
-            # (the format's resolved contribution), not the caller's raw
-            # flags, for the five fields a format can supply. Raw flags would
-            # be right only if --format survived the retry, which here it
-            # does not.
-            typer.echo(
-                f"{get_terminal_policy().symbols.action} "
-                + header_row_consumed_recovery(
-                    str(source),
-                    format_name=format_name,
-                    read_options=TabularReadOptions(
-                        format_name=format_name,
-                        date_format=read_settings.date_format,
-                        number_format=read_settings.number_format,
-                        sheet=read_settings.sheet,
-                        delimiter=read_settings.delimiter,
-                        encoding=read_settings.encoding,
-                        no_row_limit=no_row_limit,
-                        no_size_limit=no_size_limit,
-                    ),
-                    retry_command="import preview",
-                ),
-                err=True,
-            )
-        if read_result.header_position_ambiguous:
-            # Dismissible, unlike the flag above: ratifying the detected
-            # header position unblocks it. `import preview` has no --confirm
-            # option of its own — use the shared helper, which names the
-            # commands that actually clear this gate (`import files
-            # --confirm` / `import confirm --accept`). The diagnostic is
-            # logged; the runnable command is echoed to stderr and never
-            # reaches a log file, because it repeats the caller's read
-            # options and two of those are arbitrary user text — a --sheet is
-            # a worksheet name out of the user's own workbook and a --format
-            # is a name they authored, either of which can carry an account
-            # label. The log allowlist admits neither. The disputed row's own
-            # content is stderr-only for the same reason, through
-            # echo_disputed_rows further down, once the mapping resolves —
-            # it needs a field_mapping to resolve column identity, and
-            # neither branch below has committed to one yet.
-            from moneybin.services.import_confirmation import (
-                TabularReadOptions,
-                header_position_ambiguous_recovery,
-            )
-
+        if plan.header_position_ambiguous:
             logger.warning(
                 format_cli_attention(
                     "A row before the detected header looks like a transaction."
                 )
             )
+            # The command goes to stderr and never to a log: a worksheet or
+            # format name in it is the user's own text.
             typer.echo(
                 f"{get_terminal_policy().symbols.action} "
                 + header_position_ambiguous_recovery(
@@ -4223,236 +3960,52 @@ def import_preview(
                 ),
                 err=True,
             )
-        if output != OutputFormat.JSON:
-            typer.echo(f"Columns ({len(df.columns)}): {', '.join(df.columns)}")
-
-        from moneybin.config import get_settings
-        from moneybin.services.import_service import (
-            declared_date_format_reads_column,
-        )
-
-        # Resolve the mapping and the date format the import would use, render
-        # the frame against them, and only then report. The report reads the
-        # mapped date column's own text, and on an Excel file that text is
-        # still `2026-01-05 00:00:00` until the render below rewrites it into
-        # the declared format — so reporting first asked the format question
-        # against text no import ever sees.
-        final_field_mapping: dict[str, str]
-        final_effective_date_format: str | None
-        mapping_result = None
-        if matched_format:
-            mapping_metadata = [
-                (
-                    "Mapping",
-                    f"Matched format {matched_format.name} ({matched_format.institution_name})",
-                ),
-                ("Sign convention", str(matched_format.sign_convention)),
-                ("Date format", str(matched_format.date_format)),
-                ("Number format", str(matched_format.number_format)),
-            ]
-            if omissions:
-                raise typer.BadParameter(
-                    "--omit-field requires a fresh mapping, not a saved format."
-                )
-            final_field_mapping = matched_format.field_mapping
-            # An explicit flag outranks the saved format's own value, because
-            # that is the value the import will use.
-            final_effective_date_format = declared_date_format
-        else:
-            bands = get_settings().import_.confidence
-            mapping_result = map_columns(
-                detection_df,
-                overrides=overrides,
-                omitted_fields=omissions,
-                t_high=bands.t_high,
-                t_med=bands.t_med,
-                structural_red_flag=read_result.header_row_looks_like_data,
-                declared_date_format=declared_date_format,
-            )
-            mapping_metadata = [
-                (
-                    "Mapping",
-                    f"Detected mapping (confidence: {mapping_result.confidence})",
-                ),
-                (
-                    "Sign convention",
-                    str(mapping_result.sign_convention or "not detected"),
-                ),
-            ]
-            # Say "not detected" rather than dropping the line: a missing row
-            # reads as "nothing to report", when it is the one fact that blocks
-            # the import. Name both fixes — a status column can claim the date
-            # alias while the real dates sit unmapped, and --date-format aimed
-            # at that wrong column is refused.
-            if mapping_result.date_format:
-                mapping_metadata.append((
-                    "Date format",
-                    str(mapping_result.date_format),
-                ))
-            else:
-                # Name only what THIS command accepts: preview takes
-                # --override, not --mapping, and no --date-format at all.
-                # The other half of the recovery therefore has to name the
-                # command that does carry it.
-                mapping_metadata.append((
-                    "Date format",
-                    "not detected — re-run with `--override transaction_date=<column>` "
-                    "if the wrong column matched; if the mapped column is right, "
-                    "only `moneybin import files <file> --confirm --date-format "
-                    "<strptime>` can read it",
-                ))
-            if mapping_result.number_format:
-                mapping_metadata.append((
-                    "Number format",
-                    str(mapping_result.number_format),
-                ))
-            final_field_mapping = mapping_result.field_mapping
-            # The caller's flag outranks the detected value, the precedence
-            # `import_service.py:2941` applies to the same pair. Order matters
-            # because detection *falls back*: a declaration that misses its 90%
-            # bar is dropped for the built-in scan, so a wrong --date-format
-            # over readable dates leaves a detected format standing here — and
-            # taking it would report a format the import never uses, while the
-            # one it does use is the one that then refuses the import.
-            # Not "the declared format only when it reads the column" either:
-            # the import renders with whatever it resolved and validates after,
-            # so dropping an unreadable one showed ISO samples for an import
-            # that would have shown the caller's own format.
-            final_effective_date_format = date_format or mapping_result.date_format
-
-        # The ONLY render of df — exactly once, against the FINAL mapping,
-        # whether a column got there via matched_format/--override or
-        # map_columns's own alias detection over detection_df above.
-        df = normalize_excel_date_columns_after_mapping(
-            df,
-            file_type=format_info.file_type,
-            field_mapping=final_field_mapping,
-            date_format=final_effective_date_format,
-        )
-
-        # Raw parsed values remain direct CLI output: source fields must never
-        # transit logger handlers or durable console logs.
-        # One question for both branches, asked the way ImportService asks it
-        # (`_validate_date_format_override`, over the rendered frame): does the
-        # format the import will use read the column it will read it from? A
-        # matched format used to skip the question and print its own value as
-        # fact, so a preview exited 0 announcing a format that the very next
-        # `import files` refused.
-        effective_reads_column = final_effective_date_format is not None and (
-            declared_date_format_reads_column(
-                df, final_field_mapping, final_effective_date_format
-            )
-        )
-
-        # Keep the effective import interpretation in the component summary.
-        # Preview is diagnostic even when this date format will later refuse an
-        # import, so disclose that state instead of silently falling back.
-        if matched_format is not None:
-            mapping_metadata[2] = (
-                "Date format",
-                str(declared_date_format)
-                if effective_reads_column
-                else f"{declared_date_format} does not read the mapped column",
-            )
-            if not effective_reads_column:
-                mapping_metadata.insert(
-                    3, ("Import", "would refuse this date format; use --date-format")
-                )
-            mapping_metadata[4 if not effective_reads_column else 3] = (
-                "Number format",
-                str(number_format or matched_format.number_format),
-            )
-        elif mapping_result is not None:
-            mapping_metadata = mapping_metadata[:2]
-            detected: str | None = None
-            if date_format:
-                detected = (
-                    str(mapping_result.date_format)
-                    if mapping_result.date_format and not effective_reads_column
-                    else None
-                )
-                date_value = (
-                    f"{date_format} (declared)"
-                    if effective_reads_column
-                    else f"{date_format} does not read the mapped column"
-                )
-            elif mapping_result.date_format:
-                date_value = str(mapping_result.date_format)
-            else:
-                date_value = "not detected — use --override transaction_date=<column> or --date-format <strptime>"
-            mapping_metadata.append(("Date format", date_value))
-            if date_format and not effective_reads_column:
-                if detected:
-                    mapping_metadata.append(("Detection", detected))
-                mapping_metadata.append(("Import", "would refuse this date format"))
-            elif date_format and mapping_result.date_format != date_format:
-                mapping_metadata.append((
-                    "Detection",
-                    "did not confirm declared format",
-                ))
-            if number_format or mapping_result.number_format:
-                mapping_metadata.append((
-                    "Number format",
-                    str(number_format or mapping_result.number_format),
-                ))
-
-        # The import's own gates, run read-only, decide what it would report.
-        try:
-            with get_database(read_only=True) as preview_db:
-                predicted, importable = ImportService(
-                    preview_db
-                ).predict_tabular_outcome(
-                    source,
-                    ImportRequest(
-                        omitted_fields=omissions,
-                        format_name=format_name,
-                        overrides=overrides,
-                        sheet=sheet,
-                        delimiter=delimiter,
-                        encoding=encoding,
-                        date_format=date_format,
-                        number_format=number_format,
-                        no_row_limit=no_row_limit,
-                        no_size_limit=no_size_limit,
-                    ),
-                    source_bytes=source.read_bytes(),
-                )
-        except (DatabaseNotInitializedError, DatabaseKeyError):
-            predicted = "needs_decision"  # accounts cannot be checked without one
-            importable = 0
-        failed = predicted in ("needs_help", "unsupported")
-
-        _emit_tabular_preview(
-            source,
-            df,
-            final_field_mapping,
-            predicted,
-            importable,
-            output=output,
-            ambiguous_header=read_result.header_position_ambiguous,
-            disputed_rows=disputed_row_fields(
-                read_result.header_position_ambiguous_rows,
-                read_result.header_position_ambiguous_header_cells,
-                final_field_mapping,
-            ),
-        )
+        if len(df) == 0:
+            logger.warning(format_cli_attention(f"No data rows found in {source.name}"))
+        _emit_tabular_preview(source, previewed, output=output)
         if output == OutputFormat.JSON:
             if failed:
                 raise typer.Exit(1)
             return
+        if len(df) == 0:
+            typer.echo(would_import(previewed.outcome))
+            raise typer.Exit(1)
 
-        if read_result.header_position_ambiguous:
+        typer.echo(f"Columns ({len(df.columns)}): {', '.join(df.columns)}")
+        if plan.header_position_ambiguous:
             echo_disputed_rows(
                 read_result.header_position_ambiguous_rows,
                 read_result.header_position_ambiguous_header_cells,
-                final_field_mapping,
+                plan.field_mapping,
             )
 
-        preview_metadata.append((
-            "Would import",
-            outcome_phrase(**outcome_fields(predicted, importable)),
-        ))
-        if predicted in SUCCESS_OUTCOMES:
+        preview_metadata: list[tuple[str, str | int]] = [
+            ("File", source.name),
+            ("Type", str(format_info.file_type)),
+            (
+                "Delimiter",
+                repr(format_info.delimiter) if format_info.delimiter else "not set",
+            ),
+            ("Encoding", str(format_info.encoding)),
+            ("Parsed rows", f"{len(df):,}"),
+            ("Trailing rows skipped", read_result.rows_skipped_trailing),
+            ("Header row detected", str(read_result.has_header)),
+            ("Inspection", f"Header row detected: {read_result.has_header}"),
+            (
+                "Row reconciliation",
+                f"{read_result.rows_in_file:,} in file = {read_result.skip_rows:,} skipped + "
+                f"{1 if read_result.has_header else 0} header + {len(df):,} read + "
+                f"{read_result.rows_skipped_trailing:,} trailing",
+            ),
+            ("Columns", ", ".join(df.columns)),
+            (
+                "Would import",
+                outcome_phrase(
+                    **outcome_fields(previewed.outcome, previewed.importable_rows)
+                ),
+            ),
+        ]
+        if previewed.outcome in SUCCESS_OUTCOMES:
             preview_metadata.append(("Repeat check", REPEAT_NOT_CHECKED))
 
         # Show sample rows
@@ -4461,14 +4014,16 @@ def import_preview(
         emit_human_result(
             compose_human_result((
                 build_summary(preview_metadata, title="File preview"),
-                build_summary(mapping_metadata, title="Mapping"),
+                build_summary(
+                    _preview_mapping_facts(previewed, date_format), title="Mapping"
+                ),
                 build_summary([
                     ("Mapping", f"{field} ← {column}")
-                    for field, column in final_field_mapping.items()
+                    for field, column in plan.field_mapping.items()
                 ]),
                 build_rows(
                     ["field", "source column"],
-                    list(final_field_mapping.items()),
+                    list(plan.field_mapping.items()),
                     terminal=policy,
                 ),
                 build_summary([
@@ -4486,34 +4041,87 @@ def import_preview(
             raise typer.Exit(1)
 
 
+def _preview_mapping_facts(
+    previewed: TabularPreview, date_format: str | None
+) -> list[tuple[str, str]]:
+    """The mapping summary, naming a date format the import would refuse.
+
+    ``date_format`` is the caller's own flag, which the plan already holds.
+    """
+    from moneybin.services.import_service import declared_date_format_reads_column
+
+    plan = previewed.plan
+    matched = previewed.proposal.matched_format
+    detected = previewed.proposal.detected
+    facts = [
+        (
+            "Mapping",
+            f"Matched format {matched.name} ({matched.institution_name})"
+            if matched
+            else f"Detected mapping (confidence: {plan.confidence})",
+        ),
+        ("Sign convention", plan.sign_convention),
+    ]
+    if plan.date_format is None:
+        facts.append((
+            "Date format",
+            "not detected — use --override transaction_date=<column> or "
+            "--date-format <strptime>",
+        ))
+    elif declared_date_format_reads_column(
+        previewed.proposal.df, plan.field_mapping, plan.date_format
+    ):
+        facts.append((
+            "Date format",
+            f"{plan.date_format} (declared)"
+            if date_format and not matched
+            else plan.date_format,
+        ))
+        if date_format and detected and detected.date_format != date_format:
+            facts.append(("Detection", "did not confirm declared format"))
+    else:
+        facts.append((
+            "Date format",
+            f"{plan.date_format} does not read the mapped column",
+        ))
+        if detected and detected.date_format:
+            facts.append(("Detection", detected.date_format))
+        facts.append((
+            "Import",
+            "would refuse this date format"
+            + ("; use --date-format" if matched else ""),
+        ))
+    facts.append(("Number format", plan.number_format))
+    return facts
+
+
 def _emit_tabular_preview(
-    source: Path,
-    df: Any,
-    mapping: Mapping[str, str],
-    outcome: ImportOutcome,
-    row_count: int,
-    *,
-    output: OutputFormat,
-    ambiguous_header: bool = False,
-    disputed_rows: Sequence[dict[str, str]] = (),
+    source: Path, previewed: TabularPreview, *, output: OutputFormat
 ) -> None:
     """Audit a tabular preview; under ``--output json``, also print it."""
     from moneybin.cli.output import render_or_json
     from moneybin.privacy.payloads.imports import CLITabularPreviewPayload
     from moneybin.protocol.envelope import build_envelope
+    from moneybin.services.import_confirmation import disputed_row_fields
     from moneybin.services.import_service import outcome_fields
 
+    result = previewed.read.result
+    mapping = previewed.plan.field_mapping
     render_or_json(
         build_envelope(
             data=CLITabularPreviewPayload(
                 status="preview",
                 file=source.name,
-                rows_read=len(df),
-                columns=list(df.columns),
+                rows_read=len(result.df),
+                columns=list(result.df.columns),
                 mapping=dict(mapping),
-                header_position_ambiguous=ambiguous_header,
-                header_position_ambiguous_rows=list(disputed_rows),
-                **outcome_fields(outcome, row_count),
+                header_position_ambiguous=result.header_position_ambiguous,
+                header_position_ambiguous_rows=disputed_row_fields(
+                    result.header_position_ambiguous_rows,
+                    result.header_position_ambiguous_header_cells,
+                    mapping,
+                ),
+                **outcome_fields(previewed.outcome, previewed.importable_rows),
             )
         ),
         output,
