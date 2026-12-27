@@ -81,13 +81,13 @@ def prepare_worker_backend(
             or not stat.S_ISFIFO(os.fstat(owner_fd).st_mode)
             or fcntl.fcntl(owner_fd, fcntl.F_GETFL) & os.O_ACCMODE != os.O_RDONLY
             or type(spec) is not WorkerSpec
+            or spec.launch_fields != launch.launch_fields
             or vars(spec).keys() != WorkerSpec.model_fields.keys()
         ):
             raise ValueError
         envelope = _WorkerLaunch(
             spec=spec,
             moneybin_home=launch.moneybin_home,
-            enabled_from_process_env=launch.enabled_from_process_env,
         )
         payload = envelope.model_dump_json(warnings="error").encode("utf-8")
         if not payload or len(payload) > WORKER_SPEC_MAX_BYTES:

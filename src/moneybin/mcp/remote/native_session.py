@@ -40,7 +40,10 @@ from moneybin.secrets import SecretStore
 from moneybin.services.profile_config import canonical_profile_directory
 from moneybin.services.remote_access.control_client import RemoteOperatorClient
 from moneybin.services.remote_access.enrollment import EnrollmentError, read_enrollment
-from moneybin.services.remote_access.launch_gate import ProfileLaunch
+from moneybin.services.remote_access.launch_gate import (
+    ProfileLaunch,
+    process_launch_fields,
+)
 from moneybin.services.remote_access.models import ProfileDeployment
 from moneybin.services.remote_access.supervisor import ProfileOwnership
 from moneybin.utils.user_config import normalize_profile_name
@@ -110,6 +113,7 @@ def native_request(profile: str) -> GuardianRequest:
                 config=config,
                 database_path=settings.database.path,
                 approved_redirect_uris=_NATIVE_CALLBACKS,
+                launch_fields=process_launch_fields(),
             ),
         )
     except (OSError, ValueError, RuntimeError):

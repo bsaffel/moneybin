@@ -376,9 +376,7 @@ def test_private_spec_descriptor_rejects_duplicate_json_and_oversize(
     assert isinstance(spec, WorkerSpec)
     from moneybin.mcp.remote.worker import _WorkerLaunch  # pyright: ignore[reportPrivateUsage]  # private descriptor schema test
 
-    launch = _WorkerLaunch(
-        spec=spec, moneybin_home=tmp_path, enabled_from_process_env=False
-    )
+    launch = _WorkerLaunch(spec=spec, moneybin_home=tmp_path)
     payload = launch.model_dump_json().encode()
     path = tmp_path / "private-spec.json"
     for document in (
@@ -516,9 +514,7 @@ def test_isolated_module_entry_rejects_serialized_hooks_without_output(
     spec = make_spec(tmp_path)
     assert isinstance(spec, WorkerSpec)
     payload = (
-        _WorkerLaunch(
-            spec=spec, moneybin_home=tmp_path, enabled_from_process_env=False
-        ).model_dump_json()[:-1]
+        _WorkerLaunch(spec=spec, moneybin_home=tmp_path).model_dump_json()[:-1]
         + ',"observer_factory":"seeded-private-value"}'
     )
     path = tmp_path / "spec.json"
@@ -586,6 +582,7 @@ def test_worker_selects_fresh_pinned_home_and_refuses_saved_false_over_env(
     monkeypatch.setenv("MONEYBIN_HOME", str(wrong))
     monkeypatch.setenv("MONEYBIN_MCP__REMOTE__ENABLED", "false")
     spec = WorkerSpec(
+        launch_fields=("enabled",) if source in {"env", "saved-false"} else (),
         deployment=deployment,
         config=config,
         database_path=database,
@@ -602,7 +599,6 @@ def test_worker_selects_fresh_pinned_home_and_refuses_saved_false_over_env(
     launch = _WorkerLaunch(
         spec=spec,
         moneybin_home=home,
-        enabled_from_process_env=source in {"env", "saved-false"},
     )
     if source == "saved-false":
         with pytest.raises(WorkerUnavailableError):
@@ -679,7 +675,6 @@ async def test_failed_borrow_does_not_reclose_reused_state_and_lifetime_descript
         launch = _WorkerLaunch(
             spec=spec,
             moneybin_home=permit.moneybin_home,
-            enabled_from_process_env=permit.enabled_from_process_env,
         )
         reader, writer = os.pipe()
         lock_fd = owner.duplicate_lock_fd()
@@ -740,7 +735,6 @@ def test_gated_worker_load_accepts_safe_owned_profiles_parent_alias(
         launch = _WorkerLaunch(
             spec=spec,
             moneybin_home=permit.moneybin_home,
-            enabled_from_process_env=permit.enabled_from_process_env,
         )
         selected = _settings_for_launch(launch)
         assert canonical_profile_directory(selected.profile_dir) == profiles / profile
