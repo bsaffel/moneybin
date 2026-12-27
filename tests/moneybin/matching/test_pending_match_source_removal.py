@@ -243,8 +243,7 @@ def test_reverted_import_leaves_the_match_pending_but_out_of_the_queue(
     service.run(actor="system")
     assert _pending_plaid_ids(db) == [_PENDING_ID]
     assert (service.count_pending(), service.count_unavailable()) == (0, 1)
-    assert service.preview_pending(limit=10).ids == ()
-    assert service.count_pending_dedup_groups() == 0
+    assert service.get_pending() == []
 
     with (
         patch(

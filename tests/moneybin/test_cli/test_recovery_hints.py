@@ -6,7 +6,7 @@ has to work. Every test drives the producing code and resolves the commands it
 emitted, so rewording is free and renaming a command is not.
 
 Sibling guard on the same class of bug:
-``test_transactions_review.py::test_pending_matches_hint_is_runnable``.
+``test_review.py::test_pending_matches_hint_is_runnable``.
 """
 
 from __future__ import annotations
@@ -15,8 +15,8 @@ import logging
 
 import pytest
 
-from moneybin.cli.commands.accounts.links import (
-    report_rematch,  # pyright: ignore[reportPrivateUsage]  # the unit that emits the hints
+from moneybin.cli.commands.interactive_review import (
+    _report_rematch,  # pyright: ignore[reportPrivateUsage]  # the unit that emits the hints
 )
 from moneybin.cli.utils import warn_transfers_retired
 from moneybin.matching.reconciliation import (
@@ -102,9 +102,8 @@ def test_an_accept_path_retirement_points_at_the_rematch_it_owes(
 ) -> None:
     """A reversal frees legs, and only the matcher can re-propose over them.
 
-    `set_status` and `accept_previewed` reconcile inside their own transaction
-    and return without a Tier 4 pass, so a transfer the freed leg now allows
-    stays unproposed until some unrelated refresh runs. `TransactionMatcher.run`
+    `apply_ordinary` reconciles inside its own transaction and returns
+    without a Tier 4 pass, so a transfer the freed leg now allows stays unproposed until some unrelated refresh runs. `TransactionMatcher.run`
     closes that gap by re-running Tier 4 itself; the accept paths cannot, so they
     owe the user the follow-up in words.
     """
@@ -149,7 +148,7 @@ def test_retirement_warning_is_silent_on_zero(
 
 def test_partial_rematch_report_publishes_runnable_recovery() -> None:
     """The crash branch: counts are incomplete and some merges already landed."""
-    notices = report_rematch(_rematch(error="boom"))
+    notices = _report_rematch(_rematch(error="boom"))
 
     assert notices, "the partial-failure branch did not report"
     assert_published_commands_resolve("\n".join(notices))
@@ -165,7 +164,7 @@ def test_partial_rematch_report_names_the_decisions_that_landed() -> None:
     of a transaction in the ledger.
     """
     joined = "\n".join(
-        report_rematch(_rematch(error="boom", auto_merged=4, pending_review=2))
+        _report_rematch(_rematch(error="boom", auto_merged=4, pending_review=2))
     )
     assert "4" in joined, f"the crash branch hid the merges that landed: {joined}"
     assert "2" in joined, f"the crash branch hid the proposals that landed: {joined}"
@@ -183,7 +182,7 @@ def test_partial_rematch_report_claims_nothing_landed_when_nothing_did(
     audit log for decisions that were never made.
     """
     with caplog.at_level(logging.INFO, logger="moneybin.cli.commands.accounts.links"):
-        report_rematch(_rematch(error="boom"))
+        _report_rematch(_rematch(error="boom"))
 
     joined = "\n".join(caplog.messages)
     assert "may already have been merged" not in joined
@@ -226,7 +225,7 @@ def test_mcp_partial_rematch_states_its_counts_once() -> None:
 
 def test_pending_transfer_hint_publishes_runnable_recovery() -> None:
     """The clean branch that raised transfers still owes a way to review them."""
-    notices = report_rematch(_rematch(pending_transfers=3))
+    notices = _report_rematch(_rematch(pending_transfers=3))
 
     assert notices, "the pending-transfer branch did not report"
     assert_published_commands_resolve("\n".join(notices))
@@ -267,5 +266,5 @@ def test_an_absent_match_stage_reads_the_same_on_both_surfaces() -> None:
     actions = rematch_actions(no_stages)
     assert any("could not run" in action for action in actions), actions
 
-    notices = report_rematch(no_stages)
+    notices = _report_rematch(no_stages)
     assert any("could not run" in notice for notice in notices), notices

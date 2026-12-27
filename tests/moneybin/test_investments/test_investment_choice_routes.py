@@ -180,10 +180,11 @@ async def test_acceptance_choice_validation_matches_across_routes_without_writes
     if surface == "cli":
         arguments = [
             "review",
+            "decide",
+            proposal["proposal_id"],
+            "accept",
             "--type",
             "investment-matches",
-            "--confirm",
-            proposal["proposal_id"],
             "--output",
             "json",
         ]
@@ -196,7 +197,7 @@ async def test_acceptance_choice_validation_matches_across_routes_without_writes
         assert result.exit_code == (2 if selection == "duplicate" else 1), result.output
         message = result.output.lower()
         if selection == "duplicate":
-            assert "invalid investment decision or field choices" in message
+            assert "more than once" in message
         else:
             error = json.loads(result.stdout)["error"]
             assert error["code"] == "mutation_invalid_input"
@@ -284,10 +285,11 @@ async def test_acceptance_choices_publish_one_usable_golden_event_across_routes(
     if surface == "cli":
         arguments = [
             "review",
+            "decide",
+            proposal["proposal_id"],
+            "accept",
             "--type",
             "investment-matches",
-            "--confirm",
-            proposal["proposal_id"],
             "--output",
             "json",
         ]

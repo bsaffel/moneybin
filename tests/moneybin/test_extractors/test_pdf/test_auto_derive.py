@@ -7,7 +7,11 @@ from decimal import Decimal
 
 import pytest
 
-from moneybin.extractors.pdf.auto_derive import credit_card_markers, derive_recipe
+from moneybin.extractors.pdf.auto_derive import (
+    credit_card_markers,
+    derive_recipe,
+    locate_underivable_rows,
+)
 from moneybin.extractors.pdf.ir import PdfDocument, PdfTable
 from moneybin.extractors.pdf.metadata import StatementMetadata
 
@@ -1696,3 +1700,193 @@ def test_derived_recipe_executes_a_sub_dollar_fee_row_end_to_end() -> None:
     assert amounts == [Decimal("-4.50"), Decimal("0.39"), Decimal("-73.21")], (
         f"sub-dollar fee dropped at execution; extracted {amounts}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Naming the rows that blocked derivation
+# ---------------------------------------------------------------------------
+
+_BANK_HEADER = "Date   Description   Amount"
+_BANK_ROWS = [
+    "01/05/2024   PAYROLL   2000.00",
+    "01/06/2024   COFFEE SHOP   -4.50",
+    "01/09/2024   GROCERY MART   -73.21",
+]
+
+
+@pytest.mark.parametrize(
+    ("text_lines", "expected", "rows_read"),
+    [
+        pytest.param(
+            [_BANK_HEADER, "01/02/2024   SHOP   -9.00   991.00", *_BANK_ROWS],
+            [(2, "more columns than the layout has")],
+            4,
+            id="named-header-wide",
+        ),
+        pytest.param(
+            [_BANK_HEADER, "01/02/2024 SHOP   -9.00", *_BANK_ROWS],
+            [(2, "fewer columns than the layout has")],
+            4,
+            id="named-header-narrow",
+        ),
+        pytest.param(
+            # The deposits above the odd row look like a card's all-positive rows.
+            [
+                _BANK_HEADER,
+                _BANK_ROWS[0],
+                "01/05/2024   SHOP   -9.00   991.00",
+                *_BANK_ROWS[1:],
+            ],
+            [(3, "more columns than the layout has")],
+            4,
+            id="named-header-only-deposits-above",
+        ),
+        pytest.param(
+            _split_row_statement(
+                "12/26   A VENDOR   40.00   99.00",
+                "12/27   SHOP   9.00",
+                "12/28   SHOP   8.00",
+                "12/29   A VENDOR   7.00   92.00",
+            ),
+            [
+                (7, "more columns than the layout has"),
+                (10, "more columns than the layout has"),
+            ],
+            6,
+            id="wrapped-header-two-rows",
+        ),
+        pytest.param(
+            [
+                *_split_row_statement()[:5],
+                "12/24 COFFEE SHOP   25.00",
+                "12/26   SHOP   9.00",
+                "01/15   BOOKSTORE   15.00",
+            ],
+            [(6, "fewer columns than the layout has")],
+            3,
+            id="wrapped-header-narrow-first",
+        ),
+        pytest.param(
+            # The split description can be rejoined; the far date is what refused.
+            _split_row_statement("12/26   A   *VENDOR   40.00", "06/15   SHOP   9.00"),
+            [(8, "the date does not fit the statement period")],
+            4,
+            id="wrapped-header-date",
+        ),
+        pytest.param(
+            [_BANK_HEADER, "01/02   SHOP   -9.00", *_BANK_ROWS],
+            [(2, "a value does not match the layout")],
+            4,
+            id="same-width-other-date-format",
+        ),
+        pytest.param(
+            _split_row_statement(
+                "12/26   A VENDOR   40.00   99.00",
+                "12/27   SHOP   9.00",
+                "12/31/2024   Closing Balance   500.00   as of   500.00",
+            ),
+            [(7, "more columns than the layout has")],
+            4,
+            id="balance-line-is-not-a-row",
+        ),
+        pytest.param(
+            # A running balance keeps the wrapped-header fallback out of it.
+            [
+                "Date   Description   Amount   Balance",
+                "01/02/2024   SHOP   REF 12   -9.00   1000.00",
+                "01/05/2024   PAYROLL   2000.00   3000.00",
+                "01/06/2024   COFFEE SHOP   -4.50   2995.50",
+                "01/09/2024   GROCERY MART   -73.21   2922.29",
+            ],
+            [(2, "more columns than the layout has")],
+            4,
+            id="named-header-with-balance-column",
+        ),
+        pytest.param(
+            # The summary lines outnumber the rows but are not rows.
+            [
+                _BANK_HEADER,
+                "01/02/2024   SHOP   -9.00   991.00",
+                *_BANK_ROWS[:2],
+                "Total: 1986.50",
+                "Daily Balance Summary",
+                "01/02/2024   991.00",
+                "01/05/2024   2991.00",
+                "01/06/2024   2986.50",
+                "01/09/2024   2913.29",
+            ],
+            [(2, "more columns than the layout has")],
+            3,
+            id="daily-balance-summary",
+        ),
+    ],
+)
+def test_rows_that_blocked_derivation_are_named(
+    text_lines: list[str], expected: list[tuple[int, str]], rows_read: int
+) -> None:
+    """Each row is named as replay would name it: position, cause, rows read."""
+    doc = _make_text_only_doc(text_lines)
+    assert derive_recipe(doc, _EMPTY_META) is None
+
+    unplaced, read = locate_underivable_rows(doc, _EMPTY_META)
+
+    assert [(r.line, r.cause) for r in unplaced] == expected
+    assert read == rows_read
+
+
+@pytest.mark.parametrize(
+    "text_lines",
+    [
+        pytest.param(
+            [
+                "Date   Description   Withdrawals   Deposits",
+                "01/02/2024   COFFEE SHOP   4.50",
+                "01/05/2024   PAYROLL   2000.00",
+                "01/09/2024   GROCERY MART   73.21   0.00",
+            ],
+            id="debit-credit",
+        ),
+        pytest.param(
+            _split_row_statement(
+                "12/26   SHOP   40.00   99.00",
+                "12/27   SHOP   9.00   90.00",
+                "12/28   SHOP   8.00   82.00",
+            ),
+            id="running-balance",
+        ),
+        pytest.param(
+            [_BANK_HEADER, "01/02/2024   A   9.00", "01/03/2024   B   8.00"],
+            id="ambiguous-sign",
+        ),
+        pytest.param(
+            [
+                _BANK_HEADER,
+                "01/02   A   9.00   8.00",
+                "01/03   B   -8.00",
+                "01/04   C   -7.00",
+            ],
+            id="yearless-without-a-period",
+        ),
+        pytest.param(
+            _split_row_statement(
+                "12/26   SHOP   40.00   99.00", "12/27   SHOP   9.00   90.00"
+            ),
+            id="no-majority-width",
+        ),
+        pytest.param(
+            # Replay skips the note, so the far-dated row did not break derivation.
+            _split_row_statement(
+                "06/20   Points   expire   0.00",
+                "12/27   SHOP   9.00",
+                "06/15   SHOP   9.00",
+            ),
+            id="only-a-dated-note-blocks",
+        ),
+    ],
+)
+def test_no_row_is_named_when_no_row_is_the_cause(text_lines: list[str]) -> None:
+    """A layout problem keeps the bare reason code rather than blaming a row."""
+    doc = _make_text_only_doc(text_lines)
+    assert derive_recipe(doc, _EMPTY_META) is None
+
+    assert locate_underivable_rows(doc, _EMPTY_META) == ((), 0)

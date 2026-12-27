@@ -13,7 +13,7 @@ Usage: `moneybin merchants [OPTIONS] COMMAND [ARGS]...`
 |---|---|
 | [`moneybin merchants list`](#moneybin-merchants-list) | List all merchant mappings. |
 | [`moneybin merchants create`](#moneybin-merchants-create) | Create a merchant mapping. |
-| [`moneybin merchants links`](#moneybin-merchants-links) | Review and manage merchant-link binding decisions |
+| [`moneybin merchants links`](#moneybin-merchants-links) | Propose merchant links for review |
 
 ## moneybin merchants list
 
@@ -51,7 +51,7 @@ Usage: `moneybin merchants create [OPTIONS] {pattern} {canonical_name}`
 
 ## moneybin merchants links
 
-Review and manage merchant-link binding decisions
+Propose merchant links for review
 
 Usage: `moneybin merchants links [OPTIONS] COMMAND [ARGS]...`
 
@@ -59,76 +59,7 @@ Usage: `moneybin merchants links [OPTIONS] COMMAND [ARGS]...`
 
 | Command | Purpose |
 |---|---|
-| [`moneybin merchants links pending`](#moneybin-merchants-links-pending) | List pending merchant-link decisions, grouped by provider entity id. |
-| [`moneybin merchants links set`](#moneybin-merchants-links-set) | Accept (bind) or reject a pending merchant-link decision. |
-| [`moneybin merchants links history`](#moneybin-merchants-links-history) | Show recent merchant-link decisions (all statuses), newest first. |
 | [`moneybin merchants links run`](#moneybin-merchants-links-run) | Harvest existing categorization facts into merchant-link bindings. |
-
-## moneybin merchants links pending
-
-List pending merchant-link decisions, grouped by provider entity id.
-
-Shows provider entity ids with candidate merchant proposals. Each group
-lists the candidate decision_id, merchant_id, canonical name, and
-confidence. Use `merchants links set` to decide each group.
-
-Usage: `moneybin merchants links pending [OPTIONS]`
-
-**Options**
-
-| Option | Type | Default | Description |
-|---|---|---|---|
-| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
-| `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
-| `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
-
-## moneybin merchants links set
-
-Accept (bind) or reject a pending merchant-link decision.
-
-Pass exactly one of:
-
-```text
---into <candidate_merchant_id>   bind the provider entity id to this merchant
---new                            reject; resolver mints a new merchant on next run
-```
-
-Examples:
-
-```console
-moneybin merchants links set dec001 --into merch0001aa
-moneybin merchants links set dec001 --new
-```
-
-Usage: `moneybin merchants links set [OPTIONS] {decision_id}`
-
-**Arguments**
-
-| Argument | Type | Required | Description |
-|---|---|---|---|
-| `decision_id` | text | yes | Decision ID to act on (from `merchants links pending`) |
-
-**Options**
-
-| Option | Type | Default | Description |
-|---|---|---|---|
-| `--into` | text |  | Accept: bind this provider entity id to the decision's candidate merchant_id (confirming safety check) |
-| `--new` | flag |  | Reject all candidates; resolver mints a new merchant on its next categorization pass |
-
-## moneybin merchants links history
-
-Show recent merchant-link decisions (all statuses), newest first.
-
-Usage: `moneybin merchants links history [OPTIONS]`
-
-**Options**
-
-| Option | Type | Default | Description |
-|---|---|---|---|
-| `--limit, -n` | int (≥ 1) | `50` | Max records to show |
-| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
-| `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
-| `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
 
 ## moneybin merchants links run
 

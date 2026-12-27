@@ -49,22 +49,14 @@ class UnmappedSourceTermRow:
     suggestions: Annotated[list[str], DataClass.CATEGORY]
 
 
-@row_set("terms")
-@dataclass(frozen=True, slots=True)
-class CategoryMappingsPendingPayload:
-    """Payload for ``categories_mappings_pending`` — unmapped terms, biggest first."""
-
-    terms: list[UnmappedSourceTermRow]
-
-
 # ---------------------------------------------------------------------------
-# categories_mappings_set
+# categories_mappings_remove
 # ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
 class CategoryMappingSetPayload:
-    """Payload for ``categories_mappings_set`` — mapping or ignore confirmation.
+    """What changing one imported term's mapping did.
 
     ``category_id`` is ``None`` exactly when ``action == "ignored"``.
     ``categorized`` counts transactions the term newly categorized in the

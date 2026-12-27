@@ -323,10 +323,10 @@ def test_review_position_rejects_an_inversion_spelled_in_two_iso_forms() -> None
     `2025-06-01 02:00:00` is the later instant but sorts behind the `T` form as
     raw text, so an uncanonicalized guard reads this pair as a continuation.
     """
-    from moneybin.errors import UserError
-    from moneybin.mcp.tools.reviews import (
+    from moneybin.adapters.review_views import (
         _review_position,  # pyright: ignore[reportPrivateUsage]
     )
+    from moneybin.errors import UserError
 
     cursor = encode_keyset_cursor(
         namespace="reviews",
@@ -344,7 +344,7 @@ def test_review_position_rejects_an_inversion_spelled_in_two_iso_forms() -> None
 
 def test_review_position_keeps_the_empty_timestamp_a_page_can_mint() -> None:
     """`_review_ordering` emits "" for a row with no timestamp; it must page."""
-    from moneybin.mcp.tools.reviews import (
+    from moneybin.adapters.review_views import (
         _review_position,  # pyright: ignore[reportPrivateUsage]
     )
 
@@ -495,7 +495,7 @@ def test_temporal_cursor_offset_equivalence_and_ties() -> None:
     """Equivalent instant keys keep their id tie-breaker across every page."""
     from types import SimpleNamespace
 
-    from moneybin.mcp.tools.reviews import (
+    from moneybin.adapters.review_views import (
         _review_page,  # pyright: ignore[reportPrivateUsage]
         _review_position,  # pyright: ignore[reportPrivateUsage]
     )
@@ -528,12 +528,12 @@ def test_temporal_cursor_offset_equivalence_and_ties() -> None:
 @pytest.mark.parametrize("surface", ["audit", "imports", "reviews"])
 def test_legacy_temporal_cursor_requires_restart(surface: str) -> None:
     """Legacy timestamp scopes cannot silently continue under UTC ordering."""
+    from moneybin.adapters.review_views import (
+        _review_position,  # pyright: ignore[reportPrivateUsage]
+    )
     from moneybin.errors import UserError
     from moneybin.mcp.tools.import_tools import (
         _import_status_position,  # pyright: ignore[reportPrivateUsage]
-    )
-    from moneybin.mcp.tools.reviews import (
-        _review_position,  # pyright: ignore[reportPrivateUsage]
     )
     from moneybin.mcp.tools.system import (
         _audit_position,  # pyright: ignore[reportPrivateUsage]
@@ -573,7 +573,7 @@ def test_noninstant_review_cursor_keeps_legacy_scope(
 ) -> None:
     from typing import Any, cast
 
-    from moneybin.mcp.tools.reviews import (
+    from moneybin.adapters.review_views import (
         _review_position,  # pyright: ignore[reportPrivateUsage]
     )
 
@@ -589,7 +589,7 @@ def test_noninstant_review_cursor_keeps_legacy_scope(
 
 def test_imported_term_history_pages_on_the_term() -> None:
     """Its key opens with a source type, which must not be read as a timestamp."""
-    from moneybin.mcp.tools.reviews import (
+    from moneybin.adapters.review_views import (
         _review_position,  # pyright: ignore[reportPrivateUsage]
         _review_scope,  # pyright: ignore[reportPrivateUsage]
     )
