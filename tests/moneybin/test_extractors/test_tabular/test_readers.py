@@ -7,6 +7,7 @@ import polars as pl
 import pytest
 from pytest_mock import MockerFixture
 
+from moneybin.errors import UserError
 from moneybin.extractors.tabular.column_mapper import map_columns
 from moneybin.extractors.tabular.format_detector import FormatInfo
 from moneybin.extractors.tabular.readers import (
@@ -390,7 +391,7 @@ class TestCSVReader:
 
 
 class TestReadResultTransparency:
-    """has_header / rows_in_file / header_row_looks_like_data on ReadResult.
+    """has_header / rows_in_file on ReadResult.
 
     Regression coverage for the import_preview transparency gap: silent
     header-eating was invisible because ReadResult carried skip_rows and
@@ -503,65 +504,26 @@ class TestReadResultTransparency:
         assert len(result.df) == 2  # neither transaction eaten as a header
         assert result.rows_in_file == 2
 
-    def test_bom_headerless_explicit_skip_still_flags_row0(
+    def test_bom_headerless_explicit_skip_is_still_refused(
         self, tmp_path: Path
     ) -> None:
-        """A BOM must not suppress the row-0-is-data red flag on explicit skip.
-
-        A utf-8-sig (BOM) headerless CSV imported with an explicit skip_rows=0
-        (wrongly declaring a header) must still flag header_row_looks_like_data:
-        the BOM on physical line 0 cannot be allowed to defeat date detection.
-        """
+        """A BOM on line 0 must not hide the transaction an explicit skip lands on."""
         f = tmp_path / "bom.csv"
         f.write_bytes(b"\xef\xbb\xbf2026-01-01,42.50,Coffee\n2026-01-02,10.00,Tea\n")
         info = FormatInfo(file_type="csv", delimiter=",", encoding="utf-8-sig")
-        result = read_file(f, info, skip_rows=0)
-        assert result.has_header is True
-        assert result.header_row_looks_like_data is True
+        with pytest.raises(UserError, match="as its header row"):
+            read_file(f, info, skip_rows=0)
 
-    def test_header_row_looks_like_data_false_for_normal_header(
-        self, tmp_path: Path
-    ) -> None:
-        f = _write_csv(
-            tmp_path / "basic.csv",
-            "Date,Amount,Description\n2026-01-01,42.50,Coffee\n",
-        )
-        info = FormatInfo(file_type="csv", delimiter=",", encoding="utf-8")
-        result = read_file(f, info)
-        assert result.header_row_looks_like_data is False
-
-    def test_header_row_looks_like_data_false_when_headerless(
-        self, tmp_path: Path
-    ) -> None:
+    def test_explicit_skip_rows_on_a_data_row_is_refused(self, tmp_path: Path) -> None:
+        """An explicit skip onto a transaction would eat it as a header, so refuse."""
         f = _write_csv(
             tmp_path / "wf.csv",
             '"04/16/2026","150.00","*","","RECURRING TRANSFER FROM ACME"\n'
             '"04/15/2026","-150.00","*","","RECURRING TRANSFER TO ACME"\n',
         )
         info = FormatInfo(file_type="csv", delimiter=",", encoding="utf-8")
-        result = read_file(f, info)
-        assert result.header_row_looks_like_data is False
-
-    def test_header_row_looks_like_data_true_for_wrong_explicit_skip_rows(
-        self, tmp_path: Path
-    ) -> None:
-        """An explicit skip_rows pointed at a real data row must be flagged.
-
-        Explicit skip_rows always implies has_header=True with no safety
-        check today — a caller (human or agent) that mis-specifies skip_rows
-        against a genuinely headerless file silently consumes a real
-        transaction as a "header". header_row_looks_like_data is the
-        defense-in-depth signal for exactly this case.
-        """
-        f = _write_csv(
-            tmp_path / "wf.csv",
-            '"04/16/2026","150.00","*","","RECURRING TRANSFER FROM ACME"\n'
-            '"04/15/2026","-150.00","*","","RECURRING TRANSFER TO ACME"\n',
-        )
-        info = FormatInfo(file_type="csv", delimiter=",", encoding="utf-8")
-        result = read_file(f, info, skip_rows=0)
-        assert result.has_header is True
-        assert result.header_row_looks_like_data is True
+        with pytest.raises(UserError, match="as its header row"):
+            read_file(f, info, skip_rows=0)
 
 
 class TestExcelReader:
@@ -617,7 +579,6 @@ class TestExcelReader:
 
         result = read_file(path, FormatInfo(file_type="excel"))
         assert result.has_header is True
-        assert result.header_row_looks_like_data is False
 
     def test_summary_row_above_header_not_headerless(self, tmp_path: Path) -> None:
         """A summary/opening-balance row above the real header is preamble.
@@ -704,7 +665,6 @@ class TestExcelReader:
 
         result = read_file(path, FormatInfo(file_type="excel"))
         assert result.has_header is False
-        assert result.header_row_looks_like_data is False
         assert len(result.df) == 2
         assert result.rows_in_file == 2
 
@@ -844,17 +804,10 @@ class TestExcelReader:
             # Must not raise -- every one of the 10 cells parses cleanly.
             datetime.datetime.strptime(d, mapping_result.date_format)
 
-    def test_explicit_skip_rows_pointed_at_data_row_is_flagged(
+    def test_explicit_skip_rows_pointed_at_data_row_is_refused(
         self, tmp_path: Path
     ) -> None:
-        """An explicit skip_rows pointed at a real data row must be flagged.
-
-        Mirrors the CSV defense-in-depth check
-        (test_header_row_looks_like_data_true_for_wrong_explicit_skip_rows):
-        an explicit skip_rows always implies has_header=True with no safety
-        check of its own, so a caller that mis-specifies skip_rows against a
-        genuinely headerless sheet must still surface the red flag.
-        """
+        """The Excel reader refuses the same explicit skip the CSV reader does."""
         import openpyxl
 
         wb = openpyxl.Workbook()
@@ -865,24 +818,13 @@ class TestExcelReader:
         path = tmp_path / "headerless.xlsx"
         wb.save(path)
 
-        result = read_file(path, FormatInfo(file_type="excel"), skip_rows=0)
-        assert result.has_header is True
-        assert result.header_row_looks_like_data is True
+        with pytest.raises(UserError, match="as its header row"):
+            read_file(path, FormatInfo(file_type="excel"), skip_rows=0)
 
-    def test_explicit_skip_rows_native_date_pointed_at_data_row_is_flagged(
+    def test_explicit_skip_rows_native_date_pointed_at_data_row_is_refused(
         self, tmp_path: Path
     ) -> None:
-        """Same red flag, but the skipped row's date is a native Excel date.
-
-        Regression for the reopened MB-449 gap: the explicit-skip_rows check
-        used to classify ``df.columns`` (fastexcel's post-hoc stringification
-        of the consumed header row) instead of the raw sampled cell. A
-        ``datetime.date`` value (not a string) makes openpyxl store the date
-        column as a native date cell — the shape
-        test_explicit_skip_rows_pointed_at_data_row_is_flagged's
-        string-valued date does not cover, and the one fastexcel's column
-        naming doesn't reliably render back into a recognized date string.
-        """
+        """Same refusal when the skipped row holds a native Excel date."""
         import openpyxl
 
         wb = openpyxl.Workbook()
@@ -893,9 +835,8 @@ class TestExcelReader:
         path = tmp_path / "headerless_native_date.xlsx"
         wb.save(path)
 
-        result = read_file(path, FormatInfo(file_type="excel"), skip_rows=0)
-        assert result.has_header is True
-        assert result.header_row_looks_like_data is True
+        with pytest.raises(UserError, match="as its header row"):
+            read_file(path, FormatInfo(file_type="excel"), skip_rows=0)
 
     def test_persisted_headerless_decision_survives_explicit_skip_rows(
         self, tmp_path: Path
@@ -1055,7 +996,6 @@ class TestExcelReader:
         )
         assert result.skip_rows == 0
         assert result.has_header is True
-        assert result.header_row_looks_like_data is False
         assert list(result.df.columns) == ["Date", "Amount", "Description"]
 
     def test_explicit_skip_rows_bytes_bad_zip_falls_back_instead_of_raising(
@@ -1093,7 +1033,7 @@ class TestExcelReader:
             "Description": ["Coffee"],
         })
         # The bounded probe reads row 0 unheadered — a genuine label row,
-        # not a transaction, so header_row_looks_like_data stays False.
+        # not a transaction, so the read goes ahead.
         probe_df = pl.DataFrame({
             "column_1": ["Date"],
             "column_2": ["Amount"],
@@ -1114,23 +1054,12 @@ class TestExcelReader:
         )
         assert result.skip_rows == 0
         assert result.has_header is True
-        assert result.header_row_looks_like_data is False
         assert list(result.df.columns) == ["Date", "Amount", "Description"]
 
-    def test_explicit_skip_rows_on_legacy_xls_catches_a_real_transaction(
+    def test_explicit_skip_rows_on_legacy_xls_refuses_a_real_transaction(
         self, tmp_path: Path, mocker: MockerFixture
     ) -> None:
-        """Round 19 regression: a stale skip_rows must not silently drop a row.
-
-        Before this fix, ``header_row_looks_like_data`` was hardcoded False
-        for any Excel container openpyxl can't open (legacy .xls) — the
-        safety check never even attempted a fastexcel/calamine fallback, so
-        a stale saved skip_rows offset landing on a genuine transaction row
-        kept high confidence and the row was silently dropped as "the
-        header" instead of raising ``header_row_consumed``. Same OLE2/bytes
-        shape as the sibling "falls back instead of raising" test, but the
-        bounded probe here reads a row that DOES look like a transaction.
-        """
+        """A stale skip on a legacy .xls is refused too, read through fastexcel."""
         ole2_magic_bytes = bytes.fromhex("d0cf11e0a1b11ae1") + b"\x00" * 512
 
         stub_df = pl.DataFrame({
@@ -1151,16 +1080,14 @@ class TestExcelReader:
 
         mocker.patch("polars.read_excel", side_effect=_fake_read_excel)
 
-        result = read_file(
-            tmp_path / "legacy_replay.xls",
-            FormatInfo(file_type="excel"),
-            skip_rows=0,
-            sheet="Sheet1",
-            source_bytes=ole2_magic_bytes,
-        )
-        assert result.skip_rows == 0
-        assert result.has_header is True
-        assert result.header_row_looks_like_data is True
+        with pytest.raises(UserError, match="as its header row"):
+            read_file(
+                tmp_path / "legacy_replay.xls",
+                FormatInfo(file_type="excel"),
+                skip_rows=0,
+                sheet="Sheet1",
+                source_bytes=ole2_magic_bytes,
+            )
 
     def test_headerless_legacy_xls_not_eaten_as_header(
         self, tmp_path: Path, mocker: MockerFixture

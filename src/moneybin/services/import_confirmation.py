@@ -36,7 +36,6 @@ ConfirmationReason = Literal[
     "account_confirmation",
     "sign_convention",
     "unreadable_date",
-    "header_row_consumed",
     "header_position_ambiguous",
     "ai_assistance_required",
 ]
@@ -207,24 +206,12 @@ class ConfirmationRequired:
     already accepted; the caller ratifies the account binding via
     `account_proposals`.
 
-    `reason='header_row_consumed'` narrows `unknown_layout` to the one cause
-    no caller input can answer: the row read as column names parses as a
-    transaction, so a real record is already gone. It exists because
-    `resolve_or_confirm` honours an `Override` at every tier by design — the
-    caller's column correction outranks a low score — and that is right for a
-    mapping problem and wrong for this one, which no column correction
-    touches. Surfaces route it to re-detecting the layout against this file,
-    never to a column retry.
-
-    `reason='header_position_ambiguous'` is `header_row_consumed`'s
-    dismissible sibling: auto-detection picked a header-like row that has a
+    `reason='header_position_ambiguous'`: auto-detection picked a header-like row that has a
     data-like row somewhere before it (see `ReadResult.header_position_
-    ambiguous`'s docstring in readers.py), and nothing is lost yet — unlike
-    `header_row_consumed`, no row has been read as column names. Confirming
+    ambiguous`'s docstring in readers.py), and nothing is lost yet. Confirming
     (`confirm=True`, or replaying a `reviewed_plan` that showed this in its
-    preview) ratifies the detected header position and the import proceeds;
-    it exists as its own reason, not folded into `header_row_consumed`,
-    precisely so it stays confirmable. Deliberately NOT ratified by a bare
+    preview) ratifies the detected header position and the import proceeds.
+    Deliberately NOT ratified by a bare
     mapping `Override` — a column correction answers a different question
     than "is this header position right", and treating it as an answer here
     let an unrelated `--mapping` fix self-accept an unshown inference
@@ -279,22 +266,6 @@ class ConfirmationRequired:
     # Position-aligned with header_position_ambiguous_rows; required to
     # resolve a disputed cell's column identity in disputed_row_fields().
     header_position_ambiguous_header_cells: tuple[str, ...] = ()
-    # The options a retry must repeat, as the READ that failed actually
-    # resolved them — not as the caller spelled them. Populated only for
-    # reason='header_row_consumed', whose sole recovery is to re-run without
-    # the named format: a format carries a sheet, a delimiter, an encoding, a
-    # date format and a number format alongside the skip_rows being escaped,
-    # and dropping --format drops all six together. An unset sheet makes the
-    # reader auto-select the largest worksheet, so a workbook whose largest
-    # sheet has compatible headers imports the WRONG sheet, silently and with
-    # no error to notice. A dropped number format is the same failure shape
-    # one field over: the retry re-reads under auto-detection instead of the
-    # format's declared convention, which can silently reinterpret decimal
-    # separators. Carried from the service rather than re-derived by each
-    # surface because that re-derivation is the drift resolve_read_settings
-    # exists to end. Absent from confirmation_payload_dict, like
-    # ratified_bindings above.
-    retry_read_options: TabularReadOptions | None = None
 
 
 # The only destination fields a disputed row may ever show — exactly the
@@ -653,7 +624,6 @@ def unreadable_date_recovery(
 
 def classify_unconfirmable_plan(
     *,
-    header_row_looks_like_data: bool,
     date_format: str | None,
     field_mapping: dict[str, str],
     flagged_fields: list[str],
@@ -669,17 +639,15 @@ def classify_unconfirmable_plan(
 
     Precedence is by what the caller can actually do:
 
-    1. A consumed header row — no input touches it, so it outranks everything.
-    2. An unconfirmed ambiguous header position — structural, like #1, but
-       (unlike #1) the caller CAN clear it, with confirm=True. Ranked above
+    1. An unconfirmed ambiguous header position, which confirm=True clears. Ranked above
        the mapping-quality checks below because a wrong header-position guess
        means the mapping was scored against possibly-wrong rows in the first
        place; the mapping question is moot until the header question is
        answered.
-    3. A missing required destination — the date recoveries remap a column or
+    2. A missing required destination — the date recoveries remap a column or
        supply a format, and neither supplies a field that is absent.
-    4. An unreadable date on a *mapped* column — remap it or name its format.
-    5. Otherwise a plain mapping correction.
+    3. An unreadable date on a *mapped* column — remap it or name its format.
+    4. Otherwise a plain mapping correction.
 
     `header_position_ambiguous` MUST already be gated by the caller to
     "present AND not yet ratified" (see `ReadResult.header_position_
@@ -706,8 +674,6 @@ def classify_unconfirmable_plan(
     """
     from moneybin.extractors.tabular.column_mapper import score_mapping
 
-    if header_row_looks_like_data:
-        return "header_row_consumed"
     if header_position_ambiguous:
         return "header_position_ambiguous"
     _, missing_required = score_mapping(field_mapping, flagged_fields, date_format)
@@ -718,135 +684,6 @@ def classify_unconfirmable_plan(
     return "unknown_layout"
 
 
-def header_row_consumed_recovery(
-    file_path: str,
-    *,
-    format_name: str | None,
-    read_options: TabularReadOptions | None = None,
-    retry_command: str = "import files",
-    omitted_fields: frozenset[str] = frozenset(),
-) -> str:
-    """The consumed-header recovery, for the CLI and the inbox sidecar.
-
-    The guard this answers (``header_row_looks_like_data`` in ``readers.py``)
-    is computed only when the caller passed an explicit ``skip_rows`` — auto-
-    detection has its own safety net and never selects a data-looking row as
-    the header. The only source of an explicit, non-zero ``skip_rows`` is a
-    saved format's own field, and nothing in the product currently writes
-    one: the single production ``TabularFormat(...)`` construction
-    (``import_service.py``'s auto-save) omits the field, so it takes the
-    model default of 0; ``resolve_read_settings`` treats a matched format's
-    ``skip_rows`` of 0 as "no opinion" and lets detection run regardless;
-    there is no ``formats create``/``edit`` surface that could set one; and
-    every built-in YAML omits the key (see
-    ``test_no_builtin_format_sets_skip_rows``). So this text is unreachable
-    today — the guard is defense-in-depth for a future surface that lets a
-    caller pin a header position — and that is why it names the condition
-    the guard actually tests (the layout being applied puts the header on a
-    row this file uses for data) rather than a numeric cause — a
-    ``skip_rows`` too large for this file — it has no way to know.
-
-    ``read_options`` is what makes the printed retry carry the same read
-    *options* as the read it replaces, minus ``--format`` — not an identical
-    read: ``TabularReadOptions`` has no field for a format's
-    ``skip_trailing_patterns``, so that one setting cannot survive the drop
-    and the retry may trim (or keep) trailing rows differently than the
-    failed read did. Dropping ``--format`` is the whole recovery, but a
-    format carries more than the ``skip_rows`` being escaped: its sheet,
-    delimiter and encoding go with it. The sheet is the one that fails
-    silently — unset, the reader auto-selects the largest worksheet, so a
-    workbook whose largest sheet happens to carry compatible headers imports
-    that sheet instead, with no error and nothing in the output saying a
-    different sheet was read. So the caller passes the settings the failed
-    read actually resolved, and they are respelled here as explicit flags.
-    ``format_name`` is expected to be absent from them; it is the one option
-    a retry must not repeat.
-
-    The delete command carries ``--yes`` rather than naming it alongside.
-    This text is emitted into ``confirm_actions``, which reaches an agent or a
-    script as a JSON actions list, and ``formats delete`` gates on a
-    ``typer.confirm`` — so a command printed without the flag is an action a
-    machine cannot execute, which is what ``cli.md``'s Non-Interactive Parity
-    rule exists to prevent. The parenthetical gives a human at a terminal the
-    off-ramp back to the prompt. Embedding it is safe *here* specifically:
-    MoneyBin supplies the name, and it names the format it has just refused as
-    unusable — so neither thing the confirm guards against (a mistyped name, an
-    unrecognized destructive verb) is live on this path. That reasoning does
-    not generalize to a delete the user chose themselves.
-
-    ``retry_command`` names the subcommand the printed retry invokes —
-    ``import files`` (the default) when this text answers a load-time
-    confirmation, or ``import preview`` when ``import preview`` itself is
-    what read a transaction as the header. Both name the identical fix
-    (re-run without --format); only the verb differs, and a caller already
-    inspecting via preview should be told to preview again, not to load.
-    """
-    import shlex
-
-    quoted_file = shlex.quote(file_path)
-    # Belt and braces: the caller builds these with format_name already
-    # dropped, but a retry that re-names the format is the one command this
-    # text must never print — it reproduces the failure it is answering.
-    retry_args = replace(read_options or TabularReadOptions(), format_name=None)
-    if retry_command == "import preview":
-        retry_args = retry_args.for_preview()
-    read_args_str = retry_args.cli_fragment() + tabular_omission_fragment(
-        omitted_fields
-    )
-    if format_name is not None:
-        removal = (
-            "run `moneybin import formats delete "
-            f"{shlex.quote(format_name)} --yes` (drop --yes to be asked first)"
-        )
-        return (
-            "A real transaction was consumed as this file's header row: the "
-            "row read as column names parses as a date and an amount. No "
-            "--mapping or --override correction recovers it. This file does "
-            f"not match the layout saved as {format_name} — that format puts "
-            "the header on a row this file uses for data. Re-run `moneybin "
-            f"{retry_command} {quoted_file}{read_args_str}` — the same read "
-            "options minus --format, so the layout is detected fresh from "
-            f"this file. If {format_name} no longer describes this export, "
-            f"remove it: {removal}."
-        )
-    removal = (
-        "`moneybin import formats list` shows saved formats; remove the "
-        "stale one with `moneybin import formats delete` and its name, "
-        "plus `--yes` (drop --yes to be asked first)"
-    )
-    return (
-        "A real transaction was consumed as this file's header row: the row "
-        "read as column names parses as a date and an amount. No --mapping "
-        "or --override correction recovers it. The header position applied "
-        "to this read lands on a row this file uses for data. Re-run "
-        f"`moneybin {retry_command} {quoted_file}{read_args_str}` — the same "
-        "read options minus --format, so the layout is detected fresh from "
-        f"this file. If a saved format supplied that layout, {removal}."
-    )
-
-
-def header_row_consumed_recovery_mcp() -> str:
-    """The only honest recovery when a transaction was read as the header.
-
-    Unreachable today: no tabular MCP tool names a format, and a persisted
-    preview never carries an explicit ``skip_rows`` — the guard this answers
-    is defense-in-depth for a future surface that lets a caller pin a header
-    position (see ``header_row_consumed_recovery``'s docstring for the full
-    reachability story). Mirrors the CLI recovery for the shared classifier.
-    Shared by the preview- and confirm-side action builders — one text per
-    state, which stopped the two from drifting.
-    """
-    return (
-        "A real transaction was consumed as this file's header row: the row "
-        "read as column names parses as a date and an amount. No column "
-        "correction recovers it. The file does not match the layout being "
-        "applied — it puts the header on a row this file uses for data. "
-        "Import the file again without naming a saved format so the layout "
-        "is detected fresh, or remove that format with import_revert("
-        "operation='delete_saved_format', format_name=<name>)."
-    )
-
-
 def header_position_ambiguous_recovery(
     file_path: str,
     *,
@@ -855,9 +692,7 @@ def header_position_ambiguous_recovery(
 ) -> str:
     """The dismissible recovery for an ambiguous auto-detected header, CLI.
 
-    UNLIKE `header_row_consumed_recovery`'s recoveries — which work around a
-    row already gone — this one resolves the gate directly: nothing has been
-    consumed yet, so `--confirm` (or `import confirm ... --accept`) ratifies
+    `--confirm` (or `import confirm ... --accept`) ratifies
     the detected header position and the import proceeds. Names the other
     honest option too — if the row above the header is a real transaction,
     not a balance summary, the fix is in the source file, and no flag
@@ -890,10 +725,7 @@ def header_position_ambiguous_recovery(
 def header_position_ambiguous_recovery_mcp() -> str:
     """The dismissible recovery for an ambiguous auto-detected header, MCP.
 
-    Mirrors the CLI wording; unlike `header_row_consumed_recovery_mcp`'s
-    recoveries — which work around a row already gone — confirming the SAME
-    preview here ratifies the detected header position directly rather than
-    restaging an unconfirmable plan.
+    Confirming the SAME preview ratifies the detected header position.
     The disputed row's own content lives in `data.header_position_ambiguous_
     rows` rather than inlined here — the same reason `data.sample_
     values` isn't inlined into this text either.
@@ -1119,7 +951,6 @@ def coerce_confidence_tier(
     detected_flagged: list[str],
     override_keys: set[str],
     date_format: str | None,
-    structural_red_flag: bool,
     t_high: float,
     t_med: float,
 ) -> Tier:
@@ -1138,7 +969,7 @@ def coerce_confidence_tier(
     and ``test_adapters_dont_bypass_service_layer`` enforces that boundary —
     it failed the moment the scoring call was written into the tool wrapper.
     """
-    from moneybin.extractors.confidence import resolve_tier
+    from moneybin.extractors.confidence import tier_for
     from moneybin.extractors.tabular.column_mapper import score_mapping
 
     # A flag counts only while the destination it names survives into the
@@ -1151,11 +982,10 @@ def coerce_confidence_tier(
         if flag not in override_keys and flag in field_mapping
     ]
     score, _ = score_mapping(field_mapping, remaining, date_format)
-    return resolve_tier(
+    return tier_for(
         score,
         t_high=t_high,
         t_med=t_med,
-        structural_red_flag=structural_red_flag,
     )
 
 

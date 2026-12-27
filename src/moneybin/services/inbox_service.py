@@ -1144,7 +1144,6 @@ class InboxService:
         from moneybin.privacy.redaction import redact_typed
         from moneybin.services.import_confirmation import (
             header_position_ambiguous_recovery_sidecar,
-            header_row_consumed_recovery,
             unreadable_date_recovery,
         )
 
@@ -1233,25 +1232,8 @@ class InboxService:
                     "Or move the file into inbox/<account-slug>/ and re-run sync "
                     "(the subfolder names the account)."
                 )
-        elif reason == "header_row_consumed":
-            # No --accept, --mapping or --date-format recovers a consumed
-            # header row; inbox sync never names a format, so only the
-            # shared classifier reaches this branch. The one recovery it
-            # prints runs `import files` or `import formats delete` — like
-            # the unreadable_date --date-format half below, neither calls
-            # archive_confirmed_file, so the file and this sidecar stay in
-            # pending/ and the next sync re-processes a finished item.
-            actions.append(
-                header_row_consumed_recovery(str(moved_path), format_name=None)
-            )
-            actions.append(
-                "That recovery does not archive — delete this sidecar and "
-                f"move {moved_path.name} out of pending/ afterwards, or the "
-                "next sync will process it again."
-            )
         elif reason == "header_position_ambiguous":
-            # Unlike header_row_consumed, --accept genuinely resolves this —
-            # it ratifies the detected header position, nothing was consumed.
+            # --accept ratifies the detected header position.
             # header_position_ambiguous_recovery_sidecar (not the general
             # CLI/MCP variant, which names `import files --confirm` too —
             # see that function's own docstring for why that command is

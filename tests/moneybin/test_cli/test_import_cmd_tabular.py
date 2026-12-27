@@ -447,6 +447,22 @@ class TestPreview:
 
         assert result.exit_code == 0
 
+    def test_an_oversized_file_is_refused_before_it_is_read_whole(
+        self, tmp_path: Path, mocker: Any
+    ) -> None:
+        csv_file = tmp_path / "large.csv"
+        csv_file.write_text("Date,Amount,Description\n2025-01-01,100,Test\n")
+        mocker.patch(
+            "moneybin.extractors.tabular.format_detector._check_size_limit",
+            side_effect=ValueError("over the size limit"),
+        )
+        read = mocker.spy(Path, "read_bytes")
+
+        result = runner.invoke(app, ["preview", str(csv_file)])
+
+        assert result.exit_code == 1
+        assert csv_file not in [call.args[0] for call in read.call_args_list]
+
     def test_preview_names_the_bounded_sample_scope(self, tmp_path: Path) -> None:
         """Parsed values render as rows with an explicit first-five sample bound."""
         csv_file = tmp_path / "sample.csv"
@@ -519,9 +535,7 @@ class TestPreview:
         """A headerless Excel sheet must preview cleanly, like CSV/Parquet (MB-449).
 
         Excel used to always consume row 0 as the header with no headerless
-        detection, so this exact fixture used to trip the
-        header_row_looks_like_data misdetection warning on the auto-detect
-        path. Excel now shares detection with CSV/Parquet: both rows are kept,
+        detection. Excel now shares detection with CSV/Parquet: both rows are kept,
         has_header is reported False, and no misdetection warning fires.
         """
         import logging
@@ -569,8 +583,8 @@ class TestPreview:
             date_format="%Y%m%d",
         )
         mocker.patch(
-            "moneybin.cli.commands.import_cmd._load_all_formats",
-            return_value=({saved_format.name: saved_format}, {}),
+            "moneybin.extractors.tabular.formats.load_builtin_formats",
+            return_value={saved_format.name: saved_format},
         )
 
         result = runner.invoke(
@@ -624,8 +638,8 @@ class TestPreview:
             date_format="%Y-%m-%d",
         )
         mocker.patch(
-            "moneybin.cli.commands.import_cmd._load_all_formats",
-            return_value=({saved_format.name: saved_format}, {}),
+            "moneybin.extractors.tabular.formats.load_builtin_formats",
+            return_value={saved_format.name: saved_format},
         )
 
         result = runner.invoke(
@@ -676,8 +690,8 @@ class TestPreview:
             date_format="%Y-%m-%d",
         )
         mocker.patch(
-            "moneybin.cli.commands.import_cmd._load_all_formats",
-            return_value=({saved_format.name: saved_format}, {}),
+            "moneybin.extractors.tabular.formats.load_builtin_formats",
+            return_value={saved_format.name: saved_format},
         )
 
         result = runner.invoke(
@@ -794,31 +808,12 @@ class TestPreview:
             "transaction_date=2026-01-01" in r.message for r in caplog.records
         )
 
-    def test_preview_consumed_header_names_a_working_recovery(
-        self, tmp_path: Path, mocker: Any, caplog: pytest.LogCaptureFixture
+    def test_preview_refuses_a_format_that_reads_a_transaction_as_the_header(
+        self, tmp_path: Path, mocker: Any
     ) -> None:
-        """A stale --format's skip_rows must not tell the caller to "fix --format".
-
-        The hand-rolled warning this replaced said "Re-run with a corrected
-        --format" — but no command edits a saved format's skip_rows, so that
-        advice named nothing that exists. Reusing the shared
-        ``header_row_consumed_recovery`` helper (with ``retry_command="import
-        preview"``, since preview has nothing to load) names the one real
-        fix: re-run without --format. The runnable retry goes to stderr and
-        never the logger, same split as ``header_position_ambiguous`` just
-        below it: it repeats the caller's --format, arbitrary user text the
-        log allowlist does not admit.
-        """
-        import logging
-
+        """The preview stops where the import would, instead of showing short rows."""
         from moneybin.extractors.tabular.formats import TabularFormat
-        from moneybin.services.import_confirmation import (
-            TabularReadOptions,
-            header_row_consumed_recovery,
-        )
 
-        # Row 0 is a preamble the format skips; row 1 then becomes the header
-        # and is itself a transaction (date + negative amount + description).
         csv_file = tmp_path / "preamble_then_data.csv"
         csv_file.write_text(
             "Statement export\n2026-01-05,-4.50,Coffee\n2026-01-06,100.00,Payroll\n",
@@ -839,170 +834,17 @@ class TestPreview:
             skip_rows=1,
         )
         mocker.patch(
-            "moneybin.cli.commands.import_cmd._load_all_formats",
-            return_value=({saved_format.name: saved_format}, {}),
-        )
-
-        with caplog.at_level(logging.WARNING):
-            result = runner.invoke(
-                app, ["preview", str(csv_file), "--format", saved_format.name]
-            )
-
-        assert result.exit_code == 0, result.output
-        # The diagnostic is logged...
-        assert any("parses as a transaction" in r.message for r in caplog.records), (
-            caplog.text
-        )
-        # ...but no longer directs the caller to fix something no command
-        # can fix.
-        assert not any("corrected --format" in r.message for r in caplog.records), (
-            caplog.text
-        )
-        # The real recovery — the same text `import files`'s confirmation
-        # path prints for this reason, just naming `import preview` as the
-        # retry — is echoed to stderr and never reaches the log. The printed
-        # retry carries the format's own date_format/number_format/encoding
-        # (its resolved defaults), not just the caller's raw --format flag,
-        # per the fix under test.
-        expected = header_row_consumed_recovery(
-            str(csv_file),
-            format_name=saved_format.name,
-            read_options=TabularReadOptions(
-                date_format=saved_format.date_format,
-                number_format=saved_format.number_format,
-                encoding=saved_format.encoding,
-            ),
-            retry_command="import preview",
-        )
-        assert expected in result.output, result.output
-        assert not any(expected in r.message for r in caplog.records), caplog.text
-        assert "moneybin import preview" in result.output, result.output
-        assert "moneybin import files" not in result.output, result.output
-
-    def test_preview_consumed_header_keeps_the_worksheet_the_stale_format_selected(
-        self, tmp_path: Path, mocker: Any
-    ) -> None:
-        """The printed retry must not silently read a different worksheet.
-
-        Mirrors ``test_the_retry_keeps_the_worksheet_the_stale_format_
-        selected`` (test_tabular_import_service.py) at the ``import preview``
-        surface. Dropping ``--format`` is the whole recovery, but the format
-        carries the ``sheet`` alongside the ``skip_rows`` being escaped — with
-        the sheet gone the reader auto-selects the LARGEST worksheet, so a
-        workbook whose largest sheet also has compatible headers imports that
-        sheet instead, silently. The larger ``Archive`` sheet here is exactly
-        that trap. Asserts on the extracted retry command text, not the whole
-        output — the surrounding prose legitimately mentions --format.
-        """
-        import openpyxl
-
-        from moneybin.extractors.tabular.formats import TabularFormat
-
-        wb = openpyxl.Workbook()
-        statement = wb.active
-        assert statement is not None
-        statement.title = "Statement"
-        statement.append(["Date", "Amount", "Description"])
-        statement.append(["2026-01-05", -4.50, "Coffee"])
-        statement.append(["2026-01-06", 100.00, "Payroll"])
-        # Same headers, more rows — what the reader would auto-select.
-        archive = wb.create_sheet("Archive")
-        archive.append(["Date", "Amount", "Description"])
-        for day in range(10, 20):
-            archive.append([f"2025-01-{day}", -1.00, "Old"])
-        xlsx = tmp_path / "two_sheets.xlsx"
-        wb.save(xlsx)
-
-        saved_format = TabularFormat(
-            name="stale_skip_sheet_preview",
-            institution_name="Test",
-            file_type="excel",
-            header_signature=["date", "amount", "description"],
-            field_mapping={
-                "transaction_date": "Date",
-                "amount": "Amount",
-                "description": "Description",
-            },
-            sign_convention="negative_is_expense",
-            date_format="%Y-%m-%d",
-            number_format="us",
-            sheet="Statement",
-            skip_rows=1,
-        )
-        mocker.patch(
-            "moneybin.cli.commands.import_cmd._load_all_formats",
-            return_value=({saved_format.name: saved_format}, {}),
+            "moneybin.extractors.tabular.formats.load_builtin_formats",
+            return_value={saved_format.name: saved_format},
         )
 
         result = runner.invoke(
-            app, ["preview", str(xlsx), "--format", saved_format.name]
+            app, ["preview", str(csv_file), "--format", saved_format.name]
         )
 
-        assert result.exit_code == 0, result.output
-        match = re.search(r"`(moneybin import preview [^`]+)`", result.output)
-        assert match is not None, result.output
-        retry_command = match.group(1)
-        assert "--sheet Statement" in retry_command, retry_command
-        assert "--format" not in retry_command, retry_command
-
-    def test_preview_consumed_header_names_the_callers_number_format(
-        self, tmp_path: Path, mocker: Any
-    ) -> None:
-        """An explicit --number-format must outrank the saved format's value.
-
-        `resolve_read_settings`'s contract is "an explicit flag always
-        outranks the format" — but `import preview`'s call omitted
-        `number_format` entirely, so `read_settings.number_format` always
-        came from the FORMAT and the printed retry silently named the
-        format's decimal-separator locale instead of the caller's own. The
-        saved format's ``number_format`` ("us") is deliberately different
-        from the override ("european") so the two are distinguishable.
-        """
-        from moneybin.extractors.tabular.formats import TabularFormat
-
-        csv_file = tmp_path / "preamble_then_data.csv"
-        csv_file.write_text(
-            "Statement export\n2026-01-05,-4.50,Coffee\n2026-01-06,100.00,Payroll\n",
-            encoding="utf-8",
-        )
-        saved_format = TabularFormat(
-            name="skiprows_fixture_number_format",
-            institution_name="Test",
-            file_type="csv",
-            header_signature=["2026-01-05", "-4.50", "Coffee"],
-            field_mapping={
-                "transaction_date": "2026-01-05",
-                "amount": "-4.50",
-                "description": "Coffee",
-            },
-            sign_convention="negative_is_expense",
-            date_format="%Y-%m-%d",
-            number_format="us",
-            skip_rows=1,
-        )
-        mocker.patch(
-            "moneybin.cli.commands.import_cmd._load_all_formats",
-            return_value=({saved_format.name: saved_format}, {}),
-        )
-
-        result = runner.invoke(
-            app,
-            [
-                "preview",
-                str(csv_file),
-                "--format",
-                saved_format.name,
-                "--number-format",
-                "european",
-            ],
-        )
-
-        assert result.exit_code == 0, result.output
-        match = re.search(r"`(moneybin import preview [^`]+)`", result.output)
-        assert match is not None, result.output
-        retry_command = match.group(1)
-        assert "--number-format european" in retry_command, retry_command
-        assert "--number-format us" not in retry_command, retry_command
+        assert result.exit_code == 1, result.output
+        assert "as its header row" in result.output
+        assert "without naming a saved format" in " ".join(result.output.split())
 
     def test_preview_disputed_row_evidence_survives_quoted_header(
         self, tmp_path: Path
@@ -1225,8 +1067,8 @@ class TestPreview:
             date_format="%Y-%m-%d",
         )
         mocker.patch(
-            "moneybin.cli.commands.import_cmd._load_all_formats",
-            return_value=({saved_format.name: saved_format}, {}),
+            "moneybin.extractors.tabular.formats.load_builtin_formats",
+            return_value={saved_format.name: saved_format},
         )
 
         # %d/%m/%Y cannot read an ISO column: no row parses, so the loader's
@@ -1675,20 +1517,14 @@ class TestDeclaredDateFormatConfirmConverges:
     ) -> None:
         """An explicit --date-format outranks a detected one, as the import ranks them.
 
-        `detect_date_format` drops a declaration that misses its 90% bar and
-        falls through to the built-in scan, so a wrong `--date-format` over
-        cleanly ISO dates leaves `%Y-%m-%d` standing as the *detected* format.
-        `ImportService` resolves `date_format_override or
-        mapping_result.date_format` (`import_service.py:2941`) and refuses on
-        the override, so a preview reporting the detected value announced a
-        format the import never uses and said nothing about the one that stops
-        it. The import is run here too: a prediction is only worth printing if
-        it is the import's actual behaviour.
+        The import is run here too: a prediction is only worth printing if it is the
+        import's actual behaviour.
         """
-        mocker.patch(
+        for opener in (
             "moneybin.database.get_database",
-            return_value=nullcontext(db),
-        )
+            "moneybin.services.import_service.get_database",
+        ):
+            mocker.patch(opener, return_value=nullcontext(db))
         csv_file = tmp_path / "iso_with_wrong_override.csv"
         csv_file.write_text(
             "Date,Amount,Description\n"

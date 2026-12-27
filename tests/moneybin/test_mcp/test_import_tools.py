@@ -2114,7 +2114,7 @@ async def test_override_does_not_promote_an_untouched_weak_match(
     so an override that fixed field A promoted a plan whose field B was still
     weakly matched. "high" is the tier eligible for agent self-accept, so that
     walked an unreviewed weak match straight past the confirm gate. Re-scoring
-    through score_mapping/resolve_tier bands a surviving flag at 0.85 →
+    through score_mapping/tier_for bands a surviving flag at 0.85 →
     medium under the default t_high=0.90.
     """
     csv = tmp_path / "weak_description.csv"
@@ -4207,7 +4207,6 @@ async def test_headerless_excel_previews_and_confirms_cleanly(
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
     preview = await import_preview(file_path=str(xlsx))
-    assert preview.data.header_row_looks_like_data is False
 
     confirmed = await import_confirm(
         preview_id=preview.data.preview_id,
@@ -4644,7 +4643,6 @@ async def test_unreadable_date_hint_names_a_recovery_that_can_change_the_format(
     preview = await import_preview(file_path=str(csv))
 
     assert preview.data.date_format is None
-    assert preview.data.header_row_looks_like_data is False
     hint = " ".join(preview.actions)
     assert "moneybin import files" in hint, hint
     assert "--date-format" in hint, hint
@@ -4681,7 +4679,6 @@ async def test_headerless_excel_hint_carries_no_structural_warning(
 
     preview = await import_preview(file_path=str(xlsx))
 
-    assert preview.data.header_row_looks_like_data is False
     hint = " ".join(preview.actions)
     assert "header row" not in hint, hint
 
@@ -6275,7 +6272,6 @@ async def test_preview_says_whether_a_row_was_consumed_as_the_header(
     assert data.has_header is has_header
     assert data.skip_rows == 0
     assert data.rows_in_file == 2
-    assert data.header_row_looks_like_data is False
 
 
 async def test_pdf_text_released_without_consent_fails_closed(
