@@ -30,6 +30,7 @@ from moneybin.tables import (
     OFX_ACCOUNTS,
     OFX_BALANCES,
     OFX_TRANSACTIONS,
+    PDF_BALANCES,
     PLAID_ACCOUNTS,
     PLAID_BALANCES,
     PLAID_INVESTMENT_HOLDINGS,
@@ -51,6 +52,7 @@ _LINKED_TABLES: tuple[tuple[TableRef, bool], ...] = (
     (OFX_TRANSACTIONS, True),
     (TABULAR_ACCOUNTS, False),
     (TABULAR_TRANSACTIONS, True),
+    (PDF_BALANCES, False),
     (PLAID_ACCOUNTS, False),
     (PLAID_BALANCES, False),
     (PLAID_TRANSACTIONS, True),
@@ -92,29 +94,6 @@ def bound_account_owner(db: Database, bound_id: str) -> str | None:
         [bound_id],
     ).fetchall()
     return str(merged_into[0][0]) if len(merged_into) == 1 else None
-
-
-def unlinked_source_keys(db: Database) -> set[str]:
-    """Source keys of raw accounts that no accepted link maps to an account."""
-    union = " UNION ".join(
-        f"SELECT source_type, source_origin, source_account_key FROM {table.full_name}"  # TableRef constants
-        for table, _ in _LINKED_TABLES
-    )
-    return {
-        str(row[0])
-        for row in db.execute(
-            f"""
-            SELECT DISTINCT r.source_account_key FROM ({union}) AS r
-            WHERE NOT EXISTS (
-                SELECT 1 FROM {ACCOUNT_LINKS.full_name} AS l
-                WHERE l.status = 'accepted' AND l.ref_kind = 'source_native'
-                  AND l.source_type = r.source_type
-                  AND l.source_origin = r.source_origin
-                  AND l.ref_value = r.source_account_key
-            )
-            """  # TableRef constants
-        ).fetchall()
-    }
 
 
 def withheld_accounts(db: Database) -> WithheldAccounts:

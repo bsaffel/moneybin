@@ -26,6 +26,7 @@ from moneybin.privacy.disclosure import AIHost
 from moneybin.services.account_resolution_types import AccountProposalDict
 
 if TYPE_CHECKING:
+    from moneybin.services.import_diagnosis import ImportDiagnosis
     from moneybin.services.import_service import TabularRead
 
 Channel = Literal["tabular", "gsheet", "pdf", "ofx"]
@@ -106,6 +107,8 @@ class AIAssistanceRequired:
     file_sha256: str
     decision_reason: str
     request_kind: str
+    diagnosis: ImportDiagnosis | None = None
+    """Why the file needs help; not in ``confirmation_payload_dict``."""
 
 
 @dataclass(frozen=True)
@@ -140,6 +143,9 @@ class SignConventionProposal:
     #: ``fingerprint.layout_key`` of a PDF layout that could be saved. None means
     #: the question never groups with another file's.
     layout_key: str | None = None
+    #: The institution key and last four digits a PDF statement prints, when both
+    #: are known. For counting waiting files; no payload carries it.
+    card: tuple[str, str] | None = field(default=None, repr=False)
 
 
 #: What each sign convention does to the ledger, in the user's terms. Lives here
@@ -412,15 +418,37 @@ def files_waiting_sentence(count: object, *, in_inbox: bool) -> str:
     )
 
 
-def also_waiting_sentence(count: int) -> str:
-    """What answering for one file does to the inbox files asking the same thing."""
+def also_waiting_sentence(
+    count: int, *, same_card: int = 0, names: Sequence[str] = ()
+) -> str:
+    """What answering for one file does to the inbox files asking the same thing.
+
+    ``same_card`` of them print this file's card. It is an upper bound: such a
+    file can still ask its own question, so the wording must not promise.
+    """
     if count < 1:
         return ""
     files = "1 other file" if count == 1 else f"{count} other files"
-    return (
+    sentence = (
         f"Also waiting on this question: {files} in the inbox's pending folder. "
         "Answering here retries them too."
     )
+    if names:
+        sentence += f" Files: {', '.join(names)}."
+    if same_card > 0:
+        who = "It" if count == 1 else f"{same_card} of them"
+        prints, goes = ("prints", "it goes") if same_card == 1 else ("print", "they go")
+        sentence += (
+            f" {who} {prints} the same institution and account ending as this "
+            f"file, so {goes} into the same account, unless a file needs its own "
+            "answer or cannot be loaded."
+        )
+    return sentence
+
+
+def sign_question_card(proposed: object) -> tuple[str, str] | None:
+    """The card a sign question's statement prints, for counting waiting files."""
+    return proposed.card if isinstance(proposed, SignConventionProposal) else None
 
 
 def confirmation_payload_dict(outcome: ConfirmationRequired) -> dict[str, object]:

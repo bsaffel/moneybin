@@ -71,6 +71,7 @@ if TYPE_CHECKING:
         DisclosureConsent,
         SignConventionProposal,
     )
+    from moneybin.services.import_diagnosis import ImportChoice, ImportDiagnosis
     from moneybin.services.import_request import ImportRequest
     from moneybin.services.import_service import (
         BatchImportResult,
@@ -514,6 +515,7 @@ def import_files_command(
     files_list: list[dict[str, Any]] = []
     data: dict[str, Any] = {}
     retry_steps: list[str] = []
+    finished: FinishedImport | None = None
     # Declared out here, not in the batch branch, so the total-failure gate
     # after the try block can reach it. The single-file path also sets it, from
     # a synthesized one-file batch, when the file itself fails — that is what
@@ -560,18 +562,18 @@ def import_files_command(
                     # handler. Multi-path stays on import_files (batch
                     # contract).
                     if len(file_paths) == 1:
+                        from moneybin.services.import_confirmation import (
+                            ImportConfirmationRequiredError,
+                        )
                         from moneybin.services.import_service import (
                             ImportAttempt,
                             ImportRefreshError,
-                            PDFNeedsExtractionError,
-                            PDFNoTablesError,
                             detect_import_file_type,
                             read_tabular_import_source,
                         )
 
                         attempt = ImportAttempt(db, file_paths[0])
                         refresh_error: str | None = None
-                        finished: FinishedImport | None = None
                         try:
                             file_type = detect_import_file_type(file_paths[0])
                             if file_type == "tabular":
@@ -614,12 +616,16 @@ def import_files_command(
                                     refresh_exc
                                 )
                         except (
-                            UserError,
-                            ValueError,
-                            PermissionError,
-                            PDFNeedsExtractionError,
-                            PDFNoTablesError,
-                        ) as file_exc:
+                            ImportConfirmationRequiredError,
+                            ImportRefreshError,
+                        ):
+                            raise
+                        except Exception as file_exc:
+                            logged = attempt.logged()
+                            if not isinstance(
+                                file_exc, (UserError, ValueError, PermissionError)
+                            ) and (logged is None or logged[0] != "needs_help"):
+                                raise
                             # A failure attributable to THIS FILE is part of the
                             # import contract, not a command-level error: the batch
                             # path and the MCP tool both answer with counts plus a
@@ -633,9 +639,11 @@ def import_files_command(
                             # database is not a failed file, and reporting it as
                             # `failed_count: 1` would blame a file that was never
                             # read. Those stay with handle_cli_errors, which is
-                            # also where anything unclassified still surfaces.
+                            # also where anything unclassified still surfaces,
+                            # unless the import log says this file needs help: its
+                            # parser raised its own error class, or saving failed.
                             batch_result = _single_file_failure(
-                                file_paths[0], file_exc, attempt.logged()
+                                file_paths[0], file_exc, logged
                             )
                             files_list, data = _batch_payload(batch_result)
                         else:
@@ -819,7 +827,8 @@ def import_files_command(
             or f.get("message")
             or f.get("hint")
             or f.get("accounts_created")
-            # A retried file's `message` and `accounts_created` rank the same.
+            # A retried file's account names and `message` rank the same.
+            or f.get("bound_account")
             for f in (*files_list, *data.get("retried_files", ()))
         )
         else "low"
@@ -895,6 +904,12 @@ def import_files_command(
             finite_read=False,
             receipt=True,
         )
+        for r in batch_result.per_file:
+            _echo_needs_help(r.path, r.diagnosis, r.choices)
+        if finished is not None:
+            from moneybin.config import get_settings
+
+            _echo_retried_needs_help(finished, get_settings().profile_inbox_dir)
         for question, steps in sign_questions:
             # Echoed raw so a long command stays on one copyable line.
             typer.echo("\n".join((question, *steps)))
@@ -941,6 +956,52 @@ def import_files_command(
         or data.get("confirmation_required_count")
     ):
         raise typer.Exit(1)
+
+
+def _choice_command(choice: ImportChoice) -> str | None:
+    """The choice as a copyable command; None when it has none to copy."""
+    argv = choice.step.argv
+    # A path that cannot be printed whole would copy as a different path.
+    if not argv or not all(part.isprintable() for part in argv):
+        return None
+    return generated_cli_command(*argv)
+
+
+def _diagnosis_fields(
+    diagnosis: ImportDiagnosis | None, choices: Sequence[ImportChoice]
+) -> dict[str, Any]:
+    """The JSON fields of a file that needs help; nothing for any other file."""
+    if diagnosis is None:
+        return {}
+    return {
+        "diagnosis": diagnosis.to_dict(),
+        "choices": [
+            {"kind": c.kind, "text": c.step.text, "command": _choice_command(c)}
+            for c in choices
+        ],
+    }
+
+
+def _echo_needs_help(
+    path: str, diagnosis: ImportDiagnosis | None, choices: Sequence[ImportChoice]
+) -> None:
+    """Print why a file needs help and the numbered choices."""
+    if diagnosis is None:
+        return
+    lines = [
+        "",
+        f"{terminal_safe_line(path)}: needs help",
+        f"  Reason: {diagnosis.summary}",
+        f"  {diagnosis.saved}",
+        "",
+    ]
+    for number, choice in enumerate(choices, start=1):
+        command = _choice_command(choice)
+        lines.append(f"  {number}. {choice.step.text}{':' if command else '.'}")
+        if command:
+            lines.append(f"       {command}")
+    # Echoed raw so a long command stays on one copyable line.
+    typer.echo("\n".join(lines))
 
 
 def _batch_payload(
@@ -1002,6 +1063,7 @@ def _batch_payload(
             # protected_root). `hint` says it in prose; this is what a script
             # branches on without matching that prose.
             **({"details": r.details} if r.details else {}),
+            **_diagnosis_fields(r.diagnosis, r.choices),
             **(
                 {"confirmation_payload": r.confirmation_payload}
                 if r.confirmation_payload
@@ -1125,9 +1187,18 @@ def _retried_fields(finished: FinishedImport | None) -> dict[str, Any]:
     if finished is None or not finished.files:
         return {}
     return {
-        "retried_files": [f.wire_fields() for f in finished.files],
+        "retried_files": [
+            {**f.wire_fields(), **_diagnosis_fields(f.diagnosis, f.choices)}
+            for f in finished.files
+        ],
         "files_still_waiting": finished.still_waiting,
     }
+
+
+def _echo_retried_needs_help(finished: FinishedImport | None, inbox_root: Path) -> None:
+    """Print why each retried file needs help and its numbered choices."""
+    for f in finished.files if finished is not None else ():
+        _echo_needs_help(str(inbox_root / f.moved_to), f.diagnosis, f.choices)
 
 
 def _retry_steps(finished: FinishedImport | None, inbox_root: Path) -> list[str]:
@@ -1146,8 +1217,11 @@ def _retried_rows(data: Mapping[str, Any]) -> list[tuple[str, str | int]]:
         record = entry.get("sidecar") or entry["moved_to"]
         status = entry["status"]
         if status == "imported":
+            into = ""
+            if bound := entry.get("bound_account"):
+                into = f" into {bound['account_name']} ({bound['account_id']})"
             what = (
-                f"{entry['row_count']:,} rows loaded "
+                f"{entry['row_count']:,} rows loaded{into} "
                 f"(import {entry.get('import_id')}), now {entry['moved_to']}"
             )
         elif status == "already_imported":
@@ -1176,13 +1250,20 @@ def _also_waiting(file_path_str: str, request: ImportRequest, proposed: object) 
     if not request.save_format or not isinstance(layout_key, str):
         return ""
     # defer imports to keep CLI cold-start light
-    from moneybin.services.import_confirmation import also_waiting_sentence
+    from moneybin.services.import_confirmation import (
+        also_waiting_sentence,
+        sign_question_card,
+    )
     from moneybin.services.inbox_service import InboxService
 
-    waiting = InboxService.for_active_profile_no_db().waiting_files(
-        layout_key, exclude=Path(file_path_str)
+    inbox = InboxService.for_active_profile_no_db()
+    path = Path(file_path_str)
+    return also_waiting_sentence(
+        len(inbox.waiting_files(layout_key, exclude=path)),
+        same_card=inbox.count_waiting_same_card(
+            layout_key, path, card=sign_question_card(proposed)
+        ),
     )
-    return also_waiting_sentence(len(waiting))
 
 
 def _batch_receipt(data: Mapping[str, Any]) -> object:
@@ -1253,7 +1334,10 @@ def _batch_receipt(data: Mapping[str, Any]) -> object:
                 "Failed",
                 f"{path} — {file_result.get('error') or 'Import failed'}",
             ))
-            if hint := file_result.get("hint"):
+            # A PDF statement's hint only repeats the numbered choices.
+            if (hint := file_result.get("hint")) and (
+                file_result.get("error_code") != error_codes.IMPORT_PDF_NEEDS_HELP
+            ):
                 details.append(("Recovery", str(hint)))
         details.append(("Outcome", phrase))
 
@@ -1391,11 +1475,14 @@ def _single_file_success(
     """
     from moneybin.services.import_service import (
         BatchImportResult,
+        count_needs_help,
         imported_file_result,
     )
 
+    returned = imported_file_result(str(file_path), result)
+    count_needs_help(returned.path, returned.diagnosis)
     return BatchImportResult(
-        per_file=[imported_file_result(str(file_path), result)],
+        per_file=[returned],
         transforms_applied=refresh and result.core_tables_rebuilt,
         transforms_duration_seconds=result.transforms_duration_seconds,
         transforms_error=transforms_error,
@@ -1423,14 +1510,17 @@ def _single_file_failure(
     """
     from moneybin.services.import_service import (
         BatchImportResult,
+        count_needs_help,
         failed_file_result,
     )
 
     # The class name, never the message: a classified message is user-safe but
     # still names the path, and logs stay PII-free.
     logger.warning(f"Import failed for one file: {type(exc).__name__}")
+    failed = failed_file_result(str(file_path), exc, logged)
+    count_needs_help(failed.path, failed.diagnosis)
     return BatchImportResult(
-        per_file=[failed_file_result(str(file_path), exc, logged)],
+        per_file=[failed],
         transforms_applied=False,
         transforms_duration_seconds=None,
     )
@@ -2243,8 +2333,11 @@ def _complete_import_confirmation(
     from moneybin.services.import_confirmation import (
         TabularReadOptions,
     )
+    from moneybin.services.import_diagnosis import diagnose
     from moneybin.services.import_service import (
         ImportService,
+        count_needs_help,
+        needs_help_choices,
         outcome_fields,
         require_rows_imported,
     )
@@ -2616,8 +2709,12 @@ def _complete_import_confirmation(
     if bridge_result is not None:
         if bridge_result.outcome == "invalid":
             unread = outcome_fields("needs_help")
+            diagnosis = bridge_result.diagnosis or diagnose("unrecognized")
+            count_needs_help(str(file_path), diagnosis)
+            choices = needs_help_choices(str(file_path), diagnosis)
             data = {
                 **unread,
+                **_diagnosis_fields(diagnosis, choices),
                 "status": "invalid",
                 "reject_reason": bridge_result.reject_reason,
                 "expected_row_count": bridge_result.expected_row_count,
@@ -2643,6 +2740,7 @@ def _complete_import_confirmation(
                         _outcome_fact(unread),
                     ],
                 )
+                _echo_needs_help(str(file_path), diagnosis, choices)
             raise typer.Exit(1)
 
         if bridge_result.import_result is None:
@@ -2805,6 +2903,7 @@ def _complete_import_confirmation(
             ))
     rows.extend(_retried_rows(data))
     _confirm_receipt(title, rows)
+    _echo_retried_needs_help(finished, inbox.root)
     for step in retry_steps:
         typer.echo(step)  # raw, so a long command stays on one copyable line
     echo_accounts_created([

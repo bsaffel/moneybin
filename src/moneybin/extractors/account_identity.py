@@ -282,14 +282,8 @@ class SourceAccount:
     last_four: str | None = None
     institution: str | None = None
     persistent_token: str | None = None
-    legacy_source_account_key: str | None = None
-    """A superseded source key that may nominate a review candidate, never adopt."""
-    legacy_source_origin: str | None = None
-    """The origin that scoped ``legacy_source_account_key`` before replacement."""
-    legacy_source_account_key_is_filename_alias: bool = False
-    """Whether the legacy key came from an anchorless PDF filename alias."""
-    source_file: str | None = None
-    """Canonical source path used only to recover a proven historical PDF tuple."""
+    printed_identifier: str | None = None
+    """What a PDF prints, unmasked, when it has too few digits for a last four."""
     unpinned_account_key: str | None = None
     """The key this source derives on its own, when a pin made it use another.
 

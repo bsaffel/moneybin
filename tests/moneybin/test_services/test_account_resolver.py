@@ -449,25 +449,6 @@ def _seed_raw_pdf_account(
     )
 
 
-def _seed_legacy_pdf_identifier_evidence(
-    db: Database,
-    *,
-    legacy_key: str,
-    origin: str,
-    masked_identifier: str,
-    institution: str,
-) -> None:
-    """Seed raw metadata proving a pre-document PDF key came from an identifier."""
-    db.execute(
-        "INSERT INTO raw.tabular_accounts "
-        "(source_account_key, account_name, account_number_masked, institution_name, "
-        "source_file, source_type, source_origin, import_id) "
-        "VALUES (?, 'Legacy PDF account', ?, ?, '/legacy.pdf', 'pdf', ?, "
-        "'legacy_import')",
-        [legacy_key, masked_identifier, institution, origin],
-    )
-
-
 def _alphanumeric_pdf_source(**overrides: Any) -> SourceAccount:
     values: dict[str, Any] = {
         "source_type": "pdf",
@@ -475,8 +456,7 @@ def _alphanumeric_pdf_source(**overrides: Any) -> SourceAccount:
         "source_account_key": "pdf_doc_current0000",
         "last_four": None,
         "institution": "Chase",
-        "legacy_source_account_key": "chase_acct-9z",
-        "legacy_source_origin": "chase",
+        "printed_identifier": "ACCT9Z",
     }
     values.update(overrides)
     return SourceAccount(**values)
@@ -504,7 +484,7 @@ def test_pending_pdf_matches_same_alphanumeric_identifier_for_review(
     )
 
     assert [(candidate.account_id, candidate.signal) for candidate in candidates] == [
-        ("acct_pending_pdf", "legacy_pdf_identity")
+        ("acct_pending_pdf", "institution_identifier")
     ]
 
 
@@ -528,7 +508,7 @@ def test_alphanumeric_pdf_proposal_is_review_only_and_does_not_surface_identifie
         {
             "account_id": "acct_pending_pdf",
             "account_name": "Chase Checking",
-            "signal": "legacy_pdf_identity",
+            "signal": "institution_identifier",
         }
     ]
     assert "ACCT-9Z" not in repr(payload)
@@ -1925,212 +1905,6 @@ def test_propose_strong_ref_adopts_without_writing(db: Database) -> None:
     assert n_decisions is not None and n_decisions[0] == 0
 
 
-def test_partial_pdf_legacy_link_is_only_a_candidate(db: Database) -> None:
-    """An issuer-plus-last-four legacy link is evidence, not a strong ref."""
-    create_core_tables(db)
-    db.conn.execute(
-        "INSERT INTO core.dim_accounts "  # test fixture
-        "(account_id, account_name, institution_slug, last_four) VALUES "
-        "('acct_legacy_pdf', 'Legacy Chase account', 'chase', '9999'), "
-        "('acct_current_pdf', 'Current Chase account', 'chase', '1234')"
-    )
-    AccountLinksRepo(db).insert(
-        link_id="link_legacy_pdf",
-        account_id="acct_legacy_pdf",
-        ref_kind="source_native",
-        ref_value="chase_1234",
-        source_type="pdf",
-        source_origin="chase",
-        decided_by="auto",
-        actor="system",
-    )
-    _seed_legacy_pdf_identifier_evidence(
-        db,
-        legacy_key="chase_1234",
-        origin="chase",
-        masked_identifier="****1234",
-        institution="Chase",
-    )
-    src = SourceAccount(
-        source_type="pdf",
-        source_origin="document",
-        source_account_key="pdf_doc_0123456789abcdef",
-        source_label=None,
-        last_four="1234",
-        institution="Chase",
-        legacy_source_account_key="chase_1234",
-        legacy_source_origin="chase",
-    )
-
-    proposal = AccountResolver(db, actor="system").propose(src)
-
-    assert proposal.adopted_via is None
-    assert proposal.requires_confirm is True
-    assert [
-        (candidate.account_id, candidate.signal) for candidate in proposal.candidates
-    ] == [
-        ("acct_current_pdf", "institution_last4"),
-        ("acct_legacy_pdf", "legacy_pdf_identity"),
-    ]
-
-
-def test_legacy_pdf_candidate_survives_issuer_detector_change(db: Database) -> None:
-    create_core_tables(db)
-    _seed_dim_account(
-        db,
-        account_id="acct_legacy_pdf",
-        institution_name="unknown",
-    )
-    AccountLinksRepo(db).insert(
-        link_id="link_historical_issuer",
-        account_id="acct_legacy_pdf",
-        ref_kind="source_native",
-        ref_value="unknown_1234",
-        source_type="pdf",
-        source_origin="unknown",
-        decided_by="auto",
-        actor="system",
-    )
-    db.execute(
-        "INSERT INTO raw.tabular_transactions "
-        "(transaction_id, source_account_key, transaction_date, amount, source_file, "
-        "source_type, source_origin, import_id, row_number) VALUES "
-        "('pdf_legacy', 'unknown_1234', '2024-01-01', 1, "
-        "'/statements/chase.pdf', 'pdf', 'unknown', 'legacy_import', 1)"
-    )
-    src = SourceAccount(
-        source_type="pdf",
-        source_origin="document",
-        source_account_key="pdf_doc_0123456789abcdef",
-        source_label=None,
-        last_four="1234",
-        institution="Chase",
-        legacy_source_account_key="chase_1234",
-        legacy_source_origin="chase",
-        source_file="/statements/chase.pdf",
-    )
-
-    proposal = AccountResolver(db, actor="system").propose(src)
-
-    assert [
-        (candidate.account_id, candidate.signal) for candidate in proposal.candidates
-    ] == [("acct_legacy_pdf", "legacy_pdf_identity")]
-
-
-def test_legacy_pdf_candidate_excludes_another_institution_with_same_last_four(
-    db: Database,
-) -> None:
-    create_core_tables(db)
-    _seed_dim_account(
-        db,
-        account_id="acct_other_bank",
-        institution_name="wells_fargo",
-    )
-    AccountLinksRepo(db).insert(
-        link_id="link_other_bank",
-        account_id="acct_other_bank",
-        ref_kind="source_native",
-        ref_value="wells_fargo_1234",
-        source_type="pdf",
-        source_origin="wells_fargo",
-        decided_by="auto",
-        actor="system",
-    )
-    src = SourceAccount(
-        source_type="pdf",
-        source_origin="document",
-        source_account_key="pdf_doc_0123456789abcdef",
-        source_label=None,
-        last_four="1234",
-        institution="Chase",
-        legacy_source_account_key="chase_1234",
-        legacy_source_origin="chase",
-    )
-
-    proposal = AccountResolver(db, actor="system").propose(src)
-
-    assert all(
-        candidate.signal != "legacy_pdf_identity" for candidate in proposal.candidates
-    )
-
-
-def test_legacy_pdf_candidate_rejects_filename_year_as_account_suffix(
-    db: Database,
-) -> None:
-    """A filename token is not evidence that two PDFs name the same account."""
-    create_core_tables(db)
-    _seed_dim_account(
-        db,
-        account_id="acct_filename_year",
-        institution_name="chase",
-    )
-    AccountLinksRepo(db).insert(
-        link_id="link_filename_year",
-        account_id="acct_filename_year",
-        ref_kind="source_native",
-        ref_value="chase_2024",
-        source_type="pdf",
-        source_origin="chase",
-        decided_by="auto",
-        actor="system",
-    )
-    src = SourceAccount(
-        source_type="pdf",
-        source_origin="document",
-        source_account_key="pdf_doc_0123456789abcdef",
-        source_label=None,
-        last_four="2024",
-        institution="Chase",
-        legacy_source_account_key="chase_2024",
-        legacy_source_origin="chase",
-        source_file="/different/path/current.pdf",
-    )
-
-    proposal = AccountResolver(db, actor="system").propose(src)
-
-    assert all(
-        candidate.signal != "legacy_pdf_identity" for candidate in proposal.candidates
-    )
-
-
-def test_current_pdf_signal_replaces_legacy_signal_for_same_account(
-    db: Database,
-) -> None:
-    """Legacy evidence never hides a current signal for the same account."""
-    create_core_tables(db)
-    db.conn.execute(
-        "INSERT INTO core.dim_accounts "  # test fixture
-        "(account_id, account_name, institution_slug, last_four) "
-        "VALUES ('acct_pdf', 'Current Chase account', 'chase', '1234')"
-    )
-    AccountLinksRepo(db).insert(
-        link_id="link_legacy_pdf_same",
-        account_id="acct_pdf",
-        ref_kind="source_native",
-        ref_value="chase_1234",
-        source_type="pdf",
-        source_origin="chase",
-        decided_by="auto",
-        actor="system",
-    )
-    src = SourceAccount(
-        source_type="pdf",
-        source_origin="document",
-        source_account_key="pdf_doc_fedcba9876543210",
-        source_label=None,
-        last_four="1234",
-        institution="Chase",
-        legacy_source_account_key="chase_1234",
-        legacy_source_origin="chase",
-    )
-
-    proposal = AccountResolver(db, actor="system").propose(src)
-
-    assert [
-        (candidate.account_id, candidate.signal) for candidate in proposal.candidates
-    ] == [("acct_pdf", "institution_last4")]
-
-
 # ---------------------------------------------------------------------------
 # M1S.5b — propose_existing() backfill read-only preview
 # ---------------------------------------------------------------------------
@@ -2977,3 +2751,62 @@ def test_untaught_key_warning_does_not_log_either_account_id(
     assert "not teaching source_native key" in caplog.text
     assert "1234567" not in caplog.text
     assert "7654321" not in caplog.text
+
+
+def _link(db: Database, account_id: str, *, status: str = "accepted") -> None:
+    db.execute(
+        """
+        INSERT INTO app.account_links
+            (link_id, account_id, ref_kind, ref_value, source_type, source_origin,
+             status, decided_by, decided_at)
+        VALUES (?, ?, 'source_native', ?, 'pdf', 'document', ?, 'auto',
+                CURRENT_TIMESTAMP)
+        """,
+        [f"link_{account_id}", account_id, account_id, status],
+    )
+
+
+@pytest.mark.parametrize("core_built", [False, True])
+def test_name_match_sees_an_account_not_yet_in_core(
+    db: Database, core_built: bool
+) -> None:
+    if core_built:
+        create_core_tables(db)
+    name_account(db, "acct_new", "Vacation Fund")
+    _link(db, "acct_new")
+    resolver = AccountResolver(db)
+    src = _src(source_label="Vacation Fund")
+
+    assert resolver.name_matches_another_account(src, account_id="acct_bound")
+    # Its own name is no reason to doubt the account being bound.
+    assert not resolver.name_matches_another_account(src, account_id="acct_new")
+    unlike = _src(source_label="Orchard Brokerage")
+    assert not resolver.name_matches_another_account(unlike, account_id="acct_bound")
+
+
+@pytest.mark.parametrize("status", [None, "reversed"])
+def test_name_match_ignores_a_stored_name_without_an_accepted_link(
+    db: Database, status: str | None
+) -> None:
+    """The id is an account only through an accepted link."""
+    create_core_tables(db)
+    name_account(db, "acct_gone", "Vacation Fund")
+    if status is not None:
+        _link(db, "acct_gone", status=status)
+
+    assert not AccountResolver(db).name_matches_another_account(
+        _src(source_label="Vacation Fund"), account_id="acct_bound"
+    )
+
+
+def test_an_account_not_yet_in_core_is_still_no_candidate_by_name(
+    db: Database,
+) -> None:
+    """Only the no-question check reads further than core; proposals do not."""
+    create_core_tables(db)
+    name_account(db, "acct_new", "Vacation Fund")
+    _link(db, "acct_new")
+
+    proposal = AccountResolver(db).propose(_src(source_label="Vacation Fund"))
+
+    assert "acct_new" not in {c.account_id for c in proposal.candidates}

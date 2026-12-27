@@ -56,6 +56,29 @@ def test_import_pdf_is_revertible(db: Database, holdings_pdf: Path) -> None:
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("stem", ["balances", "seeds"])
+def test_a_file_named_like_a_pdf_table_gets_its_own_view(
+    db: Database, holdings_pdf: Path, stem: str
+) -> None:
+    named = holdings_pdf.with_name(f"{stem}.pdf")
+    shutil.copy(holdings_pdf, named)
+    svc = ImportService(db)
+
+    result = svc.import_file(named, refresh=False)
+
+    assert result.import_id is not None
+    count = f"SELECT COUNT(*) FROM raw.pdf__{stem}"  # noqa: S608  # fixed test names
+    assert db.execute(count).fetchone() == (2,)
+
+    svc.revert_confirmed(result.import_id, verify=lambda _live: None)
+    assert db.execute(
+        "SELECT COUNT(*) FROM duckdb_views() "
+        "WHERE schema_name = 'raw' AND view_name = ?",
+        [f"pdf__{stem}"],
+    ).fetchone() == (0,)
+
+
+@pytest.mark.integration
 def test_import_pdf_zero_rows_raises(db: Database, empty_statement_pdf: Path) -> None:
     """Importing a text-only PDF with no tables must raise, not silently succeed."""
     with pytest.raises(UserError) as excinfo:

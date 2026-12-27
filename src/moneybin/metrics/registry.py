@@ -49,6 +49,13 @@ IMPORT_ERRORS_TOTAL = Counter(
     ["source_type", "error_type"],
 )
 
+# reason: import_diagnosis.ReasonCode; both labels come from closed lists.
+IMPORT_NEEDS_HELP_TOTAL = Counter(
+    "moneybin_import_needs_help_total",
+    "Files an import could not read on its own, by file type and reason code",
+    ["file_type", "reason"],
+)
+
 INBOX_SYNC_TOTAL = Counter(
     "moneybin_inbox_sync_total",
     "Inbox file outcomes, per sync and per retry after a confirmed layout",
@@ -159,6 +166,12 @@ PDF_SEED_ROWS_TOTAL = Counter(
     "moneybin_pdf_seed_rows_total",
     "Rows written to raw.pdf_seeds.",
     ["alias"],
+)
+
+PDF_BALANCES_TOTAL = Counter(
+    "moneybin_pdf_balances_total",
+    "Opening and closing balances of loaded PDF statements, by what happened.",
+    ["outcome"],  # recorded | no_period_date | unreadable_sign
 )
 
 # Phase 2b — bridge egress events. Outcomes: "released" (consented, redacted
@@ -731,13 +744,6 @@ ACCOUNT_NAME_REVIEWS_PENDING = Gauge(
     "moneybin_account_name_reviews_pending",
     "Accounts whose name MoneyBin made up or changed and has not settled with "
     "the user.",
-)
-
-ACCOUNT_IDS_REISSUED_TOTAL = Counter(
-    "moneybin_account_ids_reissued_total",
-    "Account ids MoneyBin did not issue, by what `db reissue-account-ids` did "
-    "with them (replaced, held).",
-    ["outcome"],
 )
 
 ACCOUNT_LINK_REVIEW_PENDING = Gauge(
@@ -1344,6 +1350,7 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_import_records": "Import pipeline",
     "moneybin_import_duration_seconds": "Import pipeline",
     "moneybin_import_errors": "Import pipeline",
+    "moneybin_import_needs_help": "Import pipeline",
     "moneybin_import_batch_size": "Import pipeline",
     "moneybin_import_files_per_answer": "Import pipeline",
     "moneybin_inbox_sync": "Import pipeline",
@@ -1360,6 +1367,7 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_pdf_replay_guard_failure": "Tabular import",
     "moneybin_pdf_self_heal": "Tabular import",
     "moneybin_pdf_seed_rows": "Tabular import",
+    "moneybin_pdf_balances": "Tabular import",
     "moneybin_pdf_bridge_egress": "Tabular import",
     "moneybin_pdf_disclosure_consent": "Tabular import",
     "moneybin_pdf_sign_gate": "Tabular import",
@@ -1438,7 +1446,6 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_account_link_confidence": "Account identity resolution",
     "moneybin_account_names_written": "Account identity resolution",
     "moneybin_account_references": "Account identity resolution",
-    "moneybin_account_ids_reissued": "Account identity resolution",
     "moneybin_account_name_reviews_pending": "Account identity resolution",
     "moneybin_account_link_overlap_ratio": "Account identity resolution",
     "moneybin_account_link_overlap_probes": "Account identity resolution",

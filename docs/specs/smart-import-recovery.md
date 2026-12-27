@@ -126,18 +126,44 @@ unexplained lines separately, and why the sign confirmation stays.
      several paths retries nothing.
    - **Trigger.** The saved layout, not the answer. If a run stops early,
      because the inbox is locked, the time limit passed or an error occurred,
-     importing any one of the waiting files finishes the rest.
+     importing any one of the waiting files retries the rest. That import
+     settles their accounts only if it carries an answer (see Accounts).
    - **Each file.** Every check in requirement 5 still runs. A success moves to
      `processed/`. A file that raises a different question, such as which
      account it belongs to, stays in `pending/` with that question. A failure
      moves to `failed/` with an error sidecar. An error in the database or the
      machine, not the file, stops the run and leaves the files in `pending/`.
-   - **Accounts.** A second statement of one card never creates a second
-     account. It stops with an `account_confirmation` question and stays in
-     `pending/` until a person answers.
+   - **Accounts.** One approval also puts waiting statements of the same card
+     into the imported file's account. A waiting statement joins it only when:
+     - the import carried a person's answer: a confirmed or chosen sign, or an
+       account. A plain import of a waiting file binds no other file, and neither
+       does an AI recipe that nobody confirmed;
+     - both print the same last four and the same institution, and the PDF
+       issuer detector recognizes that institution as a whole word (an unknown
+       issuer never matches, and "Purchases" is not Chase);
+     - it prints only the last four, or exactly the letters and digits the
+       imported file prints, ignoring mask characters. Anything longer that the
+       imported file did not print, such as `SAV-1234` after `1234`, could be
+       another account with that ending, so it asks, whatever order the files
+       run in;
+     - any account name it prints is one the imported file also prints, or the
+       confirmed account's own name. Names
+       are cleaned of account numbers and compared without case or punctuation.
+       A file that prints none passes;
+     - no other account is proposed for it; and
+     - the account name it prints, if any, resembles no other account's name.
+       This holds even when that account states a different last four, and covers
+       accounts loaded since the last refresh. Those are read from
+       `app.account_names`, for account ids with an accepted link.
+
+     A statement already linked to an account keeps that account. Any other
+     statement with an account question stays in `pending/` with it. A different
+     last four is not covered: another card's first statement can load as its own
+     new account, and the retry never adds it to the confirmed one.
    - **Not retried.** Nothing is retried with `--no-save-format`, for a layout
      requirement 11 will not save, or from a sidecar with no `layout_key`.
-   - **Result.** It lists every file retried and every file still waiting.
+   - **Result.** It lists every file retried and every file still waiting. A
+     file bound under the approval names the account it went into.
 
    The imported PDF itself moves from `pending/` to `processed/` whether or not
    its layout was saved.
@@ -157,10 +183,18 @@ unexplained lines separately, and why the sign confirmation stays.
 
 12. **MoneyBin states the reason itself.** Every `needs_help` result carries a
     diagnosis built locally, without AI:
-    - a reason code from a closed list;
-    - the stage that failed: text, table, dates, amounts or balances;
-    - for row-level failures, the page, the line number and the cause; and
-    - counts: rows read, rows not placed, and whether balances were found.
+    - a reason code from a closed list (`ReasonCode` in
+      `services/import_diagnosis.py`); a reason outside it becomes
+      `unrecognized`;
+    - the stage that failed: text, table, dates, amounts or balances. It is
+      empty when reading the file is not what failed, such as a refused option
+      or a database error while saving;
+    - for row-level failures, where each row is and the cause. A PDF row has a
+      page and a line on that page. A CSV or Excel row has its data row number,
+      counted from the first row under the header, because the reader does not
+      know the file's own line number; and
+    - counts: rows read, rows not placed, and whether balances were found. A
+      count is empty when the import stopped before it was known.
 13. **The diagnosis has two views.** The terminal may show the person the
     unreadable line from their own file. MCP results, logs, sidecars and reports
     carry only the content-free fields in requirement 12, because an MCP result
@@ -169,14 +203,16 @@ unexplained lines separately, and why the sign confirmation stays.
 ### Choices
 
 14. **Offer choices in this order.** Each `needs_help` result lists the ones that
-    apply, with the exact command or tool call:
+    apply, with the exact command or tool call. For a password-protected PDF,
+    saving a copy without the password comes before these:
     1. **Download a CSV or OFX file** from the institution. It avoids PDF
        reading altogether and sends nothing anywhere.
     2. **Use AI help.** This starts the existing consent flow and says what will
        be sent and to whom. A local model becomes a second form of this choice
        when that support ships.
     3. **Report the problem** (requirements 17 to 21).
-    4. **Leave it.** The file stays in `failed/` and nothing is written.
+    4. **Leave it.** The file stays in `failed/` and nothing more is written. The
+       choice says when accounts or balances were already saved.
 15. **Nothing is chosen for the person.** An agent presents the choices. It does
     not pick one, and a drain never starts AI help.
 16. **AI results pass the same checks.** MoneyBin re-runs the returned layout and
@@ -292,6 +328,7 @@ A file MoneyBin tried to read and could not leaves one `app.import_log` row with
 | Corrupt, empty or header-only CSV or Excel | `needs_help` |
 | CSV or Excel that fails while its rows are written; neither raw table keeps any | `needs_help` |
 | PDF that cannot be opened, or a statement that cannot be read | `needs_help` |
+| PDF whose layout MoneyBin fails to work out because of its own error (reason `unrecognized`) | `needs_help` |
 | PDF with no text layer, or no tables and no sign of a statement | `unsupported` |
 
 The row survives the rollback of a failed `import_confirm`, and it does not make
@@ -304,6 +341,7 @@ a later attempt on the same file a duplicate. These write no row:
   a read with any of these fails, MoneyBin reads the file again without them: if
   that yields rows, or stops at a limit, no row is written; if it fails too, the
   file is unreadable and gets its row;
+- a PDF whose import stopped on a database error before it loaded;
 - a duplicate; and
 - a file waiting for an answer, such as a confirmation or an OFX institution
   name.
@@ -331,6 +369,13 @@ statement.pdf: needs help
        moneybin import diagnose statement.pdf --report
 ```
 
+JSON carries the same on the file's row, as `diagnosis` and `choices`, and omits
+both for a file that does not need help. An entry in the diagnosis's `rows` has
+a `cause`, with `page` and `line` for a PDF or `row` for CSV and Excel. A choice
+has a `kind` (`unlock`, `download`, `ai_help` or `leave`), a `text` and a
+`command`, which is null for `leave`. A file retried after a confirmed layout
+carries both on its `retried_files` entry.
+
 One new command:
 
 ```bash
@@ -342,10 +387,16 @@ moneybin import diagnose <path> --report   # report text and a pre-filled issue 
 summarizes the outcomes at the end.
 
 A sign question for one PDF states how many other files in `pending/` the answer
-also retries. The receipt then has one `Retried` row per file and a
-`Still waiting` count when the run stopped early. JSON carries the same as
-`data.retried_files` and `data.files_still_waiting`, and omits both when no file
-was waiting. Retried files do not change the exit status, which describes the
+also retries and, when any do, how many print the same institution and last
+four. That count is an upper bound: a counted file can still ask or fail. The
+sidecar records only the last four, so a file printing a longer number or
+another account name is counted too.
+
+The receipt then has one `Retried` row per file and a `Still waiting` count when
+the run stopped early. A row for a file bound under the approval names its
+account. JSON carries the same as `data.retried_files`, with the account in
+`bound_account` (`account_id`, `account_name`), and `data.files_still_waiting`.
+It omits both when no file was waiting. Retried files do not change the exit status, which describes the
 named file and the refresh.
 
 ## MCP interface
@@ -357,9 +408,11 @@ needs help, and accepts `suspected_cause` for it. Multi-file responses group
 files by question and state how many files are waiting on it.
 
 `import_confirm` and single-path `import_files` return `retried_files` and
-`files_still_waiting` (requirement 9). The sign approval states how many files
-in `pending/` it also covers and names up to ten. The approval is bound to that
-set, so a file joining or leaving it before the import refuses the approval and
+`files_still_waiting` (requirement 9), with `bound_account` on each file bound
+under the approval. The sign approval states how many files
+in `pending/` it also covers, names up to ten and, when any do, states how many
+print the same institution and last four. The approval is bound to those files
+and that count, so a change to either before the import refuses the approval and
 the person is asked again. No retry starts more than 60 seconds into the call,
 not counting the wait for the person's answer, so the refresh fits the tool time
 limit. The rest are returned as `waiting`.
@@ -381,7 +434,8 @@ Each step ships on its own, in this order:
 
 1. **No junk.** Requirements 1 to 3. Statements stop being seeded everywhere.
    Delivered on `import files`, `preview`, `confirm` and `inbox`.
-2. **Reasons and choices.** Requirements 7 and 12 to 16.
+2. **Reasons and choices.** Requirements 7 and 12 to 16. Delivered on
+   `import files`, and on `import confirm` for a rejected AI layout.
 3. **One question per layout.** Requirements 8 to 11.
 4. **More local strategies.** Requirements 4 to 6.
 5. **Problem reports.** Requirements 17 to 21.
@@ -399,8 +453,9 @@ Requirement 24 applies to each step as it lands.
   otherwise valid statement. Each loads correctly or names the exact line.
 - **Ambiguity.** Two readings that both reconcile with different rows load
   nothing.
-- **Retry.** Confirming 1 of 35 same-layout files loads the other 34. A sibling
-  with a different question stays in `pending/`.
+- **Retry.** Confirming 1 of 35 statements of one card loads the other 34 into
+  one account. A sibling with a different question stays in `pending/`, including
+  one that could belong to a second account.
 - **Report canaries.** Plant a distinctive name, amount, date, file name and
   account number in each file type, then assert that none appears in a report,
   MCP result, log or sidecar.
@@ -409,7 +464,8 @@ Requirement 24 applies to each step as it lands.
 
 ## Observability
 
-- Count outcomes by file type and reason code.
+- Count files that need help by file type and reason code
+  (`moneybin_import_needs_help_total`).
 - Count AI help offered, accepted and successful.
 - Count files loaded by each layout answer, the answered file included
   (`moneybin_import_files_per_answer`).
@@ -442,7 +498,9 @@ a new strategy.
 2. **Confirming a layout loads its waiting files at once.** Requirement 9 retries
    matching files in `pending/` as part of the confirmation. A separate command
    would be easier to predict but would add a step. The question states how many
-   files the answer covers, so the person sees the effect before agreeing.
+   files the answer covers, so the person sees the effect before agreeing. The
+   same approval puts waiting statements that print the same institution and last
+   four into the same account.
 3. **A text PDF with no tables is judged by whether it looks like a statement.**
    With card disclosures or a transaction header it is `needs_help`, so the
    person gets the reason and the choices. Without either, or without a text

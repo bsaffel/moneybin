@@ -15,7 +15,7 @@ import shlex
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -26,6 +26,7 @@ from moneybin.cli.commands.import_cmd import app
 from moneybin.cli.utils import get_terminal_policy
 from moneybin.database import Database
 from moneybin.extractors.confidence import Confidence
+from moneybin.metrics.registry import IMPORT_NEEDS_HELP_TOTAL
 from moneybin.orchestration.refresh import RefreshResult
 from moneybin.services.account_resolution_types import (
     AccountCandidate,
@@ -44,6 +45,7 @@ from moneybin.services.import_confirmation import (
 from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import (
     BatchImportResult,
+    BoundAccount,
     BridgeApplyResult,
     CreatedAccount,
     ImportResult,
@@ -60,6 +62,8 @@ from tests.moneybin.import_stops import import_stop
 from tests.moneybin.pdf_disclosure_helpers import (
     drain_cards_into_pending,
     make_inbox_settings,
+    name_card_institution,
+    statement_account,
 )
 from tests.moneybin.pdf_statement_fixtures import credits_first_card_bridge_response
 
@@ -5472,6 +5476,10 @@ class TestImportConfirmCommand:
 class TestAnsweringOneFileRetriesTheRest:
     """One PDF layout answer loads the inbox files waiting on it (Req 9)."""
 
+    CARDS: ClassVar[dict[str, tuple[str | None, str]]] = {
+        name: (str(1000 + i), "01") for i, name in enumerate("abc")
+    }
+
     @pytest.fixture
     def pending(
         self, db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -5484,9 +5492,7 @@ class TestAnsweringOneFileRetriesTheRest:
         def open_db(**_kwargs: object) -> Generator[Database]:
             yield db
 
-        svc = drain_cards_into_pending(
-            db, tmp_path, {name: (str(1000 + i), "01") for i, name in enumerate("abc")}
-        )
+        svc = drain_cards_into_pending(db, tmp_path, self.CARDS)
         settings = make_inbox_settings(tmp_path)
         monkeypatch.setattr("moneybin.database.get_database", open_db)
         monkeypatch.setattr("moneybin.config.get_settings", lambda: settings)
@@ -5538,6 +5544,40 @@ class TestAnsweringOneFileRetriesTheRest:
         assert not [p for p in pending.pending_dir.rglob("*") if p.is_file()]
         archived = pending.root / "processed" / "2026-05"
         assert {p.name for p in archived.iterdir()} == {"a.pdf", "b.pdf", "c.pdf"}
+
+    @pytest.mark.integration
+    @pytest.mark.parametrize("output", ["text", "json"])
+    @pytest.mark.parametrize(
+        "answer", [("files", "--confirm"), ("confirm", "--accept")], ids=lambda a: a[0]
+    )
+    def test_a_retry_that_needs_help_is_explained(
+        self,
+        pending: InboxService,
+        refresh_runs: MagicMock,
+        answer: tuple[str, ...],
+        output: str,
+    ) -> None:
+        Path(self._file(pending, "b")).write_bytes(b"%PDF-1.4\nnot a pdf body\n")
+        count = IMPORT_NEEDS_HELP_TOTAL.labels(
+            file_type="pdf", reason="file_unreadable"
+        )
+        before = count._value.get()  # pyright: ignore[reportPrivateUsage]  # no public read
+        command, *flags = answer
+
+        result = runner.invoke(
+            app, [command, self._file(pending, "a"), *flags, "--output", output]
+        )
+
+        moved = pending.root / "failed" / "2026-05" / "b.pdf"
+        assert moved.exists()
+        assert count._value.get() == before + 1  # pyright: ignore[reportPrivateUsage]  # no public read
+        if output == "text":
+            assert f"{moved}: needs help" in result.stdout.splitlines()
+            return
+        failed, loaded = json.loads(result.stdout)["data"]["retried_files"]
+        assert failed["diagnosis"]["reason"] == "file_unreadable"
+        assert [c["kind"] for c in failed["choices"]] == ["download", "leave"]
+        assert "diagnosis" not in loaded
 
     @pytest.mark.integration
     def test_a_stopped_run_names_the_command_that_finishes_it(
@@ -5621,6 +5661,115 @@ class TestAnsweringOneFileRetriesTheRest:
         assert envelope["data"]["reason"] == "sign_convention"
         counted = [a for a in envelope["actions"] if "2 other files" in a]
         assert len(counted) == 1
+
+    @pytest.fixture
+    def same_card(
+        self, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+    ) -> InboxService:
+        """Three waiting statements: ``a`` and ``b`` print one card, ``c`` another."""
+        name_card_institution(monkeypatch)
+        monkeypatch.setattr(
+            TestAnsweringOneFileRetriesTheRest,
+            "CARDS",
+            {"a": ("1234", "01"), "b": ("1234", "03"), "c": ("5678", "01")},
+        )
+        return request.getfixturevalue("pending")
+
+    @pytest.mark.integration
+    @pytest.mark.parametrize("output", ["text", "json"])
+    @pytest.mark.parametrize(
+        ("flags", "asked_of", "stated"),
+        [
+            ((), "a", True),
+            ((), "c", False),
+            # Nothing is retried, so nothing is counted.
+            (("--no-save-format",), "a", False),
+        ],
+    )
+    def test_the_question_counts_the_files_that_share_its_account(
+        self,
+        same_card: InboxService,
+        output: str,
+        flags: tuple[str, ...],
+        asked_of: str,
+        stated: bool,
+    ) -> None:
+        asked = runner.invoke(
+            app,
+            ["files", self._file(same_card, asked_of), *flags, "--output", output],
+        )
+
+        text = " ".join(
+            asked.stdout.split()
+            if output == "text"
+            else json.loads(asked.stdout)["actions"]
+        )
+        said = "1 of them prints the same institution and account ending"
+        assert (said in text) is stated
+        assert ("same institution" in text) is stated
+
+    @pytest.mark.integration
+    def test_one_answer_loads_the_same_card_into_one_account(
+        self, same_card: InboxService, refresh_runs: MagicMock, db: Database
+    ) -> None:
+        """The files the question counted go where the answered one went."""
+        result = runner.invoke(
+            app, ["files", self._file(same_card, "a"), "--confirm", "--output", "json"]
+        )
+
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.stdout)["data"]
+        rows = {f["filename"]: f for f in data["retried_files"]}
+        assert rows["b.pdf"]["status"] == "imported"
+        assert statement_account(db, "b.pdf") == statement_account(db, "a.pdf")
+        [created] = data["files"][0]["accounts_created"]
+        assert rows["b.pdf"]["bound_account"] == created
+        assert "bound_account" not in rows["c.pdf"]
+
+    @pytest.mark.parametrize("output", ["text", "json"])
+    def test_a_retried_file_names_the_account_the_approval_put_it_in(
+        self, mocker: Any, tmp_path: Path, output: str
+    ) -> None:
+        pdf = tmp_path / "card.pdf"
+        pdf.write_bytes(b"%PDF-1.4 fake")
+        mocker.patch("moneybin.database.get_database", return_value=MagicMock())
+        mocker.patch(
+            "moneybin.services.import_service.ImportService.import_file",
+            return_value=_make_import_result(file_type="pdf", outcome="imported"),
+        )
+        mocker.patch(
+            "moneybin.services.inbox_service.InboxService.finish_confirmed_import",
+            return_value=FinishedImport(
+                files=[
+                    RetriedFile(
+                        filename="b.pdf",
+                        status="imported",
+                        moved_to="processed/2026-05/b.pdf",
+                        outcome="imported",
+                        row_count=6,
+                        import_id="imp-b",
+                        bound_account=BoundAccount("acct_card", "Vacation Fund"),
+                    )
+                ]
+            ),
+        )
+
+        result = runner.invoke(
+            app, ["files", str(pdf), "--confirm", "--output", output]
+        )
+
+        assert result.exit_code == 0, result.output
+        if output == "json":
+            envelope = json.loads(result.stdout)
+            assert envelope["data"]["retried_files"][0]["bound_account"] == {
+                "account_id": "acct_card",
+                "account_name": "Vacation Fund",
+            }
+            # An account name is a person's own text, as on accounts_created.
+            assert envelope["summary"]["sensitivity"] == "medium"
+        else:
+            text = " ".join(result.stdout.split())
+            assert "6 rows loaded into Vacation Fund (acct_card)" in text
 
     @pytest.mark.integration
     def test_a_confirmed_bridge_recipe_retries_the_waiting_files(
@@ -5736,7 +5885,7 @@ class TestAnsweringOneFileRetriesTheRest:
             assert "WF Checking" in result.stderr
         assert "asks.pdf" in text
         assert "import files" in text
-        command = next(li for li in text.splitlines() if "finishes the rest" in li)
+        command = next(li for li in text.splitlines() if "retries the rest" in li)
         assert "left.pdf" in command
         assert "evil" not in command
         assert "inverted for ok.pdf" in " ".join(text.split())

@@ -18,6 +18,7 @@ from unittest.mock import MagicMock
 import pytest
 from pytest_mock import MockerFixture
 
+from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.orchestration.refresh import RefreshResult
@@ -2201,3 +2202,31 @@ def test_a_merge_keeps_the_chosen_name_and_settles_the_review(
     assert names.current_name(_CAND_A) == "Candidate Alpha"
     assert names.current_name(_PROV1) == "Provisional One"
     assert AccountNameReviewsRepo(db).status(_PROV1) == "pending"
+
+
+def test_merge_into_an_unlinked_id_is_refused_and_can_be_rejected(
+    svc: AccountLinksService, db: Database
+) -> None:
+    number = "400012345678"
+    _insert_link(db, link_id=_LINK_PROV1, account_id=_PROV1, ref_value="native-key")
+    AccountLinkDecisionsRepo(db).insert(
+        decision_id=_DEC1,
+        provisional_account_id=_PROV1,
+        candidate_account_id=number,
+        confidence_score=None,
+        match_signals={},
+        decided_by="auto",
+        actor="system",
+    )
+
+    with pytest.raises(UserError) as refused:
+        svc.set(_DEC1, target_account_id=number)
+
+    assert refused.value.code == error_codes.MUTATION_CONSTRAINT_VIOLATION
+    assert number not in refused.value.message + (refused.value.hint or "")
+    assert db.execute("SELECT account_id FROM app.account_links").fetchall() == [
+        (_PROV1,)
+    ]
+
+    svc.set(_DEC1, target_account_id=None)
+    assert _decision_status(db, _DEC1) == "rejected"

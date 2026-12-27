@@ -1391,7 +1391,7 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
 # `account_id` is MoneyBin's own minted id in every schema
 # (account-identity-resolution.md Decisions 1 and 6), so it is never declared
 # here. (Hand-entered raw rows from before those decisions can still hold a
-# source number; `account_id_reissue.py` leaves them.) The source's own key is `source_account_key`, and what that holds
+# source number.) The source's own key is `source_account_key`, and what that holds
 # differs per source, so its class does too.
 #
 # Two classes appear for account keys, following the live core/app precedent:
@@ -1491,6 +1491,10 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
     # Declaring only the slug masks the derivative and publishes the source.
     # `core` is no precedent for passing it through — `dim_accounts.account_name`
     # is CONSTRUCTED from institution + subtype + last4, never the raw file value.
+    # A PDF statement's key is derived from the account number it prints.
+    ("raw", "pdf_balances"): {
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+    },
     ("raw", "tabular_accounts"): {
         "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
         "account_name": DataClass.ACCOUNT_IDENTIFIER,

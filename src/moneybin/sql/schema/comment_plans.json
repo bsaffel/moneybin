@@ -4313,6 +4313,63 @@
    }
   ]
  },
+ "sql/schema/raw_pdf_balances.sql": {
+  "sha256": "cf784281e1189fa41e8ad4f8f8c6a93671a5c5ff0c299dc7400112004bd8e50b",
+  "plan": [
+   {
+    "schema_name": "raw",
+    "table_name": "pdf_balances",
+    "table_sql": "raw.pdf_balances",
+    "table_comment": "The opening and closing balances a PDF statement prints, one row per printed\n   balance. Written only when the statement's rows load and reconcile.",
+    "column_comments": [
+     [
+      "source_account_key",
+      "Source-native account key; matches raw.tabular_accounts for the same statement"
+     ],
+     [
+      "source_type",
+      "Always 'pdf'"
+     ],
+     [
+      "source_origin",
+      "Account-link namespace of the statement"
+     ],
+     [
+      "balance_date",
+      "Closing: the period end. Opening: the day before the period start"
+     ],
+     [
+      "balance",
+      "Negative when owed, by the statement's sign convention"
+     ],
+     [
+      "balance_kind",
+      "'opening' or 'closing'"
+     ],
+     [
+      "currency_code",
+      "ISO 4217 code the statement prints; NULL when it prints none"
+     ],
+     [
+      "source_file",
+      "Path of the imported PDF"
+     ],
+     [
+      "import_id",
+      "Import that wrote this row (FK to app.import_log; reversibility)"
+     ],
+     [
+      "extracted_at",
+      "When the balance was read from the file"
+     ],
+     [
+      "loaded_at",
+      "When the row landed here; does not change on re-import"
+     ]
+    ]
+   }
+  ]
+ },
  "sql/schema/raw_pdf_seeds.sql": {
   "sha256": "ecef7315e88760bf7e4d01c9057915581bcd54318d3664d569e0fdf26607c7bd",
   "plan": [
