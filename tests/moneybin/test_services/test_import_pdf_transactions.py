@@ -250,7 +250,6 @@ def test_pdf_transaction_import_joins_outer_transaction_and_buffers_metrics(
                 fake_pdf,
                 refresh=False,
                 in_outer_txn=True,
-                emit_metrics=False,
                 observations=observations,
             )
         assert result.transactions == 2
@@ -293,7 +292,6 @@ def test_pdf_seed_import_joins_outer_transaction_and_buffers_metrics(
                 fake_pdf,
                 refresh=False,
                 in_outer_txn=True,
-                emit_metrics=False,
                 observations=observations,
             )
         assert result.details["seed_rows"] == 2
@@ -333,7 +331,6 @@ def test_pdf_extraction_failure_metric_can_be_buffered(
             svc,
             fake_pdf,
             refresh=False,
-            emit_metrics=False,
             observations=observations,
         )
 
@@ -378,7 +375,6 @@ def test_pdf_sign_proposal_metric_is_buffered_once(
             write_card_statement_pdf(tmp_path),
             ImportRequest(save_format=False),
             refresh=False,
-            emit_metrics=False,
             observations=observations,
         )
 
@@ -1028,7 +1024,6 @@ def test_pdf_resolver_failure_finalizes_import_and_records_the_failure_metric(
             svc,
             fake_pdf,
             refresh=False,
-            emit_metrics=False,
             observations=observations,
         )
 
@@ -3843,3 +3838,30 @@ def test_preview_of_a_statement_with_no_account_anchor_needs_a_decision(
 
     assert preview.outcome == "needs_decision"
     assert db.execute("SELECT COUNT(*) FROM app.import_log").fetchone() == (0,)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("saveable", [True, False])
+def test_batch_of_one_card_layout_is_one_counted_question(
+    db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, saveable: bool
+) -> None:
+    """Files of one layout share a key; an unsaveable layout is never grouped."""
+    if not saveable:
+        monkeypatch.setattr(
+            "moneybin.services.import_service.is_saveable_layout",
+            MagicMock(return_value=False),
+        )
+    paths: list[str | Path] = []
+    for name, month in (("a", "01"), ("b", "01"), ("c", "02")):
+        directory = tmp_path / name
+        directory.mkdir()
+        paths.append(write_card_statement_pdf(directory, month=month))
+
+    batch = ImportService(db).import_files(paths, refresh=False)
+
+    payloads = [r.confirmation_payload or {} for r in batch.per_file]
+    assert [p["reason"] for p in payloads] == ["sign_convention"] * 3
+    keys = {p["layout_key"] for p in payloads}
+    assert len(keys) == 1
+    assert (None in keys) is not saveable
+    assert [p["files_waiting"] for p in payloads] == [3 if saveable else 1] * 3

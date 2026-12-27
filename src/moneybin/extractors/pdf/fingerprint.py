@@ -41,6 +41,11 @@ def serialize_fingerprint(fp: dict[str, Any]) -> str:
     return json.dumps(fp, sort_keys=True)
 
 
+def layout_key(fp: dict[str, Any]) -> str:
+    """Content hash naming a statement layout, with no issuer or header text."""
+    return hashlib.sha256(serialize_fingerprint(fp).encode()).hexdigest()[:16]
+
+
 if TYPE_CHECKING:
     from moneybin.repositories.pdf_formats_repo import PdfFormat, PdfFormatsRepo
 

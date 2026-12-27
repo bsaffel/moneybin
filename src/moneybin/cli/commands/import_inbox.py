@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import shlex
+from pathlib import Path
 from typing import Any, cast
 
 import typer
@@ -102,23 +103,28 @@ def _add_recovery_command(
         parts.append(_copyable_recovery())
         recovery_commands.append(command)
         return
-    parts.append(
-        build_summary(
-            [
-                (
-                    "Recovery",
-                    "The pending path contains terminal control characters, so no "
-                    "shell command was printed. For scripted drains, use moneybin "
-                    "import inbox --output json and preserve pending[].moved_to in "
-                    "tooling that keeps the exact path.",
-                )
-            ],
-            title="Manual recovery required",
-        )
+    parts.append(_manual_recovery())
+
+
+def _manual_recovery() -> object:
+    """Why a path with control characters gets no printed command."""
+    return build_summary(
+        [
+            (
+                "Recovery",
+                "The pending path contains terminal control characters, so no "
+                "shell command was printed. For scripted drains, use moneybin "
+                "import inbox --output json and preserve pending[].moved_to in "
+                "tooling that keeps the exact path.",
+            )
+        ],
+        title="Manual recovery required",
     )
 
 
-def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> object:
+def _sync_text_result(
+    result: InboxSyncResult, recovery_commands: list[str], inbox_root: Path
+) -> object:
     """Build one complete, unpaged receipt for an inbox drain."""
     processed = result.processed
     failed = result.failed
@@ -159,8 +165,15 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
     # top-level import here would close the cycle. Reused rather than re-rendered
     # because one wrong-account recovery hint is hard enough to keep correct.
     from moneybin.cli.commands.import_cmd import (
+        _sign_recovery_commands,  # pyright: ignore[reportPrivateUsage]  # one sign rendering per surface
         format_account_candidate,
     )
+    from moneybin.cli.utils import terminal_safe_line
+    from moneybin.services.import_confirmation import (
+        files_waiting_sentence,
+        group_sign_questions,
+    )
+    from moneybin.services.import_request import ImportRequest
 
     for item in processed:
         if item in repeats:
@@ -202,7 +215,11 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
             pairs.append(("Recovery", f"Inspect {item['sidecar']}"))
         parts.append(build_summary(pairs, title="Failed file"))
         parts.extend(_created_account_blocks(item))
-    for item in pending:
+    # A sign question is asked once, under the first file waiting on it.
+    groups = group_sign_questions(pending)
+    sign_groups = {group[0]: group for group in groups}
+    first_asking = {i: str(pending[g[0]]["filename"]) for g in groups for i in g[1:]}
+    for index, item in enumerate(pending):
         moved_to = item.get("moved_to", item["filename"])
         tier = item.get("tier", "unknown")
         reason = item.get("reason", "")
@@ -267,6 +284,47 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
                             title="Candidate account",
                         )
                     )
+        elif reason == "sign_convention":
+            if (group := sign_groups.get(index)) is None:
+                parts.append(
+                    build_summary(
+                        [
+                            (
+                                "Question",
+                                f"Same as {terminal_safe_line(first_asking[index])}",
+                            )
+                        ],
+                        title="Sign convention needs a decision",
+                    )
+                )
+                continue
+            # A file that could not be moved is still under inbox/.
+            path = str(inbox_root / str(item.get("moved_to") or f"inbox/{moved_to}"))
+            prior = item.get("sign_prior_convention")
+            proposed = item.get("sign_convention")
+            # A title renders only above at least one pair.
+            question = files_waiting_sentence(len(group)) or (
+                "Which sign convention does this statement use?"
+            )
+            parts.append(
+                build_summary(
+                    [("Question", question)],
+                    title="Sign convention needs a decision",
+                )
+            )
+            if path.isprintable():
+                parts.append(_copyable_recovery())
+                recovery_commands.extend(
+                    _sign_recovery_commands(
+                        path,
+                        ImportRequest(),
+                        channel=str(item.get("channel")),
+                        proposed_sign=proposed if isinstance(proposed, str) else None,
+                        prior_sign=prior if isinstance(prior, str) else None,
+                    )
+                )
+            else:
+                parts.append(_manual_recovery())
         elif reason == "header_position_ambiguous":
             raw_rows: Any = item.get("header_position_ambiguous_rows")
             rows: list[dict[str, str]] = (
@@ -357,7 +415,8 @@ def inbox_default(
     try:
         with handle_cli_errors(cli_actor="inbox_default"):
             with get_database(read_only=False) as db:
-                result = InboxService(db=db, settings=get_settings()).sync()
+                service = InboxService(db=db, settings=get_settings())
+                result = service.sync()
     except KeyboardInterrupt:
         if output == OutputFormat.JSON:
             from moneybin.cli.utils import emit_json_failure
@@ -481,7 +540,7 @@ def inbox_default(
 
     recovery_commands: list[str] = []
     emit_human_result(
-        _sync_text_result(result, recovery_commands),
+        _sync_text_result(result, recovery_commands, service.root),
         policy=get_terminal_policy(),
         finite_read=False,
         receipt=True,

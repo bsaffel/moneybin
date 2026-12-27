@@ -222,6 +222,9 @@ class ImportConfirmationPayload(TypedDict, total=False):
     sign_sample_rows: list[ImportConfirmationSignSample]
     sign_positive_row_count: Annotated[int | None, DataClass.AGGREGATE]
     sign_negative_row_count: Annotated[int | None, DataClass.AGGREGATE]
+    layout_key: Annotated[str | None, DataClass.RECORD_ID]
+    # How many files in this run wait on the same question as this one.
+    files_waiting: Annotated[int, DataClass.AGGREGATE]
     account_proposals: list[ImportConfirmationAccountProposal]
     # The disputed row(s) behind reason='header_position_ambiguous',
     # allowlisted (disputed_row_fields, applied in confirmation_payload_dict)
@@ -300,6 +303,9 @@ class CLIConfirmationRequiredPayload:
     sign_sample_rows: list[ImportConfirmationSignSample]
     sign_positive_row_count: Annotated[int | None, DataClass.AGGREGATE]
     sign_negative_row_count: Annotated[int | None, DataClass.AGGREGATE]
+    layout_key: Annotated[str | None, DataClass.RECORD_ID]
+    # How many files in this run wait on the same question as this one.
+    files_waiting: Annotated[int, DataClass.AGGREGATE]
     account_proposals: list[ImportConfirmationAccountProposal]
     # Mirrors ImportConfirmationPayload's field of the same name; already
     # allowlisted by confirmation_payload_dict (disputed_row_fields).
@@ -722,7 +728,7 @@ class ImportSavedFormatDeletePayload:
 
 
 # ---------------------------------------------------------------------------
-# import_formats — per-format row + top-level payload
+# import formats — per-format row + top-level payload
 # ---------------------------------------------------------------------------
 
 
@@ -765,7 +771,7 @@ ImportFormatEntry = ImportFormatRow | ImportPdfFormatRow
 @row_set("formats")
 @dataclass(frozen=True, slots=True)
 class ImportFormatsPayload:
-    """Payload for ``import_formats`` — every available format, tabular and PDF.
+    """Payload for ``import formats list`` — every available format, tabular and PDF.
 
     One list with a ``type`` discriminator rather than a list per kind: the
     caller filtering for PDFs writes ``jq '.data.formats | map(select(.type ==
@@ -901,6 +907,12 @@ class ImportInboxPendingEntry(TypedDict, total=False):
     moved_to: Annotated[str, DataClass.RECORD_ID]
     sidecar: Annotated[str, DataClass.RECORD_ID]
     account_proposals: list[ImportConfirmationAccountProposal]
+    # The next four are present only for reason='sign_convention'.
+    sign_convention: Annotated[str | None, DataClass.TXN_TYPE]
+    sign_prior_convention: Annotated[str | None, DataClass.TXN_TYPE]
+    layout_key: Annotated[str | None, DataClass.RECORD_ID]
+    # How many files in this run wait on the same question as this one.
+    files_waiting: Annotated[int, DataClass.AGGREGATE]
     outcome: Annotated[str, DataClass.TXN_TYPE]
     row_count: Annotated[int, DataClass.AGGREGATE]
     row_kind: Annotated[str, DataClass.TXN_TYPE]

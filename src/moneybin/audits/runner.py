@@ -23,6 +23,8 @@ import re
 from collections.abc import Collection
 from dataclasses import dataclass, field
 
+import duckdb
+
 from moneybin.database import SQLMESH_ROOT, Database
 from moneybin.errors import exception_origin
 
@@ -53,6 +55,8 @@ class AuditOutcome:
     name: str
     violation_ids: list[str] = field(default_factory=list)
     error: str | None = None
+    #: The audit reads a table or view that is not built yet; ``error`` names it.
+    missing_relation: bool = False
 
     @property
     def passed(self) -> bool:
@@ -130,7 +134,13 @@ def run_standalone_audits(
                 f"Transform audit {name!r} failed to run: {type(e).__name__} at "
                 f"{exception_origin(e.__cause__ or e)}"
             )
-            outcomes.append(AuditOutcome(name=name, error=f"audit failed: {e}"))
+            outcomes.append(
+                AuditOutcome(
+                    name=name,
+                    error=f"audit failed: {e}",
+                    missing_relation=isinstance(e, duckdb.CatalogException),
+                )
+            )
             continue
         outcomes.append(
             AuditOutcome(name=name, violation_ids=[str(r[0]) for r in rows])

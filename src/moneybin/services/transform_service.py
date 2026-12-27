@@ -757,8 +757,12 @@ class TransformService:
 
         from moneybin.investments.freshness import projection_pending
 
+        # ``db init`` seeds through a SQLMesh plan, so the projection check sees
+        # an environment and owes a rebuild even when no model was ever built.
+        projection_owed = not presence.never_built and projection_pending(self._db)
+
         return TransformFreshness(
-            pending=bool(missing_models) or raw_ahead or projection_pending(self._db),
+            pending=bool(missing_models) or raw_ahead or projection_owed,
             last_apply_at=self._max_dim_accounts_updated_at(),
             latest_import_at=self._max_completed_import_at(),
             missing_models=missing_models,

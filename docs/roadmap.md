@@ -52,7 +52,7 @@ Three releases cut across those gates:
 | **M2A–M2B** | Curated reports plus net-worth and balance tracking | ✅ shipped — M2A, M2B.1, M2B.2, and M2B.3's unanchored-account guard ([reports-net-worth-sql-surface.md](specs/reports-net-worth-sql-surface.md)), and M2B.4's move of that guard onto the daily balance spine ([net-worth-guard-on-daily-balances.md](specs/net-worth-guard-on-daily-balances.md)) |
 | **M2C–M2P** | Budgets, recurring review, goals, projections, packages, richer report lineage | 📐/🗓️ per increment — see the [spec index](specs/INDEX.md) |
 | **M3A** | Safe evaluator path: `moneybin demo` and first-run | 🚧 demo shipped; first-run work remains |
-| **M3B** | Packaging and tester distribution (Homebrew, `.mcpb`, and MCP Registry for Public Beta) | 🚧 release automation in place, `.mcpb` bundle included; nothing published yet |
+| **M3B** | Packaging and tester distribution (Homebrew, `.mcpb`, PyPI, and MCP Registry for Public Beta) | 🚧 release automation in place, `.mcpb` bundle included; nothing published yet |
 | **M3C** | Local web UI for review, data quality, accounts, reports | 📐 — [ui-architecture.md](specs/ui-architecture.md) |
 | **M3D, M3H, M3J** | Remote MCP with auth (unlocks ChatGPT web and claude.ai connectors), opt-in hosted tier, self-host operations | 🗓️ planned; remote MCP and hosted sync are Early Access |
 | **M3E–M3G, M3I** | Migration guides, doc polish and landing, agent context resource, extension contributor UX | 🚧/🗓️ per increment |
@@ -676,7 +676,7 @@ The narrow console covers categorization, import, doctor, and lineage, and is **
 
 ### M3B: Install and packaging
 
-MoneyBin does not publish to PyPI. [`ai-client-compatibility.md`](specs/ai-client-compatibility.md) designs the packaging ladder and per-client blessed paths:
+Each release also goes to PyPI as `moneybin-finance`. [`ai-client-compatibility.md`](specs/ai-client-compatibility.md) designs the packaging ladder and per-client blessed paths:
 
 - Claude Code plugin/marketplace;
 - MCP Registry publish;

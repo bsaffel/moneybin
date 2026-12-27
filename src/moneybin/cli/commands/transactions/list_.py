@@ -182,29 +182,11 @@ def transactions_list(
 
     from moneybin.privacy.payloads.transactions import (
         TransactionGetPayload,
-        TransactionRow,
     )
     from moneybin.protocol.envelope import build_envelope
 
     payload = TransactionGetPayload(
-        transactions=[
-            TransactionRow(
-                transaction_id=t.transaction_id,
-                account_id=t.account_id,
-                transaction_date=t.transaction_date,
-                amount=t.amount,
-                currency_code=t.currency_code,
-                description=t.description,
-                memo=t.memo,
-                source_type=t.source_type,
-                category=t.category,
-                subcategory=t.subcategory,
-                notes=t.notes,
-                tags=t.tags,
-                splits=t.splits,
-            )
-            for t in result.transactions
-        ],
+        transactions=result.transactions,
         next_cursor=result.next_cursor,
     )
     envelope = build_envelope(

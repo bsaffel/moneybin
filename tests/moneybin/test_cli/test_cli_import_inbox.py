@@ -14,8 +14,8 @@ from pytest_mock import MockerFixture
 from typer.testing import CliRunner, Result
 
 from moneybin.cli.main import app
+from moneybin.privacy.payloads.imports import ImportInboxPendingPayload
 from moneybin.services.inbox_service import (
-    InboxListResult,
     InboxSyncResult,
 )
 
@@ -360,7 +360,8 @@ def test_inbox_drain_receipt_never_opens_a_pager(
         processed=[
             {"filename": f"file-{index}.csv", "transactions": index}
             for index in range(20)
-        ]
+        ],
+        ignored=[],
     )
     mocker.patch(
         "moneybin.cli.utils.get_terminal_policy",
@@ -656,10 +657,11 @@ def test_inbox_list_prints_would_process(
     runner: CliRunner, patch_inbox: MagicMock
 ) -> None:
     """`inbox list` shows each file that would be processed."""
-    patch_inbox.enumerate.return_value = InboxListResult(
+    patch_inbox.enumerate.return_value = ImportInboxPendingPayload(
         would_process=[
             {"filename": "chase-checking/march.csv", "account_hint": "chase-checking"}
         ],
+        ignored=[],
     )
 
     result = runner.invoke(app, ["import", "inbox", "list"])
@@ -672,7 +674,9 @@ def test_inbox_list_quiet_keeps_scope_and_empty_recovery(
     runner: CliRunner, patch_inbox: MagicMock
 ) -> None:
     """An empty finite preview remains an actionable answer under --quiet."""
-    patch_inbox.enumerate.return_value = InboxListResult()
+    patch_inbox.enumerate.return_value = ImportInboxPendingPayload(
+        would_process=[], ignored=[]
+    )
 
     result = runner.invoke(app, ["import", "inbox", "list", "--quiet"])
 
@@ -686,11 +690,12 @@ def test_inbox_list_pages_complete_answer_unless_no_pager_is_requested(
     runner: CliRunner, patch_inbox: MagicMock, mocker: MockerFixture
 ) -> None:
     """The finite preview uses the pager boundary; its escape prints every file."""
-    patch_inbox.enumerate.return_value = InboxListResult(
+    patch_inbox.enumerate.return_value = ImportInboxPendingPayload(
         would_process=[
             {"filename": f"account/file-{index}.csv", "account_hint": "account"}
             for index in range(20)
-        ]
+        ],
+        ignored=[],
     )
     mocker.patch(
         "moneybin.cli.utils.get_terminal_policy",
@@ -938,3 +943,83 @@ def test_inbox_drain_renders_candidate_ledger_overlap(
     compact = " ".join(result.stdout.split())
     assert "ledger overlap: 2/2 matched" in compact
     assert "2024-01-15 to 2024-01-20" in compact
+
+
+def _sign_entries(count: int) -> list[dict[str, object]]:
+    return [
+        {
+            "filename": f"card-{i}.pdf",
+            "channel": "pdf",
+            "tier": "high",
+            "score": 1.0,
+            "reason": "sign_convention",
+            "moved_to": f"pending/2026-05/card-{i}.pdf",
+            "sidecar": f"pending/2026-05/card-{i}.pdf.pending.yml",
+            "sign_convention": "negative_is_income",
+            "sign_prior_convention": None,
+            "layout_key": "layout-a",
+            "files_waiting": count,
+        }
+        for i in range(count)
+    ]
+
+
+def test_inbox_drain_asks_one_sign_question_without_accept(
+    runner: CliRunner, patch_inbox: MagicMock
+) -> None:
+    """A sign question is asked once, with the direction spelled out."""
+    patch_inbox.root = Path("/inbox-root")
+    patch_inbox.sync.return_value = InboxSyncResult(pending=_sign_entries(3))
+
+    result = runner.invoke(app, ["import", "inbox"])
+
+    assert "--accept" not in result.stdout
+    assert result.stdout.count("--confirm") == 1
+    assert result.stdout.count("--sign negative_is_expense") == 1
+    assert "/inbox-root/pending/2026-05/card-0.pdf" in result.stdout
+    assert "3 files are waiting on this same question" in " ".join(
+        result.stdout.split()
+    )
+
+
+def test_inbox_drain_keeps_the_title_on_an_ungrouped_sign_question(
+    runner: CliRunner, patch_inbox: MagicMock
+) -> None:
+    patch_inbox.root = Path("/inbox-root")
+    patch_inbox.sync.return_value = InboxSyncResult(pending=_sign_entries(1))
+
+    result = runner.invoke(app, ["import", "inbox"])
+
+    assert "Sign convention needs a decision" in result.stdout
+
+
+def test_inbox_drain_explains_a_sign_path_it_cannot_print(
+    runner: CliRunner, patch_inbox: MagicMock
+) -> None:
+    patch_inbox.root = Path("/inbox-root")
+    entry = _sign_entries(1)[0]
+    entry["moved_to"] = "pending/2026-05/card\x1b[2J.pdf"
+    patch_inbox.sync.return_value = InboxSyncResult(pending=[entry])
+
+    result = runner.invoke(app, ["import", "inbox"])
+
+    text = " ".join(result.stdout.split())
+    assert "Manual recovery required" in text
+    assert "moneybin import files" not in text
+    assert "\x1b" not in result.stdout
+
+
+def test_inbox_drain_same_as_line_cannot_be_split_by_a_filename(
+    runner: CliRunner, patch_inbox: MagicMock
+) -> None:
+    patch_inbox.root = Path("/inbox-root")
+    entries = _sign_entries(2)
+    entries[0]["filename"] = "a\x1b[31m\r\nforged.pdf"
+    patch_inbox.sync.return_value = InboxSyncResult(pending=entries)
+
+    result = runner.invoke(app, ["import", "inbox"])
+
+    assert "Same as aforged.pdf" in " ".join(
+        line for line in result.stdout.splitlines() if "Same as" in line
+    )
+    assert "\x1b" not in result.stdout
