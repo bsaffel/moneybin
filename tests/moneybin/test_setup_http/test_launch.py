@@ -207,7 +207,12 @@ async def test_public_assets_and_denials_are_private(browser: Browser) -> None:
     client = browser.client
     assert (await client.get("/", headers={"Host": "evil.invalid"})).status_code == 403
     assert (await client.get("/", headers={"Origin": "null"})).status_code == 403
-    for path, status in (("/", 200), ("/bootstrap.js", 200), ("/check", 401)):
+    for path, status in (
+        ("/", 200),
+        ("/bootstrap.js", 200),
+        ("/setup.css", 200),
+        ("/check", 401),
+    ):
         result = await client.get(path)
         assert result.status_code == status
         assert client.headers["X-MoneyBin-Launch"] not in result.text
@@ -220,6 +225,7 @@ async def test_public_assets_and_denials_are_private(browser: Browser) -> None:
             "default-src 'none'",
             "frame-ancestors 'none'",
             "script-src 'self'",
+            "style-src 'self'",
             "connect-src 'self'",
         ):
             assert rule in policy
@@ -275,29 +281,31 @@ async def test_fragment_scrubbed_before_fetch_or_display(browser: Browser) -> No
         const vm = require('node:vm');
         const events = [];
         const requests = [];
-        let cancel;
-        const element = {
-          addEventListener(type, fn) { if (type === 'click') cancel = fn; },
+        const elements = {};
+        const element = () => ({
+          addEventListener(type, fn) { this[type] = fn; },
           set textContent(value) { events.push('render'); },
-        };
+        });
         const page = {
           location: {hash: '#synthetic'},
           history: {replaceState(_, __, url) {assert.equal(url, '/'); events.push('scrub');}},
-          document: {getElementById() {return element;}},
+          document: {getElementById(id) {return elements[id] ??= element();}},
           async fetch(path, options) {
             events.push(options.method);
             requests.push(new Request(new URL(path, 'http://127.0.0.1:40201'), options));
-            return {ok: true, json: async () => ({proof: 'private'})};
+            return {ok: true, json: async () => ({proof: 'private', profile: 'example'})};
           },
         };
         (async () => {
           await vm.runInNewContext(require('fs').readFileSync(0, 'utf8'), page);
           assert.deepEqual(events.slice(0, 2), ['scrub', 'POST']);
           assert.equal(page.proof, undefined);
-          await cancel();
-          assert.deepEqual(requests.map(r => r.method), ['POST', 'DELETE']);
+          await elements.cancel.click();
+          assert.deepEqual(requests.map(r => r.method), ['POST', 'GET', 'DELETE']);
+          assert.deepEqual(requests.map(r => new URL(r.url).pathname),
+            ['/bootstrap', '/context', '/bootstrap']);
           for (const request of requests) {
-            assert.equal(request.url, 'http://127.0.0.1:40201/bootstrap');
+            assert.equal(new URL(request.url).origin, 'http://127.0.0.1:40201');
             assert.equal(request.redirect, 'error');
             assert.equal(request.mode, 'same-origin');
             assert.equal(request.referrer, '');
@@ -305,7 +313,81 @@ async def test_fragment_scrubbed_before_fetch_or_display(browser: Browser) -> No
           }
           assert.equal(requests[0].headers.get('X-MoneyBin-Launch'), 'synthetic');
           assert.equal(requests[1].headers.get('X-MoneyBin-Proof'), 'private');
+          assert.equal(requests[2].headers.get('X-MoneyBin-Proof'), 'private');
         })();
+        """,
+        ],
+        input=script.text,
+        text=True,
+        timeout=5,
+        check=True,
+    )
+
+
+async def test_review_requires_current_ready_session(browser: Browser) -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required to exercise the JavaScript wizard")
+    script = await browser.client.get("/bootstrap.js")
+    subprocess.run(  # noqa: S603  # repository JS and a synthetic browser
+        [
+            node,
+            "-e",
+            """
+        const assert = require('node:assert/strict');
+        const script = require('fs').readFileSync(0, 'utf8');
+        const ready = {phase: 'ready', handoff: 'claude-desktop', checks: [{code: 'profile'}]};
+        async function exercise(outcome) {
+          const elements = {};
+          let releaseCheck;
+          const page = {
+            location: {hash: '#synthetic'}, history: {replaceState() {}},
+            crypto: require('node:crypto'),
+            document: {
+              getElementById(id) {
+                return elements[id] ??= {focus() {}, addEventListener(k, fn) {this[k] = fn;}};
+              },
+              querySelector(key) {return {value: key.includes('assistant') ? 'claude' : 'local'};},
+            },
+            async fetch(path, {method, headers}) {
+              if (path === '/bootstrap') return Response.json({proof: 'private'});
+              if (path === '/context') return Response.json({profile: 'example'});
+              if (path.endsWith('/setup-sessions')) {
+                return new Response(null, {status: 201, headers: {Location: '/session', ETag: '"1"'}});
+              }
+              if (path === '/session/checks') {
+                await new Promise(resolve => {releaseCheck = resolve;});
+                return Response.json(ready, {headers: {ETag: '"2"'}});
+              }
+              if (outcome === 'closed') throw new TypeError('listener stopped');
+              if (path !== '/session' || method !== 'GET' || headers['X-MoneyBin-Proof'] !== 'private') {
+                throw new Error();
+              }
+              const body = outcome === 'blocked' ? {phase: 'blocked'} : ready;
+              return Response.json(body, {headers: {ETag: outcome === 'stale' ? '"3"' : '"2"'}});
+            },
+          };
+          await require('node:vm').runInNewContext(script, page);
+          await elements.next.click();
+          const checking = elements.next.click();
+          await new Promise(setImmediate);
+          assert.equal(typeof releaseCheck, 'function');
+          assert.equal(elements.cancel.disabled, true);
+          assert.match(elements.status.textContent, /checking registration/i);
+          releaseCheck();
+          await checking;
+          assert.equal(elements.cancel.disabled, false);
+          assert.equal(elements.next.textContent, 'Review next steps');
+          await elements.next.click();
+          if (outcome === 'ready') assert.match(
+            elements.command.textContent, /^moneybin --profile example mcp install .*--client claude-desktop/
+          );
+          else {
+            assert.equal(elements.wizard.hidden, true);
+            assert.match(elements.status.textContent, /start setup again/);
+          }
+        }
+        Promise.all(['closed', 'stale', 'blocked', 'ready'].map(exercise));
         """,
         ],
         input=script.text,

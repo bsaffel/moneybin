@@ -21,7 +21,6 @@ from moneybin.mcp._registration import register
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.privacy.classification import classify
 from moneybin.privacy.payloads.categorize import (
-    AutoStatsPayload,
     CategorizeStatsWithAutoPayload,
 )
 from moneybin.privacy.payloads.system import (
@@ -215,13 +214,7 @@ def _doctor_section(full: bool) -> _StatusSection:
                         affected_ids=r.affected_ids,
                         account_ids=r.account_ids,
                         recovery_actions=[
-                            RecoveryActionPayload(
-                                tool=a.tool,
-                                arguments=a.arguments,
-                                rationale=a.rationale,
-                                confidence=a.confidence,
-                                idempotent=a.idempotent,
-                            )
+                            RecoveryActionPayload.from_action(a)
                             for a in (r.recovery_actions or [])
                         ],
                     )
@@ -264,12 +257,7 @@ def system_audit_undo(operation_id: str) -> ResponseEnvelope[SystemAuditUndoPayl
         result = undo_operation(db, operation_id, actor="mcp")
         can_redo = UndoService(db).get(result.undo_operation_id).can_undo
     return build_envelope(
-        data=SystemAuditUndoPayload(
-            undo_operation_id=result.undo_operation_id,
-            undone_operation_id=result.undone_operation_id,
-            reversed_row_count=result.reversed_row_count,
-            tables=result.tables,
-        ),
+        data=result,
         actions=[
             "Undo this undo with "
             f"system_audit_undo(operation_id='{result.undo_operation_id}')",
@@ -308,14 +296,7 @@ def _audit_history(
             can_undo=o.can_undo,
             undo_blocked_by=o.undo_blocked_by,
             recovery_actions=[
-                RecoveryActionPayload(
-                    tool=ra.tool,
-                    arguments=ra.arguments,
-                    rationale=ra.rationale,
-                    confidence=ra.confidence,
-                    idempotent=ra.idempotent,
-                )
-                for ra in o.recovery_actions
+                RecoveryActionPayload.from_action(ra) for ra in o.recovery_actions
             ],
         )
         for o in operations
@@ -399,11 +380,7 @@ def _categorization_section(include_auto: bool) -> _StatusSection:
         view=CategorizationStatus(
             statistics=CategorizeStatsWithAutoPayload(
                 overall=overall,
-                auto=AutoStatsPayload(
-                    active_auto_rules=auto.active_auto_rules,
-                    pending_proposals=auto.pending_proposals,
-                    transactions_categorized=auto.transactions_categorized,
-                ),
+                auto=auto,
             )
         ),
         actions=[

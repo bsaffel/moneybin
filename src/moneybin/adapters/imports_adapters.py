@@ -1,6 +1,6 @@
 """Adapters that project stored import formats into typed payload rows.
 
-`moneybin import formats list` and the `import_formats` MCP tool answer the
+`moneybin import formats list` and `import_status(sections=["formats"])` answer the
 same question and now return the same rows, so the projection lives once here
 rather than being spelled twice with drifting field names.
 

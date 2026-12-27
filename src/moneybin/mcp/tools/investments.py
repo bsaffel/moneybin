@@ -54,12 +54,7 @@ from moneybin.protocol.pagination import (
     validate_tail_position,
 )
 from moneybin.services.account_service import AccountService
-from moneybin.services.entity_reference import (
-    AmbiguousEntity,
-    EntityCandidate,
-    MissingEntity,
-    resolve_entity_reference,
-)
+from moneybin.services.entity_reference import EntityCandidate, resolve_or_raise
 from moneybin.services.investment_service import (
     SOURCE_OVERLAP_CODE,
     InvestmentService,
@@ -358,24 +353,6 @@ def investments_lots_select(
 # ─── Standard coarse read ─────────────────────────────────────────────────
 
 
-def _resolve_coarse_security(reference: str, candidates: list[EntityCandidate]) -> str:
-    """Resolve one security filter reference without echoing it in errors."""
-    resolution = resolve_entity_reference(reference, candidates)
-    if isinstance(resolution, AmbiguousEntity):
-        raise UserError(
-            "The security reference matches multiple securities.",
-            code=error_codes.ENTITY_REFERENCE_AMBIGUOUS,
-            details={"candidate_ids": list(resolution.candidate_ids)},
-        )
-    if isinstance(resolution, MissingEntity):
-        raise UserError(
-            "The security reference did not match a security.",
-            code=error_codes.ENTITY_REFERENCE_NOT_FOUND,
-            details={"candidate_ids": []},
-        )
-    return resolution.entity_id
-
-
 def _coarse_security_candidates(
     service: InvestmentService,
 ) -> list[EntityCandidate]:
@@ -563,7 +540,12 @@ def investments(
             AccountService(db).resolve_account(account) if account is not None else None
         )
         security_id = (
-            _resolve_coarse_security(security, _coarse_security_candidates(service))
+            resolve_or_raise(
+                security,
+                _coarse_security_candidates(service),
+                singular="security",
+                plural="securities",
+            )
             if security is not None
             else None
         )

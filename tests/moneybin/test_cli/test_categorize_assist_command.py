@@ -1,6 +1,7 @@
 """Human-output coverage for the bounded categorization assist queue."""
 
 import json
+from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -64,4 +65,4 @@ def test_categorize_export_file_keeps_a_receipt_off_the_json_artifact(
     assert result.exit_code == 0, result.output
     assert "Uncategorized transactions exported" in result.stdout
     assert str(destination) in "".join(result.stdout.split())
-    assert json.loads(destination.read_text()) == [_row().to_dict()]
+    assert json.loads(destination.read_text()) == [asdict(_row())]

@@ -13,6 +13,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from moneybin.database import Database
+from moneybin.seeds import materialize_seeds
+from moneybin.services.restate import has_prod_environment
 from moneybin.services.transform_service import (
     TransformService,
     TransformStatus,
@@ -221,6 +223,17 @@ def test_latest_import_at_ignores_an_in_flight_batch(
     freshness_db.execute(_INSERT_IMPORT, ["i2", "importing", None])
     f = TransformService(freshness_db).freshness()
     assert f.latest_import_at == _ts(2026, 5, 13, 18, 24)
+
+
+def test_a_new_profile_has_nothing_pending_until_an_import(db: Database) -> None:
+    """Seeding creates a SQLMesh environment, which alone must not owe a rebuild."""
+    materialize_seeds(db)
+    assert has_prod_environment(db)
+
+    assert TransformService(db).freshness().pending is False
+
+    db.execute(_INSERT_RAW_ACCOUNT, ["A1", _ts(2026, 5, 13), _ts(2026, 5, 13), "imp_1"])
+    assert TransformService(db).freshness().pending is True
 
 
 def test_freshness_pending_when_a_price_row_lands_after_the_last_apply(

@@ -38,8 +38,8 @@ from moneybin.orchestration.refresh import (
     refresh,
     step_outcome,
 )
+from moneybin.privacy.payloads.merchants import MerchantLinksRunPayload
 from moneybin.services import matching_service
-from moneybin.services.merchant_resolver import HarvestResult
 from moneybin.services.rate_backfill import (
     RateBackfillNotReadyError,
     RateBackfillResult,
@@ -696,12 +696,12 @@ def test_identity_failure_does_not_prevent_other_domain(
         calls.append("accounts")
         raise RuntimeError(sensitive_error)
 
-    def _merchants_run() -> HarvestResult:
+    def _merchants_run() -> MerchantLinksRunPayload:
         calls.append("merchants")
         # Mirrors the real return type: refresh reads `.conflicts` to decide
         # whether to surface a review notice, so a bare None here would only
         # pass by accident.
-        return HarvestResult(bound=0, conflicts=0)
+        return MerchantLinksRunPayload(bound=0, conflicts=0)
 
     accounts_run = MagicMock(side_effect=_accounts_run)
     merchants_run = MagicMock(side_effect=_merchants_run)
@@ -1649,7 +1649,7 @@ def test_identity_step_reports_what_both_domains_bound(
     """Both identity services return a count, and both were being thrown away.
 
     ``AccountLinksService.run`` returns an int and ``MerchantLinksService.run``
-    a ``HarvestResult``; the step's loop called each for its side effect and
+    a ``MerchantLinksRunPayload``; the step's loop called each for its side effect and
     kept only the labels of the ones that raised, so a clean pass had no
     observable outcome at all.
     """
@@ -1659,7 +1659,7 @@ def test_identity_step_reports_what_both_domains_bound(
 
     def _merchants(_db: Database) -> MagicMock:
         return MagicMock(
-            run=MagicMock(return_value=HarvestResult(bound=12, conflicts=3))
+            run=MagicMock(return_value=MerchantLinksRunPayload(bound=12, conflicts=3))
         )
 
     monkeypatch.setattr(
@@ -1694,7 +1694,7 @@ def test_identity_step_keeps_the_healthy_domain_s_count_when_the_other_fails(
 
     def _merchants(_db: Database) -> MagicMock:
         return MagicMock(
-            run=MagicMock(return_value=HarvestResult(bound=12, conflicts=0))
+            run=MagicMock(return_value=MerchantLinksRunPayload(bound=12, conflicts=0))
         )
 
     monkeypatch.setattr(

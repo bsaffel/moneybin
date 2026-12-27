@@ -16,7 +16,7 @@ import pytest
 from prometheus_client import REGISTRY
 from pytest_mock import MockerFixture
 
-from moneybin.audits.runner import AuditDefinitionError
+from moneybin.audits.runner import AuditDefinitionError, load_audit_queries
 from moneybin.config import get_settings
 from moneybin.database import SQLMESH_ROOT, Database
 from moneybin.metrics.registry import (
@@ -2454,6 +2454,45 @@ def test_investment_checks_skip_when_views_absent(
         "investment_unmapped_price_source",
     ):
         assert _investment_result(db, monkeypatch, name).status == "skipped"
+
+
+@pytest.mark.unit
+def test_skips_on_a_never_built_profile_say_what_to_do(db: Database) -> None:
+    """No check may hand a new user the engine's missing-table message."""
+    skipped = {
+        r.name: r.detail or ""
+        for r in DoctorService(db).run_all().invariants
+        if r.status == "skipped"
+    }
+
+    remedy = "import data or refresh first"
+    for name in (
+        *load_audit_queries(),
+        "orphan_app_state",
+        "dedup_reconciliation",
+        "categorization_coverage",
+        "currency_integrity",
+        "unproposed_cross_source_duplicates",
+        "investment_unresolved_securities",
+        "app_transaction_categories_fk",
+    ):
+        assert remedy in skipped[name], (name, skipped[name])
+    assert not [n for n, d in skipped.items() if "does not exist" in d]
+
+
+@pytest.mark.unit
+def test_a_broken_audit_keeps_its_details(
+    doctor_db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a missing table gets the first-run wording."""
+    _use_audits(
+        monkeypatch, {"probe": "SELECT no_such_column FROM core.fct_transactions"}
+    )
+    result = next(
+        r for r in DoctorService(doctor_db).run_all().invariants if r.name == "probe"
+    )
+    assert result.status == "skipped"
+    assert "no_such_column" in (result.detail or "")
 
 
 @pytest.mark.unit
