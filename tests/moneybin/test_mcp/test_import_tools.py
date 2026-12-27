@@ -61,6 +61,8 @@ from tests.moneybin.import_stops import import_stop
 from tests.moneybin.pdf_disclosure_helpers import (
     drain_cards_into_pending,
     make_inbox_settings,
+    name_card_institution,
+    statement_account,
 )
 from tests.moneybin.pdf_statement_fixtures import (
     credits_first_card_bridge_response,
@@ -6796,6 +6798,13 @@ async def test_batch_asks_one_sign_question_for_one_card_layout(
     assert text.count("import_preview(") == 1
 
 
+def _use_inbox(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    settings = make_inbox_settings(tmp_path)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr("moneybin.config.get_settings", lambda: settings)
+    monkeypatch.setattr(import_tools_module, "get_settings", lambda: settings)
+
+
 @pytest.fixture
 def waiting_cards(
     mcp_db: Path, tmp_path: Path, monkeypatch: MonkeyPatch
@@ -6803,15 +6812,29 @@ def waiting_cards(
     """Three inbox statements of one layout, each waiting on its sign question."""
     from moneybin.database import get_database
 
-    settings = make_inbox_settings(tmp_path)
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    monkeypatch.setattr("moneybin.config.get_settings", lambda: settings)
-    monkeypatch.setattr(import_tools_module, "get_settings", lambda: settings)
+    _use_inbox(tmp_path, monkeypatch)
     with get_database(read_only=False) as db:
         return drain_cards_into_pending(
             db,
             tmp_path,
             {name: (str(1000 + i), "01") for i, name in enumerate("abc")},
+        )
+
+
+@pytest.fixture
+def same_card_waiting(
+    mcp_db: Path, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> InboxService:
+    """Three waiting statements: ``a`` and ``b`` print one card, ``c`` another."""
+    from moneybin.database import get_database
+
+    name_card_institution(monkeypatch)
+    _use_inbox(tmp_path, monkeypatch)
+    with get_database(read_only=False) as db:
+        return drain_cards_into_pending(
+            db,
+            tmp_path,
+            {"a": ("1234", "01"), "b": ("1234", "03"), "c": ("5678", "01")},
         )
 
 
@@ -7074,6 +7097,94 @@ async def test_import_files_counts_the_inbox_files_one_answer_covers(
     assert any(
         "2 other files in the inbox's pending folder" in a for a in response.actions
     )
+
+
+_SAME_CARD = "1 of them prints the same institution and account ending"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(("asked_of", "stated"), [("a", True), ("c", False)])
+async def test_import_files_counts_the_files_that_share_the_account(
+    same_card_waiting: InboxService, asked_of: str, stated: bool
+) -> None:
+    path = same_card_waiting.pending_dir / "2026-05" / f"{asked_of}.pdf"
+
+    response = await import_files(paths=[str(path)])
+
+    counted = [a for a in response.actions if "2 other files" in a]
+    assert len(counted) == 1
+    assert (_SAME_CARD in counted[0]) is stated
+    assert ("same institution" in counted[0]) is stated
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("bridge", [False, True])
+async def test_one_approval_loads_the_same_card_into_one_account(
+    same_card_waiting: InboxService,
+    monkeypatch: MonkeyPatch,
+    bridge: bool,
+) -> None:
+    """The prompt counts the shared account, is bound to it, and keeps to it."""
+    from moneybin.database import get_database
+
+    prompt, grant = _grant(monkeypatch)
+    path = same_card_waiting.pending_dir / "2026-05" / "a.pdf"
+    if bridge:
+        preview_id = _issue_coarse_preview(
+            path,
+            channel="pdf",
+            data={"status": "confirmation_required", "bridge_payload": {}},
+        )
+    else:
+        preview_id = (await import_preview(file_path=str(path))).data.preview_id
+
+    response = await import_confirm(
+        preview_id=preview_id,
+        bridge_response=credits_first_card_bridge_response() if bridge else None,
+    )
+
+    assert response.error is None
+    asked = prompt.await_args.kwargs  # type: ignore[union-attr]
+    # The list names every waiting file, so it comes before the narrower count.
+    assert f"Files: b.pdf, c.pdf. {_SAME_CARD}" in asked["message"]
+    binding = asked["binding"]
+    assert binding.arguments["files_same_card"] == 1
+    grant.verify.assert_called_once_with(binding)
+    rows = {f["filename"]: f for f in response.data.retried_files}
+    assert rows["b.pdf"]["status"] == "imported"
+    assert rows["b.pdf"]["bound_account"] == response.data.accounts_created[0]
+    assert "bound_account" not in rows["c.pdf"]
+    with get_database(read_only=True) as db:
+        assert statement_account(db, "b.pdf") == statement_account(db, "a.pdf")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("card_changed", [False, True])
+async def test_a_relayed_approval_holds_to_the_same_card_count(
+    same_card_waiting: InboxService, card_changed: bool
+) -> None:
+    """The same files with another count is a statement the person never saw."""
+    folder = same_card_waiting.pending_dir / "2026-05"
+    preview_id = (await import_preview(file_path=str(folder / "a.pdf"))).data.preview_id
+    asked = await import_confirm(preview_id=preview_id)
+    assert asked.error is not None and asked.error.details is not None
+    assert _SAME_CARD in asked.error.details["approval_request"]
+    if card_changed:
+        sidecar = folder / "c.pdf.pending.yml"
+        sidecar.write_text(sidecar.read_text().replace("5678", "1234"))
+
+    answered = await import_confirm(
+        preview_id=preview_id,
+        confirmation_token=asked.error.details["confirmation_token"],
+        approved_sign_convention="negative_is_income",
+    )
+
+    if card_changed:
+        assert answered.error is not None
+        assert answered.error.code == error_codes.MUTATION_CONFIRMATION_MISMATCH
+        assert (folder / "a.pdf").exists()
+    else:
+        assert answered.error is None
 
 
 @pytest.mark.integration
