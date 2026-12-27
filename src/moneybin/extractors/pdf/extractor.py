@@ -7,10 +7,17 @@ from io import BytesIO
 from pathlib import Path
 
 import pdfplumber
+from pdfminer.pdfdocument import PDFPasswordIncorrect
 
 from moneybin.extractors.pdf.ir import PdfDocument, PdfTable
 
 logger = logging.getLogger(__name__)
+
+
+def needs_password(exc: BaseException) -> bool:
+    """Whether opening a PDF failed because it is protected by a password."""
+    # pdfplumber wraps the parser's error as its own error's first argument.
+    return any(isinstance(e, PDFPasswordIncorrect) for e in (exc, *exc.args))
 
 
 class PDFExtractor:

@@ -154,6 +154,9 @@ UnplacedCause = Literal[
     "no year on the date, and no statement period was found",
     "the date does not fit the statement period",
     "the line took too long to read",
+    # CSV and Excel rows, whose columns are already settled.
+    "the date could not be read",
+    "the amount could not be read",
 ]
 _DATE_CAUSES: tuple[UnplacedCause, ...] = (
     "no year on the date, and no statement period was found",
@@ -163,11 +166,24 @@ _DATE_CAUSES: tuple[UnplacedCause, ...] = (
 
 @dataclass(frozen=True)
 class UnplacedRow:
-    """A transaction row the recipe could not place; carries no file text."""
+    """A transaction row MoneyBin could not place; carries no file text.
 
-    page: int
+    ``page`` is None for a CSV or Excel row. ``line`` is then the data row, counted
+    from the first one under the header: the readers skip preambles, blank lines
+    and repeated headers, and a quoted cell can span lines, so the file's own line
+    number is not known.
+    """
+
+    page: int | None
     line: int
     cause: UnplacedCause
+
+    @property
+    def place(self) -> str:
+        """Where the row is, in words."""
+        if self.page is None:
+            return f"data row {self.line}"
+        return f"page {self.page}, line {self.line}"
 
 
 # Rows named in full; the inbox sidecar keeps 200 characters, room for the first.
@@ -176,10 +192,7 @@ _MAX_ROWS_NAMED = 5
 
 def describe_unplaced(unplaced: Sequence[UnplacedRow], rows_read: int) -> str:
     """Say which rows were not placed and why, with no text from the file."""
-    named = "; ".join(
-        f"page {row.page}, line {row.line}: {row.cause}"
-        for row in unplaced[:_MAX_ROWS_NAMED]
-    )
+    named = "; ".join(f"{row.place}: {row.cause}" for row in unplaced[:_MAX_ROWS_NAMED])
     if len(unplaced) > _MAX_ROWS_NAMED:
         named += f"; and {len(unplaced) - _MAX_ROWS_NAMED} more"
     return f"{len(unplaced)} of {rows_read} rows could not be placed ({named})"

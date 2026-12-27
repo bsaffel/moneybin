@@ -210,6 +210,18 @@ def write_canary_statement_pdf(tmp_path: Path) -> Path:
     return dest
 
 
+def write_password_protected_pdf(tmp_path: Path) -> Path:
+    """A statement encrypted under a password nobody has."""
+    dest = tmp_path / "locked_statement.pdf"
+    encrypt = (
+        b"/Encrypt << /Filter /Standard /V 1 /R 2 /P -4 /O <%s> /U <%s> >> "
+        b"/ID [<%s> <%s>]"
+    ) % (b"11" * 32, b"22" * 32, b"33" * 16, b"33" * 16)
+    body = _minimal_pdf(_CANARY_LINES)
+    dest.write_bytes(body.replace(b"/Root 1 0 R", b"/Root 1 0 R " + encrypt))
+    return dest
+
+
 _DEBIT_CREDIT_LINES: tuple[tuple[float, float, str], ...] = (
     (72, 740, "Fernhollow Example Cooperative"),
     (72, 616, "Date"),
