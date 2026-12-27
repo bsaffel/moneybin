@@ -190,10 +190,12 @@ in that one command — the gate is all-or-nothing.
 
 `import confirm` answers the account gate on every file type. OFX and PDF have
 no column mapping to ratify, so `--accept` is a formality there — it satisfies
-the command's require-an-action guard. Use this command rather than re-running
-`import files`: only `import confirm` archives a file out of the inbox's
-`pending/` bucket, so answering a pending file any other way leaves it to be
-offered again on the next sync.
+the command's require-an-action guard.
+
+Use this command rather than re-running `import files` for a file in the inbox's
+`pending/` folder. `import confirm` moves every file type to `processed/` once
+it imports. `import files` does that only for a PDF imported on its own; a CSV
+or OFX file stays in `pending/`.
 
 **Human vs. agent — the same gate.** Both are gated: rows don't land until the
 account is bound, and neither self-accepts a weak match. An agent-driven import

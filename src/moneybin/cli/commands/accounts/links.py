@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Literal
 import typer
 
 from moneybin import error_codes
+from moneybin.cli.commands.review_answers import explained_refusals
 from moneybin.cli.output import (
     OutputFormat,
     emit_human_result,
@@ -438,7 +439,7 @@ def _plan_merge(
         ReviewDecisionsService,
     )
 
-    try:
+    with explained_refusals():
         return ReviewDecisionsService(db, actor="cli").plan_identity([
             AccountLinkDecisionRequest(
                 kind="account_link",
@@ -447,8 +448,6 @@ def _plan_merge(
                 target_id=target_account_id,
             )
         ])
-    except UserError as exc:
-        raise _preflight_reason(exc) from exc
 
 
 @dataclass(frozen=True)
@@ -599,43 +598,6 @@ def merge_drift_check(
             )
 
     return verify
-
-
-#: The per-decision codes ``plan_identity`` can attach, mapped to themselves.
-#: The lookup is what keeps the unwrapped code declared: ``--output json`` puts
-#: it in the envelope an agent reads, and a code assembled from a dict is
-#: invisible to the literal scan that proves every wire code was declared. An
-#: unrecognized value degrades to the batch code rather than reaching the wire
-#: unannounced.
-_PREFLIGHT_CODES = {
-    code: code
-    for code in (
-        error_codes.MUTATION_INVALID_INPUT,
-        error_codes.MUTATION_NOT_FOUND,
-        error_codes.MUTATION_CONSTRAINT_VIOLATION,
-        error_codes.MUTATION_NOTHING_TO_DO,
-    )
-}
-
-
-def _preflight_reason(exc: UserError) -> UserError:
-    """Unwrap a one-decision preflight failure back into its own message.
-
-    ``plan_identity`` batches per-decision reasons into ``details["errors"]``,
-    which the MCP envelope carries but the CLI's text mode never prints — it
-    shows ``message`` and ``hint`` only. A mistyped decision id would otherwise
-    read "Identity decision preflight failed." and nothing else, where the
-    ungated command used to name the id it could not find. One request can
-    produce at most one reason, so surface it directly.
-    """
-    errors: list[dict[str, object]] = (exc.details or {}).get("errors") or []
-    if len(errors) != 1:
-        return exc
-    (error,) = errors
-    return UserError(
-        str(error["reason"]),
-        code=_PREFLIGHT_CODES.get(str(error["code"]), exc.code),
-    )
 
 
 def confirm_merge(

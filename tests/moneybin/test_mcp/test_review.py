@@ -727,11 +727,11 @@ async def test_auto_rule_review_preserves_proposal_blast_radius() -> None:
     }
     with (
         patch(
-            "moneybin.mcp.tools.reviews.AutoRuleService.count_pending_proposals",
+            "moneybin.adapters.review_views.AutoRuleService.count_pending_proposals",
             return_value=1,
         ),
         patch(
-            "moneybin.mcp.tools.reviews.AutoRuleService.review",
+            "moneybin.adapters.review_views.AutoRuleService.review",
             return_value=AutoReviewResult(proposals=[proposal], total_count=1),
         ) as review,
     ):
@@ -775,7 +775,7 @@ async def test_pending_match_rows_carry_both_transactions() -> None:
         "description": "To savings",
     }
     with patch(
-        "moneybin.mcp.tools.reviews.MatchingService.get_pending",
+        "moneybin.adapters.review_views.MatchingService.get_pending",
         return_value=[{**_pending_match("match-a"), "transaction_a": side}],
     ):
         response = await reviews(kind="matches", status="pending")
@@ -793,7 +793,7 @@ async def test_pending_match_rows_carry_both_transactions() -> None:
 async def test_review_pagination_is_stable_filter_bound_and_executable() -> None:
     rows = [_pending_match("match-b"), _pending_match("match-a")]
     with patch(
-        "moneybin.mcp.tools.reviews.MatchingService.get_pending",
+        "moneybin.adapters.review_views.MatchingService.get_pending",
         return_value=rows,
     ):
         first = await reviews(kind="matches", status="pending", limit=1)
@@ -832,7 +832,7 @@ async def test_review_pending_continuation_does_not_skip_after_first_row_removed
     initial = [_pending_match("match-a"), _pending_match("match-b")]
     after_decision = [_pending_match("match-b")]
     with patch(
-        "moneybin.mcp.tools.reviews.MatchingService.get_pending",
+        "moneybin.adapters.review_views.MatchingService.get_pending",
         side_effect=[initial, after_decision],
     ):
         first = await reviews(kind="matches", status="pending", limit=1)
@@ -853,7 +853,7 @@ async def test_review_cursor_snapshot_excludes_prepends_and_preserves_total() ->
     prepended = _pending_match("match-new")
     prepended["confidence_score"] = 1.0
     with patch(
-        "moneybin.mcp.tools.reviews.MatchingService.get_pending",
+        "moneybin.adapters.review_views.MatchingService.get_pending",
         side_effect=[initial, [prepended, *initial]],
     ):
         first = await reviews(kind="matches", status="pending", limit=1)
@@ -881,7 +881,7 @@ async def test_review_cursor_rejects_continuation_before_its_snapshot() -> None:
 
     rows = [_pending_match("match-a"), _pending_match("match-b")]
     with patch(
-        "moneybin.mcp.tools.reviews.MatchingService.get_pending",
+        "moneybin.adapters.review_views.MatchingService.get_pending",
         return_value=rows,
     ):
         first = await reviews(kind="matches", status="pending", limit=1)
@@ -915,7 +915,7 @@ async def test_review_cursor_validates_key_shape_when_queue_is_empty() -> None:
         total=2,
     )
     with patch(
-        "moneybin.mcp.tools.reviews.MatchingService.get_pending",
+        "moneybin.adapters.review_views.MatchingService.get_pending",
         return_value=[],
     ):
         response = await reviews(
@@ -4183,7 +4183,7 @@ def test_pending_investment_matches_name_the_tool_that_decides_them() -> None:
 
 
 def test_every_declared_queue_can_be_read() -> None:
-    assert set(reviews_module._QUEUE_READS) == {  # pyright: ignore[reportPrivateUsage]
+    assert set(reviews_module._QUEUE_DECISIONS) == {  # pyright: ignore[reportPrivateUsage]
         queue.kind for queue in REVIEW_QUEUES
     }
 

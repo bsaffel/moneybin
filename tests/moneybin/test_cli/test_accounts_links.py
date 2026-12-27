@@ -1142,12 +1142,10 @@ class TestLinksSet:
         collapsing a missing id to the batch's ``invalid_input`` would cost the
         one distinction worth having on a typo.
         """
-        from moneybin.cli.commands.accounts.links import (
-            _preflight_reason,  # pyright: ignore[reportPrivateUsage]  # the unwrapping is the unit under test
-        )
+        from moneybin.cli.commands.review_answers import explained_refusals
 
-        unwrapped = _preflight_reason(
-            UserError(
+        with pytest.raises(UserError) as caught, explained_refusals():
+            raise UserError(
                 "Identity decision preflight failed.",
                 code=error_codes.MUTATION_INVALID_INPUT,
                 details={
@@ -1156,7 +1154,7 @@ class TestLinksSet:
                     ]
                 },
             )
-        )
+        unwrapped = caught.value
 
         assert unwrapped.code == error_codes.MUTATION_NOT_FOUND
 
@@ -1167,19 +1165,17 @@ class TestLinksSet:
         cannot see through a dict. The lookup is what keeps that proof true if
         the preflight ever grows a code this command has not been taught.
         """
-        from moneybin.cli.commands.accounts.links import (
-            _preflight_reason,  # pyright: ignore[reportPrivateUsage]  # the unwrapping is the unit under test
-        )
+        from moneybin.cli.commands.review_answers import explained_refusals
 
-        unwrapped = _preflight_reason(
-            UserError(
+        with pytest.raises(UserError) as caught, explained_refusals():
+            raise UserError(
                 "Identity decision preflight failed.",
                 code=error_codes.MUTATION_INVALID_INPUT,
                 details={
                     "errors": [{"reason": "novel", "code": "invented_at_runtime"}]
                 },
             )
-        )
+        unwrapped = caught.value
 
         assert unwrapped.message == "novel"
         assert unwrapped.code == error_codes.MUTATION_INVALID_INPUT
