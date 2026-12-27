@@ -126,18 +126,44 @@ unexplained lines separately, and why the sign confirmation stays.
      several paths retries nothing.
    - **Trigger.** The saved layout, not the answer. If a run stops early,
      because the inbox is locked, the time limit passed or an error occurred,
-     importing any one of the waiting files finishes the rest.
+     importing any one of the waiting files retries the rest. That import
+     settles their accounts only if it carries an answer (see Accounts).
    - **Each file.** Every check in requirement 5 still runs. A success moves to
      `processed/`. A file that raises a different question, such as which
      account it belongs to, stays in `pending/` with that question. A failure
      moves to `failed/` with an error sidecar. An error in the database or the
      machine, not the file, stops the run and leaves the files in `pending/`.
-   - **Accounts.** A second statement of one card never creates a second
-     account. It stops with an `account_confirmation` question and stays in
-     `pending/` until a person answers.
+   - **Accounts.** One approval also puts waiting statements of the same card
+     into the imported file's account. A waiting statement joins it only when:
+     - the import carried a person's answer: a confirmed or chosen sign, or an
+       account. A plain import of a waiting file binds no other file, and neither
+       does an AI recipe that nobody confirmed;
+     - both print the same last four and the same institution, and the PDF
+       issuer detector recognizes that institution as a whole word (an unknown
+       issuer never matches, and "Purchases" is not Chase);
+     - it prints only the last four, or exactly the letters and digits the
+       imported file prints, ignoring mask characters. Anything longer that the
+       imported file did not print, such as `SAV-1234` after `1234`, could be
+       another account with that ending, so it asks, whatever order the files
+       run in;
+     - any account name it prints is one the imported file also prints, or the
+       confirmed account's own name. Names
+       are cleaned of account numbers and compared without case or punctuation.
+       A file that prints none passes;
+     - no other account is proposed for it; and
+     - the account name it prints, if any, resembles no other account's name.
+       This holds even when that account states a different last four, and covers
+       accounts loaded since the last refresh. Those are read from
+       `app.account_names`, for account ids with an accepted link.
+
+     A statement already linked to an account keeps that account. Any other
+     statement with an account question stays in `pending/` with it. A different
+     last four is not covered: another card's first statement can load as its own
+     new account, and the retry never adds it to the confirmed one.
    - **Not retried.** Nothing is retried with `--no-save-format`, for a layout
      requirement 11 will not save, or from a sidecar with no `layout_key`.
-   - **Result.** It lists every file retried and every file still waiting.
+   - **Result.** It lists every file retried and every file still waiting. A
+     file bound under the approval names the account it went into.
 
    The imported PDF itself moves from `pending/` to `processed/` whether or not
    its layout was saved.
@@ -342,10 +368,16 @@ moneybin import diagnose <path> --report   # report text and a pre-filled issue 
 summarizes the outcomes at the end.
 
 A sign question for one PDF states how many other files in `pending/` the answer
-also retries. The receipt then has one `Retried` row per file and a
-`Still waiting` count when the run stopped early. JSON carries the same as
-`data.retried_files` and `data.files_still_waiting`, and omits both when no file
-was waiting. Retried files do not change the exit status, which describes the
+also retries and, when any do, how many print the same institution and last
+four. That count is an upper bound: a counted file can still ask or fail. The
+sidecar records only the last four, so a file printing a longer number or
+another account name is counted too.
+
+The receipt then has one `Retried` row per file and a `Still waiting` count when
+the run stopped early. A row for a file bound under the approval names its
+account. JSON carries the same as `data.retried_files`, with the account in
+`bound_account` (`account_id`, `account_name`), and `data.files_still_waiting`.
+It omits both when no file was waiting. Retried files do not change the exit status, which describes the
 named file and the refresh.
 
 ## MCP interface
@@ -357,9 +389,11 @@ needs help, and accepts `suspected_cause` for it. Multi-file responses group
 files by question and state how many files are waiting on it.
 
 `import_confirm` and single-path `import_files` return `retried_files` and
-`files_still_waiting` (requirement 9). The sign approval states how many files
-in `pending/` it also covers and names up to ten. The approval is bound to that
-set, so a file joining or leaving it before the import refuses the approval and
+`files_still_waiting` (requirement 9), with `bound_account` on each file bound
+under the approval. The sign approval states how many files
+in `pending/` it also covers, names up to ten and, when any do, states how many
+print the same institution and last four. The approval is bound to those files
+and that count, so a change to either before the import refuses the approval and
 the person is asked again. No retry starts more than 60 seconds into the call,
 not counting the wait for the person's answer, so the refresh fits the tool time
 limit. The rest are returned as `waiting`.
@@ -399,8 +433,9 @@ Requirement 24 applies to each step as it lands.
   otherwise valid statement. Each loads correctly or names the exact line.
 - **Ambiguity.** Two readings that both reconcile with different rows load
   nothing.
-- **Retry.** Confirming 1 of 35 same-layout files loads the other 34. A sibling
-  with a different question stays in `pending/`.
+- **Retry.** Confirming 1 of 35 statements of one card loads the other 34 into
+  one account. A sibling with a different question stays in `pending/`, including
+  one that could belong to a second account.
 - **Report canaries.** Plant a distinctive name, amount, date, file name and
   account number in each file type, then assert that none appears in a report,
   MCP result, log or sidecar.
@@ -442,7 +477,9 @@ a new strategy.
 2. **Confirming a layout loads its waiting files at once.** Requirement 9 retries
    matching files in `pending/` as part of the confirmation. A separate command
    would be easier to predict but would add a step. The question states how many
-   files the answer covers, so the person sees the effect before agreeing.
+   files the answer covers, so the person sees the effect before agreeing. The
+   same approval puts waiting statements that print the same institution and last
+   four into the same account.
 3. **A text PDF with no tables is judged by whether it looks like a statement.**
    With card disclosures or a transaction header it is `needs_help`, so the
    person gets the reason and the choices. Without either, or without a text

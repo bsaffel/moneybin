@@ -142,6 +142,7 @@ from moneybin.services.import_confirmation import (
     files_waiting_sentence,
     repeated_sign_questions,
     sign_convention_effect,
+    sign_question_card,
 )
 from moneybin.services.import_request import ImportRequest, ProposalBindings
 from moneybin.services.refresh_outcome import RefreshStepOutcome
@@ -369,19 +370,27 @@ def _next_steps(
 
 
 def _files_waiting_on(
-    proposal: Mapping[str, object], path: Path, *, save_format: bool = True
-) -> list[str]:
-    """Inbox files that answering this sign question also retries, by inbox path."""
+    proposal: Mapping[str, object],
+    path: Path,
+    *,
+    card: tuple[str, str] | None,
+    save_format: bool = True,
+) -> tuple[list[str], int]:
+    """Inbox files that answering this sign question also retries, by inbox path.
+
+    The number is how many of them print ``card``, this question's own.
+    """
     from moneybin.services.inbox_service import InboxService
 
     key = proposal.get("layout_key")
     if not save_format or not isinstance(key, str):
-        return []
+        return [], 0
     inbox = InboxService.for_active_profile_no_db()
-    return [
-        str(waiting.relative_to(inbox.root))
-        for waiting in inbox.waiting_files(key, exclude=path)
+    waiting = [
+        str(file.relative_to(inbox.root))
+        for file in inbox.waiting_files(key, exclude=path)
     ]
+    return waiting, inbox.count_waiting_same_card(key, path, card=card)
 
 
 def _finish_pdf_import(
@@ -773,21 +782,18 @@ def _import_batch(
             and index not in repeats
         ):
             payload = payloads[index] or {}
-            waiting = (
-                also_waiting_sentence(
-                    len(
-                        _files_waiting_on(
-                            payload,
-                            Path(pending.path),
-                            save_format=request.save_format,
-                        )
-                    )
+            if len(validated) == 1:
+                names, same_card = _files_waiting_on(
+                    payload,
+                    Path(pending.path),
+                    card=sign_question_card(pending.stop.proposed),
+                    save_format=request.save_format,
                 )
-                if len(validated) == 1
-                else files_waiting_sentence(
+                waiting = also_waiting_sentence(len(names), same_card=same_card)
+            else:
+                waiting = files_waiting_sentence(
                     payload.get("files_waiting"), in_inbox=False
                 )
-            )
             if waiting:
                 actions.append(waiting)
             actions.extend(_next_steps(pending.stop, pending.path, request))
@@ -1904,6 +1910,7 @@ def _sign_confirmation_message(
     source: str,
     save_format: bool,
     waiting: Sequence[str] = (),
+    same_card: int = 0,
     relay: bool = False,
 ) -> str:
     """Describe the exact ledger-wide change a human must ratify.
@@ -1956,10 +1963,10 @@ def _sign_confirmation_message(
         ]
         if extra := len(waiting) - len(named):
             named.append(f"and {extra} more")
-        retention = (
-            f"{retention}\n\n{also_waiting_sentence(len(waiting))} "
-            f"Files: {', '.join(named)}."
+        also_waiting = also_waiting_sentence(
+            len(waiting), same_card=same_card, names=named
         )
+        retention = f"{retention}\n\n{also_waiting}"
     # Error details bypass data masking. Only the native prompt may show rows.
     if relay:
         return f"{lead}{retention}\n\n{question}"
@@ -2024,16 +2031,20 @@ def _import_sign_confirmation_binding(
     source_bytes: bytes,
     channel: str,
     proposal: dict[str, object],
+    card: tuple[str, str] | None,
     bridge_response: dict[str, Any] | None,
     request: ImportRequest,
 ) -> ConfirmationBinding:
     """Bind one sign approval to the exact preview, proposal, and request.
 
-    The inbox files it also retries are part of it: recomputed before the write,
-    so a set that changed since the person agreed needs a fresh answer.
+    The inbox files it also retries, and how many print the same card, are part
+    of it: recomputed before the write, so either changing since the person
+    agreed needs a fresh answer.
     """
     source_sha256 = hashlib.sha256(source_bytes).hexdigest()
-    waiting = _files_waiting_on(proposal, path, save_format=request.save_format)
+    waiting, same_card = _files_waiting_on(
+        proposal, path, card=card, save_format=request.save_format
+    )
     arguments = TypeAdapter(dict[str, JsonValue]).validate_python({
         "preview_id": preview_id,
         "path": str(path),
@@ -2054,6 +2065,7 @@ def _import_sign_confirmation_binding(
         "force": request.force,
         "waiting_files": waiting,
         "files_waiting": len(waiting),
+        "files_same_card": same_card,
     })
     return ConfirmationBinding(
         arguments=arguments,
@@ -2237,6 +2249,7 @@ def _run_import_confirm_attempt(
                             source_bytes=source_bytes,
                             channel=channel,
                             proposal=approved_sign_proposal,
+                            card=sign_question_card(current.proposed),
                             bridge_response=bridge_response,
                             request=request,
                         )
@@ -2589,11 +2602,13 @@ async def import_confirm(
             source_bytes=source_bytes,
             channel=channel,
             proposal=approved_sign_proposal,
+            card=sign_question_card(outcome.proposed),
             bridge_response=bridge_response,
             request=request,
         )
-        # The approval names the same files the binding holds it to.
+        # The approval states the same files and count the binding holds it to.
         waiting = cast(list[str], binding.arguments["waiting_files"])
+        same_card = cast(int, binding.arguments["files_same_card"])
         asked = time.monotonic()
         if confirmation_grant is None:
             try:
@@ -2604,6 +2619,7 @@ async def import_confirm(
                         source=source,
                         save_format=save_format,
                         waiting=waiting,
+                        same_card=same_card,
                     ),
                     confirmation_token=None,
                 )
@@ -2636,6 +2652,7 @@ async def import_confirm(
                             source=source,
                             save_format=save_format,
                             waiting=waiting,
+                            same_card=same_card,
                             relay=True,
                         ),
                     },

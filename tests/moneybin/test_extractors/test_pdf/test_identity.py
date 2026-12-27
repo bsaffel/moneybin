@@ -1,7 +1,15 @@
 """Tests for PDF account identity derivation."""
 
+import pytest
+
 from moneybin.database import Database
-from moneybin.extractors.pdf.identity import derive_pdf_account_identity
+from moneybin.extractors.pdf.identity import (
+    PrintedCard,
+    derive_pdf_account_identity,
+    printed_identifier,
+    printed_label_key,
+    printed_last_four,
+)
 from moneybin.extractors.pdf.metadata import StatementMetadata
 from moneybin.extractors.pdf.routing import RouteDecision
 from moneybin.services.account_resolver import AccountResolver
@@ -268,3 +276,59 @@ def test_checksum_valid_reserved_routing_prefix_cannot_create_strong_scope() -> 
     )
 
     assert identity.scoped_full_number is None
+
+
+def _card(identifier: str, label: str | None = None) -> PrintedCard:
+    last_four = printed_last_four(identifier)
+    assert last_four is not None
+    return PrintedCard(
+        institution="fernhollow",
+        last_four=last_four,
+        identifier=printed_identifier(identifier),
+        label=printed_label_key(label),
+    )
+
+
+@pytest.mark.parametrize(
+    ("confirmed", "waiting", "covered"),
+    [
+        ("AB-991234", "CD-991234", False),
+        ("JNT-1234", "SAV-1234", False),
+        ("1234", "SAV-1234", False),
+        ("1234", "991234", False),
+        ("SAV-1234", "1234", True),
+        ("SAV-1234", "sav 1234", True),
+        ("XXXX XXXX XXXX 1234", "****1234", True),
+        ("7000-1234", "70001234", True),
+    ],
+)
+def test_a_card_covers_only_its_own_identifier_or_its_ending(
+    confirmed: str, waiting: str, covered: bool
+) -> None:
+    assert _card(confirmed).covers(_card(waiting)) is covered
+
+
+@pytest.mark.parametrize(
+    ("confirmed", "waiting", "covered"),
+    [
+        ("Harbor Joint", "Orchard Savings", False),
+        # An ASCII-only slug would be empty for both of these.
+        ("\u65c5\u884c", "\u8caf\u91d1", False),
+        ("Harbor Joint", "HARBOR  JOINT ...1234", True),
+        ("Harbor Joint", None, True),
+        # Unnamed confirmed file: two waiting names could be two accounts.
+        (None, "Harbor Joint", False),
+        (None, None, True),
+    ],
+)
+def test_a_printed_account_name_must_be_the_confirmed_one(
+    confirmed: str | None, waiting: str | None, covered: bool
+) -> None:
+    assert _card("1234", confirmed).covers(_card("1234", waiting)) is covered
+
+
+def test_a_printed_card_shows_neither_its_identifier_nor_its_name() -> None:
+    shown = repr(_card("SAV-991234", "Harbor Joint")).lower()
+
+    assert "991234" not in shown
+    assert "harbor" not in shown

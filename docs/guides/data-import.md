@@ -1173,19 +1173,44 @@ The receipt lists each file retried and where it is now:
 
 - **Imported** files move to `processed/`. One refresh covers them all.
 - **Files with another question**, such as which account they belong to, stay in
-  `pending/`.
+  `pending/`. Statements of the same card skip the account question, as described
+  below.
 - **Failed** files move to `failed/` with an error sidecar.
 - **Still waiting** files were not reached. Another inbox run was in progress, an
   MCP call ran out of time, or the retry hit an error. Import any one of them to
-  finish the rest.
+  retry the rest.
+
+Your answer also settles the account for other statements of the same card. A
+waiting statement joins the confirmed file's account when both print the same
+institution and last four digits. The receipt names that account beside the file.
+MoneyBin still asks in these cases:
+
+- It does not recognize the institution printed on the statement.
+- The statement prints more of its account number than the last four, and the
+  confirmed file did not print that same number. Letters count, so `SAV-1234`
+  and `JNT-1234` differ.
+- The statement prints an account name that is neither on the confirmed
+  statement nor the confirmed account's name.
+- The statement could belong to another account you have, such as one with the
+  account name it prints.
+
+Only an answer settles accounts. If you import a waiting file and give no answer,
+the rest are retried, but each one's account question stays open. Answer it for
+one statement with `--account <account>`, and that covers the others of its card.
+
+Your answer does not cover a statement with a different last four. The first one
+from another card can load as its own new account, listed in the result.
 
 This works for `import confirm`, for `import files` with one path, and for the
 same two tools over MCP. It needs the layout to be saved, so `--no-save-format`
 retries nothing. Files outside `pending/` are never retried.
 
 With `--output json`, read `data.retried_files` and `data.files_still_waiting`;
-both are absent when nothing was waiting. The exit status covers the file you
-named and the refresh, not the retried files. Check each retried file's `status`.
+both are absent when nothing was waiting. A file that joined the confirmed file's
+account carries it as `bound_account`, with its ID and name.
+
+The exit status covers the file you named and the refresh, not the retried files.
+Check each retried file's `status`.
 
 ### Answering account questions over MCP
 
@@ -1242,10 +1267,10 @@ What happens next depends on whether a form is available.
 
 The token expires after `expires_in_seconds`. MoneyBin checks the exact proposal and arguments. It relies on the agent to relay the person's answer honestly.
 
-**One approval can cover more than one PDF.** The question states how many inbox files wait on the same layout, and names up to ten.
+**One approval can cover more than one PDF.** The question states how many inbox files wait on the same layout, and names up to ten. When some print the same institution and last four, it says how many, because those can join the same account.
 
-- If that set changes before the import, MoneyBin refuses the approval; ask the person again.
-- The result lists them in `retried_files`.
+- If the files or that count change before the import, MoneyBin refuses the approval; ask the person again.
+- The result lists the retried files in `retried_files`, with `bound_account` on each one that joined the same account.
 - Retries stop starting 60 seconds into the call, and `files_still_waiting` counts the rest.
 
 See [Import the other statements waiting on a PDF layout](#import-the-other-statements-waiting-on-a-pdf-layout).
