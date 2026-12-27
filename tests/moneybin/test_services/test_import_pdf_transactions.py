@@ -250,7 +250,6 @@ def test_pdf_transaction_import_joins_outer_transaction_and_buffers_metrics(
                 fake_pdf,
                 refresh=False,
                 in_outer_txn=True,
-                emit_metrics=False,
                 observations=observations,
             )
         assert result.transactions == 2
@@ -293,7 +292,6 @@ def test_pdf_seed_import_joins_outer_transaction_and_buffers_metrics(
                 fake_pdf,
                 refresh=False,
                 in_outer_txn=True,
-                emit_metrics=False,
                 observations=observations,
             )
         assert result.details["seed_rows"] == 2
@@ -333,7 +331,6 @@ def test_pdf_extraction_failure_metric_can_be_buffered(
             svc,
             fake_pdf,
             refresh=False,
-            emit_metrics=False,
             observations=observations,
         )
 
@@ -378,7 +375,6 @@ def test_pdf_sign_proposal_metric_is_buffered_once(
             write_card_statement_pdf(tmp_path),
             ImportRequest(save_format=False),
             refresh=False,
-            emit_metrics=False,
             observations=observations,
         )
 
@@ -1028,7 +1024,6 @@ def test_pdf_resolver_failure_finalizes_import_and_records_the_failure_metric(
             svc,
             fake_pdf,
             refresh=False,
-            emit_metrics=False,
             observations=observations,
         )
 
@@ -2062,7 +2057,7 @@ def test_sign_preview_shows_both_polarities_when_credits_print_first(
     assert "2 printed positive, 4 printed negative" in message
     proposed = outcome.proposed
     assert isinstance(proposed, SignConventionProposal)
-    _render_sign_convention_prompt(proposed, str(pdf), ImportRequest(), channel="pdf")
+    _render_sign_convention_prompt(proposed, str(pdf), [])
     assert "Rows on statement: 2 positive, 4 negative" in capsys.readouterr().out
 
 
@@ -3843,3 +3838,231 @@ def test_preview_of_a_statement_with_no_account_anchor_needs_a_decision(
 
     assert preview.outcome == "needs_decision"
     assert db.execute("SELECT COUNT(*) FROM app.import_log").fetchone() == (0,)
+
+
+# ---------------------------------------------------------------------------
+# Rows the layout cannot place (smart-import-recovery.md Requirement 7)
+# ---------------------------------------------------------------------------
+
+_PLANTED = ("PLANTEDWREN", "73.19", "01/25/2024", "01/25", "8,642.97")
+_UNPLACED_SUMMARY = (
+    "1 of 4 rows could not be placed (page 3, line 3: more columns than the layout has)"
+)
+
+
+def _three_page_statement(
+    tmp_path: Path, planted: tuple[str, ...] | None = None
+) -> Path:
+    """A real 3-page statement whose placeable rows reconcile without the planted one."""
+    import pypdfium2 as pdfium
+
+    from tests.moneybin.pdf_statement_fixtures import (
+        _minimal_pdf,  # pyright: ignore[reportPrivateUsage]  # shared PDF writer
+    )
+
+    header = ("Date", "Description", "Amount")
+    pages: list[list[tuple[str, ...]]] = [
+        [
+            *((line,) for line in _standard_text_lines()[:6]),
+            header,
+            ("01/15/2024", "Coffee Shop", "-50.00"),
+        ],
+        [header, ("01/20/2024", "Paycheck", "175.00")],
+        [
+            header,
+            ("01/22/2024", "Book Shop", "-25.00"),
+            planted or ("01/25/2024", "PLANTEDWREN", "73.19", "8,642.97"),
+            ("Total:",),
+        ],
+    ]
+    xs = (72, 180, 340, 460)
+    merged: Any = pdfium.PdfDocument.new()  # pypdfium2 ships no types
+    for page in pages:
+        text = tuple(
+            (float(x), 740.0 - 16 * row, cell)
+            for row, cells in enumerate(page)
+            for x, cell in zip(xs, cells, strict=False)
+        )
+        merged.import_pages(pdfium.PdfDocument(_minimal_pdf(text)))
+    path = tmp_path / "statement.pdf"
+    merged.save(path)
+    return path
+
+
+def _assert_no_planted_text(caplog: pytest.LogCaptureFixture, *shown: str) -> None:
+    logged = [r.getMessage() for r in caplog.records if r.name.startswith("moneybin")]
+    for text in (*shown, *logged):
+        assert not [value for value in _PLANTED if value in text]
+
+
+def _exception_chain(error: BaseException | None) -> list[str]:
+    chain: list[str] = []
+    while error is not None:
+        chain += [str(error), repr(error)]
+        error = error.__cause__ or error.__context__
+    return chain
+
+
+@pytest.mark.parametrize("actor", ["human", "unattended"])
+def test_a_row_the_layout_cannot_place_stops_the_load(
+    db: Database, tmp_path: Path, caplog: pytest.LogCaptureFixture, actor: str
+) -> None:
+    pdf = _three_page_statement(tmp_path)
+
+    with (
+        caplog.at_level(logging.DEBUG, logger="moneybin"),
+        pytest.raises(PDFNeedsExtractionError) as excinfo,
+    ):
+        import_answering_gate(
+            ImportService(db),
+            pdf,
+            refresh=False,
+            actor_kind="human" if actor == "human" else "agent",
+            unattended=actor == "unattended",
+        )
+
+    assert _UNPLACED_SUMMARY in str(excinfo.value)
+    assert excinfo.value.reason == "transaction_table_underivable"
+    _assert_no_planted_text(
+        caplog, *_exception_chain(excinfo.value), str(excinfo.value.hint)
+    )
+    assert _count(db, "SELECT COUNT(*) FROM raw.tabular_transactions") == 0
+    assert _count(db, "SELECT COUNT(*) FROM raw.pdf_seeds") == 0
+    assert _count(db, "SELECT COUNT(*) FROM app.pdf_formats") == 0
+    assert db.execute(
+        "SELECT status, outcome, rows_imported FROM app.import_log"
+    ).fetchall() == [("failed", "needs_help", 0)]
+
+
+def test_import_files_reports_the_unplaced_row_in_its_result(
+    db: Database, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    pdf = _three_page_statement(tmp_path)
+
+    with caplog.at_level(logging.DEBUG, logger="moneybin"):
+        result = ImportService(db).import_files([pdf], refresh=False)
+
+    assert _UNPLACED_SUMMARY in str(result.per_file[0].error)
+    _assert_no_planted_text(caplog, repr(result))
+
+
+@pytest.mark.parametrize("surface", ["preview", "agent_import"])
+def test_the_ai_help_prompt_names_the_unplaced_row(
+    db: Database, tmp_path: Path, caplog: pytest.LogCaptureFixture, surface: str
+) -> None:
+    """Asking for AI help must not replace saying which row failed and why."""
+    from moneybin.services.import_confirmation import AIAssistanceRequired
+
+    pdf = _three_page_statement(tmp_path)
+    svc = ImportService(db)
+
+    with (
+        caplog.at_level(logging.DEBUG, logger="moneybin"),
+        pytest.raises(ImportConfirmationRequiredError) as excinfo,
+    ):
+        if surface == "preview":
+            svc.pdf_preview(pdf)
+        else:
+            svc.import_file(pdf, refresh=False, actor_kind="agent")
+
+    proposed = excinfo.value.outcome.proposed
+    assert isinstance(proposed, AIAssistanceRequired)
+    assert proposed.decision_reason == (
+        f"transaction_table_underivable: {_UNPLACED_SUMMARY}"
+    )
+    payload = confirmation_payload_dict(excinfo.value.outcome)
+    assert _UNPLACED_SUMMARY in repr(payload["ai_assistance"])
+    # A terminal prints WARNING lines, and its consent prompt shows no reason.
+    warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert surface != "preview" or any(_UNPLACED_SUMMARY in w for w in warnings)
+    _assert_no_planted_text(caplog, repr(payload))
+    assert _count(db, "SELECT COUNT(*) FROM raw.tabular_transactions") == 0
+
+
+def test_confirm_rejects_a_recipe_that_leaves_a_row_unplaced(
+    db: Database, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    pdf = _three_page_statement(tmp_path)
+    recipe = _valid_recipe_dict()
+    recipe["row_region"]["start_anchor"] = "Ending Balance: $1100.00"
+
+    with caplog.at_level(logging.DEBUG, logger="moneybin"):
+        result = ImportService(db).apply_pdf_bridge_response(
+            pdf, {"recipe": recipe, "rows": []}, ImportRequest()
+        )
+
+    assert result.outcome == "invalid"
+    assert result.reject_reason == (
+        f"transaction_table_underivable: {_UNPLACED_SUMMARY}"
+    )
+    assert result.actual_row_count == 3
+    _assert_no_planted_text(caplog, repr(result))
+    assert _count(db, "SELECT COUNT(*) FROM raw.tabular_transactions") == 0
+    assert _count(db, "SELECT COUNT(*) FROM app.pdf_formats") == 0
+
+
+def test_the_same_statement_loads_when_every_row_is_placed(
+    db: Database, tmp_path: Path
+) -> None:
+    pdf = _three_page_statement(tmp_path, ("Page 3 of 3",))
+
+    import_answering_gate(ImportService(db), pdf, refresh=False)
+
+    assert _count(db, "SELECT COUNT(*) FROM raw.tabular_transactions") == 3
+
+
+def test_consent_audit_keeps_the_reason_code(db: Database) -> None:
+    """The audit row groups by code, so the row detail stays out of it."""
+    from moneybin.privacy.disclosure import host_for_recipient_name
+    from moneybin.services.import_confirmation import AIAssistanceRequired
+
+    host = host_for_recipient_name("claude-code")
+    assert host is not None
+    ImportService(db).record_disclosure_decision(
+        host=host,
+        outcome="declined",
+        approved_via="cli_prompt",
+        remembered=False,
+        grant_id=None,
+        pending=[
+            AIAssistanceRequired(
+                file_path="statement.pdf",
+                file_sha256="0" * 64,
+                decision_reason=f"transaction_table_underivable: {_UNPLACED_SUMMARY}",
+                request_kind="propose_recipe",
+            )
+        ],
+    )
+
+    row = db.execute(
+        "SELECT after_value->>'decision_reason' FROM app.audit_log "
+        "WHERE action = 'smart_import_consent'"
+    ).fetchone()
+    assert row == ("transaction_table_underivable",)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("saveable", [True, False])
+def test_batch_of_one_card_layout_is_one_counted_question(
+    db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, saveable: bool
+) -> None:
+    """Files of one layout share a key; an unsaveable layout is never grouped."""
+    if not saveable:
+        monkeypatch.setattr(
+            "moneybin.services.import_service.is_saveable_layout",
+            MagicMock(return_value=False),
+        )
+    paths: list[str | Path] = []
+    for name, month in (("a", "01"), ("b", "01"), ("c", "02")):
+        directory = tmp_path / name
+        directory.mkdir()
+        paths.append(write_card_statement_pdf(directory, month=month))
+
+    batch = ImportService(db).import_files(paths, refresh=False)
+
+    payloads = [r.confirmation_payload or {} for r in batch.per_file]
+    assert [p["reason"] for p in payloads] == ["sign_convention"] * 3
+    keys = {p["layout_key"] for p in payloads}
+    assert len(keys) == 1
+    assert (None in keys) is not saveable
+    assert [p["files_waiting"] for p in payloads] == [3 if saveable else 1] * 3

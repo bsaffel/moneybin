@@ -168,10 +168,10 @@ class TestRefreshCategorizationProposalSummary:
             "plaid": 0,
             "source_category_map": 0,
         }
-        from moneybin.services.auto_rule_service import AutoStatsResult
+        from moneybin.privacy.payloads.categorize import AutoStatsPayload
 
-        mock_auto_cls.return_value.stats.return_value = AutoStatsResult(
-            pending_proposals=4
+        mock_auto_cls.return_value.stats.return_value = AutoStatsPayload(
+            active_auto_rules=0, pending_proposals=4, transactions_categorized=0
         )
 
         with (
@@ -217,10 +217,10 @@ class TestRefreshCategorizationProposalSummary:
             "plaid": 0,
             "source_category_map": 0,
         }
-        from moneybin.services.auto_rule_service import AutoStatsResult
+        from moneybin.privacy.payloads.categorize import AutoStatsPayload
 
-        mock_auto_cls.return_value.stats.return_value = AutoStatsResult(
-            pending_proposals=0
+        mock_auto_cls.return_value.stats.return_value = AutoStatsPayload(
+            active_auto_rules=0, pending_proposals=0, transactions_categorized=0
         )
 
         with (

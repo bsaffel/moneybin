@@ -3,6 +3,55 @@
 
 MoneyBin's MCP server runs over stdio today and connects to any MCP-spec-compliant client. This guide covers the eight clients we test against and the install steps for each. For the protocol-level details (envelope shape, tool catalog, sensitivity tiers), see the [MCP server guide](mcp-server.md).
 
+## Review assistant setup on a Mac
+
+Choose Claude or ChatGPT and review either desktop installation or a redacted
+report export. Live access is disabled. The wizard grants no access and
+never installs, exports or uploads anything.
+
+1. Start setup in your local terminal with a registered profile. Replace
+   `example` with its name.
+
+   ```bash
+   moneybin mcp remote setup --profile example
+   ```
+
+   A temporary page opens in your default browser. Keep the terminal open
+   and the link private. If you lack a registered profile, run
+   `moneybin profile create NAME` first.
+
+2. Verify the profile on the page. To switch profiles, cancel and start
+   again with another name.
+3. Choose the assistant and goal. **Check profile** verifies registration.
+   Account eligibility, assistant compatibility and dashboard capture remain
+   unverified.
+4. Review the suggested command. **Finish** closes setup. Run the command
+   separately in the same terminal, keeping any original `--home` option.
+
+**Cancel setup** or Ctrl+C stops the listener. A reload loses access.
+Restart after 60 seconds without opening the page, 10 minutes without a
+successful workflow change, or 30 minutes total.
+
+### Continue without a browser
+
+If the page cannot open or you use another platform, preview either
+desktop configuration in the terminal. `--print` leaves the client configuration unchanged.
+The Claude Desktop installer always targets the macOS configuration path.
+On other platforms, keep `--print` and configure Claude Desktop manually.
+
+```bash
+moneybin --profile example mcp install --print --client claude-desktop
+moneybin --profile example mcp install --print --client chatgpt-desktop
+```
+
+For a snapshot, review [one report and its parameters](reports.md#export-a-report).
+Keep the redacted default and inspect the local file before sharing it.
+An uploaded cloud copy survives disconnect and does not refresh.
+
+```bash
+moneybin --profile example export report --help
+```
+
 ## `moneybin mcp install` — one command per client
 
 `moneybin mcp install --client <name>` writes the MoneyBin server entry into the client's canonical config file (creating the file if it doesn't exist), preserving any unrelated entries already in it. The command does *not* start the server — it only edits config; the client launches MoneyBin on its own when it needs the tools.
@@ -46,7 +95,7 @@ moneybin mcp config path --client <name> [--profile <name>]
 
 ### Preview the snippet
 
-`--print` emits the exact bytes the command would write, without touching any file — review it before merging into a shared config. Claude Desktop, Cursor, Windsurf, Gemini CLI, and Claude Code all take JSON under an `mcpServers` key:
+`--print` emits the exact bytes the command would write, leaving the client configuration unchanged. Review the snippet before merging it into a shared config. Claude Desktop, Cursor, Windsurf, Gemini CLI, and Claude Code all take JSON under an `mcpServers` key:
 
 ```console
 $ uv run moneybin mcp install --client cursor --print

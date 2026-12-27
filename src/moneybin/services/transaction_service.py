@@ -25,6 +25,7 @@ from moneybin.matching.aliasing import (
     resolve_curation_transaction_ids,
 )
 from moneybin.matching.hashing import gold_key_unmatched
+from moneybin.privacy.payloads.transactions import NotePayload, TransactionRow
 from moneybin.protocol.pagination import (
     KeysetPosition,
     KeysetScalar,
@@ -140,53 +141,6 @@ def _state_digest(value: object) -> str:
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 
-@dataclass(frozen=True, slots=True)
-class Transaction:
-    """Single transaction record."""
-
-    transaction_id: str
-    account_id: str
-    transaction_date: str
-    amount: Decimal
-    description: str
-    memo: str | None
-    source_type: str
-    category: str | None
-    subcategory: str | None
-    # Null only for rows the source never denominated; a mixed-currency result
-    # reports display_currency=None, so this is the only per-row answer.
-    currency_code: str | None = None
-    notes: list[dict[str, Any]] | None = None
-    tags: list[str] | None = None
-    splits: list[dict[str, Any]] | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        """Convert to a plain dict for JSON serialization."""
-        d: dict[str, Any] = {
-            "transaction_id": self.transaction_id,
-            "account_id": self.account_id,
-            "transaction_date": self.transaction_date,
-            "amount": self.amount,
-            "description": self.description,
-            "source_type": self.source_type,
-        }
-        if self.memo is not None:
-            d["memo"] = self.memo
-        if self.currency_code is not None:
-            d["currency_code"] = self.currency_code
-        if self.category is not None:
-            d["category"] = self.category
-        if self.subcategory is not None:
-            d["subcategory"] = self.subcategory
-        if self.notes is not None:
-            d["notes"] = self.notes
-        if self.tags is not None:
-            d["tags"] = self.tags
-        if self.splits is not None:
-            d["splits"] = self.splits
-        return d
-
-
 @dataclass(slots=True)
 class TransactionGetResult:
     """Result of TransactionService.get().
@@ -197,7 +151,7 @@ class TransactionGetResult:
     page cannot present its own size as the match count.
     """
 
-    transactions: list[Transaction]
+    transactions: list[TransactionRow]
     next_cursor: str | None
     total_count: int
 
@@ -206,7 +160,7 @@ class TransactionGetResult:
 class OperationalTransactionResult:
     """Resolved operational query page with an exact filtered total."""
 
-    transactions: list[Transaction]
+    transactions: list[TransactionRow]
     total_count: int
 
 
@@ -415,17 +369,6 @@ class SplitsClearResult:
 
     transaction_id: str
     cleared_count: int
-
-
-@dataclass(frozen=True, slots=True)
-class Note:
-    """One row of ``app.transaction_notes`` (multi-note shape)."""
-
-    note_id: str
-    transaction_id: str
-    text: str
-    author: str
-    created_at: str
 
 
 class TransactionService:
@@ -743,7 +686,7 @@ class TransactionService:
         amount = row[0]
         return amount if isinstance(amount, Decimal) else Decimal(str(amount))
 
-    def _annotation_note(self, note_id: str) -> Note:
+    def _annotation_note(self, note_id: str) -> NotePayload:
         """Resolve one note for a coarse lifecycle mutation."""
         row = self._db.conn.execute(
             f"""
@@ -1100,7 +1043,7 @@ class TransactionService:
         ).fetchall()
         return OperationalTransactionResult(
             transactions=[
-                Transaction(
+                TransactionRow(
                     transaction_id=str(row[0]),
                     account_id=str(row[1]),
                     transaction_date=str(row[2]),
@@ -1420,7 +1363,7 @@ class TransactionService:
     # Notes (multi-note threads on a transaction; spec Req 9–12)
     # ------------------------------------------------------------------
 
-    def add_note(self, transaction_id: str, text: str, *, actor: str) -> Note:
+    def add_note(self, transaction_id: str, text: str, *, actor: str) -> NotePayload:
         """Append a note to a transaction; emit ``note.add`` audit event.
 
         Generates a 12-hex truncated UUID4 for ``note_id``. The mutation and
@@ -1448,7 +1391,7 @@ class TransactionService:
         logger.info(f"note.add note_id={note_id} actor={actor}")
         return _row_to_note(row)
 
-    def edit_note(self, note_id: str, text: str, *, actor: str) -> Note:
+    def edit_note(self, note_id: str, text: str, *, actor: str) -> NotePayload:
         """Update note text; emit ``note.edit`` audit event.
 
         Raises ``LookupError`` if ``note_id`` is unknown.
@@ -1750,7 +1693,7 @@ class TransactionService:
         ).fetchall()
         return [(str(r[0]), int(r[1])) for r in rows]
 
-    def list_notes(self, transaction_id: str) -> list[Note]:
+    def list_notes(self, transaction_id: str) -> list[NotePayload]:
         """Return all notes for a transaction in chronological order."""
         rows = self._db.conn.execute(
             f"""
@@ -2125,8 +2068,8 @@ def _row_to_split(row: tuple[Any, ...]) -> Split:
     )
 
 
-def _row_to_note(row: tuple[Any, ...]) -> Note:
-    return Note(
+def _row_to_note(row: tuple[Any, ...]) -> NotePayload:
+    return NotePayload(
         note_id=str(row[0]),
         transaction_id=str(row[1]),
         text=str(row[2]),

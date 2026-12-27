@@ -51,6 +51,11 @@ def terminal_safe_text(value: object) -> str:
     return _TERMINAL_CONTROL.sub("", _TERMINAL_ESCAPE.sub("", str(value)))
 
 
+def terminal_safe_line(value: object) -> str:
+    """``terminal_safe_text`` for one line: nothing in it can start a new one."""
+    return "".join(c for c in terminal_safe_text(value) if c.isprintable())
+
+
 def format_cli_failure(message: object, *, policy: TerminalPolicy | None = None) -> str:
     """Prefix a terminal-safe error with the active policy's failure marker."""
     terminal = policy or get_terminal_policy()
@@ -669,7 +674,7 @@ def rebuild_outdated_models_hook() -> None:
     rebuild_outdated_models(announce=lambda message: typer.echo(message, err=True))
 
 
-def resolve_profile(*, read_only: bool = False) -> None:
+def resolve_profile(*, read_only: bool = False, profile_logging: bool = True) -> None:
     """Resolve the active profile and finish CLI setup.
 
     Invoked lazily via the resolver registered with ``config.py`` the first
@@ -739,6 +744,10 @@ def resolve_profile(*, read_only: bool = False) -> None:
         typer.echo(f"Run 'moneybin profile create {normalized}' to create it", err=True)
         raise typer.Exit(1)
 
+    # Registration checks must leave even an incomplete profile untouched.
+    # Profile-specific logging creates a logs directory and reads its settings.
+    if not profile_logging:
+        return
     setup_observability(stream="cli", verbose=_flags.verbose, profile=profile_name)
     logger.info(f"Using profile: {profile_name}")
     if source:

@@ -3,6 +3,7 @@
 import json
 import logging
 import sys
+from dataclasses import asdict
 from pathlib import Path
 
 import typer
@@ -87,7 +88,7 @@ def categorize_export_uncategorized(
     # every row is a `RedactedTransaction` (PII scrubbed at the service
     # boundary, no amounts, dates, or account identifiers) and the `audit_log`
     # call above records the read.
-    payload = [row.to_dict() for row in rows]
+    payload = [asdict(row) for row in rows]
     json_text = json.dumps(payload, indent=2)
 
     if output is not None:

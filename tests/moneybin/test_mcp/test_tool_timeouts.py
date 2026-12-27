@@ -114,8 +114,9 @@ async def test_account_processing_uses_the_bounded_long_workflow_deadline(
     from moneybin.database import Database
     from moneybin.mcp.tools.accounts import accounts_set
     from moneybin.mcp.tools.system import system_audit_undo
+    from moneybin.privacy.payloads.system import SystemAuditUndoPayload
     from moneybin.services.account_service import AccountSettings
-    from moneybin.services.undo_service import OperationDetail, UndoResult
+    from moneybin.services.undo_service import OperationDetail
 
     monkeypatch.setattr("moneybin.mcp.decorator._get_timeout_seconds", lambda: 0.05)
     started = threading.Event()
@@ -127,13 +128,15 @@ async def test_account_processing_uses_the_bounded_long_workflow_deadline(
 
     def finish_workflow(
         *_args: object, **_kwargs: object
-    ) -> tuple[AccountSettings, list[dict[str, str]]] | UndoResult:
+    ) -> tuple[AccountSettings, list[dict[str, str]]] | SystemAuditUndoPayload:
         started.set()
         try:
             assert release.wait(timeout=5.0)
             if tool_name == "accounts_set":
                 return AccountSettings(account_id="account", account_type="credit"), []
-            return UndoResult("op_undo", "op_original", 1, ["account_settings"])
+            return SystemAuditUndoPayload(
+                "op_undo", "op_original", 1, ["account_settings"]
+            )
         finally:
             finished.set()
 

@@ -9,8 +9,10 @@ import pytest
 from _pytest.logging import LogCaptureFixture
 from pytest_mock import MockerFixture
 
+from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
+from moneybin.extractors.tabular.readers import ReadResult
 from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import (
     _detect_file_type,  # type: ignore[reportPrivateUsage]  # testing private function
@@ -328,7 +330,6 @@ def test_private_omissions_refuse_saved_or_reviewed_precedence_before_writing(
             has_header=True,
             rows_in_file=1,
             rows_skipped_trailing=0,
-            header_row_looks_like_data=False,
             header_signature=sorted(["Date", "Amount", "Description", "State"]),
             flagged_fields=[],
         )
@@ -394,7 +395,7 @@ def _make_mapping_result(
 def _make_stale_skip_format_fixture(db: Database, tmp_path: Path, name: str) -> Path:
     """Write a headed CSV and save a format whose skip_rows skips past it.
 
-    Reproduces the only reachable cause of ``header_row_consumed``: a saved
+    A saved
     format's ``skip_rows`` was tuned against a preamble line this export no
     longer has, so the explicit skip now lands on the first transaction.
     """
@@ -542,24 +543,18 @@ def test_reviewed_plan_rejects_parse_or_mapping_drift(
         "has_header": True,
         "rows_in_file": 2,
         "rows_skipped_trailing": 0,
-        "header_row_looks_like_data": False,
         "header_signature": ["Amount", "Date", "Description"],
         "flagged_fields": [],
     }
     plan_kwargs.update(plan_overrides)
     reviewed_plan = ReviewedTabularPlan(**plan_kwargs)  # type: ignore[arg-type]  # parametrized valid dataclass fields
-    read_result = type(
-        "ReadResult",
-        (),
-        {
-            "df": pl.DataFrame({
-                "Date": ["2026-01-05"],
-                "Description": ["Coffee"],
-                "Amount": ["-4.75"],
-            }),
-            "rows_in_file": 2,
-        },
-    )()
+    read_result = ReadResult(
+        df=pl.DataFrame({
+            "Date": ["2026-01-05"],
+            "Description": ["Coffee"],
+            "Amount": ["-4.75"],
+        }),
+    )
 
     with (
         patch(
@@ -612,19 +607,12 @@ def test_a_missing_required_field_outranks_an_unreadable_date(
         has_header=True,
         rows_in_file=2,
         rows_skipped_trailing=0,
-        header_row_looks_like_data=False,
         header_signature=["Date", "Description"],
         flagged_fields=[],
     )
-    read_result = type(
-        "ReadResult",
-        (),
-        {
-            "df": pl.DataFrame({"Date": ["not-a-date"], "Description": ["Coffee"]}),
-            "rows_in_file": 2,
-            "header_row_looks_like_data": False,
-        },
-    )()
+    read_result = ReadResult(
+        df=pl.DataFrame({"Date": ["not-a-date"], "Description": ["Coffee"]}),
+    )
 
     with (
         patch(
@@ -683,22 +671,16 @@ def test_a_declined_reviewed_plan_keeps_the_preview_s_flagged_evidence(
         has_header=True,
         rows_in_file=2,
         rows_skipped_trailing=0,
-        header_row_looks_like_data=False,
         header_signature=["Amount", "Date", "Description"],
         flagged_fields=["description"],
     )
-    read_result = type(
-        "ReadResult",
-        (),
-        {
-            "df": pl.DataFrame({
-                "Date": ["2026-01-05"],
-                "Description": ["Coffee"],
-                "Amount": ["-4.75"],
-            }),
-            "rows_in_file": 2,
-        },
-    )()
+    read_result = ReadResult(
+        df=pl.DataFrame({
+            "Date": ["2026-01-05"],
+            "Description": ["Coffee"],
+            "Amount": ["-4.75"],
+        }),
+    )
 
     with (
         patch(
@@ -1095,10 +1077,6 @@ class TestTabularConfirmationFlow:
     ) -> None:
         """A headerless XLSX must import cleanly on first contact (MB-449).
 
-        _read_excel used to compute header_row_looks_like_data unconditionally,
-        because pl.read_excel always consumed row 0 as the header — so a
-        headerless sheet's real first transaction was eaten and the import
-        refused with reason="header_row_consumed" on every first contact.
         Excel now shares _classify_header_rows with the CSV/Parquet readers:
         a genuinely headerless sheet is detected as such, no data row is
         consumed, and both rows load like the CSV/Parquet equivalent would.
@@ -1135,18 +1113,14 @@ class TestTabularConfirmationFlow:
         happens to read as labels, then one more transaction) made pass 1
         pick the header-like row at index 2 and skip_rows=2 — silently
         discarding the two real transactions above it as "preamble", with
-        no signal raised (``header_row_looks_like_data`` was computed only
-        for an explicit skip_rows, so it stayed False here).
+        no signal raised.
 
         This shape is genuinely ambiguous — the classifier cannot tell "two
         real transactions before a coincidentally header-like row" from "an
         opening/closing-balance summary line before the real header" (see
         test_summary_row_above_header_not_headerless in test_readers.py,
         which intentionally keeps that second case silent). Fixed via the
-        DISMISSIBLE ``header_position_ambiguous`` reason (a later Codex
-        finding caught the first fix routing this into ``header_row_
-        consumed``, which is UNCONFIRMABLE by design — that blocked a
-        legitimate summary-row file even with ``confirm=True``).
+        dismissible ``header_position_ambiguous`` reason.
 
         On first contact, an unconfirmed mapping ALWAYS reaches
         `resolve_or_confirm`'s own `ConfirmationRequired` (a human caller
@@ -1186,9 +1160,6 @@ class TestTabularConfirmationFlow:
             )
         assert exc_info.value.outcome.reason == "header_position_ambiguous"
 
-        # Before the header_position_ambiguous fix, this raised
-        # header_row_consumed and confirm=True could not clear it — the
-        # regression an earlier round's coordinator flagged.
         result = ImportService(db).import_file(
             csv,
             ImportRequest(new_account="test2", confirm=True, save_format=False),
@@ -1327,7 +1298,6 @@ class TestTabularConfirmationFlow:
             has_header=True,
             rows_in_file=3,
             rows_skipped_trailing=0,
-            header_row_looks_like_data=False,
             header_signature=["Amount", "Date", "Description"],
             flagged_fields=[],
             header_position_ambiguous=True,
@@ -1361,15 +1331,7 @@ class TestTabularConfirmationFlow:
     def test_matched_format_summary_row_confirm_true_imports(
         self, db: Database, tmp_path: Path
     ) -> None:
-        """The exact regression: a legitimate summary row must import cleanly.
-
-        Before the fix, ``header_position_ambiguous`` was folded into
-        ``header_row_consumed`` (unconfirmable), so even a genuine
-        opening-balance preamble like this one — the case
-        ``test_summary_row_above_header_not_headerless`` (test_readers.py)
-        proves the READER handles correctly — became permanently
-        unimportable at the service layer, regardless of ``confirm=True``.
-        """
+        """A legitimate opening-balance row above the header must import cleanly."""
         from moneybin.extractors.tabular.formats import TabularFormat, save_format_to_db
         from moneybin.services.import_service import ImportService
 
@@ -1506,8 +1468,7 @@ class TestTabularConfirmationFlow:
 
         Pass 1 returns on the FIRST header-like candidate it finds. Here
         that is the genuine header at row 0, which has no EARLIER qualifying
-        row at all (there is nothing before it), so
-        header_row_looks_like_data stays False and the file imports without
+        row at all (there is nothing before it), so the file imports without
         a confirmation gate — unlike the ambiguous data-before-header shape
         above, where no header-like candidate exists until after real data.
         """
@@ -2133,24 +2094,8 @@ class TestTabularConfirmationFlow:
     def test_a_saved_format_cannot_commit_a_consumed_header_row(
         self, db: Database, tmp_path: Path
     ) -> None:
-        """The structural gate must cover the branch where the flag can be set.
-
-        This exercises the EXPLICIT-skip_rows path of `header_row_looks_like_data`
-        (readers.py — a saved format's `skip_rows` lands on a row that itself
-        parses as data). That path only reaches `elif matched_format:`, which
-        asserts confidence="high" and commits. `--format <saved>` on a file
-        whose post-skip header line is a transaction therefore imported a plan
-        with one record already consumed as column names, while `import_preview`
-        refuses the same plan. No caller input clears it: resolve_or_confirm
-        honours an Override at every tier by design, and no column mapping
-        un-consumes a header row. (A second, independent path — auto-detection
-        flagging a data-like row before the header it picked — can also set
-        this flag; see test_readers.py's preamble-ambiguity coverage.)
-        """
+        """A format whose skip lands on a transaction is refused, not loaded short."""
         from moneybin.extractors.tabular.formats import TabularFormat, save_format_to_db
-        from moneybin.services.import_confirmation import (
-            ImportConfirmationRequiredError,
-        )
         from moneybin.services.import_service import ImportService
 
         # Row 1 is a preamble the format skips; row 2 then becomes the header
@@ -2182,7 +2127,7 @@ class TestTabularConfirmationFlow:
             actor="test",
         )
 
-        with pytest.raises(ImportConfirmationRequiredError) as exc_info:
+        with pytest.raises(UserError) as exc_info:
             ImportService(db).import_file(
                 csv,
                 ImportRequest(
@@ -2194,123 +2139,18 @@ class TestTabularConfirmationFlow:
                 refresh=False,
             )
 
-        assert exc_info.value.outcome.reason == "header_row_consumed"
-
-    def test_a_consumed_header_refusal_counts_as_a_revalidation_failure(
-        self, db: Database, tmp_path: Path
-    ) -> None:
-        """A refusal must not first record the saved format as a silent reuse.
-
-        The guard sits on the matched_format path, so placing it after the
-        metrics block counted a mastery KPI (IMPORT_KNOWN_FORMAT_REUSE_TOTAL)
-        for a layout that then refused, and filed the decline under
-        resolved.confidence — hardcoded "high" on that branch — while the
-        envelope said low. IMPORT_REVALIDATION_FAILURE_TOTAL was declared for
-        exactly this guard and went unincremented.
-        """
-        from moneybin.extractors.tabular.formats import TabularFormat, save_format_to_db
-        from moneybin.metrics.observations import MetricObservations
-        from moneybin.metrics.registry import (
-            IMPORT_KNOWN_FORMAT_REUSE_TOTAL,
-            IMPORT_REVALIDATION_FAILURE_TOTAL,
-        )
-        from moneybin.services.import_confirmation import (
-            ImportConfirmationRequiredError,
-        )
-        from moneybin.services.import_service import ImportService
-
-        csv = tmp_path / "preamble_metrics.csv"
-        csv.write_text(
-            "Statement export\n2026-01-05,-4.50,Coffee\n2026-01-06,100.00,Payroll\n",
-            encoding="utf-8",
-        )
-        save_format_to_db(
-            db,
-            TabularFormat(
-                name="skiprows_metrics",
-                institution_name="Test",
-                file_type="csv",
-                delimiter=",",
-                encoding="utf-8",
-                header_signature=["2026-01-05", "-4.50", "Coffee"],
-                field_mapping={
-                    "transaction_date": "2026-01-05",
-                    "amount": "-4.50",
-                    "description": "Coffee",
-                },
-                sign_convention="negative_is_expense",
-                date_format="%Y-%m-%d",
-                number_format="us",
-                skip_rows=1,
-            ),
-            actor="test",
-        )
-
-        observations = MetricObservations()
-        reuse_before = IMPORT_KNOWN_FORMAT_REUSE_TOTAL.labels(
-            channel="tabular"
-        )._value.get()  # type: ignore[reportPrivateUsage]
-        fail_before = IMPORT_REVALIDATION_FAILURE_TOTAL.labels(
-            channel="tabular"
-        )._value.get()  # type: ignore[reportPrivateUsage]
-
-        with pytest.raises(ImportConfirmationRequiredError):
-            ImportService(db).import_file(
-                csv,
-                ImportRequest(
-                    new_account="test",
-                    confirm=True,
-                    format_name="skiprows_metrics",
-                    save_format=False,
-                ),
-                refresh=False,
-                emit_metrics=False,
-                observations=observations,
-            )
-        # The disposition the real MCP caller uses on this path: it wraps the
-        # channel call in `except BaseException: db.rollback();
-        # observations.flush("rollback")`. Flushing "commit" here asserted
-        # against a disposition no caller ever reaches on a refusal, so the
-        # test stayed green while the metrics were being discarded.
-        observations.flush("rollback")
-
-        assert (
-            IMPORT_REVALIDATION_FAILURE_TOTAL.labels(channel="tabular")._value.get()  # type: ignore[reportPrivateUsage]
-            == fail_before + 1
-        )
-        # The refusal must not have been counted as a successful reuse.
-        assert (
-            IMPORT_KNOWN_FORMAT_REUSE_TOTAL.labels(channel="tabular")._value.get()  # type: ignore[reportPrivateUsage]
-            == reuse_before
-        )
-
-    def test_no_builtin_format_sets_skip_rows(self) -> None:
-        """The recovery text names only saved formats: no built-in reaches this."""
-        from moneybin.extractors.tabular.formats import load_builtin_formats
-
-        for fmt in load_builtin_formats().values():
-            assert fmt.skip_rows == 0
+        assert exc_info.value.code == error_codes.IMPORT_SAVED_FORMAT_MISMATCH
 
     def test_naming_the_stale_format_again_fails_the_same_way(
         self, db: Database, tmp_path: Path
     ) -> None:
-        """Recovery: re-import without ``--format``; naming it again still fails.
-
-        Reproduces the only reachable cause of ``header_row_consumed`` (a
-        saved format's ``skip_rows`` tuned against a preamble this export no
-        longer has) and proves both halves of the recovery text: dropping
-        the format loads every row, and no command edits the saved format's
-        ``skip_rows``, so naming it again reproduces the exact same refusal.
-        """
-        from moneybin.services.import_confirmation import (
-            ImportConfirmationRequiredError,
-        )
+        """Importing without ``--format`` loads every row; naming it again still fails."""
         from moneybin.services.import_service import ImportService
 
         csv = _make_stale_skip_format_fixture(db, tmp_path, "stale_skip_convergence")
         service = ImportService(db)
 
-        with pytest.raises(ImportConfirmationRequiredError) as exc_info:
+        with pytest.raises(UserError) as exc_info:
             service.import_file(
                 csv,
                 ImportRequest(
@@ -2321,7 +2161,7 @@ class TestTabularConfirmationFlow:
                 ),
                 refresh=False,
             )
-        assert exc_info.value.outcome.reason == "header_row_consumed"
+        assert exc_info.value.code == error_codes.IMPORT_SAVED_FORMAT_MISMATCH
 
         result = service.import_file(
             csv,
@@ -2330,7 +2170,7 @@ class TestTabularConfirmationFlow:
         )
         assert result.rows_loaded == 2
 
-        with pytest.raises(ImportConfirmationRequiredError) as exc_info:
+        with pytest.raises(UserError) as exc_info:
             service.import_file(
                 csv,
                 ImportRequest(
@@ -2342,7 +2182,7 @@ class TestTabularConfirmationFlow:
                 ),
                 refresh=False,
             )
-        assert exc_info.value.outcome.reason == "header_row_consumed"
+        assert exc_info.value.code == error_codes.IMPORT_SAVED_FORMAT_MISMATCH
 
     def test_deleting_the_stale_format_also_recovers_every_row(
         self, db: Database, tmp_path: Path
@@ -2352,15 +2192,12 @@ class TestTabularConfirmationFlow:
         Uses the same service call CLI ``import formats delete`` and MCP
         ``import_revert`` both use.
         """
-        from moneybin.services.import_confirmation import (
-            ImportConfirmationRequiredError,
-        )
         from moneybin.services.import_service import ImportService
 
         csv = _make_stale_skip_format_fixture(db, tmp_path, "stale_skip_delete")
         service = ImportService(db)
 
-        with pytest.raises(ImportConfirmationRequiredError):
+        with pytest.raises(UserError):
             service.import_file(
                 csv,
                 ImportRequest(
@@ -2394,160 +2231,6 @@ class TestTabularConfirmationFlow:
         )
 
         assert result.rows_loaded == 2
-
-    def test_the_retry_keeps_the_worksheet_the_stale_format_selected(
-        self, db: Database, tmp_path: Path
-    ) -> None:
-        """The printed retry must not silently read a different worksheet.
-
-        Dropping ``--format`` is the whole recovery, but the format carries
-        the ``sheet`` alongside the ``skip_rows`` being escaped. With the
-        sheet gone the reader auto-selects the LARGEST worksheet, so a
-        workbook whose largest sheet also has compatible headers imports that
-        sheet instead — no error, and nothing in the output saying so. The
-        larger ``Archive`` sheet here is exactly that trap.
-
-        Asserts the sheet survives onto the retry the service hands the
-        surfaces, and that the format itself does not (re-naming it would
-        reproduce the refusal being recovered from).
-        """
-        import openpyxl
-
-        from moneybin.extractors.tabular.formats import TabularFormat, save_format_to_db
-        from moneybin.services.import_confirmation import (
-            ImportConfirmationRequiredError,
-        )
-        from moneybin.services.import_service import ImportService
-
-        wb = openpyxl.Workbook()
-        statement = wb.active
-        assert statement is not None
-        statement.title = "Statement"
-        statement.append(["Date", "Amount", "Description"])
-        statement.append(["2026-01-05", -4.50, "Coffee"])
-        statement.append(["2026-01-06", 100.00, "Payroll"])
-        # Same headers, more rows — what the reader would auto-select.
-        archive = wb.create_sheet("Archive")
-        archive.append(["Date", "Amount", "Description"])
-        for day in range(10, 20):
-            archive.append([f"2025-01-{day}", -1.00, "Old"])
-        xlsx = tmp_path / "two_sheets.xlsx"
-        wb.save(xlsx)
-
-        save_format_to_db(
-            db,
-            TabularFormat(
-                name="stale_skip_sheet",
-                institution_name="Test",
-                file_type="excel",
-                header_signature=["date", "amount", "description"],
-                field_mapping={
-                    "transaction_date": "Date",
-                    "amount": "Amount",
-                    "description": "Description",
-                },
-                sign_convention="negative_is_expense",
-                date_format="%Y-%m-%d",
-                number_format="us",
-                sheet="Statement",
-                skip_rows=1,
-            ),
-            actor="test",
-        )
-
-        with pytest.raises(ImportConfirmationRequiredError) as exc_info:
-            ImportService(db).import_file(
-                xlsx,
-                ImportRequest(
-                    new_account="test",
-                    confirm=True,
-                    format_name="stale_skip_sheet",
-                    save_format=False,
-                ),
-                refresh=False,
-            )
-
-        outcome = exc_info.value.outcome
-        assert outcome.reason == "header_row_consumed"
-        retry = outcome.retry_read_options
-        assert retry is not None
-        # The caller passed no --sheet; this value can only have come from the
-        # format. Dropping it is the defect this test exists to catch.
-        assert retry.sheet == "Statement"
-        assert retry.format_name is None
-        assert "--sheet Statement" in " ".join(retry.cli_args())
-
-    def test_the_retry_keeps_the_number_format_the_stale_format_declared(
-        self, db: Database, tmp_path: Path
-    ) -> None:
-        """The printed retry must not silently re-detect the number format.
-
-        Every other fixture in this module uses ``number_format="us"`` — the
-        default a dropped override also falls back to — so a retry that
-        carried nothing at all for this field still looked correct. A format
-        declaring a non-default convention (``european``: comma decimal,
-        no caller ``--number-format``) exposes the gap: the retry must carry
-        the format's *own* value, not silently omit it and let the next read
-        auto-detect (and potentially misread decimal separators).
-        """
-        from moneybin.extractors.tabular.formats import TabularFormat, save_format_to_db
-        from moneybin.services.import_confirmation import (
-            ImportConfirmationRequiredError,
-        )
-        from moneybin.services.import_service import ImportService
-
-        # Semicolon-delimited so a European comma decimal in Amount doesn't
-        # also read as a field separator.
-        csv = tmp_path / "stale_skip_number_format.csv"
-        csv.write_text(
-            "Date;Amount;Description\n"
-            "2026-01-05;-4,50;Coffee\n"
-            "2026-01-06;100,00;Payroll\n",
-            encoding="utf-8",
-        )
-        save_format_to_db(
-            db,
-            TabularFormat(
-                name="stale_skip_number_format",
-                institution_name="Test",
-                file_type="csv",
-                delimiter=";",
-                encoding="utf-8",
-                header_signature=["date", "amount", "description"],
-                field_mapping={
-                    "transaction_date": "Date",
-                    "amount": "Amount",
-                    "description": "Description",
-                },
-                sign_convention="negative_is_expense",
-                date_format="%Y-%m-%d",
-                number_format="european",
-                skip_rows=1,
-            ),
-            actor="test",
-        )
-
-        with pytest.raises(ImportConfirmationRequiredError) as exc_info:
-            ImportService(db).import_file(
-                csv,
-                ImportRequest(
-                    new_account="test",
-                    confirm=True,
-                    format_name="stale_skip_number_format",
-                    save_format=False,
-                ),
-                refresh=False,
-            )
-
-        outcome = exc_info.value.outcome
-        assert outcome.reason == "header_row_consumed"
-        retry = outcome.retry_read_options
-        assert retry is not None
-        # The caller passed no --number-format; this value can only have come
-        # from the format. Dropping it is the defect this test exists to catch.
-        assert retry.number_format == "european"
-        assert retry.format_name is None
-        assert "--number-format european" in " ".join(retry.cli_args())
 
     def test_an_override_cannot_resolve_an_unreadable_date_column(
         self, db: Database
@@ -3036,7 +2719,6 @@ class TestTabularConfirmationFlow:
                 save_format=False,
             ),
             refresh=False,
-            emit_metrics=False,
             observations=observations,
         )
         observations.flush("commit")
@@ -3078,7 +2760,6 @@ class TestTabularConfirmationFlow:
                 _STANDARD_CSV,
                 ImportRequest(new_account="test", confirm=True),
                 refresh=False,
-                emit_metrics=False,
                 observations=observations,
             )
 
@@ -3373,7 +3054,6 @@ class TestTabularConfirmationFlow:
                 _STANDARD_CSV,
                 ImportRequest(new_account="test", confirm=True),
                 refresh=False,
-                emit_metrics=False,
                 observations=observations,
             )
 

@@ -21,7 +21,7 @@ from moneybin.extractors.account_identity import (
     handle_refusal,
     numbered_name,
 )
-from moneybin.metrics.observations import MetricObservations, record_counter
+from moneybin.metrics.observations import RECORD_NOW, MetricObservations
 from moneybin.metrics.registry import ACCOUNT_NAMES_WRITTEN_TOTAL
 from moneybin.repositories.base import BaseRepo, quote_ident
 from moneybin.tables import ACCOUNT_LINKS, ACCOUNT_NAMES, TableRef
@@ -76,20 +76,16 @@ class AccountNamesRepo(BaseRepo):
         db: Database,
         *,
         audit: AuditService | None = None,
-        emit_metrics: bool = True,
-        observations: MetricObservations | None = None,
+        observations: MetricObservations = RECORD_NOW,
     ) -> None:
-        """Bind to ``db``; ``observations`` defers metrics to the outer commit."""
+        """Bind to ``db``; ``observations`` receives its metrics."""
         super().__init__(db, audit=audit)
-        self._emit_metrics = emit_metrics
         self._observations = observations
 
     def _count(self, origin: str) -> None:
-        record_counter(
+        self._observations.counter(
             ACCOUNT_NAMES_WRITTEN_TOTAL,
             labels={"origin": origin},
-            emit_metrics=self._emit_metrics,
-            observations=self._observations,
         )
 
     def _insert_row(self, row: dict[str, Any]) -> None:

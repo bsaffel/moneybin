@@ -118,19 +118,6 @@ def test_read_options_carry_only_what_shapes_the_read() -> None:
         assert getattr(options, field.name) == getattr(_SHARED, field.name)
 
 
-def test_a_source_key_is_left_out_of_a_files_command_and_counted() -> None:
-    """These commands print where nothing masks them, so only refs may appear."""
-    request = replace(_SHARED, account_metadata={"settled key": {"last_four": "1212"}})
-
-    fragment = request.files_account_fragment()
-
-    assert "@1=new" in fragment
-    assert "settled key" not in fragment
-    assert "re-supply your 2 source-key-keyed" in request.dropped_answers_note()
-    assert ImportRequest().files_account_fragment() == ""
-    assert ImportRequest().dropped_answers_note() == ""
-
-
 def test_path_keyed_answers_print_by_their_refs() -> None:
     request = ImportRequest(account_bindings=ProposalBindings({"@0": "new"}))
     assert request.answer_args() == ["--account-binding", "@0=new"]

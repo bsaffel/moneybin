@@ -17,6 +17,8 @@ from pathlib import Path
 import polars as pl
 import polars.selectors as cs
 
+from moneybin import error_codes
+from moneybin.errors import UserError
 from moneybin.extractors.tabular.date_detection import (
     detect_date_format,
     parse_amount_str,
@@ -54,23 +56,13 @@ class ReadResult:
     """Whether a header row was consumed. False for a detected-headerless file
     and for schema-typed formats (parquet/feather) where column names are
     metadata, not a consumed row."""
-    header_row_looks_like_data: bool = False
-    """True when the row consumed as the header also parses as a transaction
-    record (date + amount) — a red flag that a real data row may have been
-    eaten as a header via an explicit skip_rows override (CSV or Excel).
-    Auto-detection is its own safety net for both formats (it never picks a
-    data-looking row as the header itself), so this stays False there — see
-    ``header_position_ambiguous`` for auto-detection's own red flag. UNLIKE
-    that flag, this one is NOT dismissible: the row is already gone, consumed
-    as column names, and no confirmation recovers it (see
-    ``header_row_consumed_recovery``'s docstring)."""
     header_position_ambiguous: bool = False
     """True when auto-detection (``_classify_header_rows``) picked a
     header-like row that has a data-like row somewhere before it. That
     earlier row might be a genuine one- or two-line balance summary (an
     intentionally skipped preamble — see ``_classify_header_rows``'s
     docstring) or real transaction data mistaken for one; detection cannot
-    tell those apart. UNLIKE ``header_row_looks_like_data``, nothing is lost
+    tell those apart. Nothing is lost
     yet at this point — the rows in question are merely classified as
     preamble, not consumed as a header — so this IS dismissible: a caller
     who confirms is ratifying the detected header position, not overriding
@@ -253,15 +245,11 @@ def _read_text(
     elif has_header is not None:
         resolved_has_header = has_header
 
-    # header_row_looks_like_data is defense-in-depth for the EXPLICIT skip_rows
-    # path only (has_header is unconditionally True there — no safety check of
-    # its own). Auto-detection (_detect_header) never selects a data-looking row
-    # AS THE HEADER ITSELF, so computing it there would always be False — skip
-    # the read. header_position_ambiguous (below) is auto-detection's own,
-    # separately-dismissible red flag for the shape this one does not cover.
-    header_row_looks_like_data = False
-    if explicit_skip:
-        header_row_looks_like_data = resolved_has_header and _row_looks_like_data_at(
+    # Only a saved format pins the header, and nothing checked that row yet.
+    if (
+        explicit_skip
+        and resolved_has_header
+        and _row_looks_like_data_at(
             path,
             encoding,
             delimiter,
@@ -269,6 +257,8 @@ def _read_text(
             source_bytes=source_bytes,
             declared_date_format=declared_date_format,
         )
+    ):
+        raise _pinned_header_is_a_transaction()
 
     df = pl.read_csv(
         path if source_bytes is None else BytesIO(source_bytes),
@@ -295,7 +285,6 @@ def _read_text(
         skip_rows=skip_rows,
         rows_skipped_trailing=rows_removed,
         has_header=resolved_has_header,
-        header_row_looks_like_data=header_row_looks_like_data,
         header_position_ambiguous=preamble_looks_like_data,
         header_position_ambiguous_rows=ambiguous_rows,
         header_position_ambiguous_header_cells=header_cells,
@@ -488,6 +477,18 @@ def _classify_header_rows(
             return i, False, False, (), ()
 
     return 0, True, False, (), ()
+
+
+def _pinned_header_is_a_transaction() -> UserError:
+    """A saved format's header row is a transaction here, so a read would lose it."""
+    return UserError(
+        "The saved format reads one of this file's transactions as its header row.",
+        code=error_codes.IMPORT_SAVED_FORMAT_MISMATCH,
+        hint=(
+            "Import the file again without naming a saved format, so MoneyBin "
+            "detects the layout."
+        ),
+    )
 
 
 def _row_looks_like_data_at(
@@ -1062,8 +1063,8 @@ def _excel_row_looks_like_data_at_bounded(
     attempt (rather than genuine unreadability) is exactly the regression
     this function exists to close: a stale saved ``skip_rows`` offset
     pointing at a real transaction row in a legacy ``.xls`` kept high
-    confidence and silently dropped that row instead of raising
-    ``header_row_consumed``.
+    confidence and silently dropped that row instead of refusing
+    the file.
 
     Args:
         path: File path.
@@ -1339,33 +1340,26 @@ def _read_excel(
     # _import_tabular) applies them after Stage 3, before/after map_columns
     # respectively.
 
-    # header_row_looks_like_data is defense-in-depth for the EXPLICIT
-    # skip_rows path only (mirrors _read_text). Auto-detection
-    # (_classify_header_rows) never selects a data-looking row as the header
-    # ITSELF, so this stays False there — header_position_ambiguous (below)
-    # is auto-detection's own, separately-dismissible red flag. This signal
-    # is computed for EVERY Excel container, including one openpyxl can't
-    # open at all or whose sheet_used it couldn't find — never defaulted to
-    # False just because that specific sampling attempt failed; see
-    # _excel_row_looks_like_data_at_bounded for why (a stale saved skip_rows
-    # offset pointing at a real transaction in a legacy .xls must still
-    # raise header_row_consumed, not silently drop the row).
-    header_row_looks_like_data = False
-    if explicit_skip and resolved_has_header:
-        header_row_looks_like_data = _excel_row_looks_like_data_at_bounded(
+    # Checked for every container, including one openpyxl can't open; see
+    # _excel_row_looks_like_data_at_bounded.
+    if (
+        explicit_skip
+        and resolved_has_header
+        and _excel_row_looks_like_data_at_bounded(
             path,
             sheet_used,
             skip_rows,
             source_bytes=source_bytes,
             declared_date_format=declared_date_format,
         )
+    ):
+        raise _pinned_header_is_a_transaction()
 
     return ReadResult(
         df=df,
         skip_rows=skip_rows,
         sheet_used=sheet_used,
         has_header=resolved_has_header,
-        header_row_looks_like_data=header_row_looks_like_data,
         header_position_ambiguous=preamble_looks_like_data,
         header_position_ambiguous_rows=ambiguous_rows,
         header_position_ambiguous_header_cells=header_cells,

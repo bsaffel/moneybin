@@ -197,15 +197,11 @@ The seam is deliberate: a channel produces `score` from whatever signal it has, 
 agent autonomy — branches on a channel; it branches on the `Confidence` contract. This
 is what "coherent confidence story" means concretely.
 
-**Structural red flags override the tier, not the score.** A channel can also detect
-a structural signal outside content-matching — the tabular channel's
-`header_row_looks_like_data` (the row consumed as the header also parses as a
-transaction, from either auto-detection or an explicit `skip_rows` override) is the
-first instance. `MappingResult.structural_red_flag=True` forces `tier="low"`
-regardless of `score`, while `score` is still reported honestly for diagnostics. This
-keeps `score` meaning "how well did content matching go" and `tier` meaning "should
-this self-accept" — a structural red flag answers the second question directly
-without corrupting the first.
+**A pinned header that is a transaction is an error, not a tier.** A saved format's
+`skip_rows` can land on a transaction in a file that no longer has the preamble it was
+saved with. Reading on would lose that row as column names, so the reader refuses with
+`import_saved_format_mismatch` and the caller imports without naming the format. There
+is nothing to confirm, so this never reaches the confidence gate.
 
 ## Architecture
 
@@ -367,7 +363,6 @@ only — no PII):
 | `import_self_accept_total{channel}` | counter | Agent self-accepts at `high` (zero until the calibration gate opens). |
 | `import_override_total{channel}` | counter | Confirms that supplied a mapping override — high values flag weak detection on a layout. |
 | `import_known_format_reuse_total{channel}` | counter | Silent reuses of a confirmed layout. The mastery-curve KPI. |
-| `import_revalidation_failure_total{channel}` | counter | Known layout that failed the replay/validation guard and re-surfaced (Req 9). |
 
 (PDF's own extraction metrics — `pdf_recipe_hit_total`, `pdf_bridge_escalation_total`,
 etc. — stay in `smart-import-pdf.md`; the table above is the cross-channel confirm layer.)
