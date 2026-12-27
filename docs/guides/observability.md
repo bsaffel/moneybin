@@ -128,7 +128,7 @@ Set `MONEYBIN_LOGGING__LOG_TO_FILE=false` (or `log_to_file: false` in your profi
 
 ## Metrics
 
-Read metrics with `moneybin stats` or by querying `app.metrics` directly. To query the table, pass SQL to `moneybin sql query` or `moneybin db query` ([Direct SQL access](sql-access.md#choose-a-query-path)).
+Read metrics with `moneybin stats` or by querying `app.metrics` directly. To query the table, pass SQL to `moneybin sql query` or `moneybin db query` ([Direct SQL access](sql-access.md)).
 
 **There is no HTTP `/metrics` endpoint.** DuckDB (`app.metrics`) is the only sink, and nothing listens on a port. A Prometheus or OTel scraper needs a shim you write against `moneybin stats` or `app.metrics`.
 
@@ -458,9 +458,9 @@ The CLI assumes operator presence for unlock and recovery flows; everything else
 
 ### systemd unit
 
-A long-running MCP server, with the key injected from a secret manager. The `...` stands for that injected key; do not paste the key into the unit body. Supply it through a `chmod 0600` `EnvironmentFile` instead, as in [Systemd](database-security.md#systemd).
+A long-running MCP server, with the key injected from a secret manager. The `...` stands for that injected key; do not paste the key into the unit body. Supply it through a `chmod 0600` `EnvironmentFile` instead, as in [Systemd](database-security.md).
 
-For a profile other than `default`, the variable name changes: see [Supply the key through an environment variable](database-security.md#supply-the-key-through-an-environment-variable).
+For a profile other than `default`, the variable name changes: see [Supply the key through an environment variable](database-security.md).
 
 ```ini
 [Unit]
