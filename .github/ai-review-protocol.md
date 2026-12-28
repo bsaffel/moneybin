@@ -49,21 +49,21 @@ Every finding (inline comment AND summary bullet) MUST start with one of three t
 - 🔴 **MUST FIX** — correctness bugs, security findings, breaking changes, missing tests
   for new code paths, violations of explicit project rules. Gates merge; cannot ship as-is.
 
-- 🟡 **CONSIDER** — substantive quality concerns: design issues, refactoring opportunities,
-  potential bugs that aren't certain, missing edge-case handling. CONSIDER gates approval
+- 🟡 **CONSIDER** — substantive quality concerns this PR introduces: a design problem, or a
+  realistic bug you could not fully confirm. CONSIDER gates approval
   (see the Approval contract below): the author either fixes it in-PR or proposes a
   deferral, which you must accept and resolve the thread before approving — a CONSIDER is
   never silently ignored.
 
 - 🔵 **NIT** — small consistency issues: docstring formatting, list-marker inconsistency,
-  naming drift, minor style. These ARE valuable — they catch real oversights — but they
-  are the lightest tier. Auto-deferred on later review iterations once main issues are
-  addressed. Pure documentation count, numbering, or cross-reference inconsistencies with
-  no behavioral impact are 🔵 NIT, never 🟡 — catch them without gating.
+  naming drift, minor style. The lightest tier, capped by `REVIEW.md`, and auto-deferred
+  on later review iterations once main issues are addressed. Pure documentation count,
+  numbering, or cross-reference inconsistencies with no behavioral impact are 🔵 NIT,
+  never 🟡.
 
-Emit every finding you'd raise. The tier signal — not suppression — is what makes the
-review scannable. Do NOT collapse a real 🔴 into a 🟡 to be polite; do NOT promote a
-🔵 to a 🟡 to seem important. Pick the tier that matches the actual weight.
+`REVIEW.md` decides whether something is a finding at all; the tier says how much it
+weighs. Do NOT collapse a real 🔴 into a 🟡 to be polite; do NOT promote a 🔵 to a 🟡
+to seem important or to escape the cap.
 
 Format example for an inline comment:
   🔵 NIT: this docstring uses `*` bullets while the rest of the file uses `-`; please
@@ -75,39 +75,6 @@ Format example for a summary bullet:
 
 Post inline comments on specific lines where relevant. Summarize findings as a PR
 comment grouped by tier (🔴 MUST FIX first, then 🟡 CONSIDER, then 🔵 NIT).
-
-## Calibrate to this project's scale — do not flag impossible scenarios
-
-MoneyBin's deployment model bounds what counts as a real finding. Treat these as hard
-facts, not assumptions to hedge against:
-
-- **Single user, single machine, one process per profile** (ADR-010). No concurrent
-  writers, no second process racing for a file, no multi-tenant isolation boundary.
-- **Embedded DuckDB**, not a networked database. Personal-finance volumes
-  (thousands–tens of thousands of rows), not millions. No NFS, no distributed filesystem.
-- **Pre-launch.** Public contracts (core/app schemas, MCP tool names, CLI commands) are
-  still iterating, so coherence across them DOES matter and is a valid 🔴/🟡 — but there
-  are no external users to break yet.
-
-AGENTS.md states the rule: **"No error handling for impossible scenarios."** Do NOT raise
-findings at ANY tier for:
-
-- Concurrency, race conditions, TOCTOU, or atomicity gaps that require two
-  processes/threads contending for the same resource — the single-process model
-  precludes them.
-- Multi-tenant, multi-user, or local-adversary threat models. A local user with
-  filesystem access owns the data; that is not a threat.
-- Scale concerns (pagination, indexing, query cost) at row counts personal finance will
-  never reach.
-- "This will break if you later refactor X" when X has no planned change and no current
-  caller — guarding a hypothetical future is YAGNI, not a finding.
-- Defensive validation for inputs no current caller can produce — UNLESS the unguarded
-  failure would be SILENT data corruption, in which case it may be a 🟡, but you MUST
-  state that no caller hits it today.
-
-If a concern only bites under one of the excluded models, drop it. If you believe an
-excluded model genuinely applies (a path really is reachable by a second process), say so
-and cite the evidence — never raise it "just in case."
 
 ## Resolve fixed threads after reviewing
 
