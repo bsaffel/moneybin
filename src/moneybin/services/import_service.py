@@ -54,6 +54,7 @@ from moneybin.database import (
     DatabaseUpgradeRequiredError,
     SchemaDriftError,
     get_database,
+    require_current_schema,
 )
 from moneybin.errors import UserError, classify_user_error, exception_origin
 from moneybin.extractors.account_identity import (
@@ -2424,7 +2425,9 @@ def check_file(path: Path) -> FileCheck:
         if not path.exists():
             raise FileNotFoundError(f"File not found: {path}")
         try:
-            with get_database(read_only=True) as db:
+            # "skip": an ordinary open may upgrade or rebuild what it reads.
+            with get_database(read_only=True, migrations="skip") as db:
+                require_current_schema(db)
                 return ImportService(db).check(path)
         except (DatabaseNotInitializedError, DatabaseKeyError) as exc:
             return _check_without_database(path, exc)

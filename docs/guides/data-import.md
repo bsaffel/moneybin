@@ -1100,7 +1100,7 @@ Next: Use 'moneybin import formats show <name>' to inspect one format.
 
 ## Find out why a file would fail
 
-Check a file before or after a failed import. Nothing is imported or saved, and MoneyBin makes no network request.
+Check a file before or after a failed import. Nothing is imported or saved, and MoneyBin makes no network request. If the database needs an upgrade first, the command stops and names `moneybin db migrate apply` rather than upgrading it.
 
 ```bash
 moneybin import diagnose ~/Downloads/statement.pdf

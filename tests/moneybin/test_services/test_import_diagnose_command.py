@@ -20,8 +20,10 @@ from moneybin.database import (
     DatabaseKeyError,
     DatabaseNotInitializedError,
     get_database,
+    register_model_rebuild_hook,
 )
 from moneybin.metrics.registry import IMPORT_NEEDS_HELP_TOTAL
+from moneybin.migrations import record_version
 from tests.moneybin.pdf_statement_fixtures import (
     write_credits_first_card_statement_pdf,
     write_holdings_pdf,
@@ -346,3 +348,25 @@ def test_a_locked_database_promises_no_question(
     assert "needs_decision" not in good.stdout
     # A file that cannot be read still gets its reason.
     assert "No transaction rows were found." in bad.stdout
+
+
+def test_diagnose_refuses_an_outdated_profile_instead_of_upgrading_it(
+    profile: Path, mocker: MockerFixture
+) -> None:
+    with get_database(read_only=False) as db:
+        record_version(db, "moneybin", "0.0.0-older")
+    rebuild = mocker.Mock()
+    register_model_rebuild_hook(rebuild)
+    mocker.patch("moneybin.database._migration_check_done", set[Path]())
+    upgrade = mocker.patch("moneybin.database._upgrade_then_reopen_read_only")
+    source = _GOOD_CSV(profile)
+
+    try:
+        result = _diagnose(source, "-o", "json")
+    finally:
+        register_model_rebuild_hook(None)
+
+    assert result.exit_code == 1, result.output
+    assert "db migrate apply" in result.stdout
+    rebuild.assert_not_called()
+    upgrade.assert_not_called()
