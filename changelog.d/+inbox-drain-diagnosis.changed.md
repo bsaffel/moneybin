@@ -1,0 +1,1 @@
+An inbox drain now says why a file needs help and lists your choices, in the terminal, the `.error.yml` sidecar, JSON and MCP. Failed entries no longer repeat an error message that could quote the file.

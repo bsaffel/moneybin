@@ -387,7 +387,7 @@ def _choice_fields(choice: ImportChoice) -> ImportChoicePayload:
     }
 
 
-def _explanation(
+def explanation(
     diagnosis: ImportDiagnosis | None, choices: Iterable[ImportChoice]
 ) -> dict[str, Any]:
     """The result fields that explain a file; nothing for one that needs no help."""
@@ -425,7 +425,7 @@ def _ai_help_calls(
     ]
 
 
-def _choose_action(where: str) -> str:
+def choose_action(where: str) -> str:
     """Send the agent to the person with the reason and the choices."""
     return (
         f"Show the person {where}.diagnosis.summary and every entry of "
@@ -442,9 +442,9 @@ def _explain_error(
     """Add why the file needs help, and the choices, to the error a call returns."""
     if diagnosis is None:
         return
-    error.details = {**(error.details or {}), **_explanation(diagnosis, choices)}
+    error.details = {**(error.details or {}), **explanation(diagnosis, choices)}
     if len(choices) > 1:  # leaving the file alone is not worth asking about
-        ask = _choose_action("error.details")
+        ask = choose_action("error.details")
         error.hint = f"{error.hint} {ask}" if error.hint else ask
 
 
@@ -569,7 +569,7 @@ def _retried_fields(finished: FinishedImport | None) -> dict[str, Any]:
                 ImportRetriedFile,
                 {
                     **retried.wire_fields(),
-                    **_explanation(retried.diagnosis, retried.choices),
+                    **explanation(retried.diagnosis, retried.choices),
                 },
             )
             for retried in finished.files
@@ -931,7 +931,7 @@ def _import_batch(
             outcome=r.outcome,
             row_count=r.row_count,
             row_kind=r.row_kind,
-            **_explanation(r.diagnosis, r.choices),
+            **explanation(r.diagnosis, r.choices),
         )
         for r in batch.per_file
     ]
@@ -1201,7 +1201,7 @@ def _import_preview_tabular(
         if stop is not None and stop.reason == "header_position_ambiguous":
             actions += _next_steps(stop, str(path), request, preview_id=_PENDING_ID)
     if previewed.diagnosis is not None:
-        actions.append(_choose_action("data"))
+        actions.append(choose_action("data"))
     response = build_envelope(
         data=ImportPreviewPayload(
             file=path.name,
@@ -1237,7 +1237,7 @@ def _import_preview_tabular(
                 result.header_position_ambiguous_header_cells,
                 plan.field_mapping,
             ),
-            **_explanation(*_unsaved(str(path), previewed.diagnosis)),
+            **explanation(*_unsaved(str(path), previewed.diagnosis)),
         ),
         # Consistent with the PDF branches; the @mcp_tool decorator also stamps
         # medium from ImportPreviewPayload (sample_values is row-level content).
@@ -1479,7 +1479,7 @@ async def import_preview(
                     attach_diagnosis(refused, diagnosis)
                     raise
                 except DisclosureConsentPendingError as needed:
-                    explained = _explanation(*_unsaved(str(path), diagnosis))
+                    explained = explanation(*_unsaved(str(path), diagnosis))
                     explained["choices"] = _ai_help_calls(
                         explained["choices"], needed.call
                     )
@@ -1494,7 +1494,7 @@ async def import_preview(
                             ),
                             actions=[
                                 *needed.actions,
-                                _choose_action("data"),
+                                choose_action("data"),
                                 would_import("needs_help"),
                             ],
                         ),
@@ -2499,7 +2499,7 @@ def _run_import_confirm_attempt(
             retry = (
                 f"import_confirm(preview_id={preview_id!r}, bridge_response={{...}})"
             )
-            explained = _explanation(
+            explained = explanation(
                 *_unsaved(str(path), diagnosis, ai_layout_rejected=True)
             )
             explained["choices"] = _ai_help_calls(explained["choices"], retry)
@@ -2518,7 +2518,7 @@ def _run_import_confirm_attempt(
                         **explained,
                     ),
                     actions=[
-                        _choose_action("data"),
+                        choose_action("data"),
                         "Only if they pick ai_help, revise the bridge recipe or "
                         f"extracted rows and call {retry} before it expires.",
                     ],
@@ -3183,7 +3183,7 @@ async def import_files(
     actions = [*disclosure_actions, *response.actions]
     # Leaving the file alone is not worth asking about.
     if unread := sum(1 for row in response.data.files if len(row.choices) > 1):
-        ask = _choose_action("data.files[]")
+        ask = choose_action("data.files[]")
         actions.insert(0, f"{unread} file(s) need help. {ask}")
     pending_accounts: dict[str, dict[str, str]] = {}
     for row in response.data.files:

@@ -732,6 +732,10 @@ The inbox lives at `~/Documents/MoneyBin/<profile>/inbox/`. After a drain, succe
 - **Failures** move to `failed/YYYY-MM/` with a YAML error sidecar describing what went wrong.
     - A statement that adds no transactions counts as a failure, including an OFX file that loads only accounts and balances.
 
+For a file that needs help, the drain also gives the reason and your choices, in order: in the terminal, in the sidecar, in the JSON entry and over MCP. Nothing is picked for you, and a drain never starts AI help.
+
+A sidecar never repeats an error message that could quote your file. To check the file again without importing it, run `moneybin import diagnose <path>` on it in `failed/`.
+
 Each JSON entry carries `outcome`, `row_count` and `row_kind`.
 
 The drain is one batch with one closing refresh. A folder of twelve monthly OFX downloads costs the refresh pipeline once rather than twelve times.

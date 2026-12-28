@@ -1127,7 +1127,6 @@ class PDFNeedsExtractionError(UserError):
                 "institution and import that instead."
             )
         super().__init__(
-            # The rows come first: the inbox sidecar cuts a message at 200 characters.
             f"{unplaced}. This PDF looks like a statement, and nothing was "
             f"imported (reason: {reason})."
             if unplaced

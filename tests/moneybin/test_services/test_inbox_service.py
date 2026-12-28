@@ -1242,7 +1242,7 @@ class TestSyncFailure:
     def test_failed_entry_includes_message_and_class(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Failed result entries surface error_class + message to MCP/CLI callers."""
+        """Failed entries name the error class, never the exception's message."""
         from moneybin.services import inbox_service as mod
 
         class FakeImportService:
@@ -1263,7 +1263,7 @@ class TestSyncFailure:
 
         entry = svc.sync(year_month="2026-05").failed[0]
         assert entry["error_class"] == "RuntimeError"
-        assert entry["message"] == "something specific went wrong"
+        assert "something specific" not in str(entry["message"])
 
     def test_duckdb_binder_error_classified_as_schema_mismatch(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

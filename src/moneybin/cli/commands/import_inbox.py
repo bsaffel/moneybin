@@ -430,6 +430,13 @@ def inbox_default(
         # transport; the envelope is the public contract.
         payload.pop("refresh_steps", None)
         payload.pop("stops")
+        payload.pop("explanations")
+        if result.explanations:
+            from moneybin.cli.commands.import_cmd import diagnosis_fields
+
+            for entry in payload["failed"]:
+                if explained := result.explanations.get(entry["filename"]):
+                    entry.update(diagnosis_fields(*explained))
         payload.update(refresh_steps_fields(result.refresh_steps))
         render_or_json(
             build_envelope(
@@ -464,6 +471,18 @@ def inbox_default(
     )
     # Below the receipt, which would wrap a command and break it.
     repeats = repeated_sign_questions(result.pending)
+    for item in result.failed:
+        filename = str(item["filename"])
+        if explained := result.explanations.get(filename):
+            from moneybin.cli.commands.import_cmd import echo_needs_help
+
+            moved_to = item.get("moved_to")
+            echo_needs_help(
+                str(service.root / str(moved_to))
+                if moved_to
+                else str(service.inbox_dir / filename),
+                *explained,
+            )
     for index, item in enumerate(result.pending):
         filename = str(item["filename"])
         stop = result.stops.get(filename)

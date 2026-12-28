@@ -376,6 +376,8 @@ has a `kind` (`unlock`, `download`, `ai_help` or `leave`), a `text` and a
 `command`, which is null for `leave`. A file retried after a confirmed layout
 carries both on its `retried_files` entry.
 
+An inbox drain carries both on each `failed` entry that needs help and in that file's `.error.yml` sidecar. A failed entry's `message` is the diagnosis, a fixed sentence for its `error_code`, or the error's class name. It is never an exception's own message, which can quote the file.
+
 One new command:
 
 ```bash
@@ -406,7 +408,7 @@ No new tool. `import_files`, `import_preview`, `import_confirm` and
 content-free `diagnosis` and the ordered `choices`. Both have the CLI's shape,
 except that a choice names the tool call that does it in `call`, and fills
 `command` only when no tool can. They sit beside `outcome`: on the file's
-`files[]` entry, in `data`, or in `error.details` when the call is refused. One
+`files[]` entry, on the inbox drain's `failed[]` entry, in `data`, or in `error.details` when the call is refused. One
 line in `actions[]`, or in `error.hint`, tells the agent to show them to the
 person and not to pick. The request for consent to AI help states each file's
 reason, and the diagnosis stays on the result after consent.
@@ -444,7 +446,8 @@ Each step ships on its own, in this order:
    Delivered on `import files`, `preview`, `confirm` and `inbox`.
 2. **Reasons and choices.** Requirements 7 and 12 to 16. Delivered on
    `import files`, `import diagnose`, on `import confirm` for a rejected AI
-   layout, and on MCP `import_files`, `import_preview` and `import_confirm`.
+   layout, on MCP `import_files`, `import_preview` and `import_confirm`, and on
+   inbox drains and their error sidecars.
 3. **One question per layout.** Requirements 8 to 11.
 4. **More local strategies.** Requirements 4 to 6.
 5. **Problem reports.** Requirements 17 to 21.
