@@ -1,0 +1,1 @@
+Your AI app now gets the same reason and choices as the command line when a file needs help: `import_files`, `import_preview` and `import_confirm` return `diagnosis` and `choices`. When MoneyBin asks to send a PDF to your AI app, it first says what it could not read, including the page and line of a row it could not place.

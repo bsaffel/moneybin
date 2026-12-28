@@ -312,7 +312,7 @@ def _revoked_since(host: AIHost, since: datetime) -> bool:
     return False
 
 
-def _elicitation_message(host: AIHost, statement: str) -> str:
+def _elicitation_message(host: AIHost, statement: str, reasons: str) -> str:
     remember = remember_text(host, lead="Setting remember to true")
     if remember is not None:
         tail = f" {remember}"
@@ -321,7 +321,8 @@ def _elicitation_message(host: AIHost, statement: str) -> str:
             " MoneyBin cannot identify this AI app, so this consent covers this "
             "request only."
         )
-    return f"{statement}{tail} Set accept to true only if you agree."
+    lead = f"{reasons} " if reasons else ""
+    return f"{lead}{statement}{tail} Set accept to true only if you agree."
 
 
 def _retry_call(tool: str, pending: Sequence[AIAssistanceRequired], extra: str) -> str:
@@ -332,14 +333,19 @@ def _retry_call(tool: str, pending: Sequence[AIAssistanceRequired], extra: str) 
 
 
 def _relay_actions(
-    host: AIHost, pending: Sequence[AIAssistanceRequired], token: str, tool: str
+    host: AIHost,
+    pending: Sequence[AIAssistanceRequired],
+    token: str,
+    tool: str,
+    reasons: str,
 ) -> list[str]:
     label = display_label(host)
     call = _retry_call(tool, pending, f", confirmation_token={token!r}")
     pre_grant = pre_grant_text(host)
+    why = f" Tell the person why: {reasons}" if reasons else ""
     return [
         "MoneyBin could not parse this PDF locally and needs AI help. Nothing "
-        "from the document has been sent. Show the person "
+        f"from the document has been sent.{why} Show the person "
         "data.consent_request.risk_statement verbatim and ask whether to send "
         f"the document to {label}.",
         f"Only on a clear yes, call {call} before it expires.",
@@ -408,9 +414,13 @@ async def obtain_disclosure_consent(
     pending: Sequence[AIAssistanceRequired],
     confirmation_token: str | None,
     tool: Literal["import_preview", "import_files"],
+    reasons: str = "",
     broker: ConfirmationBroker = confirmation_broker,
 ) -> ObtainedConsent:
     """Return a verified consent or raise ``DisclosureConsentPendingError``.
+
+    ``reasons`` says why the files need help, from their diagnoses only: it is
+    shown before anyone consents, so nothing in it may come from a file.
 
     Order: remembered grant, elicitation, relay token, else issue a token.
     Refusals are audited here; ``settle_disclosure_consent`` audits an approval
@@ -449,7 +459,7 @@ async def obtain_disclosure_consent(
         if tool == "import_files" and supports_direct_input(ctx):
             # Consent can expire between preflight and the release attempt.
             raise _use_preview()
-        return await _elicit(ctx, host, pending, statement, binding_id, tool)
+        return await _elicit(ctx, host, pending, statement, reasons, binding_id, tool)
 
     record_unavailable(ctx, site=_SITE)
     if confirmation_token is not None:
@@ -481,7 +491,7 @@ async def obtain_disclosure_consent(
             expires_at=now + timedelta(seconds=broker.ttl_seconds),
             refusal_reason=None,
         ),
-        _relay_actions(host, pending, token, tool),
+        _relay_actions(host, pending, token, tool, reasons),
     )
 
 
@@ -490,10 +500,11 @@ async def _elicit(
     host: AIHost,
     pending: Sequence[AIAssistanceRequired],
     statement: str,
+    reasons: str,
     binding_id: str,
     tool: Literal["import_preview", "import_files"],
 ) -> ObtainedConsent:
-    message = _elicitation_message(host, statement)
+    message = _elicitation_message(host, statement, reasons)
     response_type: type[DisclosureAnswer] | type[_OneTimeAnswer] = (
         DisclosureAnswer if host.identified else _OneTimeAnswer
     )

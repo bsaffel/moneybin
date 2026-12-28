@@ -382,6 +382,8 @@ recovery, and confirmation contracts.
   them in `outcome_counts`; a preview predicts them and writes no import log
   row. A refused preview or confirm carries them in `error.details`, with
   `error.code` `unsupported_file_type` for an unknown file type.
+  A `needs_help` result also carries `diagnosis` and `choices` beside
+  `outcome` (requirements 12-16).
   A confirm that lands no rows is an error
   (`import_no_transactions_imported`, finer cause in `error.details.reason`),
   never `complete`.

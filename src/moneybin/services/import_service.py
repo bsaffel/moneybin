@@ -346,8 +346,10 @@ def preview_outcome_errors() -> Generator[None]:
         raise error from exc
 
 
-def _predict_ofx_outcome(path: Path) -> tuple[ImportOutcome, int]:
-    """The outcome and row count importing this OFX file would report."""
+def _predict_ofx_outcome(
+    path: Path,
+) -> tuple[ImportOutcome, int, ImportDiagnosis | None]:
+    """What importing this OFX file would report: outcome, rows, any diagnosis."""
     from moneybin.extractors.ofx.extractor import (
         incoming_ofx_transactions,
         parse_ofx_content,
@@ -358,15 +360,18 @@ def _predict_ofx_outcome(path: Path) -> tuple[ImportOutcome, int]:
         parsed = parse_ofx_content(content, source_label=path.name)
         rows = sum(len(found) for found in incoming_ofx_transactions(parsed).values())
     except Exception:  # ofxparse raises untyped errors on bad content
-        return "needs_help", 0
+        return "needs_help", 0, diagnose("file_unreadable")
     if not rows:
-        return "needs_help", 0
+        empty = ImportResult(file_path=str(path), file_type="ofx")
+        empty.accounts = len(parsed.accounts)
+        empty.balances = sum(1 for account in parsed.accounts if account.statement)
+        return "needs_help", 0, _no_rows_diagnosis(empty)
     try:
         with get_database(read_only=True) as db:
             stop = ImportService(db).predict_ofx_stop(path, parsed)
     except (DatabaseNotInitializedError, DatabaseKeyError):
         stop = "needs_decision"  # accounts cannot be checked without one
-    return (stop, 0) if stop else ("imported", rows)
+    return (stop, 0, None) if stop else ("imported", rows, None)
 
 
 def require_previewable(path: Path) -> None:
@@ -377,14 +382,17 @@ def require_previewable(path: Path) -> None:
     """
     if detect_import_file_type(path) != "ofx":
         return
-    outcome, rows = _predict_ofx_outcome(path)
-    raise UserError(
+    outcome, rows, diagnosis = _predict_ofx_outcome(path)
+    refusal = UserError(
         "OFX/QFX/QBO files import directly with import_files; their structured "
         "financial format has no column-mapping preview.",
         code=error_codes.IMPORT_PREVIEW_DIRECT_IMPORT_REQUIRED,
         hint=f"{would_import(outcome, rows)}.",
         details=outcome_fields(outcome, rows),
     )
+    if diagnosis is not None:
+        attach_diagnosis(refusal, diagnosis)
+    raise refusal
 
 
 @dataclass(frozen=True, slots=True)
@@ -1431,6 +1439,7 @@ class PreparedTabularImport:
     confirmation: ConfirmationRequired | None = None
     load: TabularLoadPlan | None = None
     importable_rows: int = 0  # rows the transform accepts
+    diagnosis: ImportDiagnosis | None = None  # when it accepts none
 
 
 @dataclass(frozen=True)
@@ -1442,6 +1451,8 @@ class TabularPreview:
     outcome: ImportOutcome
     importable_rows: int = 0
     confirmation: ConfirmationRequired | None = None
+    diagnosis: ImportDiagnosis | None = None
+    """Why the outcome is ``needs_help``."""
 
     @property
     def plan(self) -> ReviewedTabularPlan:
@@ -1796,11 +1807,33 @@ def _preview_tabular(
     source_bytes: bytes | None,
     actor_kind: ActorKind,
 ) -> TabularPreview:
+    from moneybin.extractors.tabular.format_detector import TabularLimitError
+
     source = _open_tabular(db, file_path, request, source_bytes=source_bytes)
-    read = _read_tabular(source)
+    try:
+        read = _read_tabular(source)
+    except TabularLimitError:  # refused for its size
+        raise
+    except Exception as exc:
+        # As the import: the file is not at fault for the caller's options, nor
+        # for bytes that could not be fetched.
+        if (isinstance(exc, OSError) and source_bytes is None) or any((
+            request.format_name,
+            request.sheet,
+            request.delimiter,
+            request.encoding,
+            request.date_format,
+        )):
+            raise
+        error = _unreadable_error(exc)
+        if error is exc:
+            raise
+        raise error from exc
     proposal = _propose_tabular(source, read)
     if len(proposal.df) == 0:
-        return TabularPreview(read, proposal, "needs_help")
+        return TabularPreview(
+            read, proposal, "needs_help", diagnosis=diagnose("no_rows", rows_read=0)
+        )
     if db is None:  # accounts cannot be checked without one
         return TabularPreview(
             read,
@@ -1816,7 +1849,9 @@ def _preview_tabular(
         code = failure_code(exc)
         if code is None:
             raise
-        return TabularPreview(read, proposal, failed_outcome(code))
+        outcome = failed_outcome(code)
+        why = _failure_diagnosis(exc, logged=False) if outcome == "needs_help" else None
+        return TabularPreview(read, proposal, outcome, diagnosis=why)
     if prepared.confirmation is not None:
         return TabularPreview(
             read,
@@ -1826,7 +1861,11 @@ def _preview_tabular(
         )
     rows = prepared.importable_rows
     return TabularPreview(
-        read, proposal, "imported" if rows else "needs_help", importable_rows=rows
+        read,
+        proposal,
+        "imported" if rows else "needs_help",
+        importable_rows=rows,
+        diagnosis=prepared.diagnosis,
     )
 
 
@@ -4194,12 +4233,16 @@ class ImportService:
         )
         if prepared.load is None:
             return prepared
-        return replace(
-            prepared, importable_rows=self._count_importable_rows(prepared.load)
-        )
+        rows, diagnosis = self._count_importable_rows(prepared.load)
+        return replace(prepared, importable_rows=rows, diagnosis=diagnosis)
 
-    def _count_importable_rows(self, plan: TabularLoadPlan) -> int:
-        """Count what the load would accept; rejection ignores the account."""
+    def _count_importable_rows(
+        self, plan: TabularLoadPlan
+    ) -> tuple[int, ImportDiagnosis | None]:
+        """Count what the load would accept, or say why it would accept none.
+
+        Rejection ignores the account.
+        """
         from moneybin.extractors.tabular.transforms import transform_dataframe
 
         mapping = plan.layout.mapping
@@ -4218,8 +4261,13 @@ class ImportService:
             )
         except Exception as e:  # classified like the load path's failure
             # Type name only: Polars errors quote the offending cell.
-            raise ValueError(f"Transform failed: {type(e).__name__}") from e
-        return len(accepted.transactions)
+            error = ValueError(f"Transform failed: {type(e).__name__}")
+            rows_read = len(plan.layout.df)
+            attach_diagnosis(error, diagnose("transform_failed", rows_read=rows_read))
+            raise error from e
+        if rows := len(accepted.transactions):
+            return rows, None
+        return 0, _tabular_diagnosis(accepted, len(plan.layout.df))
 
     def _tabular_resolver(self, observations: MetricObservations) -> AccountResolver:
         return AccountResolver(
@@ -5567,17 +5615,35 @@ class ImportService:
             source_bytes: Immutable PDF object to extract instead of reopening path.
             disclosure_consent: An adapter-verified consent; releases content.
         """
-        from moneybin.extractors.pdf.extractor import PDFExtractor
+        from moneybin.extractors.pdf.extractor import PDFExtractor, needs_password
         from moneybin.extractors.pdf.routing import route_pdf_import
 
         canonical = file_path.resolve()
-        if source_bytes is None:
-            doc = PDFExtractor().extract(canonical)
-        else:
-            doc = PDFExtractor().extract(canonical, source_bytes=source_bytes)
+        try:
+            if source_bytes is None:
+                doc = PDFExtractor().extract(canonical)
+            else:
+                doc = PDFExtractor().extract(canonical, source_bytes=source_bytes)
+        except Exception as exc:
+            if isinstance(exc, OSError) and source_bytes is None:  # never opened
+                raise
+            error = _unreadable_error(
+                exc, "password_protected" if needs_password(exc) else "file_unreadable"
+            )
+            if error is exc:
+                raise
+            raise error from exc
         if not doc.text_lines and not doc.tables:
             raise _no_text_layer_error()
-        decision = route_pdf_import(doc, self._db)
+        try:
+            decision = route_pdf_import(doc, self._db)
+        except _DATABASE_ERRORS:  # routing also reads saved layouts
+            raise
+        except Exception as exc:
+            error = _unreadable_error(exc, "unrecognized")
+            if error is exc:
+                raise
+            raise error from exc
         decision = self._gate_pdf_sign_convention(
             decision, doc=doc, sign=sign, confirm=confirm
         )
@@ -5610,7 +5676,9 @@ class ImportService:
             )
 
         if _is_unreadable_statement(doc, decision):
-            raise PDFNeedsExtractionError(decision.reason, decision.unplaced_summary)
+            unread = PDFNeedsExtractionError(decision.reason, decision.unplaced_summary)
+            attach_diagnosis(unread, _pdf_diagnosis(doc, decision))
+            raise unread
         if not doc.tables:
             raise PDFNoTablesError()
 

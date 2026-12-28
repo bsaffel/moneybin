@@ -210,7 +210,7 @@ class RetriedFile:
     sign_correction_suggested: bool = False
     sign_override_replayed: bool = False
     diagnosis: ImportDiagnosis | None = None
-    """Why the file needs help. Not in ``wire_fields``: only the CLI shows it."""
+    """Why the file needs help. Not in ``wire_fields``: each surface words the choices."""
     choices: tuple[ImportChoice, ...] = ()
 
     def wire_fields(self) -> dict[str, object]:
