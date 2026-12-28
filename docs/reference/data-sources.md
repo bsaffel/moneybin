@@ -324,7 +324,7 @@ The opening and closing balances that check uses keep their printed sign:
 
 These rows use the same categorization / reports pipeline as every other tabular source. The statement's opening and closing balances land in `raw.pdf_balances`.
 
-A complete account number with a validated routing number can match an account automatically. Weaker evidence is shown for review. [Account matching](account-matching.md) explains the mechanism.
+A complete account number with a validated routing number can match an account automatically. Weaker evidence is shown for review. [Account matching](account-matching.md#full-account-numbers) explains the mechanism.
 
 The account resolver uses an opaque document-content native key under an issuer-independent origin. It treats three kinds of evidence differently:
 
@@ -767,4 +767,4 @@ These sources and conversions are unsupported. See the [roadmap](../roadmap.md) 
 
 - [Data import guide](../guides/data-import.md) — import a file with `moneybin import files <path>`, or connect a bank.
 - [Data model](data-model.md) — the schema these sources resolve into.
-- [Account matching](account-matching.md) — how these sources resolve to one canonical account, and which identity signal each format provides.
+- [Account matching](account-matching.md#full-account-numbers) — how these sources resolve to one canonical account, and which identity signal each format provides.

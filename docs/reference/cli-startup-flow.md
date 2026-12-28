@@ -325,8 +325,8 @@ ENV MONEYBIN_PROFILE=primary
 ENV MONEYBIN_PROFILE__PRIMARY__DATABASE__ENCRYPTION_KEY=<hex>
 ```
 
-- **Profile.** Its directory must already exist, or the resolver exits 1. See [Set up a headless host](../guides/profiles.md).
-- **Key.** `<hex>` is the output of `moneybin db key show`. See [Supply the key through an environment variable](../guides/database-security.md).
+- **Profile.** Its directory must already exist, or the resolver exits 1. See [Set up a headless host](../guides/profiles.md#set-up-a-headless-host).
+- **Key.** `<hex>` is the output of `moneybin db key show`. See [Supply the key through an environment variable](../guides/database-security.md#supply-the-key-through-an-environment-variable).
 - **Containers.** Inject the key via `--env-file` or Docker secrets, as [Encryption-key resolution](#encryption-key-resolution) describes.
 
 **Or mount a pre-initialized profile.** Mount `<base>/config.yaml` with `active_profile` set, plus a `<base>/profiles/<name>/` tree created on a machine that had a working keyring.

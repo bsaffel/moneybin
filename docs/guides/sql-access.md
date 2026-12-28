@@ -506,7 +506,7 @@ A local AI app needs no consent, except for statement text and [`raw.pdf_*` rows
 
 **A local AI app.** `moneybin sql query` and a local MCP client return amounts, descriptions, and dates with no grant. Masking and the sensitivity tier are the controls.
 
-**An AI app connected over a network** is refused any query that reads Medium or High columns until you grant it consent. That holds for a column in a filter as well as in the output. Before you try to grant it, read [what the consent ledger gates](what-the-ai-sees.md), including the current limit on network grants.
+**An AI app connected over a network** is refused any query that reads Medium or High columns until you grant it consent. That holds for a column in a filter as well as in the output. Before you try to grant it, read [what the consent ledger gates](what-the-ai-sees.md#consent-gates-some-pdf-content-and-network-apps-only), including the current limit on network grants.
 
 ### Discover tables with `sql_schema`
 

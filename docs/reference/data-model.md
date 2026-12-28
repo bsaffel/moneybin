@@ -39,7 +39,7 @@ Each table here is verified against its source, and file names match table names
 
 "Read?" answers for the agent-safe SQL surface: the `sql_query` MCP tool and `moneybin sql query`. Those admit `core`, `app`, `reports`, `raw`, and `prep`. They refuse `meta` and `seeds` by `DESCRIBE` as by `SELECT`.
 
-`raw` and `prep` are an inspection exception, not a widening of the analysis contract. Their shapes change without notice. They carry 70 column declarations, with every other value returned as stored. A declaration is what masks a column, so undeclared values come back unmasked. See [how `raw` and `prep` are masked](../guides/sql-access.md).
+`raw` and `prep` are an inspection exception, not a widening of the analysis contract. Their shapes change without notice. They carry 70 column declarations, with every other value returned as stored. A declaration is what masks a column, so undeclared values come back unmasked. See [how `raw` and `prep` are masked](../guides/sql-access.md#how-raw-and-prep-are-masked).
 
 `moneybin db shell` and `moneybin db query` are raw operator access with no privacy middleware. They read every schema and mask nothing.
 

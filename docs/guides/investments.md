@@ -195,7 +195,7 @@ A `--step transform` request always runs `investment_match` first, because the t
 
 To undo a recorded event, revert its import batch with `import revert <import_id>`. Each write is its own batch. There is no edit and no delete for a recorded event.
 
-[`moneybin import history`](data-import.md) lists recent batches with their import ids. The id that `investments add` prints is the event's, not the batch's.
+[`moneybin import history`](data-import.md#import-history) lists recent batches with their import ids. The id that `investments add` prints is the event's, not the batch's.
 
 A batch used by an accepted [Match](#review-potential-duplicates) must have that acceptance undone first.
 
