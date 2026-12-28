@@ -125,8 +125,8 @@ moneybin db query "SELECT * FROM raw.gsheet_subscriptions"
 ```
 
 - **Storage.** Rows land in `raw.gsheet_seeds` as JSON, one row per sheet row.
-- **Typed view.** An **auto-generated** view at `raw.gsheet_<alias>` exposes the rows with inferred column types (string, number, date). It is visible in `moneybin://schema`, an [MCP resource](mcp-server.md).
-- **Reading it.** Use `moneybin db query`, `db shell`, `moneybin sql query`, or the `sql_query` MCP tool. [Choose a query path](sql-access.md) says when to use each.
+- **Typed view.** An **auto-generated** view at `raw.gsheet_<alias>` exposes the rows with inferred column types (string, number, date). It is visible in `moneybin://schema`, an [MCP resource](mcp-server.md#make-the-first-calls).
+- **Reading it.** Use `moneybin db query`, `db shell`, `moneybin sql query`, or the `sql_query` MCP tool. [Choose a query path](sql-access.md#choose-a-query-path) says when to use each.
 - **Naming it.** `--alias=<slug>` names the generated view (required for the seed adapter; derived from sheet name if omitted).
 - **Not in the pipeline.** Seed rows do **not** participate in matching, categorization, or reports. There is no schema contract beyond "rectangular tabular data."
 

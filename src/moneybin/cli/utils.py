@@ -732,7 +732,7 @@ def resolve_profile(*, read_only: bool = False, profile_logging: bool = True) ->
                 clear_current_profile()
                 raise UserError(
                     "No profile selected. Pass --profile or configure an existing "
-                    "default profile before verifying its key.",
+                    "default profile first.",
                     code=error_codes.INFRA_SETUP_REQUIRED,
                 )
             profile_name = configured

@@ -77,8 +77,8 @@ _COLUMNS = (
         ),
         OutputColumn(
             "observation_source",
-            "ofx, tabular, assertion, or plaid; null when interpolated or "
-            "the account has no balance observation.",
+            "ofx, pdf, tabular, assertion, plaid, or simplefin; null when "
+            "interpolated or the account has no balance observation.",
             DataClass.TXN_TYPE,
         ),
         OutputColumn(

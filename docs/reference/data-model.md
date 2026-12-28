@@ -39,7 +39,7 @@ Each table here is verified against its source, and file names match table names
 
 "Read?" answers for the agent-safe SQL surface: the `sql_query` MCP tool and `moneybin sql query`. Those admit `core`, `app`, `reports`, `raw`, and `prep`. They refuse `meta` and `seeds` by `DESCRIBE` as by `SELECT`.
 
-`raw` and `prep` are an inspection exception, not a widening of the analysis contract. Their shapes change without notice. They carry 69 column declarations, with every other value returned as stored. A declaration is what masks a column, so undeclared values come back unmasked. See [how `raw` and `prep` are masked](../guides/sql-access.md).
+`raw` and `prep` are an inspection exception, not a widening of the analysis contract. Their shapes change without notice. They carry 70 column declarations, with every other value returned as stored. A declaration is what masks a column, so undeclared values come back unmasked. See [how `raw` and `prep` are masked](../guides/sql-access.md#how-raw-and-prep-are-masked).
 
 `moneybin db shell` and `moneybin db query` are raw operator access with no privacy middleware. They read every schema and mask nothing.
 
@@ -386,17 +386,17 @@ Logical grain key: `(transaction_id, line_id)`.
 
 ### `core.fct_balances`
 
-Observation-grain balance view: OFX statement balances, tabular running balances, and user-entered assertions, unioned. `VIEW`.
+Observation-grain balance view: OFX, PDF, Plaid, SimpleFIN, tabular running and user-asserted balances, unioned. `VIEW`.
 
-The opening and closing balances a PDF statement prints are stored in `raw.pdf_balances`, which this view does not read yet.
+A PDF statement contributes its printed opening and closing balances, one per account and date. On a shared date, a closing balance wins over an opening one.
 
 | Column | Type | Description |
 |---|---|---|
 | `account_id` | VARCHAR | Source-system account identifier. |
 | `balance_date` | DATE | Date the balance was observed (institution-local). |
 | `balance` | DECIMAL(18,2) | Observed balance. **Liabilities negative**. See the column note. |
-| `source_type` | VARCHAR | `ofx` \| `tabular` \| `assertion` \| `plaid`. |
-| `source_ref` | VARCHAR | File path (ofx/tabular), `'user'` for assertions, or the Plaid item id. |
+| `source_type` | VARCHAR | `ofx` \| `pdf` \| `tabular` \| `assertion` \| `plaid` \| `simplefin`. |
+| `source_ref` | VARCHAR | File path (ofx/pdf/tabular/simplefin), `'user'` for assertions, or the Plaid item id. |
 | `updated_at` | TIMESTAMP | Underlying observation's `loaded_at` / `created_at` (UTC). |
 | `currency_code` | VARCHAR | ISO 4217; the observation's own captured currency, else inherited from `core.dim_accounts.currency_code`. |
 
@@ -404,6 +404,7 @@ Column note:
 
 - **`balance`** sign depends on the source:
     - OFX and tabular sources arrive pre-signed from the institution.
+    - PDF balances are signed by the statement's sign convention, so an amount owed is negative.
     - Plaid's `current_balance` (always reported positive) is negated at ingest for `credit` / `loan` account types.
     - A Plaid row whose account type can't be resolved is dropped rather than defaulted positive.
 
@@ -413,7 +414,7 @@ Per-account daily balance spine. Grain: one row per `(account_id, balance_date)`
 
 Each account's rows start at its first observation, or, for an account with no observation, its first evidence of holding value. They run to the newest evidence date in the profile.
 
-**Observed days** use the most authoritative source. Per-day precedence is `user assertion > {ofx, plaid} > tabular`. `ofx` and `plaid` tie, and the tie is broken by freshest `updated_at`, then `source_type` ascending.
+**Observed days** use the most authoritative source. Per-day precedence is `user assertion > {ofx, plaid, simplefin} > pdf > tabular`. `ofx`, `plaid` and `simplefin` tie, and the tie is broken by freshest `updated_at`, then `source_type` ascending.
 
 **Gaps** are filled by carrying the last balance forward, adjusted by intervening transactions from `core.fct_transactions`.
 
@@ -436,7 +437,7 @@ The excluded movement is not lost. It appears in the next observation's `reconci
 | `balance` | DECIMAL(18,2) | End-of-day balance. NULL when the account holds value but has no balance observation; `SUM()` skips those rows silently. |
 | `is_observed` | BOOLEAN | TRUE if an authoritative observation exists for this date. |
 | `in_net_worth` | BOOLEAN | TRUE when this account counts toward net worth on this date. See the column note. |
-| `observation_source` | VARCHAR | Winning observation's source (`ofx`, `tabular`, `assertion`, `plaid`); NULL when interpolated or the account has no balance observation. |
+| `observation_source` | VARCHAR | Winning observation's source (`ofx`, `pdf`, `tabular`, `assertion`, `plaid`, `simplefin`); NULL when interpolated or the account has no balance observation. |
 | `reconciliation_delta` | DECIMAL(18,2) | `observed_balance − transaction_derived_balance`. Positive when the observed balance exceeds what transactions alone would predict; negative when below. See the column note for NULL. |
 | `currency_code` | VARCHAR | ISO 4217; carried forward from the winning observation (or its interpolated predecessor) on each day; `core.dim_accounts.currency_code` when the account has no balance observation. |
 
@@ -809,7 +810,7 @@ Net worth per included account per day, in its own currency and converted to hom
 | `home_currency_code` | VARCHAR | `app.profile_settings.home_currency`. |
 | `account_type` | VARCHAR | `depository` / `credit` / `loan` / `investment` / `other`. |
 | `is_observed` | BOOLEAN | `FALSE` means the balance is carried forward from an earlier observation, or the account has none. See the column note. |
-| `observation_source` | VARCHAR | `ofx` / `tabular` / `assertion` / `plaid`; NULL when interpolated or when the account has no balance observation. |
+| `observation_source` | VARCHAR | `ofx` / `pdf` / `tabular` / `assertion` / `plaid` / `simplefin`; NULL when interpolated or when the account has no balance observation. |
 | `rate_source` | VARCHAR | `override` / `provider` / `identity` behind the rate that converted the account's `currency_code` to `home_currency_code`; NULL when unpriced. See the column note. |
 | `balance_date` | DATE | Grain. |
 | `rate_published_date` | DATE | The day the `currency_code`→`home_currency_code` rate was published; a `display_currency` conversion's rates are reported in the response's `applied_rates`, not here. |

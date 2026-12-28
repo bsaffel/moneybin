@@ -5,11 +5,12 @@ Bring financial data into MoneyBin from files you already have, or from connecte
 
 MoneyBin keeps the original rows, then rebuilds clean transaction and account tables from them. That rebuild is called a **refresh**. Every file lands in `raw.*`, then flows through the SQLMesh pipeline into `core.fct_transactions` and `core.dim_accounts`. The [data pipeline guide](data-pipeline.md) explains the layers.
 
-The CLI, the MCP server, and any DuckDB client can query the result there. The database is encrypted, so an outside client needs the key; see [Connect an external client](sql-access.md).
+The CLI, the MCP server, and any DuckDB client can query the result there. The database is encrypted, so an outside client needs the key; see [Connect an external client](sql-access.md#connect-an-external-client).
 
 - **Leaving another finance tool?** Start with [From your previous tool](#from-your-previous-tool).
 - **Holding a bank export?** Go to [By file format](#by-file-format).
 - **Connecting a live source?** See [Plaid](#live-banking-sync-plaid), [SimpleFIN](#simplefin-sync), or [Google Sheets](#live-tabular-sync-google-sheets).
+- **A file that would not import?** See [Find out why a file would fail](#find-out-why-a-file-would-fail).
 - **Checking or undoing an import?** See [Re-importing and dedup](#re-importing-and-dedup) and [Reverting an import](#reverting-an-import).
 - **Automating imports?** See [For scripts and agents](#for-scripts-and-agents).
 
@@ -669,6 +670,18 @@ The list view shows name, institution, routing (`transactions` / `seed`) and las
 
 Each transaction's `transaction_id` is a content hash over the statement period, transaction date, raw amount, description, and account. Row position is excluded, so a recipe change that shifts row order doesn't renumber later rows.
 
+#### Statement balances
+
+A statement that loads also records its opening and closing balances, which feed daily balances and net worth. A balance MoneyBin cannot date or sign is skipped. A typed-in, OFX, Plaid or SimpleFIN balance for the same date wins.
+
+A statement imported before MoneyBin recorded balances has none. To add them:
+
+1. Find its ID with `moneybin import history`.
+2. [Revert it](#reverting-an-import).
+3. Import the PDF again.
+
+Your notes, tags and categories stay on its transactions. The exception: if the first import read the wrong end date, its transactions get new IDs without them.
+
 #### When a saved PDF layout stops reconciling
 
 MoneyBin repairs the saved recipe itself, by re-deriving it from the document on the next import. A recipe can stop reconciling, for example, after an extraction fix ships. MoneyBin keeps the repair only if the fresh recipe clears the same ±1¢ gate a first-contact recipe must clear. The repair is persisted as a new recipe version, audited and reversible.
@@ -722,6 +735,8 @@ The inbox lives at `~/Documents/MoneyBin/<profile>/inbox/`. After a drain, succe
 Each JSON entry carries `outcome`, `row_count` and `row_kind`.
 
 The drain is one batch with one closing refresh. A folder of twelve monthly OFX downloads costs the refresh pipeline once rather than twelve times.
+
+After a sync creates an account from a PDF, later statements from that institution showing only its last four digits wait in `pending/` for confirmation.
 
 A per-profile lockfile at `~/Documents/MoneyBin/<profile>/.inbox.lock` (advisory `flock`) prevents concurrent drains. A crashed drain releases the lock on process exit, so the next invocation proceeds normally.
 
@@ -1084,6 +1099,18 @@ Next: Use 'moneybin import formats show <name>' to inspect one format.
 - **List formats:** `import_status(sections=["formats"])`.
 - **Remove a user-saved format:** `import_revert(operation="delete_saved_format", format_name="...")`. The destructive tool rejects built-ins and records the deletion in the audit log.
 - **Set a batch's full label state:** `import_labels_set(import_id=..., labels=[...])`.
+
+## Find out why a file would fail
+
+Check a file before or after a failed import. Nothing is imported or saved, and MoneyBin makes no network request. If the database needs an upgrade first, the command stops and names `moneybin db migrate apply` rather than upgrading it.
+
+```bash
+moneybin import diagnose ~/Downloads/statement.pdf
+```
+
+A file that needs help gets the reason and what to do next. Any other file gets the [outcome](#what-each-import-outcome-means) an import would report. The command exits `1` for `needs_help` and `unsupported`.
+
+An interactive terminal also shows up to five of the lines that could not be read. `--output json` and piped output never include them, and neither does the text output when MoneyBin detects an AI app.
 
 ## What each import outcome means
 

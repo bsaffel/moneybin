@@ -443,8 +443,8 @@ Each step ships on its own, in this order:
 1. **No junk.** Requirements 1 to 3. Statements stop being seeded everywhere.
    Delivered on `import files`, `preview`, `confirm` and `inbox`.
 2. **Reasons and choices.** Requirements 7 and 12 to 16. Delivered on
-   `import files`, on `import confirm` for a rejected AI layout, and on MCP
-   `import_files`, `import_preview` and `import_confirm`.
+   `import files`, `import diagnose`, on `import confirm` for a rejected AI
+   layout, and on MCP `import_files`, `import_preview` and `import_confirm`.
 3. **One question per layout.** Requirements 8 to 11.
 4. **More local strategies.** Requirements 4 to 6.
 5. **Problem reports.** Requirements 17 to 21.

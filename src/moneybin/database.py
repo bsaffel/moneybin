@@ -1902,6 +1902,20 @@ def _read_only_ladder_is_behind(db: "Database") -> bool:
         return True
 
 
+def require_current_schema(db: "Database") -> None:
+    """Refuse, for a read that must not write, a database an open would upgrade.
+
+    Pair it with ``get_database(read_only=True, migrations="skip")``.
+    """
+    if not _read_only_ladder_is_behind(db):
+        return
+    MigrationRunner(db).check_restart_required()
+    raise DatabaseUpgradeRequiredError(
+        f"Database at {db.path} needs an upgrade, and this command writes "
+        "nothing. Run 'moneybin db migrate apply', then try again."
+    )
+
+
 def _upgrade_then_reopen_read_only(
     *, db_path: Path, deadline: float, max_wait: float
 ) -> "Database":

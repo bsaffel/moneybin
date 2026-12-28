@@ -528,6 +528,7 @@ class OFXExtractor:
         config: OFXProviderConfig | None = None,
         *,
         db: Database | None = None,
+        create_dirs: bool = True,
     ):
         """Initialize the OFX extractor.
 
@@ -543,6 +544,7 @@ class OFXExtractor:
                 argument across many call sites, and the ``*`` makes a
                 positional ``db`` a type error instead of a silent
                 mis-binding.
+            create_dirs: False for a check that must not write to disk.
         """
         from moneybin.config import get_raw_data_path
 
@@ -554,7 +556,8 @@ class OFXExtractor:
         self.raw_data_path: Path = (
             self.config.raw_data_path or get_raw_data_path() / "ofx"
         )
-        self.raw_data_path.mkdir(parents=True, exist_ok=True)
+        if create_dirs:
+            self.raw_data_path.mkdir(parents=True, exist_ok=True)
 
         logger.info(f"Initialized OFX extractor with output: {self.raw_data_path}")
 

@@ -88,7 +88,7 @@ Every row in `core.fct_transactions` carries a `source_type` recording which loa
 | `pipe` | `import files` (pipe-delimited) | `raw.tabular_transactions` |
 | `ofx` | `import files` (OFX/QFX/QBO) | `raw.ofx_transactions` |
 
-A PDF statement whose transactions MoneyBin can read also lands in `raw.tabular_transactions`, with `source_type='pdf'`. [What each PDF becomes](data-import.md) covers the other PDF outcomes.
+A PDF statement whose transactions MoneyBin can read also lands in `raw.tabular_transactions`, with `source_type='pdf'`. [What each PDF becomes](data-import.md#what-each-pdf-becomes) covers the other PDF outcomes.
 
 The per-field merge applies when two sources both observed the same real-world transaction and [dedup](#what-dedup-actually-compares) has matched them. The merge, in `prep.int_transactions__merged`, picks the highest-priority non-null value for each column. The default priority order (`MatchingSettings.source_priority` in `src/moneybin/config.py`) is:
 
@@ -112,7 +112,8 @@ After a finished import, repeating the same OFX, tabular, or PDF bytes loads not
 | `raw.ofx_transactions` | OFX/QFX/QBO transactions | `import files` |
 | `raw.ofx_balances` | OFX/QFX/QBO balance snapshots | `import files` |
 | `raw.tabular_accounts` | CSV/TSV/Excel/Parquet/Feather account columns | `import files` |
-| `raw.tabular_transactions` | CSV/TSV/Excel/Parquet/Feather and Google Sheets transaction rows | `import files`, `gsheet pull` |
+| `raw.tabular_transactions` | CSV/TSV/Excel/Parquet/Feather, PDF and Google Sheets transaction rows | `import files`, `gsheet pull` |
+| `raw.pdf_balances` | PDF statement opening and closing balances | `import files` |
 | `raw.plaid_accounts` | Plaid `/accounts/get` | `sync pull` |
 | `raw.plaid_transactions` | Plaid `/transactions/sync` | `sync pull` |
 | `raw.plaid_balances` | Plaid balance snapshots | `sync pull` |
@@ -134,6 +135,7 @@ SQLMesh owns `prep`. All of it is views, all recomputed on each transform. Two n
 | `prep.stg_ofx__balances` | Normalize OFX balance snapshots |
 | `prep.stg_tabular__accounts` | Normalize tabular account rows |
 | `prep.stg_tabular__transactions` | Normalize tabular transaction rows |
+| `prep.stg_pdf__balances` | One PDF statement balance per account and date |
 | `prep.stg_plaid__accounts` | Normalize Plaid account rows |
 | `prep.stg_plaid__transactions` | Normalize Plaid transactions; carry `merchant_name` and `plaid_category` |
 | `prep.stg_plaid__balances` | Normalize Plaid balance snapshots |
@@ -399,7 +401,7 @@ The tabular loader upserts on that content-hash `transaction_id` (SHA-256 of `da
 
 ### Manual edits
 
-Correcting a manual entry is a normal `transactions` update. [Fix one row without reverting the batch](data-import.md) lists the commands and what they can change. Manual entries live in `raw.manual_transactions` and have their own write paths.
+Correcting a manual entry is a normal `transactions` update. [Fix one row without reverting the batch](data-import.md#fix-one-row-without-reverting-the-batch) lists the commands and what they can change. Manual entries live in `raw.manual_transactions` and have their own write paths.
 
 ## Categorizations across refresh
 
@@ -577,7 +579,7 @@ moneybin db shell                        # interactive DuckDB shell against the 
 moneybin db query "SELECT * FROM core.fct_transactions WHERE category = 'Groceries' LIMIT 20"
 ```
 
-`db shell` and `db query` show account numbers and sensitive fields unmasked. For privacy-safe reads, use `moneybin sql query`; [Choose a query path](sql-access.md) compares them.
+`db shell` and `db query` show account numbers and sensitive fields unmasked. For privacy-safe reads, use `moneybin sql query`; [Choose a query path](sql-access.md#choose-a-query-path) compares them.
 
 Read from `core.*` and `reports.*`. The full column reference is in [`docs/reference/data-model.md`](../reference/data-model.md). For external clients (DBeaver, Datasette, `duckdb` CLI, Python or R notebooks), `moneybin db key show` prints the encryption key. [`docs/guides/sql-access.md`](sql-access.md) covers opening the encrypted DuckDB file from them.
 
@@ -635,7 +637,7 @@ Run `moneybin system doctor` for integrity checks. Look at `meta.fct_transaction
 
 ### Numbers look out of date after an update
 
-After an update, the first command, or the first start of an AI app's MCP server, applies pending migrations. It also rebuilds the calculated tables if their definitions changed. Both are skipped under `no_auto_upgrade`, the [gate for controlling upgrades yourself](../reference/system-overview.md).
+After an update, the first command, or the first start of an AI app's MCP server, applies pending migrations. It also rebuilds the calculated tables if their definitions changed. Both are skipped under `no_auto_upgrade`, the [gate for controlling upgrades yourself](../reference/system-overview.md#migration-runner).
 
 To rebuild by hand, run `moneybin refresh`.
 
@@ -649,7 +651,7 @@ Rules apply on `categorize run` (part of `refresh`). Edit the rule, then run `mo
 
 Per-row user categorizations (`app.transaction_categories` with `categorized_by = 'user'`) win over rules and AI. If a rule is overriding a user categorization, the rule has a bug — [file it](https://github.com/bsaffel/moneybin/issues).
 
-`moneybin transactions categorize commit` cannot replace a category that you or a rule set, because its writes rank lowest. [Source precedence](categorization.md) lists the full order.
+`moneybin transactions categorize commit` cannot replace a category that you or a rule set, because its writes rank lowest. [Source precedence](categorization.md#source-precedence) lists the full order.
 
 ### Recover derived values
 

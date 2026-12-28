@@ -35,7 +35,8 @@ An account that is genuinely gone should be excluded by archiving it
 ageing out of the spine.
 
 Per-account precedence within a single date (most authoritative wins):
-  user assertion > ofx/plaid/simplefin snapshot > tabular running balance
+  user assertion > ofx/plaid/simplefin snapshot > pdf statement balance >
+  tabular running balance
 
 A file with a running balance states one per row, so a busy day has several. The
 day's close is its first row in a newest-first file and its last in an
@@ -62,10 +63,11 @@ from sqlmesh import (  # type: ignore[import-untyped] — sqlmesh has no type st
 )
 
 _SOURCE_PRECEDENCE = {
-    "assertion": 3,
-    "ofx": 2,
-    "plaid": 2,
-    "simplefin": 2,
+    "assertion": 4,
+    "ofx": 3,
+    "plaid": 3,
+    "simplefin": 3,
+    "pdf": 2,
     "tabular": 1,
 }
 
@@ -452,7 +454,7 @@ def _close_rank_sql(tabular_table: str) -> str:
     },
     column_descriptions={
         "account_id": "Foreign key to core.dim_accounts.account_id",
-        "observation_source": "source_type of the winning observation (ofx, tabular, assertion, plaid, simplefin); NULL if interpolated or the account has no balance observation",
+        "observation_source": "source_type of the winning observation (ofx, pdf, tabular, assertion, plaid, simplefin); NULL if interpolated or the account has no balance observation",
         "currency_code": "ISO 4217 currency code, carried forward from the winning observation (or its interpolated predecessor) on each day; core.dim_accounts.currency_code when the account has no balance observation",
         "balance": "Balance as of end of this day; NULL when the account holds value (a transaction, a trade, or a broker-reported position) but has no balance observation. Count those rows before trusting a SUM: SUM() skips them silently",
         "reconciliation_delta": "Difference between observed and transaction-derived balance; NULL on interpolated days, on the first observation, and when the account has no balance observation",

@@ -95,7 +95,7 @@ $ uv run moneybin sql query "SELECT account_name, institution_name, last_four, r
 
 `institution_name` and `account_name` come back whole. `last_four` is all that shows of the number. An MCP client receives the same object for the same query.
 
-No value here reads `****1234`: the query selects no full account-number column, and `routing_number` is null on all three rows. For a query that returns masked values, see [How `raw` and `prep` are masked](sql-access.md).
+No value here reads `****1234`: the query selects no full account-number column, and `routing_number` is null on all three rows. For a query that returns masked values, see [How `raw` and `prep` are masked](sql-access.md#how-raw-and-prep-are-masked).
 
 ### How the masking is enforced
 
@@ -216,7 +216,7 @@ PDF tables (`raw.pdf_<alias>`) are listed without their columns until you have c
 
 ### What comes back as stored
 
-**`raw` and `prep` are readable, and few of their columns are masked.** An agent can read what an importer produced. The point is answering "did my import land correctly?" without an operator shell. In these schemas, 69 columns across 35 tables carry an explicit CRITICAL declaration and are masked. Every other value is returned as stored. MoneyBin never masks a value because of what it looks like.
+**`raw` and `prep` are readable, and few of their columns are masked.** An agent can read what an importer produced. The point is answering "did my import land correctly?" without an operator shell. In these schemas, 70 columns across 36 tables carry an explicit CRITICAL declaration and are masked. Every other value is returned as stored. MoneyBin never masks a value because of what it looks like.
 
 **A sheet you connect is readable as you typed it.** `raw.gsheet_<alias>` views hold your own cells with nothing masked. An account number in a cell reaches the model. If a sheet's cells should not reach a model, disconnect it with `moneybin gsheet disconnect <connection-id> --purge`.
 
@@ -242,7 +242,7 @@ This is the only way to get a genuine privacy *guarantee* against the model prov
 
 MoneyBin makes this possible but does not do it for you. The server side doesn't care which model is on the other end of the stdio pipe. A local model connects exactly like Claude Desktop does.
 
-The gap is on the client side. You need an MCP client that *both* speaks MCP *and* runs against a local model. That combination is still thin today: Ollama doesn't expose MCP, and LM Studio's support is experimental. See the [supported-client notes on local LLMs](mcp-clients.md) for the current state.
+The gap is on the client side. You need an MCP client that *both* speaks MCP *and* runs against a local model. That combination is still thin today: Ollama doesn't expose MCP, and LM Studio's support is experimental. See the [supported-client notes on local LLMs](mcp-clients.md#local-models) for the current state.
 
 When a first-class local-MCP client stabilizes, MoneyBin already works with it. No MoneyBin change is required.
 
@@ -402,4 +402,4 @@ Build the profile:
 moneybin demo
 ```
 
-Then add it to your AI app with `--profile demo`, as in [Install into a client](mcp-clients.md). The entry opens that profile, not your real one. `moneybin demo` also makes `demo` the active profile; [the getting-started guide](getting-started.md) shows how to switch back.
+Then add it to your AI app with `--profile demo`, as in [Install into a client](mcp-clients.md#install-into-a-client). The entry opens that profile, not your real one. `moneybin demo` also makes `demo` the active profile; [the getting-started guide](getting-started.md) shows how to switch back.

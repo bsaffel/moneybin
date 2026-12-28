@@ -59,7 +59,7 @@ Concurrent writers across machines via a sync folder will corrupt the database (
 This protection is partial. Interactive CLI output and MCP tool results don't print SSNs, raw account numbers, or full balances in the clear:
 
 - Reports and queries that surface account references render masked identifiers (`****1234`) rather than the full account number.
-- A `sql_query` read of `raw` or `prep` masks 69 declared columns the same way and prints every other value as stored.
+- A `sql_query` read of `raw` or `prep` masks 70 declared columns the same way and prints every other value as stored.
 
 Descriptions, merchant names, dates, and amounts ARE in plain output by design: you asked the tool for them. If "the screen behind you" is in your threat model, prefer non-shoulder-surfable environments over relying on this layer.
 
@@ -201,7 +201,7 @@ Its log statements are written to leave out amounts, balances, descriptions, mer
 
 ### Where logs are written
 
-The default location is `<base>/profiles/<profile>/logs/`, where `<base>` is the MoneyBin data directory. It defaults to `.moneybin` in the checkout you run from, otherwise `~/.moneybin`; see [file location](database-security.md). Each stream writes its own daily file named `{stream}_{YYYY-MM-DD}.log`:
+The default location is `<base>/profiles/<profile>/logs/`, where `<base>` is the MoneyBin data directory. It defaults to `.moneybin` in the checkout you run from, otherwise `~/.moneybin`; see [file location](database-security.md#file-location). Each stream writes its own daily file named `{stream}_{YYYY-MM-DD}.log`:
 
 - `cli_2026-09-02.log`
 - `mcp_2026-09-02.log`
@@ -455,7 +455,7 @@ There is no recall. Treat the data the agent received as having been sent to the
 
 To find the floor on impact, check both logs:
 
-- **A read.** `privacy(view="log")` gives the tool, its tier, the data classes returned, and the row count. It does [not record which rows](what-the-ai-sees.md).
+- **A read.** `privacy(view="log")` gives the tool, its tier, the data classes returned, and the row count. It does [not record which rows](what-the-ai-sees.md#per-call-privacy-log).
 - **A mutation.** If you have a `system_audit` entry that captures the tool call, you can identify exactly which rows were exposed.
 
 For the future, the [hazard at the top](#hazard-a-local-ai-app-is-not-gated) applies. If a question is sensitive enough that you'd regret sending it, ask the CLI instead of the agent.

@@ -164,7 +164,9 @@ A statement whose rows load and reconcile also stores the balances it prints, on
 - **Identity.** The primary key includes `source_file`, so a copy imported from another path adds rows for the same account and date. Deduplication belongs to staging.
 - **Revert.** Reverting the import removes its rows. A forced re-import of a loaded file records no balance; one for an already-imported statement is recorded by reverting it and importing again.
 
-No model reads the table yet, so these balances do not reach `core.fct_balances`.
+`prep.stg_pdf__balances` keeps one balance per account and date: `closing` wins over `opening`, then the latest load. `core.fct_balances` reads it as `source_type='pdf'`. On one date it ranks below a typed-in or bank-feed balance and above a running-balance column.
+
+Reverting and importing again keeps the notes, tags and categories on the re-imported transactions.
 
 A non-statement file named `balances.pdf` or `seeds.pdf` gets the view `raw.pdf__<alias>`, which keeps the table names free.
 

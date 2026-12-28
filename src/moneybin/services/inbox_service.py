@@ -1075,6 +1075,8 @@ class InboxService:
                 refresh=False,
                 actor_kind=actor_kind,
                 unattended=True,
+                # An earlier file in this drain may have created the account.
+                include_unmaterialized_account_candidates=True,
             )
         except ImportConfirmationRequiredError as e:
             self._handle_pending(

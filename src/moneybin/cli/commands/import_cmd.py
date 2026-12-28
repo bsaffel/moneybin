@@ -984,16 +984,29 @@ def _diagnosis_fields(
 
 
 def _echo_needs_help(
-    path: str, diagnosis: ImportDiagnosis | None, choices: Sequence[ImportChoice]
+    path: str,
+    diagnosis: ImportDiagnosis | None,
+    choices: Sequence[ImportChoice],
+    *,
+    saved: str | None = None,
+    own_lines: Sequence[str] = (),
 ) -> None:
-    """Print why a file needs help and the numbered choices."""
+    """Print why a file needs help and the numbered choices.
+
+    ``saved`` replaces the sentence on what the attempt left behind. ``own_lines``
+    is the person's unreadable lines, shown in diagnosis order.
+    """
     if diagnosis is None:
         return
     lines = [
         "",
         f"{terminal_safe_line(path)}: needs help",
         f"  Reason: {diagnosis.summary}",
-        f"  {diagnosis.saved}",
+        *(
+            f"    {row.place}: {terminal_safe_line(text)}"
+            for row, text in zip(diagnosis.unplaced, own_lines, strict=False)
+        ),
+        f"  {saved or diagnosis.saved}",
         "",
     ]
     for number, choice in enumerate(choices, start=1):
@@ -1609,16 +1622,14 @@ def _echo_account_proposals(outcome: ConfirmationRequired, *, err: bool) -> None
     for p in outcome.account_proposals:
         # Lead with the ref: it is what --account-binding takes on both
         # surfaces, and the only half of this line an MCP caller can read.
-        typer.echo(
-            f"     {p['proposal_ref']}  account: {p['source_account_key']}",
-            err=err,
-        )
-        typer.echo(f"       suggested name: {p['suggested_name']}", err=err)
+        # The key and names come from the file; keep each on its own line.
+        key = terminal_safe_line(p["source_account_key"])
+        typer.echo(f"     {p['proposal_ref']}  account: {key}", err=err)
+        suggested = terminal_safe_line(p["suggested_name"])
+        typer.echo(f"       suggested name: {suggested}", err=err)
         for c in p["candidates"]:
-            typer.echo(
-                f"       candidate: {format_account_candidate(c)}",
-                err=err,
-            )
+            candidate = terminal_safe_line(format_account_candidate(c))
+            typer.echo(f"       candidate: {candidate}", err=err)
 
 
 def _choose_account_bindings(
@@ -3341,6 +3352,98 @@ def _preview_pdf(
             "tables as they are, not as transactions.",
         ))
     _confirm_receipt("PDF preview", pairs)
+
+
+@app.command("diagnose")
+def import_diagnose(
+    file_path: str = typer.Argument(..., help="File to diagnose"),
+    output: OutputFormat = output_option,
+    quiet: bool = quiet_option,  # no info chatter; only the answer
+    no_pager: bool = no_pager_option,  # a few lines, never paged
+) -> None:
+    """Say why a file would fail to import. Writes nothing.
+
+    Reads the file as 'import files' would and states the reason and the choices.
+    A file that would import says so. Exits 1 when the outcome is needs_help or
+    unsupported. An interactive terminal also shows the lines that could not be
+    read; JSON, a pipe and a detected AI app never get them. No network request
+    is made.
+
+    Examples:
+        moneybin import diagnose ~/Downloads/statement.pdf
+        moneybin import diagnose activity.csv -o json
+    """
+    import os
+
+    from moneybin.cli.output import render_or_json
+    from moneybin.cli.utils import resolve_profile
+    from moneybin.config import register_profile_resolver
+    from moneybin.privacy.disclosure import host_from_environment
+    from moneybin.protocol.envelope import build_envelope
+    from moneybin.services.import_service import check_file, outcome_phrase
+
+    with handle_cli_errors(cli_actor="import_diagnose"):
+        # The lazy resolver runs first-run setup, which creates a profile.
+        register_profile_resolver(None)
+        resolve_profile(read_only=True)
+        checked = check_file(Path(file_path))
+    row = checked.file
+    failed = row.outcome in ("needs_help", "unsupported")
+    render_or_json(
+        build_envelope(
+            sensitivity="medium",
+            data={
+                "path": row.path,
+                "outcome": row.outcome,
+                "row_count": row.row_count,
+                "row_kind": row.row_kind,
+                **({"error": row.error} if row.error else {}),
+                **({"error_code": row.error_code} if row.error_code else {}),
+                **({"hint": row.hint} if row.hint else {}),
+                **_diagnosis_fields(row.diagnosis, row.choices),
+            },
+        ),
+        output,
+        cli_actor="import_diagnose",
+    )
+    if output == OutputFormat.TEXT:
+        name = terminal_safe_line(row.path)
+        if row.diagnosis is not None:
+            # Both, to fail closed: an unrecognized AI app still reads a pipe.
+            own = (
+                get_terminal_policy().interactive
+                and not host_from_environment(os.environ).identified
+            )
+            _echo_needs_help(
+                row.path,
+                row.diagnosis,
+                row.choices,
+                saved="Nothing was written: this only checks the file.",
+                own_lines=checked.unplaced_text if own else (),
+            )
+            # These reasons only point at the error, so print it and its way out.
+            if row.diagnosis.reason in ("file_not_opened", "import_refused"):
+                if row.error:
+                    typer.echo(f"  Error: {terminal_safe_line(row.error)}")
+                if row.hint:
+                    typer.echo(f"  {terminal_safe_line(row.hint)}")
+        elif failed:
+            typer.echo(f"{name}: {row.outcome}")
+            typer.echo(f"  Reason: {terminal_safe_line(row.error)}")
+            if row.hint:
+                typer.echo(f"  {terminal_safe_line(row.hint)}")
+        elif row.outcome == "already_imported":
+            typer.echo(f"{name}: already_imported, so importing it loads nothing.")
+        elif row.outcome == "needs_decision":
+            typer.echo(
+                f"{name}: needs_decision. The file can be read; 'moneybin import "
+                "files' will ask you to confirm something first."
+            )
+        else:
+            phrase = outcome_phrase(row.outcome, row.row_count, row.row_kind or "")
+            typer.echo(f"{name}: would import: {phrase}.")
+    if failed:
+        raise typer.Exit(1)
 
 
 @app.command("preview")

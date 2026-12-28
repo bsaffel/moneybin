@@ -100,9 +100,13 @@ DEFAULT_ANCHORS: dict[str, list[str]] = {
         r"Opening/Closing\s+Date\s+(\d{2}/\d{2}/\d{2})\b",
     ],
     "period_end": [
-        r"(?:through|to|–|-)\s+(\d{2}/\d{2}/\d{4})\s*$",
-        r"To:\s+(\d{2}/\d{2}/\d{4})",
+        r"Statement\s+Period:\s+\d{2}/\d{2}/\d{4}\s*(?:through|to|–|-)\s*"
+        r"(\d{2}/\d{2}/\d{4})",
         r"Opening/Closing\s+Date\s+\d{2}/\d{2}/\d{2}\s*-\s*(\d{2}/\d{2}/\d{2})\b",
+        # A date must precede the separator, so a line that only ends in a date
+        # ("Payment - 12/15/2024") cannot date the closing balance.
+        r"\d{2}/\d{2}/\d{4}\s*(?:through|to|–|-)\s+(\d{2}/\d{2}/\d{4})\s*$",
+        r"To:\s+(\d{2}/\d{2}/\d{4})",
     ],
     "opening_balance": [
         r"Beginning\s+Balance[:\s]+\$?([\d,]+\.\d{2})",

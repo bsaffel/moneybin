@@ -100,7 +100,7 @@ Every MCP tool response passes through the privacy middleware. It classifies res
 - **High** covers balances and amounts.
 - **Critical** covers account and routing numbers, and fields that can carry one.
 
-[Consent rules](../guides/what-the-ai-sees.md) covers what consent does today, for local and network apps.
+[Consent rules](../guides/what-the-ai-sees.md#consent-gates-some-pdf-content-and-network-apps-only) covers what consent does today, for local and network apps.
 
 The middleware is a tool decorator (`@mcp_tool`) plus FastMCP middleware, and it sits in front of every MCP call:
 
@@ -187,7 +187,7 @@ SQL reads the same database through several paths. `sql_query` and `moneybin sql
 - **`moneybin db shell` and any DuckDB-compatible client** given the profile's encryption key reach every schema.
 - **The `sql_query` MCP tool and `moneybin sql query`** admit five: `core`, `app`, `reports`, `raw`, and `prep`. They refuse `meta` and `seeds`.
 
-`sql_query` and `moneybin sql query` mask `raw`/`prep` through 69 hand-written CRITICAL declarations and return every other value as stored. A `raw` or `prep` column without a declaration therefore comes back unmasked.
+`sql_query` and `moneybin sql query` mask `raw`/`prep` through 70 hand-written CRITICAL declarations and return every other value as stored. A `raw` or `prep` column without a declaration therefore comes back unmasked.
 
 External clients (DBeaver, Datasette, the plain `duckdb` CLI, Python/R notebooks) need the encryption key. `moneybin db key show` prints it for the current profile. → [`sql-access.md`](../guides/sql-access.md)
 
@@ -309,7 +309,7 @@ moneybin db shell                  # interactive SQL against core.* / reports.*
 
 Once `db init` completes, the keychain (or your passphrase) holds the key; subsequent commands unlock the database transparently. See [`database-security.md`](../guides/database-security.md) for key management and [`profiles.md`](../guides/profiles.md) for multi-profile setup.
 
-[What each stage does](../guides/data-pipeline.md) describes the pipeline stages behind step 4, including `gsheet`, which pulls any Google Sheets you connected.
+[What each stage does](../guides/data-pipeline.md#what-each-stage-does) describes the pipeline stages behind step 4, including `gsheet`, which pulls any Google Sheets you connected.
 
 ## Next steps
 

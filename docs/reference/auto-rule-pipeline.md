@@ -434,7 +434,7 @@ Rejected proposals cannot be un-rejected, but they aren't sticky either. A futur
 
 ### Audit recipes
 
-Three read-only queries list recent auto-rules, list override-driven deactivations, and count the uncategorized rows a pattern would match. Run them with `moneybin sql query "<sql>"` or the MCP `sql_query` tool. Both can read `core` and `app`; see [SQL access](../guides/sql-access.md).
+Three read-only queries list recent auto-rules, list override-driven deactivations, and count the uncategorized rows a pattern would match. Run them with `moneybin sql query "<sql>"` or the MCP `sql_query` tool. Both can read `core` and `app`; see [SQL access](../guides/sql-access.md#choose-a-query-path).
 
 List recent auto-rules created:
 

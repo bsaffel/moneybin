@@ -5,7 +5,7 @@ This guide shows how to categorize your transactions, turn repeated patterns int
 
 MoneyBin categorizes transactions with deterministic rules and merchant mappings first. LLM-assist is the human helper for what's left. Source precedence is enforced on every write, so your manual choices outrank automation.
 
-The same workflow is reachable from the CLI (`moneybin transactions categorize ...`) and the bounded MCP categorization tools. Both call the same services. The CLI's `--output json` returns the same [response envelope](../architecture.md) MCP returns.
+The same workflow is reachable from the CLI (`moneybin transactions categorize ...`) and the bounded MCP categorization tools. Both call the same services. The CLI's `--output json` returns the same [response envelope](../architecture.md#response-envelope) MCP returns.
 
 ## A typical session
 
