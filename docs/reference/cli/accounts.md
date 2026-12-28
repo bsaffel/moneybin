@@ -15,9 +15,9 @@ Usage: `moneybin accounts [OPTIONS] COMMAND [ARGS]...`
 | [`moneybin accounts summary`](#moneybin-accounts-summary) | Summarize account counts, lifecycle state, and recent activity. |
 | [`moneybin accounts get`](#moneybin-accounts-get) | Show one account's identity and lifecycle summary. |
 | [`moneybin accounts set`](#moneybin-accounts-set) | Update account settings (structural + behavioral fields). |
-| [`moneybin accounts resolve`](#moneybin-accounts-resolve) | Search accounts by free text and rank the candidates. |
+| [`moneybin accounts resolve`](#moneybin-accounts-resolve) | Search accounts by free text or account number and rank the candidates. |
 | [`moneybin accounts balance`](#moneybin-accounts-balance) | Balance assertions, history, and reconciliation |
-| [`moneybin accounts links`](#moneybin-accounts-links) | Review and manage account-link binding decisions |
+| [`moneybin accounts links`](#moneybin-accounts-links) | Propose account merges for review |
 
 ## moneybin accounts list
 
@@ -131,9 +131,11 @@ Usage: `moneybin accounts set [OPTIONS] {account}`
 
 ## moneybin accounts resolve
 
-Search accounts by free text and rank the candidates.
+Search accounts by free text or account number and rank the candidates.
 
 Fuzzy-matches against account_name, account_subtype, and institution_name.
+An account number matches exactly; when MoneyBin holds only an account's
+last four digits, it is listed as a possible match on those.
 Commands that take an account need its exact name, handle or id; use this
 when you only remember roughly what it is called. ``--wide`` adds the
 account_id.
@@ -144,7 +146,7 @@ Usage: `moneybin accounts resolve [OPTIONS] {query}`
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `query` | text | yes | Free-text account reference (e.g., 'my Chase account') |
+| `query` | text | yes | Part of an account's name, or its account number |
 
 **Options**
 
@@ -283,7 +285,7 @@ Usage: `moneybin accounts balance reconcile [OPTIONS]`
 
 ## moneybin accounts links
 
-Review and manage account-link binding decisions
+Propose account merges for review
 
 Usage: `moneybin accounts links [OPTIONS] COMMAND [ARGS]...`
 
@@ -291,87 +293,7 @@ Usage: `moneybin accounts links [OPTIONS] COMMAND [ARGS]...`
 
 | Command | Purpose |
 |---|---|
-| [`moneybin accounts links pending`](#moneybin-accounts-links-pending) | List pending account-link decisions, grouped by provisional account. |
-| [`moneybin accounts links set`](#moneybin-accounts-links-set) | Accept (merge) or standalone-reject a pending account-link decision. |
-| [`moneybin accounts links history`](#moneybin-accounts-links-history) | Show recent account-link decisions (all statuses), newest first. |
 | [`moneybin accounts links run`](#moneybin-accounts-links-run) | Propose account merges: sweep for duplicates, or link two named accounts. |
-
-## moneybin accounts links pending
-
-List pending account-link decisions, grouped by provisional account.
-
-Shows provisional accounts with candidate merge proposals. Each group
-leads with the account's name and lists, per candidate, its name, match
-signal, ledger overlap, and the decision to act on. Use `accounts links set`
-to decide each group. ``--wide`` adds the account ids.
-
-Usage: `moneybin accounts links pending [OPTIONS]`
-
-**Options**
-
-| Option | Type | Default | Description |
-|---|---|---|---|
-| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
-| `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
-| `--wide` | flag |  | Render every column, not just the default set. |
-| `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
-
-## moneybin accounts links set
-
-Accept (merge) or standalone-reject a pending account-link decision.
-
-Pass exactly one of:
-
-```text
---into <candidate>   merge the provisional into the candidate
---standalone         reject all candidates; provisional stays standalone
-```
-
-A merge shows what it moves and asks before committing; pass --yes to answer
-it in advance. The merged account keeps the candidate's name; --keep-name absorbed
-keeps the provisional account's instead. Rejecting is never gated — the provisional account stays where
-it is.
-
-Examples:
-
-```console
-moneybin accounts links set dec001 --into joint-checking
-moneybin accounts links set dec001 --into joint-checking --yes
-moneybin accounts links set dec001 --standalone
-```
-
-Usage: `moneybin accounts links set [OPTIONS] {decision_id}`
-
-**Arguments**
-
-| Argument | Type | Required | Description |
-|---|---|---|---|
-| `decision_id` | text | yes | Decision ID to act on (from `accounts links pending`) |
-
-**Options**
-
-| Option | Type | Default | Description |
-|---|---|---|---|
-| `--into` | text |  | Merge: the candidate account to adopt, by name, handle or id |
-| `--standalone` | flag |  | Standalone-reject: keep the provisional account as its own canonical entity |
-| `--keep-name` | one of `survivor`, `absorbed` | `survivor` | Whose name the merged account goes by (--into only) |
-| `--yes, -y` | flag |  | Skip the merge confirmation prompt (--into only; --standalone never asks) |
-| `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
-
-## moneybin accounts links history
-
-Show recent account-link decisions (all statuses), newest first.
-
-Usage: `moneybin accounts links history [OPTIONS]`
-
-**Options**
-
-| Option | Type | Default | Description |
-|---|---|---|---|
-| `--limit, -n` | int (≥ 0) | `50` | Max records to show |
-| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
-| `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
-| `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
 
 ## moneybin accounts links run
 
@@ -385,7 +307,7 @@ With two accounts, proposes exactly that pair — the escape hatch for a
 duplicate no signal reaches, where nothing matches but you know it is one
 account. Order is direction: the first is absorbed and the second kept,
 whenever both are absorbable. Neither form merges: both write proposals for
-`accounts links set`.
+`moneybin review`.
 
 Usage: `moneybin accounts links run [OPTIONS] [account] [candidate_account]`
 

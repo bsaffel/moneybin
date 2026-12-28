@@ -22,15 +22,14 @@ from moneybin.limits import (
     NOTE_MAX_LEN,
     SLUG_MAX_LEN,
 )
-from moneybin.mcp.tools.accounts import BalanceAmount, register_accounts_coarse_writes
+from moneybin.mcp.tools.accounts import BalanceAmount, register_accounts_tools
 from moneybin.mcp.tools.exports import register_export_tools
-from moneybin.mcp.tools.privacy import register_privacy_coarse_writes
-from moneybin.mcp.tools.taxonomy import register_taxonomy_coarse_writes
-from moneybin.mcp.tools.transactions import register_transaction_coarse_writes
+from moneybin.mcp.tools.privacy import register_privacy_tools
+from moneybin.mcp.tools.taxonomy import register_taxonomy_tools
+from moneybin.mcp.tools.transactions import register_transactions_tools
 from moneybin.mcp.tools.transactions_categorize import (
-    register_categorization_coarse_writes,
+    register_transactions_categorize_tools,
 )
-from moneybin.privacy.consent import FEATURE_CATEGORIES
 from moneybin.protocol.write_contracts import (
     AccountLinkDecisionRequest,
     AnnotationRequest,
@@ -38,7 +37,6 @@ from moneybin.protocol.write_contracts import (
     CategorizationRuleMatch,
     CategorizationRuleTarget,
     CategoryStateRequest,
-    ConsentStateRequest,
     IdentityDecisionRequest,
     MatchDecisionRequest,
     MerchantLinkDecisionRequest,
@@ -49,7 +47,7 @@ from moneybin.protocol.write_contracts import (
     TaxonomyStateRequest,
 )
 from moneybin.services.categorization._shared import MatchType as ServiceMatchType
-from moneybin.vocabulary import CategorizationMatchType, ConsentFeatureCategory
+from moneybin.vocabulary import CategorizationMatchType
 
 from .schema_assertions import call_tool_raw, isolated_server, listed_tool
 
@@ -645,7 +643,7 @@ def test_decimal_schema_advertises_json_numbers_not_strings() -> None:
 
 
 async def test_balance_assertion_coarse_schema_and_annotations() -> None:
-    mcp = isolated_server(register_accounts_coarse_writes)
+    mcp = isolated_server(register_accounts_tools)
 
     tool = await listed_tool(mcp, "accounts_balance_assert")
     amount_schema = tool.input_schema["properties"]["amount"]
@@ -743,7 +741,7 @@ async def test_balance_assertion_coarse_schema_and_annotations() -> None:
 
 
 async def test_transaction_annotation_coarse_schema_and_annotations() -> None:
-    mcp = isolated_server(register_transaction_coarse_writes)
+    mcp = isolated_server(register_transactions_tools)
 
     tool = await listed_tool(mcp, "transactions_annotate")
 
@@ -769,7 +767,7 @@ async def test_transaction_annotation_coarse_schema_and_annotations() -> None:
 
 
 async def test_categorization_rules_set_coarse_schema_and_annotations() -> None:
-    mcp = isolated_server(register_categorization_coarse_writes)
+    mcp = isolated_server(register_transactions_categorize_tools)
 
     tool = await listed_tool(mcp, "transactions_categorize_rules_set")
 
@@ -814,7 +812,7 @@ async def test_categorization_rules_set_coarse_schema_and_annotations() -> None:
 
 
 async def test_taxonomy_set_coarse_schema_and_annotations() -> None:
-    mcp = isolated_server(register_taxonomy_coarse_writes)
+    mcp = isolated_server(register_taxonomy_tools)
 
     tool = await listed_tool(mcp, "taxonomy_set")
 
@@ -875,7 +873,7 @@ async def test_taxonomy_set_coarse_schema_and_annotations() -> None:
 
 
 async def test_privacy_consent_set_coarse_schema_and_annotations() -> None:
-    mcp = isolated_server(register_privacy_coarse_writes)
+    mcp = isolated_server(register_privacy_tools)
 
     tool = await listed_tool(mcp, "privacy_consent_set")
 
@@ -1106,7 +1104,7 @@ def test_balance_assertion_amount_matches_decimal_18_2_extrema() -> None:
 async def test_balance_assertion_coarse_rejects_non_json_decimal_boundaries(
     amount: object,
 ) -> None:
-    mcp = isolated_server(register_accounts_coarse_writes)
+    mcp = isolated_server(register_accounts_tools)
 
     response = await call_tool_raw(
         mcp,
@@ -1125,7 +1123,7 @@ async def test_balance_assertion_coarse_transport_and_public_actor(
     mcp_db: object,
 ) -> None:
     captured: list[dict[str, Any]] = []
-    mcp = isolated_server(register_accounts_coarse_writes)
+    mcp = isolated_server(register_accounts_tools)
 
     with patch("moneybin.mcp.decorator.write_privacy_event", captured.append):
         response = await call_tool_raw(
@@ -1454,60 +1452,15 @@ def test_merchant_schema_advertises_state_requirements() -> None:
     }
 
 
-@pytest.mark.parametrize(
-    "payload",
-    [
-        {"kind": "consent", "category": "unknown", "state": "granted"},
-        {
-            "kind": "consent",
-            "category": "mcp-data-sharing",
-            "state": "revoked",
-            "mode": "persistent",
-        },
-        {
-            "kind": "consent",
-            "category": "mcp-data-sharing",
-            "state": "granted",
-            "backend": " ",
-        },
-    ],
-)
-def test_consent_state_rejects_invalid_combinations(payload: dict[str, object]) -> None:
-    with pytest.raises(ValidationError):
-        ConsentStateRequest.model_validate(payload)
-
-
-def test_consent_state_keeps_omitted_grant_mode_unset() -> None:
-    request = ConsentStateRequest(
-        kind="consent",
-        category="mcp-data-sharing",
-        state="granted",
-    )
-    assert request.mode is None
-
-
-def test_consent_schema_advertises_state_requirements() -> None:
-    schema = ConsentStateRequest.model_json_schema()
-    granted = _conditional_then(schema, "state", "granted")
-    revoked = _conditional_then(schema, "state", "revoked")
-    assert granted == {}
-    assert _forbidden_fields(revoked) == {"mode"}
-
-
 def test_contract_enums_match_canonical_service_vocabularies() -> None:
-    consent_schema = ConsentStateRequest.model_json_schema()
     rule_schema = CategorizationRuleTarget.model_json_schema()
     matcher_ref = rule_schema["properties"]["matcher"]["anyOf"][0]["$ref"]
     matcher_schema = rule_schema["$defs"][matcher_ref.removeprefix("#/$defs/")]
 
-    assert set(consent_schema["properties"]["category"]["enum"]) == set(
-        FEATURE_CATEGORIES
-    )
     assert set(matcher_schema["properties"]["type"]["enum"]) == set(
         get_args(ServiceMatchType)
     )
     assert ServiceMatchType is CategorizationMatchType
-    assert FEATURE_CATEGORIES == frozenset(get_args(ConsentFeatureCategory))
 
 
 @pytest.mark.parametrize(

@@ -7,29 +7,17 @@ referenced — ``moneybin doctor`` reported zero SQLMesh invariants for as long
 as the audits existed, and three shipped audits never once executed against a
 real database.
 
-``make check test`` and ``make test-scenarios`` could not have caught this:
-standalone audits are non-blocking by SQLMesh's own design (a violation
-routes to ``console.log_warning``, never raises — see
-``sqlmesh/core/scheduler.py``'s ``audit_errors_to_warn`` handling), so no
-suite could go red from a failing one, and nothing in either suite invokes
-the doctor. The only test that can catch a dead audit is one that drives the
-real discovery path and asserts on what it finds — this is that test.
+Standalone audits never fail a transform, so only a test that drives real
+discovery and asserts on what it finds can catch a dead audit. The two
+assertions run against the shipped files:
 
-Two assertions matter, run against a real (non-mocked) ``sqlmesh_context``:
-
-1. Every audit file under ``src/moneybin/sqlmesh/audits/`` is discovered — its name
-   appears in ``DoctorService``'s report. An audit that loses its
-   ``standalone TRUE`` line disappears from ``ctx.standalone_audits``
-   *entirely*; it produces NO ``InvariantResult``, not a failing one. This
-   is the assertion that actually would have caught the original bug.
-2. Every discovered audit reports ``status == "pass"`` against data
-   engineered to satisfy the convention it checks — including a legitimate
-   $0.00 transaction, which ``fct_transactions_sign_convention`` must NOT
-   flag (see that audit file's header for why zero is a modeled state, not
-   a defect).
-
-Verified by temporarily removing ``standalone TRUE`` from one audit file and
-confirming assertion 1 goes red before restoring it.
+1. Every audit file under ``src/moneybin/sqlmesh/audits/`` appears in
+   ``DoctorService``'s report. A file without ``standalone TRUE`` now raises
+   (see ``test_audits/test_audit_runner.py``).
+2. Every audit reports ``status == "pass"`` against data engineered to satisfy
+   the convention it checks — including a legitimate $0.00 transaction, which
+   ``fct_transactions_sign_convention`` must NOT flag (see that audit file's
+   header for why zero is a modeled state, not a defect).
 """
 
 from __future__ import annotations
@@ -144,16 +132,12 @@ def test_standalone_audits_are_all_discovered_and_pass_on_clean_data(
     report = DoctorService(db).run_all(verbose=True)
     observed = {r.name: r for r in report.invariants}
 
-    # Assertion 1 — the actual regression guard. A non-standalone audit
-    # never reaches ctx.standalone_audits, so it never produces an
-    # InvariantResult at all; a missing name here IS the bug this test
-    # exists to catch (verified by removing `standalone TRUE` from a file
-    # and re-running — see module docstring).
+    # Assertion 1 — the actual regression guard: no audit file goes unreported.
     missing = expected_names - observed.keys()
     assert not missing, (
         f"{missing} declared in src/moneybin/sqlmesh/audits/ but absent from "
         f"DoctorService's "
-        "report — check each file has `standalone TRUE` in its AUDIT(...) header"
+        "report"
     )
 
     # Assertion 2 — every discovered audit is clean against data engineered

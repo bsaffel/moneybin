@@ -4,7 +4,7 @@
 group's *anchor* member, so it changes whenever the anchor changes: a
 more-stable source joining the group, or Plaid re-minting an id as a pending
 transaction posts. Both are exercised here through the production entry points
-(``MatchingService.set_status`` and ``MatchingService.run``), not by calling the
+(a review answer and ``MatchingService.run``), not by calling the
 forwarding helper directly — the defect in #406 was precisely that nothing
 production-side ever called it.
 
@@ -34,7 +34,6 @@ from moneybin.matching.aliasing import (
     resolve_curation_transaction_ids,
 )
 from moneybin.matching.persistence import get_match_decision
-from moneybin.metrics.registry import TRANSACTION_CURATION_FORWARDED_TOTAL
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
 from moneybin.repositories.transaction_categories_repo import TransactionCategoriesRepo
 from moneybin.repositories.transaction_notes_repo import TransactionNotesRepo
@@ -43,7 +42,7 @@ from moneybin.repositories.transaction_tags_repo import TransactionTagsRepo
 from moneybin.services.matching_service import MatchingService
 from moneybin.services.mutation_context import operation
 from moneybin.services.undo_service import UndoService
-from tests.moneybin.db_helpers import create_core_tables_raw
+from tests.moneybin.db_helpers import create_core_tables_raw, decide_match
 
 _MODEL_FILE = SQLMESH_ROOT / "models" / "prep" / "int_transactions__matched.sql"
 
@@ -239,11 +238,6 @@ def _aliases(db: Database) -> dict[str, str]:
     }
 
 
-def _forwarded_count() -> float:
-    """Read the committed curation-forwarding counter."""
-    return TRANSACTION_CURATION_FORWARDED_TOTAL._value.get()  # pyright: ignore[reportPrivateUsage]  # no public counter getter
-
-
 def _canonical_ids(db: Database) -> set[str]:
     return {
         str(row[0])
@@ -305,9 +299,7 @@ class TestMergeRekeyForwardsCuration:
             source_file="statement.qfx",
         )
         _seed_pending_dedup(matched_db, match_id="match0000001")
-        MatchingService(matched_db).set_status(
-            "match0000001", status="accepted", actor="cli"
-        )
+        decide_match(matched_db, "match0000001", "accepted", actor="cli")
 
         new_id = _canonical_id("ofx", "ofx_5678")
         assert _canonical_ids(matched_db) == {new_id}, "one canonical row survives"
@@ -340,9 +332,7 @@ class TestMergeRekeyForwardsCuration:
             source_file="export.csv",
         )
         _seed_pending_dedup(matched_db, match_id="match0000002")
-        MatchingService(matched_db).set_status(
-            "match0000002", status="accepted", actor="cli"
-        )
+        decide_match(matched_db, "match0000002", "accepted", actor="cli")
 
         assert _canonical_ids(matched_db) == {anchor_id}
         # The tabular member's own hash is superseded even though the anchor
@@ -384,9 +374,7 @@ class TestMergeRekeyForwardsCuration:
             side_a=("tabular", "csv_1234"),
             side_b=("manual", "manual_2345"),
         )
-        MatchingService(matched_db).set_status(
-            "match0000007", status="accepted", actor="cli"
-        )
+        decide_match(matched_db, "match0000007", "accepted", actor="cli")
         manual_id = _canonical_id("manual", "manual_2345")
         assert _canonical_ids(matched_db) == {manual_id}
         assert _aliases(matched_db) == {csv_id: manual_id}
@@ -404,9 +392,7 @@ class TestMergeRekeyForwardsCuration:
             side_a=("manual", "manual_2345"),
             side_b=("ofx", "ofx_5678"),
         )
-        MatchingService(matched_db).set_status(
-            "match0000008", status="accepted", actor="cli"
-        )
+        decide_match(matched_db, "match0000008", "accepted", actor="cli")
 
         ofx_id = _canonical_id("ofx", "ofx_5678")
         assert _canonical_ids(matched_db) == {ofx_id}
@@ -448,9 +434,7 @@ class TestMergeRekeyForwardsCuration:
 
         # One operation per surface call, the way handle_cli_errors binds it.
         with operation() as merge_op:
-            MatchingService(matched_db).set_status(
-                "match0000011", status="accepted", actor="cli"
-            )
+            decide_match(matched_db, "match0000011", "accepted", actor="cli")
         assert _aliases(matched_db), "the merge must have re-keyed something"
 
         UndoService(matched_db).undo(merge_op, actor="cli")
@@ -479,9 +463,7 @@ class TestMergeRekeyForwardsCuration:
             source_file="statement.qfx",
         )
         _seed_pending_dedup(matched_db, match_id="match0000003")
-        MatchingService(matched_db).set_status(
-            "match0000003", status="rejected", actor="cli"
-        )
+        decide_match(matched_db, "match0000003", "rejected", actor="cli")
 
         assert _aliases(matched_db) == {}
         assert len(_canonical_ids(matched_db)) == 2
@@ -527,7 +509,7 @@ class TestUndoingAMergeRestoresCuration:
         )
         _seed_pending_dedup(matched_db, match_id="match0000009")
         service = MatchingService(matched_db)
-        service.set_status("match0000009", status="accepted", actor="cli")
+        decide_match(matched_db, "match0000009", "accepted", actor="cli")
         new_id = _canonical_id("ofx", "ofx_5678")
         assert _curation_ids(matched_db) == dict.fromkeys(_CURATION_TABLES, [new_id])
 
@@ -566,7 +548,7 @@ class TestUndoingAMergeRestoresCuration:
         )
         _seed_pending_dedup(matched_db, match_id="match0000009")
         service = MatchingService(matched_db)
-        service.set_status("match0000009", status="accepted", actor="cli")
+        decide_match(matched_db, "match0000009", "accepted", actor="cli")
         new_id = _canonical_id("ofx", "ofx_5678")
         assert _categories(matched_db) == {new_id: ("Food & Drink", "user")}
 
@@ -608,7 +590,7 @@ class TestUndoingAMergeRestoresCuration:
 
         service = MatchingService(matched_db)
         _seed_pending_dedup(matched_db, match_id="match0000030")
-        service.set_status("match0000030", status="accepted", actor="cli")
+        decide_match(matched_db, "match0000030", "accepted", actor="cli")
         assert _categories(matched_db) == {new_id: ("Food & Drink", "user")}
 
         service.undo("match0000030", actor="cli")
@@ -648,7 +630,7 @@ class TestUndoingAMergeRestoresCuration:
 
         service = MatchingService(matched_db)
         _seed_pending_dedup(matched_db, match_id="match0000031")
-        service.set_status("match0000031", status="accepted", actor="cli")
+        decide_match(matched_db, "match0000031", "accepted", actor="cli")
         assert _categories(matched_db) == {new_id: ("Travel", "user")}
 
         service.undo("match0000031", actor="cli")
@@ -692,7 +674,7 @@ class TestUndoingAMergeRestoresCuration:
 
         service = MatchingService(matched_db)
         _seed_pending_dedup(matched_db, match_id="match0000032")
-        service.set_status("match0000032", status="accepted", actor="cli")
+        decide_match(matched_db, "match0000032", "accepted", actor="cli")
         assert _tags(matched_db) == {(new_id, "work")}
 
         service.undo("match0000032", actor="cli")
@@ -726,7 +708,7 @@ class TestUndoingAMergeRestoresCuration:
         )
         _seed_pending_dedup(matched_db, match_id="match0000033")
         service = MatchingService(matched_db)
-        service.set_status("match0000033", status="accepted", actor="cli")
+        decide_match(matched_db, "match0000033", "accepted", actor="cli")
         assert _curation_ids(matched_db) == dict.fromkeys(_CURATION_TABLES, [anchor_id])
 
         service.undo("match0000033", actor="cli")
@@ -780,14 +762,14 @@ class TestUndoingAMergeRestoresCuration:
             side_a=("ofx", "ofx_5678"),
             side_b=("manual", "manual_2345"),
         )
-        service.set_status("match0000034", status="accepted", actor="cli")
+        decide_match(matched_db, "match0000034", "accepted", actor="cli")
         _seed_pending_dedup(
             matched_db,
             match_id="match0000035",
             side_a=("manual", "manual_2345"),
             side_b=("tabular", "csv_1234"),
         )
-        service.set_status("match0000035", status="accepted", actor="cli")
+        decide_match(matched_db, "match0000035", "accepted", actor="cli")
 
         # One transaction, anchored on the OFX row; C's curation rode onto it.
         assert _canonical_ids(matched_db) == {ofx_id}
@@ -845,40 +827,6 @@ class TestPendingPostedRekeyForwardsCuration:
             "transaction_tags": [posted_id],
             "transaction_splits": [posted_id],
         }
-
-    @pytest.mark.unit
-    def test_the_forwarded_counter_counts_curation_rows_not_audit_events(
-        self, matched_db: Database
-    ) -> None:
-        """``_curate`` writes four rows, so one re-key forwards exactly four.
-
-        A repoint emits an event per row *identity* it changes, and a
-        primary-key move changes two — the counter answers "how much of the
-        user's curation rode along", so it must not follow the event count.
-        """
-        _insert_source_row(
-            matched_db,
-            source_transaction_id="plaid_pend_1234",
-            source_type="plaid",
-            source_file="plaid_sync",
-        )
-        _curate(matched_db, _canonical_id("plaid", "plaid_pend_1234"))
-        matched_db.execute(
-            "DELETE FROM prep.int_transactions__unioned "
-            "WHERE source_transaction_id = 'plaid_pend_1234'"
-        )
-        _insert_source_row(
-            matched_db,
-            source_transaction_id="plaid_post_5678",
-            source_type="plaid",
-            source_file="plaid_sync",
-            pending_transaction_id="plaid_pend_1234",
-        )
-        before = _forwarded_count()
-
-        MatchingService(matched_db).run(actor="system")
-
-        assert _forwarded_count() - before == 4.0
 
     @pytest.mark.unit
     def test_a_still_live_pending_row_is_not_aliased_away(
@@ -941,9 +889,7 @@ class TestForwardingIsIdempotentAndConflictSafe:
             source_file="statement.qfx",
         )
         _seed_pending_dedup(matched_db, match_id="match0000004")
-        MatchingService(matched_db).set_status(
-            "match0000004", status="accepted", actor="cli"
-        )
+        decide_match(matched_db, "match0000004", "accepted", actor="cli")
         first = _aliases(matched_db)
 
         MatchingService(matched_db).run(actor="system")
@@ -987,9 +933,7 @@ class TestForwardingIsIdempotentAndConflictSafe:
         )
 
         _seed_pending_dedup(matched_db, match_id="match0000005")
-        MatchingService(matched_db).set_status(
-            "match0000005", status="accepted", actor="cli"
-        )
+        decide_match(matched_db, "match0000005", "accepted", actor="cli")
 
         rows: list[Any] = matched_db.execute(
             "SELECT transaction_id, category, categorized_by "
@@ -1034,9 +978,7 @@ class TestForwardingIsIdempotentAndConflictSafe:
         )
 
         _seed_pending_dedup(matched_db, match_id="match0000010")
-        MatchingService(matched_db).set_status(
-            "match0000010", status="accepted", actor="cli"
-        )
+        decide_match(matched_db, "match0000010", "accepted", actor="cli")
 
         rows: list[Any] = matched_db.execute(
             "SELECT transaction_id, category, categorized_by "
@@ -1086,9 +1028,7 @@ class TestForwardingIsIdempotentAndConflictSafe:
         )
 
         _seed_pending_dedup(matched_db, match_id="match0000011")
-        MatchingService(matched_db).set_status(
-            "match0000011", status="accepted", actor="cli"
-        )
+        decide_match(matched_db, "match0000011", "accepted", actor="cli")
 
         rows: list[Any] = matched_db.execute(
             "SELECT transaction_id, category, categorized_by "
@@ -1123,9 +1063,7 @@ class TestForwardingIsIdempotentAndConflictSafe:
         )
 
         _seed_pending_dedup(matched_db, match_id="match0000006")
-        MatchingService(matched_db).set_status(
-            "match0000006", status="accepted", actor="cli"
-        )
+        decide_match(matched_db, "match0000006", "accepted", actor="cli")
 
         assert _curation_ids(matched_db)["transaction_tags"] == [new_id]
 
@@ -1149,7 +1087,7 @@ def _merge_the_csv_row_onto_an_ofx_anchor(db: Database, *, match_id: str) -> str
         source_file="statement.qfx",
     )
     _seed_pending_dedup(db, match_id=match_id)
-    MatchingService(db).set_status(match_id, status="accepted", actor="cli")
+    decide_match(db, match_id, "accepted", actor="cli")
     return _canonical_id("ofx", "ofx_5678")
 
 
@@ -1496,7 +1434,7 @@ def test_alias_forwarded_undo_uses_temporal_decoder(matched_db: Database) -> Non
     )
     _seed_pending_dedup(matched_db, match_id="match0000009")
     service = MatchingService(matched_db)
-    service.set_status("match0000009", status="accepted", actor="cli")
+    decide_match(matched_db, "match0000009", "accepted", actor="cli")
     legacy_note_policy(matched_db)
     moves = matched_db.execute(
         "SELECT audit_id, before_value, after_value FROM app.audit_log "

@@ -70,7 +70,7 @@ One definition, different execution contexts. From the perspective of a user, ag
 Location: `src/moneybin/sqlmesh/audits/*.sql`
 
 A check on a `core.*` relation is written once, as audit SQL, and every
-surface reads that one definition. `src/moneybin/audits/runner.py` renders and
+surface reads that one definition. `src/moneybin/audits/runner.py` reads and
 executes them; `DoctorService` folds the outcomes into `moneybin system
 doctor`, and scenario YAML asserts on them through `assert_transform_audit`.
 Nothing else re-expresses a check in Python.

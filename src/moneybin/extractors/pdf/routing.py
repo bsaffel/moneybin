@@ -53,6 +53,7 @@ from moneybin.extractors.pdf.auto_derive import (
     credit_card_markers,
     derivation_failure_reason,
     derive_recipe,
+    locate_underivable_rows,
     recipe_polarity_fits,
 )
 from moneybin.extractors.pdf.column_names import (
@@ -75,23 +76,19 @@ from moneybin.extractors.pdf.fingerprint import compute_fingerprint, match_forma
 from moneybin.extractors.pdf.ir import PdfDocument
 from moneybin.extractors.pdf.metadata import (
     DEFAULT_ANCHORS,
+    SignConvention,
     StatementMetadata,
     capture_metadata,
 )
 from moneybin.extractors.pdf.recipe import (
     FieldExtraction,
     Recipe,
-    YearlessDateError,
+    UnplacedRow,
+    describe_unplaced,
     execute_recipe,
     group_anchors,
 )
 from moneybin.extractors.pdf.reconciliation import reconcile
-from moneybin.metrics.registry import (
-    PDF_EXTRACTION_CONFIDENCE,
-    PDF_RECIPE_HIT_TOTAL,
-    PDF_REPLAY_GUARD_FAILURE_TOTAL,
-    PDF_SELF_HEAL_TOTAL,
-)
 from moneybin.repositories.pdf_formats_repo import PdfFormat, PdfFormatsRepo
 
 logger = logging.getLogger(__name__)
@@ -125,13 +122,25 @@ _HISTORICAL_DEFAULT_ACCOUNT_ID_ANCHORS = [
     r"Account\s+Number[:\s]+([\dXx*]{3,}(?:[ -][\dXx*]{3,})*)(?![-\w*])",
     *DEFAULT_ANCHORS["account_id"][1:],
 ]
+# Its first pattern took any line ending in a date as the period end.
+_HISTORICAL_DEFAULT_PERIOD_END_ANCHORS = [
+    r"(?:through|to|–|-)\s+(\d{2}/\d{2}/\d{4})\s*$",
+    DEFAULT_ANCHORS["period_end"][3],  # "To:"
+    DEFAULT_ANCHORS["period_end"][1],  # "Opening/Closing Date"
+]
 
 
 def _replay_metadata_anchors(
     recipe: Recipe, recipe_origin: str | None
 ) -> dict[str, list[str]] | None:
-    """Add new defaults only to recipes frozen from the prior default set."""
+    """Upgrade anchors only on recipes frozen from a prior default set."""
     grouped = group_anchors(recipe.metadata_anchors)
+    if (
+        recipe_origin == "detected"
+        and grouped
+        and grouped.get("period_end") == _HISTORICAL_DEFAULT_PERIOD_END_ANCHORS
+    ):
+        grouped["period_end"] = list(DEFAULT_ANCHORS["period_end"])
     if (
         recipe_origin != "detected"
         or not grouped
@@ -174,7 +183,7 @@ _Reason = Literal[
 # auto-derive outcome via the appropriate reason above.
 
 # Where the recipe the pipeline executes came from. Drives metadata-anchor use
-# and replay-metric/reason semantics in _run_recipe_pipeline (see its docstring).
+# and replay-reason semantics in _run_recipe_pipeline (see its docstring).
 RecipeSource = Literal["replay", "auto_derive", "bridge"]
 
 
@@ -218,6 +227,28 @@ class RouteDecision:
     # Set only when rederived is True. The service cannot infer it: by the time
     # it persists, both triggers look identical on the decision.
     rederived_reason: str | None = None
+    # Transaction rows the recipe could not place, and how many it read in all.
+    # A decision with any never loads.
+    unplaced: tuple[UnplacedRow, ...] = ()
+    rows_read: int = 0
+    # The (page, line) of each row on a decision that loads.
+    placed_at: tuple[tuple[int, int], ...] = ()
+    # The anchors ``metadata`` was captured with, to re-read it under another
+    # sign convention. None means the default anchors.
+    metadata_anchors: dict[str, list[str]] | None = None
+
+    @property
+    def unplaced_summary(self) -> str | None:
+        """Which rows were not placed and why, with no text from the file."""
+        if not self.unplaced:
+            return None
+        return describe_unplaced(self.unplaced, self.rows_read)
+
+    @property
+    def reason_detail(self) -> str:
+        """The reason code, then ``: `` and the unplaced rows when there are any."""
+        summary = self.unplaced_summary
+        return self.reason if summary is None else f"{self.reason}: {summary}"
 
 
 def pdf_account_type(decision: RouteDecision) -> str | None:
@@ -350,6 +381,27 @@ def amount_shape_matches_sign_convention(
     return any(
         f.cast in ("decimal", "int") and _canonical_key(f) in ("debit", "credit")
         for f in fields
+    )
+
+
+def metadata_under_sign(
+    decision: RouteDecision, doc: PdfDocument, sign_convention: SignConvention
+) -> StatementMetadata:
+    """Re-read the balances of a loading statement under an overriding sign.
+
+    CR and DR swap meaning with the convention. Balances that then stop adding
+    up with the rows have no knowable sign, so both come back None.
+    """
+    reread = capture_metadata(
+        "\n".join(doc.text_lines),
+        anchors=decision.metadata_anchors,
+        sign_convention=sign_convention,
+    )
+    known = reconcile(decision.rows, reread, sign_convention).passed
+    return replace(
+        decision.metadata,
+        opening_balance=reread.opening_balance if known else None,
+        closing_balance=reread.closing_balance if known else None,
     )
 
 
@@ -542,6 +594,12 @@ def route_pdf_import(doc: PdfDocument, db: Database) -> RouteDecision:
             # so the three outcomes stay apart — not a statement, a locale the
             # executor can't replay (the bridge provably can't help), or a
             # statement the deterministic rung couldn't crack (bridge).
+            reason = derivation_failure_reason(doc)
+            unplaced, rows_read = (
+                locate_underivable_rows(doc, _EMPTY_METADATA)
+                if reason == "transaction_table_underivable"
+                else ((), 0)
+            )
             return RouteDecision(
                 outcome="seed",
                 recipe=None,
@@ -554,7 +612,9 @@ def route_pdf_import(doc: PdfDocument, db: Database) -> RouteDecision:
                     closing_balance=None,
                 ),
                 confidence=0.0,
-                reason=derivation_failure_reason(doc),
+                reason=reason,
+                unplaced=unplaced,
+                rows_read=rows_read,
                 # matched_format_name stays None: early return before saved_format lookup
                 fp=fp,
                 card_markers=credit_card_markers(doc),
@@ -567,6 +627,7 @@ def route_pdf_import(doc: PdfDocument, db: Database) -> RouteDecision:
         recipe,
         document_text,
         fp,
+        line_positions=doc.line_positions,
         recipe_source="replay" if is_replay else "auto_derive",
         recipe_origin=saved_format.source if saved_format is not None else None,
         matched_format_name=matched_name,
@@ -608,6 +669,14 @@ _RECONCILIATION_FAILED = _SelfHealTrigger(
     ),
 )
 
+_ROWS_UNPLACED = _SelfHealTrigger(
+    log_phrase="could not place every row",
+    audit_reason=(
+        "saved recipe could not place every row; re-derived from the "
+        "statement and proven against it"
+    ),
+)
+
 _DIGITLESS_ACCOUNT_ID = _SelfHealTrigger(
     log_phrase="captured an account id with no digits",
     audit_reason=(
@@ -620,10 +689,12 @@ _DIGITLESS_ACCOUNT_ID = _SelfHealTrigger(
 def _self_heal_trigger(decision: RouteDecision) -> _SelfHealTrigger | None:
     """Why this replay should be re-derived; None to leave it be.
 
-    Both triggers share one cause — a saved recipe is a frozen snapshot of the
+    The triggers share one cause — a saved recipe is a frozen snapshot of the
     derivation logic, so a fix to auto_derive can never reach it — and so share
     one repair. They differ only in how the staleness shows up.
     """
+    if decision.unplaced:
+        return _ROWS_UNPLACED
     if decision.reason == "replay_reconciliation_failed":
         return _RECONCILIATION_FAILED
     if _captured_a_digitless_account_id(decision):
@@ -734,7 +805,6 @@ def _attempt_self_heal(
             f"source is {saved_format.source!r}, not 'detected' — declining to "
             f"overwrite a human-authored recipe; {declined}"
         )
-        PDF_SELF_HEAL_TOTAL.labels(outcome="refused_not_detected").inc()
         return None
 
     fresh = derive_recipe(doc, _EMPTY_METADATA)
@@ -744,7 +814,6 @@ def _attempt_self_heal(
             f"document could not be re-derived ({derivation_failure_reason(doc)})"
             f" — {declined}"
         )
-        PDF_SELF_HEAL_TOTAL.labels(outcome="underivable").inc()
         return None
 
     sign_changed = (
@@ -762,14 +831,14 @@ def _attempt_self_heal(
         fresh.sign_ratified = saved_recipe.sign_ratified
 
     # recipe_source="auto_derive": the recipe is freshly derived, so it carries no
-    # metadata_anchors of its own and must fall back to DEFAULT_ANCHORS — and the
-    # replay-guard metrics already fired for the failed attempt above.
+    # metadata_anchors of its own and must fall back to DEFAULT_ANCHORS.
     # matched_format_name is kept so the repair updates the EXISTING format row
     # instead of colliding with it via save_new (which raises on a duplicate name).
     retry = _run_recipe_pipeline(
         fresh,
         document_text,
         fp,
+        line_positions=doc.line_positions,
         recipe_source="auto_derive",
         recipe_origin=None,
         matched_format_name=saved_format.name,
@@ -778,10 +847,17 @@ def _attempt_self_heal(
     if retry.outcome != "transactions":
         logger.info(
             f"Saved format {saved_format.name!r} {trigger.log_phrase} and the "
-            f"re-derived recipe did not reconcile either (reason={retry.reason})"
+            f"re-derived recipe did not pass either (reason={retry.reason})"
             f" — {declined}"
         )
-        PDF_SELF_HEAL_TOTAL.labels(outcome="still_unreconciled").inc()
+        return None
+
+    # A retry can reconcile with no gap of its own by ending the table above the row.
+    if not {(r.page, r.line) for r in replayed.unplaced} <= set(retry.placed_at):
+        logger.info(
+            f"Saved format {saved_format.name!r} {trigger.log_phrase} and the "
+            f"re-derived recipe left out the same rows — {declined}"
+        )
         return None
 
     if trigger is _DIGITLESS_ACCOUNT_ID and not _has_digits(retry.metadata.account_id):
@@ -797,7 +873,6 @@ def _attempt_self_heal(
             f"re-derived recipe reads the same digit-free id — this statement "
             f"discloses no account digits; leaving the saved recipe alone"
         )
-        PDF_SELF_HEAL_TOTAL.labels(outcome="no_identity_gain").inc()
         return None
 
     if sign_changed:
@@ -813,7 +888,6 @@ def _attempt_self_heal(
             f"but the sign convention changed ({saved_recipe.sign_convention} → "
             f"{fresh.sign_convention}) — holding for human ratification"
         )
-        PDF_SELF_HEAL_TOTAL.labels(outcome="repaired_pending_sign").inc()
         return replace(
             retry,
             rederived=True,
@@ -825,7 +899,6 @@ def _attempt_self_heal(
         f"Saved format {saved_format.name!r} {trigger.log_phrase} but a "
         f"re-derived recipe reconciles — repairing the saved recipe in place"
     )
-    PDF_SELF_HEAL_TOTAL.labels(outcome="repaired").inc()
     return replace(retry, rederived=True, rederived_reason=trigger.audit_reason)
 
 
@@ -840,9 +913,8 @@ def route_forced_recipe(doc: PdfDocument, recipe: Recipe) -> RouteDecision:
     the recipe is given, not selected.
 
     ``matched_format_name`` stays None: a bridge apply is first contact, so the
-    service persists the recipe via ``save_new``. The replay metrics never
-    fire (this is not a replay of a *saved* recipe); a reconciliation failure
-    reports ``reconciliation_failed`` (an invalid proposal), not
+    service persists the recipe via ``save_new``. This is not a replay of a
+    *saved* recipe, so a reconciliation failure reports ``reconciliation_failed`` (an invalid proposal), not
     ``replay_reconciliation_failed`` (a drifted saved recipe).
     """
     document_text = "\n".join(doc.text_lines)
@@ -851,6 +923,7 @@ def route_forced_recipe(doc: PdfDocument, recipe: Recipe) -> RouteDecision:
         recipe,
         document_text,
         fp,
+        line_positions=doc.line_positions,
         recipe_source="bridge",
         recipe_origin="bridge",
         matched_format_name=None,
@@ -863,6 +936,7 @@ def _run_recipe_pipeline(
     document_text: str,
     fp: dict[str, Any],
     *,
+    line_positions: list[tuple[int, int]],
     recipe_source: RecipeSource,
     recipe_origin: str | None,
     matched_format_name: str | None,
@@ -883,9 +957,8 @@ def _run_recipe_pipeline(
     - **metadata anchors** — ``replay`` and ``bridge`` recipes carry their own
       ``metadata_anchors`` (non-default balance/account labels); ``auto_derive``
       has none and falls back to ``DEFAULT_ANCHORS``.
-    - **replay metrics + reason** — only a true ``replay`` of a *saved* recipe
-      trips the replay guard (``PDF_REPLAY_GUARD_FAILURE_TOTAL``,
-      ``replay_reconciliation_failed``). A ``bridge`` proposal that doesn't tie
+    - **replay reason** — only a true ``replay`` of a *saved* recipe
+      reports ``replay_reconciliation_failed``. A ``bridge`` proposal that doesn't tie
       out is just an invalid proposal (``reconciliation_failed``), not a drift
       signal.
 
@@ -893,6 +966,7 @@ def _run_recipe_pipeline(
         recipe: Recipe to execute (from replay, auto-derive, or bridge).
         document_text: The document's text lines joined by newlines.
         fp: Layout fingerprint, threaded onto every returned decision.
+        line_positions: (page, line) of each document line, for unplaced rows.
         recipe_source: Where the recipe came from — see behaviors above.
         recipe_origin: Saved format provenance; only ``detected`` recipes gain
             defaults introduced after they were persisted.
@@ -907,7 +981,7 @@ def _run_recipe_pipeline(
     # 2. Execute recipe → rows
     # ------------------------------------------------------------------
     try:
-        extracted = execute_recipe(recipe, document_text)
+        extracted = execute_recipe(recipe, document_text, line_positions)
     except NotImplementedError:
         # Recipe declares a number_format the executor can't handle yet
         # (e.g. european, swiss_french). Report it as its own reason: no recipe
@@ -933,27 +1007,16 @@ def _run_recipe_pipeline(
             fp=fp,
             card_markers=card_markers,
         )
-    except YearlessDateError:
-        # A year-less row couldn't be placed in time (no capturable period, or a
-        # date beyond posting drift). Fail the WHOLE extraction rather than let the
-        # executor silently drop the row. Both reasons are bridge-eligible so an
-        # agent can supply the period anchors the deterministic path lacked; on a
-        # saved-recipe replay use the replay reason + guard flag + the same
-        # replay-failure telemetry the reconciliation path emits, so a saved format
-        # whose year-less rows stop resolving is counted rather than silently
-        # escaping the guard metric. (First-contact uses transaction_table_underivable
-        # — a recipe existed but a row wouldn't cast; it is bridge-eligible either
-        # way, so the label difference from reconciliation_failed is cosmetic.)
-        if is_saved_replay:
-            PDF_RECIPE_HIT_TOTAL.labels(outcome="replay_failed").inc()
-            PDF_REPLAY_GUARD_FAILURE_TOTAL.inc()
-        logger.warning(
-            "execute_recipe: year-less date row unresolvable — routing to bridge"
-        )
+    rows = _canonicalize_rows(recipe, extracted.rows)
+
+    if extracted.unplaced:
+        # Stop before reconciling: a missing row whose amount nets to zero would
+        # still pass. Both reasons are bridge-eligible, so an agent can propose a
+        # layout that fits; a replay also counts as a guard failure.
         return RouteDecision(
             outcome="seed",
             recipe=recipe,
-            rows=[],
+            rows=rows,
             metadata=StatementMetadata(
                 account_id=None,
                 period_start=None,
@@ -971,8 +1034,9 @@ def _run_recipe_pipeline(
             matched_format_name=matched_format_name,
             fp=fp,
             card_markers=card_markers,
+            unplaced=extracted.unplaced,
+            rows_read=extracted.rows_read,
         )
-    rows = _canonicalize_rows(recipe, extracted.rows)
 
     if not rows:
         return RouteDecision(
@@ -997,9 +1061,6 @@ def _run_recipe_pipeline(
     # 3. Confidence score
     # ------------------------------------------------------------------
     conf = _compute_confidence(recipe, rows)
-    # Observe every routing call — histogram reveals confidence distribution
-    # across all PDFs and helps tune the is_high_confidence threshold.
-    PDF_EXTRACTION_CONFIDENCE.observe(conf)
     if not is_high_confidence(conf):
         return RouteDecision(
             outcome="seed",
@@ -1033,7 +1094,9 @@ def _run_recipe_pipeline(
     anchors_dict: dict[str, list[str]] | None = None
     if use_recipe_anchors:
         anchors_dict = _replay_metadata_anchors(recipe, recipe_origin)
-    metadata = capture_metadata(document_text, anchors=anchors_dict)
+    metadata = capture_metadata(
+        document_text, anchors=anchors_dict, sign_convention=recipe.sign_convention
+    )
     if recipe_source == "bridge" or recipe_origin == "bridge":
         metadata = replace(metadata, account_id_complete=False)
 
@@ -1060,8 +1123,6 @@ def _run_recipe_pipeline(
     recon = reconcile(rows, metadata, recipe.sign_convention)
 
     if recon.passed:
-        if is_saved_replay:
-            PDF_RECIPE_HIT_TOTAL.labels(outcome="replay_success").inc()
         return RouteDecision(
             outcome="transactions",
             recipe=recipe,
@@ -1072,12 +1133,12 @@ def _run_recipe_pipeline(
             matched_format_name=matched_format_name,
             fp=fp,
             card_markers=card_markers,
+            placed_at=extracted.placed_at,
+            metadata_anchors=anchors_dict,
         )
 
     # Reconciliation failed.
     if is_saved_replay:
-        PDF_RECIPE_HIT_TOTAL.labels(outcome="replay_failed").inc()
-        PDF_REPLAY_GUARD_FAILURE_TOTAL.inc()
         # Balance values intentionally omitted — `.claude/rules/security.md`
         # forbids logging financial values; the reason code suffices.
         _format_name = matched_format_name or "unknown"

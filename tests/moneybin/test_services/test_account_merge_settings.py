@@ -18,7 +18,7 @@ from pytest_mock import MockerFixture
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
-from moneybin.mcp.tools import accounts as mcp_accounts
+from moneybin.mcp.tools import reviews as mcp_reviews
 from moneybin.orchestration.refresh import RefreshResult
 from moneybin.protocol.write_contracts import (
     AccountLinkDecisionRequest,
@@ -434,33 +434,34 @@ def test_the_prompt_is_silent_when_no_settings_are_in_play(
     assert "settings" not in message
 
 
+def _accept_request() -> list[IdentityDecisionRequest]:
+    return [
+        AccountLinkDecisionRequest(
+            kind="account_link",
+            decision_id=_DECISION,
+            decision="accept",
+            target_id=_SURVIVOR,
+        )
+    ]
+
+
 def test_the_mcp_grant_binds_the_planned_settings_moves(
     svc: AccountLinksService, db: Database
 ) -> None:
+    requests = _accept_request()
+    reviews = ReviewDecisionsService(db, actor="mcp")
     _put(db, _ABSORBED, official_name="Vacation Fund")
-    before = svc.accept_impact(_DECISION, target_account_id=_SURVIVOR)
-    binding_before = mcp_accounts._account_link_binding(  # pyright: ignore[reportPrivateUsage]  # test exercises confirmation seam
-        decision_id=_DECISION,
-        target_account_id=_SURVIVOR,
-        keep_name="survivor",
-        impact=before,
-    )
+    before = reviews.plan_identity(requests)
 
     _put(db, _ABSORBED, official_name="Vacation Fund", credit_limit=Decimal("500"))
-    after = svc.accept_impact(_DECISION, target_account_id=_SURVIVOR)
-    binding_after = mcp_accounts._account_link_binding(  # pyright: ignore[reportPrivateUsage]  # test exercises confirmation seam
-        decision_id=_DECISION,
-        target_account_id=_SURVIVOR,
-        keep_name="survivor",
-        impact=after,
-    )
+    after = reviews.plan_identity(requests)
 
-    assert binding_before.arguments["settings_moved"] == ["official_name"]
-    assert binding_after.arguments["settings_moved"] == [
-        "credit_limit",
-        "official_name",
-    ]
-    assert binding_before != binding_after
+    assert before.items[0].settings_moved == ("official_name",)
+    assert after.items[0].settings_moved == ("credit_limit", "official_name")
+    assert (
+        mcp_reviews._identity_binding(requests, before).canonical_bytes()  # pyright: ignore[reportPrivateUsage]  # test exercises confirmation seam
+        != mcp_reviews._identity_binding(requests, after).canonical_bytes()  # pyright: ignore[reportPrivateUsage]  # test exercises confirmation seam
+    )
 
 
 def test_the_plan_is_deterministic_and_ignores_blank_text() -> None:
@@ -665,77 +666,20 @@ def test_the_revision_moves_when_a_moved_value_changes_but_the_names_do_not(
     assert dict(after.settings_revision)[_SURVIVOR] is None
 
 
-def test_the_mcp_grant_refuses_a_moved_value_edited_after_approval(
-    svc: AccountLinksService, db: Database
-) -> None:
-    from moneybin.mcp.confirmation import ConfirmationBroker
-
-    _edit_absorbed_limit_after_preview(db)
-    previewed = svc.accept_impact(_DECISION, target_account_id=_SURVIVOR)
-    broker = ConfirmationBroker(ttl_seconds=60)
-    now = datetime.now()
-    token = broker.issue(
-        mcp_accounts._account_link_binding(  # pyright: ignore[reportPrivateUsage]  # test exercises confirmation seam
-            decision_id=_DECISION,
-            target_account_id=_SURVIVOR,
-            keep_name="survivor",
-            impact=previewed,
-        ),
-        now=now,
-    )
-    grant = broker.consume(token, now=now)
-    _edit_absorbed_limit_during_confirmation(db)
-
-    def verify(impact: Any) -> None:
-        grant.verify(
-            mcp_accounts._account_link_binding(  # pyright: ignore[reportPrivateUsage]  # test exercises confirmation seam
-                decision_id=_DECISION,
-                target_account_id=_SURVIVOR,
-                keep_name="survivor",
-                impact=impact,
-            )
-        )
-
-    with pytest.raises(UserError) as excinfo:
-        svc.set(
-            _DECISION,
-            target_account_id=_SURVIVOR,
-            decided_by="user",
-            verify_accept=verify,
-        )
-
-    assert excinfo.value.code == error_codes.MUTATION_CONFIRMATION_MISMATCH
-    assert _row(db, _SURVIVOR) is None
-    assert _decision_status(db, _DECISION) == "pending"
-
-
+@pytest.mark.usefixtures("svc")
 def test_the_cli_drift_check_refuses_a_moved_value_edited_after_approval(
-    svc: AccountLinksService, db: Database
+    db: Database,
 ) -> None:
-    from moneybin.cli.commands.accounts import links as cli_links
+    from moneybin.cli.commands import review_answers
 
     _edit_absorbed_limit_after_preview(db)
-    previewed = svc.accept_impact(_DECISION, target_account_id=_SURVIVOR)
-    plan = cli_links._plan_merge(db, _DECISION, _SURVIVOR)  # pyright: ignore[reportPrivateUsage]  # test exercises the drift seam
-    approved = cli_links._ApprovedMerge(  # pyright: ignore[reportPrivateUsage]  # test exercises the drift seam
-        sentence=plan.blast_radius,
-        links=previewed.link_ids,
-        decisions=previewed.decision_ids,
-        lot_selections_before=previewed.lot_selections_before,
-        lot_selections_after=previewed.lot_selections_after,
-        manual_identity=previewed.manual_identity,
-        settings_moved=previewed.settings_moved,
-        settings_kept=previewed.settings_kept,
-        settings_revision=previewed.settings_revision,
-    )
+    answer = review_answers.Answer("accept", into=_SURVIVOR)
+    approved, _ = review_answers.preview_account_merge(db, _DECISION, answer)
     _edit_absorbed_limit_during_confirmation(db)
 
     with pytest.raises(UserError) as excinfo:
-        svc.set(
-            _DECISION,
-            target_account_id=_SURVIVOR,
-            decided_by="user",
-            verify_accept=cli_links.merge_drift_check(db, _DECISION, approved),  # pyright: ignore[reportPrivateUsage]  # test exercises the drift seam
+        review_answers.save_answer(
+            db, "account-links", [_DECISION], answer, approved=approved
         )
 
     assert excinfo.value.code == error_codes.MUTATION_CONFIRMATION_MISMATCH
@@ -746,17 +690,8 @@ def test_the_cli_drift_check_refuses_a_moved_value_edited_after_approval(
 def test_the_identity_batch_binding_refuses_a_moved_value_edited_after_approval(
     svc: AccountLinksService, db: Database
 ) -> None:
-    from moneybin.mcp.tools import reviews as mcp_reviews
-
     _edit_absorbed_limit_after_preview(db)
-    requests: list[IdentityDecisionRequest] = [
-        AccountLinkDecisionRequest(
-            kind="account_link",
-            decision_id=_DECISION,
-            decision="accept",
-            target_id=_SURVIVOR,
-        )
-    ]
+    requests = _accept_request()
     reviews = ReviewDecisionsService(db, actor="mcp")
     approved = mcp_reviews._identity_binding(  # pyright: ignore[reportPrivateUsage]  # test exercises confirmation seam
         requests, reviews.plan_identity(requests)

@@ -36,7 +36,8 @@ MCP Tools / CLI  →  Privacy Middleware  →  Service Layer  →  DuckDB
    confirmation elicitation — declares it with `discloses=Tier.X`, which is
    folded in as a floor (it raises the derived tier, never lowers it). Without
    it, a prompt rendering transaction dates through a tool whose response holds
-   only record ids audits as `low`. Critical-field masking is wired. Consent is
+   only record ids audits as `low`. `mcp_tool` masks critical fields in every
+   typed payload; a tool body never does. Consent is
    enforced for AI apps connected over a network (spec `remote-consent-gate.md`)
    and for PDF content released to an AI host (spec
    `pdf-disclosure-consent.md`). `mcp_tool` applies the first to every tool; a

@@ -25,6 +25,7 @@ _SAMPLE_OFX = Path(__file__).parents[2] / "fixtures" / "sample_statement.qfx"
 
 _FOLDERS = {
     "imported": "processed",
+    "already_imported": "processed",
     "kept_as_tables": "processed",
     "needs_decision": "pending",
     "needs_help": "failed",
@@ -114,7 +115,7 @@ def test_mixed_drain_entries_match_folder_and_import_log(
     assert got["checking.pdf"] == ("imported", None)
     assert got["holdings.pdf"] == ("kept_as_tables", None)
     assert got["statement-a.qfx"] == ("imported", None)
-    assert got["statement-b.qfx"] == ("needs_help", "duplicate_file")
+    assert got["statement-b.qfx"] == ("already_imported", None)
     assert got["balances-only.ofx"] == (
         "needs_help",
         "no_transactions_balances_loaded",
@@ -159,7 +160,7 @@ def test_balances_only_ofx_is_failed_names_what_loaded_and_refreshes(
 
 
 @pytest.mark.integration
-def test_a_pdf_statement_dropped_again_is_reported_as_a_duplicate(
+def test_a_pdf_statement_dropped_again_is_a_success(
     db: Database, tmp_path: Path
 ) -> None:
     svc = InboxService(db=db, settings=make_inbox_settings(tmp_path))
@@ -169,8 +170,9 @@ def test_a_pdf_statement_dropped_again_is_reported_as_a_duplicate(
     svc.sync(year_month="2026-05", refresh=False)
     shutil.copy(source, svc.inbox_dir / "checking.pdf")
 
-    [entry] = svc.sync(year_month="2026-05", refresh=False).failed
+    result = svc.sync(year_month="2026-05", refresh=False)
 
-    assert entry["error_code"] == "duplicate_file"
-    assert entry["outcome"] == "needs_help"
-    assert "already imported" in str(entry["message"])
+    assert result.failed == []
+    [entry] = result.processed
+    assert entry["outcome"] == "already_imported"
+    assert entry["row_count"] == 0

@@ -20,6 +20,7 @@ from moneybin import error_codes
 from moneybin.database import Database, get_database
 from moneybin.errors import UserError
 from moneybin.privacy.sql_query import ALLOWED_QUERY_SCHEMAS
+from moneybin.sql.seed_view import seed_view_name
 from moneybin.tables import GSHEET_CONNECTIONS, IMPORT_LOG, INTERFACE_TABLES
 from moneybin.temporal import format_utc
 
@@ -343,9 +344,9 @@ EXAMPLES: dict[str, list[Example]] = {
     ],
     "app.account_settings": [
         Example(
-            question="User-customized account settings (display names, subtypes, etc.)",
+            question="User-customized account settings (official names, subtypes, etc.)",
             sql="""
-                SELECT account_id, display_name, account_subtype, holder_category,
+                SELECT account_id, official_name, account_subtype, holder_category,
                        archived, include_in_net_worth
                 FROM app.account_settings
                 ORDER BY account_id
@@ -756,6 +757,19 @@ EXAMPLES: dict[str, list[Example]] = {
             """,
         ),
     ],
+    "core.dim_holdings_broker_positions": [
+        Example(
+            question="Which positions does the broker report with unvested shares, "
+            "and how many are vested?",
+            sql="""
+                SELECT account_id, security_id, provider_reported_quantity,
+                       vested_quantity
+                FROM core.dim_holdings_broker_positions
+                WHERE vested_quantity < provider_reported_quantity
+                ORDER BY account_id, security_id
+            """,
+        ),
+    ],
     "core.fct_security_prices": [
         Example(
             question="Price history for one security, most recent first "
@@ -784,7 +798,7 @@ EXAMPLES: dict[str, list[Example]] = {
 _BEYOND_NOTE = (
     "The tables above are the curated query surface. sql_query also reads raw "
     "ingest (raw) and staging (prep) — use them only when the curated tables "
-    "cannot answer the question, and note they carry 79 column declarations "
+    "cannot answer the question, and note they carry 70 column declarations "
     "with every other value returned as stored, and that raw.pdf_* rows need "
     "the person's remembered PDF consent. Provenance (meta) and seed data "
     "(seeds) are not readable through this surface."
@@ -821,13 +835,8 @@ def _read_snapshot() -> Generator[Database]:
     listed as uncurated while its curated entry is already there.
     """
     with get_database(read_only=True) as db:
-        db.begin()
-        try:
+        with db.transaction():
             yield db
-            db.commit()
-        except BaseException:
-            db.rollback()
-            raise
 
 
 def build_schema_doc(
@@ -1113,7 +1122,7 @@ def _pdf_seed_views(db: Database) -> list[dict[str, Any]]:
 
     entries: list[dict[str, Any]] = []
     for (alias,) in aliases:
-        view_name = f"pdf_{alias}"
+        view_name = seed_view_name(alias)
         if view_name not in live_views:
             continue
         cols = db.execute(

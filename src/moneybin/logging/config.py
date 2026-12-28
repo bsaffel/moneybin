@@ -135,7 +135,9 @@ def _make_file_handler(
 
 
 def _setup_sqlmesh_file_handler(
-    log_file_path: Path, formatter: logging.Formatter
+    log_file_path: Path,
+    file_formatter: logging.Formatter,
+    console_formatter: logging.Formatter,
 ) -> None:
     """Route SQLMesh logger output to a dedicated sqlmesh log file.
 
@@ -147,7 +149,8 @@ def _setup_sqlmesh_file_handler(
 
     Args:
         log_file_path: Base log file path (used to derive the sqlmesh log path).
-        formatter: Formatter to apply to the file handler.
+        file_formatter: Formatter to apply to the file handler.
+        console_formatter: Formatter to apply to the WARNING-level stderr handler.
     """
     sqlmesh_log = session_log_path(log_file_path, prefix="sqlmesh")
     resolved_path = str(sqlmesh_log.resolve())
@@ -171,7 +174,7 @@ def _setup_sqlmesh_file_handler(
         and getattr(h, "baseFilename", None) == resolved_path
         for h in sqlmesh_logger.handlers
     ):
-        sqlmesh_logger.addHandler(_make_file_handler(sqlmesh_log, formatter))
+        sqlmesh_logger.addHandler(_make_file_handler(sqlmesh_log, file_formatter))
 
     # propagate=False stops INFO/DEBUG noise from reaching the CLI/MCP
     # log file, but it would also hide WARNING/ERROR from the root
@@ -183,7 +186,7 @@ def _setup_sqlmesh_file_handler(
     ):
         sqlmesh_console = _CurrentStderrHandler()
         sqlmesh_console.setLevel(logging.WARNING)
-        sqlmesh_console.setFormatter(formatter)
+        sqlmesh_console.setFormatter(console_formatter)
         sqlmesh_logger.addHandler(sqlmesh_console)
     sqlmesh_logger.propagate = False
 
@@ -206,7 +209,7 @@ def setup_logging(
     Args:
         stream: Log stream name — determines file prefix and console format.
             "cli" uses message-only console format; "mcp" and "sqlmesh" use
-            full format with timestamps.
+            full format with timestamps. Files are timestamped for every stream.
         verbose: If True, enable DEBUG level logging (overrides ``level``).
         level: Log level name (e.g. "INFO", "DEBUG"). Ignored when
             ``verbose`` is True.
@@ -221,23 +224,13 @@ def setup_logging(
     else:
         resolved_level = getattr(logging, level)
 
-    # Build formatter based on config
-    if log_format == "json":
-        inner_formatter: logging.Formatter = JSONFormatter()
-    elif stream == "cli":
-        inner_formatter = HumanFormatter(variant="cli")
-    else:
-        inner_formatter = HumanFormatter(variant="full")
-
-    # Console always uses human-readable format (JSON is for file output only).
-    # When log_format=="json", inner_formatter is JSONFormatter, so substitute
-    # a HumanFormatter for the console so users don't see JSON on stderr.
-    if log_format == "json":
-        console_formatter: logging.Formatter = HumanFormatter(
-            variant="cli" if stream == "cli" else "full"
-        )
-    else:
-        console_formatter = inner_formatter
+    # Files always carry timestamp, logger and level, whichever process writes
+    # them: `moneybin logs` can only filter lines that have them.
+    file_formatter: logging.Formatter = (
+        JSONFormatter() if log_format == "json" else HumanFormatter(variant="full")
+    )
+    # Console is always human-readable; JSON is for file output only.
+    console_formatter = HumanFormatter(variant="cli" if stream == "cli" else "full")
 
     # Prepare handlers
     handlers: list[logging.Handler] = []
@@ -259,14 +252,16 @@ def setup_logging(
             log_file = None
 
         if log_file is not None:
-            file_handler = _make_file_handler(log_file, inner_formatter)
+            file_handler = _make_file_handler(log_file, file_formatter)
             handlers.append(file_handler)
 
             # Dedicated sqlmesh log file — SQLMesh output is noisy so it
             # gets its own stream file per the observability spec. The
             # console filter already suppresses these from stderr; this
             # ensures they still reach a log file for debugging.
-            _setup_sqlmesh_file_handler(log_file_path, inner_formatter)
+            _setup_sqlmesh_file_handler(
+                log_file_path, file_formatter, console_formatter
+            )
 
     console_handler.addFilter(_ConsoleNoiseFilter(stream=stream, verbose=verbose))
 

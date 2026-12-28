@@ -17,9 +17,6 @@ ConsentFeatureCategory = Literal[
 # raw.security_prices.price_basis, which test_protocol.py asserts against.
 PriceBasis = Literal["raw", "split_adjusted", "split_and_dividend_adjusted"]
 
-CATEGORIZATION_MATCH_TYPES: frozenset[CategorizationMatchType] = frozenset(
-    get_args(CategorizationMatchType)
-)
 CONSENT_FEATURE_CATEGORIES: frozenset[ConsentFeatureCategory] = frozenset(
     get_args(ConsentFeatureCategory)
 )

@@ -9,12 +9,10 @@ import pytest
 from moneybin.config import MatchingSettings
 from moneybin.database import Database
 from moneybin.matching.engine import TransactionMatcher
-from moneybin.matching.hashing import gold_key_matched, gold_key_unmatched
-from moneybin.matching.persistence import (
-    get_active_matches,
-)
+from moneybin.matching.hashing import gold_key_unmatched
 from moneybin.matching.priority import seed_source_priority
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
+from tests.moneybin.db_helpers import active_match_decisions
 
 
 def _seed_test_data(db: Database) -> None:
@@ -27,7 +25,7 @@ def _seed_test_data(db: Database) -> None:
     db.execute("""
         CREATE TABLE IF NOT EXISTS raw.ofx_transactions (
             source_transaction_id VARCHAR,
-            account_id VARCHAR,
+            source_account_key VARCHAR,
             transaction_type VARCHAR,
             date_posted TIMESTAMP,
             date_posted_source_date DATE,
@@ -44,7 +42,7 @@ def _seed_test_data(db: Database) -> None:
     # Raw OFX accounts
     db.execute("""
         CREATE TABLE IF NOT EXISTS raw.ofx_accounts (
-            account_id VARCHAR,
+            source_account_key VARCHAR,
             routing_number VARCHAR,
             account_type VARCHAR,
             institution_org VARCHAR,
@@ -59,7 +57,7 @@ def _seed_test_data(db: Database) -> None:
     db.execute("""
         CREATE TABLE IF NOT EXISTS raw.tabular_transactions (
             transaction_id VARCHAR,
-            account_id VARCHAR,
+            source_account_key VARCHAR,
             transaction_date DATE,
             amount DECIMAL(18,2),
             description VARCHAR,
@@ -109,7 +107,7 @@ def _seed_test_data(db: Database) -> None:
     # so jaro_winkler similarity = 1.0, confidence >= high_confidence_threshold
     db.execute("""
         INSERT INTO raw.ofx_transactions
-        (source_transaction_id, account_id, transaction_type, date_posted, date_posted_source_date,
+        (source_transaction_id, source_account_key, transaction_type, date_posted, date_posted_source_date,
          amount, payee, memo, check_number, source_file, extracted_at)
         VALUES
         ('FITID001', 'acct_checking', 'DEBIT', '2026-03-15 00:00:00', DATE '2026-03-15',
@@ -120,7 +118,7 @@ def _seed_test_data(db: Database) -> None:
     # Insert OFX account
     db.execute("""
         INSERT INTO raw.ofx_accounts
-        (account_id, routing_number, account_type, institution_org,
+        (source_account_key, routing_number, account_type, institution_org,
          institution_fid, source_file, extracted_at)
         VALUES
         ('acct_checking', '021000021', 'CHECKING', 'Chase Bank',
@@ -130,7 +128,7 @@ def _seed_test_data(db: Database) -> None:
     # Insert CSV transaction (same real-world transaction as OFX)
     db.execute("""
         INSERT INTO raw.tabular_transactions
-        (transaction_id, account_id, transaction_date, amount,
+        (transaction_id, source_account_key, transaction_date, amount,
          description, source_file, source_type, source_origin, import_id)
         VALUES
         ('csv_abc123def456', 'acct_checking', '2026-03-15', -42.50,
@@ -141,7 +139,7 @@ def _seed_test_data(db: Database) -> None:
     # Insert unrelated CSV transaction (should NOT match)
     db.execute("""
         INSERT INTO raw.tabular_transactions
-        (transaction_id, account_id, transaction_date, amount,
+        (transaction_id, source_account_key, transaction_date, amount,
          description, source_file, source_type, source_origin, import_id)
         VALUES
         ('csv_xyz789', 'acct_checking', '2026-03-15', -15.00,
@@ -156,8 +154,8 @@ def _create_test_unioned_view(db: Database) -> None:
         CREATE OR REPLACE VIEW _test_unioned AS
         SELECT
             t.source_transaction_id,
-            t.account_id,
-            t.account_id AS source_account_key,
+            t.source_account_key AS account_id,
+            t.source_account_key,
             t.date_posted_source_date AS transaction_date,
             amount::DECIMAL(18,2) AS amount,
             TRIM(payee) AS description,
@@ -166,12 +164,12 @@ def _create_test_unioned_view(db: Database) -> None:
             t.source_file,
             'USD' AS currency_code
         FROM raw.ofx_transactions t
-        LEFT JOIN raw.ofx_accounts a ON t.account_id = a.account_id
+        LEFT JOIN raw.ofx_accounts a ON t.source_account_key = a.source_account_key
         UNION ALL
         SELECT
             transaction_id AS source_transaction_id,
-            account_id,
-            account_id AS source_account_key,
+            source_account_key AS account_id,
+            source_account_key,
             transaction_date,
             amount::DECIMAL(18,2) AS amount,
             description,
@@ -201,7 +199,7 @@ class TestEndToEndDedup:
             f"Expected 1 auto-merge, got {result.auto_merged}"
         )
 
-        active = get_active_matches(db, match_type="dedup")
+        active = active_match_decisions(db, match_type="dedup")
         assert len(active) == 1
         assert active[0]["source_type_a"] in ("csv", "ofx")
         assert active[0]["source_type_b"] in ("csv", "ofx")
@@ -232,7 +230,7 @@ class TestEndToEndDedup:
         assert result1.auto_merged >= 1
 
         # Undo (but don't reject)
-        active = get_active_matches(db, match_type="dedup")
+        active = active_match_decisions(db, match_type="dedup")
         MatchDecisionsRepo(db).reverse(
             active[0]["match_id"], reversed_by="user", actor="cli"
         )
@@ -268,10 +266,3 @@ class TestEndToEndDedup:
 
         assert sql_key is not None
         assert py_key == sql_key[0]
-
-        group_key = gold_key_matched([
-            ("csv", "txn_csv", "acct1"),
-            ("ofx", "txn_ofx", "acct1"),
-        ])
-        assert len(group_key) == 16
-        assert group_key != py_key

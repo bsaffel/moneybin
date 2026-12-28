@@ -3,47 +3,25 @@
 
 Sensitivity is derived per tool from its payload's classified fields, not
 declared here — tools returning ``account_id`` (ACCOUNT_IDENTIFIER) or
-``routing_number`` (ROUTING_NUMBER) are CRITICAL; ``accounts_summary``
-(counts only) is LOW.
-
-Read tools (entity):       accounts, accounts_get, accounts_summary
-Write tools (entity):      accounts_set
-Read tools (balance):      accounts_balances, accounts_balance_history,
-                           accounts_balance_reconcile, accounts_balance_assertions
-Write tools (balance):     accounts_balance_assert, accounts_balance_assertion_delete
-Read tools (links):        accounts_links_pending, accounts_links_history
-Write tools (links):       accounts_links_set, accounts_links_run
+``routing_number`` (ROUTING_NUMBER) are CRITICAL.
 
 All tools delegate to AccountService / BalanceService / AccountLinksService — no
-business logic here. Of the link tools only accounts_links_run is registered;
-the read pair is served through ``reviews``, and accounts links undo is
-deliberately NOT YET registered: deferred to the M1L audit-undo consumer.
-
-The granular callbacks named in ``_LEGACY_INTERNAL_CALLBACKS`` are internal
-helpers retained for standard-boundary composition and parity. They are never
-individually registered and remain undecorated; ``test_tool_surface_budget``
-guards against accidental publication.
+business logic here. Account link decisions are read through ``reviews`` and made
+through ``identity_links_decide``.
 """
 
 from __future__ import annotations
 
 import asyncio
-import inspect
 from collections.abc import Callable
-from dataclasses import dataclass
 from datetime import date as _date
 from decimal import Decimal
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal, cast, get_type_hints
 
 from fastmcp import FastMCP
-from pydantic import Field, StrictBool
+from pydantic import Field, JsonValue, StrictBool
 
 from moneybin import error_codes
-from moneybin.adapters.rematch_report import (
-    rematch_actions,
-    rematch_count,
-    rematch_recovery_actions,
-)
 from moneybin.config import get_settings
 from moneybin.database import get_database
 from moneybin.errors import RecoveryAction, UserError
@@ -56,14 +34,20 @@ from moneybin.mcp.confirmation import (
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.direct_input import require_no_pending_input
 from moneybin.orchestration.account_mutations import update_account_settings
-from moneybin.orchestration.refresh import RefreshResult
-from moneybin.privacy.classified_envelope import build_classified_envelope
+from moneybin.privacy.envelope_metadata import summary_disclosures
+from moneybin.privacy.introspection import PrivacyContractError
+from moneybin.privacy.metadata import (
+    ClassifiedValue,
+    classified_value,
+    encoded_value,
+    formatted_text,
+    mapping_value,
+    public_literal,
+    sequence_value,
+)
 from moneybin.privacy.payloads.accounts import (
     AccountDetail,
-    AccountLinksHistoryPayload,
-    AccountLinksPendingPayload,
     AccountLinksRunPayload,
-    AccountLinksSetPayload,
     AccountListPayload,
     AccountResolvePayload,
     AccountsBalancesAssertionsView,
@@ -77,21 +61,22 @@ from moneybin.privacy.payloads.accounts import (
     AccountsListView,
     AccountsResolveView,
     AccountsSummaryView,
+    AccountSummary,
     AccountSummaryStats,
     BalanceAssertionStatePayload,
 )
 from moneybin.privacy.payloads.balances import (
-    BalanceAssertionDeletePayload,
     BalanceAssertionListPayload,
-    BalanceAssertionPayload,
     BalanceObservationListPayload,
+    BalanceObservationRow,
 )
 from moneybin.privacy.sensitivity import Sensitivity
+from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.envelope import (
-    UNSET,
     ResponseEnvelope,
-    Unset,
     build_envelope,
+    render_period,
+    resolve_display_currency,
 )
 from moneybin.protocol.pagination import (
     InvalidKeysetCursorError,
@@ -99,14 +84,14 @@ from moneybin.protocol.pagination import (
     SortDirection,
     canonical_iso_date,
     canonicalize_keyset_element,
-    decode_keyset_cursor,
+    encode_keyset_cursor,
     paginate_keyset,
+    read_cursor,
     validate_keyset_position,
     validate_keyset_shape,
 )
 from moneybin.protocol.write_contracts import FiniteDecimal
 from moneybin.services.account_links_service import (
-    AccountLinkAcceptImpact,
     AccountLinksService,
 )
 from moneybin.services.account_service import CLEAR, AccountService
@@ -114,10 +99,6 @@ from moneybin.services.balance_service import (
     BalanceAssertionSnapshot,
     BalanceService,
     balances_display_currency,
-)
-from moneybin.services.identity_confirmation import (
-    AccountMergeFacts,
-    identity_confirm_message,
 )
 from moneybin.services.mutation_context import current_operation_id
 from moneybin.services.withheld_accounts import withheld_accounts_or_none
@@ -141,75 +122,6 @@ _BALANCE_KEY_DIRECTIONS: dict[
     "assertions": ("asc", "desc"),
     "reconcile": ("asc", "desc"),
 }
-
-# ─── Read tools (entity) ──────────────────────────────────────────────────
-
-
-def accounts(
-    include_archived: bool = False, type_filter: str | None = None
-) -> ResponseEnvelope[AccountListPayload]:
-    """List accounts in MoneyBin.
-
-    Args:
-        include_archived: Include archived accounts (default: hide them)
-        type_filter: Match account_type (canonical: depository, credit, loan, investment, other) or account_subtype (source detail: checking, savings, credit card, ...), case-insensitive
-
-    Returns the resolved view from core.dim_accounts including account_name,
-    institution_name, account_type, account_subtype, holder_category,
-    currency_code, archived, include_in_net_worth, last_four, and
-    credit_limit. CRITICAL-tier fields (last_four) are masked by the
-    middleware; the raw values never leave the service layer unredacted.
-    """
-    with get_database(read_only=True) as db:
-        result = AccountService(db).list_accounts(
-            include_archived=include_archived, type_filter=type_filter
-        )
-        held = withheld_accounts_or_none(db)
-    return build_envelope(
-        data=result,
-        actions=[
-            *held.agent_hints,
-            "Use accounts_balances for current balances",
-            "Use reports(report_id='core:spending_trend') to drill into spending",
-        ],
-    )
-
-
-def accounts_get(account_id: str) -> ResponseEnvelope[AccountDetail]:
-    """Single account record with full settings + dim record.
-
-    Returns full fields including CRITICAL-tier values (account_id, last_four,
-    routing_number). The tool's sensitivity is derived from AccountDetail's
-    classified fields (CRITICAL), and CRITICAL fields are masked by the
-    middleware.
-
-    Args:
-        account_id: The account ID to look up
-
-    Returns the account record if found, or raises not_found if not.
-    """
-    with get_database(read_only=True) as db:
-        record = AccountService(db).get_account(account_id)
-    if record is None:
-        raise UserError(
-            f"Account not found: {account_id}", code=error_codes.INFRA_NOT_FOUND
-        )
-    # credit_limit is money, so the envelope must not keep build_envelope's "USD"
-    # default for an account denominated in anything else — or in nothing yet.
-    return build_envelope(data=record, display_currency=record.currency_code)
-
-
-def accounts_summary() -> ResponseEnvelope[AccountSummaryStats]:
-    """Aggregate account snapshot: counts only, no per-account data, no PII.
-
-    Useful as context for AI conversations about finances. Returns total counts,
-    counts by type and subtype, count archived, count excluded from net worth,
-    and count with recent activity (last 30 days).
-    """
-    with get_database(read_only=True) as db:
-        stats = AccountService(db).summary()
-    return build_envelope(data=stats)
-
 
 # ─── Write tools (entity) ──────────────────────────────────────────────────
 
@@ -425,598 +337,7 @@ async def accounts_set(
     )
 
 
-# ─── Read tools (balance) ──────────────────────────────────────────────────
-
-
-def accounts_balances(
-    account_ids: list[str] | None = None, as_of_date: str | None = None
-) -> ResponseEnvelope[BalanceObservationListPayload]:
-    """Most recent balance per account; optionally as-of an ISO date.
-
-    Args:
-        account_ids: Filter to specific accounts
-        as_of_date: ISO date (YYYY-MM-DD) — shows balance on or before this date
-    """
-    parsed_date = _date.fromisoformat(as_of_date) if as_of_date else None
-    with get_database(read_only=True) as db:
-        result = BalanceService(db).current_balances(
-            account_ids=account_ids, as_of_date=parsed_date
-        )
-    return build_envelope(
-        data=result, display_currency=balances_display_currency(result)
-    )
-
-
-def accounts_balance_history(
-    account_id: str, from_date: str | None = None, to_date: str | None = None
-) -> ResponseEnvelope[BalanceObservationListPayload]:
-    """Per-account balance history (daily series with carry-forward + reconciliation deltas).
-
-    Args:
-        account_id: Required — the account to query
-        from_date: ISO date (YYYY-MM-DD); inclusive
-        to_date: ISO date (YYYY-MM-DD); inclusive
-    """
-    parsed_from = _date.fromisoformat(from_date) if from_date else None
-    parsed_to = _date.fromisoformat(to_date) if to_date else None
-    with get_database(read_only=True) as db:
-        result = BalanceService(db).history(
-            account_id, from_date=parsed_from, to_date=parsed_to
-        )
-    return build_envelope(
-        data=result, display_currency=balances_display_currency(result)
-    )
-
-
-def accounts_balance_reconcile(
-    account_ids: list[str] | None = None, threshold: float = 0.01
-) -> ResponseEnvelope[BalanceObservationListPayload]:
-    """Show balance days with non-zero reconciliation delta above threshold.
-
-    Args:
-        account_ids: Filter to specific accounts
-        threshold: Minimum absolute delta to include (default: 0.01 = 1 cent)
-    """
-    parsed_threshold = Decimal(str(threshold))
-    with get_database(read_only=True) as db:
-        result = BalanceService(db).reconcile(
-            account_ids=account_ids, threshold=parsed_threshold
-        )
-    return build_envelope(
-        data=result, display_currency=balances_display_currency(result)
-    )
-
-
-def accounts_balance_assertions(
-    account_id: str | None = None,
-) -> ResponseEnvelope[BalanceAssertionListPayload]:
-    """List user-entered balance assertions.
-
-    Args:
-        account_id: Optional filter to a single account
-    """
-    with get_database(read_only=True) as db:
-        result = BalanceService(db).list_assertions(account_id)
-    return build_envelope(data=result)
-
-
-# ─── Write tools (balance) ──────────────────────────────────────────────────
-
-
-def accounts_balance_assert(
-    account_id: str, assertion_date: str, balance: float, notes: str | None = None
-) -> ResponseEnvelope[BalanceAssertionPayload]:
-    """Insert or update a manual balance assertion.
-
-    Args:
-        account_id: The account ID
-        assertion_date: ISO date (YYYY-MM-DD)
-        balance: Balance amount as decimal value
-        notes: Optional free-text notes
-    """
-    parsed_date = _date.fromisoformat(assertion_date)
-    parsed_balance = Decimal(str(balance))
-    with get_database(read_only=False) as db:
-        result = BalanceService(db).assert_balance(
-            account_id=account_id,
-            assertion_date=parsed_date,
-            balance=parsed_balance,
-            notes=notes,
-            actor="mcp",
-        )
-    return build_envelope(data=result)
-
-
-def accounts_balance_assertion_delete(
-    account_id: str, assertion_date: str
-) -> ResponseEnvelope[BalanceAssertionDeletePayload]:
-    """Delete a manual balance assertion. Silent no-op if no row exists.
-
-    Args:
-        account_id: The account ID
-        assertion_date: ISO date (YYYY-MM-DD)
-    """
-    parsed_date = _date.fromisoformat(assertion_date)
-    with get_database(read_only=False) as db:
-        BalanceService(db).delete_assertion(account_id, parsed_date, actor="mcp")
-    return build_envelope(
-        data=BalanceAssertionDeletePayload(
-            account_id=account_id, assertion_date=parsed_date, deleted=True
-        )
-    )
-
-
-# ─── Resolution (free-text → account_id) ───────────────────────────────────
-
-
-def accounts_resolve(
-    query: str, limit: int = 5
-) -> ResponseEnvelope[AccountResolvePayload]:
-    """Resolve a free-text account reference to an account_id.
-
-    Fuzzy-matches against account_name, account_subtype, and institution_name
-    from core.dim_accounts. Use this to convert natural-language references
-    ("my Chase account", "checking", "Schwab brokerage") into an account_id
-    before calling tools that require one.
-
-    Args:
-        query: Free-text account reference.
-        limit: Maximum number of candidates to return (default 5).
-
-    Returns ranked candidates with confidence scores in [0, 1]. Empty result
-    or a top-match confidence below
-    ``TabularProviderConfig.account_match_threshold`` (the shared fuzzy-match
-    cutoff used by the tabular importer) emits an action hint suggesting the
-    agent verify with the user.
-    """
-    return _resolve_accounts(query=query, limit=limit)
-
-
-def _resolve_accounts(
-    query: str,
-    limit: int | None,
-) -> ResponseEnvelope[AccountResolvePayload]:
-    """Resolve account candidates for both legacy and coarse read surfaces."""
-    with get_database(read_only=True) as db:
-        payload = AccountService(db).resolve(query=query, limit=limit)
-    threshold = get_settings().providers.tabular.account_match_threshold
-    actions: list[str] = []
-    if not payload.matches:
-        actions.append(
-            "No accounts matched the query. Try a broader query or call the `accounts` tool."
-        )
-    elif payload.matches[0].confidence < threshold:
-        actions.append(
-            "Top match has low confidence; verify with the user before taking action."
-        )
-    return build_envelope(data=payload, actions=actions)
-
-
 # ─── Review tools (links) ──────────────────────────────────────────────────
-
-
-def accounts_links_pending() -> ResponseEnvelope[AccountLinksPendingPayload]:
-    """List pending account-link decisions, grouped by provisional account.
-
-    Returns the review queue of provisional accounts with candidate merge
-    proposals. Each group represents one provisional account (recently
-    imported but not yet confirmed as a canonical entity) and its candidate
-    existing accounts that may represent the same real-world account.
-
-    For each candidate: decision_id, candidate_account_id, display name, the
-    matching signal that fired, and measured ledger evidence —
-    overlap_matched of overlap_comparable transactions already held by both
-    accounts over the period they share. A match is equal amount and currency
-    within overlap_window_days of posting lag, NOT an exact date; read the ratio
-    against that width. overlap_comparable of 0 means the two ledgers share no
-    comparable period, not that they disagree. Each group also carries how many
-    transactions the merge would move. ref_value (the raw native reference,
-    which can be a full account number) is never included.
-
-    Signals: institution_last4 (same bank, same last four), last_four (same last
-    four, at least one side naming no bank), name (fuzzy display-name match),
-    institution_reissue (same bank, last four changed, ledgers sequential), and
-    manual (a caller asserted this pair; no signal fired).
-
-    Decide each group via accounts_links_set. Propose a pair no signal found
-    with accounts_links_run(account=..., candidate_account=...).
-    accounts links undo is not yet registered — deferred to M1L.
-    """
-    with get_database(read_only=True) as db:
-        svc = AccountLinksService(db, actor="mcp")
-        groups = svc.pending()
-        n_pending = svc.count_pending()
-    payload = AccountLinksPendingPayload.from_service(groups, n_pending)
-    return build_envelope(
-        data=payload,
-        total_count=n_pending,
-        returned_count=len(payload.groups),
-        actions=[
-            "Use identity_links_decide with kind='account_link', decision='accept', "
-            "decision_id, and target_id to merge after confirmation",
-            "Use identity_links_decide with kind='account_link', decision='reject', "
-            "and decision_id to keep the provisional account standalone",
-        ],
-    )
-
-
-@dataclass(frozen=True, slots=True)
-class _AccountMergeProposal:
-    """One pending account-merge decision, flattened for the confirmation prompt.
-
-    No display names: the shared renderer names each side by what *differs*
-    between the two ledgers, precisely because a split account renders the same
-    label on both sides. Carrying them here as well would offer a second, worse
-    way to describe the same account.
-    """
-
-    decision_id: str
-    provisional_account_id: str
-    candidate_account_id: str
-    signal: str | None
-    #: The whole impact, not a flattened blast radius: the grant issued here has
-    #: to digest the same row identities the commit-time verify recomputes, so
-    #: dropping them at this boundary would make every account grant unverifiable.
-    impact: AccountLinkAcceptImpact
-    #: Both ledgers and the overlap between them — what the prompt describes.
-    #: Read on the same connection as the impact so the sentence and the grant
-    #: describe one state rather than two reads with a gap between them.
-    facts: AccountMergeFacts
-
-
-def _load_pending_account_proposal(
-    decision_id: str, keep_name: Literal["survivor", "absorbed"]
-) -> _AccountMergeProposal:
-    """Read the decision out of the live review queue, or raise if it isn't there."""
-    with get_database(read_only=True) as db:
-        service = AccountLinksService(db, actor="mcp")
-        groups = service.pending()
-        for group in groups:
-            for candidate in group.candidates:
-                if candidate.decision_id == decision_id:
-                    impact = service.accept_impact(
-                        decision_id,
-                        target_account_id=candidate.candidate_account_id,
-                    )
-                    return _AccountMergeProposal(
-                        decision_id=decision_id,
-                        provisional_account_id=group.provisional_account_id,
-                        candidate_account_id=candidate.candidate_account_id,
-                        signal=candidate.signal,
-                        impact=impact,
-                        facts=service.merge_facts(
-                            absorbed_account_id=group.provisional_account_id,
-                            survivor_account_id=candidate.candidate_account_id,
-                            keep_name=keep_name,
-                        ),
-                    )
-    raise UserError(
-        f"No pending account-link decision '{decision_id}'.",
-        code=error_codes.MUTATION_NOTHING_TO_DO,
-        hint="List open decisions with reviews(kind='account_links').",
-    )
-
-
-def _account_link_binding(
-    *,
-    decision_id: str,
-    target_account_id: str,
-    keep_name: Literal["survivor", "absorbed"],
-    impact: AccountLinkAcceptImpact,
-) -> ConfirmationBinding:
-    """Bind approval to one exact live account merge.
-
-    ``resolved_ids`` carries the link and decision rows, not only the two
-    accounts, because ``blast_radius`` is counts: a pending sibling resolved
-    elsewhere while another arrives leaves every count intact and still changes
-    which decision the commit auto-rejects. Naming the rows makes that swap
-    fail the digest instead of passing it.
-
-    **Known accepted gap**, shared with the CLI's ``_ApprovedMerge``: the
-    ledger facts the prompt renders are not bound here, so three things can
-    change between the grant and the commit without anything refusing the
-    write. A survivor emptied by another accept loses its check-the-direction
-    warning; and the overlap ratio can worsen on its own, because the probe's
-    window is bounded by the *survivor's* dates and one row arriving outside it
-    admits absorbed rows that match nothing.
-
-    The third is worse in kind than those two, and is called out separately
-    because they are display drift and it is not. ``resolved_ids`` names the
-    account-link decisions and links; it does not name **match** decisions. But
-    ``set`` repoints those onto the survivor, and a repoint can reverse a
-    transfer the user had accepted (``repoint_account`` →
-    ``accepted_transfers_retired``). So a match decision that is added, or
-    changes, while this grant is open alters what the commit actually writes
-    while the digest still verifies — an accepted transfer can be retired
-    outside the approved blast radius. Bounded, not silent: the reversal is
-    disclosed with its ``system audit undo`` route the way every other
-    retirement on this path is, and it needs the decision to move inside the
-    preview→confirm window. Closing it means carrying the affected
-    match-decision ids and state through ``accept_impact`` and both live-state
-    recomputations (here and the batch's ``_prepare_account``); deferred
-    deliberately rather than overlooked.
-
-    A digest is symmetric and would also refuse the harmless directions — a
-    survivor that gained its first transactions, an import that strengthened
-    the evidence — so closing this needs an asymmetric check beside the digest
-    rather than another field inside it. This binding is frozen and hashed over
-    every field, so carrying the approved baseline across the opaque-token
-    round trip means a transported-but-undigested field on
-    ``ConfirmationBinding`` itself, which every destructive tool shares.
-    """
-    return ConfirmationBinding(
-        arguments={
-            "decision_id": decision_id,
-            "action": "accept",
-            "target_account_id": target_account_id,
-            "lot_selections_before": [
-                list(row) for row in impact.lot_selections_before
-            ],
-            "lot_selections_after": [list(row) for row in impact.lot_selections_after],
-            "manual_identity": [list(row) for row in impact.manual_identity],
-            "settings_moved": list(impact.settings_moved),
-            "settings_kept": list(impact.settings_kept),
-            "settings_revision": [list(row) for row in impact.settings_revision],
-            "keep_name": keep_name,
-            "names": list(impact.names),
-        },
-        resolved_ids=(
-            impact.provisional_account_id,
-            target_account_id,
-            *impact.link_ids,
-            *impact.decision_ids,
-        ),
-        actor="mcp",
-        profile=get_settings().profile,
-        authorization_context="local-profile",
-        operation_kind="account_identity_merge",
-        blast_radius=impact.blast_radius,
-    )
-
-
-def _account_confirm_message(p: _AccountMergeProposal) -> str:
-    """Prompt text a human reads before two accounts' histories are fused.
-
-    Delegates the merge itself to the shared renderer so this tool, the identity
-    batch, and the CLI describe one decision in one wording. The three used to
-    diverge, and this one was the worst of them: it named both accounts by
-    display label — identical on a split account — and quoted a "confidence"
-    that was a per-signal constant.
-
-    What stays local is what only this tool knows: which weak signal proposed
-    the pair, and that its own reject path is the alternative.
-    """
-    merge = identity_confirm_message(
-        {"accounts": 2, "transactions": p.facts.absorbed.transactions},
-        surface="mcp",
-        merges=[p.facts],
-        kinds=["account_link"],
-    )
-    return (
-        f"{merge}\n\n"
-        f"Proposed on the {p.signal or 'unspecified'} signal. The resolver "
-        "proposes a merge ONLY when it cannot bind on its own — this is an "
-        "ambiguous match, not a certain one. If these are not the same "
-        "real-world account, the merged history and net worth will be wrong; "
-        "action='reject' keeps them separate.\n\n"
-        "Accept this merge?"
-    )
-
-
-def _apply_account_accept(
-    decision_id: str,
-    target_account_id: str,
-    keep_name: Literal["survivor", "absorbed"],
-    grant: ConfirmationGrant,
-) -> RefreshResult | None:
-    # decided_by="user" is truthful only on this path: a human just ratified the
-    # merge through the elicitation gate above.
-    def verify(impact: AccountLinkAcceptImpact) -> None:
-        grant.verify(
-            _account_link_binding(
-                decision_id=decision_id,
-                target_account_id=target_account_id,
-                keep_name=keep_name,
-                impact=impact,
-            )
-        )
-
-    with get_database(read_only=False) as db:
-        return AccountLinksService(db, actor="mcp").set(
-            decision_id,
-            target_account_id=target_account_id,
-            decided_by="user",
-            keep_name=keep_name,
-            verify_accept=verify,
-        )
-
-
-def _apply_account_reject(decision_id: str) -> None:
-    # decided_by="auto": no human ratified this reject — the agent called it.
-    # The column's CHECK admits only 'auto' | 'user', and recording 'user' for a
-    # decision no human made is precisely the falsehood the accept gate exists to
-    # prevent. The MCP channel itself is preserved in app.audit_log (actor='mcp').
-    with get_database(read_only=False) as db:
-        AccountLinksService(db, actor="mcp").set(
-            decision_id, target_account_id=None, decided_by="auto"
-        )
-
-
-async def accounts_links_set(
-    decision_id: str,
-    action: Literal["accept", "reject"],
-    target_account_id: str | None = None,
-    keep_name: Literal["survivor", "absorbed"] = "survivor",
-    confirmation_token: str | None = None,
-) -> ResponseEnvelope[AccountLinksSetPayload]:
-    """Accept (merge) or standalone-reject one pending account-link decision.
-
-    `action` is explicit — accept vs reject is never inferred from whether
-    `target_account_id` has a value:
-
-    - `action="accept"` + `target_account_id=<the decision's own
-      candidate_account_id>` MERGES. This REQUIRES explicit human confirmation:
-      the tool prompts the user through an MCP elicitation naming both accounts
-      and the matching signal, and merges only if they agree. That prompt is
-      the ONLY route: unlike other destructive tools this one has no fallback
-      token, `confirmation_token` is refused with mutation_invalid_input, and a
-      client that cannot prompt is refused with mutation_confirmation_required
-      naming the CLI instead. A token is returned to the caller, so honoring
-      one would let the caller confirm its own merge. `target_account_id` is also a
-      confirming safety check: it must equal the decision's own candidate, so a
-      mistyped or stale decision_id cannot merge into the wrong account.
-      Mismatched, empty, or missing `target_account_id` raises
-      mutation_invalid_input — it is never treated as a reject.
-    - `action="reject"` (pass no `target_account_id`) STANDALONE-REJECTS — the
-      provisional stays its own canonical account. Cheap and reversible, so no
-      confirmation is required. Rejects every pending decision for the
-      provisional account.
-
-    A merge fuses two accounts: it re-points every accepted source reference
-    from the provisional onto the survivor, so their transactions and balances
-    become one account. If they are not the same real-world account, the merged
-    history and net worth are wrong.
-
-    Accepting also re-runs matching, because the merge is what makes the two
-    sources' rows comparable at all — the matcher only pairs rows within one
-    account. That pass auto-merges duplicates it is confident about and queues
-    the rest for review; `rematch_auto_merged`, `rematch_pending_review` and
-    `rematch_pending_transfers` report all three, and are null on a reject (no
-    pass ran). `rematch_transfers_retired` counts transfers you had already
-    accepted that the merge reversed — their two sides turned out to be one
-    transaction, or their two accounts one account — check it before reporting
-    the merge as clean.
-
-    Mutation surface: writes app.account_link_decisions + app.account_links, and
-    on an accept also app.match_decisions (the re-match pass, including
-    reversing any transfer it invalidates) plus a rebuild of core.* via SQLMesh.
-    Reverse with system_audit_undo(operation_id) — find the operation_id via
-    system_audit. Find pending decisions with accounts_links_pending.
-
-    Args:
-        decision_id: The decision id to act on (from accounts_links_pending).
-        action: "accept" (merge, requires `target_account_id` + human
-            confirmation) or "reject" (keep the provisional account standalone;
-            pass no `target_account_id`).
-        target_account_id: With action="accept", the candidate account_id to
-            merge into — must equal the decision's own candidate_account_id.
-            Invalid with action="reject".
-        keep_name: Whose current name the merged account goes by: "survivor"
-            (the target, default) or "absorbed". Every other name of either
-            account still finds the merged one. Ignored on a reject.
-        confirmation_token: Not accepted here. A merge is confirmed only by a
-            prompt a person answers, so passing this is refused rather than
-            honored; it stays on the signature to make that refusal explicit.
-    """
-    if action not in ("accept", "reject"):
-        raise UserError(
-            f"action must be 'accept' or 'reject' (got {action!r}).",
-            code=error_codes.MUTATION_INVALID_INPUT,
-        )
-    if action == "reject":
-        if target_account_id is not None:
-            raise UserError(
-                "'target_account_id' is only valid with action='accept'. To "
-                "reject, pass action='reject' with no 'target_account_id'.",
-                code=error_codes.MUTATION_INVALID_INPUT,
-            )
-        # DB work off the event loop: this tool is a coroutine (it awaits the
-        # elicitation), so a blocking DuckDB write here would stall the server.
-        await asyncio.to_thread(_apply_account_reject, decision_id)
-        status = "rejected"
-        rematch = None
-    else:
-        if not target_account_id:
-            raise UserError(
-                "action='accept' requires 'target_account_id' = the target_id "
-                "shown by reviews(kind='account_links'). An empty "
-                "'target_account_id' is not a reject — pass action='reject' for "
-                "that.",
-                code=error_codes.MUTATION_INVALID_INPUT,
-            )
-        if confirmation_token is not None:
-            # A merge takes the prompt or nothing. The opaque-token fallback
-            # returns the confirmation to the *calling agent*, which can redeem
-            # it on its next call with no person ever seeing this merge — and a
-            # merge moves a whole ledger history onto another account. Refused
-            # ahead of the proposal load: a merge that cannot proceed should not
-            # first cost a database read.
-            raise UserError(
-                "confirmation_token is not accepted for an account merge: it "
-                "must be confirmed through a prompt answered by a person.",
-                code=error_codes.MUTATION_INVALID_INPUT,
-                hint="Retry without confirmation_token, or run `moneybin "
-                "accounts links set`, which prompts on the terminal.",
-            )
-        proposal = await asyncio.to_thread(
-            _load_pending_account_proposal, decision_id, keep_name
-        )
-        if target_account_id != proposal.candidate_account_id:
-            # Refuse BEFORE prompting: a doomed merge must not cost the user a
-            # confirmation. The service re-checks this; this is the boundary copy.
-            raise UserError(
-                f"'target_account_id' does not match decision '{decision_id}' — "
-                "it must be the target_id shown by reviews(kind='account_links').",
-                code=error_codes.MUTATION_INVALID_INPUT,
-                hint="Re-read the decision with reviews(kind='account_links').",
-            )
-        grant = await grant_confirmation_or_raise(
-            binding=_account_link_binding(
-                decision_id=decision_id,
-                target_account_id=target_account_id,
-                keep_name=keep_name,
-                impact=proposal.impact,
-            ),
-            message=_account_confirm_message(proposal),
-            confirmation_token=None,
-            elicitation_only=True,
-            cli_equivalent="moneybin accounts links set",
-        )
-        rematch = await asyncio.to_thread(
-            _apply_account_accept,
-            decision_id,
-            target_account_id,
-            keep_name,
-            grant,
-        )
-        status = "accepted"
-    actions = [
-        *rematch_actions(rematch),
-        "Use reviews(kind='account_links') for remaining pending decisions",
-        "Reverse this decision with system_audit_undo(operation_id) — find "
-        "the operation_id with system_audit",
-    ]
-    return build_envelope(
-        data=AccountLinksSetPayload(
-            decision_id=decision_id,
-            status=status,
-            rematch_auto_merged=rematch_count(rematch, "auto_merged"),
-            rematch_pending_review=rematch_count(rematch, "pending_review"),
-            rematch_pending_transfers=rematch_count(rematch, "pending_transfers"),
-            rematch_transfers_retired=(
-                None if rematch is None else rematch.transfers_retired
-            ),
-        ),
-        actions=actions,
-        recovery_actions=rematch_recovery_actions(rematch) or None,
-    )
-
-
-def accounts_links_history(
-    limit: int = 50,
-) -> ResponseEnvelope[AccountLinksHistoryPayload]:
-    """Recent account-link decisions (all statuses), newest first.
-
-    Args:
-        limit: Maximum rows (default 50).
-    """
-    with get_database(read_only=True) as db:
-        rows = AccountLinksService(db, actor="mcp").history(limit=limit)
-    payload = AccountLinksHistoryPayload.from_rows(rows)
-    return build_envelope(
-        data=payload,
-        actions=["Use reviews(kind='account_links') for the active review queue"],
-    )
 
 
 @mcp_tool(read_only=False, idempotent=False)
@@ -1087,47 +408,95 @@ def accounts_links_run(
     )
 
 
-# ─── Standard coarse reads ────────────────────────────────────────────────
+# ─── Reads ────────────────────────────────────────────────
 
 
-async def _run_account_read[T](
-    callback: Callable[..., T],
-    /,
-    *args: Any,
-    **kwargs: Any,
-) -> T:
-    """Delegate to an existing read body without a second privacy audit."""
-    body = cast(Callable[..., T], inspect.unwrap(callback))
-    return await asyncio.to_thread(body, *args, **kwargs)
+def _list_accounts(include_archived: bool) -> tuple[AccountListPayload, list[str]]:
+    """Read every account, with the hints that go with a list."""
+    with get_database(read_only=True) as db:
+        result = AccountService(db).list_accounts(
+            include_archived=include_archived, type_filter=None
+        )
+        held = withheld_accounts_or_none(db)
+    return result, [
+        *held.agent_hints,
+        "Use accounts_balances for current balances",
+        "Use reports(report_id='core:spending_trend') to drill into spending",
+    ]
 
 
-def _coarse_envelope[T](
-    data: T,
+def _account_detail(account: str) -> AccountDetail:
+    """Resolve one account reference and read its full record."""
+    with get_database(read_only=True) as db:
+        service = AccountService(db)
+        account_id = service.resolve_account(account)
+        record = service.get_account(account_id)
+    if record is None:
+        raise UserError(
+            f"Account not found: {account_id}", code=error_codes.INFRA_NOT_FOUND
+        )
+    return record
+
+
+def _account_summary() -> AccountSummaryStats:
+    """Read the counts-only portfolio snapshot."""
+    with get_database(read_only=True) as db:
+        return AccountService(db).summary()
+
+
+def _resolve_candidates(query: str) -> tuple[AccountResolvePayload, list[str]]:
+    """Rank every account candidate for a free-text reference."""
+    with get_database(read_only=True) as db:
+        payload = AccountService(db).resolve(query=query, limit=None)
+    threshold = get_settings().providers.tabular.account_match_threshold
+    actions: list[str] = []
+    if not payload.matches:
+        actions.append(
+            "No accounts matched the query. Check the name or number, or call "
+            "accounts(view='list')."
+        )
+    elif payload.matches[0].matched_on == "last_four":
+        actions.append(
+            "Matched on the last four digits only, which several accounts can "
+            "share; confirm with the user."
+        )
+    elif payload.matches[0].confidence < threshold:
+        actions.append(
+            "Top match has low confidence; verify with the user before taking action."
+        )
+    return payload, actions
+
+
+def _load_balances(
+    view: Literal["latest", "history", "reconcile"],
     *,
-    contract_type: type[Any],
-    total_count: int,
-    returned_count: int,
-    next_cursor: str | None = None,
-    period: str | None = None,
-    display_currency: str | None | Unset = UNSET,
-    actions: list[str] | None = None,
-    has_more: bool | None = None,
-) -> ResponseEnvelope[T]:
-    """Build and redact a dynamically classified account-read envelope."""
-    return build_classified_envelope(
-        data,
-        contract_type=contract_type,
-        total_count=total_count,
-        returned_count=returned_count,
-        next_cursor=next_cursor,
-        period=period,
-        display_currency=display_currency,
-        actions=actions,
-        has_more=next_cursor is not None if has_more is None else has_more,
-    )
+    account_id: str | None,
+    start: _date | None,
+    end: _date | None,
+    as_of: _date | None,
+    threshold: Decimal | None,
+) -> BalanceObservationListPayload:
+    """Read the observations behind one balance view."""
+    account_ids = [account_id] if account_id is not None else None
+    with get_database(read_only=True) as db:
+        service = BalanceService(db)
+        if view == "latest":
+            return service.current_balances(account_ids=account_ids, as_of_date=as_of)
+        if view == "history":
+            return service.history(cast(str, account_id), from_date=start, to_date=end)
+        return service.reconcile(
+            account_ids=account_ids,
+            threshold=threshold if threshold is not None else Decimal("0.01"),
+        )
 
 
-def _coarse_position(
+def _load_assertions(account_id: str | None) -> BalanceAssertionListPayload:
+    """Read user-entered balance assertions, for one account or all."""
+    with get_database(read_only=True) as db:
+        return BalanceService(db).list_assertions(account_id)
+
+
+def _read_position(
     cursor: str | None,
     *,
     tool: Literal["accounts", "accounts_balances"],
@@ -1137,32 +506,33 @@ def _coarse_position(
     date_index: int | None = None,
 ) -> KeysetPosition | None:
     """Decode one scope-bound cursor and validate its string key shape."""
-    if cursor is None:
-        return None
-    code = (
-        error_codes.ACCOUNT_CURSOR_INVALID
-        if tool == "accounts"
-        else error_codes.ACCOUNT_BALANCE_CURSOR_INVALID
-    )
-    try:
-        position = decode_keyset_cursor(
-            cursor,
-            namespace=tool,
-            scope={"filters": filters, "view": view},
-        )
+    key_types = (str,) * len(directions)
+
+    def check(position: KeysetPosition) -> KeysetPosition:
         # Shape before canonicalization: the temporal element is addressed by
         # index, so a short forged key must be rejected before it is indexed.
-        validate_keyset_shape(position, key_types=(str,) * len(directions))
+        validate_keyset_shape(position, key_types=key_types)
         if date_index is not None:
             position = canonicalize_keyset_element(
                 position, index=date_index, canonicalize=canonical_iso_date
             )
-        validate_keyset_position(
-            position, key_types=(str,) * len(directions), directions=directions
-        )
-    except ValueError as exc:
-        raise UserError("Invalid pagination cursor.", code=code) from exc
-    return position
+        validate_keyset_position(position, key_types=key_types, directions=directions)
+        return position
+
+    return read_cursor(
+        cursor,
+        namespace=tool,
+        scope={"filters": filters, "view": view},
+        invalid=UserError(
+            "Invalid pagination cursor.",
+            code=(
+                error_codes.ACCOUNT_CURSOR_INVALID
+                if tool == "accounts"
+                else error_codes.ACCOUNT_BALANCE_CURSOR_INVALID
+            ),
+        ),
+        check=check,
+    )
 
 
 def _keyset_page[T](
@@ -1209,7 +579,7 @@ def _account_actions(
     next_cursor: str | None,
     include_closed: bool = False,
 ) -> list[str]:
-    """Preserve legacy hints and add an account-list continuation."""
+    """Add an account-list continuation to the read's own hints."""
     selected = list(actions)
     if next_cursor is not None:
         selected.append(
@@ -1220,8 +590,112 @@ def _account_actions(
     return list(dict.fromkeys(selected))
 
 
+def _account_cursor_encoding(value: JsonValue) -> str:
+    source = cast(dict[str, Any], value)
+    return encode_keyset_cursor(
+        namespace="accounts",
+        scope=source["scope"],
+        snapshot=tuple(source["snapshot"]),
+        after=tuple(source["after"]),
+        total=source["total"],
+    )
+
+
+def _attach_account_metadata(
+    envelope: ResponseEnvelope[AccountsCoarsePayload],
+    *,
+    rows: list[AccountSummary] | None = None,
+    page: list[AccountSummary] | None = None,
+    position: KeysetPosition | None = None,
+    include_closed: bool = False,
+    limit: int = 100,
+) -> None:
+    """Prove only reviewed hints and cursors whose identifiers came from rows."""
+    try:
+        facts = summary_disclosures(envelope.summary)
+        hints = [
+            public_literal("Use accounts_balances for current balances"),
+            public_literal(
+                "Use reports(report_id='core:spending_trend') to drill into spending"
+            ),
+            public_literal(
+                "No accounts matched the query. Check the name or number, or call "
+                "accounts(view='list')."
+            ),
+            public_literal(
+                "Matched on the last four digits only, which several accounts can "
+                "share; confirm with the user."
+            ),
+            public_literal(
+                "Top match has low confidence; verify with the user before taking action."
+            ),
+            public_literal(
+                "Refine the account query or increase limit to inspect more candidates."
+            ),
+        ]
+        if envelope.next_cursor is not None:
+            if not rows or not page:
+                raise PrivacyContractError("Account cursor has no source rows.")
+            snapshot = (
+                position.snapshot[0]
+                if position is not None
+                else min(row.account_id for row in rows)
+            )
+            if snapshot not in {row.account_id for row in rows}:
+                raise PrivacyContractError("Account cursor snapshot is not witnessed.")
+            identifier = get_type_hints(AccountSummary, include_extras=True)[
+                "account_id"
+            ]
+            included = classified_value(
+                include_closed, contract_type=Annotated[bool, DataClass.TXN_TYPE]
+            )
+            source = mapping_value({
+                "scope": mapping_value({
+                    "filters": mapping_value({"include_closed": included}),
+                    "view": classified_value(
+                        "list", contract_type=Annotated[str, DataClass.TXN_TYPE]
+                    ),
+                }),
+                "snapshot": sequence_value([
+                    classified_value(snapshot, contract_type=identifier)
+                ]),
+                "after": sequence_value([
+                    classified_value(page[-1].account_id, contract_type=identifier)
+                ]),
+                "total": classified_value(
+                    envelope.summary.total_count,
+                    contract_type=Annotated[int, DataClass.AGGREGATE],
+                ),
+            })
+            cursor = encoded_value(
+                envelope.next_cursor, source, _account_cursor_encoding
+            )
+            facts["next_cursor"] = cursor
+            hints.append(
+                formatted_text(
+                    "Continue with accounts(view='list', include_closed={included}, limit={limit}, cursor='{cursor}')",
+                    included=included,
+                    limit=classified_value(
+                        limit, contract_type=Annotated[int, DataClass.AGGREGATE]
+                    ),
+                    cursor=cursor,
+                )
+            )
+        selected: list[ClassifiedValue] = []
+        for action in envelope.actions:
+            proof = next((item for item in hints if item.matches(action)), None)
+            if proof is None:
+                raise PrivacyContractError("Account hint has no reviewed source.")
+            selected.append(proof)
+        facts["actions"] = sequence_value(selected)
+        envelope.metadata_disclosures = facts
+    except PrivacyContractError:
+        # Local wire remains useful; remote egress refuses an unproven extra.
+        envelope.metadata_disclosures = None
+
+
 @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.CRITICAL)
-async def accounts_coarse(
+async def accounts(
     view: Literal["list", "detail", "summary", "resolve"] = "list",
     account: str | None = None,
     query: str | None = None,
@@ -1280,22 +754,19 @@ async def accounts_coarse(
             code=error_codes.ACCOUNT_LIMIT_NOT_ALLOWED,
         )
 
+    envelope: ResponseEnvelope[AccountsCoarsePayload]
     if view == "list":
         filters: dict[str, object] = {"include_closed": bool(include_closed)}
-        position = _coarse_position(
+        position = _read_position(
             cursor,
             tool="accounts",
             view="list",
             filters=filters,
             directions=_ACCOUNT_LIST_KEY_DIRECTIONS,
         )
-        response = await _run_account_read(
-            accounts,
-            include_archived=bool(include_closed),
-            type_filter=None,
-        )
+        result, hints = await asyncio.to_thread(_list_accounts, bool(include_closed))
         page, next_cursor, total_count = _keyset_page(
-            response.data.rows,
+            result.rows,
             tool="accounts",
             view="list",
             limit=limit,
@@ -1305,84 +776,66 @@ async def accounts_coarse(
             directions=_ACCOUNT_LIST_KEY_DIRECTIONS,
         )
         payload = AccountsListView(rows=page)
-        return _coarse_envelope(
-            payload,
-            contract_type=AccountsListView,
+        envelope = build_envelope(
+            data=payload,
             total_count=total_count,
             returned_count=len(page),
             next_cursor=next_cursor,
-            display_currency=response.summary.display_currency,
+            has_more=next_cursor is not None,
+            # Over every account, so the answer doesn't change between pages.
+            display_currency=resolve_display_currency(
+                row.currency_code for row in result.rows
+            ),
             actions=_account_actions(
-                response.actions,
+                hints,
                 limit=limit,
                 next_cursor=next_cursor,
                 include_closed=bool(include_closed),
             ),
         )
+        _attach_account_metadata(
+            envelope,
+            rows=result.rows,
+            page=page,
+            position=position,
+            include_closed=bool(include_closed),
+            limit=limit,
+        )
+        return envelope
 
     if view == "detail":
-        account_id = await asyncio.to_thread(_resolve_account_id, cast(str, account))
-        response = await _run_account_read(accounts_get, account_id)
-        payload = AccountsDetailView(account=response.data)
-        return _coarse_envelope(
-            payload,
-            contract_type=AccountsDetailView,
-            total_count=response.summary.total_count,
-            returned_count=response.summary.returned_count,
-            display_currency=response.summary.display_currency,
-            actions=response.actions,
+        record = await asyncio.to_thread(_account_detail, cast(str, account))
+        envelope = build_envelope(
+            data=AccountsDetailView(account=record),
+            display_currency=record.currency_code,
         )
+        _attach_account_metadata(envelope)
+        return envelope
 
     if view == "summary":
-        response = await _run_account_read(accounts_summary)
-        payload = AccountsSummaryView(summary=response.data)
-        return _coarse_envelope(
-            payload,
-            contract_type=AccountsSummaryView,
-            total_count=response.summary.total_count,
-            returned_count=response.summary.returned_count,
-            display_currency=response.summary.display_currency,
-            actions=response.actions,
-        )
+        stats = await asyncio.to_thread(_account_summary)
+        envelope = build_envelope(data=AccountsSummaryView(summary=stats))
+        _attach_account_metadata(envelope)
+        return envelope
 
-    response = await _run_account_read(
-        _resolve_accounts,
-        query=cast(str, query),
-        limit=None,
-    )
-    total_count = len(response.data.matches)
-    page = response.data.matches[:limit]
-    has_more = total_count > len(page)
-    actions = list(response.actions)
-    if has_more:
+    candidates, actions = await asyncio.to_thread(_resolve_candidates, cast(str, query))
+    total_count = len(candidates.matches)
+    page = candidates.matches[:limit]
+    if total_count > len(page):
         actions.append(
             "Refine the account query or increase limit to inspect more candidates."
         )
-    payload = AccountsResolveView(matches=page)
-    return _coarse_envelope(
-        payload,
-        contract_type=AccountsResolveView,
+    envelope = build_envelope(
+        data=AccountsResolveView(matches=page),
         total_count=total_count,
         returned_count=len(page),
-        has_more=has_more,
-        display_currency=response.summary.display_currency,
         actions=actions,
     )
-
-
-def _history_period(start: _date | None, end: _date | None) -> str | None:
-    """Render the selected history window in envelope metadata."""
-    if start is not None and end is not None:
-        return f"{start.isoformat()} to {end.isoformat()}"
-    if start is not None:
-        return f"from {start.isoformat()}"
-    if end is not None:
-        return f"through {end.isoformat()}"
-    return None
+    _attach_account_metadata(envelope)
+    return envelope
 
 
 def _balance_actions(
-    actions: list[str],
     *,
     view: Literal["latest", "history", "assertions", "reconcile"],
     limit: int,
@@ -1393,8 +846,7 @@ def _balance_actions(
     as_of: _date | None,
     threshold: Decimal | None,
 ) -> list[str]:
-    """Preserve balance hints and add a public continuation hint."""
-    selected = list(actions)
+    """Return the call that reads the next page, if there is one."""
     if next_cursor is not None:
         arguments = [f"view='{view}'"]
         if account is not None:
@@ -1408,12 +860,36 @@ def _balance_actions(
         if threshold is not None:
             arguments.append(f"threshold={threshold}")
         arguments.extend((f"limit={limit}", f"cursor='{next_cursor}'"))
-        selected.append(f"Continue with accounts_balances({', '.join(arguments)})")
-    return list(dict.fromkeys(selected))
+        return [f"Continue with accounts_balances({', '.join(arguments)})"]
+    return []
+
+
+# Each view's payload type, and the key that orders its rows.
+_OBSERVATION_VIEWS: dict[
+    Literal["latest", "history", "reconcile"],
+    tuple[
+        type[
+            AccountsBalancesLatestView
+            | AccountsBalancesHistoryView
+            | AccountsBalancesReconcileView
+        ],
+        Callable[[BalanceObservationRow], tuple[str, ...]],
+    ],
+] = {
+    "latest": (AccountsBalancesLatestView, lambda row: (row.account_id,)),
+    "history": (
+        AccountsBalancesHistoryView,
+        lambda row: (row.balance_date.isoformat(), row.account_id),
+    ),
+    "reconcile": (
+        AccountsBalancesReconcileView,
+        lambda row: (row.account_id, row.balance_date.isoformat()),
+    ),
+}
 
 
 @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.HIGH)
-async def accounts_balances_coarse(
+async def accounts_balances(
     view: Literal["latest", "history", "assertions", "reconcile"] = "latest",
     account: str | None = None,
     start: _date | None = None,
@@ -1458,7 +934,7 @@ async def accounts_balances_coarse(
         "threshold": str(threshold) if threshold is not None else None,
     }
     directions = _BALANCE_KEY_DIRECTIONS[view]
-    position = _coarse_position(
+    position = _read_position(
         cursor,
         tool="accounts_balances",
         view=view,
@@ -1472,52 +948,15 @@ async def accounts_balances_coarse(
         else None
     )
 
-    if view == "latest":
-        response = await _run_account_read(
-            accounts_balances,
-            account_ids=[account_id] if account_id is not None else None,
-            as_of_date=as_of.isoformat() if as_of is not None else None,
+    if view == "assertions":
+        assertions = await asyncio.to_thread(_load_assertions, account_id)
+        display_currency = resolve_display_currency(
+            row.currency_code for row in assertions.assertions
         )
         page, next_cursor, total_count = _keyset_page(
-            response.data.observations,
+            assertions.assertions,
             tool="accounts_balances",
-            view="latest",
-            limit=limit,
-            position=position,
-            filters=filters,
-            key=lambda row: (row.account_id,),
-            directions=directions,
-        )
-        payload = AccountsBalancesLatestView(observations=page)
-        contract_type = AccountsBalancesLatestView
-    elif view == "history":
-        response = await _run_account_read(
-            accounts_balance_history,
-            cast(str, account_id),
-            from_date=start.isoformat() if start is not None else None,
-            to_date=end.isoformat() if end is not None else None,
-        )
-        page, next_cursor, total_count = _keyset_page(
-            response.data.observations,
-            tool="accounts_balances",
-            view="history",
-            limit=limit,
-            position=position,
-            filters=filters,
-            key=lambda row: (row.balance_date.isoformat(), row.account_id),
-            directions=directions,
-        )
-        payload = AccountsBalancesHistoryView(observations=page)
-        contract_type = AccountsBalancesHistoryView
-    elif view == "assertions":
-        response = await _run_account_read(
-            accounts_balance_assertions,
-            account_id,
-        )
-        page, next_cursor, total_count = _keyset_page(
-            response.data.assertions,
-            tool="accounts_balances",
-            view="assertions",
+            view=view,
             limit=limit,
             position=position,
             filters=filters,
@@ -1525,36 +964,39 @@ async def accounts_balances_coarse(
             directions=directions,
         )
         payload = AccountsBalancesAssertionsView(assertions=page)
-        contract_type = AccountsBalancesAssertionsView
     else:
-        response = await _run_account_read(
-            accounts_balance_reconcile,
-            account_ids=[account_id] if account_id is not None else None,
-            threshold=threshold if threshold is not None else Decimal("0.01"),
+        balances = await asyncio.to_thread(
+            _load_balances,
+            view,
+            account_id=account_id,
+            start=start,
+            end=end,
+            as_of=as_of,
+            threshold=threshold,
         )
+        display_currency = balances_display_currency(balances)
+        view_type, key = _OBSERVATION_VIEWS[view]
         page, next_cursor, total_count = _keyset_page(
-            response.data.observations,
+            balances.observations,
             tool="accounts_balances",
-            view="reconcile",
+            view=view,
             limit=limit,
             position=position,
             filters=filters,
-            key=lambda row: (row.account_id, row.balance_date.isoformat()),
+            key=key,
             directions=directions,
         )
-        payload = AccountsBalancesReconcileView(observations=page)
-        contract_type = AccountsBalancesReconcileView
+        payload = view_type(observations=page)
 
-    return _coarse_envelope(
-        payload,
-        contract_type=contract_type,
+    return build_envelope(
+        data=payload,
         total_count=total_count,
         returned_count=len(page),
         next_cursor=next_cursor,
-        period=_history_period(start, end) if view == "history" else None,
-        display_currency=response.summary.display_currency,
+        has_more=next_cursor is not None,
+        period=render_period(start, end) if view == "history" else None,
+        display_currency=display_currency,
         actions=_balance_actions(
-            response.actions,
             view=view,
             limit=limit,
             next_cursor=next_cursor,
@@ -1564,29 +1006,6 @@ async def accounts_balances_coarse(
             as_of=as_of,
             threshold=threshold,
         ),
-    )
-
-
-def register_accounts_coarse_reads(mcp: FastMCP) -> None:
-    """Register the standard account reads."""
-    register(
-        mcp,
-        accounts_coarse,
-        "accounts",
-        "List accounts, inspect one account (name, handle or id), summarize the "
-        "portfolio, or return resolution candidates. Amounts are in "
-        "the currency named by summary.display_currency.",
-        privacy_actor="accounts",
-    )
-    register(
-        mcp,
-        accounts_balances_coarse,
-        "accounts_balances",
-        "Return balances by date, history, assertions, or reconciliation deltas. "
-        "account takes a name, handle or id; amounts are positions in "
-        "summary.display_currency. `balance` is null for an account that "
-        "holds value but has no recorded balance.",
-        privacy_actor="accounts_balances",
     )
 
 
@@ -1618,25 +1037,31 @@ def _load_balance_assertion_snapshot(
 def _balance_assertion_remove_binding(
     snapshot: BalanceAssertionSnapshot,
 ) -> ConfirmationBinding:
-    """Bind approval to the exact live assertion about to be removed."""
+    """Bind approval to every stored assertion about to be removed."""
+
+    def state(row: BalanceAssertionSnapshot) -> dict[str, JsonValue]:
+        return {
+            "stored_account_id": row.stored_account_id,
+            "amount": str(row.balance),
+            "notes": row.notes,
+            "created_at": row.created_at,
+            "updated_at": row.updated_at,
+        }
+
     return ConfirmationBinding(
         arguments={
             "account_id": snapshot.account_id,
             "as_of": snapshot.assertion_date.isoformat(),
             "state": "absent",
-            "assertion": {
-                "amount": str(snapshot.balance),
-                "notes": snapshot.notes,
-                "created_at": snapshot.created_at,
-                "updated_at": snapshot.updated_at,
-            },
+            "assertion": state(snapshot),
+            "superseded": [state(row) for row in snapshot.superseded],
         },
         resolved_ids=(snapshot.account_id, snapshot.assertion_date.isoformat()),
         actor="mcp",
         profile=get_settings().profile,
         authorization_context="local-profile",
         operation_kind="balance_assertion_remove",
-        blast_radius={"assertions": 1},
+        blast_radius={"assertions": 1 + len(snapshot.superseded)},
     )
 
 
@@ -1688,8 +1113,8 @@ def _remove_balance_assertion(
         )
 
 
-@mcp_tool(read_only=False, destructive=True, idempotent=True)
-async def accounts_balance_assert_coarse(
+@mcp_tool(read_only=False, destructive=True, idempotent=True, timeout_seconds=180.0)
+async def accounts_balance_assert(
     account: str,
     as_of: _date,
     state: Literal["present", "absent"] = "present",
@@ -1734,10 +1159,16 @@ async def accounts_balance_assert_coarse(
                     code=error_codes.MUTATION_NOTHING_TO_DO,
                 )
             binding = _balance_assertion_remove_binding(snapshot)
+            merged = (
+                f" and {len(snapshot.superseded)} more for that date from "
+                "accounts merged into it"
+                if snapshot.superseded
+                else ""
+            )
             message = (
                 "Remove the manual balance assertion for account "
-                f"{account_id} on {as_of.isoformat()}? This hard-deletes the "
-                "assertion; recover it with system_audit_undo(operation_id)."
+                f"{account_id} on {as_of.isoformat()}{merged}? This hard-deletes "
+                "the assertion; recover it with system_audit_undo(operation_id)."
             )
         else:
             binding = None
@@ -1783,67 +1214,29 @@ async def accounts_balance_assert_coarse(
     )
 
 
-def register_accounts_coarse_writes(mcp: FastMCP) -> None:
-    """Register the standard declarative balance assertion write."""
-    register(
-        mcp,
-        accounts_balance_assert_coarse,
-        "accounts_balance_assert",
-        "Declare a manual balance assertion present or absent for one resolved "
-        "account and date. Present requires amount and upserts "
-        "app.balance_assertions; absent forbids amount, requires exact "
-        "payload-bound confirmation, and hard-deletes the assertion. Repeat an "
-        "unchanged target state returns mutation_nothing_to_do. Reverse a "
-        "mutation with system_audit_undo(operation_id=...). Amounts are positions "
-        "in the currency named by summary.display_currency.",
-        privacy_actor="accounts_balance_assert",
-        input_schema_extra={
-            "allOf": [
-                {
-                    "if": {
-                        "properties": {"state": {"const": "absent"}},
-                        "required": ["state"],
-                    },
-                    "then": {
-                        "not": {"anyOf": [{"required": ["amount"]}]},
-                    },
-                    "else": {
-                        "required": ["amount"],
-                        "properties": {
-                            "amount": {"not": {"type": "null"}},
-                        },
-                        "not": {
-                            "anyOf": [{"required": ["confirmation_token"]}],
-                        },
-                    },
-                }
-            ]
-        },
-    )
-
-
 # ─── Registration ──────────────────────────────────────────────────────────
-
-_LEGACY_INTERNAL_CALLBACKS = (
-    accounts,
-    accounts_get,
-    accounts_summary,
-    accounts_balances,
-    accounts_balance_history,
-    accounts_balance_reconcile,
-    accounts_balance_assertions,
-    accounts_balance_assert,
-    accounts_balance_assertion_delete,
-    accounts_resolve,
-    accounts_links_pending,
-    accounts_links_set,
-    accounts_links_history,
-)
 
 
 def register_accounts_tools(mcp: FastMCP) -> None:
     """Register the standard account read and write boundaries."""
-    register_accounts_coarse_reads(mcp)
+    register(
+        mcp,
+        accounts,
+        "accounts",
+        "List accounts, inspect one (name, handle or id), summarize the "
+        "portfolio, or resolve a name or account number. A number is matched "
+        "but never returned. Amounts are in "
+        "the currency named by summary.display_currency.",
+    )
+    register(
+        mcp,
+        accounts_balances,
+        "accounts_balances",
+        "Return balances by date, history, assertions, or reconciliation deltas. "
+        "account takes a name, handle or id; amounts are positions in "
+        "summary.display_currency. `balance` is null for an account that "
+        "holds value but has no recorded balance.",
+    )
     register(
         mcp,
         accounts_set,
@@ -1876,4 +1269,37 @@ def register_accounts_tools(mcp: FastMCP) -> None:
         "reviews(kind='account_links') and decide with identity_links_decide. "
         "Revert via app.audit_log; no undo tool yet.",
     )
-    register_accounts_coarse_writes(mcp)
+    register(
+        mcp,
+        accounts_balance_assert,
+        "accounts_balance_assert",
+        "Declare a manual balance assertion present or absent for one resolved "
+        "account and date. Present requires amount and upserts "
+        "app.balance_assertions; absent forbids amount, requires exact "
+        "payload-bound confirmation, and hard-deletes the assertion. Repeat an "
+        "unchanged target state returns mutation_nothing_to_do. Reverse a "
+        "mutation with system_audit_undo(operation_id=...). Amounts are positions "
+        "in the currency named by summary.display_currency.",
+        input_schema_extra={
+            "allOf": [
+                {
+                    "if": {
+                        "properties": {"state": {"const": "absent"}},
+                        "required": ["state"],
+                    },
+                    "then": {
+                        "not": {"anyOf": [{"required": ["amount"]}]},
+                    },
+                    "else": {
+                        "required": ["amount"],
+                        "properties": {
+                            "amount": {"not": {"type": "null"}},
+                        },
+                        "not": {
+                            "anyOf": [{"required": ["confirmation_token"]}],
+                        },
+                    },
+                }
+            ]
+        },
+    )

@@ -16,9 +16,6 @@ import pytest
 from moneybin.database import Database
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
 from tests.moneybin.test_repositories.conftest import audit_rows_for as _audit_rows_for
-from tests.moneybin.test_repositories.conftest import metric_for
-
-_metric = metric_for("match_decisions")
 
 
 def _insert(repo: MatchDecisionsRepo, **overrides: Any) -> Any:
@@ -44,7 +41,6 @@ def _insert(repo: MatchDecisionsRepo, **overrides: Any) -> Any:
 
 def test_insert_writes_row_and_audit_row(db: Database) -> None:
     repo = MatchDecisionsRepo(db)
-    before_metric = _metric("match_decision.insert")
 
     event = _insert(repo)
     assert event.target_id == "m0000000001"
@@ -68,8 +64,6 @@ def test_insert_writes_row_and_audit_row(db: Database) -> None:
     # doubly-encoded string).
     assert after_json["match_signals"]["date_distance"] == 0
     assert actor == "system"
-
-    assert _metric("match_decision.insert") - before_metric == 1.0
 
 
 def test_insert_records_parent_audit_id(db: Database) -> None:
@@ -197,81 +191,3 @@ def test_insert_rolls_back_when_audit_raises(db: Database) -> None:
         "SELECT 1 FROM app.match_decisions WHERE match_id = ?", ["ghost_match"]
     ).fetchall()
     assert rows == []
-
-
-def _statuses(db: Database) -> dict[str, str]:
-    return {
-        r[0]: r[1]
-        for r in db.conn.execute(
-            "SELECT match_id, match_status FROM app.match_decisions"
-        ).fetchall()
-    }
-
-
-def test_accept_pending_filters_by_type_and_audits_each(db: Database) -> None:
-    repo = MatchDecisionsRepo(db)
-    _insert(repo, match_id="d1", match_status="pending")
-    _insert(repo, match_id="d2", match_status="pending")
-    _insert(
-        repo,
-        match_id="t1",
-        match_status="pending",
-        match_type="transfer",
-        match_tier=None,
-        account_id_b="acct2",
-    )
-
-    flipped = repo.accept_pending(match_type="dedup", decided_by="user", actor="cli")
-
-    # The ids name exactly the matching rows; transfer is untouched. Asserted as
-    # a set rather than a length because the caller uses them to ask which of
-    # its own rows survived the reconciliation — a right-sized wrong list would
-    # answer that question wrongly and still pass a count check.
-    assert set(flipped) == {"d1", "d2"}
-    assert _statuses(db) == {"d1": "accepted", "d2": "accepted", "t1": "pending"}
-
-    # each acceptance emitted its own audited update_status row (Invariant 10).
-    updates = db.conn.execute(
-        "SELECT COUNT(*) FROM app.audit_log WHERE action = 'match_decision.update_status'"
-    ).fetchone()
-    assert updates is not None and updates[0] == 2
-
-
-def test_accept_pending_no_filter_accepts_all_pending(db: Database) -> None:
-    repo = MatchDecisionsRepo(db)
-    _insert(repo, match_id="p1", match_status="pending")
-    _insert(repo, match_id="p2", match_status="pending")
-    _insert(repo, match_id="r1", match_status="rejected")  # not pending — skipped
-
-    flipped = repo.accept_pending(decided_by="user", actor="cli")
-
-    assert set(flipped) == {"p1", "p2"}
-    assert _statuses(db) == {"p1": "accepted", "p2": "accepted", "r1": "rejected"}
-
-
-def test_accept_ids_refuses_stale_member_before_any_write(db: Database) -> None:
-    """Exact-id acceptance is atomic even when a later id has gone terminal."""
-    repo = MatchDecisionsRepo(db)
-    _insert(repo, match_id="first", match_status="pending")
-    _insert(repo, match_id="second", match_status="rejected")
-
-    with pytest.raises(ValueError, match="every match must still be pending"):
-        repo.accept_ids(("first", "second"), decided_by="user", actor="cli")
-
-    assert _statuses(db) == {"first": "pending", "second": "rejected"}
-    updates = db.conn.execute(
-        "SELECT COUNT(*) FROM app.audit_log "
-        "WHERE action = 'match_decision.update_status'"
-    ).fetchone()
-    assert updates == (0,)
-
-
-def test_accept_ids_refuses_missing_member_before_any_write(db: Database) -> None:
-    """A deletion between preview and write cannot partially accept the batch."""
-    repo = MatchDecisionsRepo(db)
-    _insert(repo, match_id="first", match_status="pending")
-
-    with pytest.raises(ValueError, match="every match must still be pending"):
-        repo.accept_ids(("first", "missing"), decided_by="user", actor="cli")
-
-    assert _statuses(db) == {"first": "pending"}

@@ -1,4 +1,4 @@
-"""Scenario: re-importing the same OFX file without --force is rejected."""
+"""Scenario: re-importing the same OFX file without --force loads nothing."""
 
 from __future__ import annotations
 

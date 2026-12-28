@@ -61,8 +61,6 @@ handle is reserved, so no account can be given this name.
 #: ``prep.stg_ofx__accounts`` and ``prep.stg_tabular__accounts`` join.
 _TYPE_MAP_RESOURCE = "sqlmesh/models/seeds/account_type_map.csv"
 
-_NON_DIGITS = re.compile(r"[^0-9]")
-
 
 @lru_cache(maxsize=1)
 def _alias_to_category() -> dict[str, str]:
@@ -101,18 +99,6 @@ def account_category(source_account_type: str | None) -> str | None:
     if stated is None:
         return None
     return _alias_to_category().get(stated.upper(), stated.lower())
-
-
-def derived_last_four(value: str | None) -> str | None:
-    """Last four *digits* of an account number or mask, or None if fewer survive.
-
-    Mirrors the ``REGEXP_REPLACE(..., '[^0-9]', '', 'g')`` guard every source arm
-    of ``dim_accounts`` applies. The four-digit floor is what keeps an
-    alphanumeric PDF identifier ("ACCT-9Z") from being reported as a last four
-    that reads like a bank's.
-    """
-    digits = _NON_DIGITS.sub("", value or "")
-    return digits[-4:] if len(digits) >= 4 else None
 
 
 MAX_ACCOUNT_NAME_LENGTH = 80
@@ -187,7 +173,11 @@ def written_label(label: str | None) -> str | None:
     separator nor a letter in the middle hides an account number. None when no
     letter is left or the result could never be an account's handle.
     """
-    text = _MASKED_FRAGMENT.sub(" ", label or "")
+    text = "".join(
+        " " if unicodedata.category(character) == "Cc" else character
+        for character in label or ""
+    )
+    text = _MASKED_FRAGMENT.sub(" ", text)
     for pattern in (_WORD, _DIGIT_WORD_RUN):
         text = pattern.sub(
             lambda match: _REMOVED if _decimal_digits(match[0]) >= 4 else match[0],
@@ -296,14 +286,8 @@ class SourceAccount:
     last_four: str | None = None
     institution: str | None = None
     persistent_token: str | None = None
-    legacy_source_account_key: str | None = None
-    """A superseded source key that may nominate a review candidate, never adopt."""
-    legacy_source_origin: str | None = None
-    """The origin that scoped ``legacy_source_account_key`` before replacement."""
-    legacy_source_account_key_is_filename_alias: bool = False
-    """Whether the legacy key came from an anchorless PDF filename alias."""
-    source_file: str | None = None
-    """Canonical source path used only to recover a proven historical PDF tuple."""
+    printed_identifier: str | None = None
+    """What a PDF prints, unmasked, when it has too few digits for a last four."""
     unpinned_account_key: str | None = None
     """The key this source derives on its own, when a pin made it use another.
 

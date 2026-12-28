@@ -57,8 +57,8 @@ async def test_system_status_gsheet_block_present_when_no_connections(
     mcp_db: object,
 ) -> None:
     """With zero connections the gsheet block exists in zero-shape."""
-    env = system_status()
-    data = env.to_dict()["data"]
+    env = await system_status(sections=["overview"])
+    data = env.to_dict()["data"]["sections"][0]["overview"]
     assert "gsheet" in data
     block = data["gsheet"]
     assert block["total_connections"] == 0
@@ -82,8 +82,8 @@ async def test_system_status_gsheet_block_zero_shape_when_table_absent(
             "moneybin.database.get_database",
             existing_database,
         )
-        env = system_status()
-    block = env.to_dict()["data"]["gsheet"]
+        env = await system_status(sections=["overview"])
+    block = env.to_dict()["data"]["sections"][0]["overview"]["gsheet"]
     assert block["total_connections"] == 0
     assert block["by_status"] == {}
     assert block["needs_attention"] == []
@@ -97,8 +97,8 @@ async def test_system_status_groups_connections_by_status(mcp_db: object) -> Non
         connection_id="c_d", status="drift_detected", drift_reason="header_added"
     )
     _insert_connection(connection_id="c_a", status="auth_expired", sheet_gid=1)
-    env = system_status()
-    block = env.to_dict()["data"]["gsheet"]
+    env = await system_status(sections=["overview"])
+    block = env.to_dict()["data"]["sections"][0]["overview"]["gsheet"]
     assert block["total_connections"] == 3
     assert block["by_status"] == {
         "healthy": 1,
@@ -114,8 +114,8 @@ async def test_system_status_needs_attention_omits_healthy(mcp_db: object) -> No
     _insert_connection(
         connection_id="c_d", status="drift_detected", drift_reason="reordered"
     )
-    env = system_status()
-    block = env.to_dict()["data"]["gsheet"]
+    env = await system_status(sections=["overview"])
+    block = env.to_dict()["data"]["sections"][0]["overview"]["gsheet"]
     ids = [row["connection_id"] for row in block["needs_attention"]]
     assert "c_h" not in ids
     assert "c_d" in ids
@@ -127,8 +127,8 @@ async def test_system_status_needs_attention_omits_disconnected(
 ) -> None:
     """Soft-disconnected connections are not flagged as needing attention."""
     _insert_connection(connection_id="c_off", status="disconnected")
-    env = system_status()
-    block = env.to_dict()["data"]["gsheet"]
+    env = await system_status(sections=["overview"])
+    block = env.to_dict()["data"]["sections"][0]["overview"]["gsheet"]
     assert block["by_status"] == {"disconnected": 1}
     assert block["needs_attention"] == []
 
@@ -141,7 +141,7 @@ async def test_system_status_drift_action_hint(mcp_db: object) -> None:
         status="drift_detected",
         drift_reason="header_added",
     )
-    env = system_status()
+    env = await system_status(sections=["overview"])
     actions = env.to_dict()["actions"]
     assert any("gsheet_connect" in a and "c_drift" in a for a in actions), actions
 
@@ -150,7 +150,7 @@ async def test_system_status_drift_action_hint(mcp_db: object) -> None:
 async def test_system_status_auth_expired_action_hint(mcp_db: object) -> None:
     """auth_expired connections surface a CLI re-auth message."""
     _insert_connection(connection_id="c_auth", status="auth_expired")
-    env = system_status()
+    env = await system_status(sections=["overview"])
     actions = env.to_dict()["actions"]
     assert any("moneybin gsheet auth" in a for a in actions), actions
 
@@ -165,8 +165,10 @@ async def test_system_status_needs_attention_row_shape(mcp_db: object) -> None:
         sheet="Transactions",
         drift_reason="header_added: Notes",
     )
-    env = system_status()
-    row: dict[str, Any] = env.to_dict()["data"]["gsheet"]["needs_attention"][0]
+    env = await system_status(sections=["overview"])
+    row: dict[str, Any] = env.to_dict()["data"]["sections"][0]["overview"]["gsheet"][
+        "needs_attention"
+    ][0]
     assert row["connection_id"] == "c_d"
     assert row["workbook_name"] == "Budget 2025"
     assert row["sheet_name"] == "Transactions"

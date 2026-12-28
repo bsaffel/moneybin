@@ -122,42 +122,42 @@ def _stage_summary(stage: StageOutcome) -> str:
         return f"  {label}: skipped (nothing examined)"
     counts = stage.counts
     if stage.step == "gsheet":
-        detail = f"{counts['completed']} pulled, {counts['rows']} rows"
+        detail = f"{counts['completed']:,} pulled, {counts['rows']:,} rows"
         if counts["non_complete"]:
-            detail += f", {counts['non_complete']} incomplete"
+            detail += f", {counts['non_complete']:,} incomplete"
         return f"  {label}: {detail}"
     if stage.step == "match":
         return (
-            f"  {label}: {counts['auto_merged']} merged, "
-            f"{counts['pending_review']} to review, "
-            f"{counts['pending_transfers']} transfers to review"
+            f"  {label}: {counts['auto_merged']:,} merged, "
+            f"{counts['pending_review']:,} to review, "
+            f"{counts['pending_transfers']:,} transfers to review"
         )
     if stage.step == "transform":
         return f"  {label}: rebuilt"
     if stage.step == "investment_match":
         return (
-            f"  {label}: {stage.count('pending_unique')} unique, "
-            f"{stage.count('pending_competing')} competing, "
-            f"{stage.count('stale')} stale, {stage.count('suppressed')} suppressed"
+            f"  {label}: {stage.count('pending_unique'):,} unique, "
+            f"{stage.count('pending_competing'):,} competing, "
+            f"{stage.count('stale'):,} stale, {stage.count('suppressed'):,} suppressed"
         )
     if stage.step == "categorize":
         return (
-            f"  {label}: {counts['total']} categorized "
-            f"({counts['merchant']} merchant, {counts['rule']} rule, "
-            f"{counts['plaid']} provider, "
-            f"{counts['source_category_map']} source map)"
+            f"  {label}: {counts['total']:,} categorized "
+            f"({counts['merchant']:,} merchant, {counts['rule']:,} rule, "
+            f"{counts['plaid']:,} provider, "
+            f"{counts['source_category_map']:,} source map)"
         )
     if stage.step == "identity":
         # Each domain reports only if it ran: one can fail while the other
         # succeeds, and a missing key means that domain never answered.
         parts: list[str] = []
         if "accounts_linked" in counts:
-            parts.append(f"{counts['accounts_linked']} accounts linked")
+            parts.append(f"{counts['accounts_linked']:,} accounts linked")
         if "merchants_bound" in counts:
-            parts.append(f"{counts['merchants_bound']} merchants bound")
+            parts.append(f"{counts['merchants_bound']:,} merchants bound")
         return f"  {label}: {', '.join(parts) if parts else 'no domains reported'}"
     if stage.step == "rates":
-        return f"  {label}: {counts['rates_written']} written"
+        return f"  {label}: {counts['rates_written']:,} written"
     return f"  {label}: ran"
 
 

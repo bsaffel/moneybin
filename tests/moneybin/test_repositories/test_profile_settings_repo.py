@@ -51,17 +51,6 @@ def test_display_currency_targets_start_empty_and_round_trip_normalized(
     assert repo.get_display_currency_targets() == ("EUR", "GBP")
 
 
-def test_pre_v062_schema_keeps_home_currency_readable_and_targets_empty(
-    db: Database, repo: ProfileSettingsRepo
-) -> None:
-    """Read-only callers can inspect a pre-V062 profile before migration runs."""
-    repo.set_home_currency("EUR", actor="cli")
-    db.execute("ALTER TABLE app.profile_settings DROP COLUMN display_currency_targets")
-
-    assert repo.get_home_currency() == "EUR"
-    assert repo.get_display_currency_targets() == ()
-
-
 def test_display_currency_target_change_is_undoable(
     db: Database, repo: ProfileSettingsRepo
 ) -> None:
@@ -109,23 +98,6 @@ def test_oversized_display_currency_target_set_is_rejected(
         repo.set_display_currency_targets(codes, actor="cli")
 
     assert repo.get_display_currency_targets() == ()
-
-
-def test_home_currency_reads_as_unset_before_the_table_exists(
-    db: Database, repo: ProfileSettingsRepo
-) -> None:
-    """A database that predates V044 reads as "no home currency", not a crash.
-
-    Read-only opens deliberately skip `init_schemas` and the migration runner
-    (`Database.__init__` returns at the read-only branch), so the first command
-    an upgrading user runs — `moneybin profile show`, `profile` over MCP — hits
-    this table before any write-mode open has created it. A raw
-    `CatalogException` there is unclassified by `classify_user_error`, so the
-    CLI re-raises it as a traceback. "Never chosen" is the honest answer.
-    """
-    db.execute("DROP TABLE app.profile_settings")
-
-    assert repo.get_home_currency() is None
 
 
 def test_set_home_currency_persists_and_emits_one_audit_row(

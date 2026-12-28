@@ -1303,11 +1303,6 @@ def _money_report() -> ReportSpec:
         description="Test money report.",
         view=TableRef("reports", "test_summary"),
         runner=_money_runner,
-        classes={
-            "txn_date": DataClass.TXN_DATE,
-            "currency_code": DataClass.CURRENCY,
-            "amount": DataClass.TXN_AMOUNT,
-        },
         columns=(
             OutputColumn("txn_date", "Transaction date.", DataClass.TXN_DATE),
             OutputColumn("currency_code", "Currency.", DataClass.CURRENCY),

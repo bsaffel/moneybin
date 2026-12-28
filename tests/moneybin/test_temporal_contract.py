@@ -75,6 +75,7 @@ _PERSISTED_INSTANTS = {
     "raw.ofx_balances": "statement_start_date statement_end_date ledger_balance_date extracted_at loaded_at",
     "raw.ofx_transactions": "date_posted extracted_at loaded_at",
     "raw.pdf_seeds": "loaded_at",
+    "raw.pdf_balances": "extracted_at loaded_at",
     "raw.plaid_accounts": "extracted_at loaded_at",
     "raw.plaid_balances": "last_updated_datetime extracted_at loaded_at",
     "raw.plaid_investment_holding_lots": "original_purchase_datetime extracted_at loaded_at",
@@ -97,6 +98,7 @@ _PERSISTED_INSTANTS = {
 
 _DERIVED_INSTANTS = {
     "prep.int_plaid__opening_positions": "snapshot_extracted_at",
+    "prep.int_balance_assertions__merged": "created_at updated_at",
     "prep.int_transactions__matched": "source_extracted_at loaded_at",
     "prep.int_transactions__merged": "source_extracted_at loaded_at",
     "prep.int_transactions__unioned": "source_extracted_at loaded_at",
@@ -105,6 +107,7 @@ _DERIVED_INSTANTS = {
     "prep.stg_manual__transactions": "created_at",
     "prep.stg_ofx__accounts": "extracted_at loaded_at",
     "prep.stg_ofx__balances": "extracted_at loaded_at",
+    "prep.stg_pdf__balances": "extracted_at loaded_at",
     "prep.stg_ofx__transactions": "extracted_at loaded_at",
     "prep.stg_plaid__accounts": "extracted_at loaded_at",
     "prep.stg_plaid__balances": "last_updated_datetime extracted_at loaded_at",
@@ -128,6 +131,7 @@ _DERIVED_INSTANTS = {
     "core.dim_accounts": "extracted_at loaded_at updated_at investment_source_type_changed_at archived_changed_at",
     "core.dim_categories": "created_at updated_at",
     "core.dim_holdings": "provider_reported_as_of updated_at",
+    "core.dim_holdings_broker_positions": "provider_reported_as_of",
     "core.dim_merchants": "created_at updated_at",
     "core.fct_balances": "updated_at",
     "core.fct_currency_lots": "updated_at",

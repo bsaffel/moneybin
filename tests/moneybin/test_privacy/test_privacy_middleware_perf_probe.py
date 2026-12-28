@@ -215,7 +215,7 @@ def test_accounts_perf_call_uses_registered_coarse_route(
         calls.append(kwargs)
         return object()
 
-    monkeypatch.setattr(perf, "accounts_coarse", _coarse_route)
+    monkeypatch.setattr(perf, "accounts", _coarse_route)
 
     asyncio.run(perf._accounts_perf_call())  # pyright: ignore[reportPrivateUsage]
 

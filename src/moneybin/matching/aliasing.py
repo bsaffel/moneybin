@@ -110,13 +110,8 @@ from typing import Any
 
 from moneybin import error_codes
 from moneybin.database import Database
-from moneybin.errors import UserError, exception_origin
+from moneybin.errors import UserError
 from moneybin.matching.persistence import relations_exist
-from moneybin.metrics.registry import (
-    TRANSACTION_CURATION_FORWARDED_TOTAL,
-    TRANSACTION_CURATION_RESTORED_TOTAL,
-    TRANSACTION_ID_ALIASES_WRITTEN_TOTAL,
-)
 from moneybin.services.audit_service import AuditEvent, AuditService
 from moneybin.services.mutation_context import operation
 from moneybin.tables import (
@@ -650,11 +645,6 @@ class AliasForwardResult:
     aliases_written: int = 0
     curation_rows_forwarded: int = 0
 
-    @property
-    def changed(self) -> bool:
-        """Whether the pass re-keyed anything at all."""
-        return bool(self.aliases_written or self.curation_rows_forwarded)
-
 
 def forward_rekeyed_transaction_ids(
     db: Database, *, actor: str, in_outer_txn: bool = False
@@ -663,11 +653,6 @@ def forward_rekeyed_transaction_ids(
 
     Idempotent: a second pass over unchanged data finds nothing to write, because
     an id that already forwards is excluded from the derivation.
-
-    Returns the counts rather than recording them — nothing here is durable until
-    whoever owns the transaction commits, and a metric incremented as the row is
-    written outlives the rollback that takes it back. Pass the result to
-    :func:`record_committed_alias_forwarding` once the commit lands.
     """
     if not relations_exist(db, INT_TRANSACTIONS_MATCHED, INT_TRANSACTIONS_UNIONED):
         # A first load precedes the SQLMesh apply that builds these views. That
@@ -676,44 +661,9 @@ def forward_rekeyed_transaction_ids(
         logger.debug("Transaction-id alias forwarding skipped: staging views absent")
         return AliasForwardResult()
 
-    if not in_outer_txn:
-        db.begin()
-    try:
+    with db.transaction(join=in_outer_txn):
         result = _forward(db, actor=actor)
-    except BaseException:
-        if not in_outer_txn:
-            db.rollback()
-        raise
-    if not in_outer_txn:
-        db.commit()
     return result
-
-
-def record_committed_alias_forwarding(result: AliasForwardResult) -> None:
-    """Record the committed forwarding counts; never let telemetry escape."""
-    if not result.changed:
-        return
-    try:
-        TRANSACTION_ID_ALIASES_WRITTEN_TOTAL.inc(result.aliases_written)
-        TRANSACTION_CURATION_FORWARDED_TOTAL.inc(result.curation_rows_forwarded)
-    except Exception as exc:  # metrics must not escape post-commit
-        logger.warning(
-            f"Could not record committed alias-forwarding metric "
-            f"at {exception_origin(exc)}"
-        )
-
-
-def record_committed_curation_restore(rows_restored: int) -> None:
-    """Record the committed restore count; never let telemetry escape."""
-    if not rows_restored:
-        return
-    try:
-        TRANSACTION_CURATION_RESTORED_TOTAL.inc(rows_restored)
-    except Exception as exc:  # metrics must not escape post-commit
-        logger.warning(
-            f"Could not record committed curation-restore metric "
-            f"at {exception_origin(exc)}"
-        )
 
 
 def misdirected_alias_ids(db: Database) -> frozenset[str]:
@@ -1101,7 +1051,7 @@ def _rows_landed(events: tuple[AuditEvent, ...]) -> int:
     and several of those record a departure rather than an arrival — a
     superseded categorization dropped for a more authoritative one, a duplicate
     tag collapsed, and the delete half of a primary-key move. Counting arrivals
-    keeps the counter answering the question its name asks, which is how much of
+    answers what the caller asks, which is how much of
     the user's curation rode along.
     """
     return sum(1 for event in events if event.after_value is not None)

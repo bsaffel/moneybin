@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal, Self, cast
 
@@ -44,14 +43,16 @@ from moneybin.mcp.elicitation import (
     FORM_CONFIG,
     PromptFailure,
     elicit_form,
-    record_unavailable,
     supports_elicitation,
 )
-from moneybin.privacy.taxonomy import DataClass
+from moneybin.privacy.payloads.exports import (
+    ExportDestinationSetOutput,
+    ExportDestinationStateOutput,
+    ExportReceiptOutput,
+)
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
 from moneybin.repositories.export_destinations_repo import ExportDestinationsRepo
 from moneybin.services.audit_service import AuditEvent
-from moneybin.services.entity_reference import AmbiguousEntity, MissingEntity
 
 _ACTOR = "mcp"
 _SHEETS_TAB_PREFIX = "MoneyBin"
@@ -190,51 +191,6 @@ ExportDestinationTarget = Annotated[
 ]
 
 
-@dataclass(frozen=True, slots=True)
-class ExportDestinationOutput:
-    """Privacy-classified destination identity in an export receipt."""
-
-    destination_id: Annotated[str | None, DataClass.RECORD_ID]
-    name: Annotated[str, DataClass.USER_NOTE]
-    kind: Annotated[Literal["local", "sheets"], DataClass.TXN_TYPE]
-    local_path: Annotated[str | None, DataClass.USER_NOTE]
-
-
-@dataclass(frozen=True, slots=True)
-class ExportReceiptOutput:
-    """Transport projection of a completed export receipt."""
-
-    subject: Annotated[dict[str, object], DataClass.USER_NOTE]
-    format: Annotated[Literal["csv", "parquet", "xlsx", "sheets"], DataClass.TXN_TYPE]
-    redaction_mode: Annotated[RedactionChoice, DataClass.TXN_TYPE]
-    destination: ExportDestinationOutput
-    artifact_path: Annotated[str | None, DataClass.USER_NOTE]
-    compressed_artifact_path: Annotated[str | None, DataClass.USER_NOTE]
-    sheets_identity: Annotated[str | None, DataClass.RECORD_ID]
-    row_counts: Annotated[dict[str, int], DataClass.AGGREGATE]
-    output_classes: Annotated[dict[str, dict[str, str]], DataClass.AGGREGATE]
-    checksums: Annotated[dict[str, str], DataClass.RECORD_ID]
-    export_id: Annotated[str, DataClass.RECORD_ID]
-
-
-@dataclass(frozen=True, slots=True)
-class ExportDestinationStateOutput:
-    """Observed target state after one destination mutation."""
-
-    destination_id: Annotated[str | None, DataClass.RECORD_ID]
-    kind: Annotated[Literal["local", "sheets"], DataClass.TXN_TYPE]
-    name: Annotated[str, DataClass.USER_NOTE]
-    state: Annotated[Literal["present", "absent"], DataClass.TXN_TYPE]
-
-
-@dataclass(frozen=True, slots=True)
-class ExportDestinationSetOutput:
-    """Audited receipt for one destination target-state assertion."""
-
-    destination: ExportDestinationStateOutput
-    operation_id: Annotated[str, DataClass.RECORD_ID]
-
-
 @form(config=FORM_CONFIG)
 class _RedactionAnswer(ScalarElicitationType[RedactionChoice]):
     value: RedactionChoice = Field(
@@ -266,17 +222,14 @@ async def _select_redaction_mode(
     try:
         ctx = get_context()
     except RuntimeError as exc:
-        record_unavailable(None, site="export_redaction")
         raise _redaction_refusal("no_session") from exc
     if not supports_elicitation(ctx) and not supports_direct_input(ctx):
-        record_unavailable(ctx, site="export_redaction")
         raise _redaction_refusal("client_unsupported")
     result = await elicit_form(
         ctx,
         "Choose the redaction policy for this export run.",
         response_type=_RedactionAnswer,
         binding=binding,
-        site="export_redaction",
     )
     if result is None:
         # Refuse rather than assume "redacted": the choice is the user's, and a
@@ -289,39 +242,6 @@ async def _select_redaction_mode(
     if result.data not in ("redacted", "unredacted"):
         raise _redaction_refusal("invalid_response")
     return result.data
-
-
-def _receipt_output(receipt: ExportReceipt) -> ExportReceiptOutput:
-    return ExportReceiptOutput(
-        subject=dict(receipt.subject),
-        format=receipt.format,
-        redaction_mode=receipt.redaction_mode,
-        destination=ExportDestinationOutput(
-            destination_id=receipt.destination.destination_id,
-            name=receipt.destination.name,
-            kind=receipt.destination.kind,
-            local_path=(
-                str(receipt.destination.local_path)
-                if receipt.destination.local_path is not None
-                else None
-            ),
-        ),
-        artifact_path=(
-            str(receipt.artifact_path) if receipt.artifact_path is not None else None
-        ),
-        compressed_artifact_path=(
-            str(receipt.compressed_artifact_path)
-            if receipt.compressed_artifact_path is not None
-            else None
-        ),
-        sheets_identity=receipt.sheets_identity,
-        row_counts=dict(receipt.row_counts),
-        output_classes={
-            table: dict(classes) for table, classes in receipt.output_classes.items()
-        },
-        checksums=dict(receipt.checksums),
-        export_id=receipt.export_id,
-    )
 
 
 def _run_export(
@@ -407,18 +327,11 @@ async def export_run(
         expected,
     )
     return build_envelope(
-        data=_receipt_output(receipt),
+        data=ExportReceiptOutput.from_receipt(receipt),
         recovery_actions=list(receipt.recovery_actions),
         actions=[
             "Inspect destination readiness with system_status(sections=['exports'])."
         ],
-    )
-
-
-def _missing_destination() -> UserError:
-    return UserError(
-        "Export destination not found.",
-        code=error_codes.MUTATION_NOT_FOUND,
     )
 
 
@@ -460,14 +373,6 @@ def _preview_removal(
     with get_database(read_only=True) as db:
         repo = ExportDestinationsRepo(db)
         resolved = repo.resolve(target.name)
-    if isinstance(resolved, MissingEntity):
-        raise _missing_destination()
-    if isinstance(resolved, AmbiguousEntity):
-        raise UserError(
-            "Export destination reference is ambiguous.",
-            code=error_codes.MUTATION_AMBIGUOUS,
-            details={"candidate_ids": list(resolved.candidate_ids)},
-        )
     if resolved.kind != target.kind:
         raise UserError(
             f"Export destination is configured as {resolved.kind}, not {target.kind}.",
@@ -487,14 +392,6 @@ def _remove_destination_confirmed(
             target.name,
             actor=_ACTOR,
             verify=lambda live: grant.verify(_removal_binding(target, live)),
-        )
-    if isinstance(event, MissingEntity):
-        raise _missing_destination()
-    if isinstance(event, AmbiguousEntity):
-        raise UserError(
-            "Export destination reference is ambiguous.",
-            code=error_codes.MUTATION_AMBIGUOUS,
-            details={"candidate_ids": list(event.candidate_ids)},
         )
     return event
 
@@ -591,7 +488,6 @@ def register_export_tools(mcp: FastMCP) -> None:
         "of that receipt in app.audit_log for later system_audit() recovery — "
         "recording can fail after a successful publish, so treat this response "
         "as the only certain copy; the artifact is permanent — no revert.",
-        privacy_actor="export_run",
     )
     register(
         mcp,
@@ -603,5 +499,4 @@ def register_export_tools(mcp: FastMCP) -> None:
         "Writes app.export_destinations through its audited repository; revert "
         "with system_audit_undo(operation_id=...). Read readiness with "
         "system_status(sections=['exports']).",
-        privacy_actor="exports_set",
     )

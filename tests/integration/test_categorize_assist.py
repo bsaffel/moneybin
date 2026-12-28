@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -103,11 +104,12 @@ def test_assist_row_names_the_scrub_honestly() -> None:
         transaction_type=None,
         check_number=None,
         is_transfer=False,
+        possible_transfer=False,
         transfer_pair_id=None,
         payment_channel=None,
         amount_sign="-",
     )
-    wire = row.to_dict()
+    wire = asdict(row)
     assert wire["description_scrubbed"] == "AMAZON"
     assert wire["memo_scrubbed"] == "ON-LINE xxxxxxxxx5648 ON 02-04"
     assert "description_redacted" not in wire
@@ -128,13 +130,13 @@ class TestCategorizeAssistMCPTool:
         response = await transactions_categorize_assist(limit=10)
 
         assert response.summary.sensitivity == "medium"
-        # CatAssistPayload wraps AssistRow list under `transactions`.
+        # CatAssistPayload wraps RedactedTransaction list under `transactions`.
         items = response.data.transactions
         for item in items:
             assert item.transaction_id
             assert hasattr(item, "description_scrubbed")
             assert hasattr(item, "source_type")
-            # Confirm no amount/date/account fields exist on AssistRow
+            # Confirm no amount/date/account fields exist on RedactedTransaction
             assert not hasattr(item, "amount")
             assert not hasattr(item, "transaction_date")
             assert not hasattr(item, "account_id")
@@ -212,3 +214,30 @@ class TestCategorizeAssistMCPTool:
         # Confirm no per-record content leaked into the audit entry
         assert "description" not in entry_msg
         assert "MERCHANT" not in entry_msg
+
+    async def test_flags_transfer_typed_rows_without_a_confirmed_leg(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        db, _store = _make_db(tmp_path)
+        _seed_uncategorized_transactions(db, count=4)
+        for i, (kind, paired) in enumerate([
+            ("XFER", False),
+            ("XFER", True),
+            ("Transfer", False),
+            ("DEBIT", False),
+        ]):
+            db.execute(
+                "UPDATE core.fct_transactions SET transaction_type = ?, "
+                "is_transfer = ? WHERE transaction_id = ?",
+                [kind, paired, f"txn_assist_{i:03d}"],
+            )
+        _wire_db_to_assist(monkeypatch, db)
+
+        response = await transactions_categorize_assist(limit=10)
+
+        flagged = {
+            r.transaction_id for r in response.data.transactions if r.possible_transfer
+        }
+        assert flagged == {"txn_assist_000", "txn_assist_002"}
+        assert any("2 row(s) have possible_transfer" in a for a in response.actions)
+        db.close()

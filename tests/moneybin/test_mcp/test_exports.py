@@ -805,7 +805,6 @@ async def test_report_export_reuses_the_registered_reports_catalog_result(
         runner=runner,
         columns=(OutputColumn("count", "Row count.", DataClass.AGGREGATE),),
         semantics=semantics,
-        classes={"count": DataClass.AGGREGATE},
         examples=(),
     )
     catalog = ReportCatalog((spec,))

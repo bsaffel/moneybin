@@ -18,10 +18,9 @@ from moneybin.database import Database
 from moneybin.repositories.transaction_id_aliases_repo import (
     TransactionIdAliasesRepo,
 )
-from tests.moneybin.test_repositories.conftest import audit_rows_for, metric_for
+from tests.moneybin.test_repositories.conftest import audit_rows_for
 
 _audit_rows_for = partial(audit_rows_for, include_parent_audit_id=False)
-_metric = metric_for("transaction_id_aliases")
 
 
 def _insert(repo: TransactionIdAliasesRepo, **overrides: Any) -> Any:
@@ -36,7 +35,6 @@ def _insert(repo: TransactionIdAliasesRepo, **overrides: Any) -> Any:
 
 def test_insert_writes_row_and_audit_row(db: Database) -> None:
     repo = TransactionIdAliasesRepo(db)
-    before_metric = _metric("transaction_id_alias.insert")
 
     event = _insert(repo)
     assert event.target_id == "oldtxn0001"
@@ -60,8 +58,6 @@ def test_insert_writes_row_and_audit_row(db: Database) -> None:
     assert before is None
     assert json.loads(after)["new_transaction_id"] == "newtxn0001"
     assert actor == "system"
-
-    assert _metric("transaction_id_alias.insert") - before_metric == 1.0
 
 
 def test_insert_rejects_duplicate_old_id(db: Database) -> None:

@@ -15,7 +15,6 @@ from sqlmesh import (  # type: ignore[import-untyped] — sqlmesh has no type st
 )
 
 from moneybin.currency_lots.sqlmesh_loader import load_currency_accounting
-from moneybin.metrics.registry import set_fx_accounting_rows
 
 
 @model(
@@ -95,7 +94,6 @@ def execute(
 ) -> Iterator[pd.DataFrame]:
     """Emit one explicitly typed row per realized FX gain or loss."""
     rows = load_currency_accounting(context).gains
-    set_fx_accounting_rows("realized_fx_gain", (row.coverage_reason for row in rows))
     if not rows:
         yield from ()
         return

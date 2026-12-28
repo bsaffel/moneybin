@@ -21,14 +21,87 @@ def _ok_envelope() -> ResponseEnvelope[Any]:
     return ResponseEnvelope(
         summary=SummaryMeta(total_count=0, returned_count=0),
         data=[],
+        classes_returned=["aggregate"],
     )
 
 
-@pytest.mark.unit
-def test_investment_recording_uses_the_bounded_rebuild_deadline() -> None:
-    from moneybin.mcp.tools.investments import investments_record
+# A rebuild loads the whole SQLMesh project before it touches a table, so any
+# tool that can start one needs longer than the default limit.
+_REBUILDS_TABLES = frozenset({
+    "accounts_balance_assert",
+    "accounts_set",
+    "gsheet_disconnect",
+    "identity_links_decide",
+    "import_confirm",
+    "import_files",
+    "import_inbox_sync",
+    "import_revert",
+    "investments_lots_select",
+    "investments_record",
+    "investments_securities_set",
+    "profile_set",
+    "refresh_run",
+    "reviews_decide",
+    "sync_disconnect",
+    "sync_pull",
+    "system_audit_undo",
+    "transactions_create",
+})
+_NEVER_REBUILDS = frozenset({
+    "accounts_links_run",
+    "export_run",
+    "exports_set",
+    "gsheet_connect",
+    "gsheet_pull",
+    "import_labels_set",
+    "import_preview",
+    "privacy_consent_set",
+    "sync_link",
+    "sync_status",
+    "system_status",
+    "taxonomy_set",
+    "transactions_annotate",
+    "transactions_categorize_commit",
+    "transactions_categorize_rules_set",
+    "transactions_categorize_run",
+})
 
-    assert investments_record._mcp_timeout_seconds == 180.0  # type: ignore[attr-defined]  # decorator metadata
+
+@pytest.mark.unit
+async def test_every_tool_that_can_rebuild_tables_has_time_to_finish() -> None:
+    """A new write tool must say here whether it can start a rebuild."""
+    from moneybin.mcp import server
+
+    server.register_core_tools()
+    tools = {tool.name: tool for tool in await server.mcp._list_tools()}  # pyright: ignore[reportPrivateUsage]
+    writers = {
+        name
+        for name, tool in tools.items()
+        if tool.annotations is None or not tool.annotations.read_only_hint
+    }
+
+    assert writers == _REBUILDS_TABLES | _NEVER_REBUILDS
+    limits = {name: tools[name].fn._mcp_timeout_seconds for name in _REBUILDS_TABLES}  # type: ignore[attr-defined]  # decorator metadata
+    assert limits == dict.fromkeys(_REBUILDS_TABLES, 180.0)
+
+
+@pytest.mark.unit
+async def test_a_higher_configured_limit_beats_a_tool_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("moneybin.mcp.decorator._get_timeout_seconds", lambda: 5.0)
+
+    @mcp_tool(
+        dynamic_classification=True,
+        maximum_sensitivity=Sensitivity.HIGH,
+        timeout_seconds=0.05,
+    )
+    def slower_than_its_own_limit() -> ResponseEnvelope[Any]:
+        time.sleep(0.2)
+        return _ok_envelope()
+
+    result = await slower_than_its_own_limit()
+    assert result.error is None
 
 
 @pytest.mark.unit
@@ -41,8 +114,9 @@ async def test_account_processing_uses_the_bounded_long_workflow_deadline(
     from moneybin.database import Database
     from moneybin.mcp.tools.accounts import accounts_set
     from moneybin.mcp.tools.system import system_audit_undo
+    from moneybin.privacy.payloads.system import SystemAuditUndoPayload
     from moneybin.services.account_service import AccountSettings
-    from moneybin.services.undo_service import OperationDetail, UndoResult
+    from moneybin.services.undo_service import OperationDetail
 
     monkeypatch.setattr("moneybin.mcp.decorator._get_timeout_seconds", lambda: 0.05)
     started = threading.Event()
@@ -54,13 +128,15 @@ async def test_account_processing_uses_the_bounded_long_workflow_deadline(
 
     def finish_workflow(
         *_args: object, **_kwargs: object
-    ) -> tuple[AccountSettings, list[dict[str, str]]] | UndoResult:
+    ) -> tuple[AccountSettings, list[dict[str, str]]] | SystemAuditUndoPayload:
         started.set()
         try:
             assert release.wait(timeout=5.0)
             if tool_name == "accounts_set":
                 return AccountSettings(account_id="account", account_type="credit"), []
-            return UndoResult("op_undo", "op_original", 1, ["account_settings"])
+            return SystemAuditUndoPayload(
+                "op_undo", "op_original", 1, ["account_settings"]
+            )
         finally:
             finished.set()
 
@@ -385,9 +461,6 @@ async def test_timeout_marks_request_cancelled_before_waiting_in_executor(
         def wait_for_publication(self) -> None:
             assert self.cancelled
 
-        def cancel_and_wait(self) -> None:
-            raise AssertionError("cancellation must be marked before executor wait")
-
     monkeypatch.setattr(decorator, "RequestLifetime", TrackingLifetime)
 
     @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.HIGH)
@@ -591,6 +664,7 @@ async def test_back_to_back_call_after_timeout_succeeds(
         return ResponseEnvelope(
             summary=SummaryMeta(total_count=len(rows), returned_count=len(rows)),
             data=[{"x": rows[0][0]}],
+            classes_returned=["aggregate"],
         )
 
     first = await hang_tool()

@@ -87,7 +87,8 @@ def test_archive_uses_saved_calendar(
     db.execute("INSERT INTO core.dim_accounts (account_id) VALUES ('a')")
     link_dim_accounts(db)
     monkeypatch.setattr("moneybin.services.restate.restate_after_write", _skip_restate)
-    assert AccountService(db).archive("a").archived_at == calendar[1]
+    settings, _ = AccountService(db).settings_update("a", actor="cli", archived=True)
+    assert settings.archived_at == calendar[1]
     assert db.execute("SELECT archived_at FROM app.account_settings").fetchone() == (
         calendar[1],
     )

@@ -14,7 +14,6 @@ from moneybin.connectors.sync_models import (
     LinkStatusResponse,
     PlaidSyncDataResponse,
     PlaidSyncTransaction,
-    SyncTriggerResponse,
 )
 
 
@@ -254,11 +253,6 @@ def test_connected_institution_minimal() -> None:
         created_at=datetime(2026, 3, 15, 8, 30, tzinfo=UTC),
     )
     assert inst.status == "active"
-
-
-def test_sync_trigger_response_status_literal() -> None:
-    with pytest.raises(ValidationError):
-        SyncTriggerResponse(job_id="j1", status="weird_status")  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(

@@ -14,7 +14,6 @@ import json
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Literal
 from unittest.mock import MagicMock
 
@@ -23,22 +22,16 @@ from fastmcp import FastMCP
 from pytest_mock import MockerFixture
 
 from moneybin.database import get_database
-from moneybin.errors import UserError
 from moneybin.mcp.tools.accounts import (
-    _load_pending_account_proposal,  # pyright: ignore[reportPrivateUsage]  # the untested wiring is the subject
+    accounts,
     accounts_balance_assert,
-    accounts_balance_assert_coarse,
-    accounts_balances_coarse,
-    accounts_coarse,
+    accounts_balances,
     accounts_links_run,
-    accounts_resolve,
     accounts_set,
-    register_accounts_coarse_reads,
-    register_accounts_coarse_writes,
     register_accounts_tools,
 )
-from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisionsRepo
 from moneybin.repositories.account_links_repo import AccountLinksRepo
+from moneybin.services.balance_service import BalanceService
 from tests.moneybin.db_helpers import link_dim_accounts, name_account
 
 pytestmark = pytest.mark.usefixtures("mcp_db", "no_restate")
@@ -229,7 +222,7 @@ class TestStandardCoarseAccountReads:
             )
             name_account(db, "ACC001", "Checking")
 
-        response = await accounts_coarse(view="detail", account="Checking")
+        response = await accounts(view="detail", account="Checking")
 
         assert response.data.kind == "detail"
         assert response.data.account.account_id == "ACC001"
@@ -257,7 +250,7 @@ class TestStandardCoarseAccountReads:
             )
             name_account(db, "ACC001", "Checking")
 
-        response = await accounts_coarse(view="detail", account="Checking")
+        response = await accounts(view="detail", account="Checking")
 
         assert response.data.account.currency_code == "EUR"
         assert response.summary.display_currency == "EUR"
@@ -278,7 +271,7 @@ class TestStandardCoarseAccountReads:
             )
             name_account(db, "ACC001", "Checking")
 
-        response = await accounts_coarse(view="detail", account="Checking")
+        response = await accounts(view="detail", account="Checking")
 
         assert response.data.account.currency_code is None
         assert response.summary.display_currency is None
@@ -287,7 +280,7 @@ class TestStandardCoarseAccountReads:
     async def test_account_detail_returns_structured_missing_reference(
         self, mcp_db: Path
     ) -> None:
-        response = await accounts_coarse(view="detail", account="Vacation")
+        response = await accounts(view="detail", account="Vacation")
 
         assert response.error is not None
         assert response.error.code == "account_not_found"
@@ -296,7 +289,7 @@ class TestStandardCoarseAccountReads:
 
     @pytest.mark.unit
     async def test_account_list_paginates_with_exact_counts(self, mcp_db: Path) -> None:
-        first = await accounts_coarse(view="list", limit=1)
+        first = await accounts(view="list", limit=1)
 
         assert first.data.kind == "list"
         assert len(first.data.rows) == 1
@@ -305,7 +298,7 @@ class TestStandardCoarseAccountReads:
         assert first.summary.has_more is True
         assert first.next_cursor is not None
 
-        second = await accounts_coarse(
+        second = await accounts(
             view="list",
             limit=1,
             cursor=first.next_cursor,
@@ -322,7 +315,7 @@ class TestStandardCoarseAccountReads:
     async def test_account_list_cursor_survives_prepend_and_removal(
         self, mcp_db: Path
     ) -> None:
-        first = await accounts_coarse(view="list", limit=1)
+        first = await accounts(view="list", limit=1)
         assert first.next_cursor is not None
         first_id = first.data.rows[0].account_id
 
@@ -333,7 +326,7 @@ class TestStandardCoarseAccountReads:
                 [first_id],
             )
 
-        second = await accounts_coarse(
+        second = await accounts(
             view="list",
             limit=1,
             cursor=first.next_cursor,
@@ -347,14 +340,14 @@ class TestStandardCoarseAccountReads:
     async def test_account_list_cursor_binds_include_closed_and_action(
         self, mcp_db: Path
     ) -> None:
-        first = await accounts_coarse(view="list", include_closed=True, limit=1)
+        first = await accounts(view="list", include_closed=True, limit=1)
         assert first.next_cursor is not None
         assert (
             f"Continue with accounts(view='list', include_closed=True, limit=1, "
             f"cursor='{first.next_cursor}')"
         ) in first.actions
 
-        reused = await accounts_coarse(
+        reused = await accounts(
             view="list",
             include_closed=False,
             limit=1,
@@ -369,7 +362,7 @@ class TestStandardCoarseAccountReads:
         for account_id in ("tie_c", "tie_a", "tie_b"):
             _seed_named_account(account_id, account_name="zzzz")
 
-        response = await accounts_coarse(
+        response = await accounts(
             view="resolve",
             query="zzzz",
             limit=3,
@@ -392,7 +385,7 @@ class TestStandardCoarseAccountReads:
         _seed_named_account("aaa_partial", account_name="alpha!")
         _seed_named_account("bbb_partial", account_name="alpha!!")
 
-        response = await accounts_coarse(
+        response = await accounts(
             view="resolve",
             query="alpha",
             limit=3,
@@ -416,7 +409,7 @@ class TestStandardCoarseAccountReads:
         for account_id in ("tie_c", "tie_a", "tie_b"):
             _seed_named_account(account_id, account_name="zzzz")
 
-        response = await accounts_coarse(
+        response = await accounts(
             view="resolve",
             query="zzzz",
             limit=1,
@@ -438,8 +431,8 @@ class TestStandardCoarseAccountReads:
     ) -> None:
         _seed_named_account("CLOSED_ID", account_name="Closed", archived=True)
 
-        active = await accounts_coarse(view="list")
-        all_accounts = await accounts_coarse(view="list", include_closed=True)
+        active = await accounts(view="list")
+        all_accounts = await accounts(view="list", include_closed=True)
 
         assert {row.account_id for row in active.data.rows} == {"ACC001", "ACC002"}
         assert {row.account_id for row in all_accounts.data.rows} == {
@@ -454,8 +447,8 @@ class TestStandardCoarseAccountReads:
     ) -> None:
         _seed_named_account("CLOSED_ID", account_name="Closed", archived=True)
 
-        detail = await accounts_coarse(view="detail", account="CLOSED_ID")
-        active = await accounts_coarse(view="list")
+        detail = await accounts(view="detail", account="CLOSED_ID")
+        active = await accounts(view="list")
 
         assert detail.error is None
         assert detail.data.account.account_id == "CLOSED_ID"
@@ -509,7 +502,7 @@ class TestStandardCoarseAccountReads:
         code: str,
         mcp_db: Path,
     ) -> None:
-        response = await accounts_coarse(**kwargs)  # type: ignore[arg-type]
+        response = await accounts(**kwargs)  # type: ignore[arg-type]
 
         assert response.error is not None
         assert response.error.code == code
@@ -521,13 +514,13 @@ class TestStandardCoarseAccountReads:
         _seed_balance_data()
         _name("ACC001", "Checking")
 
-        history = await accounts_balances_coarse(
+        history = await accounts_balances(
             view="history",
             account="CHECKING",
             start=date(2025, 6, 30),
             end=date(2025, 6, 30),
         )
-        assertions = await accounts_balances_coarse(
+        assertions = await accounts_balances(
             view="assertions",
             account="CHECKING",
         )
@@ -544,7 +537,7 @@ class TestStandardCoarseAccountReads:
     ) -> None:
         _seed_balance_data()
         _name("ACC001", "Checking")
-        first = await accounts_balances_coarse(
+        first = await accounts_balances(
             view="history",
             account="CHECKING",
             start=date(2025, 6, 29),
@@ -558,7 +551,7 @@ class TestStandardCoarseAccountReads:
             f"limit=1, cursor='{first.next_cursor}')"
         ) in first.actions
 
-        reused = await accounts_balances_coarse(
+        reused = await accounts_balances(
             view="history",
             account="CHECKING",
             start=date(2025, 6, 30),
@@ -575,7 +568,7 @@ class TestStandardCoarseAccountReads:
         self, mcp_db: Path
     ) -> None:
         _seed_balance_data()
-        first = await accounts_balances_coarse(
+        first = await accounts_balances(
             view="history",
             account="ACC001",
             limit=1,
@@ -591,7 +584,7 @@ class TestStandardCoarseAccountReads:
                 ) VALUES ('ACC001', '2025-06-28', 4800.00, TRUE, 'ofx', NULL)
                 """
             )
-        second = await accounts_balances_coarse(
+        second = await accounts_balances(
             view="history",
             account="ACC001",
             limit=1,
@@ -620,7 +613,7 @@ class TestStandardCoarseAccountReads:
                 """
             )
 
-        response = await accounts_balances_coarse(view="latest")
+        response = await accounts_balances(view="latest")
 
         parsed = response.to_dict()
         by_account = {row["account_id"]: row for row in parsed["data"]["observations"]}
@@ -642,7 +635,7 @@ class TestStandardCoarseAccountReads:
                 """
             )
 
-        as_of = await accounts_balances_coarse(
+        as_of = await accounts_balances(
             view="latest",
             as_of=date(2025, 6, 29),
             limit=1,
@@ -654,7 +647,7 @@ class TestStandardCoarseAccountReads:
         }
         assert "as_of='2025-06-29'" in as_of.actions[-1]
 
-        reconcile = await accounts_balances_coarse(
+        reconcile = await accounts_balances(
             view="reconcile",
             threshold=Decimal("0"),
             limit=1,
@@ -664,7 +657,7 @@ class TestStandardCoarseAccountReads:
         assert reconcile.data.observations[0].reconciliation_delta is not None
         assert "threshold=0" in reconcile.actions[-1]
 
-        reused = await accounts_balances_coarse(
+        reused = await accounts_balances(
             view="reconcile",
             threshold=Decimal("1"),
             limit=1,
@@ -678,10 +671,10 @@ class TestStandardCoarseAccountReads:
         self,
         mcp_db: Path,
     ) -> None:
-        first = await accounts_coarse(view="list", limit=1)
+        first = await accounts(view="list", limit=1)
         assert first.next_cursor is not None
 
-        response = await accounts_coarse(
+        response = await accounts(
             view="list",
             limit=1,
             cursor=_replace_cursor_keys_with_numbers(first.next_cursor),
@@ -705,14 +698,14 @@ class TestStandardCoarseAccountReads:
         kwargs: dict[str, object] = {}
         if view == "history":
             kwargs["account"] = "ACC001"
-        first = await accounts_balances_coarse(
+        first = await accounts_balances(
             view=view,
             limit=1,
             **kwargs,  # type: ignore[arg-type]
         )
         assert first.next_cursor is not None
 
-        response = await accounts_balances_coarse(
+        response = await accounts_balances(
             view=view,
             limit=1,
             cursor=_replace_cursor_keys_with_numbers(first.next_cursor),
@@ -737,7 +730,7 @@ class TestStandardCoarseAccountReads:
         kwargs: dict[str, object] = {}
         if view == "history":
             kwargs["account"] = "ACC001"
-        first = await accounts_balances_coarse(
+        first = await accounts_balances(
             view=view,
             limit=1,
             **kwargs,  # type: ignore[arg-type]
@@ -746,7 +739,7 @@ class TestStandardCoarseAccountReads:
 
         _prepend_balance_view(view)
 
-        second = await accounts_balances_coarse(
+        second = await accounts_balances(
             view=view,
             limit=1,
             cursor=first.next_cursor,
@@ -775,7 +768,7 @@ class TestStandardCoarseAccountReads:
             kwargs["start"] = date(2025, 6, 29)
             kwargs["end"] = date(2025, 6, 30)
 
-        response = await accounts_balances_coarse(**kwargs)  # type: ignore[arg-type]
+        response = await accounts_balances(**kwargs)  # type: ignore[arg-type]
 
         assert response.error is None
         if response.data.kind == "assertions":
@@ -822,7 +815,7 @@ class TestStandardCoarseAccountReads:
         code: str,
         mcp_db: Path,
     ) -> None:
-        response = await accounts_balances_coarse(**kwargs)  # type: ignore[arg-type]
+        response = await accounts_balances(**kwargs)  # type: ignore[arg-type]
 
         assert response.error is not None
         assert response.error.code == code
@@ -831,8 +824,8 @@ class TestStandardCoarseAccountReads:
     @pytest.mark.parametrize(
         ("callback", "code"),
         [
-            (accounts_coarse, "account_cursor_invalid"),
-            (accounts_balances_coarse, "account_balance_cursor_invalid"),
+            (accounts, "account_cursor_invalid"),
+            (accounts_balances, "account_balance_cursor_invalid"),
         ],
     )
     async def test_malformed_cursor_is_rejected_before_account_data_access(
@@ -842,13 +835,10 @@ class TestStandardCoarseAccountReads:
         monkeypatch: pytest.MonkeyPatch,
         mcp_db: Path,
     ) -> None:
-        async def fail_if_called(*args: object, **kwargs: object) -> object:
+        def fail_if_called(*args: object, **kwargs: object) -> object:
             raise AssertionError("account data was accessed before cursor validation")
 
-        monkeypatch.setattr(
-            "moneybin.mcp.tools.accounts._run_account_read",
-            fail_if_called,
-        )
+        monkeypatch.setattr("moneybin.mcp.tools.accounts.get_database", fail_if_called)
 
         response = await callback(cursor="not-a-cursor")
 
@@ -856,16 +846,7 @@ class TestStandardCoarseAccountReads:
         assert response.error.code == code
 
     @pytest.mark.unit
-    async def test_standard_registrar_only_registers_replacement_reads(self) -> None:
-        srv = FastMCP("test")
-        register_accounts_coarse_reads(srv)
-
-        names = {t.name for t in await srv._list_tools()}  # pyright: ignore[reportPrivateUsage]
-
-        assert names == {"accounts", "accounts_balances"}
-
-    @pytest.mark.unit
-    async def test_standard_registrar_uses_coarse_boundaries(self) -> None:
+    async def test_registers_the_account_tools(self) -> None:
         srv = FastMCP("test")
         register_accounts_tools(srv)
 
@@ -885,7 +866,7 @@ class TestStandardCoarseBalanceAssertionWrite:
 
     @pytest.mark.unit
     async def test_present_requires_amount(self, mcp_db: Path) -> None:
-        response = await accounts_balance_assert_coarse(
+        response = await accounts_balance_assert(
             account="ACC001",
             as_of=date(2026, 7, 1),
         )
@@ -895,7 +876,7 @@ class TestStandardCoarseBalanceAssertionWrite:
 
     @pytest.mark.unit
     async def test_absent_forbids_amount(self, mcp_db: Path) -> None:
-        response = await accounts_balance_assert_coarse(
+        response = await accounts_balance_assert(
             account="ACC001",
             as_of=date(2026, 7, 1),
             state="absent",
@@ -916,12 +897,12 @@ class TestStandardCoarseBalanceAssertionWrite:
             )
             name_account(db, "ACC001", "House Checking")
 
-        created = await accounts_balance_assert_coarse(
+        created = await accounts_balance_assert(
             account="House Checking",
             as_of=date(2026, 7, 1),
             amount=Decimal("1250.00"),
         )
-        updated = await accounts_balance_assert_coarse(
+        updated = await accounts_balance_assert(
             account="ACC001",
             as_of=date(2026, 7, 1),
             amount=Decimal("1300.00"),
@@ -947,12 +928,12 @@ class TestStandardCoarseBalanceAssertionWrite:
 
     @pytest.mark.unit
     async def test_present_already_satisfied_is_noop(self, mcp_db: Path) -> None:
-        first = await accounts_balance_assert_coarse(
+        first = await accounts_balance_assert(
             account="ACC001",
             as_of=date(2026, 7, 1),
             amount=Decimal("1250.00"),
         )
-        second = await accounts_balance_assert_coarse(
+        second = await accounts_balance_assert(
             account="ACC001",
             as_of=date(2026, 7, 1),
             amount=Decimal("1250.00"),
@@ -976,7 +957,7 @@ class TestStandardCoarseBalanceAssertionWrite:
     async def test_absent_already_satisfied_is_noop_without_confirmation(
         self, mcp_db: Path
     ) -> None:
-        response = await accounts_balance_assert_coarse(
+        response = await accounts_balance_assert(
             account="ACC001",
             as_of=date(2026, 7, 1),
             state="absent",
@@ -990,12 +971,12 @@ class TestStandardCoarseBalanceAssertionWrite:
     async def test_absent_uses_exact_payload_bound_confirmation(
         self, mcp_db: Path
     ) -> None:
-        present = await accounts_balance_assert_coarse(
+        present = await accounts_balance_assert(
             account="ACC001",
             as_of=date(2026, 7, 1),
             amount=Decimal("1250.00"),
         )
-        required = await accounts_balance_assert_coarse(
+        required = await accounts_balance_assert(
             account="ACC001",
             as_of=date(2026, 7, 1),
             state="absent",
@@ -1007,7 +988,7 @@ class TestStandardCoarseBalanceAssertionWrite:
         assert required.error.details["blast_radius"] == {"assertions": 1}
         token = required.error.details["confirmation_token"]
 
-        removed = await accounts_balance_assert_coarse(
+        removed = await accounts_balance_assert(
             account="ACC001",
             as_of=date(2026, 7, 1),
             state="absent",
@@ -1054,12 +1035,12 @@ class TestStandardCoarseBalanceAssertionWrite:
     async def test_absent_recomputes_exact_assertion_before_delete(
         self, mcp_db: Path
     ) -> None:
-        await accounts_balance_assert_coarse(
+        await accounts_balance_assert(
             account="ACC001",
             as_of=date(2026, 7, 1),
             amount=Decimal("1250.00"),
         )
-        required = await accounts_balance_assert_coarse(
+        required = await accounts_balance_assert(
             account="ACC001",
             as_of=date(2026, 7, 1),
             state="absent",
@@ -1067,13 +1048,13 @@ class TestStandardCoarseBalanceAssertionWrite:
         assert required.error is not None
         assert required.error.details is not None
         token = required.error.details["confirmation_token"]
-        await accounts_balance_assert_coarse(
+        await accounts_balance_assert(
             account="ACC001",
             as_of=date(2026, 7, 1),
             amount=Decimal("1300.00"),
         )
 
-        refused = await accounts_balance_assert_coarse(
+        refused = await accounts_balance_assert(
             account="ACC001",
             as_of=date(2026, 7, 1),
             state="absent",
@@ -1106,7 +1087,7 @@ class TestStandardCoarseBalanceAssertionWrite:
     async def test_same_value_reassert_consumes_stale_confirmation(
         self, mcp_db: Path
     ) -> None:
-        await accounts_balance_assert_coarse(
+        await accounts_balance_assert(
             account="ACC001",
             as_of=date(2026, 7, 1),
             amount=Decimal("1250.00"),
@@ -1120,7 +1101,7 @@ class TestStandardCoarseBalanceAssertionWrite:
                 """,
                 ["2026-07-01 12:00:00", "ACC001", date(2026, 7, 1)],
             )
-        required = await accounts_balance_assert_coarse(
+        required = await accounts_balance_assert(
             account="ACC001",
             as_of=date(2026, 7, 1),
             state="absent",
@@ -1129,19 +1110,17 @@ class TestStandardCoarseBalanceAssertionWrite:
         assert required.error.details is not None
         token = required.error.details["confirmation_token"]
 
-        reasserted = accounts_balance_assert(
-            account_id="ACC001",
-            assertion_date="2026-07-01",
-            balance=1250.0,
-        )
-        assert reasserted.error is None
-        refused = await accounts_balance_assert_coarse(
+        with get_database(read_only=False) as db:
+            BalanceService(db).assert_balance(
+                "ACC001", date(2026, 7, 1), Decimal("1250.00"), actor="cli"
+            )
+        refused = await accounts_balance_assert(
             account="ACC001",
             as_of=date(2026, 7, 1),
             state="absent",
             confirmation_token=token,
         )
-        replayed = await accounts_balance_assert_coarse(
+        replayed = await accounts_balance_assert(
             account="ACC001",
             as_of=date(2026, 7, 1),
             state="absent",
@@ -1173,14 +1152,13 @@ class TestStandardCoarseBalanceAssertionWrite:
         assert delete_audits == []
 
     @pytest.mark.unit
-    async def test_standard_write_registrar_only_registers_replacement(self) -> None:
+    async def test_balance_assert_advertises_a_destructive_write(self) -> None:
         srv = FastMCP("test")
-        register_accounts_coarse_writes(srv)
+        register_accounts_tools(srv)
 
-        tools = await srv._list_tools()  # pyright: ignore[reportPrivateUsage]
+        tools = {t.name: t for t in await srv._list_tools()}  # pyright: ignore[reportPrivateUsage]
 
-        assert [tool.name for tool in tools] == ["accounts_balance_assert"]
-        tool = tools[0]
+        tool = tools["accounts_balance_assert"]
         assert tool.annotations is not None
         assert tool.annotations.read_only_hint is False
         assert tool.annotations.destructive_hint is True
@@ -1208,31 +1186,7 @@ class TestNarrowToolsRemoved:
 
 
 class TestAccountsResolve:
-    """Tests for the accounts_resolve MCP tool envelope and action hints."""
-
-    @pytest.mark.unit
-    async def test_helper_envelope_defaults_to_low_sensitivity(
-        self, mcp_db: Path
-    ) -> None:
-        """The undecorated compatibility helper leaves privacy to its caller."""
-        _seed_named_account(
-            "a1",
-            account_name="Chase Checking",
-            account_subtype="checking",
-            institution_name="Chase",
-        )
-        result = accounts_resolve(query="chase")
-        parsed = result.to_dict()
-        assert parsed["summary"]["sensitivity"] == "low"
-        # data is now {"matches": [...]} from AccountResolvePayload serialization
-        assert isinstance(parsed["data"], dict)
-        matches = result.data.matches
-        assert len(matches) >= 1
-        # account_id is RECORD_ID (spec D6) — passes through unmasked.
-        assert matches[0].account_id == "a1"
-        # Data shape matches AccountResolutionItem fields
-        assert matches[0].confidence
-        assert matches[0].account_name
+    """Tests for the ``accounts`` resolve view's payload and action hints."""
 
     @pytest.mark.unit
     async def test_no_matches_returns_action_hint(
@@ -1268,9 +1222,8 @@ class TestAccountsResolve:
         monkeypatch.setattr("moneybin.database.get_settings", lambda: mock_settings)
         monkeypatch.setattr("moneybin.database.SecretStore", lambda: store)
 
-        result = accounts_resolve(query="anything")
+        result = await accounts(view="resolve", query="anything")
         parsed = result.to_dict()
-        # data is {"matches": []} — empty payload
         assert parsed["data"]["matches"] == []
         assert any("accounts" in a or "broader" in a.lower() for a in parsed["actions"])
 
@@ -1278,31 +1231,17 @@ class TestAccountsResolve:
     async def test_low_confidence_top_match_emits_verify_hint(
         self, mcp_db: Path
     ) -> None:
-        """Top match below 0.6 confidence triggers a verify-with-user hint."""
+        """A weak top match tells the agent to check with the user first."""
         _seed_named_account(
             "a1",
             account_name="XYZ Account",
             institution_name="XYZ Bank",
         )
-        result = accounts_resolve(query="qq")
-        parsed = result.to_dict()
-        matches = parsed["data"]["matches"]
-        # Either the match exists with low confidence and we get a hint,
-        # or no matches at all (handled by other test). Skip if no matches.
-        if matches and matches[0]["confidence"] < 0.6:
-            assert any(
-                "verify" in a.lower() or "low confidence" in a.lower()
-                for a in parsed["actions"]
-            )
 
-    @pytest.mark.unit
-    async def test_limit_caps_returned_candidates(self, mcp_db: Path) -> None:
-        """Limit parameter caps the number of returned candidates."""
-        for i in range(4):
-            _seed_named_account(f"acct_{i}", account_name=f"Account {i}")
-        result = accounts_resolve(query="account", limit=2)
-        parsed = result.to_dict()
-        assert len(parsed["data"]["matches"]) == 2
+        result = await accounts(view="resolve", query="bnkx")
+
+        assert result.data.matches[0].confidence < 0.6
+        assert any("verify with the user" in action for action in result.actions)
 
 
 class TestAccountsSetExtended:
@@ -1459,7 +1398,7 @@ class TestBalanceCurrency:
         """
         self._seed_eur_balance()
 
-        response = await accounts_balances_coarse(view="latest")
+        response = await accounts_balances(view="latest")
 
         assert response.summary.display_currency == "EUR"
         assert [row.currency_code for row in response.data.observations] == ["EUR"]
@@ -1484,7 +1423,7 @@ class TestBalanceCurrency:
                 """
             )
 
-        response = await accounts_balances_coarse(view="latest")
+        response = await accounts_balances(view="latest")
 
         assert response.summary.display_currency is None
         assert {row.currency_code for row in response.data.observations} == {
@@ -1521,7 +1460,7 @@ class TestBalanceCurrency:
                 """
             )
 
-        response = await accounts_balances_coarse(view="assertions")
+        response = await accounts_balances(view="assertions")
 
         assert [row.currency_code for row in response.data.assertions] == ["EUR"]
         assert response.summary.display_currency == "EUR"
@@ -1542,7 +1481,7 @@ class TestBalanceCurrency:
                 """
             )
 
-        response = await accounts_balances_coarse(view="assertions")
+        response = await accounts_balances(view="assertions")
 
         assert response.summary.display_currency is None
         assert {row.currency_code for row in response.data.assertions} == {
@@ -1569,359 +1508,10 @@ class TestBalanceCurrency:
                 """
             )
 
-        response = await accounts_balances_coarse(view="assertions")
+        response = await accounts_balances(view="assertions")
 
         assert [row.currency_code for row in response.data.assertions] == [None]
         assert response.summary.display_currency is None
-
-
-class TestPendingAccountProposal:
-    """Which account the merge absorbs, and which one survives.
-
-    ``_load_pending_account_proposal`` is where the MCP path decides that — it
-    reads a decision out of the live queue and hands ``merge_facts`` a
-    direction. Nothing else in this suite executes it, so a swapped pair of
-    keyword arguments here would ship a prompt describing the merge backwards
-    while every other test stayed green. That is the exact failure this
-    milestone exists to make legible, so it gets a direct test rather than an
-    inference from the rendered sentence.
-    """
-
-    @staticmethod
-    def _seed_merge_decision() -> None:
-        """One pending ACC001 → ACC002 decision over two differently-sized ledgers.
-
-        The two ledgers are deliberately unequal — three rows against five — so
-        a reversed direction cannot produce the asserted numbers. Equal ledgers
-        would satisfy the assertions in either order and prove nothing.
-        """
-        with get_database(read_only=False) as db:
-            AccountLinksRepo(db).insert(
-                link_id="lnk_acc001_00",
-                account_id="ACC001",
-                ref_kind="source_native",
-                ref_value="native-ref-1",
-                source_type="ofx",
-                source_origin="test_bank",
-                decided_by="auto",
-                actor="system",
-                status="accepted",
-            )
-            AccountLinkDecisionsRepo(db).insert(
-                decision_id="dec_merge_001",
-                provisional_account_id="ACC001",
-                candidate_account_id="ACC002",
-                confidence_score=0.9,
-                match_signals={"signal": "institution_last4", "value": "***"},
-                decided_by="auto",
-                actor="system",
-                status="pending",
-            )
-            for i, day in enumerate((3, 7, 11)):
-                db.execute(
-                    "INSERT INTO core.fct_transactions (transaction_id, "
-                    "account_id, transaction_date, amount) VALUES (?, ?, ?, ?)",
-                    [f"acc001_txn{i}", "ACC001", date(2026, 5, day), Decimal("-12.00")],
-                )
-            for i, day in enumerate((3, 7, 11, 15, 19)):
-                db.execute(
-                    "INSERT INTO core.fct_transactions (transaction_id, "
-                    "account_id, transaction_date, amount) VALUES (?, ?, ?, ?)",
-                    [f"acc002_txn{i}", "ACC002", date(2026, 5, day), Decimal("-40.50")],
-                )
-
-    @pytest.mark.unit
-    async def test_the_provisional_account_is_the_one_absorbed(
-        self, mcp_db: Path
-    ) -> None:
-        """The provisional account folds into the candidate, never the reverse.
-
-        Both halves are asserted by id *and* by ledger size: an id-only check
-        would still pass if the facts were read for the right account pair in
-        the wrong roles, because both ids appear either way.
-        """
-        self._seed_merge_decision()
-
-        proposal = _load_pending_account_proposal("dec_merge_001", "survivor")
-
-        assert proposal.provisional_account_id == "ACC001"
-        assert proposal.candidate_account_id == "ACC002"
-        assert proposal.facts.absorbed.account_id == "ACC001"
-        assert proposal.facts.absorbed.transactions == 3
-        assert proposal.facts.survivor.account_id == "ACC002"
-        assert proposal.facts.survivor.transactions == 5
-
-    @pytest.mark.unit
-    async def test_a_decision_that_is_not_pending_is_refused_not_guessed(
-        self, mcp_db: Path
-    ) -> None:
-        """An unknown decision id raises rather than merging some other pair."""
-        self._seed_merge_decision()
-
-        with pytest.raises(UserError) as excinfo:
-            _load_pending_account_proposal("dec_does_not_exist", "survivor")
-
-        assert excinfo.value.code == "mutation_nothing_to_do"
-
-
-def _stub_merge_prompt(monkeypatch: pytest.MonkeyPatch, accounts_module: Any) -> None:
-    """Stand in for the merge's confirmation prompt and the read that feeds it.
-
-    These tests are about what the accept envelope reports, not about the gate.
-    They used to reach the merge body by passing a confirmation token, which an
-    account merge no longer accepts — so the prompt itself is stubbed instead.
-    """
-
-    def _proposal(_decision_id: str, _keep_name: str) -> SimpleNamespace:
-        return SimpleNamespace(candidate_account_id="CAND001", impact=None)
-
-    def _binding(**_kw: object) -> None:
-        return None
-
-    def _message(_proposal: object) -> str:
-        return ""
-
-    monkeypatch.setattr(accounts_module, "_load_pending_account_proposal", _proposal)
-    monkeypatch.setattr(accounts_module, "_account_link_binding", _binding)
-    monkeypatch.setattr(accounts_module, "_account_confirm_message", _message)
-
-
-async def test_links_set_accept_refuses_a_confirmation_token(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A merge takes the prompt or nothing — a token must not buy its way in.
-
-    The opaque-token fallback exists so a client that cannot prompt can still
-    act, but the token is returned to the *calling agent*. Honouring one for a
-    merge would let that agent confirm its own rewrite of a whole ledger
-    history without a person ever seeing the prompt.
-
-    Refused before any database work: a merge that cannot proceed must not
-    first cost a proposal load.
-    """
-    from moneybin.mcp.tools import accounts as accounts_module
-
-    def _must_not_run(*_args: object, **_kw: object) -> object:
-        raise AssertionError("a token-bearing merge must be refused up front")
-
-    monkeypatch.setattr(accounts_module, "_apply_account_accept", _must_not_run)
-    monkeypatch.setattr(
-        accounts_module, "_load_pending_account_proposal", _must_not_run
-    )
-
-    with pytest.raises(UserError) as excinfo:
-        await accounts_module.accounts_links_set(
-            decision_id="dec001",
-            action="accept",
-            target_account_id="CAND001",
-            confirmation_token="tok",  # noqa: S106  # opaque grant id, not a credential
-        )
-
-    assert excinfo.value.code == "mutation_invalid_input"
-
-
-async def test_links_set_accept_reports_what_the_rematch_found(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The accept envelope names the counts of the match pass it triggered.
-
-    Accepting a merge re-runs matching, and that pass can auto-merge rows
-    without asking (``engine._classify_pair``). An envelope that omits the
-    number leaves the agent unable to tell the user what just happened.
-    """
-    from moneybin.mcp.tools import accounts as accounts_module
-    from moneybin.orchestration.refresh import RefreshResult
-    from moneybin.services.refresh_outcome import StageOutcome
-
-    def _accepted(*_args: object, **_kw: object) -> RefreshResult:
-        return RefreshResult(
-            applied=True,
-            duration_seconds=0.0,
-            stages=(
-                StageOutcome(
-                    step="match",
-                    ran=True,
-                    counts={"auto_merged": 2, "pending_review": 5},
-                ),
-            ),
-        )
-
-    def _verify(_binding: object) -> None:
-        return None
-
-    async def _granted(**_kw: object) -> object:
-        return SimpleNamespace(verify=_verify)
-
-    monkeypatch.setattr(accounts_module, "_apply_account_accept", _accepted)
-    monkeypatch.setattr(accounts_module, "grant_confirmation_or_raise", _granted)
-    _stub_merge_prompt(monkeypatch, accounts_module)
-
-    envelope = await accounts_module.accounts_links_set(
-        decision_id="dec001",
-        action="accept",
-        target_account_id="CAND001",
-    )
-
-    assert envelope.data.rematch_auto_merged == 2
-    assert envelope.data.rematch_pending_review == 5
-
-
-async def test_links_set_accept_reports_a_retired_transfer_in_data(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The reversal reaches ``data``, not only the ``actions[]`` prose.
-
-    Per ``mcp.md`` an agent reads ``data`` for structured facts and
-    ``actions[]`` for hints. A caller that checks the three count fields, finds
-    them clean, and never parses the prose would report the merge as clean over
-    a transfer of the user's that the pass just reversed — so the count has to
-    be a field, and the action string has to name the way back.
-    """
-    from moneybin.mcp.tools import accounts as accounts_module
-    from moneybin.orchestration.refresh import RefreshResult
-    from moneybin.services.refresh_outcome import StageOutcome
-
-    def _accepted(*_args: object, **_kw: object) -> RefreshResult:
-        return RefreshResult(
-            applied=True,
-            duration_seconds=0.0,
-            transfers_retired=3,
-            stages=(StageOutcome(step="match", ran=True),),
-        )
-
-    def _verify(_binding: object) -> None:
-        return None
-
-    async def _granted(**_kw: object) -> object:
-        return SimpleNamespace(verify=_verify)
-
-    monkeypatch.setattr(accounts_module, "_apply_account_accept", _accepted)
-    monkeypatch.setattr(accounts_module, "grant_confirmation_or_raise", _granted)
-    _stub_merge_prompt(monkeypatch, accounts_module)
-
-    envelope = await accounts_module.accounts_links_set(
-        decision_id="dec001",
-        action="accept",
-        target_account_id="CAND001",
-    )
-
-    assert envelope.data.rematch_transfers_retired == 3
-    assert any("undo" in a.lower() for a in envelope.actions), (
-        "an undone decision must carry its restore path"
-    )
-
-
-async def test_links_set_reject_reports_no_rematch(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A reject runs no match pass, so its counts are absent, not zero-as-fact."""
-    from moneybin.mcp.tools import accounts as accounts_module
-
-    def _rejected(*_args: object, **_kw: object) -> None:
-        return None
-
-    monkeypatch.setattr(accounts_module, "_apply_account_reject", _rejected)
-
-    envelope = await accounts_module.accounts_links_set(
-        decision_id="dec001",
-        action="reject",
-    )
-
-    assert envelope.data.rematch_auto_merged is None
-    assert envelope.data.rematch_pending_review is None
-
-
-async def test_links_set_accept_flags_a_failed_rebuild(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A merge whose rebuild failed has not reached ``core``, and must say so.
-
-    ``core.dim_accounts`` is ``kind FULL`` — the reason ``transform`` follows
-    ``match`` on this path at all. Returning the match counts with no caveat
-    tells the agent the merge landed while the user can still see two accounts.
-    """
-    from moneybin.mcp.tools import accounts as accounts_module
-    from moneybin.orchestration.refresh import RefreshResult
-    from moneybin.services.refresh_outcome import StageOutcome
-
-    def _accepted(*_args: object, **_kw: object) -> RefreshResult:
-        return RefreshResult(
-            applied=False,
-            duration_seconds=1.0,
-            error="sqlmesh apply failed",
-            stages=(
-                StageOutcome(
-                    step="match",
-                    ran=True,
-                    counts={"auto_merged": 2, "pending_review": 5},
-                ),
-            ),
-        )
-
-    def _verify(_binding: object) -> None:
-        return None
-
-    async def _granted(**_kw: object) -> object:
-        return SimpleNamespace(verify=_verify)
-
-    monkeypatch.setattr(accounts_module, "_apply_account_accept", _accepted)
-    monkeypatch.setattr(accounts_module, "grant_confirmation_or_raise", _granted)
-    _stub_merge_prompt(monkeypatch, accounts_module)
-
-    envelope = await accounts_module.accounts_links_set(
-        decision_id="dec001",
-        action="accept",
-        target_account_id="CAND001",
-    )
-
-    assert any("rebuild" in action.lower() for action in envelope.actions), (
-        f"no action names the failed rebuild: {envelope.actions}"
-    )
-
-
-async def test_links_set_accept_flags_a_match_pass_that_never_ran(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A skipped pass reports zeros that mean "not examined", not "nothing found".
-
-    ``refresh`` skips ``match`` outright when its views are missing or stale,
-    and that stage comes back ``ran=False`` carrying no counts at all. Nothing
-    in ``data`` separates that from a pass that ran and found no duplicates, so
-    the caveat is the only thing standing between the agent and reporting a
-    merge clean over rows the matcher never looked at. The CLI reads the same
-    ``ran=False`` stage in a separate implementation with its own test; this
-    one covers the MCP surface.
-    """
-    from moneybin.mcp.tools import accounts as accounts_module
-    from moneybin.orchestration.refresh import RefreshResult
-    from moneybin.services.refresh_outcome import StageOutcome
-
-    def _accepted(*_args: object, **_kw: object) -> RefreshResult:
-        return RefreshResult(
-            applied=True,
-            duration_seconds=1.0,
-            stages=(StageOutcome(step="match", ran=False),),
-        )
-
-    def _verify(_binding: object) -> None:
-        return None
-
-    async def _granted(**_kw: object) -> object:
-        return SimpleNamespace(verify=_verify)
-
-    monkeypatch.setattr(accounts_module, "_apply_account_accept", _accepted)
-    monkeypatch.setattr(accounts_module, "grant_confirmation_or_raise", _granted)
-    _stub_merge_prompt(monkeypatch, accounts_module)
-
-    envelope = await accounts_module.accounts_links_set(
-        decision_id="dec001",
-        action="accept",
-        target_account_id="CAND001",
-    )
-
-    assert any("could not run" in action for action in envelope.actions), (
-        f"no action says the pass never examined the rows: {envelope.actions}"
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -2025,7 +1615,7 @@ async def test_type_override_normalizes_and_clears_through_mcp(
     assert result.to_dict()["data"]["account_type"] == "credit"
     refresh.assert_called_once()
     assert refresh.call_args.kwargs == {
-        "steps": ["match", "transform", "categorize"],
+        "steps": ["match", "categorize"],
         "actor": "mcp",
     }
     refresh.reset_mock()
@@ -2035,7 +1625,7 @@ async def test_type_override_normalizes_and_clears_through_mcp(
     assert cleared.to_dict()["data"]["account_type"] is None
     refresh.assert_called_once()
     assert refresh.call_args.kwargs == {
-        "steps": ["match", "transform", "categorize"],
+        "steps": ["match", "categorize"],
         "actor": "mcp",
     }
 

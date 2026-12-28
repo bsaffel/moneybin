@@ -61,7 +61,7 @@ def test_revert_tabular_deletes_matching_rows_and_marks_reverted(
     db.execute(
         """
         INSERT INTO raw.tabular_transactions (
-            transaction_id, account_id, transaction_date, amount, description,
+            transaction_id, source_account_key, transaction_date, amount, description,
             source_file, source_type, source_origin, import_id
         ) VALUES
             (?, ?, ?, ?, ?, ?, ?, ?, ?),
@@ -246,7 +246,7 @@ def test_plan_revert_reports_counts_without_deleting_anything(db: Database) -> N
     db.execute(
         """
         INSERT INTO raw.tabular_transactions (
-            transaction_id, account_id, transaction_date, amount, description,
+            transaction_id, source_account_key, transaction_date, amount, description,
             source_file, source_type, source_origin, import_id
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
@@ -317,7 +317,7 @@ def _complete_tabular_batch(db: Database, *, rows: int = 1) -> str:
         db.execute(
             """
             INSERT INTO raw.tabular_transactions (
-                transaction_id, account_id, transaction_date, amount, description,
+                transaction_id, source_account_key, transaction_date, amount, description,
                 source_file, source_type, source_origin, import_id
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,

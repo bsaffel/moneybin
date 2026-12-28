@@ -44,9 +44,9 @@ def projection_pending(
         changed = latest_projection_change(db)
         cut_roots: set[str] = set()
         if changed is None:
-            from moneybin.services.restate import _has_prod_environment  # pyright: ignore[reportPrivateUsage]  # same established SQLMesh presence boundary
+            from moneybin.services.restate import has_prod_environment
 
-            if not _has_prod_environment(db):
+            if not has_prod_environment(db):
                 return False
             cut_roots = {
                 INVESTMENT_SOURCE_PROJECTION.full_name,

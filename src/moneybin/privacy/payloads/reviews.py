@@ -90,9 +90,10 @@ class QueueUnavailable(BaseModel):
 class ReviewsSummaryView(BaseModel):
     """Exact counts for every normalized review collection.
 
-    ``total`` sums only the queues that reported. When ``unavailable`` is
-    non-empty the envelope is marked degraded, so a caller never reads the
-    total as complete.
+    ``total`` sums every count, pending and history. ``pending_review`` is what
+    needs the person now; ``suggestions`` is the pending optional ones. All
+    three cover only the queues that reported: when ``unavailable`` is non-empty
+    the envelope is marked degraded, so a caller never reads them as complete.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -100,6 +101,8 @@ class ReviewsSummaryView(BaseModel):
     kind: Annotated[Literal["summary"], DataClass.TXN_TYPE] = "summary"
     counts: list[ReviewCount]
     total: Annotated[int, DataClass.AGGREGATE]
+    pending_review: Annotated[int, DataClass.AGGREGATE]
+    suggestions: Annotated[int, DataClass.AGGREGATE]
     unavailable: list[QueueUnavailable] = []
 
 
@@ -426,14 +429,8 @@ class InvestmentFieldChoice(BaseModel):
 class InvestmentSupersededComponent(BaseModel):
     """One prior accepted Proposal a new Proposal would replace.
 
-    Not reachable today: ``reviews_decide``/``reviews_coarse`` refuse a
-    decision on ``investment_matches`` ("review-only"; see
-    ``InvestmentMatchingService``), so no stored ``status`` ever becomes
-    ``accepted`` and no caller ever supplies ``locked_components`` with real
-    content — ``supersession`` is always ``[]`` in the shipped planner. Typed
-    now for the future accept path and for defense in depth: extra keys a
-    future caller adds beyond these five are silently dropped by Pydantic's
-    default ``extra="ignore"`` rather than published unclassified.
+    Extra keys a caller adds beyond these five are silently dropped by
+    Pydantic's default ``extra="ignore"`` rather than published unclassified.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -757,16 +754,6 @@ class AccountNamePendingDetails(BaseModel):
         )
 
 
-@row_set("accounts")
-class AccountNamesPendingPayload(BaseModel):
-    """Payload for ``moneybin review --type account-names``."""
-
-    model_config = ConfigDict(frozen=True)
-
-    account_names_pending: Annotated[int, DataClass.AGGREGATE]
-    accounts: list[AccountNamePendingDetails]
-
-
 class AccountNameHistoryDetails(BaseModel):
     """One settled account name; no name once the account was merged away."""
 
@@ -958,6 +945,38 @@ class ReviewsDecidePayload(BaseModel):
     transfers_retired: Annotated[int | None, DataClass.AGGREGATE] = None
 
 
+class ReviewAnswerOutcome(BaseModel):
+    """What one item committed as after `moneybin review decide`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    decision_id: Annotated[str, DataClass.RECORD_ID]
+    status: Annotated[str, DataClass.TXN_TYPE]
+    # Set only when the item did not end up as asked.
+    reason: Annotated[str | None, DataClass.TXN_TYPE] = None
+
+
+@row_set("results")
+class ReviewAnswerPayload(BaseModel):
+    """One answer given to one or more items of one queue."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Annotated[ReviewQueueKind, DataClass.TXN_TYPE]
+    answer: Annotated[str, DataClass.TXN_TYPE]
+    results: list[ReviewAnswerOutcome]
+    applied_count: Annotated[int, DataClass.AGGREGATE]
+    operation_id: Annotated[str, DataClass.RECORD_ID]
+    # Null where the queue has no such effect, or nothing ran that could have one.
+    transactions_categorized: Annotated[int | None, DataClass.AGGREGATE] = None
+    categories_withdrawn: Annotated[int | None, DataClass.AGGREGATE] = None
+    transfers_retired: Annotated[int | None, DataClass.AGGREGATE] = None
+    rule_conflict_impact: RuleConflictImpact | None = None
+    rematch_auto_merged: Annotated[int | None, DataClass.AGGREGATE] = None
+    rematch_pending_review: Annotated[int | None, DataClass.AGGREGATE] = None
+    rematch_pending_transfers: Annotated[int | None, DataClass.AGGREGATE] = None
+
+
 class IdentityDecisionOutcome(BaseModel):
     """Outcome for one identity-link decision."""
 
@@ -980,10 +999,9 @@ class IdentityLinksDecidePayload(BaseModel):
     results: list[IdentityDecisionOutcome]
     applied_count: Annotated[int, DataClass.AGGREGATE]
     operation_id: Annotated[str, DataClass.RECORD_ID]
-    # What the merge's re-match found, mirroring AccountLinksSetPayload so the
-    # batched and direct accept paths disclose the same thing. None when the
-    # batch held no accept, which runs no match pass at all — distinct from a
-    # pass that ran and found nothing (0).
+    # What the merge's re-match found. None when the batch held no accept, which
+    # runs no match pass at all — distinct from a pass that ran and found
+    # nothing (0).
     rematch_auto_merged: Annotated[int | None, DataClass.AGGREGATE] = None
     rematch_pending_review: Annotated[int | None, DataClass.AGGREGATE] = None
     rematch_pending_transfers: Annotated[int | None, DataClass.AGGREGATE] = None

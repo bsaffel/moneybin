@@ -558,10 +558,10 @@ class TestSingleAccountConfirmPipeline:
 
 
 class TestAutoRulePipeline:
-    """Workflow 6: import → transform → categorize apply → auto-accept → verify rule promoted.
+    """Workflow 6: import → transform → categorize apply → review decide → verify rule promoted.
 
     This test drives the full auto-rule pipeline through the CLI:
-    import → transform → categorize apply → auto-review → auto-accept → re-apply.
+    import → transform → categorize apply → review list → review decide → re-apply.
 
     Promotion is verified by inspecting both the active categorization_rules table
     (created_by='auto_rule' after approval) and re-running apply-rules — the rule
@@ -660,6 +660,7 @@ class TestAutoRulePipeline:
             # Looks like account A (same file, similar name), so say it is not.
             "--account-binding",
             "@0=new",
+            "--force",
             "--no-refresh",
             "--confirm",
             env=env,
@@ -670,28 +671,23 @@ class TestAutoRulePipeline:
 
         # JSON preserves full proposals regardless of the terminal's table width.
         result = run_cli(
-            "transactions",
-            "categorize",
-            "auto",
-            "review",
-            "--output",
-            "json",
+            "review", "list", "--type", "auto-rules", "--output", "json", env=env
+        )
+        result.assert_success()
+        rows = json.loads(result.stdout)["data"]["rows"]
+        assert any(
+            row["details"]["proposal"]["merchant_pattern"] == "COFFEE SHOP"
+            for row in rows
+        ), f"Expected COFFEE SHOP among the suggestions: {result.stdout}"
+
+        # Accepting promotes the suggestion to an active rule
+        result = run_cli(
+            *("review", "decide", "--all", "accept", "--type", "auto-rules"),
+            *("--output", "json"),
             env=env,
         )
         result.assert_success()
-        proposals = json.loads(result.stdout)["data"]["proposals"]
-        assert any(
-            proposal["merchant_pattern"] == "COFFEE SHOP" for proposal in proposals
-        ), f"Expected COFFEE SHOP pattern in auto-review output: {result.stdout}"
-
-        # auto-accept promotes the proposal to an active rule
-        result = run_cli(
-            "transactions", "categorize", "auto", "accept", "--accept-all", env=env
-        )
-        result.assert_success()
-        assert "Accepted: 1" in " ".join(result.output.split()), (
-            f"auto-accept did not approve the proposal: {result.output}"
-        )
+        assert json.loads(result.stdout)["data"]["applied_count"] == 1
 
         # Verify a rule with created_by='auto_rule' now exists in
         # app.categorization_rules — this is what future imports/runs will use

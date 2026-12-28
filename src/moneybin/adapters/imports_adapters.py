@@ -1,6 +1,6 @@
-"""Adapters that project stored import formats into typed payload rows.
+"""Adapters that project import results and stored formats into typed payload rows.
 
-`moneybin import formats list` and the `import_formats` MCP tool answer the
+`moneybin import formats list` and `import_status(sections=["formats"])` answer the
 same question and now return the same rows, so the projection lives once here
 rather than being spelled twice with drifting field names.
 
@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, cast
 
 from moneybin.privacy.payloads.imports import (
+    ImportCreatedAccount,
     ImportFormatDetail,
     ImportFormatRow,
     ImportPdfFormatDetail,
@@ -20,11 +21,12 @@ from moneybin.privacy.payloads.imports import (
 from moneybin.temporal import format_utc
 
 if TYPE_CHECKING:
-    from collections.abc import Container
+    from collections.abc import Container, Sequence
     from datetime import datetime
 
     from moneybin.extractors.tabular.formats import TabularFormat
     from moneybin.repositories.pdf_formats_repo import PdfFormat
+    from moneybin.services.import_service import CreatedAccount
 
 
 def _iso_timestamp(value: datetime | None) -> str | None:
@@ -105,3 +107,17 @@ def pdf_format_detail(pdf_format: PdfFormat) -> ImportPdfFormatDetail:
         source=pdf_format.source,
         extraction_recipe=cast("dict[str, Any] | None", pdf_format.extraction_recipe),
     )
+
+
+def created_account_rows(
+    accounts: Sequence[CreatedAccount],
+) -> list[ImportCreatedAccount]:
+    """Project the accounts an import minted into the typed envelope rows."""
+    return [
+        ImportCreatedAccount(
+            account_id=a.account_id,
+            account_name=a.account_name,
+            currency_code=a.currency_code,
+        )
+        for a in accounts
+    ]

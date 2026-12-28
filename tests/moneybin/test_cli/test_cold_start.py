@@ -9,8 +9,13 @@ tests guard. See `.claude/rules/cli.md` → "Cold-Start Hygiene".
 
 from __future__ import annotations
 
+import pkgutil
 import subprocess  # noqa: S404  # clean-interpreter import check
 import sys
+
+import pytest
+
+import moneybin.cli.commands
 
 # Modules that must NOT load when `moneybin.cli.main` is merely imported.
 # Substring match — covers parent packages and any fastmcp.* / sqlmesh.* /
@@ -49,6 +54,64 @@ def test_cli_main_import_does_not_load_heavy_deps() -> None:
         "moneybin.cli.main triggered eager import of heavy modules: "
         f"{loaded}. Defer the import inside the command function body."
     )
+
+
+_COMMAND_MODULES = [
+    module.name
+    for module in pkgutil.iter_modules(
+        moneybin.cli.commands.__path__, "moneybin.cli.commands."
+    )
+]
+
+
+@pytest.mark.parametrize(
+    ("modules", "heavy"),
+    [
+        pytest.param(_COMMAND_MODULES, ("sqlmesh",), id="every-command-group"),
+        pytest.param(
+            [
+                "moneybin.investments.opening_sql",
+                "moneybin.investments.dependency_publication",
+                "moneybin.services.investment_membership_service",
+            ],
+            ("sqlmesh",),
+            id="investments",
+        ),
+        pytest.param(
+            [
+                "moneybin.services.undo_dispatch",
+                "moneybin.services.undo_service",
+                "moneybin.cli.commands.accounts",
+                "moneybin.cli.commands.system",
+            ],
+            ("sqlmesh", "openpyxl", "pyarrow"),
+            id="undo",
+        ),
+        pytest.param(
+            ["moneybin.connectors.rates", "moneybin.services.currency_service"],
+            ("sqlmesh", "polars", "httpx"),
+            id="currency",
+        ),
+    ],
+)
+def test_module_import_does_not_load_heavy_deps(
+    modules: list[str], heavy: tuple[str, ...]
+) -> None:
+    """These modules load their heavy libraries inside the functions that use them."""
+    snippet = (
+        "import importlib, sys\n"
+        f"for name in {modules!r}:\n"
+        "    importlib.import_module(name)\n"
+        f"print('LOADED:' + ','.join(m for m in {heavy!r} if m in sys.modules))\n"
+    )
+    result = subprocess.run(  # noqa: S603  # controlled snippet, not user input
+        [sys.executable, "-c", snippet],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    loaded = result.stdout.strip().removeprefix("LOADED:")
+    assert not loaded, f"importing {modules} loaded {loaded}"
 
 
 def test_account_links_service_does_not_eagerly_load_import_service() -> None:

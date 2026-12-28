@@ -9,7 +9,7 @@ from moneybin.database import (
     Database,
     DatabaseKeyError,
     _pin_cursor_to_moneybin,  # pyright: ignore[reportPrivateUsage]  # production cursor setup
-    _release_sqlmesh_cursor,  # pyright: ignore[reportPrivateUsage]  # keep the fixture connection open
+    release_sqlmesh_cursor,
 )
 from moneybin.sqlmesh_adapter import MoneyBinDuckDBEngineAdapter
 
@@ -32,7 +32,7 @@ def test_stage_dataframe_after_pending_result(db: Database) -> None:
         )
         assert db.execute("SELECT id FROM app.stage_probe").fetchall() == [(42,)]
     finally:
-        _release_sqlmesh_cursor(adapter)
+        release_sqlmesh_cursor(adapter)
 
 
 class TestSQLMeshContext:

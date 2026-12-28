@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import shlex
 from typing import Any, cast
 
 import typer
@@ -17,7 +16,7 @@ from moneybin.cli.output import (
     quiet_option,
 )
 from moneybin.cli.render import build_rows, build_summary, compose_human_result
-from moneybin.services.inbox_service import InboxService, InboxSyncResult
+from moneybin.services.inbox_service import InboxService, InboxStop, InboxSyncResult
 
 app = typer.Typer(
     help="Drop files into the inbox and drain them into MoneyBin.",
@@ -42,8 +41,8 @@ def _minted_any(processed: list[dict[str, object]]) -> bool:
 def _created_account_blocks(item: dict[str, object]) -> list[object]:
     """One receipt block per account the drain minted for this file."""
     raw_created: Any = item.get("accounts_created")
-    created: list[dict[str, str]] = (
-        cast("list[dict[str, str]]", raw_created)
+    created: list[dict[str, str | None]] = (
+        cast("list[dict[str, str | None]]", raw_created)
         if isinstance(raw_created, list)
         else []
     )
@@ -53,9 +52,14 @@ def _created_account_blocks(item: dict[str, object]) -> list[object]:
                 ("Account", str(account.get("account_name", "-"))),
                 ("Account ID", str(account.get("account_id", "-"))),
                 (
+                    "Currency",
+                    account.get("currency_code") or "none, so not in your totals",
+                ),
+                (
                     "Recovery",
                     "Rename with moneybin accounts set <account> "
-                    "--account-name <name>; inspect identity merges with "
+                    "--account-name <name>; set its currency with "
+                    "--currency <code>; inspect identity merges with "
                     "moneybin accounts links run.",
                 ),
             ],
@@ -76,49 +80,36 @@ def _drain_needs_attention(result: InboxSyncResult) -> bool:
     )
 
 
-def _copyable_recovery() -> object:
-    """Direct readers to the complete recovery command below the receipt."""
-    return build_summary([("Recovery", "Copy the complete command below.")])
-
-
-def _recovery_command(path: object, arguments: str) -> str | None:
-    """Build a shell command only when its exact path is terminal-safe to print."""
-    target = str(path)
-    if not target.isprintable():
-        return None
-    return f"moneybin import confirm {shlex.quote(target)} {arguments}"
-
-
-def _add_recovery_command(
-    parts: list[object],
-    recovery_commands: list[str],
-    *,
-    path: object,
-    arguments: str,
-) -> None:
-    """Append a copyable command or explain why an unsafe path has none."""
-    command = _recovery_command(path, arguments)
-    if command is not None:
-        parts.append(_copyable_recovery())
-        recovery_commands.append(command)
-        return
-    parts.append(
-        build_summary(
-            [
-                (
-                    "Recovery",
-                    "The pending path contains terminal control characters, so no "
-                    "shell command was printed. For scripted drains, use moneybin "
-                    "import inbox --output json and preserve pending[].moved_to in "
-                    "tooling that keeps the exact path.",
-                )
-            ],
-            title="Manual recovery required",
-        )
+def _unprintable_path() -> object:
+    """Say why a file whose path holds control characters has no command."""
+    return build_summary(
+        [
+            (
+                "Recovery",
+                "The pending path contains terminal control characters, so no "
+                "shell command was printed. For scripted drains, use moneybin "
+                "import inbox --output json and preserve pending[].moved_to in "
+                "tooling that keeps the exact path.",
+            )
+        ],
+        title="Manual recovery required",
     )
 
 
-def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> object:
+def _pending_steps(pending: InboxStop) -> list[str]:
+    """How to finish one pending file, as commands to paste."""
+    from moneybin.cli.utils import generated_cli_command
+    from moneybin.services.import_next_steps import import_next_steps
+
+    return [
+        step.line(generated_cli_command)
+        for step in import_next_steps(
+            pending.stop, str(pending.path), pending.request, surface="inbox"
+        )
+    ]
+
+
+def _sync_text_result(result: InboxSyncResult) -> object:
     """Build one complete, unpaged receipt for an inbox drain."""
     processed = result.processed
     failed = result.failed
@@ -126,14 +117,16 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
     skipped = result.skipped
 
     busy = any(item.get("reason") == "inbox_busy" for item in skipped)
+    repeats = [i for i in processed if i.get("outcome") == "already_imported"]
     parts: list[object] = [
         build_summary(
             [
-                ("Imported", str(len(processed))),
-                ("Failed", str(len(failed))),
-                ("Pending confirmation", str(len(pending))),
-                ("Skipped", str(len(skipped))),
-                ("Ignored", str(len(result.ignored))),
+                ("Imported", len(processed) - len(repeats)),
+                *([("Already imported", len(repeats))] if repeats else []),
+                ("Failed", len(failed)),
+                ("Pending confirmation", len(pending)),
+                ("Skipped", len(skipped)),
+                ("Ignored", len(result.ignored)),
             ],
             title="Inbox drain needs attention"
             if _drain_needs_attention(result)
@@ -159,8 +152,24 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
     from moneybin.cli.commands.import_cmd import (
         format_account_candidate,
     )
+    from moneybin.cli.utils import terminal_safe_line
+    from moneybin.services.import_confirmation import (
+        files_waiting_sentence,
+        group_sign_questions,
+    )
 
     for item in processed:
+        if item in repeats:
+            parts.append(
+                build_summary(
+                    [
+                        ("File", str(item["filename"])),
+                        ("Outcome", "Already imported, nothing to do"),
+                    ],
+                    title="Repeated file",
+                )
+            )
+            continue
         count = item.get("row_count", item.get("transactions", 0))
         parts.append(
             build_summary(
@@ -189,8 +198,13 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
             pairs.append(("Recovery", f"Inspect {item['sidecar']}"))
         parts.append(build_summary(pairs, title="Failed file"))
         parts.extend(_created_account_blocks(item))
-    for item in pending:
-        moved_to = item.get("moved_to", item["filename"])
+    # A sign question is asked once, under the first file waiting on it.
+    first_asking = {
+        index: str(pending[group[0]]["filename"])
+        for group in group_sign_questions(pending)
+        for index in group[1:]
+    }
+    for index, item in enumerate(pending):
         tier = item.get("tier", "unknown")
         reason = item.get("reason", "")
         pairs = [
@@ -201,31 +215,6 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
             pairs.append(("Pending record", str(item["sidecar"])))
         parts.append(build_summary(pairs, title="Needs confirmation"))
         if reason == "account_confirmation":
-            subfolder_hint = (
-                "; or move the file into inbox/<account-slug>/ and re-sync"
-                if item.get("channel") == "tabular"
-                else ""
-            )
-            parts.extend([
-                build_summary(
-                    [
-                        (
-                            "Binding",
-                            "@N is the proposal ref below; =<account> adopts an "
-                            f"existing account, =new mints one{subfolder_hint}. "
-                            "To name a new one, add --account-meta "
-                            "'@N:account_name=<name>'.",
-                        ),
-                    ],
-                    title="Account identity needed",
-                ),
-            ])
-            _add_recovery_command(
-                parts,
-                recovery_commands,
-                path=moved_to,
-                arguments="--accept --account-binding @N=<account|new>",
-            )
             raw_props: Any = item.get("account_proposals")
             proposals: list[Any] = raw_props if isinstance(raw_props, list) else []
             for proposal in proposals:
@@ -254,6 +243,19 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
                             title="Candidate account",
                         )
                     )
+        elif reason == "sign_convention":
+            question = (
+                f"Same as {terminal_safe_line(first_asking[index])}"
+                if index in first_asking
+                else files_waiting_sentence(item.get("files_waiting"), in_inbox=True)
+                or "Which sign convention does this statement use?"
+            )
+            parts.append(
+                build_summary(
+                    [("Question", question)],
+                    title="Sign convention needs a decision",
+                )
+            )
         elif reason == "header_position_ambiguous":
             raw_rows: Any = item.get("header_position_ambiguous_rows")
             rows: list[dict[str, str]] = (
@@ -268,32 +270,13 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
                         [[row.get(column, "") for column in rows[0]] for row in rows],
                     )
                 )
-            parts.extend([
-                build_summary([], title="Header position needs confirmation"),
-            ])
-            _add_recovery_command(
-                parts, recovery_commands, path=moved_to, arguments="--accept"
-            )
-        elif tier != "low":
-            parts.extend([
-                build_summary([], title="Confirm import"),
-            ])
-            _add_recovery_command(
-                parts, recovery_commands, path=moved_to, arguments="--accept"
-            )
-        else:
-            parts.extend([
-                build_summary(
-                    [("Why", "Low-confidence detection; --accept would be rejected.")],
-                    title="Mapping needed",
-                ),
-            ])
-            _add_recovery_command(
-                parts,
-                recovery_commands,
-                path=moved_to,
-                arguments="--mapping field=column",
-            )
+        stop = result.stops.get(str(item["filename"]))
+        if (
+            stop is not None
+            and index not in first_asking
+            and not str(stop.path).isprintable()
+        ):
+            parts.append(_unprintable_path())
 
     for entries in (skipped, result.ignored):
         if entries:
@@ -344,7 +327,8 @@ def inbox_default(
     try:
         with handle_cli_errors(cli_actor="inbox_default"):
             with get_database(read_only=False) as db:
-                result = InboxService(db=db, settings=get_settings()).sync()
+                service = InboxService(db=db, settings=get_settings())
+                result = service.sync()
     except KeyboardInterrupt:
         if output == OutputFormat.JSON:
             from moneybin.cli.utils import emit_json_failure
@@ -432,7 +416,7 @@ def inbox_default(
         # declarations rather than restated, so they move together.
         classes_returned: list[str] | None = None
         if any(p.get("account_proposals") for p in result.pending):
-            from moneybin.privacy.classified_envelope import classify
+            from moneybin.privacy.classification import classify
             from moneybin.privacy.payloads.imports import ImportConfirmationPayload
 
             # The shared classification primitive the audit path uses, rather
@@ -445,6 +429,7 @@ def inbox_default(
         # exactly as every other surface spells them. The carrier is internal
         # transport; the envelope is the public contract.
         payload.pop("refresh_steps", None)
+        payload.pop("stops")
         payload.update(refresh_steps_fields(result.refresh_steps))
         render_or_json(
             build_envelope(
@@ -464,17 +449,28 @@ def inbox_default(
         if _drain_needs_attention(result):
             raise typer.Exit(1)
         return
-    from moneybin.cli.utils import get_terminal_policy
+    from moneybin.cli.utils import (
+        get_terminal_policy,
+        terminal_safe_line,
+        terminal_safe_step,
+    )
+    from moneybin.services.import_confirmation import repeated_sign_questions
 
-    recovery_commands: list[str] = []
     emit_human_result(
-        _sync_text_result(result, recovery_commands),
+        _sync_text_result(result),
         policy=get_terminal_policy(),
         finite_read=False,
         receipt=True,
     )
-    for command in recovery_commands:
-        typer.echo(command)
+    # Below the receipt, which would wrap a command and break it.
+    repeats = repeated_sign_questions(result.pending)
+    for index, item in enumerate(result.pending):
+        filename = str(item["filename"])
+        stop = result.stops.get(filename)
+        if stop and index not in repeats and str(stop.path).isprintable():
+            typer.echo(f"To finish {terminal_safe_line(filename)}:")
+            for line in _pending_steps(stop):
+                typer.echo(f"  {terminal_safe_step(line)}")
     if _drain_needs_attention(result):
         raise typer.Exit(1)
 
@@ -491,23 +487,23 @@ def inbox_list(
     with handle_cli_errors(cli_actor="inbox_list"):
         result = InboxService.for_active_profile_no_db().enumerate()
 
-    if output == OutputFormat.JSON:
-        from moneybin.cli.output import render_or_json
-        from moneybin.protocol.envelope import build_envelope
+    from moneybin.cli.output import render_or_json
+    from moneybin.protocol.envelope import build_envelope
 
-        render_or_json(
-            build_envelope(data=dataclasses.asdict(result), sensitivity="low"),
-            output,
-            cli_actor="inbox_list",
-        )
+    render_or_json(
+        build_envelope(data=dataclasses.asdict(result), sensitivity="low"),
+        output,
+        cli_actor="inbox_list",
+    )
+    if output == OutputFormat.JSON:
         return
     from moneybin.cli.utils import get_terminal_policy
 
     parts: list[object] = [
         build_summary(
             [
-                ("Would process", str(len(result.would_process))),
-                ("Ignored", str(len(result.ignored))),
+                ("Would process", len(result.would_process)),
+                ("Ignored", len(result.ignored)),
             ],
             title="Inbox preview",
         )
@@ -561,17 +557,17 @@ def inbox_path(
         # `$(moneybin import inbox path)/inbox/...` on a fresh profile.
         service.ensure_layout()
 
-    if output == OutputFormat.JSON:
-        from moneybin.cli.output import render_or_json
-        from moneybin.protocol.envelope import build_envelope
+    from moneybin.cli.output import render_or_json
+    from moneybin.protocol.envelope import build_envelope
 
-        render_or_json(
-            build_envelope(
-                data={"path": str(service.root), "inbox": str(service.inbox_dir)},
-                sensitivity="low",
-            ),
-            output,
-            cli_actor="inbox_path",
-        )
+    render_or_json(
+        build_envelope(
+            data={"path": str(service.root), "inbox": str(service.inbox_dir)},
+            sensitivity="low",
+        ),
+        output,
+        cli_actor="inbox_path",
+    )
+    if output == OutputFormat.JSON:
         return
     typer.echo(str(service.root))

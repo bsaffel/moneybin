@@ -161,7 +161,7 @@ def test_routing_number_masked(mcp_db: object) -> None:  # type: ignore[type-arg
     assert env.summary.sensitivity == "critical"
     for row in env.data:
         # _mask_routing_number returns "*****"
-        assert row["routing_number"] == "*****", (
+        assert row["routing_number"].startswith("*****~"), (
             f"routing_number not masked: {row['routing_number']!r}"
         )
 
@@ -170,15 +170,7 @@ def test_routing_number_masked(mcp_db: object) -> None:  # type: ignore[type-arg
 def test_an_expression_over_a_masked_column_answers_instead_of_erroring(
     mcp_db: object,  # type: ignore[type-arg]
 ) -> None:
-    """The pre-existing half of a defect reported against saved reports.
-
-    ``sql_query`` and the report runner reach one transform table through one
-    resolver, so ``length(last_four)`` — ``INSTITUTION_ACCOUNT_NUMBER`` by lineage,
-    ``int`` at runtime — raised ``TypeError`` inside the partial mask here too, and
-    the decorator turned it into ``infra_unclassified_error``: an internal-bug
-    envelope for a query that is valid and answerable. Fixing it in report
-    derivation, where it was reported, would have left this surface broken.
-    """
+    """``length(last_four)`` once failed as an internal bug, then came back masked."""
     with get_database(read_only=False) as db:
         db.execute(
             "INSERT INTO core.dim_accounts (account_id, last_four) "
@@ -191,7 +183,7 @@ def test_an_expression_over_a_masked_column_answers_instead_of_erroring(
     )
 
     assert env.error is None
-    assert [row["n"] for row in env.data] == ["*****"]
+    assert [row["n"] for row in env.data] == [4]
 
 
 @pytest.mark.integration
@@ -286,7 +278,8 @@ def _assert_whole_masked(sql: str, *, absent: str = _ACCOUNT_NUMBER) -> None:
     env = _run(sql)
     assert env.error is None
     assert env.summary.sensitivity == "critical"
-    assert [list(row.values()) for row in env.data] == [["*****"]]
+    [row] = env.data
+    assert all(value.startswith("*****~") for value in row.values())
     assert absent not in env.to_json()
 
 
@@ -295,8 +288,6 @@ def _assert_whole_masked(sql: str, *, absent: str = _ACCOUNT_NUMBER) -> None:
     "expression",
     [
         "snapshot_json",
-        "snapshot_json->>'$.data.accounts[0].source_account_key'",
-        "json_extract_string(snapshot_json, '$.data.accounts[0].source_account_key')",
         "CAST(snapshot_json AS VARCHAR)",
     ],
 )
@@ -419,3 +410,18 @@ def test_pdf_format_document_text_masked(mcp_db: object, column: str) -> None:
         )
 
     _assert_whole_masked(f"SELECT {column} FROM app.pdf_formats")  # noqa: S608  # test literal
+
+
+@pytest.mark.integration
+def test_a_json_lookup_on_a_masked_column_says_why_it_fails(mcp_db: object) -> None:
+    with get_database(read_only=False) as db:
+        db.execute(
+            "INSERT INTO app.import_log (import_id, source_file, source_type, "
+            "source_origin, account_names) "
+            "VALUES ('i1', 'a.csv', 'csv', 'example', '[\"Example\"]')"
+        )
+
+    env = _run("SELECT account_names->>'$[0]' AS name FROM app.import_log")
+
+    assert env.error is not None
+    assert "app.import_log.account_names" in (env.error.hint or "")

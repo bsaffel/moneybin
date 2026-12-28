@@ -49,7 +49,7 @@ class TestUserErrorRecoveryActions:
         ]
         err = UserError(
             "Something broke",
-            code=error_codes.AUDIT_FK_VIOLATION,
+            code=error_codes.RECOVERY_NO_PATH,
             recovery_actions=actions,
         )
         assert err.recovery_actions is not None

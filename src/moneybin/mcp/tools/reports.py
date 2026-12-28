@@ -28,15 +28,14 @@ from moneybin.reports._framework.catalog import (
     result_to_payload,
 )
 from moneybin.reports._framework.contract import ReportSpec
-from moneybin.reports._framework.dynamic import DEGRADED_UNREADABLE_ROW
+from moneybin.reports._framework.execute import attach_report_disclosures
 
 
 def _may_read_pdf_rows(catalog: ReportCatalog, spec: ReportSpec) -> bool:
     """True when a report names a PDF table, or its tables cannot be determined."""
     provenance = spec.semantics.provenance
     if not provenance:
-        code = catalog.status(spec.report_id).degraded_code
-        return code == DEGRADED_UNREADABLE_ROW
+        return catalog.status(spec.report_id).degraded
     return any(is_pdf_seed_table(*name.split(".", 1)) for name in provenance)
 
 
@@ -92,7 +91,7 @@ def reports(
         # spend deliberately, not as a side effect of a listing tweak. An
         # archived report still runs, exports, and explains by id here.
         with open_report_catalog() as (catalog, db):
-            payload = catalog_to_payload(catalog)
+            payload = catalog_to_payload(catalog, db)
             if db is not None:
                 _withhold_pdf_columns(payload, catalog, db)
             sensitivity = catalog_sensitivity(payload.reports)
@@ -132,7 +131,7 @@ def reports(
     # here — `applied_rates` and `home_currency` included, or the one
     # report-reading surface an agent actually calls silently drops the
     # provenance its own tool description promises.
-    return build_envelope(
+    envelope = build_envelope(
         data=payload,
         sensitivity=tier_to_sensitivity(result.tier).value,
         total_count=result.total_count,
@@ -147,6 +146,8 @@ def reports(
         applied_rates=[rate.as_provenance() for rate in result.applied_rates] or None,
         home_currency=result.home_currency,
     )
+    attach_report_disclosures(result, envelope)
+    return envelope
 
 
 def register_reports_tools(mcp: FastMCP) -> None:

@@ -61,13 +61,21 @@ from moneybin.crypto_constants import (
 from moneybin.crypto_constants import (
     KEY_NAME as _KEY_NAME,
 )
+
+# Module-level on purpose: importing it records the migrations present at startup.
+from moneybin.migrations import MigrationRunner
 from moneybin.secrets import (
     SecretNotFoundError,
     SecretStorageUnavailableError,
     SecretStore,
     SecretUnavailableError,
 )
-from moneybin.tables import TableRef
+from moneybin.services.request_lifetime import (
+    current_request_lifetime,
+    has_publication_authority,
+    publication_barrier,
+)
+from moneybin.tables import SCHEMA_MIGRATIONS, TableRef
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +92,8 @@ warnings.filterwarnings(
 )
 
 _DATABASE_ALIAS = "moneybin"
+
+MigrationMode = Literal["auto", "skip", "retry_failed"]
 
 _cached_encryption_key: tuple[str | None, str] | None = None
 
@@ -110,6 +120,32 @@ _call_conn_holder: ContextVar[list[Any] | None] = ContextVar(
 )
 
 _migration_check_done: set[Path] = set()
+
+# Rebuilds models an upgrade left outdated. Registered by the CLI rather than
+# imported, so this module stays below the orchestration layer.
+_model_rebuild_hook: Callable[[], None] | None = None
+_model_check_done: set[Path] = set()
+
+
+def register_model_rebuild_hook(fn: Callable[[], None] | None) -> None:
+    """Run *fn* before each database this process opens for the first time."""
+    global _model_rebuild_hook
+    _model_rebuild_hook = fn
+    _model_check_done.clear()
+
+
+def _run_model_rebuild_hook(db_path: Path) -> None:
+    if _model_rebuild_hook is None or db_path in _model_check_done:
+        return
+    # Marked first: the hook opens this database itself.
+    _model_check_done.add(db_path)
+    try:
+        _model_rebuild_hook()
+    except BaseException:
+        _model_check_done.discard(db_path)
+        raise
+
+
 _database_written: bool = False
 
 # --- Extension seal ---------------------------------------------------------
@@ -226,19 +262,26 @@ def _seal_connection(conn: duckdb.DuckDBPyConnection, *, writable: bool) -> None
 
 
 def _load_crypto_extension(conn: duckdb.DuckDBPyConnection) -> None:
-    """Install and load httpfs for its OpenSSL crypto module.
+    """Load cached crypto remotely; local opens may install it first.
 
     INSTALL is a local no-op once the extension is cached in the DuckDB
     extension directory; it only reaches the network on a machine that has
     never fetched httpfs for this DuckDB version. Explicit INSTALL still works
     with ``autoinstall_known_extensions=false`` — that setting governs only the
-    *implicit* installs DuckDB would otherwise trigger from a query.
+    *implicit* installs DuckDB would otherwise trigger from a query. Remote
+    requests require local preparation and never run INSTALL.
     """
     try:
-        conn.execute(f"INSTALL {_CRYPTO_EXTENSION}")
+        if not has_publication_authority():
+            conn.execute(f"INSTALL {_CRYPTO_EXTENSION}")
         conn.execute(f"LOAD {_CRYPTO_EXTENSION}")
     except duckdb.Error as e:
         conn.close()
+        if has_publication_authority():
+            raise DatabaseUpgradeRequiredError(
+                "Remote database access requires locally prepared encryption "
+                "support. Run local database maintenance before retrying."
+            ) from e
         raise DatabaseCryptoError(
             f"Cannot open the database for writing — MoneyBin needs DuckDB's "
             f"'{_CRYPTO_EXTENSION}' extension for the OpenSSL crypto that "
@@ -263,7 +306,7 @@ def _pin_cursor_to_moneybin(cur: Any) -> None:
     cur.execute(f"USE {_DATABASE_ALIAS}")
 
 
-def _release_sqlmesh_cursor(adapter: Any) -> None:
+def release_sqlmesh_cursor(adapter: Any) -> None:
     """Close SQLMesh's duplicate cursor without closing MoneyBin's connection.
 
     The cursor is a ``conn.cursor()`` duplicate, and a result SQLMesh left
@@ -378,11 +421,7 @@ class DatabaseNotInitializedError(Exception):
 
 
 class SchemaDriftError(Exception):
-    """Raised when materialized core.* tables lack expected columns.
-
-    Indicates a stale SQLMesh snapshot vs. the current model definition.
-    Remediation: ``moneybin transform apply`` to rebuild affected models.
-    """
+    """Raised when the built models are older than the code and cannot be rebuilt."""
 
 
 # Captured from the final SELECT of the core SQLMesh models consumers read
@@ -437,18 +476,11 @@ EXPECTED_CORE_COLUMNS: dict[str, frozenset[str]] = {
 def has_column(db: "Database", table: TableRef, column: str) -> bool:
     """True if *column* exists on *table*, per the live catalog.
 
-    A read-only open skips schema init, migrations, and SQLMesh model
-    materialization entirely (see ``Database.__init__``'s ``read_only``
-    branch), so a query against a materialized ``core.*`` table added by a
-    model change that hasn't been re-run yet -- or an ``app.*`` column added
-    by a migration that hasn't applied yet -- would otherwise raise a raw
-    DuckDB binder error before either mechanism catches up. Callers on a
-    read path that cannot assume a fresh materialization use this to build a
-    guarded projection instead: select the column when present, fall back to
-    a documented default (typically ``NULL``) when absent. Moved here from
-    ``seeds.py`` (originally added for a pre-V032 ``seeds.categories``
-    column) so both a read-only service query and the write-mode
-    ``refresh_views`` tolerate the same class of drift through one helper.
+    SQLMesh builds ``core.*`` and ``seeds.*``, so a database can be open before a
+    transform gives one of them a newly added column. Such a read selects the
+    column when present and falls back to a documented default (typically
+    ``NULL``) when absent. Pointless on ``app.*`` or ``raw.*``: every open brings
+    those to their current shape or refuses the database.
     """
     row = db.execute(
         "SELECT 1 FROM duckdb_columns() "
@@ -622,6 +654,7 @@ class Database:
         secret_store: SecretStore | None = None,
         no_auto_upgrade: bool | None = None,
         assume_initialized: bool = False,
+        retry_failed_migrations: bool = False,
     ) -> None:
         """Initialize and open the encrypted database connection.
 
@@ -640,6 +673,8 @@ class Database:
                 fully-initialized template DB. Default ``False``; production
                 opens always leave this ``False`` and run the full sequence.
                 Intended only for the test template-copy fixture.
+            retry_failed_migrations: If True, forget recorded migration
+                failures first, so this open runs them again.
 
         Raises:
             DatabaseKeyError: If the encryption key cannot be retrieved.
@@ -654,12 +689,15 @@ class Database:
         self._conn: duckdb.DuckDBPyConnection | None = None
         self._closed = False
         self._read_only = read_only
+        # What this open applied, so `db migrate apply` can report it.
+        self.migrations_applied = 0
         # Populated by get_database() for write-mode opens — releases the
         # process file lock acquired in front of the connection. None on
         # read-mode opens and on direct Database() construction in tests.
         self._lock_release: Callable[[], None] | None = None
 
-        if read_only and not db_path.exists():
+        remote_request = has_publication_authority()
+        if (read_only or remote_request) and not db_path.exists():
             raise DatabaseNotInitializedError(
                 f"Database not found at {db_path}.\n"
                 f"Run 'moneybin db init' to initialize it first."
@@ -725,8 +763,17 @@ class Database:
                 self._conn.execute(f"USE {_DATABASE_ALIAS}")
                 self._check_temporal_contract(allow_empty=False)
                 self._check_baseline_support()
+                if remote_request:
+                    self._check_remote_readiness()
                 stack.pop_all()
             return
+
+        is_new = not db_path.exists()
+        # One runner for the whole open, so the files checked are the files run.
+        runner = None if remote_request else MigrationRunner(self)
+        if runner is not None and is_new and not assume_initialized:
+            # Before the attach below, which creates the file.
+            runner.check_restart_required(fresh=True)
 
         # Ensure parent directory exists — parents=False so we don't
         # recreate a deleted profile's directory tree. The profile root
@@ -736,9 +783,8 @@ class Database:
         # ahead of write_lock for the get_database() path, but direct
         # Database() construction (tests, embedded callers) reaches here
         # without it. Keep both — exist_ok=True makes the second a no-op.
-        db_path.parent.mkdir(parents=False, exist_ok=True)
-
-        is_new = not db_path.exists()
+        if not remote_request:
+            db_path.parent.mkdir(parents=False, exist_ok=True)
 
         self._conn = duckdb.connect()
         # Construct-or-rollback: arm a cleanup that closes the conn we just
@@ -757,12 +803,24 @@ class Database:
             )
             self._conn.execute(f"USE {_DATABASE_ALIAS}")
             fresh_contract = (
-                self._check_temporal_contract(allow_empty=not assume_initialized)
+                self._check_temporal_contract(
+                    allow_empty=not assume_initialized and not remote_request
+                )
                 == "empty"
             )
             # Before init_schemas: an unsupported database must stay unmodified.
             if not fresh_contract:
                 self._check_baseline_support()
+            if runner is None:
+                self._check_remote_readiness()
+                if sys.platform != "win32":
+                    self._check_permissions(db_path)
+                stack.pop_all()
+                return
+
+            # Also before init_schemas, which reads newer SQL from disk.
+            if not is_new and not assume_initialized:
+                runner.check_restart_required(fresh=fresh_contract)
 
             if is_new and sys.platform != "win32":
                 try:
@@ -793,7 +851,6 @@ class Database:
 
             from moneybin.migrations import (
                 MigrationError,
-                MigrationRunner,
                 get_current_versions,
                 record_version,
                 stamp_alpha_baseline,
@@ -818,7 +875,8 @@ class Database:
             current_pkg_version = importlib.metadata.version(DISTRIBUTION_NAME)
             stored_versions = get_current_versions(self)
             stored_pkg_version = stored_versions.get("moneybin")
-            runner = MigrationRunner(self)
+            if retry_failed_migrations and not skip_upgrade:
+                runner.clear_failures()
             pending = runner.pending()
             # pending() hides a failed row with unchanged code; apply_all reports it.
             needs_upgrade = (
@@ -867,9 +925,12 @@ class Database:
                         result.log_failure()
                         raise MigrationError(
                             f"Migration failed: {result.failed_migration or 'stuck migration'}. "
-                            f"See logs for details."
+                            f"See logs for details.",
+                            migration=result.failed_migration,
+                            retryable=result.retryable,
                         )
 
+                    self.migrations_applied = result.applied_count
                     if result.applied_count > 0:
                         logger.info(f"  ✅ {result.applied_count} migration(s) applied")
 
@@ -888,8 +949,8 @@ class Database:
                     if result.applied_count > 0:
                         # Checkpoint last, at the durable boundary, so it covers
                         # the version record too. Only on actually-applied
-                        # migrations — a no-op open must not increment the
-                        # counter. A checkpoint failure is a durability hint, not
+                        # migrations — a no-op open has nothing to flush.
+                        # A checkpoint failure is a durability hint, not
                         # a correctness signal (same contract as
                         # TransformService.apply): the migrations already
                         # committed, so log and continue rather than letting the
@@ -945,6 +1006,45 @@ class Database:
 
         logger.debug(f"Database connection established: {db_path}")
 
+    def _check_remote_readiness(self) -> None:
+        """Require current local preparation without invoking self-healing runners."""
+        from moneybin.migrations import (
+            discover_migrations,
+            get_current_versions,
+            short_hash,
+        )
+
+        message = (
+            "Remote database access requires a current, locally prepared database. "
+            "Run local database maintenance before retrying."
+        )
+        try:
+            versions = get_current_versions(self)
+            if versions.get("moneybin") != importlib.metadata.version(
+                DISTRIBUTION_NAME
+            ):
+                raise DatabaseUpgradeRequiredError(message)
+            rows = self.execute(
+                f"""SELECT version, filename, checksum, success, content_hash
+                FROM {SCHEMA_MIGRATIONS.full_name}"""  # noqa: S608  # TableRef constant
+            ).fetchall()
+        except duckdb.Error as e:
+            raise DatabaseUpgradeRequiredError(message) from e
+
+        applied = {row[0]: row[1:] for row in rows}
+        if any(row[3] is not True for row in rows):
+            raise DatabaseUpgradeRequiredError(message)
+        migrations = discover_migrations()
+        for migration in migrations:
+            expected = (
+                migration.filename,
+                migration.checksum,
+                True,
+                short_hash(migration.content),
+            )
+            if applied.get(migration.version) != expected:
+                raise DatabaseUpgradeRequiredError(message)
+
     def _check_temporal_contract(self, *, allow_empty: bool) -> str:
         """Refuse legacy or incomplete clocks before initialization can write."""
         from moneybin.temporal_contract import (
@@ -952,7 +1052,15 @@ class Database:
             inspect_temporal_contract,
         )
 
-        contract = inspect_temporal_contract(self.conn)
+        try:
+            contract = inspect_temporal_contract(self.conn)
+        except OSError as e:
+            if not has_publication_authority():
+                raise
+            raise DatabaseUpgradeRequiredError(
+                "Remote database access requires locally installed migration "
+                "support. Run local database maintenance before retrying."
+            ) from e
         if contract != "utc" and not (allow_empty and contract == "empty"):
             raise UTCUpgradeRequiredError(
                 "This profile requires UTC compatibility before MoneyBin "
@@ -1076,7 +1184,7 @@ class Database:
             logger.warning("⚠️  Transform state migration failed — see logs for details")
             return False
         finally:
-            _release_sqlmesh_cursor(adapter)
+            release_sqlmesh_cursor(adapter)
             BaseDuckDBConnectionConfig._data_file_to_adapter.pop(adapter_key, None)  # type: ignore[reportPrivateUsage]  # cleanup matches injection above
 
     def repair_sqlmesh_state(self) -> bool:
@@ -1307,6 +1415,29 @@ class Database:
         """Roll back the current transaction."""
         self.conn.rollback()
 
+    @contextmanager
+    def transaction(self, *, join: bool = False) -> Generator[None]:
+        """Commit the block on success; roll it back on any exception.
+
+        Catches ``BaseException`` so Ctrl-C cannot leave a transaction open.
+
+        Args:
+            join: The caller already has a transaction open and owns its commit
+                and rollback, so run the block inside it. DuckDB has no nested
+                transactions: without ``join``, opening a second one raises.
+        """
+        if join:
+            yield
+            return
+        self.begin()
+        try:
+            yield
+            with publication_barrier(current_request_lifetime()):
+                self.commit()
+        except BaseException:
+            self.rollback()
+            raise
+
     def sql(self, query: str) -> duckdb.DuckDBPyRelation:
         """Execute a parameter-free SQL query.
 
@@ -1321,19 +1452,15 @@ class Database:
         return self.conn.sql(query)
 
     def checkpoint(self, reason: "CheckpointReason") -> None:
-        """Execute CHECKPOINT at a durable boundary and record observability.
+        """Execute CHECKPOINT at a durable boundary and log it.
 
         Per ``docs/specs/database-writer-coordination.md`` § "PR B hardening
         pass", CHECKPOINT calls are emitted intentionally at named boundaries
         (post-migration, post-transform-apply, etc.) — not on every app-state
-        mutation. The ``reason`` argument identifies the boundary for the
-        ``moneybin_db_checkpoint_total{reason=...}`` counter and the
-        structured log line.
+        mutation. The ``reason`` argument names the boundary in the
+        log line.
         """
-        from moneybin.metrics.registry import DB_CHECKPOINT_TOTAL
-
         self.conn.execute("CHECKPOINT")
-        DB_CHECKPOINT_TOTAL.labels(reason=reason).inc()
         logger.debug(f"checkpoint: reason={reason}")
 
     def __enter__(self) -> "Database":  # noqa: D105
@@ -1547,6 +1674,7 @@ def get_database(
     max_wait: float = DEFAULT_WRITE_LOCK_MAX_WAIT_SECONDS,
     operation_type: OperationType = "interactive",
     require_existing: bool = False,
+    migrations: MigrationMode = "auto",
 ) -> "Database":
     """Create and return a new short-lived Database connection.
 
@@ -1580,15 +1708,27 @@ def get_database(
     initializing a missing database. The path is checked both before and after
     acquiring the writer lock so a concurrent deletion cannot turn maintenance
     into implicit database creation.
+
+    ``migrations`` is for the ``db migrate`` commands, which must work on a
+    database whose migration failed: ``"skip"`` reads it as it stands, and
+    ``"retry_failed"`` forgets the recorded failure and runs it again.
     """
     settings = get_settings()
     db_path = settings.database.path
+    require_existing = require_existing or has_publication_authority()
     if require_existing and not db_path.exists():
         raise DatabaseNotInitializedError(
             f"Database not found at {db_path}.\n"
             f"Run 'moneybin db init' to initialize it first.",
             profile_registered=_active_profile_is_registered(),
         )
+    if (
+        migrations == "auto"
+        and not has_publication_authority()
+        and not settings.database.no_auto_upgrade
+        and db_path.exists()
+    ):
+        _run_model_rebuild_hook(db_path)
     deadline = time.monotonic() + max_wait
     skip_upgrade = (
         read_only
@@ -1604,8 +1744,16 @@ def get_database(
             deadline=deadline,
             max_wait=max_wait,
         )
-        if _read_only_ladder_is_behind(db):
-            db.close()
+        if (
+            migrations != "skip"
+            and not has_publication_authority()
+            and _read_only_ladder_is_behind(db)
+        ):
+            try:
+                # Ahead of the no_auto_upgrade refusal, whose advice is wrong here.
+                MigrationRunner(db).check_restart_required()
+            finally:
+                db.close()
             db = _upgrade_then_reopen_read_only(
                 db_path=db_path, deadline=deadline, max_wait=max_wait
             )
@@ -1626,6 +1774,7 @@ def get_database(
         max_wait=max_wait,
         operation_type=operation_type,
         require_existing=require_existing,
+        retry_failed_migrations=migrations == "retry_failed",
     )
 
 
@@ -1637,6 +1786,7 @@ def _open_write_locked(
     max_wait: float,
     operation_type: OperationType,
     require_existing: bool,
+    retry_failed_migrations: bool = False,
 ) -> "Database":
     """Acquire the write lock and open a write-mode ``Database`` inside it.
 
@@ -1658,7 +1808,8 @@ def _open_write_locked(
     # parents=False preserves the invariant that the profile root already
     # exists (created by ProfileService.create): we create only the leaf
     # profile directory, never a deleted tree.
-    db_path.parent.mkdir(parents=False, exist_ok=True)
+    if not has_publication_authority():
+        db_path.parent.mkdir(parents=False, exist_ok=True)
 
     # Write path: enter the write_lock context manager into an ExitStack and
     # stash stack.close on the returned Database. The lock outlives this
@@ -1685,6 +1836,7 @@ def _open_write_locked(
             skip_upgrade=skip_upgrade,
             deadline=deadline,
             max_wait=max_wait,
+            retry_failed_migrations=retry_failed_migrations,
         )
         # get_database() is the sole site that supplies the lock-release
         # callable; the field is "private" only in that no external caller
@@ -1728,15 +1880,11 @@ def _read_only_ladder_is_behind(db: "Database") -> bool:
     shape from scratch, so ``MigrationRunner.pending()`` reporting every
     migration unapplied does not mean anything is actually behind.
 
-    Any ``duckdb.Error`` counts as behind too — including a
-    ``CatalogException`` (schema init never completed against this file) and
-    an attempted write DuckDB's read-only attach refuses (``pending()``'s
-    ``_ensure_tracking_schema`` self-heal ALTERs a pre-V013 database's
-    tracking table if it lacks ``content_hash``). Either way, the
-    escalation's write open re-runs ``init_schemas()`` and the migration
-    ladder, which is exactly the idempotent repair for both cases.
+    Any ``duckdb.Error`` counts as behind too, such as a ``CatalogException``
+    when schema init never completed against this file. The escalation's write
+    open re-runs ``init_schemas()`` and the migration ladder, which repairs it.
     """
-    from moneybin.migrations import MigrationRunner, get_current_versions
+    from moneybin.migrations import get_current_versions
 
     try:
         stored_pkg_version = get_current_versions(db).get("moneybin")
@@ -1748,6 +1896,20 @@ def _read_only_ladder_is_behind(db: "Database") -> bool:
         return bool(runner.pending()) or runner.has_failed_rows()
     except duckdb.Error:
         return True
+
+
+def require_current_schema(db: "Database") -> None:
+    """Refuse, for a read that must not write, a database an open would upgrade.
+
+    Pair it with ``get_database(read_only=True, migrations="skip")``.
+    """
+    if not _read_only_ladder_is_behind(db):
+        return
+    MigrationRunner(db).check_restart_required()
+    raise DatabaseUpgradeRequiredError(
+        f"Database at {db.path} needs an upgrade, and this command writes "
+        "nothing. Run 'moneybin db migrate apply', then try again."
+    )
 
 
 def _upgrade_then_reopen_read_only(
@@ -1824,6 +1986,7 @@ def _open_with_attach_retry(
     skip_upgrade: bool,
     deadline: float,
     max_wait: float,
+    retry_failed_migrations: bool = False,
 ) -> "Database":
     """Open a ``Database`` with the existing ATTACH-retry loop.
 
@@ -1840,6 +2003,7 @@ def _open_with_attach_retry(
                 db_path,
                 read_only=read_only,
                 no_auto_upgrade=skip_upgrade,
+                retry_failed_migrations=retry_failed_migrations,
             )
             return db
         except DatabaseNotInitializedError as exc:
@@ -2011,7 +2175,7 @@ def sqlmesh_context(
         )
         yield ctx
         # SQLMesh is done; close its cursor before the comment sync writes.
-        _release_sqlmesh_cursor(adapter)
+        release_sqlmesh_cursor(adapter)
         # After the caller's SQLMesh plan/run has written
         # register_comments output to core.*, append the privacy
         # classification sigils. Idempotent — short-circuits when the
@@ -2030,7 +2194,7 @@ def sqlmesh_context(
                     exc_info=True,
                 )
     finally:
-        _release_sqlmesh_cursor(adapter)
+        release_sqlmesh_cursor(adapter)
         BaseDuckDBConnectionConfig._data_file_to_adapter.pop(cache_key, None)  # type: ignore[reportPrivateUsage]  # cleanup matches injection above
 
 
@@ -2082,6 +2246,7 @@ def init_db(
     secret_store: SecretStore | None = None,
     profile: str | None = None,
     reporting_timezone: str = "UTC",
+    home_currency: str | None = None,
     argon2_time_cost: int = ARGON2_TIME_COST,
     argon2_memory_cost: int = ARGON2_MEMORY_COST,
     argon2_parallelism: int = ARGON2_PARALLELISM,
@@ -2105,6 +2270,7 @@ def init_db(
         profile: Profile name used to scope the keychain service when
             ``secret_store`` is None. Ignored if ``secret_store`` is provided.
         reporting_timezone: IANA calendar for new databases; existing policy is retained.
+        home_currency: ISO 4217 home currency for new databases; None leaves it unset.
         argon2_time_cost: Argon2id time cost (only used with passphrase).
         argon2_memory_cost: Argon2id memory cost in KiB (only used with passphrase).
         argon2_parallelism: Argon2id parallelism (only used with passphrase).
@@ -2184,9 +2350,14 @@ def init_db(
                         ProfileSettingsRepo,
                     )
 
-                    ProfileSettingsRepo(db).set_reporting_timezone(
+                    settings = ProfileSettingsRepo(db)
+                    settings.set_reporting_timezone(
                         reporting_timezone, actor="profile.create"
                     )
+                    if home_currency is not None:
+                        settings.set_home_currency(
+                            home_currency, actor="profile.create"
+                        )
         except Exception:
             # Roll back keychain to previous state so the existing DB
             # remains accessible with its original key.
@@ -2279,9 +2450,14 @@ def init_db(
                         ProfileSettingsRepo,
                     )
 
-                    ProfileSettingsRepo(db).set_reporting_timezone(
+                    settings = ProfileSettingsRepo(db)
+                    settings.set_reporting_timezone(
                         reporting_timezone, actor="profile.create"
                     )
+                    if home_currency is not None:
+                        settings.set_home_currency(
+                            home_currency, actor="profile.create"
+                        )
         except Exception:
             # Roll back the freshly persisted key and any orphan DB file.
             # We only undo persistence we just performed — a pre-existing

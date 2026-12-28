@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -39,6 +40,11 @@ def serialize_fingerprint(fp: dict[str, Any]) -> str:
     not the others) is the foot-gun this helper exists to prevent.
     """
     return json.dumps(fp, sort_keys=True)
+
+
+def layout_key(fp: dict[str, Any]) -> str:
+    """Content hash naming a statement layout, with no issuer or header text."""
+    return hashlib.sha256(serialize_fingerprint(fp).encode()).hexdigest()[:16]
 
 
 if TYPE_CHECKING:
@@ -73,6 +79,16 @@ def _detect_issuer(doc: PdfDocument) -> str:
             if issuer.lower() in lower:
                 return issuer
     return "unknown"
+
+
+def prints_issuer_as_word(doc: PdfDocument, issuer: str) -> bool:
+    """Whether the lines ``_detect_issuer`` reads print *issuer* as a whole word.
+
+    The detector also finds "Chase" in "Purchases". It feeds saved fingerprints,
+    so it stays as it is; a caller that treats the issuer as evidence asks this.
+    """
+    word = re.compile(rf"(?<!\w){re.escape(issuer)}(?!\w)", re.IGNORECASE)
+    return any(word.search(line) for line in doc.text_lines[:10])
 
 
 def _unique_table_headers(doc: PdfDocument) -> list[str]:
@@ -154,6 +170,14 @@ def compute_fingerprint(doc: PdfDocument) -> dict[str, Any]:
         "headers": _unique_table_headers(doc),
         "page_bucket": _page_bucket(page_count),
     }
+
+
+def is_saveable_layout(doc: PdfDocument, fp: dict[str, Any]) -> bool:
+    """False when *fp* could match another issuer's layout, so it is not saved."""
+    from moneybin.extractors.pdf.auto_derive import prints_transaction_headers
+
+    # Not fp["headers"]: that can hold another table's or synthesized headers.
+    return fp["issuer"] != "unknown" or prints_transaction_headers(doc)
 
 
 def match_format(fp: dict[str, Any], repo: PdfFormatsRepo) -> PdfFormat | None:

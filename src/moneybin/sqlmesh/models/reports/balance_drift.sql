@@ -33,7 +33,7 @@ WITH positions AS (
     ba.account_id,
     a.account_name,
     a.currency_code,
-    ba.assertion_date,
+    ba.balance_date AS assertion_date,
     ba.balance AS asserted_balance,
     NOT fbd.currency_code IS NULL
     AND NOT a.currency_code IS NULL
@@ -52,11 +52,11 @@ WITH positions AS (
       THEN fbd.balance - fbd.reconciliation_delta
       ELSE NULL
     END AS computed_balance
-  FROM app.balance_assertions AS ba
+  FROM core.fct_balances AS ba
   INNER JOIN core.dim_accounts AS a
     ON ba.account_id = a.account_id
   LEFT JOIN core.fct_balances_daily AS fbd
-    ON ba.account_id = fbd.account_id AND ba.assertion_date = fbd.balance_date
+    ON ba.account_id = fbd.account_id AND ba.balance_date = fbd.balance_date
   LEFT JOIN (
     SELECT DISTINCT
       it.account_id
@@ -64,7 +64,7 @@ WITH positions AS (
   ) AS ledger
     ON ba.account_id = ledger.account_id
   WHERE
-    NOT a.archived
+    ba.source_type = 'assertion' AND NOT a.archived
 ), deltas AS (
   SELECT
     account_id,

@@ -13,7 +13,7 @@ account settings, lot selections — so the fake queues frames in that order.
 from __future__ import annotations
 
 import typing as t
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import pandas as pd
@@ -61,7 +61,7 @@ def _ledger_frame() -> pd.DataFrame:
         "fees": ["0.00", "0.00"],
         "currency_code": ["USD", "USD"],
         "reconciliation_status": ["unreconciled", "unreconciled"],
-        "updated_at": ["2024-01-01 09:00:00", "2024-07-02 10:00:00"],
+        "updated_at": ["2024-01-01 09:00:00+00", "2024-07-02 10:00:00+00"],
     })
 
 
@@ -114,7 +114,9 @@ def test_load_engine_inputs_maps_events_exactly_and_computes_freshness() -> None
     assert buy.original_acquisition_date is None
     assert buy.currency_code == "USD"
     # Freshness is MAX over the group's ledger rows.
-    assert group_updated_at == {("acct1", "sec1"): datetime(2024, 7, 2, 10, 0, 0)}
+    assert group_updated_at == {
+        ("acct1", "sec1"): datetime(2024, 7, 2, 10, 0, 0, tzinfo=UTC)
+    }
 
 
 def test_load_engine_inputs_method_for_prefers_security_then_account_then_fifo() -> (
@@ -179,7 +181,7 @@ def test_load_engine_inputs_selections_group_by_disposal_with_exact_quantities()
 def test_load_engine_inputs_cash_only_row_excluded_from_freshness_map() -> None:
     ledger = _ledger_frame()
     ledger.loc[1, "security_id"] = None  # a cash-only event opens no lot
-    ledger.loc[1, "updated_at"] = "2025-01-01 00:00:00"
+    ledger.loc[1, "updated_at"] = "2025-01-01 00:00:00+00"
     events, _method_for, _selections_for, group_updated_at, _recon = load_engine_inputs(
         _ctx(ledger, _securities_frame(), _accounts_frame(), _selections_frame())
     )
@@ -188,7 +190,9 @@ def test_load_engine_inputs_cash_only_row_excluded_from_freshness_map() -> None:
     assert len(events) == 2
     assert events[1].security_id is None
     # ...but never advances the (account, security) freshness key.
-    assert group_updated_at == {("acct1", "sec1"): datetime(2024, 1, 1, 9, 0, 0)}
+    assert group_updated_at == {
+        ("acct1", "sec1"): datetime(2024, 1, 1, 9, 0, 0, tzinfo=UTC)
+    }
 
 
 def test_load_engine_inputs_maps_reconciliation_status_per_account() -> None:

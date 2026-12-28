@@ -2263,12 +2263,10 @@ Decisions the plan above left implicit, made concrete while building M2B.2:
   unbucketed keeps the ordinary day-grain set, bucketed narrows to these four
   so a text-table read shows the headline and its period-over-period change
   without the coverage-count columns crowding it out.
-- **`_derived_classes.py` is unaffected.** All three net-worth rungs are
-  `@report`-decorated runners, so their classes live in the `classes={...}`
-  map on each `@report` call (`.claude/rules/reports.md` §"Materialized
-  reports need three parts") and are verified against derivation in CI, the
-  same as every other runner-backed report. `_derived_classes.py` covers
-  runner-less views only; none of the three rungs is one.
+- **Classes are declared like any other report's.** All three net-worth rungs
+  are `@report`-decorated runners, so each column's class sits on its
+  `OutputColumn` (`.claude/rules/reports.md` §"Materialized reports need three
+  parts") and is verified against derivation in CI.
 
 **M2B.3**
 

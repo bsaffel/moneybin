@@ -8,7 +8,7 @@ from fastmcp.server.elicitation import AcceptedElicitation
 
 from moneybin import error_codes
 from moneybin.database import Database
-from moneybin.mcp.tools.reviews import reviews_decide_coarse
+from moneybin.mcp.tools.reviews import reviews_decide
 from moneybin.protocol.write_contracts import CategorizationDecisionRequest
 from moneybin.repositories.categorization_decisions_repo import (
     categorization_decision_id,
@@ -108,7 +108,7 @@ async def test_mixed_batch_refuses_resolved_merchant_drift_during_elicitation(
         "moneybin.mcp.confirmation.supports_elicitation", supports_elicitation
     )
     with operation() as decision_operation:
-        result = await reviews_decide_coarse(decisions)
+        result = await reviews_decide(decisions)
     assert result.error is not None
     assert result.error.code == error_codes.MUTATION_CONFIRMATION_MISMATCH
     assert investment_service.pending()[0]["proposal_id"] == investment_id

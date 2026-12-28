@@ -16,7 +16,6 @@ from moneybin.utils.user_config import (
     get_user_config_path,
     load_user_config,
     normalize_profile_name,
-    reset_user_config,
     save_user_config,
     set_default_profile,
 )
@@ -183,33 +182,6 @@ class TestUserConfigFileOperations:
         # Read back and verify
         profile = get_default_profile()
         assert profile == "alice-work"
-
-    def test_reset_user_config(self, tmp_path: Path, mocker: MockerFixture):
-        """Test resetting user config."""
-        test_config_path = tmp_path / ".moneybin" / "config.yaml"
-        mocker.patch(
-            "moneybin.utils.user_config.get_user_config_path",
-            return_value=test_config_path,
-        )
-
-        # Create a config file
-        test_config_path.parent.mkdir(parents=True, exist_ok=True)
-        test_config_path.write_text("active_profile: alice\n")
-
-        assert test_config_path.exists()
-
-        # Reset config
-        reset_user_config()
-
-        # Verify file was deleted
-        assert not test_config_path.exists()
-
-    def test_reset_user_config_no_file(self, mocker: MockerFixture):
-        """Test resetting config when file doesn't exist."""
-        mocker.patch.object(Path, "exists", return_value=False)
-
-        # Should not raise error
-        reset_user_config()
 
 
 class TestActiveProfile:

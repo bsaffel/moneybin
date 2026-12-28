@@ -21,6 +21,7 @@ from typing import Annotated, Any, Literal, get_args
 
 import typer
 
+from moneybin.cli.commands.mcp_remote import app as remote_app
 from moneybin.cli.output import (
     OutputFormat,
     emit_human_result,
@@ -44,6 +45,7 @@ from moneybin.protocol.envelope import build_envelope
 from moneybin.utils.user_config import get_default_profile
 
 app = typer.Typer(help="MCP server for AI assistant integration", no_args_is_help=True)
+app.add_typer(remote_app, name="remote")
 logger = logging.getLogger(__name__)
 
 # Transport types supported by FastMCP.run()
@@ -799,19 +801,19 @@ def mcp_list_tools(
 
     sorted_tools = sorted(tools, key=lambda t: t.name)
 
+    tools_payload = [
+        {
+            "name": tool.name,
+            "description": getattr(tool, "description", "") or "",
+        }
+        for tool in sorted_tools
+    ]
+    render_or_json(
+        build_envelope(data=tools_payload, sensitivity="low"),
+        output,
+        cli_actor="mcp_list_tools",
+    )
     if output == OutputFormat.JSON:
-        tools_payload = [
-            {
-                "name": tool.name,
-                "description": getattr(tool, "description", "") or "",
-            }
-            for tool in sorted_tools
-        ]
-        render_or_json(
-            build_envelope(data=tools_payload, sensitivity="low"),
-            output,
-            cli_actor="mcp_list_tools",
-        )
         return
 
     if not sorted_tools:
@@ -862,19 +864,19 @@ def mcp_list_prompts(
 
     sorted_prompts = sorted(prompts, key=lambda p: p.name)
 
+    prompts_payload = [
+        {
+            "name": prompt.name,
+            "description": getattr(prompt, "description", None) or "",
+        }
+        for prompt in sorted_prompts
+    ]
+    render_or_json(
+        build_envelope(data=prompts_payload, sensitivity="low"),
+        output,
+        cli_actor="mcp_list_prompts",
+    )
     if output == OutputFormat.JSON:
-        prompts_payload = [
-            {
-                "name": prompt.name,
-                "description": getattr(prompt, "description", None) or "",
-            }
-            for prompt in sorted_prompts
-        ]
-        render_or_json(
-            build_envelope(data=prompts_payload, sensitivity="low"),
-            output,
-            cli_actor="mcp_list_prompts",
-        )
         return
 
     if not sorted_prompts:
@@ -1080,7 +1082,14 @@ def serve(
         )
         try:
             init_db()
-            mcp.add_middleware(FirstRunSetupMiddleware(verbose=verbose))
+            mcp.add_middleware(
+                FirstRunSetupMiddleware(
+                    verbose=verbose,
+                    # Unlike MONEYBIN_PROFILE, names a profile to create, and
+                    # only when none is configured.
+                    profile_name=os.environ.get("MONEYBIN_FIRST_PROFILE"),
+                )
+            )
             mcp.run(transport=validated_transport)
         except KeyboardInterrupt:
             logger.info("MCP server stopped by user")
@@ -1102,6 +1111,22 @@ def serve(
             check_schema_at_boot()
             purge_expired_import_previews_at_boot()
         logger.info(f"MCP server starting (transport={transport}, db={db_path})")
+        from moneybin.config import get_settings
+
+        if validated_transport == "stdio" and get_settings().mcp.remote.enabled:
+            try:
+                from moneybin.mcp.remote.caller import run_with_stdio
+            except ImportError:
+                logger.warning(
+                    "Remote MCP dependencies unavailable. Continuing locally."
+                )
+            else:
+                asyncio.run(
+                    run_with_stdio(
+                        get_current_profile(), lambda: mcp.run_async(transport="stdio")
+                    )
+                )
+                return
         mcp.run(transport=validated_transport)
     except FileNotFoundError as e:
         logger.error(f"Database not found: {e}")

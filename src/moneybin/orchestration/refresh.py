@@ -91,6 +91,7 @@ from moneybin.services.refresh_outcome import (
 from moneybin.services.transform_service import TransformService
 from moneybin.services.withheld_accounts import withheld_accounts_or_none
 from moneybin.services.withheld_notice import WithheldAccounts
+from moneybin.tables import EXCHANGE_RATE_COVERAGE, EXCHANGE_RATES
 
 if TYPE_CHECKING:
     # Type-only: importing this at runtime would pull polars into the CLI
@@ -232,13 +233,11 @@ def _rates_stage(
 def _restate_rate_spine(db: Database) -> str | None:
     """Rebuild the rate spine after a rates-only refresh wrote into it.
 
-    `core.fct_exchange_rates_daily` is kind FULL: the full cascade picks new
-    rates up with its second apply, but `steps=["rates"]` runs no apply, so
-    without this the net-worth reports keep pricing at the old carried-forward
-    rate. Restates from the two raw tables the step writes.
+    `core.fct_exchange_rates_daily` is kind FULL and `steps=["rates"]` runs no
+    apply, so without this the net-worth reports keep pricing at the old
+    carried-forward rate. Restates from the two raw tables the step writes.
     """
     from moneybin.services.restate import restate_after_write
-    from moneybin.tables import EXCHANGE_RATE_COVERAGE, EXCHANGE_RATES
 
     try:
         restate_after_write(
@@ -543,7 +542,11 @@ def refresh(
 
     duration_seconds = apply_result.duration_seconds
     if rate_backfill is not None and rate_backfill.rates_written > 0:
-        rate_apply_result = transform_service._apply_sqlmesh()  # pyright: ignore[reportPrivateUsage]  # reuse this run's successful membership reconciliation
+        # The apply above built everything else, so only rate readers rebuild.
+        rate_apply_result = transform_service.restate_models([
+            EXCHANGE_RATES.full_name,
+            EXCHANGE_RATE_COVERAGE.full_name,
+        ])
         duration_seconds += rate_apply_result.duration_seconds
         if not rate_apply_result.applied:
             stages[transform_stage_index] = StageOutcome(
@@ -668,6 +671,7 @@ def _run_categorize_step(db: Database) -> StageOutcome:
     """
     # Deferred: the categorization stack costs +77 modules on this module's
     # import, and this module is on the CLI cold-start path.
+    from moneybin.metrics.registry import CATEGORIZATION_AUTO_RATE
     from moneybin.services.auto_rule_service import AutoRuleService
     from moneybin.services.categorization import CategorizationService
 
@@ -676,7 +680,8 @@ def _run_categorize_step(db: Database) -> StageOutcome:
     # post-step auto-rule proposal read below is informational — a crash there
     # must NOT be reported as a categorization failure (categorize succeeded).
     try:
-        stats = CategorizationService(db).categorize_pending()
+        categorization = CategorizationService(db)
+        stats = categorization.orchestrator.categorize_pending()
     except (duckdb.CatalogException, duckdb.BinderException) as e:
         # Tables/views not built yet (first load precedes SQLMesh apply) —
         # an expected precondition, not a crash. No error surfaced.
@@ -707,11 +712,15 @@ def _run_categorize_step(db: Database) -> StageOutcome:
         )
     # Informational only — never surfaces as the categorize stage's error.
     try:
+        coverage = categorization.queries.categorization_stats()
+        if coverage["total"]:
+            automatic = coverage["categorized"] - coverage.get("by_user", 0)
+            CATEGORIZATION_AUTO_RATE.set(automatic / coverage["total"])
         pending = AutoRuleService(db).stats().pending_proposals
         if pending:
             logger.info(f"  {pending} new auto-rule proposals")
             logger.info(
-                "  💡 Run 'moneybin transactions categorize auto review' "
+                "  💡 Run 'moneybin review list --type auto-rules' "
                 "to review proposed rules"
             )
     except Exception as e:  # informational post-step read; never fail refresh
@@ -819,9 +828,10 @@ def _run_identity_step(db: Database) -> tuple[StageOutcome, tuple[str, ...]]:
     errors: list[str] = []
     counts: dict[str, int] = {}
     # Unrolled rather than looped over (label, callable) pairs: each service
-    # reports a different shape — an int of accounts linked, a HarvestResult of
-    # merchants — and the loop that ignored both return values is exactly what
-    # left a clean identity pass with no observable outcome.
+    # reports a different shape — an int of accounts linked, a
+    # MerchantLinksRunPayload of merchants — and the loop that ignored both
+    # return values is exactly what left a clean identity pass with no
+    # observable outcome.
     try:
         counts["accounts_linked"] = AccountLinksService(db).run()
     except Exception as exc:  # best-effort refresh stage

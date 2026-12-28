@@ -4,8 +4,7 @@ Mirrors :mod:`moneybin.services.merchant_links_service`: a thin service that
 composes audited repos (``SecuritiesRepo``, ``SecurityLinksRepo``,
 ``SecurityLinkDecisionsRepo``, ``LotSelectionsRepo``,
 ``ManualInvestmentTransactionsRepo``) and coordinates their writes inside one
-``db.begin()`` / ``db.commit()`` / ``db.rollback()`` transaction, each repo
-called with ``in_outer_txn=True``.
+``Database.transaction()``, each repo called with ``in_outer_txn=True``.
 
 ``accept_merge`` is the app-state cascade for a provisional-security merge.
 Within ONE transaction it re-points ``app.lot_selections`` at the survivor
@@ -43,8 +42,11 @@ from moneybin.errors import UserError
 from moneybin.investments.cost_basis import compute_lot_id
 from moneybin.investments.identity import manual_identity_sql
 from moneybin.investments.identity_preflight import validate_selection_quantities
-from moneybin.metrics.registry import SECURITY_LINK_DECISION_OUTCOMES_TOTAL
 from moneybin.price_sources import FEED_KEY_REF_KINDS
+from moneybin.privacy.payloads.investments import (
+    SecurityLinkCandidateRow,
+    SecurityLinkPendingGroup,
+)
 from moneybin.repositories.lot_selections_repo import LotSelectionsRepo
 from moneybin.repositories.manual_investment_transactions_repo import (
     ManualInvestmentTransactionsRepo,
@@ -98,30 +100,6 @@ def restate_after_accept(db: Database) -> None:
 
 
 @dataclass(frozen=True)
-class PendingSecurityLinkCandidate:
-    """One candidate merge-survivor proposal within a pending-review group."""
-
-    decision_id: str
-    candidate_security_id: str
-    candidate_ticker: str | None
-    candidate_name: str | None
-    confidence: float | None
-    match_reason: str | None
-
-
-@dataclass(frozen=True)
-class PendingSecurityLinkGroup:
-    """One provider ref awaiting review + its candidate merge-survivor proposals."""
-
-    ref_kind: str
-    ref_value: str
-    source_type: str
-    provider_ticker: str | None
-    provider_name: str | None
-    candidates: tuple[PendingSecurityLinkCandidate, ...]
-
-
-@dataclass(frozen=True)
 class SecurityLinkAcceptImpact:
     """Stable identities and physical rows touched by a security merge."""
 
@@ -149,14 +127,8 @@ class SecurityLinksService:
     # ------------------------------------------------------------------
 
     def count_pending(self) -> int:
-        """Distinct provider refs awaiting review (fresh DB -> 0).
-
-        Grouped unit, matching :meth:`pending`'s grouping — see
-        ``SecurityLinkDecisionsRepo.count_pending_provider_refs``. The
-        ``SECURITY_LINK_REVIEW_PENDING`` gauge counts a different unit (raw
-        decision rows); it does not go through this service.
-        """
-        return self._decisions.count_pending_provider_refs()
+        """Distinct provider refs awaiting review (fresh DB -> 0)."""
+        return self._decisions.count_pending()
 
     def list_pending(self) -> list[dict[str, Any]]:
         """Pending, non-reversed decisions ordered ``ref_value, decision_id``."""
@@ -164,7 +136,7 @@ class SecurityLinksService:
 
     def pending(
         self, *, limit: int | None = None, decision_id: str | None = None
-    ) -> list[PendingSecurityLinkGroup]:
+    ) -> list[SecurityLinkPendingGroup]:
         """Pending decisions grouped by provider ref, candidates enriched with ticker/name.
 
         ``limit`` selects complete groups; ``decision_id`` selects its full group.
@@ -182,7 +154,6 @@ class SecurityLinksService:
             self._decisions.list_pending()
             if limit is None and decision_id is None
             else self._decisions.list_pending_groups(
-                group_columns=("ref_kind", "ref_value"),
                 item_id_columns=("source_type", "ref_kind", "ref_value"),
                 limit=limit,
                 decision_id=decision_id,
@@ -196,14 +167,14 @@ class SecurityLinksService:
             key = (row["ref_kind"], row["ref_value"])
             groups.setdefault(key, []).append(row)
 
-        result: list[PendingSecurityLinkGroup] = []
+        result: list[SecurityLinkPendingGroup] = []
         for (ref_kind, ref_value), decisions in groups.items():
             first = decisions[0]
-            candidates: list[PendingSecurityLinkCandidate] = []
+            candidates: list[SecurityLinkCandidateRow] = []
             for d in decisions:
                 ticker, name = self._security_display(d["candidate_security_id"])
                 candidates.append(
-                    PendingSecurityLinkCandidate(
+                    SecurityLinkCandidateRow(
                         decision_id=d["decision_id"],
                         candidate_security_id=d["candidate_security_id"],
                         candidate_ticker=ticker,
@@ -213,13 +184,13 @@ class SecurityLinksService:
                     )
                 )
             result.append(
-                PendingSecurityLinkGroup(
+                SecurityLinkPendingGroup(
                     ref_kind=ref_kind,
                     ref_value=ref_value,
                     source_type=first["source_type"],
                     provider_ticker=first.get("provider_ticker"),
                     provider_name=first.get("provider_name"),
-                    candidates=tuple(candidates),
+                    candidates=candidates,
                 )
             )
         return result
@@ -498,9 +469,7 @@ class SecurityLinksService:
         same confirming safety check the merge path applies), or when that
         security no longer exists.
         """
-        if not in_outer_txn:
-            self._db.begin()
-        try:
+        with self._db.transaction(join=in_outer_txn):
             decision = self._require_pending(decision_id)
             self._require_bindable(decision, decision_id=decision_id, into=into)
             if verify_accept is not None:
@@ -528,27 +497,14 @@ class SecurityLinksService:
                 decided_by=decided_by,
                 parent_audit_id=event.audit_id,
             )
-            if not in_outer_txn:
-                self._db.commit()
-        except BaseException:
-            if not in_outer_txn:
-                self._db.rollback()
-            raise
         if in_outer_txn:
             return
 
-        SECURITY_LINK_DECISION_OUTCOMES_TOTAL.labels(outcome="accepted").inc()
         logger.info(
             f"feed key bound: decision={decision_id} security={into} "
             f"ref_kind={decision['ref_kind']}"
         )
         restate_after_accept(self._db)
-
-        from moneybin.services.security_resolver import (
-            refresh_security_link_pending_gauge,
-        )
-
-        refresh_security_link_pending_gauge(self._db)
 
     def reject_merge(
         self,
@@ -572,9 +528,7 @@ class SecurityLinksService:
 
         Raises ``UserError`` when the decision is unknown or not pending.
         """
-        if not in_outer_txn:
-            self._db.begin()
-        try:
+        with self._db.transaction(join=in_outer_txn):
             self._require_pending(decision_id)
             self._decisions.update_status(
                 decision_id,
@@ -583,33 +537,9 @@ class SecurityLinksService:
                 actor=self._actor,
                 in_outer_txn=True,
             )
-            if not in_outer_txn:
-                self._db.commit()
-        except BaseException:
-            if not in_outer_txn:
-                self._db.rollback()
-            raise
         if in_outer_txn:
             return
-        SECURITY_LINK_DECISION_OUTCOMES_TOTAL.labels(outcome="rejected").inc()
         logger.info(f"security merge rejected: decision={decision_id}")
-
-        # Rejecting changed the pending count — refresh the gauge.
-        from moneybin.services.security_resolver import (
-            refresh_security_link_pending_gauge,
-        )
-
-        refresh_security_link_pending_gauge(self._db)
-
-    def record_committed_outer_outcomes(self, outcomes: tuple[str, ...]) -> None:
-        """Record metrics after an enclosing transaction commits."""
-        for outcome in outcomes:
-            SECURITY_LINK_DECISION_OUTCOMES_TOTAL.labels(outcome=outcome).inc()
-        from moneybin.services.security_resolver import (
-            refresh_security_link_pending_gauge,
-        )
-
-        refresh_security_link_pending_gauge(self._db)
 
     def accept_merge(
         self,
@@ -676,9 +606,7 @@ class SecurityLinksService:
         - A lot selection cannot be remapped, or ``core`` is not materialized and
           selections exist (MUTATION_CONSTRAINT_VIOLATION).
         """
-        if not in_outer_txn:
-            self._db.begin()
-        try:
+        with self._db.transaction(join=in_outer_txn):
             from moneybin.investments.dependency_publication import (
                 dependency_publication,
                 record_equivalence,
@@ -792,16 +720,9 @@ class SecurityLinksService:
                     parent_audit_id=parent_audit_id,
                     in_outer_txn=True,
                 )
-            if not in_outer_txn:
-                self._db.commit()
-        except BaseException:
-            if not in_outer_txn:
-                self._db.rollback()
-            raise
         if in_outer_txn:
             return
 
-        SECURITY_LINK_DECISION_OUTCOMES_TOTAL.labels(outcome="accepted").inc()
         logger.info(
             f"security merge accepted: decision={decision_id} "
             f"provisional={provisional} survivor={survivor} "
@@ -811,40 +732,9 @@ class SecurityLinksService:
         )
         restate_after_accept(self._db)
 
-        # Accepting changed the pending count (the named decision plus its
-        # auto-rejected siblings) — refresh the gauge.
-        from moneybin.services.security_resolver import (
-            refresh_security_link_pending_gauge,
-        )
-
-        refresh_security_link_pending_gauge(self._db)
-
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
-
-    def decision_ids_for_ref(
-        self, *, ref_kind: str, ref_value: str, source_type: str
-    ) -> tuple[str, ...]:
-        """Pending decisions competing for one provider ref, in id order.
-
-        Accepting any one of them resolves the whole group — the winner is
-        accepted and its siblings auto-rejected — so this names every row a
-        confirmation is about to decide, and its length is the count the blast
-        radius states.
-
-        Ids rather than a count, because the count is not an identity. Reject a
-        sibling and let a later pull queue a different one, and the total is
-        unchanged: a grant bound to the number alone still verifies, and the
-        accept then auto-rejects a decision the user was never shown. Read-only.
-        """
-        rows = self._db.execute(
-            f"SELECT decision_id FROM {SECURITY_LINK_DECISIONS.full_name} "  # TableRef + parameterized values
-            "WHERE status = 'pending' AND ref_kind = ? AND ref_value = ? "
-            "AND source_type = ? ORDER BY decision_id",
-            [ref_kind, ref_value, source_type],
-        ).fetchall()
-        return tuple(str(row[0]) for row in rows)
 
     def _require_pending(self, decision_id: str) -> dict[str, Any]:
         """Fetch the decision, or raise ``UserError`` unless it is pending."""

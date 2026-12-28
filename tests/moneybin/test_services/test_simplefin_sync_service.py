@@ -212,8 +212,8 @@ def test_unchanged_plaid_redelivery_preserves_newer_job_and_resumes_phases(
     _service(db, newer_client).pull(refresh=False)
 
     queries = (
-        "SELECT account_id, name FROM raw.plaid_accounts ORDER BY account_id",
-        "SELECT account_id, current_balance FROM raw.plaid_balances ORDER BY account_id",
+        "SELECT source_account_key, name FROM raw.plaid_accounts ORDER BY source_account_key",
+        "SELECT source_account_key, current_balance FROM raw.plaid_balances ORDER BY source_account_key",
         "SELECT transaction_id, amount FROM raw.plaid_transactions ORDER BY transaction_id",
     )
     expected = [
@@ -846,7 +846,7 @@ def test_mixed_provider_late_failure_rolls_back_plaid_receipts_and_deletes(
         sync_models.PlaidRemovedTransaction(transaction_id="previous")
     ]
     db.execute(
-        "INSERT INTO raw.plaid_transactions (transaction_id, account_id, amount, transaction_date, source_file, source_origin) VALUES ('previous', 'account', 1, DATE '2026-09-01', 'prior', 'item_1')"
+        "INSERT INTO raw.plaid_transactions (transaction_id, source_account_key, amount, transaction_date, source_file, source_origin) VALUES ('previous', 'account', 1, DATE '2026-09-01', 'prior', 'item_1')"
     )
     plaid = PlaidSource.model_validate({
         "provider": "plaid",
@@ -957,36 +957,6 @@ def test_plaid_batch_receipts_preserve_job_and_provider_order(db: Database) -> N
         f"sync_{JOB}_{second}",
     ]
     assert sequences[0][2] < sequences[1][1] <= sequences[1][2] < sequences[2][1]
-
-
-@pytest.mark.parametrize(
-    "table",
-    [
-        "plaid_securities",
-        "plaid_investment_transactions",
-        "plaid_investment_holdings",
-        "plaid_investment_holding_lots",
-        "plaid_investment_holdings_snapshots",
-    ],
-)
-def test_rolled_back_plaid_job_does_not_emit_durable_load_metrics(
-    db: Database, table: str
-) -> None:
-    """Transaction-owned metric buffering must discard receipts that never commit."""
-    from moneybin.metrics.observations import MetricObservations
-    from moneybin.metrics.registry import SYNC_INVESTMENTS_RECORDS_LOADED
-
-    metric = SYNC_INVESTMENTS_RECORDS_LOADED.labels(table=table)
-    before = metric._value.get()  # pyright: ignore[reportPrivateUsage]  # inspect the real counter
-    observations = MetricObservations()
-    loader = PlaidExtractor(db, observations=observations)
-    db.begin()
-    try:
-        loader.load(_plaid(), str(JOB), batch_id=UUID(int=301), in_outer_txn=True)
-    finally:
-        db.rollback()
-        observations.flush("rollback")
-    assert metric._value.get() == before  # pyright: ignore[reportPrivateUsage]  # real rollback invariant
 
 
 def test_initial_pull_retains_full_refresh_cascade(

@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal
-from time import perf_counter
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import duckdb
@@ -18,7 +18,6 @@ from moneybin.errors import UserError
 from moneybin.matching.application import (
     MatchDecisionApplication,
     SettableMatchStatus,
-    record_committed_match_effects,
 )
 from moneybin.matching.persistence import get_active_dedup_edges, get_match_decision
 from moneybin.protocol.write_contracts import (
@@ -45,7 +44,6 @@ from moneybin.services.categorization import CategorizationService
 from moneybin.services.identity_confirmation import IDENTITY_BLAST_RADIUS_CATEGORIES
 from moneybin.services.investment_matching_service import (
     InvestmentMatchingService,
-    record_committed_investment_decisions,
 )
 from moneybin.services.merchant_links_service import MerchantLinksService
 from moneybin.services.security_links_service import (
@@ -77,6 +75,8 @@ from moneybin.tables import (
     TRANSACTION_TAGS,
     USER_MERCHANTS,
 )
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from moneybin.orchestration.refresh import RefreshResult
@@ -372,7 +372,7 @@ class ReviewDecisionsService:
             )
             if match_text:
                 categorization = CategorizationService(self._db)
-                merchant_id = categorization.find_review_merchant(
+                merchant_id = categorization.applier.find_merchant_by_canonical_name(
                     request.canonical_merchant_name,
                     category=cast(str, request.category),
                     subcategory=request.subcategory,
@@ -610,12 +610,10 @@ class ReviewDecisionsService:
         verify: Callable[[tuple[OrdinaryDecisionPlanItem, ...]], None] | None = None,
     ) -> OrdinaryApplyOutcome:
         """Revalidate and atomically apply an ordinary decision batch."""
-        started = perf_counter()
         self.plan_ordinary(decisions)
         created_merchant_ids: list[str] = []
         touched_merchant_ids: list[str] = []
-        self._db.begin()
-        try:
+        with self._db.transaction():
             live = self.plan_ordinary(decisions)
             if verify is not None:
                 verify(live)
@@ -631,22 +629,6 @@ class ReviewDecisionsService:
                 for item in live
                 if isinstance(item.request, InvestmentMatchDecisionRequest)
             }
-            superseded = {
-                prior
-                for item in live
-                if isinstance(item.request, InvestmentMatchDecisionRequest)
-                and item.request.decision == "accept"
-                for prior in prepared_investments[
-                    item.request.decision_id
-                ].supersedes_decision_ids
-            }
-            reversed_outcomes: list[
-                tuple[Literal["accepted", "rejected", "reversed"], bool]
-            ] = [
-                ("reversed", bool(row["auto_eligible"]))
-                for row in investment_service.history()
-                if row["proposal_id"] in superseded
-            ]
             decision_repo = CategorizationDecisionsRepo(self._db)
             for item in live:
                 if isinstance(item.request, CategorizationDecisionRequest):
@@ -732,23 +714,6 @@ class ReviewDecisionsService:
                     actor=self._actor, parent_audit_id=investment_event.audit_id
                 )
             effects = match_application.finalize()
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
-        outcomes: list[tuple[Literal["accepted", "rejected", "reversed"], bool]] = [
-            (
-                "accepted" if item.request.decision == "accept" else "rejected",
-                bool(cast(dict[str, JsonValue], item.before_state)["auto_eligible"]),
-            )
-            for item in live
-            if isinstance(item.request, InvestmentMatchDecisionRequest)
-        ]
-        record_committed_investment_decisions(
-            outcomes + reversed_outcomes,
-            duration_seconds=perf_counter() - started,
-        )
-        record_committed_match_effects(effects)
         from moneybin.services.restate import restate_after_match_effects
 
         restate_after_match_effects(self._db, effects)
@@ -769,11 +734,9 @@ class ReviewDecisionsService:
                 [INVESTMENT_EVENT_MEMBERS, INVESTMENT_MATCH_FIELD_RESOLUTIONS],
                 committed_change="investment decision",
             )
-        if touched_merchant_ids:
-            category_service.record_committed_review_merchants(
-                created_merchant_ids=tuple(created_merchant_ids),
-                touched_merchant_ids=tuple(touched_merchant_ids),
-            )
+        if created_merchant_ids:
+            # A count, never names (.claude/rules/security.md).
+            logger.info(f"Created {len(set(created_merchant_ids))} user merchant(s)")
         statuses = effects.effective_statuses
         return OrdinaryApplyOutcome(
             items=tuple(
@@ -1438,8 +1401,7 @@ class ReviewDecisionsService:
         verify: Callable[[IdentityDecisionPlan], None],
     ) -> IdentityDecisionPlan:
         """Re-preflight then apply every identity decision in one transaction."""
-        self._db.begin()
-        try:
+        with self._db.transaction():
             from moneybin.investments.dependency_publication import (
                 dependency_publication,
             )
@@ -1459,7 +1421,13 @@ class ReviewDecisionsService:
                     if not item.changed:
                         continue
                     request = item.request
-                    decided_by = "user" if request.decision == "accept" else "auto"
+                    # Only an accept is sure to have been confirmed by a person;
+                    # an agent rejects unprompted. Nobody but a person is the CLI.
+                    decided_by = (
+                        "user"
+                        if request.decision == "accept" or self._actor == "cli"
+                        else "auto"
+                    )
                     if isinstance(request, AccountLinkDecisionRequest):
                         account_service.set(
                             request.decision_id,
@@ -1491,32 +1459,12 @@ class ReviewDecisionsService:
                             decided_by=decided_by,
                             in_outer_txn=True,
                         )
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
-        account_changed = any(
-            item.changed and isinstance(item.request, AccountLinkDecisionRequest)
-            for item in plan.items
-        )
         account_merged = any(
             item.changed
             and isinstance(item.request, AccountLinkDecisionRequest)
             and item.request.decision == "accept"
             for item in plan.items
         )
-        merchant_outcomes = tuple(
-            item.status
-            for item in plan.items
-            if item.changed and isinstance(item.request, MerchantLinkDecisionRequest)
-        )
-        security_outcomes = tuple(
-            item.status
-            for item in plan.items
-            if item.changed and isinstance(item.request, SecurityLinkDecisionRequest)
-        )
-        if account_changed:
-            account_service.record_committed_outer_decisions()
         rematch: RefreshResult | None = None
         if account_merged:
             # Only a merge repoints links, and only a repoint makes two sources'
@@ -1524,10 +1472,6 @@ class ReviewDecisionsService:
             # inner set() calls ran with in_outer_txn=True and returned before
             # their own post-commit tail, so this is the batch path's only seam.
             rematch = account_service.rematch_after_merge()
-        if merchant_outcomes:
-            merchant_service.record_committed_outer_outcomes(merchant_outcomes)
-        if security_outcomes:
-            security_service.record_committed_outer_outcomes(security_outcomes)
         security_accepted = any(
             item.changed
             and isinstance(item.request, SecurityLinkDecisionRequest)

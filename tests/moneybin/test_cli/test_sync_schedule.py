@@ -4,6 +4,7 @@ import json
 import logging
 from collections.abc import Generator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import Mock
@@ -340,7 +341,7 @@ def test_schedule_text_json_have_same_operational_result(
         state="installed",
         mechanism="launchd",
         time="09:00",
-        timezone="EDT",
+        timezone="America/New_York",
         nominal_next_run="2026-10-19T09:00:00-04:00",
         diagnostic_location=str(tmp_path / "logs"),
         latest_attempt=ScheduledAttempt(
@@ -358,10 +359,27 @@ def test_schedule_text_json_have_same_operational_result(
     structured = runner.invoke(app, ["sync", "schedule", "show", "--output", "json"])
     assert human.exit_code == structured.exit_code == 0
     payload = json.loads(structured.stdout)["data"]
-    for value in ("installed", "launchd", "09:00", "EDT", "failed", "sync_failed"):
+    for value in (
+        "installed",
+        "launchd",
+        "09:00",
+        "America/New_York",
+        "failed",
+        "sync_failed",
+    ):
         assert value in human.stdout
+    assert payload["timezone"] == "America/New_York"
+    assert "TZ setting" not in human.stderr + structured.stderr
     assert payload["state"] == "installed"
     assert payload["latest_attempt"]["exit_status"] == 1
+
+    service.show.return_value = replace(result, terminal_zone_ignored=True)
+    for output in ("text", "json"):
+        warned = runner.invoke(app, ["sync", "schedule", "show", "--output", output])
+        assert warned.exit_code == 0
+        assert "TZ setting is not used" in warned.stderr
+        assert "America/New_York" in warned.stderr
+        assert "TZ setting" not in warned.stdout
 
 
 @pytest.mark.parametrize(

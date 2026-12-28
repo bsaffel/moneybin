@@ -72,23 +72,6 @@ def _blank_original_currency_analytics(
     report_id="core:large_transactions",
     name="large_transactions",
     view=REPORTS_LARGE_TRANSACTIONS,
-    classes={
-        "transaction_id": DataClass.RECORD_ID,
-        "account_id": DataClass.RECORD_ID,
-        # dim_accounts.account_name (user-authored) → USER_NOTE; not the bank's
-        # official_name (INSTITUTION) nor gsheet_connections.account_name.
-        "account_name": DataClass.USER_NOTE,
-        "txn_date": DataClass.TXN_DATE,
-        "amount": DataClass.TXN_AMOUNT,
-        "description": DataClass.DESCRIPTION,
-        "merchant_id": DataClass.RECORD_ID,
-        "merchant_normalized": DataClass.MERCHANT_NAME,
-        "category": DataClass.CATEGORY,
-        "currency_code": DataClass.CURRENCY,
-        "amount_zscore_account": DataClass.AGGREGATE,
-        "amount_zscore_category": DataClass.AGGREGATE,
-        "is_top_100": DataClass.AGGREGATE,
-    },
     parameter_classes={
         "top": DataClass.AGGREGATE,
         "anomaly": DataClass.TXN_TYPE,
@@ -101,6 +84,8 @@ def _blank_original_currency_analytics(
         OutputColumn(
             "merchant_id", "Canonical merchant identifier.", DataClass.RECORD_ID
         ),
+        # dim_accounts.account_name (user-authored) → USER_NOTE; not the bank's
+        # official_name (INSTITUTION) nor gsheet_connections.account_name.
         OutputColumn("account_name", "Account display name.", DataClass.USER_NOTE),
         OutputColumn(
             "merchant_normalized",

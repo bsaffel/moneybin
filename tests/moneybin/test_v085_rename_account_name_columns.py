@@ -64,6 +64,7 @@ def test_v084_fills_a_table_that_still_has_the_old_column(
     before_v085: Database,
 ) -> None:
     db = before_v085
+    db.execute("ALTER TABLE app.account_settings ADD COLUMN display_name VARCHAR")
     db.execute(
         "INSERT INTO app.account_settings (account_id, display_name) "
         "VALUES ('a1', 'Joint Checking')"

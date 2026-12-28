@@ -19,17 +19,12 @@ import logging
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
-from time import perf_counter
 from typing import Literal, cast
 
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import RecoveryAction, UserError
-from moneybin.metrics.registry import (
-    audit_undo_rows_reversed_total,
-    audit_undo_total,
-)
-from moneybin.repositories.base import BaseRepo
+from moneybin.privacy.payloads.system import SystemAuditUndoPayload
 from moneybin.services.audit_service import AuditEvent, AuditService
 from moneybin.services.mutation_context import operation
 from moneybin.services.undo_dispatch import (
@@ -59,20 +54,6 @@ from moneybin.temporal import format_utc
 from moneybin.temporal_contract import decode_audit_row, read_audit_temporal_policy
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class UndoResult:
-    """Outcome of reversing one operation."""
-
-    undo_operation_id: str
-    """The fresh operation id grouping the undo's own audit rows."""
-    undone_operation_id: str
-    """The original operation that was reversed."""
-    reversed_row_count: int
-    """How many rows were inverted (markers and no-ops are skipped)."""
-    tables: list[str]
-    """Distinct ``app.*`` tables the undo touched."""
 
 
 @dataclass(frozen=True)
@@ -212,7 +193,7 @@ class UndoService:
         *,
         actor: str,
         expected_audit_ids: tuple[str, ...] | None = None,
-    ) -> UndoResult:
+    ) -> SystemAuditUndoPayload:
         """Reverse every row of ``operation_id`` atomically under a new operation.
 
         Raises ``UserError`` with a recovery action for each refusal:
@@ -224,19 +205,12 @@ class UndoService:
         value the write path no longer admits, e.g. a pre-existing blank
         category — not retryable; recreate the entity instead).
         """
-        started = perf_counter()
         events = self._audit.events_for_operation(operation_id)
         if not events:
-            audit_undo_total.labels(outcome="not_found").inc()
             raise self._not_found_error(operation_id)
         u = self._undoability(operation_id)
-        try:
-            row_events = self._reversible_events(events)
-        except UserError as refusal:
-            self._record_refusal_metric(refusal)
-            raise
+        row_events = self._reversible_events(events)
         if refusal := self._undo_refusal(operation_id, u, events, row_events):
-            self._record_refusal_metric(refusal)
             raise refusal
 
         # Reverse in the exact reverse of write order inside one transaction under
@@ -246,8 +220,7 @@ class UndoService:
         # None, e.g. the tag.rename parent) carry no single-row mutation, so they
         # are skipped — only the per-row children are inverted.
         with operation() as undo_op:
-            self._db.begin()
-            try:
+            with self._db.transaction():
                 from moneybin.investments.dependency_publication import (
                     dependency_publication,
                 )
@@ -266,7 +239,6 @@ class UndoService:
                                 recovery_actions=[_undo_action(operation_id)],
                             )
                     undone: list[AuditEvent] = []
-                    touched: dict[str, BaseRepo] = {}
                     self._validate_identity_selections(row_events)
                     from moneybin.repositories.manual_investment_transactions_repo import (
                         ManualInvestmentTransactionsRepo,
@@ -292,79 +264,29 @@ class UndoService:
                             self._db,
                             audit=self._audit,
                         )
-                        touched.setdefault(type(repo).__name__, repo)
                         inverse = repo.undo_event(event, actor=actor, in_outer_txn=True)
                         if inverse is not None:
                             undone.append(inverse)
                     # Legacy Raw recovery can emit two Link inverses for one event.
                 undone = self._audit.events_for_operation(undo_op)
-                self._db.commit()
-            except UserError as e:
-                # _require_capture can raise RECOVERY_NO_PATH, and
-                # _require_admissible can raise UNDO_VALUE_INADMISSIBLE, mid-loop
-                # (a legacy partial-capture or now-inadmissible row). Record the
-                # outcome like the pre-loop refusals do, rather than letting it
-                # vanish from metrics.
-                self._db.rollback()
-                if e.code == error_codes.RECOVERY_NO_PATH:
-                    audit_undo_total.labels(outcome="no_path").inc()
-                elif e.code == error_codes.UNDO_VALUE_INADMISSIBLE:
-                    audit_undo_total.labels(outcome="value_inadmissible").inc()
-                elif e.code == error_codes.MUTATION_CONFIRMATION_MISMATCH:
-                    audit_undo_total.labels(outcome="confirmation_mismatch").inc()
-                raise
-            except BaseException:
-                self._db.rollback()
-                raise
         if not undone:
-            # Every row event was a no-op (before == after) — e.g. legacy
-            # idempotent tag.add rows. Nothing was reversed; the fresh undo_op
-            # carries no audit rows, so returning it would be a phantom success.
-            # (Complement of the marker-only guard above, by the other filter.)
-            audit_undo_total.labels(outcome="no_path").inc()
             raise UserError(
                 f"Operation {operation_id!r} has no net effect to reverse "
                 "(all captured rows show before == after).",
                 code=error_codes.RECOVERY_NO_PATH,
             )
-        # After the commit, never inside it: a gauge set from uncommitted rows
-        # would survive a rollback that discarded them. And never fatal: the
-        # undo is already durable, so a failed telemetry read must not report a
-        # committed reversal as an error the caller would retry.
-        for repo in touched.values():
-            try:
-                repo.refresh_pending_gauge()
-            except Exception:  # telemetry never fails a committed undo
-                logger.warning(
-                    f"! Could not refresh the review-queue gauge for "
-                    f"{type(repo).__name__} after undo {operation_id}; the count "
-                    "will correct itself on the next decision."
-                )
         tables = sorted({e.target_table for e in undone if e.target_table})
-        audit_undo_total.labels(outcome="success").inc()
-        audit_undo_rows_reversed_total.inc(len(undone))
         logger.info(
             f"audit_undo undone_op={operation_id} undo_op={undo_op} "
             f"rows={len(undone)} actor={actor}"
         )
-        from moneybin.services.investment_matching_service import (
-            record_committed_investment_decisions,
-        )
 
-        record_committed_investment_decisions(
-            [
-                ("reversed", bool((event.before_value or {}).get("auto_eligible")))
-                for event in row_events
-                if event.action == "investment_match.accept"
-            ],
-            duration_seconds=perf_counter() - started,
-        )
         restated = _restated_inputs(undone)
         if restated:
             from moneybin.services.restate import restate_after_write
 
             restate_after_write(self._db, restated, committed_change="undo")
-        return UndoResult(
+        return SystemAuditUndoPayload(
             undo_operation_id=undo_op,
             undone_operation_id=operation_id,
             reversed_row_count=len(undone),
@@ -707,16 +629,6 @@ class UndoService:
                 code=error_codes.RECOVERY_NO_PATH,
             )
         return None
-
-    @staticmethod
-    def _record_refusal_metric(refusal: UserError) -> None:
-        """Record exactly one execution outcome for a shared pre-write refusal."""
-        outcomes = {
-            error_codes.UNDO_ALREADY_UNDONE: "already_undone",
-            error_codes.RECOVERY_NO_PATH: "no_path",
-            error_codes.UNDO_CASCADE_BLOCKED: "cascade_blocked",
-        }
-        audit_undo_total.labels(outcome=outcomes[refusal.code]).inc()
 
     def _summarize(
         self, row: tuple[object, ...], liveness: _UndoLiveness

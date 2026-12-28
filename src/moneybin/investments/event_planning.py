@@ -49,7 +49,6 @@ class PlanningResult:
 
     proposals: tuple[Proposal, ...]
     suppressed_relationships: tuple[str, ...]
-    suppressed_bands: tuple[EvidenceBand, ...]
 
 
 def _groups(
@@ -104,7 +103,7 @@ def _groups(
         # here costs O(len(remaining)) per component and turns many small
         # components into O(n**2) overall — this only needs an O(1) pick.
         # Downstream order doesn't matter; drafts/candidates are deduped and
-        # re-sorted independently in build_plan/solve_candidates.
+        # re-sorted independently in evaluate_plan/solve_candidates.
         start = next(iter(remaining))
         component: set[str] = set()
         todo = {start}
@@ -116,24 +115,6 @@ def _groups(
             todo.update((neighbors.get(node, set()) & remaining) - component)
         remaining -= component
         yield from expand((), sorted(component), [0])
-
-
-def build_plan(
-    headers: Sequence[Mapping[str, Any]],
-    legs: Sequence[Mapping[str, Any]],
-    evidence: Sequence[Mapping[str, Any]],
-    *,
-    decisions: Sequence[Mapping[str, Any]] = (),
-    locked_components: Sequence[Mapping[str, Any]] = (),
-) -> tuple[Proposal, ...]:
-    """Return reviewable Proposals from the canonical constrained solve."""
-    return evaluate_plan(
-        headers,
-        legs,
-        evidence,
-        decisions=decisions,
-        locked_components=locked_components,
-    ).proposals
 
 
 def evaluate_plan(
@@ -274,7 +255,7 @@ def evaluate_plan(
     drafts: dict[
         Candidate, tuple[str, tuple[dict[str, Any], ...], tuple[dict[str, Any], ...]]
     ] = {}
-    suppressed: dict[str, EvidenceBand] = {}
+    suppressed: set[str] = set()
     for members in _groups(set(nodes) - blocked, neighbors):
         selected = set(members)
         supersedes = tuple(
@@ -323,7 +304,7 @@ def evaluate_plan(
         if choices is None:
             continue
         if is_rejected:
-            suppressed[relationship] = band
+            suppressed.add(relationship)
             continue
         drafts[Candidate(members, band, supersedes)] = (
             relationship,
@@ -389,5 +370,4 @@ def evaluate_plan(
     return PlanningResult(
         tuple(proposals),
         tuple(sorted(suppressed)),
-        tuple(suppressed[key] for key in sorted(suppressed)),
     )

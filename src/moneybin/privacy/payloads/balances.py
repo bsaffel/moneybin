@@ -78,12 +78,3 @@ class BalanceAssertionPayload:
     """Single-row wrapper for accounts_balance_assert (insert/upsert result)."""
 
     assertion: BalanceAssertionRow
-
-
-@dataclass(frozen=True, slots=True)
-class BalanceAssertionDeletePayload:
-    """Status payload for accounts_balance_assertion_delete."""
-
-    account_id: Annotated[str, DataClass.RECORD_ID]
-    assertion_date: Annotated[date, DataClass.TXN_DATE]
-    deleted: Annotated[bool, DataClass.TXN_TYPE]

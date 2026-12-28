@@ -22,9 +22,9 @@ values stay masked with or without it.
   response or a query gets its tier.
 
 The consent ledger, classification and Critical masking came first; this gate is
-what makes an `mcp-data-sharing` grant decide a response. Authenticated remote
-transport is separate work. Until it supplies a verified caller, every network
-call is ungranted and gets Low data only.
+what makes an `mcp-data-sharing` grant decide a response. The remote transport
+identifies the app independently of the profile owner. An unverified app can
+receive Low data only.
 
 ## Requirements
 
@@ -43,9 +43,11 @@ call is ungranted and gets Low data only.
 4. The call is refused. The response is the standard error envelope with code `privacy_sharing_consent_required`, no data,
    a one-sentence reason and the command that grants consent. It contains no
    counts, dates, names or amounts from the withheld result.
-5. Low responses are unaffected: the schema, consent status, category names and
-   record counts still work, and so does the report catalog until it lists a
-   saved report, whose name and description the person wrote.
+5. This gate allows Low responses such as consent status, category names and
+   record counts. The report catalog qualifies until it lists a saved report
+   whose name and description the person wrote. Local schema discovery still
+   works. [Authenticated remote MCP](authenticated-remote-mcp.md) withholds
+   schema discovery until its runtime metadata is classified.
 6. A mixed response is refused whole. MoneyBin does not remove the Medium and
    High fields and return the rest, because a partial answer can read as a
    complete one.
@@ -142,9 +144,52 @@ passes through, so a new tool is covered without opting in. Resources and prompt
 do not pass through it and hold no rows. A test enumerates the registry and fails
 if a tool or resource bypasses it.
 
-**The caller seam.** The gate asks `_verified_caller` for the app. Until
-authenticated transport supplies one, the answer is always "none" and
-Requirement 3 applies.
+**Verifying the app.** After successful code exchange, MoneyBin recognizes
+Claude only when the exchanged code and the stored client registration agree
+on the client ID and the sole registered callback is
+[Claude’s documented HTTPS callback](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp),
+`https://claude.ai/api/mcp/auth_callback`. The code must use that same URL.
+The encrypted connection record preserves this decision through refresh.
+An unknown, shared, loopback or mixed callback set needs independent client
+verification. Without that proof, Requirement 3 applies. App names and upstream
+identity claims cannot select a sharing grant.
+
+**Browser connection review (MB-32 and MB-397).** The trusted launcher retains
+one `moneybin.services.remote_access.review.ConnectionReview` for an expiring
+setup attempt. It must first correlate the OAuth result to that attempt, the
+selected profile, the expected assistant and the running generation. An
+unattributed callback or a newly appearing catalog row alone is insufficient.
+The local wizard owns browser authentication, CSRF protection and cancellation.
+No public MCP method or generic control proxy may create a review.
+
+- `review()` returns the recipient, profile, read operations, classes, purpose,
+  expiry, standing disclosure and opaque revision. Display these together in
+  the connection flow. The existing disclosure applies to the host across the
+  profile. Each connection has its own narrower limits.
+- `decide(attempt=…, revision=…, choice=…)` takes the attempt from the trusted
+  session. The browser supplies only the revision and `allow` or `decline`.
+  Both choices keep the device locked if it was locked. Allow enables report
+  reads covering amounts, balances and income and records any missing standing
+  disclosure. Decline permits Low report reads only, preserving any existing
+  app consent. Neither action grants writes or SQL access. A report filter must
+  also stay within the connection's approved input classes.
+- `close()` cancels a pending review. For a stale review, start a new review.
+  After submission the connection grant and the host ledger are separate
+  writes. A lost acknowledgement, cancellation during a write or a failed
+  readback can leave a partial decision. On `DecisionUnconfirmedError`, show
+  the owner the current connection and sharing state before recovery. Never
+  replay the decision, automatically grant access or silently withdraw a
+  shared consent. A new attempt requires a fresh connection if the old one
+  has already been approved or revoked.
+
+[OpenAI's callback documentation](https://developers.openai.com/plugins/build/auth)
+describes stable and connector-specific addresses. An allowlisted URL alone
+does not establish a distinct ChatGPT recipient. Until independently verified,
+these clients cannot use another app's sharing grant.
+
+**Sending the result.** MoneyBin rechecks the same grant before sending headers
+and again before the response body. If it was withdrawn, replaced or cannot be
+read, the protected body stays local.
 
 **The ledger.** `mcp-data-sharing` rows use the existing `ai_host` recipient kind
 with a `remote:` key. The PDF gate and this one share a lookup that takes the

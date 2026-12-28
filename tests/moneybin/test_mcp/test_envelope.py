@@ -13,34 +13,12 @@ import pytest
 from moneybin import error_codes
 from moneybin.privacy.taxonomy import DataClass, Tier
 from moneybin.protocol.envelope import (
-    DetailLevel,
     ResponseEnvelope,
     SummaryMeta,
     build_envelope,
 )
 from moneybin.reports._framework.contract import ReportSemantics
 from moneybin.reports._framework.execute import CatalogReportResult
-
-
-class TestDetailLevel:
-    """Tests for the DetailLevel enum."""
-
-    @pytest.mark.unit
-    def test_values(self) -> None:
-        assert DetailLevel.SUMMARY == "summary"
-        assert DetailLevel.STANDARD == "standard"
-        assert DetailLevel.FULL == "full"
-
-    @pytest.mark.unit
-    def test_from_string(self) -> None:
-        assert DetailLevel("summary") == DetailLevel.SUMMARY
-        assert DetailLevel("standard") == DetailLevel.STANDARD
-        assert DetailLevel("full") == DetailLevel.FULL
-
-    @pytest.mark.unit
-    def test_invalid_raises(self) -> None:
-        with pytest.raises(ValueError):
-            DetailLevel("verbose")
 
 
 class TestSummaryMeta:
@@ -415,67 +393,6 @@ def test_user_error_carries_structured_details() -> None:
 
 
 @pytest.mark.unit
-def test_transaction_curation_fields_in_to_dict() -> None:
-    """Transaction.to_dict() includes curation fields when set."""
-    from moneybin.services.transaction_service import Transaction
-
-    t = Transaction(
-        transaction_id="T1",
-        account_id="A1",
-        transaction_date="2026-04-10",
-        amount=Decimal("-50.00"),
-        description="Coffee Shop",
-        memo=None,
-        source_type="ofx",
-        category="Food & Drink",
-        subcategory=None,
-        notes=[
-            {
-                "note_id": "N1",
-                "text": "my note",
-                "author": "user",
-                "created_at": "2026-04-10T00:00:00",
-            }
-        ],
-        tags=["personal", "recurring"],
-        splits=None,
-    )
-    d = t.to_dict()
-    assert d["notes"] == [
-        {
-            "note_id": "N1",
-            "text": "my note",
-            "author": "user",
-            "created_at": "2026-04-10T00:00:00",
-        }
-    ]
-    assert d["tags"] == ["personal", "recurring"]
-    assert "splits" not in d
-
-
-@pytest.mark.unit
-def test_transaction_curation_fields_absent_when_none() -> None:
-    """Transaction.to_dict() omits curation fields when None."""
-    from moneybin.services.transaction_service import Transaction
-
-    t = Transaction(
-        transaction_id="T1",
-        account_id="A1",
-        transaction_date="2026-04-10",
-        amount=Decimal("-50.00"),
-        description="Coffee Shop",
-        memo=None,
-        source_type="ofx",
-        category=None,
-        subcategory=None,
-    )
-    d = t.to_dict()
-    assert "notes" not in d
-    assert "tags" not in d
-    assert "splits" not in d
-
-
-@pytest.mark.unit
 def test_response_envelope_next_cursor_in_to_dict() -> None:
     """build_envelope sets next_cursor and has_more when next_cursor is provided."""
     from moneybin.protocol.envelope import build_envelope
@@ -612,8 +529,8 @@ def test_utc_output_matches_dict_json_and_exports(instant: str, expected: str) -
 async def test_utc_audit_import_rows_share_public_wire_contract(mcp_db: object) -> None:
     """Real warehouse rows reach public dict and JSON with identical UTC strings."""
     from moneybin.database import get_database
-    from moneybin.mcp.tools.import_tools import import_status_coarse
-    from moneybin.mcp.tools.system import system_audit_coarse
+    from moneybin.mcp.tools.import_tools import import_status
+    from moneybin.mcp.tools.system import system_audit
     from moneybin.repositories.import_log_repo import ImportLogRepo
     from moneybin.services.audit_service import AuditService
 
@@ -655,8 +572,8 @@ async def test_utc_audit_import_rows_share_public_wire_contract(mcp_db: object) 
         assert stored.before_value == {"source_stamp": source_stamp}
         assert stored.after_value == {"business_date": "2026-10-01"}
 
-    audit = await system_audit_coarse(view="detail", audit_id=event.audit_id)
-    imports = await import_status_coarse(sections=["imports"])
+    audit = await system_audit(view="detail", audit_id=event.audit_id)
+    imports = await import_status(sections=["imports"])
     assert audit.error is None
     assert imports.error is None
     for payload in (audit.to_dict(), json.loads(audit.to_json())):

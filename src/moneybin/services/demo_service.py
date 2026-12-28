@@ -64,6 +64,9 @@ class DemoResult:
     categorized_count: int
     doctor_failing: int
     doctor_failing_names: list[str]
+    # Warnings do not fail a demo, but the receipt must not call a profile clean
+    # that `system doctor` warns about.
+    doctor_warning_names: list[str]
     # None once the profile holds more than one currency: no single total is
     # meaningful before conversion (multi-currency.md Requirement 5), so the
     # figure each currency does have lives in `per_currency`. A single-currency
@@ -292,7 +295,6 @@ class DemoService:
         """Populate the demo profile, run the pipeline, return the first answer."""
         from moneybin.config import set_current_profile
         from moneybin.database import get_database
-        from moneybin.metrics.registry import DEMO_RUN_TOTAL
         from moneybin.orchestration.refresh import refresh
         from moneybin.reports._framework.catalog import get_report_catalog
         from moneybin.services.doctor_service import DoctorService
@@ -384,6 +386,7 @@ class DemoService:
             #    (the default sampling would under-cover a 3-year `family` run).
             report = DoctorService(db).run_all(full=True)
             failing_names = [r.name for r in report.invariants if r.status == "fail"]
+            warning_names = [r.name for r in report.invariants if r.status == "warn"]
             # Unranged (no from_date/to_date) resolves to the latest available
             # day. No display or home currency: demo wants each currency's own
             # totals, not a converted one (multi-currency.md Requirement 5).
@@ -428,7 +431,6 @@ class DemoService:
             set_default_profile(DEMO_PROFILE)
             previous_default = displaced if displaced != DEMO_PROFILE else None
 
-        DEMO_RUN_TOTAL.labels(persona=persona).inc()
         logger.info(f"✅ Demo profile {DEMO_PROFILE!r} ready (seed={seed})")
         return DemoResult(
             profile=DEMO_PROFILE,
@@ -440,6 +442,7 @@ class DemoService:
             categorized_count=categorized_count,
             doctor_failing=report.failing,
             doctor_failing_names=failing_names,
+            doctor_warning_names=warning_names,
             net_worth=single.net_worth if single else None,
             total_assets=single.total_assets if single else None,
             total_liabilities=single.total_liabilities if single else None,

@@ -7,6 +7,7 @@ from typing import Any
 
 from moneybin.database import Database
 from moneybin.errors import NextStep
+from moneybin.privacy.metadata import classified_next_step, public_literal
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.reports._framework.contract import (
     OutputColumn,
@@ -49,22 +50,6 @@ def _recompute_segment_totals(rows: list[dict[str, Any]], _currency: str) -> Non
     report_id=_REPORT_ID,
     name="net_worth_currencies",
     view=REPORTS_NET_WORTH_CURRENCIES,
-    classes={
-        "currency_code": DataClass.CURRENCY,
-        "home_currency_code": DataClass.CURRENCY,
-        "rate_source": DataClass.TXN_TYPE,
-        "balance_date": DataClass.TXN_DATE,
-        "rate_published_date": DataClass.TXN_DATE,
-        "account_count": DataClass.AGGREGATE,
-        "carried_forward_count": DataClass.AGGREGATE,
-        "unanchored_account_count": DataClass.AGGREGATE,
-        "total_assets": DataClass.BALANCE,
-        "total_liabilities": DataClass.BALANCE,
-        "net_worth": DataClass.BALANCE,
-        "total_assets_home": DataClass.BALANCE,
-        "total_liabilities_home": DataClass.BALANCE,
-        "net_worth_home": DataClass.BALANCE,
-    },
     parameter_classes={"from_date": DataClass.TXN_DATE, "to_date": DataClass.TXN_DATE},
     columns=(
         OutputColumn(
@@ -256,15 +241,15 @@ def net_worth_currencies(
         ORDER BY rank_in_currency, balance_date, currency_code NULLS LAST
     """  # noqa: S608  # TableRef interpolation, static column list
     actions: list[NextStep] = [
-        NextStep(
-            reason="the single home-currency total",
+        classified_next_step(
+            reason=public_literal("the single home-currency total"),
             cli=("reports", "net-worth"),
-            mcp="reports(report_id='core:net_worth')",
+            mcp=public_literal("reports(report_id='core:net_worth')"),
         ),
-        NextStep(
-            reason="the account-level breakdown",
+        classified_next_step(
+            reason=public_literal("the account-level breakdown"),
             cli=("reports", "net-worth-accounts"),
-            mcp="reports(report_id='core:net_worth_accounts')",
+            mcp=public_literal("reports(report_id='core:net_worth_accounts')"),
         ),
     ]
     return ReportQuery(

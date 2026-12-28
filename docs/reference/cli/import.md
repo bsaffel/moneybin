@@ -15,6 +15,7 @@ Usage: `moneybin import [OPTIONS] COMMAND [ARGS]...`
 | [`moneybin import confirm`](#moneybin-import-confirm) | Accept or override the proposed mapping for a file awaiting confirmation. |
 | [`moneybin import history`](#moneybin-import-history) | List recent imports with batch details. |
 | [`moneybin import revert`](#moneybin-import-revert) | Revert an import — deletes all rows from that batch. |
+| [`moneybin import diagnose`](#moneybin-import-diagnose) | Say why a file would fail to import. |
 | [`moneybin import preview`](#moneybin-import-preview) | Preview file structure without importing. |
 | [`moneybin import status`](#moneybin-import-status) | Show a summary of all imported data: row counts, date ranges, and sources. |
 | [`moneybin import formats`](#moneybin-import-formats) | Manage tabular import format definitions |
@@ -79,7 +80,7 @@ Usage: `moneybin import files [OPTIONS] {file_paths}...`
 | `--no-row-limit` | flag |  | Override row count limit |
 | `--no-size-limit` | flag |  | Override file size limit |
 | `--save-format / --no-save-format` | flag | `true` | Auto-save detected format for future imports (default: save) |
-| `--yes, -y` | flag |  | Auto-accept the top fuzzy account match without prompting |
+| `--yes, -y` | flag |  | Do not ask questions; anything that needs an answer stops the import |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
 | `--omit-field` | text, repeatable |  | Omit an optional destination field, repeatable. Tabular files only. |
@@ -140,6 +141,8 @@ Usage: `moneybin import confirm [OPTIONS] {file_path}`
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
 | `--omit-field` | text, repeatable |  | Omit an optional destination field, repeatable. Tabular files only. |
+| `--refresh / --no-refresh` | flag | `true` | Run the post-load refresh pipeline (matching + transforms + categorization) after the import, as 'import files' does. Pass --no-refresh to defer; a later 'refresh' will catch up. |
+| `--force, -F` | flag |  | Re-import a file already in the import log (creates a new batch). |
 
 ## moneybin import history
 
@@ -197,6 +200,39 @@ Usage: `moneybin import revert [OPTIONS] {import_id}`
 |---|---|---|---|
 | `--yes, -y` | flag |  | Skip confirmation |
 
+## moneybin import diagnose
+
+Say why a file would fail to import. Writes nothing.
+
+Reads the file as 'import files' would and states the reason and the choices.
+A file that would import says so. Exits 1 when the outcome is needs_help or
+unsupported. An interactive terminal also shows the lines that could not be
+read; JSON, a pipe and a detected AI app never get them. No network request
+is made.
+
+Examples:
+
+```console
+moneybin import diagnose ~/Downloads/statement.pdf
+moneybin import diagnose activity.csv -o json
+```
+
+Usage: `moneybin import diagnose [OPTIONS] {file_path}`
+
+**Arguments**
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `file_path` | text | yes | File to diagnose |
+
+**Options**
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
+| `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
+| `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
+
 ## moneybin import preview
 
 Preview file structure without importing.
@@ -210,7 +246,9 @@ the statement extracts cleanly, how many rows it would yield, and any
 pending sign-convention confirmation. A statement that needs AI help sends
 nothing until the person consents (a terminal prompt, a remembered consent,
 or --allow-ai-disclosure); then it prints the redacted text for the AI app.
-Nothing is imported either way. --output json applies to PDFs only.
+Nothing is imported either way. Every preview names the outcome an import
+would report, and exits 1 when that is needs_help or unsupported. OFX/QFX/QBO
+files have no preview step and are refused with that prediction.
 
 Examples:
 

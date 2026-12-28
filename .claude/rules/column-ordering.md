@@ -180,21 +180,19 @@ two mistakes, and current-then-prior-then-change is the layout every variance
 report already uses. Composition is untouched — nothing composes `total_spend`,
 so the subtotal-last reading never reached it.
 
-Two reports already satisfy this and are the models to copy:
+Three reports are the models to copy:
 
 - `core:cash_flow` — `inflow`, `outflow`, `net`. Components, then the figure.
 - `core:balance_drift` — `asserted_balance`, `computed_balance`, `drift`. The
   two positions being reconciled, then the discrepancy.
+- `core:merchant_activity` — `total_inflow` and `total_outflow` first,
+  `total_spend` last. The headline measure closes the row.
 
 `core:net_worth`'s base projection — the `reports.net_worth` view and the
 unbucketed read — ends on `net_worth` too. Its declared
 `ReportSpec.columns` and its `--interval` SQL end on `change_pct` instead,
 because the bucketed read appends `change_abs` and `change_pct` after the base
 columns; that is Rule C's base-wins clause, not an exception to this one.
-
-One inverted it before this rule, and is why it is written down:
-
-- `core:merchant_activity` — `total_spend` precedes `total_inflow` and `total_outflow`.
 
 **A runtime-attached column obeys Rule B too.** A display-currency conversion
 adds `original_currency_code` to a result no report declares it in. It is
@@ -206,7 +204,7 @@ to convert. `execute.py::_original_currency_position` places it for the
 machine-readable projection and `cli_register.py::visible_columns` for the
 narrow table; both anchor on `ReportSemantics.currency` rather than assuming the
 name, and both fall back to appending when the result carries no currency
-column. The **rows** carry the order too, for the reason item 3 above gives: the
+column. The **rows** carry the order too: the
 conversion writes the key onto every row dict, and a row's own insertion order
 is what serializes, so moving the column list alone ships a payload contradicting
 the column list beside it.

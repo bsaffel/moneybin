@@ -13,7 +13,6 @@ the report views that read them are SQLMesh models
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import duckdb
@@ -24,13 +23,6 @@ from moneybin.services._validators import validate_currency_code
 from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import PROFILE_SETTINGS
 
-_PROFILE_SETTINGS_COLUMNS = (
-    "scope",
-    "home_currency",
-    "display_currency_targets",
-    "reporting_timezone",
-    "updated_at",
-)
 _HOME_CURRENCY_COLUMNS = ("scope", "home_currency", "updated_at")
 
 #: The table holds exactly one row; ``scope`` is its constant primary key.
@@ -40,50 +32,31 @@ _SCOPE = "profile"
 class ProfileSettingsRepo(BaseRepo):
     """Audited access to the single ``app.profile_settings`` row."""
 
-    repository = "profile_settings"
-
     table_ref = PROFILE_SETTINGS
     pk_columns = ("scope",)
-
-    def _fetch_row(self) -> dict[str, Any] | None:
-        return self._fetch_one(
-            PROFILE_SETTINGS, _PROFILE_SETTINGS_COLUMNS, "scope", _SCOPE
-        )
+    columns = (
+        "scope",
+        "home_currency",
+        "display_currency_targets",
+        "reporting_timezone",
+        "updated_at",
+    )
 
     def get_home_currency(self) -> str | None:
         """Return the profile's home currency, or ``None`` if never chosen.
 
         ``None`` is a real answer, not a missing one: callers must not
         substitute ``'USD'``, which would relabel a foreign-currency profile.
-
-        A database that predates V044 has no table to read (``CatalogException``
-        guard, matching the link-decisions repos). Read-only opens skip both
-        ``init_schemas`` and the migration runner, so ``moneybin profile show``
-        and the ``profile`` MCP tool reach this on an upgrading user's first
-        command — before any write-mode open has created the table.
         """
-        try:
-            row = self._fetch_one(
-                PROFILE_SETTINGS, _HOME_CURRENCY_COLUMNS, "scope", _SCOPE
-            )
-        except duckdb.CatalogException:
-            return None
+        row = self._fetch_one(PROFILE_SETTINGS, _HOME_CURRENCY_COLUMNS, "scope", _SCOPE)
         if row is None:
             return None
         value = row["home_currency"]
         return str(value) if value is not None else None
 
     def get_display_currency_targets(self) -> tuple[str, ...]:
-        """Return the profile's explicit report-currency targets, if any.
-
-        A V062-upgraded database may be read before a write-mode open applies
-        the migration, just as V044's table can be absent on an older profile.
-        Targets are optional, so that state reads as the empty default.
-        """
-        try:
-            row = self._fetch_row()
-        except (duckdb.BinderException, duckdb.CatalogException):
-            return ()
+        """Return the profile's explicit report-currency targets, if any."""
+        row = self._read_row(_SCOPE)
         if row is None:
             return ()
         values = row["display_currency_targets"]
@@ -116,7 +89,7 @@ class ProfileSettingsRepo(BaseRepo):
         from moneybin.temporal_contract import UTCUpgradeRequiredError
 
         try:
-            row = self._fetch_row()
+            row = self._read_row(_SCOPE)
             value = row["reporting_timezone"] if row else None
             if not isinstance(value, str):
                 raise ValueError("Missing reporting timezone")
@@ -133,8 +106,7 @@ class ProfileSettingsRepo(BaseRepo):
         """Persist an IANA reporting calendar through the audited singleton."""
         validate_reporting_timezone(value)
         with self._transaction():
-            before = self._fetch_row()
-            self._db.execute(
+            self._audited_write(
                 f"""
                 INSERT INTO {PROFILE_SETTINGS.full_name} (scope, reporting_timezone)
                 VALUES (?, ?)
@@ -143,13 +115,9 @@ class ProfileSettingsRepo(BaseRepo):
                     updated_at = NOW()
                 """,  # noqa: S608  # TableRef and parameterized values
                 [_SCOPE, value],
-            )
-            after = self._fetch_row()
-            self._emit_audit(
+                key=_SCOPE,
+                before=self._read_row(_SCOPE),
                 action="profile_settings.set",
-                target=(*self._audit_target, _SCOPE),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
             )
 
@@ -171,8 +139,7 @@ class ProfileSettingsRepo(BaseRepo):
         currency_code = _normalize_currency(currency_code)
 
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._fetch_row()
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 INSERT INTO {PROFILE_SETTINGS.full_name} (scope, home_currency)
                 VALUES (?, ?)
@@ -181,13 +148,9 @@ class ProfileSettingsRepo(BaseRepo):
                     updated_at    = NOW()
                 """,  # noqa: S608  # TableRef + parameterized values
                 [_SCOPE, currency_code],
-            )
-            after = self._fetch_row()
-            return self._emit_audit(
+                key=_SCOPE,
+                before=self._read_row(_SCOPE),
                 action="profile_settings.set",
-                target=(*self._audit_target, _SCOPE),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -204,8 +167,7 @@ class ProfileSettingsRepo(BaseRepo):
         targets = _normalize_currency_targets(currency_codes)
 
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._fetch_row()
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 INSERT INTO {PROFILE_SETTINGS.full_name}
                     (scope, display_currency_targets)
@@ -215,13 +177,9 @@ class ProfileSettingsRepo(BaseRepo):
                     updated_at               = NOW()
                 """,  # noqa: S608  # TableRef + parameterized values
                 [_SCOPE, list(targets)],
-            )
-            after = self._fetch_row()
-            return self._emit_audit(
+                key=_SCOPE,
+                before=self._read_row(_SCOPE),
                 action="profile_settings.set",
-                target=(*self._audit_target, _SCOPE),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )

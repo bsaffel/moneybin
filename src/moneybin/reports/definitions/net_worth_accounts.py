@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from moneybin.database import Database
 from moneybin.errors import NextStep
+from moneybin.privacy.metadata import classified_next_step, public_literal
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.reports._framework.contract import (
     OutputColumn,
@@ -42,32 +43,13 @@ _COLUMNS = (
     report_id=_REPORT_ID,
     name="net_worth_accounts",
     view=REPORTS_NET_WORTH_ACCOUNTS,
-    classes={
-        "account_id": DataClass.RECORD_ID,
-        # dim_accounts.account_name (user-authored) → USER_NOTE; not the bank's
-        # official_name (INSTITUTION) nor gsheet_connections.account_name.
-        "account_name": DataClass.USER_NOTE,
-        "currency_code": DataClass.CURRENCY,
-        "home_currency_code": DataClass.CURRENCY,
-        # Matches dim_accounts.account_type's own CLASSIFICATION entry
-        # (taxonomy.py) — a closed depository/credit/loan/investment/other
-        # vocabulary, not a user-authored CATEGORY.
-        "account_type": DataClass.TXN_TYPE,
-        "is_observed": DataClass.TXN_TYPE,
-        "observation_source": DataClass.TXN_TYPE,
-        "rate_source": DataClass.TXN_TYPE,
-        "balance_date": DataClass.TXN_DATE,
-        "rate_published_date": DataClass.TXN_DATE,
-        "days_since_observed": DataClass.AGGREGATE,
-        "reconciliation_delta": DataClass.BALANCE,
-        "account_balance": DataClass.BALANCE,
-        "account_balance_home": DataClass.BALANCE,
-    },
     parameter_classes={"from_date": DataClass.TXN_DATE, "to_date": DataClass.TXN_DATE},
     columns=(
         OutputColumn(
             "account_id", "Owning account identifier; grain key.", DataClass.RECORD_ID
         ),
+        # dim_accounts.account_name (user-authored) → USER_NOTE; not the bank's
+        # official_name (INSTITUTION) nor gsheet_connections.account_name.
         OutputColumn("account_name", "Account display name.", DataClass.USER_NOTE),
         OutputColumn(
             "currency_code",
@@ -82,6 +64,8 @@ _COLUMNS = (
         OutputColumn(
             "account_type",
             "Canonical classification: depository, credit, loan, investment, other.",
+            # Matches dim_accounts.account_type's own CLASSIFICATION entry
+            # (taxonomy.py) — a closed vocabulary, not a user-authored CATEGORY.
             DataClass.TXN_TYPE,
         ),
         OutputColumn(
@@ -93,8 +77,8 @@ _COLUMNS = (
         ),
         OutputColumn(
             "observation_source",
-            "ofx, tabular, assertion, or plaid; null when interpolated or "
-            "the account has no balance observation.",
+            "ofx, pdf, tabular, assertion, plaid, or simplefin; null when "
+            "interpolated or the account has no balance observation.",
             DataClass.TXN_TYPE,
         ),
         OutputColumn(
@@ -237,15 +221,15 @@ def net_worth_accounts(
         ORDER BY balance_date, account_name, account_id
     """  # noqa: S608  # TableRef interpolation, static column list
     actions: list[NextStep] = [
-        NextStep(
-            reason="the single home-currency total",
+        classified_next_step(
+            reason=public_literal("the single home-currency total"),
             cli=("reports", "net-worth"),
-            mcp="reports(report_id='core:net_worth')",
+            mcp=public_literal("reports(report_id='core:net_worth')"),
         ),
-        NextStep(
-            reason="the currency-level breakdown",
+        classified_next_step(
+            reason=public_literal("the currency-level breakdown"),
             cli=("reports", "net-worth-currencies"),
-            mcp="reports(report_id='core:net_worth_currencies')",
+            mcp=public_literal("reports(report_id='core:net_worth_currencies')"),
         ),
     ]
     return ReportQuery(

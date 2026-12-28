@@ -5,6 +5,7 @@ __pycache__/
 *.so
 build/
 dist/
+dist-mcpb/
 *.egg-info/
 *.egg
 .ruff_cache/
@@ -57,6 +58,7 @@ data/
 !tests/fixtures/*.csv
 !tests/fixtures/*.pdf
 !tests/fixtures/**/*.csv
+!tests/fixtures/**/*.xls
 !tests/moneybin/fixtures/*.csv
 !tests/moneybin/test_extractors/test_pdf/fixtures/*.pdf
 # Built-in CSV profiles are static config bundled with the package (not financial data)

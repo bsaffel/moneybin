@@ -31,7 +31,7 @@ def register_extension_report(spec: ReportSpec) -> None:
     an extension shipping ``user:x`` would appear on every surface as the
     caller's own saved report — and the user tier is the one whose class map is
     *derived* from its SQL at save time, never declared. A ``@report`` runner
-    declares ``classes={...}``, so admitting one here would publish an
+    declares each column's class, so admitting one here would publish an
     author-declared masking floor as a derived one, which is the widening
     ``.claude/rules/reports.md`` exists to prevent.
     """

@@ -124,7 +124,7 @@ def categorize_commit_from_file(
 
         with handle_cli_errors(cli_actor="categorize_commit_from_file"):
             with get_database(read_only=False) as db:
-                result = CategorizationService(db).categorize_items(items)
+                result = CategorizationService(db).orchestrator.categorize_items(items)
     else:
         result = CategorizationResult(applied=0, skipped=0, errors=0, error_details=[])
     result.merge_parse_errors(parse_errors)
@@ -133,12 +133,12 @@ def categorize_commit_from_file(
 
     def _render_table(_: object) -> None:
         details = [
-            ("Applied", str(result.applied)),
-            ("Skipped", str(result.skipped)),
-            ("Failed", str(result.errors)),
+            ("Applied", result.applied),
+            ("Skipped", result.skipped),
+            ("Failed", result.errors),
         ]
         if result.merchants_created:
-            details.append(("Merchant mappings created", str(result.merchants_created)))
+            details.append(("Merchant mappings created", result.merchants_created))
         emit_human_result(
             compose_human_result(
                 [

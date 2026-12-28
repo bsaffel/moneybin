@@ -6,6 +6,8 @@ a confidence tier. This is the core intelligence of the smart importer.
 
 import logging
 from dataclasses import dataclass, field
+from decimal import Decimal
+from itertools import pairwise
 from typing import TYPE_CHECKING
 
 import polars as pl
@@ -18,6 +20,7 @@ from moneybin.extractors.tabular.date_detection import (
 from moneybin.extractors.tabular.field_aliases import (
     ACCOUNT_IDENTIFYING_FIELDS,
     match_header_to_field,
+    names_a_balance,
 )
 from moneybin.extractors.tabular.formats import (
     ConfidenceType,
@@ -111,27 +114,20 @@ class MappingResult:
     missing_required: tuple[str, ...] = ()
     """Required destination fields that could not be resolved at all."""
 
-    structural_red_flag: bool = False
-    """True when a structural signal outside content-matching (e.g. the
-    consumed header row itself parses as a transaction) makes the mapping
-    untrustworthy regardless of `score`. Forces the `low` tier so the
-    propose->confirm gate engages instead of an agent self-accepting."""
-
     def to_confidence(self, *, t_high: float, t_med: float) -> "Confidence":
         """Return the channel-agnostic Confidence view of this result.
 
         `t_high` / `t_med` typically come from `ImportSettings.confidence`;
         passing them here lets callers respect runtime-tuned thresholds.
         """
-        from moneybin.extractors.confidence import Confidence, resolve_tier
+        from moneybin.extractors.confidence import Confidence, tier_for
 
         return Confidence(
             score=self.score,
-            tier=resolve_tier(
+            tier=tier_for(
                 self.score,
                 t_high=t_high,
                 t_med=t_med,
-                structural_red_flag=self.structural_red_flag,
             ),
             flagged=tuple(self.flagged_fields),
             missing_required=self.missing_required,
@@ -144,7 +140,6 @@ def map_columns(
     overrides: dict[str, str] | None = None,
     t_high: float = 0.90,
     t_med: float = 0.70,
-    structural_red_flag: bool = False,
     declared_date_format: str | None = None,
     omitted_fields: frozenset[str] = frozenset(),
 ) -> MappingResult:
@@ -158,11 +153,6 @@ def map_columns(
             so the displayed tier agrees with the runtime-tuned bands the
             confirm primitive uses. Defaults match ``ConfidenceBands`` defaults.
         t_med: Medium-confidence threshold (same notes as ``t_high``).
-        structural_red_flag: A structural signal from Stage 2 (e.g.
-            ``ReadResult.header_row_looks_like_data``) outside content-matching
-            that makes the mapping untrustworthy regardless of score. Forces
-            the ``low`` tier so the propose->confirm gate engages instead of
-            an agent self-accepting.
         declared_date_format: A caller-declared format (e.g. an explicit
             ``--date-format`` override) threaded into every ``detect_date_
             format`` call this function makes, so a format outside the
@@ -223,6 +213,11 @@ def map_columns(
     # misidentified as descriptions and claimed prematurely.
     discovery_order = ("transaction_date", "amount", "description")
     for req_field in discovery_order:
+        # Half of a debit/credit pair already says how this file carries amounts;
+        # the missing half is the question to ask (``score_mapping``), and a
+        # guessed ``amount`` beside it would contradict the pair.
+        if req_field == "amount" and mapping.keys() & {"debit_amount", "credit_amount"}:
+            continue
         if req_field not in mapping:
             candidate = _discover_by_content(
                 df, req_field, claimed, declared_date_format=declared_date_format
@@ -251,11 +246,9 @@ def map_columns(
     # Confidence tier
     unmapped = [c for c in df.columns if c not in claimed]
     score, missing_required = score_mapping(mapping, flagged, date_format)
-    from moneybin.extractors.confidence import resolve_tier
+    from moneybin.extractors.confidence import tier_for
 
-    confidence = resolve_tier(
-        score, t_high=t_high, t_med=t_med, structural_red_flag=structural_red_flag
-    )
+    confidence = tier_for(score, t_high=t_high, t_med=t_med)
 
     # Convert None → "" for the public sample_values (callers don't need nulls).
     sample_values: dict[str, list[str]] = {
@@ -276,7 +269,6 @@ def map_columns(
         sample_values=sample_values,
         score=score,
         missing_required=missing_required,
-        structural_red_flag=structural_red_flag,
     )
 
 
@@ -313,13 +305,62 @@ def _discover_by_content(
         score = _score_column_for_field(
             clean, target_field, declared_date_format=declared_date_format
         )
-        if score > 0:
+        if score > 0 and not (
+            target_field == "amount"
+            and (names_a_balance(col) or _accumulates_another_column(df, col))
+        ):
             candidates.append((col, score))
 
     if candidates:
         candidates.sort(key=lambda x: x[1], reverse=True)
         return candidates[0][0]
     return None
+
+
+# Fewer steps than this can match another column by coincidence.
+_MIN_BALANCE_STEPS = 3
+# Below 1.0 because a multi-account file breaks the chain at each account.
+_BALANCE_STEP_RATIO = 0.8
+
+
+def _accumulates_another_column(df: pl.DataFrame, col: str) -> bool:
+    """Whether ``col`` is a running balance over another column's amounts.
+
+    Each step between neighbouring rows must equal, ignoring sign, some other
+    column's value on one of the two rows: the later row in an oldest-first
+    file, the earlier one in a newest-first file. Requires two different step
+    sizes, so a counter beside a constant column does not qualify.
+    """
+
+    def parsed(name: str) -> list[Decimal | None]:
+        values = collect_samples(df, name)
+        number_format = detect_number_format(values)
+        return [
+            parse_amount_str(v, number_format) if v is not None else None
+            for v in values
+        ]
+
+    balances = parsed(col)
+    others = [parsed(name) for name in df.columns if name != col]
+    steps = [
+        (row, abs(after - before))
+        for row, (before, after) in enumerate(pairwise(balances))
+        if before is not None and after is not None and after != before
+    ]
+    if len(steps) < _MIN_BALANCE_STEPS or len({size for _, size in steps}) < 2:
+        return False
+    for offset in (1, 0):
+        explained = sum(
+            1
+            for row, size in steps
+            if any(
+                (value := other[row + offset]) is not None and abs(value) == size
+                for other in others
+            )
+        )
+        if explained >= _BALANCE_STEP_RATIO * len(steps):
+            return True
+    return False
 
 
 def _score_column_for_field(
@@ -372,8 +413,7 @@ def score_mapping(
 ) -> tuple[float, tuple[str, ...]]:
     """Compute a normalized confidence score + the missing-required set.
 
-    The sole emitter of the discrete score vocabulary the detection metrics
-    bucket on — re-derive it anywhere else and the buckets drift.
+    The only place the discrete score values are set.
     """
     has_date = "transaction_date" in mapping
     has_single_amount = "amount" in mapping

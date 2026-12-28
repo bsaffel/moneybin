@@ -19,6 +19,7 @@ from moneybin.migrations import (
     record_version,
     sqlmesh_state_assessment,
 )
+from tests.moneybin.db_helpers import start_with_migrations
 from tests.moneybin.test_cli.test_message_hygiene import names_an_internal_dependency
 
 
@@ -178,41 +179,6 @@ class TestDiscoverMigrations:
         (tmp_path / "V001__also_first.sql").write_text("SELECT 2;")
         with pytest.raises(ValueError, match="Duplicate migration version"):
             discover_migrations(tmp_path)
-
-
-class TestMigrationRunnerAppliedVersions:
-    """MigrationRunner.applied_versions() reads the tracking table."""
-
-    @pytest.fixture(autouse=True)
-    def _clear_baseline_stamp(self, db: Database) -> None:  # pyright: ignore[reportUnusedFunction]  # pytest autouse
-        db.execute("DELETE FROM app.schema_migrations")
-
-    def test_empty_tracking_table(self, db: Database) -> None:
-        """Returns empty dict when no migrations have been applied."""
-        runner = MigrationRunner(db)
-        assert runner.applied_versions() == {}
-
-    def test_returns_applied_versions_with_checksums(self, db: Database) -> None:
-        """Returns {version: checksum} for applied migrations."""
-        db.execute(
-            "INSERT INTO app.schema_migrations (version, filename, checksum) "
-            "VALUES (1, 'V001__test.sql', 'abc123')"
-        )
-        runner = MigrationRunner(db)
-        applied = runner.applied_versions()
-        assert applied == {1: "abc123"}
-
-    def test_includes_failed_migrations(self, db: Database) -> None:
-        """Failed migrations (success=false) are still returned — they represent stuck state."""
-        db.execute(
-            "INSERT INTO app.schema_migrations (version, filename, checksum, success) "
-            "VALUES (1, 'V001__ok.sql', 'aaa', TRUE), "
-            "(2, 'V002__fail.sql', 'bbb', FALSE)"
-        )
-        runner = MigrationRunner(db)
-        applied = runner.applied_versions()
-        assert 1 in applied
-        assert 2 in applied
 
 
 class TestMigrationRunnerPending:
@@ -509,7 +475,7 @@ class TestMigrationRunnerStuck:
         result = runner.apply_all()
         assert result.failed is True
         assert result.applied_count == 0
-        assert result.failed_migration is None
+        assert result.failed_migration == "V001__stuck.sql"
         assert result.error_message is not None
         assert "stuck" in result.error_message.lower()
 
@@ -617,7 +583,10 @@ class TestAutoUpgrade:
             db2.close()
 
     def test_pending_migrations_apply_without_version_change(
-        self, tmp_path: Path, mock_secret_store: MagicMock
+        self,
+        tmp_path: Path,
+        mock_secret_store: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Pending migrations apply on reopen even when pkg version is unchanged.
 
@@ -629,12 +598,13 @@ class TestAutoUpgrade:
         ladder = tmp_path / "ladder"
         ladder.mkdir()
 
-        with (
-            patch("moneybin.database.importlib.metadata.version", return_value="1.0.0"),
-            patch("moneybin.migrations._MIGRATIONS_DIR", ladder),
+        with patch(
+            "moneybin.database.importlib.metadata.version", return_value="1.0.0"
         ):
+            start_with_migrations(monkeypatch, ladder)
             Database(db_path, secret_store=mock_secret_store, read_only=False).close()
             (ladder / "V999__added_later.sql").write_text("SELECT 1;")
+            start_with_migrations(monkeypatch, ladder)
             db2 = Database(db_path, secret_store=mock_secret_store, read_only=False)
         try:
             assert db2.execute(

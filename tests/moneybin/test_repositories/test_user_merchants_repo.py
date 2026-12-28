@@ -15,10 +15,6 @@ import pytest
 from moneybin.database import Database
 from moneybin.repositories.user_merchants_repo import UserMerchantsRepo
 from tests.moneybin.test_repositories.conftest import audit_rows_for as _audit_rows_for
-from tests.moneybin.test_repositories.conftest import metric_for
-
-_metric = metric_for("user_merchants")
-
 
 # ---------------------------------------------------------------------------
 # insert
@@ -27,7 +23,6 @@ _metric = metric_for("user_merchants")
 
 def test_insert_writes_merchant_and_audit_row(db: Database) -> None:
     repo = UserMerchantsRepo(db)
-    before_metric = _metric("user_merchant.insert")
 
     event = repo.insert(
         raw_pattern="AMZN",
@@ -63,8 +58,6 @@ def test_insert_writes_merchant_and_audit_row(db: Database) -> None:
     assert after_decoded["exemplars"] == []
     assert actor == "mcp"
     assert parent is None
-
-    assert _metric("user_merchant.insert") - before_metric == 1.0
 
 
 def test_insert_records_parent_audit_id_when_supplied(db: Database) -> None:

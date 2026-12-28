@@ -12,6 +12,8 @@ declares its metadata.
 
 from __future__ import annotations
 
+from functools import cache
+
 from moneybin.database import Database
 from moneybin.repositories import concrete_repo_classes
 from moneybin.repositories.base import BaseRepo
@@ -27,7 +29,13 @@ from moneybin.tables import (
 )
 
 
-def _build_registry() -> dict[tuple[str, str], type[BaseRepo]]:
+@cache
+def _registry() -> dict[tuple[str, str], type[BaseRepo]]:
+    """``(schema, table) -> RepoClass`` for every audited ``app.*`` table.
+
+    Built on first use: discovery imports every repo, and with them the Excel
+    and Parquet writers, which only an undo needs.
+    """
     registry: dict[tuple[str, str], type[BaseRepo]] = {}
     for cls in concrete_repo_classes():
         key = (cls.table_ref.schema, cls.table_ref.name)
@@ -41,13 +49,9 @@ def _build_registry() -> dict[tuple[str, str], type[BaseRepo]]:
     return registry
 
 
-#: ``(schema, table) -> RepoClass`` for every audited ``app.*`` table.
-_REGISTRY: dict[tuple[str, str], type[BaseRepo]] = _build_registry()
-
-
 def is_registered(schema: str, table: str) -> bool:
     """Whether a repo owns ``schema.table`` (i.e. it sits on the undoable surface)."""
-    return (schema, table) in _REGISTRY
+    return (schema, table) in _registry()
 
 
 def undo_investment_operation(
@@ -124,7 +128,7 @@ def repo_for(
     row targets a table outside the undoable ``app.*`` surface (e.g.
     ``raw.manual_transactions`` from manual entry, which is out of undo scope).
     """
-    cls = _REGISTRY.get((schema, table))
+    cls = _registry().get((schema, table))
     if cls is None:
         raise KeyError(f"No repo registered for {schema}.{table}")
     return cls(db, audit=audit)

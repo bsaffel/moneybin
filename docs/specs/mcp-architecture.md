@@ -309,7 +309,7 @@ Every tool returns a consistent envelope:
 Three sections:
 
 - **`summary`** — Metadata the AI needs to frame its response: counts, whether results are truncated, the time period covered, the sensitivity tier of the data returned, the currency amounts are denominated in. Always present, even on empty results.
-  - **`total_count` means every row matching the request**, not the number returned — `returned_count` already carries the page size. A caller sizing a backlog reads `total_count`, so a surface that reports its own page length there is wrong, not merely terse. This holds for the CLI's `--output json` as much as for MCP: both build the envelope through `moneybin.protocol.envelope`, and the same query must produce the same number on either surface. Where a bounded execution cannot know the true total (`reports`, `sql_query` — see Pagination), it is a lower bound paired with `has_more`.
+  - **`total_count` means every row matching the request**, not the number returned — `returned_count` already carries the page size. A caller sizing a backlog reads `total_count`, so a surface that reports its own page length there is wrong, not merely terse. This holds for the CLI's `--output json` as much as for MCP: both build the envelope through `moneybin.protocol.envelope`, and the same query must produce the same number on either surface. `reports` counts the rows its cap left out. `sql_query` cannot know the true total (see Pagination), so there it is a lower bound paired with `has_more`.
   - **`returned_count` counts the payload's declared row set.** A typed payload names the field that IS the collection it returned — `@row_set("rows")` — or declares `@row_set(NO_ROW_SET)` when no single field is that collection (a snapshot, a multi-bucket sync run, a write result), in which case the count is 1. The CLI's `--json-fields` projection reads the same declaration, so the field the count describes is the field the flag narrows. A payload that carries a collection and declares nothing raises rather than falling back to a guess: see `moneybin.protocol.row_set`.
 - **`data`** — The payload. Structured objects, never pre-formatted strings. Shape is tool-specific but consistent within a namespace (all `spending.*` tools return amounts in the same format with the same field names).
 - **`actions`** — Contextual next steps. Not prescriptive — the AI decides whether to surface them. Helps the AI discover composable follow-up tools without scanning the full tool catalog. Empty list when no follow-ups are relevant.
@@ -360,8 +360,10 @@ Tools return a configurable number of results (default varies by tool, respects 
 - **Bounded execution exceptions.** `reports` and `sql_query` execute
   caller-shaped queries without a declared immutable unique ordering key. They
   do not expose a cursor. `has_more` means the bounded result was truncated and
-  `total_count` is a lower bound; callers refine the query or rerun with a
-  higher limit. Bounded summary, detail, catalog, and status views likewise do
+  `total_count` is exact for `reports`, which counts the query it capped, and a
+  lower bound for `sql_query`; a report whose conversion merges rows after the
+  fetch can also only bound it. Callers refine the query or rerun with a higher
+  limit. Bounded summary, detail, catalog, and status views likewise do
   not become resumable collections. Ranked entity resolution is also bounded:
   mutable relevance/confidence ordering returns its exact total and truncation
   state without a cursor, and callers refine the query or increase the limit.
@@ -396,15 +398,19 @@ Every tool is classified through one of two live paths. Static tools derive a
 sensitivity floor from the data classes on their typed response payload.
 Tools whose projection varies by request declare `dynamic_classification=True`,
 classify the returned payload, and advertise a `maximum_sensitivity` ceiling.
-Such a tool classifies from one of two sources. Most read the classes off a
-declared contract type, and every one of those builds its response through
-`build_classified_envelope` (`src/moneybin/privacy/classified_envelope.py`),
-which derives the classes, takes the max tier across them, redacts, and reports
-the classes for the audit row — one home for those four steps, so a change to
-the classification contract is one edit rather than one per tool. The rest
-carry their own `tier` and `classes_returned` into `build_envelope`, because no
-declared type can describe a per-call row set — but they derive those values
-three different ways. `sql_query` classifies from SQL lineage, where the classes
+The `@mcp_tool` decorator masks the payload of every tool, static or dynamic, by
+the classes its fields declare, so a tool that does no privacy work cannot return
+an account number from a typed payload. For a dynamic tool the decorator also
+reads the classes and their max tier off the returned payload's own type, and
+refuses a payload that declares none. Masking a masked value changes nothing, so
+a payload stored masked can pass through again.
+
+Five dynamic tools name their own `sensitivity` and `classes_returned`, and
+`test_one_shared_privacy_step.py` holds that list. `system_status` and
+`import_status` name the classes of the sections a call asked for, because the
+payload's type spans every section. The other three return rows no declared type
+can describe. The decorator has nothing to mask those rows by, so they are masked
+before they reach it. `sql_query` classifies from SQL lineage, where the classes
 come from the columns a particular query actually projected. `sql_schema`
 returns catalog metadata rather than user rows, so each branch declares a fixed
 `low` / `["aggregate"]`. `reports` reads the `@report` contract's own

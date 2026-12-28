@@ -13,9 +13,8 @@ from typer.testing import CliRunner
 from moneybin.cli.commands.system.audit import app as audit_app
 from moneybin.cli.commands.transactions import app as transactions_app
 from moneybin.database import get_database
-from moneybin.mcp.tools.curation import system_audit
 from moneybin.mcp.tools.sql import sql_query
-from moneybin.mcp.tools.system import system_audit_coarse, system_audit_get
+from moneybin.mcp.tools.system import system_audit
 from moneybin.privacy.redaction import ACCOUNT_KEYED_AUDIT_TARGETS
 from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.services.audit_service import AuditEvent, AuditService
@@ -111,7 +110,7 @@ class TestCLI:
 
 
 @pytest.mark.unit
-def test_digit_heavy_note_id_survives_every_read(
+async def test_digit_heavy_note_id_survives_every_read(
     mcp_db: Path, mocker: MockerFixture
 ) -> None:
     """A masked record id cannot be passed back to ``--target-id``."""
@@ -125,10 +124,14 @@ def test_digit_heavy_note_id_survives_every_read(
         audit_app, ["list", "--target-id", DIGIT_ID, "--output", "json"]
     )
     assert result.exit_code == 0, result.output
-    env = system_audit(filters={"action_pattern": "note.%"})
+    env = await system_audit(view="events")
     for events in (
         json.loads(result.stdout)["data"],
-        env.to_dict()["data"]["events"],
+        [
+            event
+            for event in env.to_dict()["data"]["events"]
+            if event["target_table"] == "transaction_notes"
+        ],
     ):
         assert [e["target_id"] for e in events] == [DIGIT_ID]
         assert events[0]["after_value"]["note_id"] == DIGIT_ID
@@ -153,16 +156,9 @@ def test_account_keyed_targets_match_the_schema(mcp_db: Path) -> None:
 class TestMCP:
     """Every MCP read carrying audit images masks them."""
 
-    def test_system_audit(self, mcp_db: Path) -> None:
-        _seed_link()
-        env = system_audit(filters={"action_pattern": "account_link.%"})
-        _assert_masked(env.to_json())
-        assert _ref_values(env.to_dict()["data"]["events"]) == {"****6789"}
-
-    def test_system_audit_get(self, mcp_db: Path) -> None:
+    async def test_system_audit_operation_detail(self, mcp_db: Path) -> None:
         _, operation_id = _seed_link()
-        env = system_audit_get(operation_id)
-        _assert_masked(env.to_json())
+        env = await system_audit(view="detail", operation_id=operation_id)
         assert _ref_values(env.to_dict()["data"]["events"]) == {"****6789"}
 
     @pytest.mark.parametrize("view", ["events", "detail"])
@@ -171,7 +167,7 @@ class TestMCP:
         kwargs: dict[str, Any] = {"view": view}
         if view == "detail":
             kwargs["operation_id"] = operation_id
-        env = await system_audit_coarse(**kwargs)
+        env = await system_audit(**kwargs)
         _assert_masked(env.to_json())
         assert "****6789" in env.to_json()
 
@@ -201,7 +197,7 @@ def test_stored_evidence_stays_raw_and_undo_restores_it(mcp_db: Path) -> None:
     "query",
     [
         "SELECT before_value, after_value FROM app.audit_log",
-        "SELECT after_value ->> '$.ref_value' AS ref FROM app.audit_log",
+        "SELECT CAST(after_value AS VARCHAR) AS ref FROM app.audit_log",
     ],
 )
 async def test_sql_query_masks_audit_images(mcp_db: Path, query: str) -> None:

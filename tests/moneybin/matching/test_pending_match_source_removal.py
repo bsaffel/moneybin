@@ -20,7 +20,6 @@ from moneybin.connectors.sync_models import PlaidSyncDataResponse
 from moneybin.database import Database
 from moneybin.extractors.plaid import PlaidExtractor
 from moneybin.matching.persistence import get_match_decision, get_rejected_pairs
-from moneybin.metrics.registry import PENDING_MATCHES_RETIRED_TOTAL
 from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisionsRepo
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
 from moneybin.services.audit_service import AuditService
@@ -138,7 +137,6 @@ def test_sync_removal_retires_the_match_and_review_reaches_every_queue(
 ) -> None:
     db = synced_db
     match_id = str(MatchingService(db).get_pending()[0]["match_id"])
-    before = PENDING_MATCHES_RETIRED_TOTAL._value.get()  # type: ignore[attr-defined]  # prometheus test read
 
     _sync_removal(db, sync_data, posted=posted)
 
@@ -153,7 +151,6 @@ def test_sync_removal_retires_the_match_and_review_reaches_every_queue(
     assert event.action == "match_decision.retire_pending"
     assert event.after_value is not None
     assert "removed" in event.after_value["match_reason"]
-    assert PENDING_MATCHES_RETIRED_TOTAL._value.get() == before + 1  # type: ignore[attr-defined]  # prometheus test read
 
     MatchingService(db).run(actor="system")
     assert _pending_plaid_ids(db) == ([_POSTED_ID] if posted else [])
@@ -243,8 +240,7 @@ def test_reverted_import_leaves_the_match_pending_but_out_of_the_queue(
     service.run(actor="system")
     assert _pending_plaid_ids(db) == [_PENDING_ID]
     assert (service.count_pending(), service.count_unavailable()) == (0, 1)
-    assert service.preview_pending(limit=10).ids == ()
-    assert service.count_pending_dedup_groups() == 0
+    assert service.get_pending() == []
 
     with (
         patch(

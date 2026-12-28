@@ -14,7 +14,7 @@ from typer.testing import CliRunner
 
 from moneybin.cli.commands.import_cmd import app as import_app
 from moneybin.cli.terminal import TerminalPolicy, TerminalSymbols
-from moneybin.privacy.classified_envelope import classify
+from moneybin.privacy.classification import classify
 from moneybin.privacy.payloads.imports import (
     ImportPdfFormatDetail,
     ImportRawSummaryPayload,

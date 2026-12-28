@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import threading
 from pathlib import Path
 from typing import Any
@@ -14,11 +15,9 @@ from fastmcp import FastMCP
 
 from moneybin.errors import UserError
 from moneybin.mcp.tools.system import (
-    register_system_coarse_reads,
     register_system_tools,
-    system_audit_coarse,
+    system_audit,
     system_status,
-    system_status_coarse,
 )
 from moneybin.services.doctor_service import DoctorReport, InvariantResult
 from tests.moneybin.test_mcp.schema_assertions import (
@@ -30,7 +29,7 @@ pytestmark = pytest.mark.usefixtures("mcp_db")
 
 @pytest.mark.parametrize("section", ["overview", "doctor", "categorization", "exports"])
 async def test_system_status_coarse_dispatches_each_section(section: str) -> None:
-    response = await system_status_coarse(sections=[section])  # pyright: ignore[reportArgumentType]
+    response = await system_status(sections=[section])  # pyright: ignore[reportArgumentType]
 
     assert response.data.sections[0].kind == section
 
@@ -41,19 +40,17 @@ async def test_system_status_degrades_when_one_section_raises(
     """A failing section is marked unavailable; the healthy ones still return.
 
     One bad section previously returned its error envelope for the whole
-    call, destroying up to three good sections. _run_tool_body unwraps the
-    decorator, so a section body can raise rather than return an envelope —
-    the degradation path has to survive both.
+    call, destroying up to three good sections.
     """
 
     def exploding_doctor(*_args: object, **_kwargs: object) -> object:
         raise RuntimeError("doctor scan failed")
 
     monkeypatch.setattr(
-        "moneybin.mcp.tools.system.system_doctor", exploding_doctor, raising=True
+        "moneybin.mcp.tools.system._doctor_section", exploding_doctor, raising=True
     )
 
-    response = await system_status_coarse(sections=["overview", "doctor"])
+    response = await system_status(sections=["overview", "doctor"])
 
     assert response.error is None
     kinds = [section.kind for section in response.data.sections]
@@ -82,10 +79,10 @@ async def test_a_degraded_section_lifts_the_reported_sensitivity(
         raise RuntimeError("doctor scan failed")
 
     monkeypatch.setattr(
-        "moneybin.mcp.tools.system.system_doctor", exploding_doctor, raising=True
+        "moneybin.mcp.tools.system._doctor_section", exploding_doctor, raising=True
     )
 
-    response = await system_status_coarse(sections=["overview", "doctor"])
+    response = await system_status(sections=["overview", "doctor"])
 
     assert response.summary.degraded is True
     assert response.summary.sensitivity == "medium"
@@ -99,41 +96,26 @@ async def test_a_healthy_status_still_reports_the_low_tier() -> None:
     no privacy test fails on over-reporting, which is what makes this the easy
     half to get silently wrong.
     """
-    response = await system_status_coarse(sections=["overview"])
+    response = await system_status(sections=["overview"])
 
     assert response.summary.degraded is False
     assert response.summary.sensitivity == "low"
 
 
-async def test_system_status_degrades_when_one_section_returns_an_error_envelope(
+async def test_a_refused_section_keeps_its_own_error_code(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The other half of the contract: a section that RETURNS an error.
-
-    `_run_tool_body` unwraps the decorator but not the body's own return
-    value, and a live body can answer with an envelope instead of raising
-    (`system_status`'s locked-database branch returns a degraded one). Breaks
-    if only the raise arm is
-    handled: the whole call would surface that section's error and destroy the
-    healthy ones.
-    """
+    """A classified refusal names its cause instead of a generic failure."""
     from moneybin import error_codes
-    from moneybin.errors import UserError
-    from moneybin.protocol.envelope import build_error_envelope
 
     def refusing_doctor(*_args: object, **_kwargs: object) -> object:
-        return build_error_envelope(
-            error=UserError(
-                "Database is locked.", code=error_codes.INFRA_DATABASE_LOCKED
-            ),
-            sensitivity="low",
-        )
+        raise UserError("Database is locked.", code=error_codes.INFRA_DATABASE_LOCKED)
 
     monkeypatch.setattr(
-        "moneybin.mcp.tools.system.system_doctor", refusing_doctor, raising=True
+        "moneybin.mcp.tools.system._doctor_section", refusing_doctor, raising=True
     )
 
-    response = await system_status_coarse(sections=["overview", "doctor"])
+    response = await system_status(sections=["overview", "doctor"])
 
     assert response.error is None
     unavailable = [s for s in response.data.sections if s.kind == "unavailable"]
@@ -152,10 +134,10 @@ async def test_system_status_degraded_section_does_not_leak_exception_message(
         raise RuntimeError("balance -2412.55 for card 4111111111111111")
 
     monkeypatch.setattr(
-        "moneybin.mcp.tools.system.system_doctor", exploding_doctor, raising=True
+        "moneybin.mcp.tools.system._doctor_section", exploding_doctor, raising=True
     )
 
-    response = await system_status_coarse(sections=["overview", "doctor"])
+    response = await system_status(sections=["overview", "doctor"])
 
     unavailable = [s for s in response.data.sections if s.kind == "unavailable"]
     assert len(unavailable) == 1
@@ -164,7 +146,7 @@ async def test_system_status_degraded_section_does_not_leak_exception_message(
 
 
 async def test_system_status_coarse_defaults_to_fixed_section_order() -> None:
-    response = await system_status_coarse()
+    response = await system_status()
 
     assert [section.kind for section in response.data.sections] == [
         "overview",
@@ -193,7 +175,7 @@ async def test_system_status_exports_uses_typed_privacy_safe_readiness(
             """
         )
 
-    response = await system_status_coarse(sections=["exports"])
+    response = await system_status(sections=["exports"])
 
     section = response.data.sections[0]
     assert section.kind == "exports"
@@ -256,7 +238,7 @@ async def test_system_status_exports_yields_during_synchronous_readiness(
     )
     monkeypatch.setattr(ExportService, "status", blocking_status)
 
-    status_task = asyncio.create_task(system_status_coarse(sections=["exports"]))
+    status_task = asyncio.create_task(system_status(sections=["exports"]))
     await concurrent_tick()
     response = await status_task
 
@@ -276,7 +258,7 @@ def test_system_status_export_names_use_user_note_classification() -> None:
 
 
 async def test_system_status_coarse_rejects_unknown_section() -> None:
-    response = await system_status_coarse(
+    response = await system_status(
         sections=["unknown"],  # pyright: ignore[reportArgumentType]
     )
 
@@ -285,21 +267,21 @@ async def test_system_status_coarse_rejects_unknown_section() -> None:
 
 
 async def test_system_status_coarse_rejects_explicit_empty_sections() -> None:
-    response = await system_status_coarse(sections=[])
+    response = await system_status(sections=[])
 
     assert response.error is not None
     assert response.error.code == "infra_invalid_input"
 
 
 async def test_system_status_coarse_rejects_duplicate_sections() -> None:
-    response = await system_status_coarse(sections=["overview", "overview"])
+    response = await system_status(sections=["overview", "overview"])
 
     assert response.error is not None
     assert response.error.code == "infra_invalid_input"
 
 
 async def test_system_status_coarse_full_includes_auto_categorization() -> None:
-    response = await system_status_coarse(
+    response = await system_status(
         sections=["categorization"],
         detail="full",
     )
@@ -310,7 +292,7 @@ async def test_system_status_coarse_full_includes_auto_categorization() -> None:
 
 
 async def test_system_status_auto_action_describes_persisted_rules() -> None:
-    response = await system_status_coarse(
+    response = await system_status(
         sections=["categorization"],
         detail="full",
     )
@@ -322,8 +304,8 @@ async def test_system_status_auto_action_describes_persisted_rules() -> None:
 
 
 async def test_system_audit_coarse_detail_requires_exactly_one_identifier() -> None:
-    missing = await system_audit_coarse(view="detail")
-    duplicate = await system_audit_coarse(
+    missing = await system_audit(view="detail")
+    duplicate = await system_audit(
         view="detail",
         operation_id="op_demo",
         audit_id="audit_demo",
@@ -339,7 +321,7 @@ async def test_system_audit_coarse_detail_requires_exactly_one_identifier() -> N
 async def test_system_audit_coarse_rejects_detail_identifier_for_other_views(
     view: str,
 ) -> None:
-    response = await system_audit_coarse(
+    response = await system_audit(
         view=view,  # pyright: ignore[reportArgumentType]
         operation_id="op_demo",
     )
@@ -349,8 +331,8 @@ async def test_system_audit_coarse_rejects_detail_identifier_for_other_views(
 
 
 async def test_system_audit_coarse_dispatches_events_and_history() -> None:
-    events = await system_audit_coarse(view="events")
-    history = await system_audit_coarse(view="history")
+    events = await system_audit(view="events")
+    history = await system_audit(view="history")
 
     assert events.data.kind == "events"
     assert history.data.kind == "history"
@@ -359,7 +341,7 @@ async def test_system_audit_coarse_dispatches_events_and_history() -> None:
 async def test_system_audit_coarse_operation_detail(mcp_db: object) -> None:
     operation_id = _make_tag_op()
 
-    response = await system_audit_coarse(
+    response = await system_audit(
         view="detail",
         operation_id=operation_id,
     )
@@ -372,14 +354,14 @@ async def test_system_audit_coarse_operation_detail(mcp_db: object) -> None:
 
 async def test_system_audit_coarse_audit_detail(mcp_db: object) -> None:
     operation_id = _make_tag_op()
-    events = await system_audit_coarse(view="events")
+    events = await system_audit(view="events")
     audit_id = next(
         event.audit_id
         for event in events.data.events
         if event.operation_id == operation_id
     )
 
-    response = await system_audit_coarse(
+    response = await system_audit(
         view="detail",
         audit_id=audit_id,
     )
@@ -394,8 +376,8 @@ async def test_system_audit_coarse_paginates_events(mcp_db: object) -> None:
     _make_tag_op("first")
     _make_tag_op("second")
 
-    first = await system_audit_coarse(view="events", limit=1)
-    second = await system_audit_coarse(
+    first = await system_audit(view="events", limit=1)
+    second = await system_audit(
         view="events",
         limit=1,
         cursor=first.next_cursor,
@@ -429,7 +411,7 @@ async def test_system_audit_event_continuation_ignores_newer_insert() -> None:
                 [audit_id, occurred_at, audit_id, f"op-{audit_id}"],
             )
 
-    first = await system_audit_coarse(view="events", limit=1)
+    first = await system_audit(view="events", limit=1)
     with get_database(read_only=False) as db:
         db.execute(
             """
@@ -440,7 +422,7 @@ async def test_system_audit_event_continuation_ignores_newer_insert() -> None:
                       'tag.add', 'app', 'transaction_tags', 'new', 'op-new')
             """
         )
-    second = await system_audit_coarse(
+    second = await system_audit(
         view="events",
         limit=1,
         cursor=first.next_cursor,
@@ -480,7 +462,7 @@ async def test_system_audit_coarse_paginates_tied_events_without_gaps(
     observed: list[str] = []
     cursor: str | None = None
     for _ in expected:
-        response = await system_audit_coarse(
+        response = await system_audit(
             view="events",
             limit=1,
             cursor=cursor,
@@ -510,7 +492,7 @@ async def test_system_audit_coarse_paginates_history(mcp_db: object) -> None:
     cursor: str | None = None
 
     while True:
-        response = await system_audit_coarse(
+        response = await system_audit(
             view="history",
             limit=1,
             cursor=cursor,
@@ -523,7 +505,7 @@ async def test_system_audit_coarse_paginates_history(mcp_db: object) -> None:
     assert observed == expected
 
 
-async def test_system_audit_history_continuation_ignores_newer_operation() -> None:
+async def test_system_audit_continuation_ignores_newer_operation() -> None:
     from moneybin.database import get_database
 
     with get_database(read_only=False) as db:
@@ -553,7 +535,7 @@ async def test_system_audit_history_continuation_ignores_newer_operation() -> No
                 ],
             )
 
-    first = await system_audit_coarse(view="history", limit=1)
+    first = await system_audit(view="history", limit=1)
     with get_database(read_only=False) as db:
         db.execute(
             """
@@ -564,7 +546,7 @@ async def test_system_audit_history_continuation_ignores_newer_operation() -> No
                       'tag.add', 'app', 'transaction_tags', 'new', 'op-new')
             """
         )
-    second = await system_audit_coarse(
+    second = await system_audit(
         view="history",
         limit=1,
         cursor=first.next_cursor,
@@ -597,7 +579,7 @@ async def test_system_audit_coarse_rejects_continuation_before_its_snapshot(
 
     _make_tag_op("inverted-a")
     _make_tag_op("inverted-b")
-    first = await system_audit_coarse(view="events", limit=1)
+    first = await system_audit(view="events", limit=1)
     assert first.next_cursor is not None
     position = decode_keyset_cursor(
         first.next_cursor,
@@ -605,7 +587,7 @@ async def test_system_audit_coarse_rejects_continuation_before_its_snapshot(
         scope={"view": "events", "temporal_contract": 2},
     )
 
-    response = await system_audit_coarse(
+    response = await system_audit(
         view="events",
         limit=1,
         cursor=encode_keyset_cursor(
@@ -636,7 +618,7 @@ async def test_system_audit_coarse_rejects_an_inversion_spelled_in_two_iso_forms
     _make_tag_op("spelling-a")
     _make_tag_op("spelling-b")
 
-    response = await system_audit_coarse(
+    response = await system_audit(
         view="events",
         limit=1,
         cursor=encode_keyset_cursor(
@@ -657,12 +639,12 @@ async def test_system_audit_coarse_rejects_malformed_and_cross_view_cursors(
 ) -> None:
     _make_tag_op("cursor-a")
     _make_tag_op("cursor-b")
-    first = await system_audit_coarse(view="events", limit=1)
+    first = await system_audit(view="events", limit=1)
 
-    malformed = await system_audit_coarse(view="events", cursor="not-base64")
+    malformed = await system_audit(view="events", cursor="not-base64")
     from moneybin.protocol.pagination import encode_keyset_cursor
 
-    invalid_timestamp = await system_audit_coarse(
+    invalid_timestamp = await system_audit(
         view="events",
         cursor=encode_keyset_cursor(
             namespace="system_audit",
@@ -672,7 +654,7 @@ async def test_system_audit_coarse_rejects_malformed_and_cross_view_cursors(
             total=2,
         ),
     )
-    cross_view = await system_audit_coarse(
+    cross_view = await system_audit(
         view="history",
         cursor=first.next_cursor,
     )
@@ -696,13 +678,13 @@ async def test_system_audit_coarse_returns_only_replacement_actions(
     with get_database(read_only=True) as db:
         audit_id = AuditService(db).events_for_operation(operation_id)[0].audit_id
 
-    events = await system_audit_coarse(view="events", limit=1)
-    history = await system_audit_coarse(view="history", limit=1)
-    operation_detail = await system_audit_coarse(
+    events = await system_audit(view="events", limit=1)
+    history = await system_audit(view="history", limit=1)
+    operation_detail = await system_audit(
         view="detail",
         operation_id=operation_id,
     )
-    audit_detail = await system_audit_coarse(
+    audit_detail = await system_audit(
         view="detail",
         audit_id=audit_id,
     )
@@ -727,22 +709,22 @@ async def test_system_audit_coarse_returns_only_replacement_actions(
     ]
 
 
-async def test_register_system_coarse_reads_registers_only_replacements() -> None:
+async def test_register_system_tools_registers_only_replacements() -> None:
     server = FastMCP("system-coarse")
 
-    register_system_coarse_reads(server)
+    register_system_tools(server)
     names = {
         tool.name
         for tool in await server._list_tools()  # pyright: ignore[reportPrivateUsage]
     }
 
-    assert names == {"system_status", "system_audit"}
+    assert names == {"system_status", "system_audit", "system_audit_undo"}
 
 
 @pytest.mark.unit
 async def test_system_status_returns_response_envelope(mcp_db: object) -> None:
     """system_status returns a valid ResponseEnvelope."""
-    result = system_status()
+    result = await system_status(sections=["overview"])
     parsed = result.to_dict()
     assert "summary" in parsed
     assert "data" in parsed
@@ -754,9 +736,9 @@ async def test_system_status_returns_response_envelope(mcp_db: object) -> None:
 @pytest.mark.unit
 async def test_system_status_data_keys(mcp_db: object) -> None:
     """system_status data dict has all required domain keys."""
-    result = system_status()
+    result = await system_status(sections=["overview"])
     parsed = result.to_dict()
-    data = parsed["data"]
+    data = parsed["data"]["sections"][0]["overview"]
     assert "accounts" in data
     assert "transactions" in data
     assert "matches" in data
@@ -769,17 +751,17 @@ async def test_system_status_data_keys(mcp_db: object) -> None:
 @pytest.mark.unit
 async def test_system_status_accounts_count(mcp_db: object) -> None:
     """Accounts count reflects the mcp_db fixture's 2 accounts."""
-    result = system_status()
+    result = await system_status(sections=["overview"])
     parsed = result.to_dict()
-    assert parsed["data"]["accounts"]["count"] == 2
+    assert parsed["data"]["sections"][0]["overview"]["accounts"]["count"] == 2
 
 
 @pytest.mark.unit
 async def test_system_status_transactions_empty(mcp_db: object) -> None:
     """Transactions count is 0 when no transactions are inserted."""
-    result = system_status()
+    result = await system_status(sections=["overview"])
     parsed = result.to_dict()
-    txn = parsed["data"]["transactions"]
+    txn = parsed["data"]["sections"][0]["overview"]["transactions"]
     assert txn["count"] == 0
     assert txn["date_range"] == [None, None]
     assert txn["last_import_at"] is None
@@ -788,16 +770,21 @@ async def test_system_status_transactions_empty(mcp_db: object) -> None:
 @pytest.mark.unit
 async def test_system_status_queue_counts_are_integers(mcp_db: object) -> None:
     """matches.pending_review and categorization.uncategorized are integers."""
-    result = system_status()
+    result = await system_status(sections=["overview"])
     parsed = result.to_dict()
-    assert isinstance(parsed["data"]["matches"]["pending_review"], int)
-    assert isinstance(parsed["data"]["categorization"]["uncategorized"], int)
+    assert isinstance(
+        parsed["data"]["sections"][0]["overview"]["matches"]["pending_review"], int
+    )
+    assert isinstance(
+        parsed["data"]["sections"][0]["overview"]["categorization"]["uncategorized"],
+        int,
+    )
 
 
 @pytest.mark.unit
 async def test_system_status_actions_non_empty(mcp_db: object) -> None:
     """system_status provides at least one action hint."""
-    result = system_status()
+    result = await system_status(sections=["overview"])
     parsed = result.to_dict()
     assert len(parsed["actions"]) >= 1
 
@@ -832,7 +819,7 @@ async def test_doctor_account_ids_are_masked_on_the_mcp_wire(
         MagicMock(return_value=report),
     )
 
-    response = await system_status_coarse(sections=["doctor"])
+    response = await system_status(sections=["doctor"])
 
     wire = json.dumps(response.to_dict(), default=str)
     assert "999900001111" not in wire
@@ -842,20 +829,39 @@ async def test_doctor_account_ids_are_masked_on_the_mcp_wire(
 
 @pytest.mark.unit
 async def test_system_doctor_returns_envelope(mcp_db: object) -> None:
-    from moneybin.mcp.tools.system import system_doctor
+    from moneybin.mcp.tools.system import system_status
 
-    result = system_doctor()
+    result = await system_status(sections=["doctor"])
     parsed = result.to_dict()
     assert "summary" in parsed
     assert "data" in parsed
 
 
 @pytest.mark.unit
-async def test_system_doctor_data_has_required_keys(mcp_db: object) -> None:
-    from moneybin.mcp.tools.system import system_doctor
+async def test_system_doctor_reads_only_and_does_not_load_sqlmesh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A health check must not take the write lock or pay for SQLMesh."""
+    from moneybin import database
+    from moneybin.mcp.tools.system import system_status
 
-    result = system_doctor()
-    data = result.to_dict()["data"]
+    for name in [m for m in sys.modules if m.partition(".")[0] == "sqlmesh"]:
+        monkeypatch.delitem(sys.modules, name)
+    spy = MagicMock(side_effect=database.get_database)
+    monkeypatch.setattr(database, "get_database", spy)
+
+    await system_status(sections=["doctor"])
+
+    assert [call.kwargs for call in spy.call_args_list] == [{"read_only": True}]
+    assert "sqlmesh" not in sys.modules
+
+
+@pytest.mark.unit
+async def test_system_doctor_data_has_required_keys(mcp_db: object) -> None:
+    from moneybin.mcp.tools.system import system_status
+
+    result = await system_status(sections=["doctor"])
+    data = result.to_dict()["data"]["sections"][0]["doctor"]
     assert "passing" in data
     assert "failing" in data
     assert "warning" in data
@@ -865,19 +871,19 @@ async def test_system_doctor_data_has_required_keys(mcp_db: object) -> None:
 
 @pytest.mark.unit
 async def test_system_doctor_transaction_count_is_int(mcp_db: object) -> None:
-    from moneybin.mcp.tools.system import system_doctor
+    from moneybin.mcp.tools.system import system_status
 
-    result = system_doctor()
-    data = result.to_dict()["data"]
+    result = await system_status(sections=["doctor"])
+    data = result.to_dict()["data"]["sections"][0]["doctor"]
     assert isinstance(data["transaction_count"], int)
 
 
 @pytest.mark.unit
-async def test_system_doctor_sensitivity_is_low(mcp_db: object) -> None:
-    from moneybin.mcp.tools.system import system_doctor
+async def test_system_doctor_sensitivity_covers_finding_text(mcp_db: object) -> None:
+    from moneybin.mcp.tools.system import system_status
 
-    result = system_doctor()
-    assert result.to_dict()["summary"]["sensitivity"] == "low"
+    result = await system_status(sections=["doctor"])
+    assert result.to_dict()["summary"]["sensitivity"] == "critical"
 
 
 @pytest.mark.unit
@@ -890,10 +896,10 @@ async def test_system_doctor_invariants_carry_recovery_actions_field(
     invariant has an empty list; a failing one with a registered recipe gets
     pre-built actions an agent can execute.
     """
-    from moneybin.mcp.tools.system import system_doctor
+    from moneybin.mcp.tools.system import system_status
 
-    result = system_doctor()
-    invariants = result.to_dict()["data"]["invariants"]
+    result = await system_status(sections=["doctor"])
+    invariants = result.to_dict()["data"]["sections"][0]["doctor"]["invariants"]
     assert invariants, "expected at least one invariant in the payload"
     for inv in invariants:
         assert "recovery_actions" in inv
@@ -906,7 +912,7 @@ async def test_system_doctor_orphan_state_emits_executable_actions(
 ) -> None:
     """Orphan app rows do not advertise retired or invalid cleanup tools."""
     from moneybin.database import get_database
-    from moneybin.mcp.tools.system import system_doctor
+    from moneybin.mcp.tools.system import system_status
 
     with get_database(read_only=False) as db:
         db.execute(
@@ -920,8 +926,8 @@ async def test_system_doctor_orphan_state_emits_executable_actions(
             "VALUES ('missing_txn_b', 'z', 'mcp')"
         )
 
-    result = system_doctor()
-    invariants = result.to_dict()["data"]["invariants"]
+    result = await system_status(sections=["doctor"])
+    invariants = result.to_dict()["data"]["sections"][0]["doctor"]["invariants"]
     orphan = next(i for i in invariants if i["name"] == "orphan_app_state")
     assert orphan["status"] == "fail"
     assert [action["tool"] for action in orphan["recovery_actions"]] == [
@@ -1027,11 +1033,11 @@ async def test_audit_undo_sensitivity_low(mcp_db: object) -> None:
 
 @pytest.mark.unit
 async def test_audit_history_lists_operations_newest_first(mcp_db: object) -> None:
-    from moneybin.mcp.tools.system import system_audit_history
+    from moneybin.mcp.tools.system import system_audit
 
     op1 = _make_tag_op("a")
     op2 = _make_tag_op("b")
-    parsed = (system_audit_history()).to_dict()
+    parsed = (await system_audit(view="history")).to_dict()
     ids = [o["operation_id"] for o in parsed["data"]["operations"]]
     assert ids[:2] == [op2, op1]
     assert parsed["data"]["operations"][0]["can_undo"] is True
@@ -1039,35 +1045,37 @@ async def test_audit_history_lists_operations_newest_first(mcp_db: object) -> No
 
 @pytest.mark.unit
 async def test_audit_get_returns_before_after(mcp_db: object) -> None:
-    from moneybin.mcp.tools.system import system_audit_get
+    from moneybin.mcp.tools.system import system_audit
 
     op = _make_tag_op()
-    parsed = (system_audit_get(op)).to_dict()
+    parsed = (await system_audit(view="detail", operation_id=op)).to_dict()
     assert parsed["data"]["operation_id"] == op
     assert len(parsed["data"]["events"]) == 1
     event = parsed["data"]["events"][0]
     assert event["action"] == "tag.add"
     assert event["after_value"]["tag"] == "trip"
     assert parsed["data"]["can_undo"] is True
-    assert parsed["summary"]["sensitivity"] == "low"
+    assert parsed["summary"]["sensitivity"] == "high"
 
 
 @pytest.mark.unit
 async def test_audit_get_not_found_returns_error_envelope(mcp_db: object) -> None:
-    from moneybin.mcp.tools.system import system_audit_get
+    from moneybin.mcp.tools.system import system_audit
 
-    with pytest.raises(UserError, match="No operation found"):
-        system_audit_get("op_missing")
+    result = await system_audit(view="detail", operation_id="op_missing")
+
+    assert result.error is not None
+    assert "No operation found" in result.error.message
 
 
 @pytest.mark.unit
 async def test_audit_get_event_carries_undo_fields(mcp_db: object) -> None:
-    from moneybin.mcp.tools.system import system_audit_get, system_audit_undo
+    from moneybin.mcp.tools.system import system_audit, system_audit_undo
 
     op = _make_tag_op()
     undo = (await system_audit_undo(op)).to_dict()
     undo_op = undo["data"]["undo_operation_id"]
-    parsed = (system_audit_get(undo_op)).to_dict()
+    parsed = (await system_audit(view="detail", operation_id=undo_op)).to_dict()
     event = parsed["data"]["events"][0]
     # Symmetric with the history entry: structural undo signal, not a string-match
     # on the .undo action suffix.
@@ -1077,11 +1085,11 @@ async def test_audit_get_event_carries_undo_fields(mcp_db: object) -> None:
 
 @pytest.mark.unit
 async def test_audit_history_entry_carries_recovery_actions(mcp_db: object) -> None:
-    from moneybin.mcp.tools.system import system_audit_history
+    from moneybin.mcp.tools.system import system_audit
 
     op1 = _make_note_op()  # add note n1
     op2 = _make_note_edit_op()  # edit the same row n1 → blocks op1
-    parsed = (system_audit_history()).to_dict()
+    parsed = (await system_audit(view="history")).to_dict()
     entry = next(o for o in parsed["data"]["operations"] if o["operation_id"] == op1)
     # Blocked op1's pre-built recovery_actions point the agent straight at undoing
     # op2 — the structured action the service computed, not just the raw id.
@@ -1094,7 +1102,7 @@ async def test_audit_history_entry_carries_recovery_actions(mcp_db: object) -> N
 @pytest.mark.unit
 async def test_audit_get_hint_distinguishes_unresolvable(mcp_db: object) -> None:
     from moneybin.database import get_database
-    from moneybin.mcp.tools.system import system_audit_get
+    from moneybin.mcp.tools.system import system_audit
     from moneybin.services.audit_service import AuditService
     from moneybin.services.mutation_context import operation
 
@@ -1106,7 +1114,7 @@ async def test_audit_get_hint_distinguishes_unresolvable(mcp_db: object) -> None
             after={"row_count": 2},
             actor="cli",
         )
-    parsed = (system_audit_get(op)).to_dict()
+    parsed = (await system_audit(view="detail", operation_id=op)).to_dict()
     assert parsed["data"]["can_undo"] is False
     assert parsed["data"]["undo_blocked_by"] is None
     hint = " ".join(parsed["actions"]).lower()
@@ -1118,7 +1126,7 @@ async def test_audit_get_hint_distinguishes_unresolvable(mcp_db: object) -> None
 @pytest.mark.unit
 async def test_audit_get_hint_for_marker_only(mcp_db: object) -> None:
     from moneybin.database import get_database
-    from moneybin.mcp.tools.system import system_audit_get
+    from moneybin.mcp.tools.system import system_audit
     from moneybin.services.audit_service import AuditService
     from moneybin.services.mutation_context import operation
 
@@ -1130,7 +1138,7 @@ async def test_audit_get_hint_for_marker_only(mcp_db: object) -> None:
             after={"new_tag": "x", "row_count": 0},
             actor="cli",
         )
-    parsed = (system_audit_get(op)).to_dict()
+    parsed = (await system_audit(view="detail", operation_id=op)).to_dict()
     assert parsed["data"]["can_undo"] is False
     hint = " ".join(parsed["actions"]).lower()
     # Marker-only: not the raw-import "re-apply" message; says nothing to reverse.
@@ -1172,15 +1180,15 @@ async def test_system_status_degraded_when_db_locked(
         "moneybin.services.system_service.find_blocking_processes", no_blockers
     )
 
-    result = system_status()
+    result = await system_status(sections=["overview"])
     parsed = result.to_dict()
     assert parsed["summary"]["degraded"] is True
     assert "lock" in parsed["summary"]["degraded_reason"].lower()
     # database_connections is still present (read from the lock file + lsof, no
     # DB needed); the inventory fields are zero-filled under the degraded flag.
-    assert "database_connections" in parsed["data"]
-    assert parsed["data"]["accounts"]["count"] == 0
-    assert parsed["data"]["transactions"]["count"] == 0
+    assert "database_connections" in parsed["data"]["sections"][0]["overview"]
+    assert parsed["data"]["sections"][0]["overview"]["accounts"]["count"] == 0
+    assert parsed["data"]["sections"][0]["overview"]["transactions"]["count"] == 0
 
 
 @pytest.mark.unit
@@ -1229,10 +1237,12 @@ async def test_system_status_recomputes_connections_after_lock_error(
         next_block,
     )
 
-    result = system_status()
+    result = await system_status(sections=["overview"])
     parsed = result.to_dict()
     assert parsed["summary"]["degraded"] is True
-    writers = parsed["data"]["database_connections"]["writers"]
+    writers = parsed["data"]["sections"][0]["overview"]["database_connections"][
+        "writers"
+    ]
     assert len(writers) == 1
     assert writers[0]["pid"] == 4242
     assert writers[0]["operation_type"] == "transform_apply"
@@ -1266,5 +1276,5 @@ async def test_system_status_opens_with_short_max_wait(
         "moneybin.services.system_service.find_blocking_processes", no_blockers
     )
 
-    system_status()
+    await system_status(sections=["overview"])
     assert captured["max_wait"] == 2.0

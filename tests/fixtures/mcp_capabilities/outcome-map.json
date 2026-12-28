@@ -12,7 +12,7 @@
     "service_methods": [
       "moneybin.services.system_service.SystemService.status",
       "moneybin.services.doctor_service.DoctorService.run_all",
-      "moneybin.services.categorization.CategorizationService.categorization_stats"
+      "moneybin.services.categorization.queries.CategorizationQueries.categorization_stats"
     ],
     "observable_outcomes": [
       "typed system section status, categorization coverage, and health-check result counts"
@@ -134,30 +134,12 @@
       "moneybin.services.user_reports_service.UserReportsService.delete"
     ],
     "observable_outcomes": [
-      "one audited app.user_reports row whose derived class map, parameter classes, and drift fingerprint are re-derived on every SQL or parameter change"
+      "one audited app.user_reports row whose query and parameters are checked together on every change to either"
     ],
     "exemption": {
       "surface": "mcp",
       "category": "admission-pending",
       "reason": "reports-dynamic.md R5 leaves every lifecycle verb unnamed on MCP until the bounded-registry admission record is complete"
-    }
-  },
-  {
-    "capability_id": "reports.reclassify",
-    "mcp_tools": [],
-    "cli_commands": [
-      "reports reclassify"
-    ],
-    "service_methods": [
-      "moneybin.services.user_reports_service.UserReportsService.reclassify"
-    ],
-    "observable_outcomes": [
-      "one audited, human-confirmed class downgrade that must drop the sensitivity tier, refusing an equal-tier weakening whatever the reason"
-    ],
-    "exemption": {
-      "surface": "mcp",
-      "category": "admission-pending",
-      "reason": "reports-dynamic.md R5 requires elicitation-backed confirmation before this capability can take an MCP identity; the admission record is outstanding"
     }
   },
   {
@@ -563,7 +545,7 @@
       "transactions categorize export-uncategorized"
     ],
     "service_methods": [
-      "moneybin.services.categorization.CategorizationService.categorize_assist"
+      "moneybin.services.categorization.assist.AssistBridge.categorize_assist"
     ],
     "observable_outcomes": [
       "the same PII-scrubbed uncategorized batch and structural matcher signals"
@@ -580,7 +562,7 @@
       "transactions categorize commit-from-file"
     ],
     "service_methods": [
-      "moneybin.services.categorization.CategorizationService.categorize_items"
+      "moneybin.services.categorization.orchestrator.CategorizationOrchestrator.categorize_items"
     ],
     "observable_outcomes": [
       "accepted categorization decisions persist with identical category, subcategory, merchant, applied, skipped, and error counts"
@@ -599,7 +581,7 @@
     ],
     "service_methods": [
       "moneybin.services.categorization.CategorizationService.categorize_run",
-      "moneybin.services.categorization.CategorizationService.improve_ai_categories"
+      "moneybin.services.categorization.orchestrator.CategorizationOrchestrator.improve_ai_categories"
     ],
     "observable_outcomes": [
       "categorize mode reports applied counts by deterministic engine",
@@ -618,8 +600,8 @@
       "transactions categorize auto stats"
     ],
     "service_methods": [
-      "moneybin.services.categorization.CategorizationService.list_rules",
-      "moneybin.services.categorization.CategorizationService.list_rule_snapshots",
+      "moneybin.services.categorization.queries.CategorizationQueries.list_rules",
+      "moneybin.services.categorization.queries.CategorizationQueries.list_rule_snapshots",
       "moneybin.services.categorization.CategorizationService.list_rule_history",
       "moneybin.services.auto_rule_service.AutoRuleService.list_active_rules",
       "moneybin.services.auto_rule_service.AutoRuleService.stats"
@@ -639,8 +621,8 @@
       "transactions categorize rules delete"
     ],
     "service_methods": [
-      "moneybin.services.categorization.CategorizationService.plan_rule_targets",
-      "moneybin.services.categorization.CategorizationService.apply_rule_targets"
+      "moneybin.services.categorization.applier.MatchApplier.plan_rule_targets",
+      "moneybin.services.categorization.applier.MatchApplier.apply_rule_targets"
     ],
     "observable_outcomes": [
       "rule target states are applied atomically with duplicate/no-op handling and audited removal recovery"
@@ -653,29 +635,17 @@
       "reviews"
     ],
     "cli_commands": [
+      "review list",
       "review",
-      "transactions review",
-      "transactions matches pending",
-      "transactions matches history",
-      "transactions categorize pending",
-      "transactions categorize auto review",
-      "accounts links pending",
-      "accounts links history",
-      "merchants links pending",
-      "merchants links history",
-      "investments securities links pending",
-      "investments securities links history",
-      "transactions categorize rules list-conflicts",
-      "investments matches pending",
-      "investments matches history"
+      "transactions categorize pending"
     ],
     "service_methods": [
       "moneybin.services.review_service.ReviewService.status",
       "moneybin.services.matching_service.MatchingService.get_log",
-      "moneybin.services.categorization.CategorizationService.list_uncategorized_transactions",
+      "moneybin.services.categorization.queries.CategorizationQueries.list_uncategorized_transactions",
       "moneybin.services.auto_rule_service.AutoRuleService.review",
       "moneybin.services.auto_rule_service.AutoRuleService.list_proposal_history",
-      "moneybin.services.categorization.CategorizationService.list_rule_conflicts",
+      "moneybin.services.categorization.conflicts.RuleConflictsService.list_pending",
       "moneybin.services.investment_matching_service.InvestmentMatchingService.pending",
       "moneybin.services.investment_matching_service.InvestmentMatchingService.history"
     ],
@@ -693,15 +663,12 @@
       "reviews_decide"
     ],
     "cli_commands": [
-      "transactions matches set",
-      "transactions categorize auto accept",
-      "transactions categorize rules resolve"
+      "review decide"
     ],
     "service_methods": [
       "moneybin.services.review_decisions_service.ReviewDecisionsService.apply_ordinary",
-      "moneybin.services.auto_rule_service.AutoRuleService.accept",
       "moneybin.services.auto_rule_service.AutoRuleService.decide",
-      "moneybin.services.categorization.CategorizationService.resolve_rule_conflicts"
+      "moneybin.services.categorization.conflicts.RuleConflictsService.decide"
     ],
     "observable_outcomes": [
       "ordinary match or auto-rule decisions reach the same accepted/rejected state and audit operation",
@@ -733,9 +700,7 @@
       "identity_links_decide"
     ],
     "cli_commands": [
-      "accounts links set",
-      "merchants links set",
-      "investments securities links set"
+      "review decide"
     ],
     "service_methods": [
       "moneybin.services.review_decisions_service.ReviewDecisionsService.plan_identity",
@@ -756,8 +721,8 @@
       "merchants list"
     ],
     "service_methods": [
-      "moneybin.services.categorization.CategorizationService.get_all_categories",
-      "moneybin.services.categorization.CategorizationService.list_merchants"
+      "moneybin.services.categorization.queries.CategorizationQueries.get_all_categories",
+      "moneybin.services.categorization.queries.CategorizationQueries.list_merchants"
     ],
     "observable_outcomes": [
       "identical category and merchant taxonomy rows, active state, and usage"
@@ -776,11 +741,11 @@
       "merchants create"
     ],
     "service_methods": [
-      "moneybin.services.categorization.CategorizationService.plan_taxonomy_targets",
+      "moneybin.services.categorization.applier.MatchApplier.plan_taxonomy_targets",
       "moneybin.services.categorization.CategorizationService.apply_taxonomy_targets",
-      "moneybin.services.categorization.CategorizationService.create_category",
-      "moneybin.services.categorization.CategorizationService.toggle_category",
-      "moneybin.services.categorization.CategorizationService.delete_category",
+      "moneybin.services.categorization.applier.MatchApplier.create_category",
+      "moneybin.services.categorization.applier.MatchApplier.toggle_category",
+      "moneybin.services.categorization.applier.MatchApplier.delete_category",
       "moneybin.services.categorization.CategorizationService.create_merchant"
     ],
     "observable_outcomes": [
@@ -795,13 +760,13 @@
       "taxonomy_set"
     ],
     "cli_commands": [
-      "categories mappings pending",
-      "categories mappings remove",
-      "categories mappings set"
+      "review list",
+      "review decide",
+      "categories mappings remove"
     ],
     "service_methods": [
-      "moneybin.services.categorization.CategorizationService.list_unmapped_source_terms",
-      "moneybin.services.categorization.CategorizationService.list_source_term_mappings",
+      "moneybin.services.categorization.queries.CategorizationQueries.list_unmapped_source_terms",
+      "moneybin.services.categorization.queries.CategorizationQueries.list_source_term_mappings",
       "moneybin.services.categorization.CategorizationService.resolve_source_term",
       "moneybin.services.categorization.CategorizationService.remove_source_term",
       "moneybin.services.categorization.CategorizationService.apply_taxonomy_targets"
@@ -833,7 +798,8 @@
       "import_preview"
     ],
     "cli_commands": [
-      "import preview"
+      "import preview",
+      "import diagnose"
     ],
     "service_methods": [
       "moneybin.services.import_service.ImportService.pdf_preview"
@@ -1229,22 +1195,27 @@
       "db unlock",
       "db key show",
       "db key rotate",
-      "db key export",
-      "db key import",
-      "db key verify"
+      "db key verify",
+      "sync key setup",
+      "sync key recover",
+      "sync key status"
     ],
     "service_methods": [
       "moneybin.secrets.SecretStore.get_key",
       "moneybin.secrets.SecretStore.set_key",
-      "moneybin.secrets.SecretStore.delete_key"
+      "moneybin.secrets.SecretStore.delete_key",
+      "moneybin.services.sync_key_service.SyncKeyService.setup",
+      "moneybin.services.sync_key_service.SyncKeyService.recover",
+      "moneybin.services.sync_key_service.SyncKeyService.status"
     ],
     "observable_outcomes": [
-      "database or sync key material is changed or verified without entering an LLM context"
+      "database or sync key material is changed or verified without entering an LLM context",
+      "the operator can check local sync key readiness without creating an identity pin"
     ],
     "exemption": {
       "surface": "mcp",
       "category": "secret-material",
-      "reason": "Passphrases, encryption keys, and key-derivation material must never transit the LLM context."
+      "reason": "Passphrases, encryption keys, recovery secrets, and key-derivation material must never transit the LLM context. Sync key setup and recovery require a local terminal. Status checks local key custody without disclosing key material."
     }
   },
   {
@@ -1257,7 +1228,6 @@
       "db info",
       "db backup",
       "db restore",
-      "db reissue-account-ids",
       "db lock",
       "db ps",
       "db kill",
@@ -1277,6 +1247,36 @@
     }
   },
   {
+    "capability_id": "operator.remote-access",
+    "mcp_tools": [],
+    "cli_commands": [
+      "mcp remote serve",
+      "mcp remote status",
+      "mcp remote connections",
+      "mcp remote unlock",
+      "mcp remote lock",
+      "mcp remote disable",
+      "mcp remote revoke"
+    ],
+    "service_methods": [
+      "moneybin.mcp.remote.caller.foreground",
+      "moneybin.services.remote_access.control_client.RemoteOperatorClient.status",
+      "moneybin.services.remote_access.control_client.RemoteOperatorClient.connections",
+      "moneybin.services.remote_access.control_client.RemoteOperatorClient.unlock",
+      "moneybin.services.remote_access.control_client.RemoteOperatorClient.lock",
+      "moneybin.services.remote_access.disable.disable_remote_access",
+      "moneybin.services.remote_access.withdrawal.revoke_remote_access"
+    ],
+    "observable_outcomes": [
+      "the local operator can start a locked remote session, inspect status and connections, grant or end a timed unlock, disable access across restarts, or revoke grants"
+    ],
+    "exemption": {
+      "surface": "mcp",
+      "category": "operator-territory",
+      "reason": "Only the local operator can inspect and control the remote server that authorizes MCP clients."
+    }
+  },
+  {
     "capability_id": "operator.server-profile-bootstrap",
     "mcp_tools": [],
     "cli_commands": [
@@ -1286,6 +1286,7 @@
       "mcp serve",
       "mcp config",
       "mcp config path",
+      "mcp remote setup",
       "profile create",
       "profile list",
       "profile switch",

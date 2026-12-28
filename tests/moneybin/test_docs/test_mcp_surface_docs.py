@@ -207,7 +207,7 @@ HISTORICAL_RESOURCE_URIS = frozenset(
     str(uri) for uri in HISTORICAL_SURFACE["resource_uris"]
 )
 REGISTERED_RESOURCE_URIS = frozenset(
-    re.findall(r'@mcp\.resource\("([^"]+)"\)', RESOURCES.read_text())
+    re.findall(r'(?:@mcp|server)\.resource\("([^"]+)"\)', RESOURCES.read_text())
 )
 
 
@@ -1538,7 +1538,7 @@ def test_cli_mcp_examples_use_coarse_operations_with_selectors() -> None:
         '`accounts get <account>` | `accounts(view="detail", account=...)`',
         '`accounts balance history` | `accounts_balances(view="history", account=...)`',
         '`reports net-worth` | `reports(report_id="core:net_worth")`',
-        '`transactions matches pending` | `reviews(kind="matches", status="pending")`',
+        '`review list --type matches` | `reviews(kind="matches", status="pending")`',
         '`transactions matches run` | `refresh_run(steps=["match"])`',
     ):
         assert mapping in text

@@ -9,7 +9,6 @@ from moneybin.extractors.account_identity import (
     UNNAMED_ACCOUNT_LABEL,
     account_category,
     account_handle,
-    derived_last_four,
     first_account_name,
     handle_refusal,
     numbered_name,
@@ -160,22 +159,12 @@ def test_the_category_comes_from_the_shared_type_map(
 
 
 @pytest.mark.parametrize(
-    ("value", "expected"),
+    ("label", "written"),
     [
-        ("4738291056474242", "4242"),
-        ("****1234", "1234"),
-        ("1111", "1111"),
-        ("12-34", "1234"),
-        # Fewer than four digits survive: the model emits NULL rather than a
-        # short mask, so an alphanumeric PDF identifier never becomes a "last
-        # four" that looks like a bank's.
-        ("ACCT-9Z", None),
-        ("", None),
-        (None, None),
+        ("Vacation\x1b[2JFund", "Vacation [2JFund"),
+        ("Vacation\x07 Fund", "Vacation Fund"),
+        ("Vacation\x9bFund", "Vacation Fund"),
     ],
 )
-def test_the_last_four_is_digits_only_and_needs_four_of_them(
-    value: str | None, expected: str | None
-) -> None:
-    """Mirrors the ``REGEXP_REPLACE(..., '[^0-9]', '')`` guard in every source arm."""
-    assert derived_last_four(value) == expected
+def test_written_label_drops_control_characters(label: str, written: str) -> None:
+    assert written_label(label) == written

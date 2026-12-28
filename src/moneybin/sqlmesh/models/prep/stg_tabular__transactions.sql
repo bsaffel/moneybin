@@ -7,7 +7,7 @@ MODEL (
    stg_plaid__accounts states for its own free-text columns, and the reason
    currency below already is: '' passes a NULL check while rendering as a
    malformed label. Here the NULL check that matters is the one
-   `categories mappings pending` applies before offering a term: a category of
+   `review --type source-categories` applies before offering a term: a category of
    spaces would be offered as a term nobody can read, and mapped as one.
 
    These two use a regex rather than the bare TRIM their siblings use, because
@@ -36,7 +36,7 @@ MODEL (
 WITH ranked AS (
   SELECT
     transaction_id,
-    account_id,
+    source_account_key,
     transaction_date,
     post_date,
     amount,
@@ -70,7 +70,7 @@ WITH ranked AS (
     extracted_at,
     loaded_at,
     deleted_from_source_at,
-    ROW_NUMBER() OVER (PARTITION BY transaction_id, account_id ORDER BY loaded_at DESC) AS _row_num
+    ROW_NUMBER() OVER (PARTITION BY transaction_id, source_account_key ORDER BY loaded_at DESC) AS _row_num
   FROM raw.tabular_transactions
   /* Exclude soft-deleted rows BEFORE ranking: a soft-deleted row with a newer
      loaded_at would rank #1 and then be dropped by the outer filter, while a valid
@@ -81,7 +81,7 @@ WITH ranked AS (
 )
 SELECT
   links.account_id,
-  ranked.account_id AS source_account_key,
+  ranked.source_account_key,
   ranked.transaction_id,
   ranked.transaction_date,
   ranked.post_date,
@@ -111,10 +111,6 @@ SELECT
   ranked.loaded_at
 FROM ranked
 JOIN app.account_links AS links
-  ON links.status = 'accepted'
-  AND links.ref_kind = 'source_native'
-  AND links.source_type = ranked.source_type
-  AND links.source_origin = ranked.source_origin
-  AND links.ref_value = ranked.account_id
+  ON @accepted_account_link(links, ranked.source_type, ranked.source_origin, ranked.source_account_key)
 WHERE
   ranked._row_num = 1

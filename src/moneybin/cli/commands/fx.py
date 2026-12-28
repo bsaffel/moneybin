@@ -147,8 +147,8 @@ def fx_rate(
                 raise
 
     payload = FxRatePayload.from_resolved(resolved)
+    render_or_json(build_envelope(data=payload), output, cli_actor="fx_rate")
     if output == OutputFormat.JSON:
-        render_or_json(build_envelope(data=payload), output, cli_actor="fx_rate")
         return
     emit_human_result(
         compose_human_result([_rate_summary(payload)]),
@@ -199,8 +199,8 @@ def fx_list(
             for row in resolved
         ],
     )
+    render_or_json(build_envelope(data=payload), output, cli_actor="fx_list")
     if output == OutputFormat.JSON:
-        render_or_json(build_envelope(data=payload), output, cli_actor="fx_list")
         return
     policy = get_terminal_policy(no_pager=no_pager)
     pair = f"{payload.from_currency}/{payload.to_currency}"
@@ -209,7 +209,7 @@ def fx_list(
         build_summary(
             [
                 ("Scope", scope),
-                ("Stored rates", str(len(payload.rows))),
+                ("Stored rates", len(payload.rows)),
             ],
             title="Exchange rates",
         )

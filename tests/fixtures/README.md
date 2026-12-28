@@ -18,6 +18,17 @@ Used by:
 - `test_ofx_extractor.py` - Testing OFX file parsing and extraction
 - `test_ofx_loader.py` - Testing OFX data loading to DuckDB
 
+## Spreadsheet Fixtures
+
+### `tabular/legacy_blank_rows_above_header.xls`
+
+A real legacy Excel file: a blank row, a title, two blank rows, a header and
+three invented transactions. Binary because no installed library writes `.xls`;
+it was converted from `.xlsx` with LibreOffice.
+
+Used by `test_readers.py` to check that blank rows count towards the header's
+position.
+
 ## Usage
 
 ```python

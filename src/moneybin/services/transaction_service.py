@@ -13,6 +13,7 @@ import logging
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal, Protocol, cast
@@ -25,6 +26,7 @@ from moneybin.matching.aliasing import (
     resolve_curation_transaction_ids,
 )
 from moneybin.matching.hashing import gold_key_unmatched
+from moneybin.privacy.payloads.transactions import NotePayload, TransactionRow
 from moneybin.protocol.pagination import (
     KeysetPosition,
     KeysetScalar,
@@ -57,7 +59,7 @@ from moneybin.services._validators import (
 )
 from moneybin.services.account_service import AccountService
 from moneybin.services.audit_service import AuditService
-from moneybin.services.categorization._shared import resolve_category_id
+from moneybin.services.categorization._shared import require_category_id
 from moneybin.services.mutation_context import operation
 from moneybin.tables import (
     FCT_TRANSACTIONS,
@@ -140,53 +142,6 @@ def _state_digest(value: object) -> str:
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 
-@dataclass(frozen=True, slots=True)
-class Transaction:
-    """Single transaction record."""
-
-    transaction_id: str
-    account_id: str
-    transaction_date: str
-    amount: Decimal
-    description: str
-    memo: str | None
-    source_type: str
-    category: str | None
-    subcategory: str | None
-    # Null only for rows the source never denominated; a mixed-currency result
-    # reports display_currency=None, so this is the only per-row answer.
-    currency_code: str | None = None
-    notes: list[dict[str, Any]] | None = None
-    tags: list[str] | None = None
-    splits: list[dict[str, Any]] | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        """Convert to a plain dict for JSON serialization."""
-        d: dict[str, Any] = {
-            "transaction_id": self.transaction_id,
-            "account_id": self.account_id,
-            "transaction_date": self.transaction_date,
-            "amount": self.amount,
-            "description": self.description,
-            "source_type": self.source_type,
-        }
-        if self.memo is not None:
-            d["memo"] = self.memo
-        if self.currency_code is not None:
-            d["currency_code"] = self.currency_code
-        if self.category is not None:
-            d["category"] = self.category
-        if self.subcategory is not None:
-            d["subcategory"] = self.subcategory
-        if self.notes is not None:
-            d["notes"] = self.notes
-        if self.tags is not None:
-            d["tags"] = self.tags
-        if self.splits is not None:
-            d["splits"] = self.splits
-        return d
-
-
 @dataclass(slots=True)
 class TransactionGetResult:
     """Result of TransactionService.get().
@@ -197,7 +152,7 @@ class TransactionGetResult:
     page cannot present its own size as the match count.
     """
 
-    transactions: list[Transaction]
+    transactions: list[TransactionRow]
     next_cursor: str | None
     total_count: int
 
@@ -206,8 +161,11 @@ class TransactionGetResult:
 class OperationalTransactionResult:
     """Resolved operational query page with an exact filtered total."""
 
-    transactions: list[Transaction]
+    transactions: list[TransactionRow]
     total_count: int
+    verified_snapshot: tuple[str, str] | None = dataclass_field(
+        default=None, repr=False
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -417,17 +375,6 @@ class SplitsClearResult:
     cleared_count: int
 
 
-@dataclass(frozen=True, slots=True)
-class Note:
-    """One row of ``app.transaction_notes`` (multi-note shape)."""
-
-    note_id: str
-    transaction_id: str
-    text: str
-    author: str
-    created_at: str
-
-
 class TransactionService:
     """Transaction search, notes, and tag operations.
 
@@ -459,8 +406,7 @@ class TransactionService:
     ) -> AnnotationBatchResult:
         """Apply one atomic annotation batch after full preflight."""
         with operation(operation_id):
-            self._db.begin()
-            try:
+            with self._db.transaction():
                 plan = self.preview_annotations(requests)
                 if verify is not None:
                     verify(plan)
@@ -468,10 +414,6 @@ class TransactionService:
                     self._apply_prepared_annotation(item, actor=actor)
                     for item in plan.items
                 )
-                self._db.commit()
-            except BaseException:
-                self._db.rollback()
-                raise
         return AnnotationBatchResult(operation_id=operation_id, outcomes=outcomes)
 
     def preview_annotations(
@@ -627,7 +569,6 @@ class TransactionService:
                 transaction_id,
                 request.splits,
                 expected_total=transaction_amount,
-                require_categories=True,
             )
             return _PreparedAnnotation(
                 request=request,
@@ -749,7 +690,7 @@ class TransactionService:
         amount = row[0]
         return amount if isinstance(amount, Decimal) else Decimal(str(amount))
 
-    def _annotation_note(self, note_id: str) -> Note:
+    def _annotation_note(self, note_id: str) -> NotePayload:
         """Resolve one note for a coarse lifecycle mutation."""
         row = self._db.conn.execute(
             f"""
@@ -1013,6 +954,7 @@ class TransactionService:
             offset=offset,
             snapshot=snapshot,
             after=after,
+            verify_snapshot=True,
         )
 
     def _query_transactions(
@@ -1031,6 +973,7 @@ class TransactionService:
         offset: int,
         snapshot: tuple[str, str] | None = None,
         after: tuple[str, str] | None = None,
+        verify_snapshot: bool = False,
     ) -> OperationalTransactionResult:
         """Run the shared parameterized transaction filter and page query."""
         conditions: list[str] = []
@@ -1071,6 +1014,26 @@ class TransactionService:
             # queue and every coverage figure count the same rows.
             conditions.append("is_categorizable AND category IS NULL")
 
+        verified_snapshot: tuple[str, str] | None = None
+        if verify_snapshot and snapshot is not None:
+            # The unsigned cursor cannot attest that its key came from this scope.
+            witness_where = " AND ".join([
+                *conditions,
+                "transaction_date = ?",
+                "transaction_id = ?",
+            ])
+            witness = self._db.execute(
+                f"""
+                SELECT transaction_date, transaction_id
+                FROM {FCT_TRANSACTIONS.full_name}
+                WHERE {witness_where}
+                LIMIT 1
+                """,  # TableRef constant and fixed parameterized predicates
+                [*params, snapshot[0], snapshot[1]],
+            ).fetchone()
+            if witness is not None:
+                verified_snapshot = (str(witness[0]), str(witness[1]))
+
         if snapshot is not None:
             conditions.append(
                 "(transaction_date < ? OR "
@@ -1106,7 +1069,7 @@ class TransactionService:
         ).fetchall()
         return OperationalTransactionResult(
             transactions=[
-                Transaction(
+                TransactionRow(
                     transaction_id=str(row[0]),
                     account_id=str(row[1]),
                     transaction_date=str(row[2]),
@@ -1124,6 +1087,7 @@ class TransactionService:
                 for row in rows
             ],
             total_count=total_count,
+            verified_snapshot=verified_snapshot,
         )
 
     # ------------------------------------------------------------------
@@ -1176,84 +1140,84 @@ class TransactionService:
         )
 
         results: list[ManualEntryRawResult] = []
-        self._db.begin()
         try:
-            for entry in prepared:
-                source_transaction_id = "manual_" + uuid.uuid4().hex[:12]
-                transaction_id = gold_key_unmatched(
-                    _MANUAL_SOURCE_TYPE,
-                    _MANUAL_SOURCE_ORIGIN,
-                    entry["account_id"],
-                    source_transaction_id,
-                )
-                # Persist the predicted ``transaction_id`` alongside the source
-                # id so the doctor ``orphan_app_state`` audit can join on it to
-                # suppress false-positives for notes/tags written against this
-                # row in the window between ``transactions_create`` and the
-                # next ``refresh_run`` (which materializes the row in
-                # ``core.fct_transactions``). Migration V026 added the column;
-                # The canonical helper mirrors the SQLMesh unmatched-row hash.
-                committed = self._db.conn.execute(
-                    f"""
-                    INSERT INTO {MANUAL_TRANSACTIONS.full_name} (
-                        source_transaction_id, import_id, account_id,
-                        transaction_date, amount, description, merchant_name,
-                        memo, category, subcategory, payment_channel,
-                        transaction_type, check_number, currency_code,
-                        created_by, transaction_id
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    RETURNING amount, currency_code
-                    """,
-                    [
-                        source_transaction_id,
-                        import_id,
+            with self._db.transaction():
+                for entry in prepared:
+                    source_transaction_id = "manual_" + uuid.uuid4().hex[:12]
+                    transaction_id = gold_key_unmatched(
+                        _MANUAL_SOURCE_TYPE,
+                        _MANUAL_SOURCE_ORIGIN,
                         entry["account_id"],
-                        entry["transaction_date"],
-                        entry["amount"],
-                        entry["description"],
-                        entry.get("merchant_name"),
-                        entry.get("memo"),
-                        # The ``category`` / ``subcategory`` columns on
-                        # ``raw.manual_transactions`` are intentionally NULL —
-                        # user-supplied categories live in
-                        # ``app.transaction_categories`` (written below) so
-                        # they're treated identically to categories on rows
-                        # imported from any other source.
-                        None,
-                        None,
-                        entry.get("payment_channel"),
-                        entry.get("transaction_type"),
-                        entry.get("check_number"),
-                        entry.get("currency_code"),
-                        actor,
-                        transaction_id,
-                    ],
-                ).fetchone()
-                if committed is None:
-                    raise RuntimeError("manual entry insert returned no committed row")
-                results.append(
-                    ManualEntryRawResult(
-                        source_transaction_id=source_transaction_id,
-                        transaction_id=transaction_id,
-                        amount=cast("Decimal", committed[0]),
-                        currency_code=cast("str | None", committed[1]),
+                        source_transaction_id,
                     )
-                )
+                    # Persist the predicted ``transaction_id`` alongside the source
+                    # id so the doctor ``orphan_app_state`` audit can join on it to
+                    # suppress false-positives for notes/tags written against this
+                    # row in the window between ``transactions_create`` and the
+                    # next ``refresh_run`` (which materializes the row in
+                    # ``core.fct_transactions``). Migration V026 added the column;
+                    # The canonical helper mirrors the SQLMesh unmatched-row hash.
+                    committed = self._db.conn.execute(
+                        f"""
+                        INSERT INTO {MANUAL_TRANSACTIONS.full_name} (
+                            source_transaction_id, import_id, account_id,
+                            transaction_date, amount, description, merchant_name,
+                            memo, category, subcategory, payment_channel,
+                            transaction_type, check_number, currency_code,
+                            created_by, transaction_id
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        RETURNING amount, currency_code
+                        """,
+                        [
+                            source_transaction_id,
+                            import_id,
+                            entry["account_id"],
+                            entry["transaction_date"],
+                            entry["amount"],
+                            entry["description"],
+                            entry.get("merchant_name"),
+                            entry.get("memo"),
+                            # The ``category`` / ``subcategory`` columns on
+                            # ``raw.manual_transactions`` are intentionally NULL —
+                            # user-supplied categories live in
+                            # ``app.transaction_categories`` (written below) so
+                            # they're treated identically to categories on rows
+                            # imported from any other source.
+                            None,
+                            None,
+                            entry.get("payment_channel"),
+                            entry.get("transaction_type"),
+                            entry.get("check_number"),
+                            entry.get("currency_code"),
+                            actor,
+                            transaction_id,
+                        ],
+                    ).fetchone()
+                    if committed is None:
+                        raise RuntimeError(
+                            "manual entry insert returned no committed row"
+                        )
+                    results.append(
+                        ManualEntryRawResult(
+                            source_transaction_id=source_transaction_id,
+                            transaction_id=transaction_id,
+                            amount=cast("Decimal", committed[0]),
+                            currency_code=cast("str | None", committed[1]),
+                        )
+                    )
 
-            self._audit.record_audit_event(
-                action="manual.create",
-                target=(*_AUDIT_TARGET_MANUAL, import_id),
-                before=None,
-                after={"row_count": len(results)},
-                actor=actor,
-            )
-            self._db.commit()
-        except Exception:
+                self._audit.record_audit_event(
+                    action="manual.create",
+                    target=(*_AUDIT_TARGET_MANUAL, import_id),
+                    before=None,
+                    after={"row_count": len(results)},
+                    actor=actor,
+                )
+        except BaseException:
             # Any failure between allocate_import_log() and the commit leaves
             # an orphaned ``importing``-status row in app.import_log that
             # blocks re-imports and shows up in `moneybin import history`.
             # Mirror the OFX path: mark the batch as failed before re-raising.
-            self._db.rollback()
             self._import_log.finalize_import(
                 import_id,
                 status="failed",
@@ -1291,26 +1255,22 @@ class TransactionService:
             if isinstance(entry.get("category"), str) and entry["category"].strip()
         ]
         if cat_entries:
-            self._db.begin()
-            try:
+            with self._db.transaction():
                 for entry, raw_result in cat_entries:
                     # resolve_transaction_id=False: raw_result.transaction_id
                     # was minted by this same call, moments earlier, and
                     # cannot possibly be aliased yet — resolving each one in
                     # this loop would cost up to _MANUAL_BATCH_MAX individual
                     # catalog+liveness round trips for zero benefit.
-                    cat_service.set_category_in_active_txn(
+                    cat_service.applier.set_category_in_active_txn(
                         raw_result.transaction_id,
                         category=entry["category"],
                         subcategory=entry.get("subcategory"),
                         categorized_by="user",
                         actor=actor,
                         resolve_transaction_id=False,
+                        category_id=entry["category_id"],
                     )
-                self._db.commit()
-            except Exception:
-                self._db.rollback()
-                raise
 
         # Function-local: the restate stack imports SQLMesh.
         from moneybin.services.restate import restate_after_write
@@ -1372,10 +1332,8 @@ class TransactionService:
             except ValueError as e:
                 raise ValueError(f"entries[{idx}].{e}") from e
 
-        # The same pair rules a split takes. This pair reaches
-        # `set_category_in_active_txn`, which resolves it against the same dim
-        # and writes `subcategory` through verbatim without validating, so an
-        # unusable pair became a stored row rather than a refusal. Refusing
+        # The same pair rules a split takes. `set_category_in_active_txn`
+        # validates neither the text nor that the category exists. Refusing
         # here rather than at the write keeps the batch all-or-nothing: this
         # runs over every entry before the first insert.
         category = entry.get("category")
@@ -1404,6 +1362,13 @@ class TransactionService:
                 f"entries[{idx}].{e}",
                 code=error_codes.TRANSACTION_INVALID_INPUT,
             ) from e
+        category_id = (
+            require_category_id(
+                self._db, category, subcategory, field=f"entries[{idx}].category"
+            )
+            if category is not None
+            else None
+        )
 
         return {
             "account_id": account_id,
@@ -1416,15 +1381,16 @@ class TransactionService:
             "transaction_type": entry.get("transaction_type"),
             "check_number": entry.get("check_number"),
             "currency_code": currency_code,
-            "category": entry.get("category"),
-            "subcategory": entry.get("subcategory"),
+            "category": category,
+            "subcategory": subcategory,
+            "category_id": category_id,
         }
 
     # ------------------------------------------------------------------
     # Notes (multi-note threads on a transaction; spec Req 9–12)
     # ------------------------------------------------------------------
 
-    def add_note(self, transaction_id: str, text: str, *, actor: str) -> Note:
+    def add_note(self, transaction_id: str, text: str, *, actor: str) -> NotePayload:
         """Append a note to a transaction; emit ``note.add`` audit event.
 
         Generates a 12-hex truncated UUID4 for ``note_id``. The mutation and
@@ -1452,7 +1418,7 @@ class TransactionService:
         logger.info(f"note.add note_id={note_id} actor={actor}")
         return _row_to_note(row)
 
-    def edit_note(self, note_id: str, text: str, *, actor: str) -> Note:
+    def edit_note(self, note_id: str, text: str, *, actor: str) -> NotePayload:
         """Update note text; emit ``note.edit`` audit event.
 
         Raises ``LookupError`` if ``note_id`` is unknown.
@@ -1500,8 +1466,7 @@ class TransactionService:
             validate_slug(t)
         transaction_id = resolve_curation_transaction_id(self._db, transaction_id)
         added: list[str] = []
-        self._db.begin()
-        try:
+        with self._db.transaction():
             for tag in tags:
                 existed = self._db.conn.execute(
                     f"SELECT 1 FROM {TRANSACTION_TAGS.full_name} "  # TableRef constant
@@ -1517,10 +1482,6 @@ class TransactionService:
                     in_outer_txn=True,
                 )
                 added.append(tag)
-            self._db.commit()
-        except Exception:
-            self._db.rollback()
-            raise
         logger.info(
             f"tag.add transaction_id={transaction_id} added={len(added)} "
             f"requested={len(tags)} actor={actor}"
@@ -1543,8 +1504,7 @@ class TransactionService:
             self._db, transaction_id, required=False
         )
         removed: list[str] = []
-        self._db.begin()
-        try:
+        with self._db.transaction():
             for tag in tags:
                 existed = self._db.conn.execute(
                     f"SELECT 1 FROM {TRANSACTION_TAGS.full_name} "  # TableRef constant
@@ -1560,10 +1520,6 @@ class TransactionService:
                     in_outer_txn=True,
                 )
                 removed.append(tag)
-            self._db.commit()
-        except Exception:
-            self._db.rollback()
-            raise
         logger.info(
             f"tag.remove transaction_id={transaction_id} removed={len(removed)} "
             f"requested={len(tags)} actor={actor}"
@@ -1589,13 +1545,8 @@ class TransactionService:
             self._db, transaction_id, required=bool(tags)
         )
         prepared = self._prepare_tags_set(transaction_id, tags)
-        self._db.begin()
-        try:
+        with self._db.transaction():
             self._apply_tags_set(prepared, actor=actor, in_outer_txn=True)
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
         logger.info(
             f"tag.set transaction_id={transaction_id} added={len(prepared.to_add)} "
             f"removed={len(prepared.to_remove)} actor={actor}"
@@ -1650,18 +1601,13 @@ class TransactionService:
         ``parent_audit_id`` chains back to the parent (Req 15).
         """
         prepared = self._prepare_tag_rename(old_tag, new_tag)
-        self._db.begin()
-        try:
+        with self._db.transaction():
             parent_audit_id = self._apply_tag_rename(
                 prepared,
                 actor=actor,
                 in_outer_txn=True,
                 record_noop=True,
             )
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
         logger.info(
             f"tag.rename old={old_tag} new={new_tag} "
             f"row_count={len(prepared.target_ids)} "
@@ -1774,7 +1720,7 @@ class TransactionService:
         ).fetchall()
         return [(str(r[0]), int(r[1])) for r in rows]
 
-    def list_notes(self, transaction_id: str) -> list[Note]:
+    def list_notes(self, transaction_id: str) -> list[NotePayload]:
         """Return all notes for a transaction in chronological order."""
         rows = self._db.conn.execute(
             f"""
@@ -1822,8 +1768,12 @@ class TransactionService:
             raise UserError(
                 str(exc), code=error_codes.TRANSACTION_INVALID_INPUT
             ) from exc
-        self._db.begin()
-        try:
+        category_id = (
+            require_category_id(self._db, category, subcategory)
+            if category is not None
+            else None
+        )
+        with self._db.transaction():
             ord_row = self._db.conn.execute(
                 f"""
                 SELECT COALESCE(MAX(ord) + 1, 0)
@@ -1833,7 +1783,6 @@ class TransactionService:
                 [transaction_id],
             ).fetchone()
             next_ord = int(ord_row[0]) if ord_row is not None else 0
-            category_id = resolve_category_id(self._db, category, subcategory)
             self._splits_repo.insert(
                 split_id=split_id,
                 transaction_id=transaction_id,
@@ -1846,10 +1795,6 @@ class TransactionService:
                 actor=actor,
                 in_outer_txn=True,
             )
-            self._db.commit()
-        except Exception:
-            self._db.rollback()
-            raise
         row = self._db.conn.execute(
             f"""
             SELECT split_id, transaction_id, amount, category, subcategory,
@@ -1919,10 +1864,9 @@ class TransactionService:
         )
         targets: list[_GranularSplitTarget] = []
         for idx, s in enumerate(splits):
-            # A malformed split is bad input to a write, so it carries the same
-            # code its MCP twin raises for the identical shape checks
-            # (`mcp.tools.curation._prepare_splits`) rather than falling
-            # through the classifier to an infra-shaped code.
+            # A malformed split is bad input to a write, so it carries an input
+            # code rather than falling through the classifier to an infra-shaped
+            # one.
             if "amount" not in s:
                 raise UserError(
                     f"splits[{idx}] missing required 'amount'",
@@ -1955,16 +1899,10 @@ class TransactionService:
             transaction_id,
             targets,
             expected_total=None,
-            require_categories=False,
             force_replace=True,
         )
-        self._db.begin()
-        try:
+        with self._db.transaction():
             self._apply_splits_set(prepared, actor=actor, in_outer_txn=True)
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
         logger.info(
             f"split.set transaction_id={transaction_id} "
             f"count={len(prepared.desired)} "
@@ -1978,7 +1916,6 @@ class TransactionService:
         splits: Sequence[_SplitTargetLike],
         *,
         expected_total: Decimal | None,
-        require_categories: bool,
         force_replace: bool = False,
     ) -> _PreparedSplitsSet:
         """Validate and resolve one declarative split sequence."""
@@ -2001,20 +1938,16 @@ class TransactionService:
                 raise UserError(
                     str(exc), code=error_codes.TRANSACTION_INVALID_INPUT
                 ) from exc
-            category_id = resolve_category_id(
-                self._db,
-                split.category,
-                split.subcategory,
-            )
-            if (
-                require_categories
-                and split.category is not None
-                and category_id is None
-            ):
-                raise UserError(
-                    "The split category reference did not match a category.",
-                    code=error_codes.TAXONOMY_CATEGORY_REFERENCE_NOT_FOUND,
+            category_id = (
+                require_category_id(
+                    self._db,
+                    split.category,
+                    split.subcategory,
+                    field=f"splits[{idx}].category",
                 )
+                if split.category is not None
+                else None
+            )
             desired.append(
                 _PreparedSplit(
                     amount=split.amount,
@@ -2162,8 +2095,8 @@ def _row_to_split(row: tuple[Any, ...]) -> Split:
     )
 
 
-def _row_to_note(row: tuple[Any, ...]) -> Note:
-    return Note(
+def _row_to_note(row: tuple[Any, ...]) -> NotePayload:
+    return NotePayload(
         note_id=str(row[0]),
         transaction_id=str(row[1]),
         text=str(row[2]),

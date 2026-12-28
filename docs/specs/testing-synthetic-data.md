@@ -65,6 +65,10 @@ evaluation without exposing real financial data.
 4a. Write opening balance snapshots: to `raw.ofx_balances` for OFX-sourced accounts,
     and as a populated `balance` column (running balance) on `raw.tabular_transactions`
     for tabular-sourced accounts.
+4b. Open and close one `app.import_log` batch per source (each OFX institution, and
+    the persona's CSV feed) under `synthetic://{persona}/{seed}/{source}`, and stamp
+    its `import_id` on every raw row, so `import history` accounts for seeded data.
+    A regeneration or `synthetic reset` marks the batches it replaces `reverted`.
 5. Persona accounts declare their `source_type` (`ofx`, `csv`, etc.) to control which
    raw table they write to — exercising the multi-source union in core models.
 6. Follow the accounting sign convention: negative = expense, positive = income.
@@ -219,7 +223,6 @@ class SeededRandom:
 
     def log_normal(self, mean: float, stddev: float) -> float: ...
     def weighted_choice(self, items: list, weights: list[float]) -> Any: ...
-    def poisson(self, lam: float) -> int: ...
     def day_in_month(
         self, year: int, month: int, day_weights: dict[str, float] | None = None
     ) -> int: ...
@@ -524,7 +527,7 @@ where doing so exercises real code paths. Columns not listed default to NULL.
 
 | Column | Generator value |
 |---|---|
-| `account_id` | Synthetic source-system ID (`SYN100001`, etc.), seeded deterministically |
+| `source_account_key` | Synthetic source-system ID (`SYN100001`, etc.), seeded deterministically |
 | `routing_number` | NULL |
 | `account_type` | Mapped from persona YAML `type`: `checking`→`CHECKING`, `savings`→`SAVINGS`, `credit_card`→`CREDITCARD`. These are raw OFX-side spellings; `prep` normalizes them to the canonical `depository`/`credit` via `seeds.account_type_map` |
 | `institution_org` | From persona YAML `institution` field |
@@ -537,7 +540,7 @@ where doing so exercises real code paths. Columns not listed default to NULL.
 | Column | Generator value |
 |---|---|
 | `transaction_id` | Seeded deterministic ID, FITID-style (e.g. `SYN20240115001`) |
-| `account_id` | Matching `account_id` from `raw.ofx_accounts` |
+| `source_account_key` | Matching `source_account_key` from `raw.ofx_accounts` |
 | `transaction_type` | Contextual: `DEBIT`, `CREDIT`, `DEP`, `DIRECTDEP`, `XFER` |
 | `date_posted` | TIMESTAMPTZ from generated date |
 | `amount` | Generated amount (negative = expense, positive = income) |
@@ -551,7 +554,7 @@ where doing so exercises real code paths. Columns not listed default to NULL.
 
 | Column | Generator value |
 |---|---|
-| `account_id` | Matching `account_id` from `raw.ofx_accounts` |
+| `source_account_key` | Matching `source_account_key` from `raw.ofx_accounts` |
 | `statement_start_date` | Day before the generated date range |
 | `statement_end_date` | Day before the generated date range (opening snapshot) |
 | `ledger_balance` | From persona YAML `opening_balance` |
@@ -564,7 +567,7 @@ where doing so exercises real code paths. Columns not listed default to NULL.
 
 | Column | Generator value |
 |---|---|
-| `account_id` | Synthetic source-system ID (`SYN100001`, etc.), seeded deterministically |
+| `source_account_key` | Synthetic source-system ID (`SYN100001`, etc.), seeded deterministically |
 | `account_name` | From persona YAML `name` field (e.g. "Alice Costco Visa") |
 | `account_number` | NULL (real CSVs rarely contain account numbers) |
 | `account_number_masked` | NULL |
@@ -581,7 +584,7 @@ where doing so exercises real code paths. Columns not listed default to NULL.
 | Column | Generator value |
 |---|---|
 | `transaction_id` | Seeded deterministic ID |
-| `account_id` | Matching `account_id` from `raw.tabular_accounts` |
+| `source_account_key` | Matching `source_account_key` from `raw.tabular_accounts` |
 | `transaction_date` | Generated DATE |
 | `post_date` | NULL |
 | `amount` | Generated amount (negative = expense, positive = income) |

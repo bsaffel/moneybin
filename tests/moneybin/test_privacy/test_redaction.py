@@ -68,6 +68,28 @@ def test_account_identifier_masked_to_last_four() -> None:
     assert out.account_id == "****7890"
 
 
+@pytest.mark.parametrize("data_class", list(DataClass))
+@pytest.mark.parametrize(
+    "value",
+    ["123456789012", "6789", "12", "", "****6789", "****", "*****", 6789, ("1", "2")],
+)
+def test_masking_a_masked_value_changes_nothing(
+    data_class: DataClass, value: object
+) -> None:
+    """A stored preview is masked at rest, then again by the decorator."""
+    declared = Annotated[object, data_class]
+    once = redact_typed(value, None, declared)
+
+    assert redact_typed(once, None, declared) == once
+
+
+@pytest.mark.parametrize("masked", ["****6789", "****", "*****"])
+def test_an_already_masked_account_number_is_kept(masked: str) -> None:
+    declared = Annotated[str, DataClass.ACCOUNT_IDENTIFIER]
+
+    assert redact_typed(masked, None, declared) == masked
+
+
 def test_account_identifier_short_value_fully_masked() -> None:
     row = _AccountRow(
         account_id="ab",
@@ -596,6 +618,9 @@ def test_account_proposal_ref_survives_the_mask_that_hides_its_key() -> None:
 
     payload = ImportConfirmRequiredPayload(
         preview_id="prev_1",
+        outcome="needs_decision",
+        row_count=0,
+        row_kind="transactions",
         channel="ofx",
         tier="high",
         score=0.9,

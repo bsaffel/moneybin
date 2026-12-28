@@ -13,15 +13,17 @@ names commands — and a shared hint is wrong for one of them whichever it names
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any, cast
 
 from moneybin.privacy.payloads.transactions import (
-    MatchesHistoryPayload,
-    MatchesPendingPayload,
     MatchHistoryRow,
     MatchPendingRow,
+    MatchSide,
 )
-from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
+from moneybin.protocol.envelope import (
+    resolve_display_currency,
+)
 from moneybin.temporal import format_utc
 
 
@@ -30,11 +32,24 @@ def _score(row: dict[str, Any]) -> float | None:
 
     An exact-id match records no score at all. Coercing that to 0.0 reports it
     as a zero-confidence result — evidence against the match rather than the
-    absence of evidence — and diverges from the text surface, which prints a
-    dash for the same row (`confidence_cell`).
+    absence of evidence.
     """
     value = row.get("confidence_score")
     return None if value is None else float(value)
+
+
+def _side(transaction: dict[str, Any] | None) -> MatchSide | None:
+    """Project one side's transaction; None says its source row is not loaded."""
+    if transaction is None:
+        return None
+    return MatchSide(
+        account_id=str(transaction["account_id"]),
+        account_name=transaction["account_name"],
+        transaction_date=str(transaction["transaction_date"]),
+        amount=transaction["amount"],
+        currency_code=transaction["currency_code"],
+        description=transaction["description"],
+    )
 
 
 def match_pending_row(row: dict[str, Any]) -> MatchPendingRow:
@@ -50,6 +65,18 @@ def match_pending_row(row: dict[str, Any]) -> MatchPendingRow:
         source_transaction_id_b=str(row["source_transaction_id_b"]),
         match_status=str(row["match_status"]),
         component_key=str(row["component_key"]),
+        transaction_a=_side(row["transaction_a"]),
+        transaction_b=_side(row["transaction_b"]),
+    )
+
+
+def matches_display_currency(rows: Iterable[MatchPendingRow]) -> str | None:
+    """The one currency every loaded side is in, else None."""
+    return resolve_display_currency(
+        side.currency_code
+        for row in rows
+        for side in (row.transaction_a, row.transaction_b)
+        if side is not None
     )
 
 
@@ -66,40 +93,4 @@ def match_history_row(row: dict[str, Any]) -> MatchHistoryRow:
         decided_at=None if decided_at is None else format_utc(decided_at),
         source_type_a=str(row["source_type_a"]),
         source_type_b=str(row["source_type_b"]),
-    )
-
-
-def matches_pending_envelope(
-    rows: list[dict[str, Any]],
-    *,
-    total_count: int,
-    n_dedup_groups: int,
-    actions: list[str],
-) -> ResponseEnvelope[MatchesPendingPayload]:
-    """Wrap one page of the pending queue.
-
-    ``n_dedup_groups`` counts components across the FULL queue rather than this
-    page, so a paginated reviewer still sees how many transactions really need
-    review.
-    """
-    return build_envelope(
-        data=MatchesPendingPayload(
-            n_dedup_groups=n_dedup_groups,
-            matches=[match_pending_row(row) for row in rows],
-        ),
-        total_count=total_count,
-        returned_count=len(rows),
-        actions=actions,
-    )
-
-
-def matches_history_envelope(
-    rows: list[dict[str, Any]],
-    *,
-    actions: list[str],
-) -> ResponseEnvelope[MatchesHistoryPayload]:
-    """Wrap the recent-decisions log."""
-    return build_envelope(
-        data=MatchesHistoryPayload(matches=[match_history_row(row) for row in rows]),
-        actions=actions,
     )

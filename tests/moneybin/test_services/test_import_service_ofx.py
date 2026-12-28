@@ -16,6 +16,7 @@ from moneybin.extractors.ofx.extractor import (
 )
 from moneybin.extractors.pdf.identity import derive_pdf_account_identity
 from moneybin.repositories.import_log_repo import ImportLogRepo
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import ImportService
 from tests.import_helpers import import_answering_gate
 
@@ -30,7 +31,6 @@ def test_ofx_and_pdf_share_normalized_full_number_scope() -> None:
     )
     [ofx] = ofx_source_accounts(SimpleNamespace(accounts=[account]), "bank")
     pdf = derive_pdf_account_identity(
-        issuer="Bank",
         identifier="ab-12 34",
         document_sha256="a" * 64,
         identifier_is_complete=True,
@@ -131,7 +131,7 @@ class TestImportOFXBatchLifecycle:
         db.execute(
             """
             INSERT INTO raw.ofx_transactions
-                (source_transaction_id, account_id, transaction_type,
+                (source_transaction_id, source_account_key, transaction_type,
                  date_posted, date_posted_source_date, amount, payee, source_file, source_type)
             VALUES ('SHAREDFITID999', '4242', 'DEBIT', TIMESTAMP '2025-11-19',
                     DATE '2025-11-19', -0.39, 'FOREIGN TRANSACTION FEE', ?, 'ofx')
@@ -181,7 +181,7 @@ class TestImportOFXBatchLifecycle:
         assert remaining_row is not None
         assert remaining_row[0] == 0
 
-    def test_reimport_without_force_raises(self, db: Database) -> None:
+    def test_reimport_without_force_is_a_no_op(self, db: Database) -> None:
         fixture = Path("tests/fixtures/ofx/sample_minimal.ofx")
         if not fixture.exists():
             pytest.fail(
@@ -191,10 +191,9 @@ class TestImportOFXBatchLifecycle:
         service = ImportService(db)
         import_answering_gate(service, fixture, refresh=False)
 
-        with pytest.raises(ValueError, match="already imported"):
-            service.import_file(fixture, refresh=False)
+        assert service.import_file(fixture, refresh=False).already_imported
 
-    def test_reimport_of_a_renamed_copy_raises(
+    def test_reimport_of_a_renamed_copy_is_a_no_op(
         self, db: Database, tmp_path: Path
     ) -> None:
         """Same bytes, new path — the browser's "(1)" copy is not a new document.
@@ -215,8 +214,7 @@ class TestImportOFXBatchLifecycle:
         service = ImportService(db)
         import_answering_gate(service, fixture, refresh=False)
 
-        with pytest.raises(ValueError, match="already imported"):
-            service.import_file(renamed, refresh=False)
+        assert service.import_file(renamed, refresh=False).already_imported
 
     def test_reimport_with_force_creates_new_batch(self, db: Database) -> None:
         fixture = Path("tests/fixtures/ofx/sample_minimal.ofx")
@@ -227,7 +225,7 @@ class TestImportOFXBatchLifecycle:
 
         service = ImportService(db)
         import_answering_gate(service, fixture, refresh=False)
-        service.import_file(fixture, refresh=False, force=True)
+        service.import_file(fixture, ImportRequest(force=True), refresh=False)
 
         canonical = str(fixture.resolve())
         history = ImportLogRepo(db).get_import_history(limit=10)
@@ -558,7 +556,7 @@ class TestExtractionParsesTheHashedBytes:
         # which is the very swap this test exists to keep out of the rows.
         # "1111" is sample_minimal.ofx's <ACCTID>; the replacement's is 4242.
         ImportService(db).import_file(
-            target, refresh=False, account_bindings={"1111": "new"}
+            target, ImportRequest(account_bindings={"1111": "new"}), refresh=False
         )
 
         loaded = {

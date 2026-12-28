@@ -45,7 +45,6 @@ def _service(
         runner=runner,
         columns=tuple(OutputColumn(name, name, dc) for name, dc in classes.items()),
         semantics=TEST_SEMANTICS,
-        classes=classes,
         examples=(),
     )
     return ExportService(db, report_catalog=ReportCatalog((spec,)))

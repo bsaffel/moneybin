@@ -66,16 +66,9 @@ from moneybin.matching.reconciliation import record_pending_retirements
 from moneybin.metrics.observations import MetricObservations
 from moneybin.metrics.registry import (
     ACCOUNT_LINK_OUTCOMES_TOTAL,
-    SYNC_CONNECT_OUTCOMES,
-    SYNC_DISCONNECT_OUTCOMES,
-    SYNC_INGESTION_OUTCOMES_TOTAL,
     SYNC_INSTITUTION_ERRORS_TOTAL,
-    SYNC_PARTIAL_SCOPES_TOTAL,
     SYNC_PULL_DURATION_SECONDS,
     SYNC_PULL_OUTCOMES_TOTAL,
-    SYNC_PULL_TRANSACTIONS_LOADED,
-    SYNC_PURGE_ROWS_DELETED,
-    SYNC_REFRESH_OUTCOMES_TOTAL,
 )
 from moneybin.orchestration.refresh import refresh as _refresh
 from moneybin.orchestration.refresh import step_outcome as _step_outcome
@@ -389,7 +382,7 @@ class SyncService:
                 SYNC_PULL_OUTCOMES_TOTAL.labels(provider=name, status="failed").inc()
             raise
         else:
-            for name, count in counts.items():
+            for name in counts:
                 sources = [
                     source
                     for source in result.source_results
@@ -409,7 +402,6 @@ class SyncService:
                 SYNC_PULL_OUTCOMES_TOTAL.labels(
                     provider=name, status="success" if complete else "failed"
                 ).inc()
-                SYNC_PULL_TRANSACTIONS_LOADED.labels(provider=name).inc(count)
             for institution_result in result.institutions:
                 if (
                     institution_result.status == "failed"
@@ -641,13 +633,9 @@ class SyncService:
                 )
         elif plaid_item_overlap:
             raise SyncAPIError("Sync job contains overlapping Plaid item batches")
-        observations = MetricObservations()
-        previous_observations = self.loader.observations
-        self.loader.observations = observations
         references: list[SyncJobSource] = []
         matches_retired = 0
-        self.db.begin()
-        try:
+        with self.db.transaction():
             for source_index, (source, source_result) in enumerate(
                 zip(data.sources, expected, strict=True)
             ):
@@ -688,7 +676,10 @@ class SyncService:
                             )
                         )
                         loaded_plaid = self.loader.load(
-                            native, job_id, batch_id=batch.batch_id, in_outer_txn=True
+                            native,
+                            job_id,
+                            batch_id=batch.batch_id,
+                            in_outer_txn=True,
                         )
                         plaid_rows_written += loaded_plaid.rows_written
                         counts[source.provider] += loaded_plaid.transactions_loaded
@@ -763,7 +754,10 @@ class SyncService:
                     # Broker credit cannot substitute for a delivered native scope.
                     source_result.outcomes.extend(
                         outcome.model_copy(
-                            update={"status": "partial", "error_code": "provider_error"}
+                            update={
+                                "status": "partial",
+                                "error_code": "provider_error",
+                            }
                         )
                         for outcome in source.outcomes
                         if outcome.status == "complete"
@@ -810,31 +804,7 @@ class SyncService:
             state = repo.get(job_id, self.consumer_id)
             if state is None:
                 raise RuntimeError("Sync recovery evidence is missing")
-            self.db.commit()
-        except BaseException:
-            self.db.rollback()
-            observations.flush("rollback")
-            if new_job:
-                for name in counts:
-                    SYNC_INGESTION_OUTCOMES_TOTAL.labels(
-                        provider=name, status="failed"
-                    ).inc()
-            raise
-        finally:
-            self.loader.observations = previous_observations
         record_pending_retirements(matches_retired)
-        if new_job:
-            for name in counts:
-                SYNC_INGESTION_OUTCOMES_TOTAL.labels(
-                    provider=name, status="committed"
-                ).inc()
-            for source in result.source_results:
-                for outcome in source.outcomes:
-                    if outcome.status in {"partial", "failed", "deferred"}:
-                        SYNC_PARTIAL_SCOPES_TOTAL.labels(
-                            provider=source.provider, status=outcome.status
-                        ).inc()
-        observations.flush()
         finished = self._finish_job(
             state, refresh=refresh, progress=progress, recover=False
         )
@@ -1010,10 +980,6 @@ class SyncService:
                 result.refresh_state = "failed"
                 result.transforms_error = "Local refresh failed; retry this job locally"
                 logger.warning(f"Sync local refresh requires repair (job_id={job_id})")
-            for name in {item.source.provider for item in state.details.sources}:
-                SYNC_REFRESH_OUTCOMES_TOTAL.labels(
-                    provider=name, status=result.refresh_state
-                ).inc()
             self._save_recovery(repo, state)
         result.inspection_error_code = None
         sources: list[SyncSourceView] = []
@@ -1228,10 +1194,10 @@ class SyncService:
                 accounts.extend(SimpleFINExtractor(self.db).source_accounts(restored))
             else:
                 rows = self.db.execute(
-                    f"""SELECT account_id, source_origin, name, institution_name, mask,
+                    f"""SELECT source_account_key, source_origin, name, institution_name, mask,
                                persistent_account_id,
                                COALESCE(account_subtype, account_type) FROM {PLAID_ACCOUNTS.full_name}
-                        WHERE source_origin IN (SELECT UNNEST(?::VARCHAR[])) ORDER BY source_origin, account_id""",
+                        WHERE source_origin IN (SELECT UNNEST(?::VARCHAR[])) ORDER BY source_origin, source_account_key""",
                     [reference.plaid_item_ids],
                 ).fetchall()
                 accounts.extend(
@@ -1250,10 +1216,9 @@ class SyncService:
                     for row in rows
                 )
         observations = MetricObservations()
-        resolver = AccountResolver(self.db, actor="system", observations=observations)
+        resolver = AccountResolver(self.db, actor="system")
         changed = False
-        self.db.begin()
-        try:
+        with self.db.transaction():
             for account in accounts:
                 previous = resolver.accepted_native_account_id(account)
                 resolved = resolver.resolve(account, in_outer_txn=True)
@@ -1261,11 +1226,6 @@ class SyncService:
                     ACCOUNT_LINK_OUTCOMES_TOTAL, labels={"result": resolved.outcome}
                 )
                 changed = changed or previous is None
-            self.db.commit()
-        except BaseException:
-            self.db.rollback()
-            observations.flush("rollback")
-            raise
         observations.flush()
         return changed
 
@@ -1367,16 +1327,7 @@ class SyncService:
         )
         if on_initiate is not None:
             on_initiate(initiate)
-        try:
-            status = self.client.poll_link_status(initiate.session_id)
-        except Exception:
-            # poll_link_status raises SyncLinkError on terminal 'failed'
-            # status, and SyncTimeoutError when the user abandons the browser.
-            # Surface both as failed-link outcomes; the CLI/MCP layer
-            # re-raises with the specific exception type.
-            SYNC_CONNECT_OUTCOMES.labels(status="failed").inc()
-            raise
-        SYNC_CONNECT_OUTCOMES.labels(status=status.status or "linked").inc()
+        status = self.client.poll_link_status(initiate.session_id)
         pull_result: PullResult | None = None
         if auto_pull and status.status == "linked":
             try:
@@ -1446,7 +1397,7 @@ class SyncService:
                         else account.native_scope.model_dump(by_alias=True),
                     )
                     row = self.db.execute(
-                        f"""SELECT MAX(balance_at) FROM {SIMPLEFIN_BALANCES.full_name} WHERE source_origin = ? AND account_id = ? AND validation_error IS NULL""",
+                        f"""SELECT MAX(balance_at) FROM {SIMPLEFIN_BALANCES.full_name} WHERE source_origin = ? AND source_account_key = ? AND validation_error IS NULL""",
                         [origin, account.account_id],
                     ).fetchone()  # trusted TableRef and bound native identity
                     if row is None or row[0] is None:
@@ -1492,7 +1443,6 @@ class SyncService:
             credential_generation=inst.credential_generation,
             accounts=inst.accounts,
         )
-        SYNC_DISCONNECT_OUTCOMES.labels(scope="remote").inc()
         return SyncDisconnectResult(
             **inst.model_copy(update={"accounts": response.accounts}).model_dump(),
             remote_revocation=response.remote_revocation,
@@ -1559,7 +1509,6 @@ class SyncService:
             credential_generation=inst.credential_generation,
             accounts=inst.accounts,
         )
-        SYNC_DISCONNECT_OUTCOMES.labels(scope="remote").inc()
         return SyncDisconnectResult(
             **inst.model_copy(update={"accounts": response.accounts}).model_dump(),
             remote_revocation=response.remote_revocation,
@@ -1676,60 +1625,45 @@ class SyncService:
         describe are rejected, and every ``raw.plaid_*`` row the item wrote is
         deleted.
         """
-        self.db.begin()
+        remote_result = None
+        # Set once the server half has landed, which no local rollback undoes.
+        disconnected: SyncPurgePlan | None = None
         try:
-            live = self.plan_purge(
-                institution=institution,
-                provider_item_id=provider_item_id,
-                connection_id=connection_id,
-            )
-            verify(live)
-            remote_result = None
-            if live.connection is not None:
-                remote_result = self.client.disconnect(
-                    live.connection.id,
-                    credential_generation=live.connection.credential_generation,
-                    accounts=live.connection.accounts,
+            with self.db.transaction():
+                live = self.plan_purge(
+                    institution=institution,
+                    provider_item_id=provider_item_id,
+                    connection_id=connection_id,
                 )
-            try:
+                verify(live)
+                if live.connection is not None:
+                    remote_result = self.client.disconnect(
+                        live.connection.id,
+                        credential_generation=live.connection.credential_generation,
+                        accounts=live.connection.accounts,
+                    )
+                    disconnected = live
                 self._purge_local(live, actor)
-                self.db.commit()
-            except BaseException as exc:
-                if live.connection is None:
-                    raise
-                # The server half already landed and `sync status` no longer
-                # lists the item, so the one id that still reaches the orphan
-                # has to be named — in the log for an interrupt, which cannot be
-                # wrapped, and in the error for everything else.
-                SYNC_DISCONNECT_OUTCOMES.labels(scope="remote").inc()
-                logger.warning(
-                    f"Server connection for sync item {live.provider_item_id} "
-                    f"was removed but its local purge did not complete; re-run "
-                    f"sync disconnect --purge with that provider_item_id"
-                )
-                if not isinstance(exc, Exception):
-                    raise
-                raise UserError(
-                    f"The server connection was removed, but the local purge of "
-                    f"provider_item_id '{live.provider_item_id}' failed and was "
-                    f"rolled back; its locally pulled rows are still here.",
-                    code=error_codes.SYNC_ERROR,
-                    hint=(
-                        f"Run 'moneybin sync disconnect --provider-item-id "
-                        f"{live.provider_item_id} --purge' to finish removing them."
-                    ),
-                ) from exc
-        except BaseException:
-            # BaseException: a KeyboardInterrupt between the deletes must still
-            # roll back the open transaction (BaseRepo._transaction does the same).
-            self.db.rollback()
-            raise
-        for table_name, count in live.table_counts:
-            if count:
-                SYNC_PURGE_ROWS_DELETED.labels(table=table_name).inc(count)
-        SYNC_DISCONNECT_OUTCOMES.labels(
-            scope="purged" if live.connection is not None else "purged_orphan"
-        ).inc()
+        except BaseException as exc:
+            if disconnected is None:
+                raise
+            logger.warning(
+                f"Server connection for sync item {disconnected.provider_item_id} "
+                f"was removed but its local purge did not complete; re-run "
+                f"sync disconnect --purge with that provider_item_id"
+            )
+            if not isinstance(exc, Exception):
+                raise
+            raise UserError(
+                f"The server connection was removed, but the local purge of "
+                f"provider_item_id '{disconnected.provider_item_id}' failed and was "
+                f"rolled back; its locally pulled rows are still here.",
+                code=error_codes.SYNC_ERROR,
+                hint=(
+                    f"Run 'moneybin sync disconnect --provider-item-id "
+                    f"{disconnected.provider_item_id} --purge' to finish removing them."
+                ),
+            ) from exc
         logger.info(
             f"Purged sync item {live.provider_item_id}: {live.rows_to_delete} raw "
             f"rows deleted, {len(live.account_link_ids)} account links reversed, "
@@ -1956,22 +1890,3 @@ class SyncService:
             if inst.provider_item_id == provider_item_id:
                 return inst
         return None
-
-    def _resolve_institution(self, name: str) -> str:
-        """Map a human-readable institution name to its provider_item_id.
-
-        Strict — raises if no connection matches. Reads from GET /institutions.
-        """
-        inst = self._find_institution(name)
-        if inst is None:
-            raise UserError(
-                f"no connected institution matching '{name}' — "
-                f"run `moneybin sync status` to list connected banks",
-                code=error_codes.MUTATION_NOT_FOUND,
-            )
-        if inst.provider_item_id is None:
-            raise UserError(
-                "Use the exact connection selector for this grant",
-                code=error_codes.MUTATION_INVALID_INPUT,
-            )
-        return inst.provider_item_id

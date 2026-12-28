@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import date
-from types import SimpleNamespace
+from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -27,7 +27,12 @@ from moneybin.cli.commands.investments.prices import PriceSourceChoice, app
 from moneybin.errors import UserError
 from moneybin.orchestration.refresh import RefreshResult
 from moneybin.price_sources import PRICE_SOURCES
-from moneybin.services.price_service import PullResult, UnpricedSecurity
+from moneybin.privacy.payloads.investments import (
+    InvestmentPriceRow,
+    InvestmentPricesPayload,
+    InvestmentUnpricedEntry,
+)
+from moneybin.services.price_service import PullResult
 from moneybin.services.refresh_outcome import StageOutcome
 
 runner = CliRunner()
@@ -44,7 +49,7 @@ def _pull_result(
     *,
     rows_written: int = 12,
     securities_priced: int = 4,
-    unpriced: tuple[UnpricedSecurity, ...] = (),
+    unpriced: tuple[InvestmentUnpricedEntry, ...] = (),
 ) -> PullResult:
     return PullResult(
         rows_written=rows_written,
@@ -535,7 +540,7 @@ class TestPriceSourceFilter:
         """
         service = build.return_value
         service.resolve_security.return_value = "s1"
-        service.list_prices.return_value.rows = []
+        service.list_prices.return_value = InvestmentPricesPayload("s1", rows=[])
 
         for choice in PriceSourceChoice:
             result = runner.invoke(app, ["list", "PRIVCO", "--source", choice.value])
@@ -559,19 +564,20 @@ class TestPricesRenderThroughTheSharedRenderer:
         column for that reason and renders as stored, the same call
         `fx list` makes about a rate.
         """
-        from decimal import Decimal
-
         service = build.return_value
         service.resolve_security.return_value = "s1"
-        service.list_prices.return_value.rows = [
-            SimpleNamespace(
-                price_date=date(2026, 7, 15),
-                close=Decimal("0.0000432100"),
-                quote_currency="USD",
-                source_type="tiingo",
-                price_basis="close",
-            )
-        ]
+        service.list_prices.return_value = InvestmentPricesPayload(
+            "s1",
+            rows=[
+                InvestmentPriceRow(
+                    price_date=date(2026, 7, 15),
+                    close=Decimal("0.0000432100"),
+                    quote_currency="USD",
+                    source_type="tiingo",
+                    price_basis="close",
+                )
+            ],
+        )
 
         result = runner.invoke(app, ["list", "PRIVCO"])
 
@@ -636,15 +642,18 @@ class TestPricesRenderThroughTheSharedRenderer:
         )
         service = build.return_value
         service.resolve_security.return_value = "sec_1"
-        service.list_prices.return_value.rows = [
-            SimpleNamespace(
-                price_date=date(2026, 7, 15),
-                close=1,
-                quote_currency="USD",
-                source_type="tiingo",
-                price_basis="close",
-            )
-        ]
+        service.list_prices.return_value = InvestmentPricesPayload(
+            "s1",
+            rows=[
+                InvestmentPriceRow(
+                    price_date=date(2026, 7, 15),
+                    close=Decimal("1"),
+                    quote_currency="USD",
+                    source_type="tiingo",
+                    price_basis="close",
+                )
+            ],
+        )
 
         paged_result = runner.invoke(app, ["list", "sec_1"])
         result = runner.invoke(app, ["list", "sec_1", "--no-pager"])
@@ -662,7 +671,7 @@ class TestPricesRenderThroughTheSharedRenderer:
         """An empty resolved series distinguishes no matching prices from silence."""
         service = build.return_value
         service.resolve_security.return_value = "sec_1"
-        service.list_prices.return_value.rows = []
+        service.list_prices.return_value = InvestmentPricesPayload("s1", rows=[])
 
         result = runner.invoke(app, ["list", "sec_1", "--source", "tiingo"])
 
@@ -674,8 +683,8 @@ class TestPricesRenderThroughTheSharedRenderer:
     @_patched_pull(
         _pull_result(
             unpriced=(
-                UnpricedSecurity(security_id="sec_1", reason="no_feed_key"),
-                UnpricedSecurity(security_id="sec_2", reason="price_feed_error"),
+                InvestmentUnpricedEntry(security_id="sec_1", reason="no_feed_key"),
+                InvestmentUnpricedEntry(security_id="sec_2", reason="price_feed_error"),
             )
         )
     )

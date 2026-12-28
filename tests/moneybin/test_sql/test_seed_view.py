@@ -1,8 +1,11 @@
 """Tests for the shared seed-view SQL builder."""
 
+from pathlib import Path
+
 import pytest
 
-from moneybin.sql.seed_view import generate_seed_view_sql
+from moneybin.sql import seed_view
+from moneybin.sql.seed_view import generate_seed_view_sql, seed_view_name
 
 
 def test_pdf_view_filters_by_alias() -> None:
@@ -79,3 +82,12 @@ def test_carry_column_can_coexist_with_normalized_header() -> None:
     assert "CAST(data->>'Page' AS BIGINT) AS \"page\"" in sql
     assert '"page" AS "_page"' in sql
     assert '"loaded_at" AS "_loaded_at"' in sql
+
+
+def test_no_seed_view_name_is_a_pdf_table_name() -> None:
+    schema = Path(seed_view.__file__).parent / "schema"
+    tables = {path.stem.removeprefix("raw_") for path in schema.glob("raw_pdf_*.sql")}
+    assert {"pdf_balances", "pdf_seeds"} <= tables
+
+    for table in tables:
+        assert seed_view_name(table.removeprefix("pdf_")) not in tables

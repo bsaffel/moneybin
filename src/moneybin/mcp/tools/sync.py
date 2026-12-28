@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Generator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal
 
 from fastmcp import FastMCP
 
@@ -24,9 +24,7 @@ from moneybin.adapters.rematch_report import retired_transfers_action
 from moneybin.adapters.sync_adapters import (
     sync_account_label,
     sync_auth_view,
-    sync_link_envelope,
     sync_link_status_actions,
-    sync_link_status_envelope,
     sync_pull_envelope,
     sync_repair_actions,
     sync_status_envelope,
@@ -35,6 +33,7 @@ from moneybin.config import get_settings
 from moneybin.connectors.sync_auth import SyncAuthResult, SyncAuthService
 from moneybin.connectors.sync_models import (
     ConnectedInstitution,
+    LinkInitiateResponse,
     PullResult,
     SyncDisconnectResult,
 )
@@ -47,21 +46,16 @@ from moneybin.mcp.confirmation import (
 )
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.direct_input import pending_input_since, require_no_pending_input
-from moneybin.metrics.registry import SYNC_SERVER_ADDRESS_OUTCOMES
-from moneybin.privacy.classified_envelope import build_classified_envelope
 from moneybin.privacy.payloads.sync import (
     SyncDisconnectCoarsePayload,
     SyncGlobalStatusView,
     SyncInstitutionDisconnectView,
     SyncInstitutionLinkView,
     SyncLinkCoarsePayload,
-    SyncLinkPayload,
-    SyncLinkStatusPayload,
     SyncLogoutView,
     SyncPullPayload,
     SyncSessionStatusView,
     SyncStatusCoarsePayload,
-    SyncStatusPayload,
 )
 from moneybin.privacy.sensitivity import Sensitivity
 from moneybin.protocol.envelope import (
@@ -70,6 +64,7 @@ from moneybin.protocol.envelope import (
 )
 from moneybin.services import sync_server_address
 from moneybin.services.sync_server_address import AddressPlan
+from moneybin.temporal import format_utc
 
 if TYPE_CHECKING:
     from moneybin.services.sync_service import SyncPurgePlan
@@ -120,13 +115,292 @@ def _build_sync_service(*, local_only: bool = False) -> Generator[Any, None, Non
         yield SyncService(client=client, db=db, loader=loader, consumer_id=consumer_id)
 
 
+def _pull_actions(result: PullResult) -> list[str]:
+    """Next-step hints, including every partial-failure the CLI surfaces.
+
+    The CLI warns and exits non-zero on ``security_resolution_error``; MCP has no
+    exit code, so the equivalent signal has to be prose the agent will actually
+    read — hence a leading, unambiguous action rather than a quiet payload field.
+    """
+    actions = sync_repair_actions(result)
+    if result.security_resolution_error:
+        actions.append(
+            "WARNING: security resolution failed — this pull's investment "
+            "transactions are NOT attributed to securities, so cost basis, "
+            "holdings and realized gains are incomplete. Raw data already "
+            "landed; use the job-specific recovery action above. Report this to the "
+            "user rather than reporting a successful sync."
+        )
+    if result.transforms_error:
+        actions.append(
+            "WARNING: transforms failed — raw rows landed but core.* models are "
+            "stale. Retry with refresh_run."
+        )
+    # A pull runs the full refresh, so its match step can reverse a transfer the
+    # user accepted. Ahead of the routine review hints below: those are work the
+    # user chose, this is a decision of theirs that was undone.
+    if retired := retired_transfers_action(result.transfers_retired, operation="sync"):
+        actions.append(retired)
+    resolution = result.security_resolution or {}
+    awaiting = resolution.get("proposed", 0) + resolution.get("pending", 0)
+    if awaiting:
+        actions.append(
+            f"{awaiting} security identity(ies) await review — use "
+            "reviews(kind='security_links') to see them "
+            "(unresolved securities are dropped from cost basis)."
+        )
+    if result.investment_source_overlap_accounts:
+        actions.append(
+            f"{len(result.investment_source_overlap_accounts)} account(s) have "
+            "both manual and Plaid investment history — lots and gains "
+            "double-count until one source is chosen per account with "
+            "accounts_set(investment_source_type=...); "
+            "system_status(sections=['doctor']) shows each source's trade counts."
+        )
+    actions.extend(refresh_rate_gap_hints(result.refresh_steps))
+    if result.refresh_steps is not None:
+        actions.extend(result.refresh_steps.withheld.agent_hints)
+    actions.append("Use sync_status to see connection health going forward.")
+    return actions
+
+
+def _initiate_link(
+    institution: str | None, provider: str | None, connection_id: str | None
+) -> LinkInitiateResponse:
+    """Start a broker link session outside the MCP event loop."""
+    with _build_sync_service() as service:
+        return service.initiate_link(
+            institution=institution, provider=provider, connection_id=connection_id
+        )
+
+
+@mcp_tool(
+    read_only=False,
+    idempotent=True,
+    open_world=True,
+    dynamic_classification=True,
+    maximum_sensitivity=Sensitivity.MEDIUM,
+)
+def sync_status(
+    session_id: str | None = None,
+    auth_session_id: str | None = None,
+) -> ResponseEnvelope[SyncStatusCoarsePayload]:
+    """Read connection health, a link session, or advance one auth session."""
+    if session_id is not None and auth_session_id is not None:
+        raise UserError(
+            "session_id and auth_session_id select different status modes.",
+            code=error_codes.SYNC_STATUS_MODE_CONFLICT,
+        )
+    if auth_session_id is not None:
+        result = _build_sync_auth_service().status(auth_session_id)
+        data: SyncStatusCoarsePayload = sync_auth_view(result)
+        if result.status == "pending":
+            actions = [
+                "Ask the user to complete the verification URL, then call "
+                f"sync_status(auth_session_id='{result.auth_session_id}') again."
+            ]
+        elif result.status == "authenticated":
+            actions = ["Use sync_link to connect an institution."]
+        elif result.status in {"denied", "expired"}:
+            actions = ["Use sync_link(mode='login') to start a new auth session."]
+        else:
+            actions = [
+                "The sync provider could not be reached. Retry this exact "
+                "auth_session_id; terminal states are idempotent."
+            ]
+    elif session_id is None:
+        with _build_sync_service() as service:
+            status = sync_status_envelope(
+                service.list_connections(),
+                actions=[],
+                recovery_jobs=service.recovery_jobs(),
+            )
+        data = SyncGlobalStatusView(
+            connections=status.data.connections,
+            recovery_jobs=status.data.recovery_jobs,
+        )
+        actions = list(status.actions)
+    else:
+        link = _build_sync_client().get_link_status(session_id)
+        data = SyncSessionStatusView(
+            session_id=link.session_id,
+            provider=link.provider,
+            connection_id=link.connection_id,
+            action=link.action,
+            status=link.status,
+            provider_item_id=link.provider_item_id,
+            institution_name=link.institution_name,
+            error=link.error,
+            expiration=format_utc(link.expiration),
+        )
+        actions = sync_link_status_actions(link)
+    return build_envelope(data=data, actions=actions)
+
+
+def _server_address_binding(plan: AddressPlan) -> ConfirmationBinding:
+    return ConfirmationBinding(
+        arguments={
+            "mode": "login",
+            "server_url": plan.url,
+            "change": plan.change,
+            "previous_server_url": get_settings().sync.server_url,
+        },
+        resolved_ids=(plan.url,),
+        actor="mcp",
+        profile=get_settings().profile,
+        authorization_context="local-profile",
+        operation_kind="sync_server_address_set",
+        blast_radius={"profiles": 1},
+    )
+
+
+def _server_address_message(plan: AddressPlan, *, suggested: bool) -> str:
+    if suggested:
+        lines = [
+            "No sync server is set for this profile. Use the local default, "
+            f"{plan.url}? You will be sent there to sign in, and bank linking "
+            "runs through it. Confirm only if you run moneybin-sync on this "
+            "machine; otherwise decline and give your assistant your server's "
+            "address."
+        ]
+    else:
+        lines = [
+            f"Use {plan.url} as this profile's sync server? You will be sent "
+            "there to sign in, and bank linking runs through it. Confirm only "
+            "if you gave this address yourself."
+        ]
+    if plan.change == "replace":
+        lines.append(
+            "This replaces the profile's current server and signs it out of that one."
+        )
+    if plan.unencrypted:
+        lines.append("The connection to this address is not encrypted.")
+    return " ".join(lines)
+
+
+async def _begin_login_at(
+    server_url: str, *, suggested: bool = False
+) -> SyncAuthResult:
+    """Begin login at an address, saving it only with consent."""
+    plan = await asyncio.to_thread(sync_server_address.plan_server_address, server_url)
+    if plan.change != "unchanged":
+        try:
+            # elicitation_only: a fallback token would go back to the calling
+            # agent, which could then approve its own choice of server.
+            grant = await grant_confirmation_or_raise(
+                binding=_server_address_binding(plan),
+                message=_server_address_message(plan, suggested=suggested),
+                confirmation_token=None,
+                elicitation_only=True,
+                cli_equivalent=(
+                    "moneybin sync login"
+                    if suggested
+                    else sync_server_address.LOGIN_COMMAND
+                ),
+            )
+        except UserError as e:
+            # A timeout shares the declined code; nobody answered, so the
+            # local address was not ruled out.
+            timed_out = (e.details or {}).get("reason") == "timeout"
+            declined = (
+                e.code == error_codes.MUTATION_CONFIRMATION_DECLINED and not timed_out
+            )
+            if declined and suggested:
+                # Declining the default means the server is elsewhere.
+                raise UserError(
+                    e.message, code=e.code, details=e.details, hint=_ASK_FOR_ADDRESS
+                ) from e
+            raise
+        # The prompt can sit open while the CLI saves another address; what
+        # the person approved must still be what saving does now.
+        plan = await asyncio.to_thread(
+            sync_server_address.plan_server_address, server_url
+        )
+        grant.verify(_server_address_binding(plan))
+    require_no_pending_input()
+    start = await asyncio.to_thread(sync_server_address.start_login, plan)
+    return await asyncio.to_thread(
+        SyncAuthService(client=start.client).begin, challenge=start.challenge
+    )
+
+
+@mcp_tool(read_only=False, idempotent=False, open_world=True)
+async def sync_link(
+    institution: str | None = None,
+    provider: Literal["plaid", "simplefin"] | None = None,
+    connection_id: str | None = None,
+    mode: Literal["institution", "login"] = "institution",
+    server_url: str | None = None,
+) -> ResponseEnvelope[SyncLinkCoarsePayload]:
+    """Start an institution-link or nonblocking device-login session."""
+    if server_url is not None and mode != "login":
+        raise UserError(
+            "server_url is valid only when mode='login'.",
+            code=error_codes.SYNC_LINK_MODE_CONFLICT,
+        )
+    if mode == "login":
+        if institution is not None or provider is not None or connection_id is not None:
+            raise UserError(
+                "Institution selectors are valid only when mode='institution'.",
+                code=error_codes.SYNC_LINK_MODE_CONFLICT,
+            )
+        if server_url is not None:
+            result = await _begin_login_at(server_url)
+        elif pending_input_since() is not None:
+            result = await _begin_login_at(
+                sync_server_address.SUGGESTED_SERVER_URL, suggested=True
+            )
+        else:
+            try:
+                result = await asyncio.to_thread(
+                    lambda: _build_sync_auth_service().begin()
+                )
+            except UserError as e:
+                if e.code != error_codes.SYNC_SERVER_NOT_CONFIGURED:
+                    raise
+                result = await _begin_login_at(
+                    sync_server_address.SUGGESTED_SERVER_URL, suggested=True
+                )
+        data: SyncLinkCoarsePayload = sync_auth_view(result)
+        return build_envelope(
+            data=data,
+            actions=[
+                "Present verification_url and user_code to the user.",
+                f"Then call sync_status(auth_session_id='{result.auth_session_id}') "
+                "after the user completes authorization.",
+            ],
+        )
+    initiate = await asyncio.to_thread(
+        _initiate_link, institution, provider, connection_id
+    )
+    actions = [
+        "Present link_url to the user and ask them to complete the connection in their browser.",
+        f"After completion, call sync_status(session_id='{initiate.session_id}') to verify.",
+    ]
+    if initiate.link_type == "token_paste":
+        actions.insert(
+            1,
+            "Keep the SimpleFIN setup token in the broker browser form; never paste it into chat.",
+        )
+    return build_envelope(
+        data=SyncInstitutionLinkView(
+            session_id=initiate.session_id,
+            link_url=initiate.link_url,
+            expiration=format_utc(initiate.expiration),
+            link_type=initiate.link_type,
+        ),
+        actions=actions,
+    )
+
+
+@mcp_tool(read_only=False, idempotent=False, open_world=True, timeout_seconds=180.0)
 def sync_pull(
     institution: str | None = None,
-    force: bool = False,
-    refresh: bool = True,
-    provider: str | None = None,
+    provider: Literal["plaid", "simplefin"] | None = None,
     connection_id: str | None = None,
     history_start: str | None = None,
+    force: bool = False,
+    refresh: bool = True,
     job_id: str | None = None,
     local_only: bool = False,
 ) -> ResponseEnvelope[SyncPullPayload]:
@@ -180,348 +454,6 @@ def sync_pull(
     return sync_pull_envelope(
         result,
         actions=_pull_actions(result),
-    )
-
-
-def _pull_actions(result: PullResult) -> list[str]:
-    """Next-step hints, including every partial-failure the CLI surfaces.
-
-    The CLI warns and exits non-zero on ``security_resolution_error``; MCP has no
-    exit code, so the equivalent signal has to be prose the agent will actually
-    read — hence a leading, unambiguous action rather than a quiet payload field.
-    """
-    actions = sync_repair_actions(result)
-    if result.security_resolution_error:
-        actions.append(
-            "WARNING: security resolution failed — this pull's investment "
-            "transactions are NOT attributed to securities, so cost basis, "
-            "holdings and realized gains are incomplete. Raw data already "
-            "landed; use the job-specific recovery action above. Report this to the "
-            "user rather than reporting a successful sync."
-        )
-    if result.transforms_error:
-        actions.append(
-            "WARNING: transforms failed — raw rows landed but core.* models are "
-            "stale. Retry with refresh_run."
-        )
-    # A pull runs the full refresh, so its match step can reverse a transfer the
-    # user accepted. Ahead of the routine review hints below: those are work the
-    # user chose, this is a decision of theirs that was undone.
-    if retired := retired_transfers_action(result.transfers_retired, operation="sync"):
-        actions.append(retired)
-    resolution = result.security_resolution or {}
-    awaiting = resolution.get("proposed", 0) + resolution.get("pending", 0)
-    if awaiting:
-        actions.append(
-            f"{awaiting} security identity(ies) await review — use "
-            "reviews(kind='security_links') to see them "
-            "(unresolved securities are dropped from cost basis)."
-        )
-    if result.investment_source_overlap_accounts:
-        actions.append(
-            f"{len(result.investment_source_overlap_accounts)} account(s) have "
-            "both manual and Plaid investment history — lots and gains "
-            "double-count until one source is chosen per account with "
-            "accounts_set(investment_source_type=...); "
-            "system_status(sections=['doctor']) shows each source's trade counts."
-        )
-    actions.extend(refresh_rate_gap_hints(result.refresh_steps))
-    if result.refresh_steps is not None:
-        actions.extend(result.refresh_steps.withheld.agent_hints)
-    actions.append("Use sync_status to see connection health going forward.")
-    return actions
-
-
-def sync_status() -> ResponseEnvelope[SyncStatusPayload]:
-    """Connected institutions, last-sync times, and error-state guidance."""
-    with _build_sync_service() as service:
-        connections = service.list_connections()
-        recovery_jobs = service.recovery_jobs()
-    return sync_status_envelope(connections, actions=[], recovery_jobs=recovery_jobs)
-
-
-def sync_link(
-    institution: str | None = None,
-    provider: Literal["plaid", "simplefin"] | None = None,
-    connection_id: str | None = None,
-) -> ResponseEnvelope[SyncLinkPayload]:
-    """Start a browser-mediated provider link for a new or exact existing grant."""
-    with _build_sync_service() as service:
-        initiate = service.initiate_link(
-            institution=institution, provider=provider, connection_id=connection_id
-        )
-    return sync_link_envelope(
-        initiate,
-        actions=[
-            "Present link_url to the user and ask them to complete the connection in their browser.",
-            "Keep the SimpleFIN setup token in the broker browser form; never paste it into chat.",
-            f"After completion, call sync_status(session_id='{initiate.session_id}') to verify.",
-        ],
-    )
-
-
-def sync_link_status(
-    session_id: str,
-) -> ResponseEnvelope[SyncLinkStatusPayload]:
-    """Poll a sync_link session for completion (formerly: sync_connect_status).
-
-    Check whether a bank-connection session has completed. Call after the user
-    indicates they've finished the Plaid Link flow in their browser. Returns
-    linked, pending, or failed. Does NOT loop internally — the agent should
-    invoke this when the user signals completion, not poll repeatedly.
-    """
-    client = _build_sync_client()
-    status = client.get_link_status(session_id)
-    return sync_link_status_envelope(status, actions=sync_link_status_actions(status))
-
-
-@mcp_tool(
-    read_only=False,
-    idempotent=True,
-    open_world=True,
-    dynamic_classification=True,
-    maximum_sensitivity=Sensitivity.MEDIUM,
-)
-def sync_status_coarse(
-    session_id: str | None = None,
-    auth_session_id: str | None = None,
-) -> ResponseEnvelope[SyncStatusCoarsePayload]:
-    """Read connection health, a link session, or advance one auth session."""
-    if session_id is not None and auth_session_id is not None:
-        raise UserError(
-            "session_id and auth_session_id select different status modes.",
-            code=error_codes.SYNC_STATUS_MODE_CONFLICT,
-        )
-    if auth_session_id is not None:
-        result = _build_sync_auth_service().status(auth_session_id)
-        data: SyncStatusCoarsePayload = sync_auth_view(result)
-        if result.status == "pending":
-            actions = [
-                "Ask the user to complete the verification URL, then call "
-                f"sync_status(auth_session_id='{result.auth_session_id}') again."
-            ]
-        elif result.status == "authenticated":
-            actions = ["Use sync_link to connect an institution."]
-        elif result.status in {"denied", "expired"}:
-            actions = ["Use sync_link(mode='login') to start a new auth session."]
-        else:
-            actions = [
-                "The sync provider could not be reached. Retry this exact "
-                "auth_session_id; terminal states are idempotent."
-            ]
-    elif session_id is None:
-        response = sync_status()
-        data = SyncGlobalStatusView(
-            connections=response.data.connections,
-            recovery_jobs=response.data.recovery_jobs,
-        )
-        actions = list(response.actions)
-    else:
-        response = sync_link_status(session_id=session_id)
-        data = SyncSessionStatusView(
-            provider=response.data.provider,
-            connection_id=response.data.connection_id,
-            action=response.data.action,
-            session_id=response.data.session_id,
-            status=response.data.status,
-            provider_item_id=response.data.provider_item_id,
-            institution_name=response.data.institution_name,
-            error=response.data.error,
-            expiration=response.data.expiration,
-        )
-        actions = list(response.actions)
-    return build_classified_envelope(data, actions=actions)
-
-
-def _server_address_binding(plan: AddressPlan) -> ConfirmationBinding:
-    return ConfirmationBinding(
-        arguments={
-            "mode": "login",
-            "server_url": plan.url,
-            "change": plan.change,
-            "previous_server_url": get_settings().sync.server_url,
-        },
-        resolved_ids=(plan.url,),
-        actor="mcp",
-        profile=get_settings().profile,
-        authorization_context="local-profile",
-        operation_kind="sync_server_address_set",
-        blast_radius={"profiles": 1},
-    )
-
-
-def _server_address_message(plan: AddressPlan, *, suggested: bool) -> str:
-    if suggested:
-        lines = [
-            "No sync server is set for this profile. Use the local default, "
-            f"{plan.url}? You will be sent there to sign in, and bank linking "
-            "runs through it. Confirm only if you run moneybin-sync on this "
-            "machine; otherwise decline and give your assistant your server's "
-            "address."
-        ]
-    else:
-        lines = [
-            f"Use {plan.url} as this profile's sync server? You will be sent "
-            "there to sign in, and bank linking runs through it. Confirm only "
-            "if you gave this address yourself."
-        ]
-    if plan.change == "replace":
-        lines.append(
-            "This replaces the profile's current server and signs it out of that one."
-        )
-    if plan.unencrypted:
-        lines.append("The connection to this address is not encrypted.")
-    return " ".join(lines)
-
-
-async def _begin_login_at(
-    server_url: str, *, suggested: bool = False
-) -> SyncAuthResult:
-    """Begin login at an address, saving it only with consent."""
-    plan = await asyncio.to_thread(
-        sync_server_address.plan_server_address, server_url, surface="mcp"
-    )
-    if plan.change != "unchanged":
-        try:
-            # elicitation_only: a fallback token would go back to the calling
-            # agent, which could then approve its own choice of server.
-            grant = await grant_confirmation_or_raise(
-                binding=_server_address_binding(plan),
-                message=_server_address_message(plan, suggested=suggested),
-                confirmation_token=None,
-                elicitation_only=True,
-                cli_equivalent=(
-                    "moneybin sync login"
-                    if suggested
-                    else sync_server_address.LOGIN_COMMAND
-                ),
-            )
-        except UserError as e:
-            # A timeout shares the declined code; nobody answered, so the
-            # local address was not ruled out.
-            timed_out = (e.details or {}).get("reason") == "timeout"
-            declined = (
-                e.code == error_codes.MUTATION_CONFIRMATION_DECLINED and not timed_out
-            )
-            outcome = (
-                "timed_out"
-                if timed_out
-                else "declined"
-                if declined
-                else "prompt_unavailable"
-            )
-            SYNC_SERVER_ADDRESS_OUTCOMES.labels(surface="mcp", outcome=outcome).inc()
-            if declined and suggested:
-                # Declining the default means the server is elsewhere.
-                raise UserError(
-                    e.message, code=e.code, details=e.details, hint=_ASK_FOR_ADDRESS
-                ) from e
-            raise
-        # The prompt can sit open while the CLI saves another address; what
-        # the person approved must still be what saving does now.
-        plan = await asyncio.to_thread(
-            sync_server_address.plan_server_address, server_url, surface="mcp"
-        )
-        grant.verify(_server_address_binding(plan))
-    require_no_pending_input()
-    start = await asyncio.to_thread(
-        sync_server_address.start_login, plan, surface="mcp"
-    )
-    return await asyncio.to_thread(
-        SyncAuthService(client=start.client).begin, challenge=start.challenge
-    )
-
-
-@mcp_tool(read_only=False, idempotent=False, open_world=True)
-async def sync_link_coarse(
-    institution: str | None = None,
-    provider: Literal["plaid", "simplefin"] | None = None,
-    connection_id: str | None = None,
-    mode: Literal["institution", "login"] = "institution",
-    server_url: str | None = None,
-) -> ResponseEnvelope[SyncLinkCoarsePayload]:
-    """Start an institution-link or nonblocking device-login session."""
-    if server_url is not None and mode != "login":
-        raise UserError(
-            "server_url is valid only when mode='login'.",
-            code=error_codes.SYNC_LINK_MODE_CONFLICT,
-        )
-    if mode == "login":
-        if institution is not None or provider is not None or connection_id is not None:
-            raise UserError(
-                "Institution selectors are valid only when mode='institution'.",
-                code=error_codes.SYNC_LINK_MODE_CONFLICT,
-            )
-        if server_url is not None:
-            result = await _begin_login_at(server_url)
-        elif pending_input_since() is not None:
-            result = await _begin_login_at(
-                sync_server_address.SUGGESTED_SERVER_URL, suggested=True
-            )
-        else:
-            try:
-                result = await asyncio.to_thread(
-                    lambda: _build_sync_auth_service().begin()
-                )
-            except UserError as e:
-                if e.code != error_codes.SYNC_SERVER_NOT_CONFIGURED:
-                    raise
-                result = await _begin_login_at(
-                    sync_server_address.SUGGESTED_SERVER_URL, suggested=True
-                )
-        data: SyncLinkCoarsePayload = sync_auth_view(result)
-        return build_envelope(
-            data=data,
-            actions=[
-                "Present verification_url and user_code to the user.",
-                f"Then call sync_status(auth_session_id='{result.auth_session_id}') "
-                "after the user completes authorization.",
-            ],
-        )
-    response = await asyncio.to_thread(
-        sync_link,
-        institution=institution,
-        provider=provider,
-        connection_id=connection_id,
-    )
-    if response.error is not None:
-        return cast(ResponseEnvelope[SyncLinkCoarsePayload], response)
-    return build_envelope(
-        data=SyncInstitutionLinkView(
-            session_id=response.data.session_id,
-            link_url=response.data.link_url,
-            expiration=response.data.expiration,
-            link_type=response.data.link_type,
-        ),
-        actions=[
-            "Present link_url to the user and ask them to complete the browser flow.",
-            f"Then call sync_status(session_id='{response.data.session_id}') to "
-            "check completion.",
-        ],
-    )
-
-
-@mcp_tool(read_only=False, idempotent=False, open_world=True, timeout_seconds=180.0)
-def sync_pull_coarse(
-    institution: str | None = None,
-    provider: Literal["plaid", "simplefin"] | None = None,
-    connection_id: str | None = None,
-    history_start: str | None = None,
-    force: bool = False,
-    refresh: bool = True,
-    job_id: str | None = None,
-    local_only: bool = False,
-) -> ResponseEnvelope[SyncPullPayload]:
-    """Pull while keeping recovery actions inside the isolated cohort."""
-    return sync_pull(
-        institution=institution,
-        provider=provider,
-        connection_id=connection_id,
-        history_start=history_start,
-        force=force,
-        refresh=refresh,
-        job_id=job_id,
-        local_only=local_only,
     )
 
 
@@ -894,11 +826,11 @@ async def _sync_disconnect_absent(
     )
 
 
-def register_sync_workflow_tools(mcp: FastMCP) -> None:
+def register_sync_tools(mcp: FastMCP) -> None:
     """Register the standard four-boundary sync workflow."""
     for callback, name, description in (
         (
-            sync_link_coarse,
+            sync_link,
             "sync_link",
             "Start a hosted institution-link or nonblocking device-login session. "
             "Returned link_url and user_code values are sensitive one-time "
@@ -912,12 +844,12 @@ def register_sync_workflow_tools(mcp: FastMCP) -> None:
             "previous server; log in with another address to change it back.",
         ),
         (
-            sync_status_coarse,
+            sync_status,
             "sync_status",
             "Read global health, one link session, or advance one device-login session.",
         ),
         (
-            sync_pull_coarse,
+            sync_pull,
             "sync_pull",
             "Pull connected financial data. The pull runs the refresh cascade, "
             "whose match step can reverse a transfer the user already accepted: "
@@ -944,15 +876,4 @@ def register_sync_workflow_tools(mcp: FastMCP) -> None:
             "confirmation cannot authorize purge. ",
         ),
     ):
-        register(
-            mcp,
-            callback,
-            name,
-            description,
-            privacy_actor=name,
-        )
-
-
-def register_sync_tools(mcp: FastMCP) -> None:
-    """Register the standard mediated-sync workflow."""
-    register_sync_workflow_tools(mcp)
+        register(mcp, callback, name, description)

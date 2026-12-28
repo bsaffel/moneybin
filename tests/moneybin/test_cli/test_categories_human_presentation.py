@@ -8,6 +8,7 @@ import pytest
 from typer.testing import CliRunner
 
 from moneybin.cli.main import app
+from moneybin.privacy.payloads.categories import CategoriesPayload, CategoryRow
 
 
 def test_categories_list_offers_no_pager_without_initializing_runtime() -> None:
@@ -40,8 +41,8 @@ def test_categories_list_empty_explains_the_scope(
     expected_action: str,
 ) -> None:
     database.return_value = MagicMock()
-    service_class.return_value.get_all_categories.return_value = MagicMock(
-        categories=[]
+    service_class.return_value.queries.get_all_categories.return_value = (
+        CategoriesPayload(categories=[])
     )
 
     result = CliRunner().invoke(app, args)
@@ -57,14 +58,16 @@ def test_categories_list_renders_labeled_rows(
     service_class: MagicMock, database: MagicMock
 ) -> None:
     """The human result keeps category identity and activation state visible."""
-    category = MagicMock(
+    category = CategoryRow(
         category_id="cat_food",
         category="Food",
         subcategory="Groceries",
+        description=None,
+        is_default=True,
         is_active=True,
     )
-    service_class.return_value.get_all_categories.return_value = MagicMock(
-        categories=[category]
+    service_class.return_value.queries.get_all_categories.return_value = (
+        CategoriesPayload(categories=[category])
     )
     database.return_value = MagicMock()
 
@@ -83,7 +86,7 @@ def test_categories_create_prints_an_outcome_receipt(
 ) -> None:
     """A successful create identifies the saved category instead of printing an id alone."""
     database.return_value = MagicMock()
-    service_class.return_value.create_category.return_value = "cat_food"
+    service_class.return_value.applier.create_category.return_value = "cat_food"
 
     result = CliRunner().invoke(app, ["categories", "create", "Food"])
 

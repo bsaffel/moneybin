@@ -20,19 +20,10 @@ from pydantic import ValidationError
 from moneybin.mcp.middleware import ValidationErrorMiddleware
 
 
-def _tool_call_count(tool_name: str) -> float:
-    """Public read of the call counter — no private attribute access.
-
-    Matches tests/moneybin/test_services/test_price_service.py::_rows_written;
-    the alternative ``.labels(...)._value.get()`` needs a pyright suppression
-    for protected access.
-    """
-    return (
-        REGISTRY.get_sample_value(
-            "moneybin_mcp_tool_calls_total", {"tool_name": tool_name}
-        )
-        or 0.0
-    )
+def _tool_call_count(tool_name: str, outcome: str) -> float:
+    """Public read of the call counter — no private attribute access."""
+    labels = {"tool_name": tool_name, "outcome": outcome}
+    return REGISTRY.get_sample_value("moneybin_mcp_tool_calls_total", labels) or 0.0
 
 
 def _tool_duration_observation_count(tool_name: str) -> float:
@@ -141,27 +132,43 @@ async def test_middleware_unit_returns_tool_result_with_accepted_list() -> None:
 async def test_successful_call_records_tool_metrics() -> None:
     """A clean call increments the call counter and observes a duration."""
     server = _make_test_server()
-    before_calls = _tool_call_count("echo")
+    before_calls = _tool_call_count("echo", "success")
     before_duration = _tool_duration_observation_count("echo")
     async with Client(server) as client:
         await client.call_tool("echo", {"x": "hi"})
-    assert _tool_call_count("echo") == before_calls + 1
+    assert _tool_call_count("echo", "success") == before_calls + 1
     assert _tool_duration_observation_count("echo") == before_duration + 1
 
 
 async def test_validation_error_still_records_tool_metrics() -> None:
-    """A call the middleware itself intercepts is still counted."""
+    """A call the middleware itself intercepts counts as a failure."""
     server = _make_test_server()
-    before_calls = _tool_call_count("echo")
+    before_calls = _tool_call_count("echo", "failure")
     before_duration = _tool_duration_observation_count("echo")
     async with Client(server) as client:
         await client.call_tool("echo", {"wrong_arg": "value"})
-    assert _tool_call_count("echo") == before_calls + 1
+    assert _tool_call_count("echo", "failure") == before_calls + 1
     assert _tool_duration_observation_count("echo") == before_duration + 1
 
 
+async def test_a_returned_error_envelope_counts_as_a_failure() -> None:
+    """MoneyBin tools report most failures by returning, not raising."""
+    server = FastMCP("middleware-test")
+
+    @server.tool(output_schema=None)
+    def refuse() -> dict[str, str]:  # pyright: ignore[reportUnusedFunction]
+        return {"status": "error"}
+
+    server.add_middleware(ValidationErrorMiddleware(server=server))
+    before = _tool_call_count("refuse", "failure")
+    async with Client(server) as client:
+        await client.call_tool("refuse", {})
+    assert _tool_call_count("refuse", "failure") == before + 1
+    assert _tool_call_count("refuse", "success") == 0
+
+
 async def test_unrelated_error_still_records_tool_metrics() -> None:
-    """A tool exception this middleware doesn't intercept is still counted.
+    """A tool exception this middleware doesn't intercept counts as a failure.
 
     The metric touchpoint must not depend on the middleware's own error
     handling — instrumentation and the ValidationError translation are
@@ -174,12 +181,12 @@ async def test_unrelated_error_still_records_tool_metrics() -> None:
         raise RuntimeError("kaboom")
 
     server.add_middleware(ValidationErrorMiddleware(server=server))
-    before_calls = _tool_call_count("boom")
+    before_calls = _tool_call_count("boom", "failure")
     before_duration = _tool_duration_observation_count("boom")
     async with Client(server) as client:
         with pytest.raises(Exception, match="kaboom"):
             await client.call_tool("boom", {})
-    assert _tool_call_count("boom") == before_calls + 1
+    assert _tool_call_count("boom", "failure") == before_calls + 1
     assert _tool_duration_observation_count("boom") == before_duration + 1
 
 
@@ -193,12 +200,12 @@ async def test_unregistered_tool_name_is_not_used_as_a_metric_label() -> None:
     """
     server = _make_test_server()
     garbage_name = "does_not_exist_" + "x" * 40
-    before_unknown_calls = _tool_call_count("unknown")
+    before_unknown_calls = _tool_call_count("unknown", "failure")
     before_unknown_duration = _tool_duration_observation_count("unknown")
     async with Client(server) as client:
         with pytest.raises(Exception, match="Unknown tool"):
             await client.call_tool(garbage_name, {})
-    assert _tool_call_count(garbage_name) == 0
+    assert _tool_call_count(garbage_name, "failure") == 0
     assert _tool_duration_observation_count(garbage_name) == 0
-    assert _tool_call_count("unknown") == before_unknown_calls + 1
+    assert _tool_call_count("unknown", "failure") == before_unknown_calls + 1
     assert _tool_duration_observation_count("unknown") == before_unknown_duration + 1

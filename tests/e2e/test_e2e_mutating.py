@@ -100,6 +100,13 @@ class TestProfileLifecycle:
         result = run_cli("profile", "delete", "doomed", "--yes", env=env)
         result.assert_success()
 
+    def test_profile_create_stores_the_home_currency(self, tmp_path: Path) -> None:
+        env = {"MONEYBIN_HOME": str(tmp_path), "MONEYBIN_PROFILE": "eur"}
+        result = run_cli("profile", "create", "eur", "--home-currency", "eur", env=env)
+        result.assert_success()
+        # The receipt reads it back from the new database.
+        assert "EUR" in result.stdout
+
     def test_profile_set(self, tmp_path: Path) -> None:
         env = {"MONEYBIN_HOME": str(tmp_path), "MONEYBIN_PROFILE": "settest"}
         run_cli("profile", "create", "settest", env=env)
@@ -142,24 +149,24 @@ class TestDBInit:
         program = """
 import os
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from moneybin.cli.commands.db import app
+from moneybin.config import DatabaseConfig, MoneyBinSettings
 from moneybin.database import Database
 from moneybin.secrets import SecretNotFoundError
 
 db_path = Path(os.environ["MONEYBIN_TEST_DB_PATH"])
-settings = SimpleNamespace(
+settings = MoneyBinSettings(
     # No profile of this name is registered under the test home, so `db init`
     # records no key mode; that path is covered by the db-command unit tests.
     profile="passphrase-e2e",
-    database=SimpleNamespace(
+    database=DatabaseConfig(
         path=db_path,
         encryption_key_mode="passphrase",
         backup_path=db_path.parent / "backups",
         argon2_time_cost=1,
-        argon2_memory_cost=1024,
+        argon2_memory_cost=8192,
         argon2_parallelism=1,
         argon2_hash_len=32,
     ),
@@ -181,9 +188,9 @@ class Store:
 def invoke(args):
     app(args=args, prog_name="moneybin db", standalone_mode=False)
 
-with patch("moneybin.config.get_settings", return_value=settings), patch(
-    "moneybin.database.get_settings", return_value=settings
-), patch("moneybin.secrets.SecretStore", Store):
+with patch("moneybin.config._current_settings", settings), patch(
+    "moneybin.secrets.SecretStore", Store
+):
     invoke(["init", "--passphrase", "--yes"])
     with Database(
         db_path, secret_store=Store(), read_only=False, no_auto_upgrade=True
@@ -461,10 +468,10 @@ class TestCategorizeMutating:
     def test_categorize_auto_review_and_confirm(
         self, _mutating_profile_template: Path, tmp_path: Path
     ) -> None:
-        """auto-review surfaces a pending proposal; auto-accept promotes it."""
+        """`review list` shows a pending rule suggestion and `review decide` promotes it."""
         env = make_workflow_env_fast(tmp_path, "catauto", _mutating_profile_template)
 
-        # auto-accept's promotion path joins core.fct_transactions to
+        # accepting's promotion path joins core.fct_transactions to
         # backfill matches, so transforms must materialize the (empty)
         # core schema before we exercise approve-all.
         result = run_cli("transform", "apply", env=env, timeout=180)
@@ -472,8 +479,8 @@ class TestCategorizeMutating:
 
         # Insert a pending proposal directly — categorize_items is MCP-only and
         # has no CLI surface, so seed app.proposed_rules via db query. The
-        # CLI we exercise is auto-review / auto-accept / auto-stats /
-        # auto-rules; how the proposal got there is irrelevant.
+        # CLI we exercise is review list / review decide / auto stats /
+        # auto rules; how the proposal got there is irrelevant.
         insert_sql = (
             "INSERT INTO app.proposed_rules "
             "(proposed_rule_id, merchant_pattern, match_type, category, "
@@ -486,32 +493,20 @@ class TestCategorizeMutating:
 
         # JSON preserves full proposal identifiers regardless of terminal width.
         result = run_cli(
-            "transactions",
-            "categorize",
-            "auto",
-            "review",
-            "--output",
-            "json",
-            env=env,
+            "review", "list", "--type", "auto-rules", "--output", "json", env=env
         )
         result.assert_success()
-        proposals = json.loads(result.stdout)["data"]["proposals"]
-        assert any(
-            proposal["proposed_rule_id"] == "autoe2e0001" for proposal in proposals
-        ), f"auto-review did not surface proposal: {result.stdout}"
+        rows = json.loads(result.stdout)["data"]["rows"]
+        assert [row["decision_id"] for row in rows] == ["autoe2e0001"]
 
         # auto-stats reports the pending proposal
         result = run_cli("transactions", "categorize", "auto", "stats", env=env)
         result.assert_success()
 
-        # auto-accept --accept-all promotes it
         result = run_cli(
-            "transactions", "categorize", "auto", "accept", "--accept-all", env=env
+            "review", "decide", "--all", "accept", "--type", "auto-rules", env=env
         )
         result.assert_success()
-        assert "Accepted" in result.output, (
-            f"auto-accept missing approval message: {result.output}"
-        )
 
         # auto-rules now lists at least one active rule, and auto-stats
         # reflects the promotion
@@ -535,176 +530,71 @@ class TestMatchesMutating:
         # May exit non-zero if no transforms have been run — no Python crash is the bar
         assert "Traceback (most recent call last)" not in result.output
 
-    def test_matches_set_accepts_pending_match(
-        self, _mutating_profile_template: Path, tmp_path: Path
+    @pytest.mark.parametrize("answer", ["accept", "reject"])
+    def test_review_decide_answers_one_match(
+        self, _mutating_profile_template: Path, tmp_path: Path, answer: str
     ) -> None:
-        """`transactions matches set --status accepted` updates a pending match."""
         env = make_workflow_env_fast(
-            tmp_path, "matchset-acc", _mutating_profile_template
+            tmp_path, f"match-{answer}", _mutating_profile_template
         )
-        match_id = "e2e_cli_set_acc001"
-        seed_pending_match(env, match_id)
+        seed_pending_match(env, "e2e_cli_one001")
+        seed_pending_match(env, "e2e_cli_two002")
 
         result = run_cli(
-            "transactions",
-            "matches",
-            "set",
-            match_id,
-            "--status",
-            "accepted",
-            env=env,
+            "review", "decide", "e2e_cli_one001", answer, "--type", "matches", env=env
         )
         result.assert_success()
-        assert match_status(env, match_id) == "accepted"
+        assert match_status(env, "e2e_cli_one001") == f"{answer}ed"
+        assert match_status(env, "e2e_cli_two002") == "pending"
 
-    def test_matches_set_rejects_pending_match(
+    def test_review_decide_all_accepts_every_match(
         self, _mutating_profile_template: Path, tmp_path: Path
     ) -> None:
-        """`transactions matches set --status rejected` updates a pending match."""
-        env = make_workflow_env_fast(
-            tmp_path, "matchset-rej", _mutating_profile_template
+        env = make_workflow_env_fast(tmp_path, "match-all", _mutating_profile_template)
+        seed_pending_match(env, "e2e_cli_all001")
+        seed_pending_match(env, "e2e_cli_all002")
+
+        refused = run_cli(
+            "review", "decide", "--all", "reject", "--type", "matches", env=env
         )
-        match_id = "e2e_cli_set_rej001"
-        seed_pending_match(env, match_id)
+        assert refused.exit_code == 2
+        assert match_status(env, "e2e_cli_all001") == "pending"
 
         result = run_cli(
-            "transactions",
-            "matches",
-            "set",
-            match_id,
-            "--status",
-            "rejected",
-            env=env,
+            "review", "decide", "--all", "accept", "--type", "matches", env=env
         )
         result.assert_success()
-        assert match_status(env, match_id) == "rejected"
+        assert match_status(env, "e2e_cli_all001") == "accepted"
+        assert match_status(env, "e2e_cli_all002") == "accepted"
 
-    def test_matches_set_invalid_status_is_usage_error(
-        self, _mutating_profile_template: Path, tmp_path: Path
+    @pytest.mark.parametrize(
+        ("type_", "answer"),
+        [
+            ("matches", ["reject"]),
+            ("account-links", ["reject"]),
+            ("merchant-links", ["reject"]),
+            ("security-links", ["reject"]),
+            ("source-categories", ["new", "--name", "E2E Minted Category"]),
+        ],
+    )
+    def test_review_decide_refuses_an_unknown_id(
+        self,
+        _mutating_profile_template: Path,
+        tmp_path: Path,
+        type_: str,
+        answer: list[str],
     ) -> None:
-        """An invalid --status value is a usage error (exit 2), not a runtime error."""
         env = make_workflow_env_fast(
-            tmp_path, "matchset-bad", _mutating_profile_template
+            tmp_path, f"unknown-{type_}", _mutating_profile_template
         )
         result = run_cli(
-            "transactions",
-            "matches",
-            "set",
-            "any_id",
-            "--status",
-            "bogus",
+            *("review", "decide", "nonexistent-id", *answer, "--type", type_),
+            *("--output", "json"),
             env=env,
         )
-        assert result.exit_code == 2
-
-    def test_review_type_matches_reject_id(
-        self, _mutating_profile_template: Path, tmp_path: Path
-    ) -> None:
-        """`review --type matches --reject <id>` rejects a seeded pending match."""
-        env = make_workflow_env_fast(tmp_path, "review-rej", _mutating_profile_template)
-        match_id = "e2e_cli_rev_rej001"
-        seed_pending_match(env, match_id)
-
-        result = run_cli(
-            "transactions",
-            "review",
-            "--type",
-            "matches",
-            "--reject",
-            match_id,
-            env=env,
-        )
-        result.assert_success()
-        assert match_status(env, match_id) == "rejected"
-
-    def test_review_type_matches_confirm_all(
-        self, _mutating_profile_template: Path, tmp_path: Path
-    ) -> None:
-        """`review --type matches --confirm-all` accepts all seeded pending matches."""
-        env = make_workflow_env_fast(
-            tmp_path, "review-confirm-all", _mutating_profile_template
-        )
-        match_id_a = "e2e_cli_all_acc001"
-        match_id_b = "e2e_cli_all_acc002"
-        seed_pending_match(env, match_id_a)
-        seed_pending_match(env, match_id_b)
-
-        result = run_cli(
-            "transactions",
-            "review",
-            "--type",
-            "matches",
-            "--confirm-all",
-            env=env,
-        )
-        result.assert_success()
-        assert match_status(env, match_id_a) == "accepted"
-        assert match_status(env, match_id_b) == "accepted"
-
-    def test_review_type_all_with_flag_is_usage_error(
-        self, _mutating_profile_template: Path, tmp_path: Path
-    ) -> None:
-        """Non-interactive flags require --type matches; --type all errors (no silent partial run)."""
-        env = make_workflow_env_fast(
-            tmp_path, "review-all-guard", _mutating_profile_template
-        )
-        match_id = "e2e_cli_all_guard001"
-        seed_pending_match(env, match_id)
-
-        result = run_cli(
-            "transactions", "review", "--type", "all", "--confirm-all", env=env
-        )
-        assert result.exit_code == 2
-        # The pending match must be untouched — no partial execution.
-        assert match_status(env, match_id) == "pending"
-
-    def test_review_confirm_all_with_reject_is_usage_error(
-        self, _mutating_profile_template: Path, tmp_path: Path
-    ) -> None:
-        """--confirm-all combined with --reject is ambiguous → exit 2, queue untouched."""
-        env = make_workflow_env_fast(
-            tmp_path, "review-combo-guard", _mutating_profile_template
-        )
-        match_id = "e2e_cli_combo_guard001"
-        seed_pending_match(env, match_id)
-
-        result = run_cli(
-            "transactions",
-            "review",
-            "--type",
-            "matches",
-            "--confirm-all",
-            "--reject",
-            match_id,
-            env=env,
-        )
-        assert result.exit_code == 2
-        assert match_status(env, match_id) == "pending"
-
-    def test_review_confirm_and_reject_same_id_is_usage_error(
-        self, _mutating_profile_template: Path, tmp_path: Path
-    ) -> None:
-        """--confirm X --reject X is contradictory → exit 2 before any commit."""
-        env = make_workflow_env_fast(
-            tmp_path, "review-same-id-guard", _mutating_profile_template
-        )
-        match_id = "e2e_cli_same_id_guard001"
-        seed_pending_match(env, match_id)
-
-        result = run_cli(
-            "transactions",
-            "review",
-            "--type",
-            "matches",
-            "--confirm",
-            match_id,
-            "--reject",
-            match_id,
-            env=env,
-        )
-        assert result.exit_code == 2
-        # Guard must fire before the accept commits — queue untouched.
-        assert match_status(env, match_id) == "pending"
+        assert result.exit_code == 1, result.output
+        assert "Traceback (most recent call last)" not in result.stderr
+        assert json.loads(result.stdout)["error"]["code"] == "mutation_not_found"
 
     def test_matches_backfill(
         self, _mutating_profile_template: Path, tmp_path: Path
@@ -747,8 +637,8 @@ class TestImportMutating:
         )
         assert result.exit_code == 1, result.output
         assert "Confirmation required" in result.stdout
-        assert "moneybin import files" in result.stdout
-        assert "--confirm" in result.stdout
+        assert f"moneybin import confirm {fixture} --accept" in result.stdout
+        assert "--new-account smoke-acct" in result.stdout
 
         # Revert with a fake ID — should fail gracefully, not crash
         result = run_cli("import", "revert", "nonexistent-id", "--yes", env=env)
@@ -1490,7 +1380,7 @@ class TestCategorizeRulesDeleteCLI:
 
 
 class TestAccountLinksMutating:
-    """E2E smoke tests for `accounts links run` and `accounts links set`."""
+    """E2E smoke tests for `accounts links run`."""
 
     def test_accounts_links_run(
         self, _mutating_profile_template: Path, tmp_path: Path
@@ -1514,68 +1404,9 @@ class TestAccountLinksMutating:
         assert "new_proposals" in payload["data"]
         assert isinstance(payload["data"]["new_proposals"], int)
 
-    def test_accounts_links_set_not_found(
-        self, _mutating_profile_template: Path, tmp_path: Path
-    ) -> None:
-        """`accounts links set <nonexistent_id> --standalone` fails with not-found, no traceback.
-
-        No pending link decisions exist on a fresh profile — the service raises
-        UserError(MUTATION_NOT_FOUND) which handle_cli_errors converts to exit 1.
-        """
-        env = make_workflow_env_fast(
-            tmp_path, "links-set-nf", _mutating_profile_template
-        )
-        result = run_cli(
-            "accounts",
-            "links",
-            "set",
-            "nonexistent-decision-id",
-            "--standalone",
-            env=env,
-        )
-        assert result.exit_code != 0
-        assert "Traceback (most recent call last)" not in result.stderr
-
-    def test_accounts_links_set_missing_flag_is_usage_error(
-        self, _mutating_profile_template: Path, tmp_path: Path
-    ) -> None:
-        """`accounts links set <id>` without --into or --standalone exits 2 (usage error)."""
-        env = make_workflow_env_fast(
-            tmp_path, "links-set-usage", _mutating_profile_template
-        )
-        result = run_cli("accounts", "links", "set", "any-id", env=env)
-        assert result.exit_code == 2
-        assert "Traceback (most recent call last)" not in result.stderr
-
-    def test_accounts_links_set_mutual_exclusion_error(
-        self, _mutating_profile_template: Path, tmp_path: Path
-    ) -> None:
-        """`accounts links set <id> --into X --standalone` exits 2 (mutually exclusive)."""
-        env = make_workflow_env_fast(
-            tmp_path, "links-set-mutex", _mutating_profile_template
-        )
-        result = run_cli(
-            "accounts",
-            "links",
-            "set",
-            "any-id",
-            "--into",
-            "CAND001",
-            "--standalone",
-            env=env,
-        )
-        assert result.exit_code == 2
-        assert "Traceback (most recent call last)" not in result.stderr
-
 
 class TestMerchantLinksMutating:
-    """E2E smoke tests for `merchants links run` and `merchants links set`.
-
-    Deep accept/reject behavior is covered at the unit (test_merchant_links_service)
-    and scenario (test_merchant_harvest) tiers — seeding a pending decision across
-    the subprocess + encrypted-DB boundary is brittle, so these smoke the wiring,
-    exit codes, and JSON envelope the way the `accounts links` e2e tests do.
-    """
+    """E2E smoke tests for `merchants links run`."""
 
     def test_merchants_links_run(
         self, _mutating_profile_template: Path, tmp_path: Path
@@ -1599,118 +1430,15 @@ class TestMerchantLinksMutating:
         assert isinstance(payload["data"]["bound"], int)
         assert isinstance(payload["data"]["conflicts"], int)
 
-    def test_merchants_links_set_not_found(
+
+class TestSourceCategoriesMutating:
+    """An imported category's whole life, from import to a reopened question."""
+
+    def test_an_imported_category_is_mapped_ignored_and_reopened(
         self, _mutating_profile_template: Path, tmp_path: Path
     ) -> None:
-        """`merchants links set <nonexistent_id> --new` fails not-found, no traceback.
-
-        No pending decisions exist on a fresh profile — the service raises
-        UserError(MUTATION_NOT_FOUND) which handle_cli_errors converts to exit 1.
-        ``--new`` (reject) avoids needing a real merchant target.
-        """
         env = make_workflow_env_fast(
-            tmp_path, "mlinks-set-nf", _mutating_profile_template
-        )
-        result = run_cli(
-            "merchants", "links", "set", "nonexistent-decision-id", "--new", env=env
-        )
-        assert result.exit_code != 0
-        assert "Traceback (most recent call last)" not in result.stderr
-
-    def test_merchants_links_set_missing_flag_is_usage_error(
-        self, _mutating_profile_template: Path, tmp_path: Path
-    ) -> None:
-        """`merchants links set <id>` without --into or --new exits 2 (usage error)."""
-        env = make_workflow_env_fast(
-            tmp_path, "mlinks-set-usage", _mutating_profile_template
-        )
-        result = run_cli("merchants", "links", "set", "any-id", env=env)
-        assert result.exit_code == 2
-        assert "Traceback (most recent call last)" not in result.stderr
-
-    def test_merchants_links_set_empty_into_is_usage_error(
-        self, _mutating_profile_template: Path, tmp_path: Path
-    ) -> None:
-        """`merchants links set <id> --into ""` exits 2 — empty target never silently binds."""
-        env = make_workflow_env_fast(
-            tmp_path, "mlinks-set-empty", _mutating_profile_template
-        )
-        result = run_cli("merchants", "links", "set", "any-id", "--into", "", env=env)
-        assert result.exit_code == 2
-        assert "Traceback (most recent call last)" not in result.stderr
-
-    def test_merchants_links_set_mutual_exclusion_error(
-        self, _mutating_profile_template: Path, tmp_path: Path
-    ) -> None:
-        """`merchants links set <id> --into X --new` exits 2 (mutually exclusive)."""
-        env = make_workflow_env_fast(
-            tmp_path, "mlinks-set-mutex", _mutating_profile_template
-        )
-        result = run_cli(
-            "merchants", "links", "set", "any-id", "--into", "CAND001", "--new", env=env
-        )
-        assert result.exit_code == 2
-        assert "Traceback (most recent call last)" not in result.stderr
-
-
-class TestCategoriesMappingsMutating:
-    """E2E smoke tests for `categories mappings set`.
-
-    Deep enumeration/resolution behavior is covered at the unit tier
-    (test_category_source_mapping_curation.py); these smoke the wiring, exit
-    codes, and mutual-exclusion guard the way `merchants links set` does.
-    """
-
-    def test_categories_mappings_set_missing_flag_is_usage_error(
-        self, _mutating_profile_template: Path, tmp_path: Path
-    ) -> None:
-        """`categories mappings set` without --into or --new exits 2 (usage error)."""
-        env = make_workflow_env_fast(
-            tmp_path, "cmap-set-usage", _mutating_profile_template
-        )
-        result = run_cli(
-            "categories",
-            "mappings",
-            "set",
-            "--namespace",
-            "chase_credit",
-            "--category",
-            "Groceries",
-            env=env,
-        )
-        assert result.exit_code == 2
-        assert "Traceback (most recent call last)" not in result.stderr
-
-    def test_categories_mappings_set_mutual_exclusion_error(
-        self, _mutating_profile_template: Path, tmp_path: Path
-    ) -> None:
-        """`categories mappings set --into X --new Y` exits 2 (mutually exclusive)."""
-        env = make_workflow_env_fast(
-            tmp_path, "cmap-set-mutex", _mutating_profile_template
-        )
-        result = run_cli(
-            "categories",
-            "mappings",
-            "set",
-            "--namespace",
-            "chase_credit",
-            "--category",
-            "Groceries",
-            "--into",
-            "cat-groceries",
-            "--new",
-            "New Category",
-            env=env,
-        )
-        assert result.exit_code == 2
-        assert "Traceback (most recent call last)" not in result.stderr
-
-    def test_categories_mappings_set_new_maps_an_imported_term(
-        self, _mutating_profile_template: Path, tmp_path: Path
-    ) -> None:
-        """Import a file with category text, then map a term `pending` lists."""
-        env = make_workflow_env_fast(
-            tmp_path, "cmap-set-new", _mutating_profile_template
+            tmp_path, "source-categories", _mutating_profile_template
         )
         imported = run_cli(
             "import",
@@ -1726,77 +1454,46 @@ class TestCategoriesMappingsMutating:
         )
         imported.assert_success()
         run_cli("transform", "apply", env=env, timeout=180).assert_success()
-        pending = run_cli(
-            "categories", "mappings", "pending", "--output", "json", env=env
-        )
-        pending.assert_success()
-        term = json.loads(pending.stdout)["data"]["terms"][0]
+
+        def review(*arguments: str) -> dict[str, Any]:
+            result = run_cli(
+                *("review", *arguments, "--type", "source-categories"),
+                *("--output", "json"),
+                env=env,
+            )
+            result.assert_success()
+            return json.loads(result.stdout)["data"]
+
+        def waiting() -> list[str]:
+            return [row["decision_id"] for row in review("list")["rows"]]
+
+        term = review("list")["rows"][0]
+        term_id = term["decision_id"]
+        details = term["details"]
+
+        # The answer sweeps at once, over the real prep and core models.
+        mapped = review("decide", term_id, "new", "--name", "E2E Minted Category")
+        assert mapped["transactions_categorized"] == details["transaction_count"]
+        assert term_id not in waiting()
+
+        # An answered term can be answered again, and ignoring keeps it known.
+        ignored = review("decide", term_id, "ignore")
+        assert ignored["categories_withdrawn"] == details["transaction_count"]
+        assert term_id not in waiting()
 
         subcategory = (
-            ["--subcategory", term["subcategory"]] if term["subcategory"] else []
+            ["--subcategory", details["source_subcategory_code"]]
+            if details["source_subcategory_code"]
+            else []
         )
-        result = run_cli(
-            "categories",
-            "mappings",
-            "set",
-            "--namespace",
-            term["source_origin"],
-            "--category",
-            term["category"],
-            *subcategory,
-            "--new",
-            "E2E Minted Category",
-            "--output",
-            "json",
-            env=env,
-        )
-        result.assert_success()
-        payload = json.loads(result.stdout)
-        assert payload["data"]["action"] == "mapped"
-        assert payload["data"]["category_id"]
-        assert payload["data"]["source_type"] == term["source_type"]
-        # `set` sweeps at once, over the real prep and core models.
-        assert payload["data"]["categorized"] == term["transaction_count"]
-        assert payload["data"]["recategorized"] == 0
-
-        ignored = run_cli(
-            "categories",
-            "mappings",
-            "set",
-            "--namespace",
-            term["source_origin"],
-            "--category",
-            term["category"],
-            *subcategory,
-            "--ignore",
-            "--output",
-            "json",
-            env=env,
-        )
-        ignored.assert_success()
-        data = json.loads(ignored.stdout)["data"]
-        assert (data["action"], data["category_id"]) == ("ignored", None)
-
-        # Ignoring withdraws what the mapping categorized and keeps the term known.
-        assert data["recategorized"] == term["transaction_count"]
-        assert data["categorized"] == 0
-        still_pending = run_cli(
-            "categories", "mappings", "pending", "--output", "json", env=env
-        )
-        still_pending.assert_success()
-        assert (term["category"], term["subcategory"]) not in [
-            (t["category"], t["subcategory"])
-            for t in json.loads(still_pending.stdout)["data"]["terms"]
-        ]
-
         removed = run_cli(
             "categories",
             "mappings",
             "remove",
             "--namespace",
-            term["source_origin"],
+            details["source_origin"],
             "--category",
-            term["category"],
+            details["source_category_code"],
             *subcategory,
             "--output",
             "json",
@@ -1804,51 +1501,11 @@ class TestCategoriesMappingsMutating:
         )
         removed.assert_success()
         assert json.loads(removed.stdout)["data"]["action"] == "removed"
-        reopened = run_cli(
-            "categories", "mappings", "pending", "--output", "json", env=env
-        )
-        reopened.assert_success()
-        assert term["category"] in {
-            t["category"] for t in json.loads(reopened.stdout)["data"]["terms"]
-        }
-
-    def test_categories_mappings_set_unknown_term_is_refused(
-        self, _mutating_profile_template: Path, tmp_path: Path
-    ) -> None:
-        """A term no import carries is refused, not stored as a dead mapping."""
-        env = make_workflow_env_fast(
-            tmp_path, "cmap-set-unknown", _mutating_profile_template
-        )
-        result = run_cli(
-            "categories",
-            "mappings",
-            "set",
-            "--namespace",
-            "chase_credit",
-            "--category",
-            "Some Imported Text",
-            "--new",
-            "E2E Minted Category",
-            "--output",
-            "json",
-            env=env,
-        )
-        assert result.exit_code == 1
-        payload = json.loads(result.stdout)
-        assert payload["status"] == "error"
-        assert payload["error"]["code"] == "mutation_not_found"
+        assert term_id in waiting()
 
 
-class TestSecurityLinksMutating:
-    """E2E smoke tests for `investments securities links set`.
-
-    No `run` subcommand exists for security links (proposals come from
-    `SecurityResolver` during `sync pull`, not a CLI-invoked harvest), so
-    this mirrors only the `set` half of `TestMerchantLinksMutating`. Deep
-    accept/reject behavior is covered at the unit tier
-    (test_security_links_service.py); these smoke the wiring, exit codes,
-    and mutual-exclusion guard the way the `merchants links` e2e tests do.
-    """
+class TestPricesAndRatesMutating:
+    """Hand-entered security prices and exchange rates."""
 
     def test_investments_prices_set_then_delete_round_trips(
         self, _mutating_profile_template: Path, tmp_path: Path
@@ -2014,78 +1671,6 @@ class TestSecurityLinksMutating:
         assert result.exit_code == 2
         assert "Traceback (most recent call last)" not in result.stderr
 
-    def test_investments_securities_links_set_not_found(
-        self, _mutating_profile_template: Path, tmp_path: Path
-    ) -> None:
-        """`investments securities links set <nonexistent_id> --reject` fails not-found, no traceback.
-
-        No pending decisions exist on a fresh profile — the service raises
-        UserError(MUTATION_NOT_FOUND) which handle_cli_errors converts to exit 1.
-        ``--reject`` avoids needing a real candidate security.
-        """
-        env = make_workflow_env_fast(
-            tmp_path, "slinks-set-nf", _mutating_profile_template
-        )
-        result = run_cli(
-            "investments",
-            "securities",
-            "links",
-            "set",
-            "nonexistent-decision-id",
-            "--reject",
-            env=env,
-        )
-        assert result.exit_code != 0
-        assert "Traceback (most recent call last)" not in result.stderr
-
-    def test_investments_securities_links_set_missing_flag_is_usage_error(
-        self, _mutating_profile_template: Path, tmp_path: Path
-    ) -> None:
-        """`investments securities links set <id>` without --accept or --reject exits 2."""
-        env = make_workflow_env_fast(
-            tmp_path, "slinks-set-usage", _mutating_profile_template
-        )
-        result = run_cli("investments", "securities", "links", "set", "any-id", env=env)
-        assert result.exit_code == 2
-        assert "Traceback (most recent call last)" not in result.stderr
-
-    def test_investments_securities_links_set_mutual_exclusion_error(
-        self, _mutating_profile_template: Path, tmp_path: Path
-    ) -> None:
-        """`investments securities links set <id> --accept --reject` exits 2 (mutually exclusive)."""
-        env = make_workflow_env_fast(
-            tmp_path, "slinks-set-mutex", _mutating_profile_template
-        )
-        result = run_cli(
-            "investments",
-            "securities",
-            "links",
-            "set",
-            "any-id",
-            "--accept",
-            "--reject",
-            env=env,
-        )
-        assert result.exit_code == 2
-        assert "Traceback (most recent call last)" not in result.stderr
-
-    def test_investments_securities_links_set_accept_without_into_is_usage_error(
-        self, _mutating_profile_template: Path, tmp_path: Path
-    ) -> None:
-        """`... set <id> --accept` without `--into` exits 2 — no default merge target.
-
-        The confirming safety check (--into must name the decision's own
-        candidate_security_id) is required, not optional, on accept.
-        """
-        env = make_workflow_env_fast(
-            tmp_path, "slinks-set-no-into", _mutating_profile_template
-        )
-        result = run_cli(
-            "investments", "securities", "links", "set", "any-id", "--accept", env=env
-        )
-        assert result.exit_code == 2
-        assert "Traceback (most recent call last)" not in result.stderr
-
 
 class TestPrivacyConsent:
     """Consent ledger CLI commands (grant / revoke / revoke-all)."""
@@ -2141,7 +1726,7 @@ class TestPrivacyConsent:
 
 
 class TestUserReports:
-    """`moneybin reports create/list/run/reclassify/set/delete` over a real DB.
+    """`moneybin reports create/list/run/set/delete` over a real DB.
 
     The saved query reads ``app.user_reports`` itself. That is a real permitted
     read (``app`` is inside the save allowlist), needs no SQLMesh build, and
@@ -2180,9 +1765,7 @@ class TestUserReports:
         assert [entry["report_id"] for entry in entries] == [report_id]
         assert entries[0]["tier"] == "user"
 
-        # The report returns its own row: derived classes let `name` through
-        # (USER_NOTE is MEDIUM and passthrough), so this also proves the class map
-        # is not over-masking.
+        # The report returns its own row, with nothing in it hidden.
         ran = run_cli("reports", "run", report_id, "--output", "json", env=env)
         ran.assert_success()
         rows = json.loads(ran.stdout)["data"]
@@ -2232,8 +1815,7 @@ class TestUserReports:
         assert by_column["name"]["upstream"] == "app.user_reports.name"
         assert by_column["name"]["origin"] == "upstream"
         assert evidence["lineage"] == ["app.user_reports"]
-        assert evidence["class_fingerprint"]
-        assert evidence["drift_detected"] is False
+        assert evidence["degraded_reason"] is None
         # `app.*` has an independently authored CLASSIFICATION ground truth, so a
         # named projection over it clears both materialization rules. The blocked
         # cases (a `reports.*` read, a star projection) are unit-tested; this is
@@ -2251,64 +1833,6 @@ class TestUserReports:
         assert pending["sql"] is None
         assert pending["sql_suppressed_by"] == ["wanted"]
         assert "$wanted" in pending["sql_template"]
-
-        downgraded = run_cli(
-            "reports",
-            "reclassify",
-            report_id,
-            "--column",
-            "name",
-            "--to",
-            "aggregate",
-            "--reason",
-            "A report name I wrote reveals nothing about my finances.",
-            "--yes",
-            "--output",
-            "json",
-            env=env,
-        )
-        downgraded.assert_success()
-        assert json.loads(downgraded.stdout)["data"]["from"] == "user_note"
-
-        # The audit row has to say a flag supplied that confirmation, not a human.
-        # `actor` is "cli" either way, so this field is the only thing standing
-        # between an assistant self-accepting a permanent masking downgrade and a
-        # human approving one — and it has to survive the JSON round-trip through
-        # `context_json` and the privacy payload to be worth anything.
-        trail = run_cli(
-            "system",
-            "audit",
-            "list",
-            "--target-id",
-            report_id,
-            "--action",
-            "user_report.set",
-            "--output",
-            "json",
-            env=env,
-        )
-        trail.assert_success()
-        events = json.loads(trail.stdout)["data"]
-        assert [event["context_json"] for event in events] == [
-            {"confirmed_via": "flag"}
-        ]
-
-        # An equal-tier weakening is refused whatever the reason: report_id is
-        # RECORD_ID, so there is no lower tier to move it to.
-        refused = run_cli(
-            "reports",
-            "reclassify",
-            report_id,
-            "--column",
-            "report_id",
-            "--to",
-            "aggregate",
-            "--reason",
-            "Trying to weaken a class that is already LOW.",
-            "--yes",
-            env=env,
-        )
-        assert refused.exit_code == 1, refused.output
 
         run_cli("reports", "set", report_id, "--archive", env=env).assert_success()
         active = run_cli(
@@ -2416,8 +1940,8 @@ class TestDemo:
         assert payload["doctor_failing"] == 0, payload["doctor_failing_names"]
 
 
-class TestCategorizeRulesResolveCLI:
-    """`moneybin transactions categorize rules resolve` — decide a rule conflict."""
+class TestRuleConflictReviewCLI:
+    """A refused rule waits in the review queue, where it can replace the old one."""
 
     @staticmethod
     def _create(
@@ -2455,49 +1979,17 @@ class TestCategorizeRulesResolveCLI:
         conflict_id = str(second["error"]["details"]["conflict_ids"][0])
 
         listed = run_cli(
-            "transactions",
-            "categorize",
-            "rules",
-            "list-conflicts",
-            "--output",
-            "json",
-            env=env,
+            "review", "list", "--type", "rule-conflicts", "--output", "json", env=env
         )
         listed.assert_success()
-        assert json.loads(listed.stdout)["data"][0]["conflict_id"] == conflict_id
+        rows = json.loads(listed.stdout)["data"]["rows"]
+        assert [row["decision_id"] for row in rows] == [conflict_id]
 
         resolved = run_cli(
-            "transactions",
-            "categorize",
-            "rules",
-            "resolve",
-            conflict_id,
-            "--replace",
-            "--yes",
-            "--output",
-            "json",
+            *("review", "decide", conflict_id, "replace", "--type", "rule-conflicts"),
+            *("--output", "json"),
             env=env,
         )
         resolved.assert_success()
-        row = json.loads(resolved.stdout)["data"][0]
-        assert row["resolution"] == "replace"
-        assert row["superseded_rule_ids"] == [first["data"]["rule_ids"][0]]
-
-    def test_resolve_refuses_a_missing_batch_file(
-        self, _mutating_profile_template: Path, tmp_path: Path
-    ) -> None:
-        env = make_workflow_env_fast(
-            tmp_path, "rulesresolve-nofile", _mutating_profile_template
-        )
-        result = run_cli(
-            "transactions",
-            "categorize",
-            "rules",
-            "resolve",
-            "--from-file",
-            str(tmp_path / "absent.json"),
-            "--yes",
-            env=env,
-        )
-        assert result.exit_code == 2, result.output
-        assert "Traceback (most recent call last)" not in result.stderr
+        impact = json.loads(resolved.stdout)["data"]["rule_conflict_impact"]
+        assert impact["superseded_rule_ids"] == [first["data"]["rule_ids"][0]]

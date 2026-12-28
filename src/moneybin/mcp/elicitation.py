@@ -23,7 +23,6 @@ from moneybin.config import DEFAULT_ELICITATION_WAIT_SECONDS, get_settings
 from moneybin.errors import UserError
 from moneybin.mcp.decorator import excluded_from_tool_deadline
 from moneybin.mcp.direct_input import direct_form, supports_direct_input
-from moneybin.metrics.registry import MCP_ELICITATIONS_TOTAL
 
 if TYPE_CHECKING:
     from fastmcp.server.context import Context
@@ -81,14 +80,6 @@ def supports_elicitation(ctx: Context) -> bool:
     return form is not None and (form.form is not None or not form.model_fields_set)
 
 
-def record_unavailable(ctx: Context | None, *, site: str) -> None:
-    """Separate a missing request from a connected client without forms."""
-    outcome = (
-        "no_session" if ctx is None or ctx.request_context is None else "unsupported"
-    )
-    MCP_ELICITATIONS_TOTAL.labels(site=site, outcome=outcome).inc()
-
-
 def elicitation_wait_seconds() -> float:
     """Read the configured human-answer budget. Indirected for monkeypatching."""
     try:
@@ -97,9 +88,7 @@ def elicitation_wait_seconds() -> float:
         return DEFAULT_ELICITATION_WAIT_SECONDS
 
 
-async def elicit_bounded[T](
-    elicitation: Awaitable[T], *, site: str
-) -> T | PromptFailure | None:
+async def elicit_bounded[T](elicitation: Awaitable[T]) -> T | PromptFailure | None:
     """Await one elicitation, bounded by the human-answer budget.
 
     Takes the ``ctx.elicit(...)`` coroutine itself so the caller keeps its
@@ -108,26 +97,16 @@ async def elicit_bounded[T](
     path instead of inheriting a default. The tool's wall-clock cap is paused
     for the wait; see ``excluded_from_tool_deadline`` for why a human's
     deliberation is not machine work.
-
-    ``site`` labels the counter. It is required rather than defaulted because
-    every call site degrades differently — refusal, setup envelope — and
-    one unlabelled bucket would hide which of them the misses came from.
     """
-    MCP_ELICITATIONS_TOTAL.labels(site=site, outcome="requested").inc()
     try:
         with excluded_from_tool_deadline():
-            result = await asyncio.wait_for(elicitation, elicitation_wait_seconds())
+            return await asyncio.wait_for(elicitation, elicitation_wait_seconds())
     except TimeoutError:
-        MCP_ELICITATIONS_TOTAL.labels(site=site, outcome="timeout").inc()
         return None
     except ValueError:
-        MCP_ELICITATIONS_TOTAL.labels(site=site, outcome="invalid_response").inc()
         return PromptFailure.INVALID_RESPONSE
     except Exception:  # SDK and transport errors can contain the form or the answer.
-        MCP_ELICITATIONS_TOTAL.labels(site=site, outcome="error").inc()
         return PromptFailure.ERROR
-    MCP_ELICITATIONS_TOTAL.labels(site=site, outcome="answered").inc()
-    return result
 
 
 async def elicit_form(
@@ -135,7 +114,6 @@ async def elicit_form(
     message: str,
     *,
     response_type: type[Any],
-    site: str,
     binding: bytes,
 ) -> (
     AcceptedElicitation[Any]
@@ -150,13 +128,10 @@ async def elicit_form(
             ctx,
             message,
             response_type=response_type,
-            site=site,
             binding=binding,
             wait_seconds=elicitation_wait_seconds(),
         )
-    return await elicit_bounded(
-        ctx.elicit(message, response_type=response_type), site=site
-    )
+    return await elicit_bounded(ctx.elicit(message, response_type=response_type))
 
 
 def _confirmation_unavailable(
@@ -190,7 +165,6 @@ async def confirm_or_raise(
     try:
         ctx = get_context()
     except RuntimeError as exc:
-        record_unavailable(None, site="confirm_or_raise")
         raise _confirmation_unavailable(
             subject=subject,
             unchanged=unchanged,
@@ -201,9 +175,6 @@ async def confirm_or_raise(
         ) from exc
     if not supports_elicitation(ctx):
         if supports_direct_input(ctx):
-            MCP_ELICITATIONS_TOTAL.labels(
-                site="confirm_or_raise", outcome="unsafe_retry"
-            ).inc()
             raise UserError(
                 f"{subject} needs explicit confirmation. Answering a form here "
                 f"would repeat the connection attempt. MoneyBin stopped before "
@@ -212,7 +183,6 @@ async def confirm_or_raise(
                 hint=f"If you approve the sign change, run `{cli_equivalent}` in a terminal.",
                 details={**details, "reason": "unsafe_retry"},
             )
-        record_unavailable(ctx, site="confirm_or_raise")
         raise _confirmation_unavailable(
             subject=subject,
             unchanged=unchanged,
@@ -221,10 +191,7 @@ async def confirm_or_raise(
             reason="client_unsupported",
             detail="this client cannot prompt you (no elicitation)",
         )
-    result = await elicit_bounded(
-        ctx.elicit(message, response_type=InferenceAnswer),
-        site="confirm_or_raise",
-    )
+    result = await elicit_bounded(ctx.elicit(message, response_type=InferenceAnswer))
     if result is None:
         raise _confirmation_unavailable(
             subject=subject,

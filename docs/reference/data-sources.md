@@ -1,66 +1,153 @@
-<!-- Last reviewed: 2026-09-17 -->
+<!-- Last reviewed: 2026-12-26 -->
 # Data Sources
 
-Every supported data source — what file formats and API integrations MoneyBin can ingest, what fields each preserves, where the data lands. For the how-to (running the import), see [`docs/guides/data-import.md`](../guides/data-import.md). For the resulting schema, see [`docs/reference/data-model.md`](data-model.md). For how these sources resolve to one canonical account — which identity signal each format provides — see [`docs/reference/account-matching.md`](account-matching.md).
+The file formats and API integrations MoneyBin can ingest: what fields each one preserves and where the data lands. Google Sheets and SimpleFIN are [covered in their own guides](#google-sheets-and-simplefin). This page is for engineers wiring automation against the import path and for migrants evaluating what MoneyBin can eat.
 
-Reference for engineers wiring automation against the import path and for migrants evaluating what MoneyBin can eat. Every claim below is verified against current source (extractors in `src/moneybin/extractors/`, import services in `src/moneybin/services/`, format profiles in `src/moneybin/data/tabular_formats/`, raw schema in `src/moneybin/sql/schema/`).
+To run an import, use the [data import guide](../guides/data-import.md). Every claim below is verified against current source:
+
+- extractors in `src/moneybin/extractors/`
+- import services in `src/moneybin/services/`
+- format profiles in `src/moneybin/data/tabular_formats/`
+- raw schema in `src/moneybin/sql/schema/`
 
 ## Source-type identifiers
 
 `source_type` is the canonical provenance discriminator on every row in `core.fct_transactions` and on every `raw.*` transaction, account, and balance table. Use it for filtering, dedup scope, and audit.
 
-**The seed-path tables are the exception.** `raw.pdf_seeds` and `raw.gsheet_seeds` (and the internal `raw.import_preview_snapshots`) carry no `source_type` column — a seed row's provenance is its `alias` or `connection_id`, not a family tag, because the seed path accepts shapes that have no source family. Filtering those tables by `source_type = '...'` fails with a binder error rather than returning zero rows, so branch on the table, not on a value.
-
 | Source | `source_type` value | Raw landing tables |
 |--------|---------------------|--------------------|
 | Tabular files (CSV/TSV/Excel/Parquet/Feather) | `csv`, `tsv`, `excel`, `parquet`, `feather` | `raw.tabular_transactions`, `raw.tabular_accounts` |
 | OFX / QFX / QBO | `ofx` | `raw.ofx_transactions`, `raw.ofx_accounts`, `raw.ofx_balances` |
-| PDF statements | `pdf` | `raw.tabular_transactions` (transaction-shaped documents); `raw.pdf_seeds` + generated `raw.pdf_<alias>` views (documents that are not statements — no `source_type` column; see the note above) |
+| PDF statements | `pdf` | `raw.tabular_transactions` (transaction-shaped documents); `raw.pdf_balances` (their opening and closing balances) |
+| PDF documents that are not statements | No `source_type` column; see [Seed tables](#seed-tables-have-no-source_type) | `raw.pdf_seeds` + generated `raw.pdf_<alias>` views |
 | Plaid sync | `plaid` | `raw.plaid_transactions`, `raw.plaid_accounts`, `raw.plaid_balances`; investments: `raw.plaid_securities`, `raw.plaid_investment_transactions`, `raw.plaid_investment_holdings`, `raw.plaid_investment_holding_lots`, `raw.plaid_investment_holdings_snapshots` |
 | Manual entry | `manual` | `raw.manual_transactions`; investments: `raw.manual_investment_transactions` |
 
-Tabular `source_type` is one of five file-format values — there is no single "tabular" family tag in core. Filter with `source_type IN ('csv','tsv','excel','parquet','feather')` when you want every tabular row regardless of file type. PDF transaction-shaped rows share `raw.tabular_transactions` with the five file formats above, tagged `source_type='pdf'` — include it explicitly when a query means "every row that went through the tabular pipeline." Every batch — regardless of source — registers an `import_id` in `app.import_log` and stamps it on every row it produced. That id is the unit of `moneybin import revert`.
+### Filter by source type
 
-`source_origin` is a finer-grained tag scoped beneath `source_type`: institution slug for OFX (`wells_fargo`, `chase`), Plaid item id for Plaid, format name for tabular (`tiller`, `chase_credit`), and the literal `'user'` for manual entries.
+To select tabular files, filter on all five file-format values. Tabular `source_type` is one of those five; there is no single "tabular" family tag in core.
+
+- **Every tabular file row, regardless of file type:** filter with `source_type IN ('csv','tsv','excel','parquet','feather')`.
+- **Every row that went through the tabular pipeline:** include `source_type='pdf'` explicitly. PDF transaction-shaped rows share `raw.tabular_transactions` with the five file formats.
+
+### Seed tables have no `source_type`
+
+`raw.pdf_seeds`, `raw.gsheet_seeds`, and the internal `raw.import_preview_snapshots` carry no `source_type` column. Filtering them by `source_type = '...'` fails with a binder error rather than returning zero rows. Branch on the table, not on a value.
+
+A seed row's provenance is its `alias` or `connection_id`, not a family tag. The seed path accepts shapes that have no source family.
+
+### `import_id` and `source_origin`
+
+Every batch, regardless of source, registers an `import_id` in `app.import_log` and stamps it on every row it produced. That id is the unit of `moneybin import revert`.
+
+`source_origin` is a finer-grained tag scoped beneath `source_type`:
+
+| Source | `source_origin` value |
+|---|---|
+| OFX | Institution slug (`wells_fargo`, `chase`) |
+| Plaid | Plaid item id |
+| Tabular | Format name (`tiller`, `mint`) |
+| Manual | The literal `'user'` |
 
 ## Sign conventions across sources
 
-The canonical rule in `core.fct_transactions` is **negative = expense, positive = income**. Each source arrives with its own convention; the transform that lands it in `core` enforces the canonical sign. Do not flip anywhere else.
+The canonical rule in `core.fct_transactions` is **negative = expense, positive = income**. Each source arrives with its own convention. The transform that lands it in `core` enforces the canonical sign. Do not flip anywhere else.
 
 | Source | Source-side convention | Where the canonical sign is enforced |
 |---|---|---|
-| `tiller`, `mint`, `maybe`, `chase_credit` | `negative_is_expense` (already canonical) | No flip; pass-through in `prep.stg_tabular__transactions` |
-| `ynab`, `citi_credit` | `split_debit_credit` (separate Outflow/Debit + Inflow/Credit columns) | Merged into one signed `amount` in tabular transforms (`src/moneybin/extractors/tabular/transforms.py`) |
+| `tiller`, `mint` | `negative_is_expense` (already canonical) | No flip; pass-through in `prep.stg_tabular__transactions` |
+| `ynab` | `split_debit_credit` (separate Outflow + Inflow columns) | Merged into one signed `amount` in tabular transforms (`src/moneybin/extractors/tabular/transforms.py`) |
 | OFX | `negative_is_expense` (OFX native) | No flip |
-| PDF | Derived per document — `negative_is_expense` (bank statements) or `negative_is_income` (credit-card charges post positive, payments negative) | Detected during recipe derivation; a `negative_is_income` recipe requires human ratification before it writes (see "PDF statements" below) — never applied silently |
+| PDF | Derived per document: `negative_is_expense` (bank statements) or `negative_is_income` (credit-card charges post positive, payments negative) | Detected during recipe derivation. A `negative_is_income` recipe requires human ratification before it writes, never applied silently; see [PDF sign convention](#pdf-sign-convention) |
 | Plaid | `positive_is_expense` (Plaid native) | Flipped in `prep.stg_plaid__transactions` |
 | Manual | `negative_is_expense` (enforced at write) | No flip |
 
+## Currency across sources
+
+Every source (tabular, OFX `<CURDEF>`, Plaid, manual) captures its own currency end-to-end rather than defaulting the unknown case to USD.
+
+- **Parsing.** The tabular `currency` column is parsed when present. Header aliases such as `currency` and `ccy` map it into `raw.tabular_transactions.currency`.
+- **Core.** The value is carried through to `core.fct_transactions.currency_code`. A row without one inherits `core.dim_accounts.currency_code`, which starts as the profile's home currency, if one is set, when the file names none.
+- **Reports** sub-total each currency separately rather than adding the raw numbers.
+- **Diagnostics.** `moneybin system doctor` reports a [MoneyBin profile](../guides/profiles.md) holding more than one currency.
+
+### Display conversion
+
+Conversion is a presentation step, not a change to the stored data. No converted amount is written anywhere; `raw.*` and `core.*` keep the currency the source stated.
+
+To convert, set `moneybin profile set home_currency <ISO 4217>`, or pass `--display-currency` per call. Five reports then return converted figures, because their rows each carry one date to price on:
+
+- the three net-worth reports
+- balance drift
+- large transactions
+
+Most other reports stay segmented per currency. Realized FX instead retains disposed amounts in their foreign currency. Alongside them it shows historical proceeds, basis, fees, and gain/loss in Home currency.
+
+`moneybin refresh` caches direct rates for the home currency and declared display targets. An undeclared target falls back to per-currency segmentation until its own rates are stored.
+
+### No conversion inside `core.*`
+
+`core.fct_balances_daily` drops a transaction denominated in anything but the balance's own currency rather than converting it. That movement resurfaces as `reconciliation_delta` drift instead.
+
 ## Account-type normalization
 
-`core.dim_accounts.account_type` normalizes every source's native spelling to one five-value vocabulary — `depository`, `credit`, `loan`, `investment`, `other` — through `seeds.account_type_map` (`src/moneybin/sqlmesh/models/seeds/account_type_map.csv`, 19 rows). Raw tables keep the source's own spelling (OFX `CHECKING`/`CREDITLINE`, Plaid `depository`/`credit`, the PDF importer's `credit`); the three `stg_*__accounts` staging views normalize through the shared map before `core` sees a value. An unrecognized spelling resolves to `NULL`, never a guessed type, so a later, stronger source can still supply the real value on merge. Finer detail survives in `account_subtype` (`checking`, `savings`, `money market`, `cd`, `cash management`, `line of credit`, `credit card`, `mortgage`, `student`, `brokerage`, …) — Plaid's own subtype wins over the registry's when both are present.
+`core.dim_accounts.account_type` normalizes every source's native spelling to one five-value vocabulary: `depository`, `credit`, `loan`, `investment`, `other`. The mapping is `seeds.account_type_map` (`src/moneybin/sqlmesh/models/seeds/account_type_map.csv`, 19 rows).
+
+- **Raw tables keep the source's own spelling.** Examples are OFX `CHECKING`/`CREDITLINE`, Plaid `depository`/`credit`, and the PDF importer's `credit`.
+- **Staging normalizes.** The three `stg_*__accounts` staging views apply the shared map before `core` sees a value.
+- **An unrecognized spelling resolves to `NULL`,** never a guessed type. A later, stronger source can still supply the real value on merge.
+
+Finer detail survives in `account_subtype`. Its values include `checking`, `savings`, `money market`, `cd`, `cash management`, `line of credit`, `credit card`, `mortgage`, `student`, and `brokerage`. Plaid's own subtype wins over the registry's when both are present.
 
 ## Tabular formats
 
-One pipeline, file-type-driven dispatch: CSV, TSV, Excel (`.xlsx`/`.xls`), Parquet, and Feather all land in `raw.tabular_transactions` via the smart importer. `.txt` and `.dat` are accepted as CSV.
+One pipeline with file-type-driven dispatch handles CSV, TSV, Excel (`.xlsx`/`.xls`), Parquet, and Feather. All land in `raw.tabular_transactions` via the smart importer. `.txt` and `.dat` are accepted as CSV.
 
 ### Format detection: order of operations
 
-The order below is what `ImportService._import_tabular_file` executes (`src/moneybin/services/import_service.py`). Each step short-circuits on success.
+An explicit `--format` wins, then a header match against a known format, then column mapping. Each step short-circuits on success.
 
-1. **Explicit `--format <name>` lookup.** If supplied, the name is resolved against the merged format set (built-ins + user-saved); an unknown name raises `ValueError`. Skips header detection entirely.
-2. **Stage 1 — file-format detection.** Extension + magic bytes determine file type (CSV / TSV / Excel / Parquet / Feather). Encoding is detected from BOM, then UTF-8 try, then `charset-normalizer` fallback. Delimiter for text formats is detected by per-line counting of `,`, `\t`, `|`, `;` and picking the highest mean / lowest variance (`src/moneybin/extractors/tabular/format_detector.py`).
-3. **Stage 3 — header-signature match.** Once the file is read, headers are matched against every format in `merge_formats(builtins, user_formats)`. User-saved formats override built-ins on name collision (`merge_formats` in `src/moneybin/extractors/tabular/formats.py`). **First-match wins** — iteration order is `dict` insertion order, which is built-ins first (sorted alphabetically by filename) followed by user-saved formats. Matching is case-insensitive subset (`matches_headers`): every header in the profile's signature must appear in the file's headers, extra columns are tolerated.
-4. **Column-mapper fallback.** No format matched — `map_columns()` (`src/moneybin/extractors/tabular/column_mapper.py`) attempts header-alias matching against a ~100-entry alias dictionary (`field_aliases.py`), then content-based discovery for any unmapped required field (date, amount, description) using sample-row analysis.
+1. **Explicit `--format <name>` lookup.** If supplied, the name is resolved against the merged format set (built-ins + user-saved). An unknown name raises `ValueError`. This step skips header detection entirely.
+2. **File-format detection** (`src/moneybin/extractors/tabular/format_detector.py`).
+    - **File type** comes from extension + magic bytes (CSV / TSV / Excel / Parquet / Feather).
+    - **Encoding** is detected from BOM, then UTF-8 try, then `charset-normalizer` fallback.
+    - **Delimiter** for text formats is detected by per-line counting of `,`, `\t`, `|`, `;`. The highest mean / lowest variance wins.
+3. **Header-signature match.** Once the file is read, headers are matched against every format in `merge_formats(builtins, user_formats)` (`src/moneybin/extractors/tabular/formats.py`).
+    - **First match wins.** Iteration order is `dict` insertion order: built-ins first (sorted alphabetically by filename), then user-saved formats.
+    - **User-saved formats override built-ins** on name collision (`merge_formats`).
+    - **Matching is case-insensitive subset** (`matches_headers`). Every header in the profile's signature must appear in the file's headers; extra columns are tolerated.
+4. **Column-mapper fallback.** When no format matched, `map_columns()` runs (`src/moneybin/extractors/tabular/column_mapper.py`).
+    - It first attempts header-alias matching against a ~100-entry alias dictionary (`field_aliases.py`).
+    - It then tries content-based discovery, using sample-row analysis, for any unmapped required field (date, amount, description).
 5. **Confidence assignment** (`_assign_confidence`):
-   - `high` — `transaction_date`, `amount` (or `debit_amount`+`credit_amount`), and `description` all matched via header alias, with a detected date format.
-   - `medium` — all three required fields mapped, but at least one came from content-based discovery, or date format is unresolved.
-   - `low` — any required field is missing. Raises `ValueError`; the import does not proceed.
-6. **Profile persistence.** When a detected mapping is accepted, it's saved as a user format in `app.tabular_formats` keyed by header signature, so subsequent files of the same shape skip to step 3 (first-match success).
+    - `high` — `transaction_date`, `amount` (or `debit_amount`+`credit_amount`), and `description` all matched via header alias, with a detected date format.
+    - `medium` — all three required fields mapped, but at least one came from content-based discovery, or date format is unresolved.
+    - `low` — any required field is missing. Raises `ValueError`; the import does not proceed.
+6. **Format persistence.** An accepted detected mapping is saved as a user format in `app.tabular_formats`, keyed by header signature. Subsequent files of the same shape skip to step 3 (first-match success).
 
-**`--yes` semantics — read before scripting.** `--yes` auto-accepts the top fuzzy match when an account label in the file is close to an existing account name. It does **NOT** auto-accept low-confidence first-time column mappings; a low-confidence mapping raises `ValueError` regardless. For unattended automation against an unknown export shape: run one interactive import first to save the format profile, then re-run with `--yes` against subsequent files.
+`ImportService._import_tabular_file` executes this order (`src/moneybin/services/import_service.py`).
 
-**Programmatic profile authoring is not exposed today.** New built-in profiles require a YAML file in `src/moneybin/data/tabular_formats/`; user formats are populated only via interactive smart-import acceptance and the `moneybin import formats list / show / delete` surface. There is no public API to register a format from outside the repo.
+### Unattended imports and `--yes`
+
+`--yes` means "do not ask". It accepts no column mapping or account match on your behalf. These still stop the import and wait for you:
+
+- a first-time column mapping
+- an account in the file that resembles one you already have
+- an inferred sign convention that would invert every amount
+
+To automate against an unknown export shape:
+
+1. Run one interactive import to save the format profile and settle the account.
+2. Re-run with `--yes` against subsequent files.
+
+### Adding a format profile
+
+A format profile describes one file layout: its headers, column mapping, date and number formats, and sign convention. Add one in either of two ways:
+
+- **Built-in format profiles** require a YAML file in `src/moneybin/data/tabular_formats/`.
+- **User formats** are populated only by interactive smart-import acceptance. Manage them with `moneybin import formats list / show / delete`.
+
+There is no public API to register a format from outside the repo.
 
 ### Locale and encoding
 
@@ -68,16 +155,20 @@ The order below is what `ImportService._import_tabular_file` executes (`src/mone
 |---|---|---|---|
 | Encoding | Auto: BOM (`utf-8-sig`, `utf-16-le`, `utf-16-be`) → UTF-8 try → `charset-normalizer` best guess → fall back to `utf-8` | `--encoding <name>` | Accepts any Python codec name (`utf-8`, `latin-1`, `cp1252`, `utf-16`, …). |
 | Delimiter | Auto: scan first 20 lines, pick highest mean / lowest variance from `,`, `\t`, `|`, `;` | `--delimiter <char>` | Forces the delimiter; `file_type` is re-mapped (`\t` → `tsv`, etc.). |
-| Date format | Per-profile `date_format` (strptime pattern); for smart-detected formats, inferred from sample values | `--date-format <strptime>` | Single explicit format for the whole file. |
-| Number format | Per-profile `number_format`; smart-detected from amount samples | `--number-format {us\|european\|swiss_french\|zero_decimal}` | `us` = `.` decimal, `,` thousands. `european` = `,` decimal, `.` thousands. `swiss_french` = `.` decimal, `'` thousands. `zero_decimal` = integer-only (no decimal separator). |
-| Sign convention | Per-profile or inferred | `--sign {negative_is_expense\|negative_is_income\|split_debit_credit}` | Overrides detection. |
+| Date format | Per-format `date_format` (strptime pattern); for smart-detected formats, inferred from sample values | `--date-format <strptime>` | Single explicit format for the whole file. |
+| Number format | Per-format `number_format`; smart-detected from amount samples | `--number-format {us\|european\|swiss_french\|zero_decimal}` | `us` = `.` decimal, `,` thousands. `european` = `,` decimal, `.` thousands. `swiss_french` = `.` decimal, `'` thousands. `zero_decimal` = integer-only (no decimal separator). |
+| Sign convention | Per-format or inferred | `--sign {negative_is_expense\|negative_is_income\|split_debit_credit}` | Overrides detection. |
 | Excel sheet | Largest sheet | `--sheet <name>` | Explicit sheet by name. |
 
-**Multi-currency files.** The `currency` column is parsed when present (e.g., the `maybe` profile reads it into `raw.tabular_transactions.currency`) and carried through to `core.fct_transactions.currency_code` — every source (tabular, OFX `<CURDEF>`, Plaid, manual) captures its own currency end-to-end rather than defaulting the unknown case to USD; a row without one inherits `core.dim_accounts.currency_code`. Reports sub-total each currency separately rather than adding the raw numbers, and `moneybin system doctor` reports a profile holding more than one. Conversion is a display step on top of that, not a change to the stored data: set `moneybin profile set home_currency <ISO 4217>`, or pass `--display-currency` per call, and the three reports whose rows each carry one amount and one date to price it on — net worth, balance drift, large transactions — return a single converted figure. Most other reports stay segmented per currency; realized FX instead retains disposed amounts in their foreign currency alongside historical proceeds, basis, fees, and gain/loss in Home currency. No converted amount is written anywhere; `raw.*` and `core.*` keep the currency the source stated.
+### Built-in format profiles
 
-Each named profile below ships in `src/moneybin/data/tabular_formats/<name>.yaml` and matches first-import autodetection without needing `--format`. Field-mapping legend: each profile lists `field_mapping` (source-column → canonical field). Anything appearing in `header_signature` but **not** in `field_mapping` is read off the row but not persisted — those are the "fields dropped" entries.
+Three named format profiles ship: `tiller`, `mint`, and `ynab`. Each is a file at `src/moneybin/data/tabular_formats/<name>.yaml` and matches first-import autodetection without needing `--format`.
 
-### `tiller`
+Each profile lists `field_mapping` (source-column → canonical field). Anything in `header_signature` but **not** in `field_mapping` is read off the row but not persisted. Those are the "fields dropped" entries.
+
+Every other layout, including Maybe / Sure, goes through the column-mapper fallback above.
+
+#### `tiller`
 
 - **Required columns:** `Date`, `Description`, `Category`, `Amount`, `Account`, `Account #`, `Institution`, `Transaction ID`.
 - **Fields preserved → `raw.tabular_transactions`:**
@@ -93,10 +184,12 @@ Each named profile below ships in `src/moneybin/data/tabular_formats/<name>.yaml
   | `Account #` | account number (masked) |
   | `Institution` | institution name |
   | `Transaction ID` | `source_transaction_id` |
+
+  `Full Description` is not a required column; it fills `memo` when present.
 - **Fields dropped:** none — every column in the signature is mapped.
 - **Notes:** Date `%m/%d/%Y`, US number format, sign `negative_is_expense`. Multi-account file (`multi_account: true`) — one file carries rows for every account on the sheet.
 
-### `mint`
+#### `mint`
 
 - **Required columns:** `Date`, `Description`, `Original Description`, `Amount`, `Transaction Type`, `Category`, `Account Name`, `Labels`, `Notes`.
 - **Fields preserved → `raw.tabular_transactions`:**
@@ -113,7 +206,7 @@ Each named profile below ships in `src/moneybin/data/tabular_formats/<name>.yaml
 - **Fields dropped:** `Labels`, `Notes` — Mint's user-applied labels and the Notes column are read but not persisted on this profile. To preserve them, post-import use `moneybin transactions tags add` / `transactions notes add`.
 - **Notes:** Date `%m/%d/%Y`, US number format, sign `negative_is_expense`. Multi-account. Format is preserved by every Mint-successor tool that offered a "bring your history" path.
 
-### `ynab`
+#### `ynab`
 
 - **Required columns:** `Account`, `Flag`, `Date`, `Payee`, `Category Group/Category`, `Category Group`, `Category`, `Memo`, `Outflow`, `Inflow`, `Cleared`.
 - **Fields preserved → `raw.tabular_transactions`:**
@@ -130,34 +223,20 @@ Each named profile below ships in `src/moneybin/data/tabular_formats/<name>.yaml
 - **Fields dropped:** `Flag`, `Category Group`, `Category` (the un-prefixed columns are dropped in favor of the combined `Category Group/Category` field).
 - **Notes:** Date `%m/%d/%Y`, sign `split_debit_credit`. YNAB envelope state — budgeted-but-unspent, Age of Money, scheduled transactions — does NOT survive; only posted-transaction history lands. Export path: Budget → Export budget data → unzip → `Register.csv`.
 
-### `maybe`
-
-- **Required columns:** `date`, `name`, `amount`, `currency`, `account`, `category`, `tags`, `note`.
-- **Field mapping:** `date` → `transaction_date`, `name` → `description`, `amount` → `amount`, `currency` → `currency`, `account` → account name, `category` → `category`, `note` → `memo`.
-- **Fields dropped:** `tags`. Post-import: `moneybin transactions tags add`.
-- **Notes:** Date `%Y-%m-%d`, sign `negative_is_expense`. Multi-account. Also covers Sure (inherited schema). `currency` carries through to `core.fct_transactions.currency_code` with no conversion — see "Multi-currency files" above.
-
-### `chase_credit`
-
-- **Required columns:** `Transaction Date`, `Post Date`, `Description`, `Category`, `Type`, `Amount`, `Memo`.
-- **Field mapping:** all seven columns map 1:1 to canonical fields (`Transaction Date` → `transaction_date`, `Post Date` → `post_date`, `Type` → `transaction_type`; remaining columns retain their lower-cased name).
-- **Fields dropped:** none.
-- **Notes:** Date `%m/%d/%Y`, sign `negative_is_expense`. Single-account file — `--new-account` required.
-
-### `citi_credit`
-
-- **Required columns:** `Status`, `Date`, `Description`, `Debit`, `Credit`, `Member Name`.
-- **Field mapping:** `Date` → `transaction_date`, `Description` → `description`, `Debit`+`Credit` → signed `amount`, `Status` → `status`, `Member Name` → `member_name`.
-- **Fields dropped:** none.
-- **Notes:** Date `%m/%d/%Y`, sign `split_debit_credit`. Single-account file.
-
 ### Per-file overrides
 
-Combinable with named profiles (override only the named flag) or with smart-detected files: `--new-account`, `--account`, `--format`, `--override field=column` (repeatable), `--sign`, `--number-format`, `--date-format`, `--sheet`, `--encoding`, `--delimiter`, `--no-row-limit`, `--no-size-limit`.
+These flags apply to tabular files; `--account` and `--sign` also work on PDF statements. On tabular files they combine with named format profiles (override only the named flag) or with smart-detected files:
+
+- **Account:** `--new-account`, `--account`
+- **Mapping:** `--format`, `--override field=column` (repeatable)
+- **Parsing:** `--sign`, `--number-format`, `--date-format`, `--sheet`, `--encoding`, `--delimiter`
+- **Limits:** `--no-row-limit`, `--no-size-limit`
+
+For example, `--override transaction_date=Date --override amount=Amount` maps two columns. For every flag, see the generated [`moneybin import` reference](cli/import.md).
 
 ## OFX / QFX / QBO
 
-One extractor, three formats — Open Financial Exchange and its Quicken (QFX) and QuickBooks (QBO) variants. The OFX extractor reads both SGML and XML payloads and tolerates single-line headers. Implementation: `src/moneybin/extractors/ofx/extractor.py`.
+One extractor covers three formats: Open Financial Exchange and its Quicken (QFX) and QuickBooks (QBO) variants. The OFX extractor reads both SGML and XML payloads and tolerates single-line headers. Implementation: `src/moneybin/extractors/ofx/extractor.py`.
 
 **Fields parsed from each `<STMTTRN>`:**
 
@@ -171,187 +250,276 @@ One extractor, three formats — Open Financial Exchange and its Quicken (QFX) a
 | `<MEMO>` | `memo` |
 | `<CHECKNUM>` | `check_number` |
 
-**Account-level fields parsed:** `account_id`, `routing_number`, `account_type` (raw OFX spelling — e.g. `CHECKING`, `SAVINGS`, `CREDITCARD`; normalized in `core.dim_accounts` per "Account-type normalization" above), `currency_code` (from `<CURDEF>`), and the institution fields `<FI><ORG>` / `<FI><FID>` (as `institution_org` / `institution_fid`). Landed in `raw.ofx_accounts`. **Balance fields:** statement `start_date` / `end_date`, `ledger_balance`, `available_balance`, `balance_date`, `currency_code` → `raw.ofx_balances`.
+**Account-level fields parsed**, landed in `raw.ofx_accounts`:
 
-**Institution resolution.** Two independent resolutions run off the same `<FI>` block (`src/moneybin/extractors/institution_resolution.py`). The **slug** (`source_origin`, an input to the transaction-id content hash) resolves through a chain: `<FI><ORG>` snake-cased → `<FI><FID>` lookup in `seeds.institutions` (5 rows: Chase, Citi, Bank of America, Wells Fargo, U.S. Bank) → filename regex (`wells_fargo`, `chase`, `bank_of_america`, `citi`, `us_bank`, `capital_one`, `discover`, `amex`) → `--institution` override → interactive prompt → `InstitutionResolutionError`. Because `<ORG>` wins whenever a bank publishes one, most banks' slugs never reach the registry step — Chase resolves to `b1`, not `chase`, since Chase's `<ORG>` is `B1`. Separately, `core.dim_accounts.institution_name` (the **display** name) joins `seeds.institutions` on `<FI><FID>` directly, independent of which step produced the slug — this is what turns Chase's opaque `<ORG>` code `B1` into "Chase" for display without touching `source_origin` or transaction-id identity.
+- `source_account_key`
+- `routing_number`
+- `account_type` — raw OFX spelling (e.g. `CHECKING`, `SAVINGS`, `CREDITCARD`), normalized in `core.dim_accounts` per [Account-type normalization](#account-type-normalization)
+- `currency_code` (from `<CURDEF>`)
+- `institution_org` / `institution_fid` (from the institution fields `<FI><ORG>` / `<FI><FID>`)
 
-**Description cleanup.** `<NAME>` and `<MEMO>` are HTML-entity-decoded at extraction; banks that double-escape are unwound via a bounded triple-pass `html.unescape` loop.
+**Balance fields**, landed in `raw.ofx_balances`: statement `start_date` / `end_date`, `ledger_balance`, `available_balance`, `balance_date`, `currency_code`.
+
+**Description cleanup.** `<NAME>` and `<MEMO>` are HTML-entity-decoded at extraction. Banks that double-escape are unwound via a bounded triple-pass `html.unescape` loop.
+
+### Institution resolution
+
+Each OFX file yields both an institution slug, used for identity, and a display name. The two resolve independently (`src/moneybin/extractors/institution_resolution.py`).
+
+**The slug** becomes `source_origin`, an input to the transaction-id content hash. It resolves through a chain:
+
+1. `<FI><ORG>`, snake-cased.
+2. `<FI><FID>` lookup in `seeds.institutions` (5 rows: Chase, Citi, Bank of America, Wells Fargo, U.S. Bank).
+3. Filename regex (`wells_fargo`, `chase`, `bank_of_america`, `citi`, `us_bank`, `capital_one`, `discover`, `amex`).
+4. `--institution` override, consulted only when steps 1–3 yield nothing.
+5. Interactive prompt.
+6. `InstitutionResolutionError`.
+
+`<ORG>` wins whenever a bank publishes one, so most banks' slugs never reach the registry step. Chase resolves to `b1`, not `chase`, since Chase's `<ORG>` is `B1`.
+
+**The display name** is `core.dim_accounts.institution_name`. It joins `seeds.institutions` on `<FI><FID>` directly, independent of which step produced the slug. This join turns Chase's opaque `<ORG>` code `B1` into "Chase" for display. It does not touch `source_origin` or transaction-id identity.
 
 ## PDF statements
 
-Generic PDF ingestion, not a per-institution parser — one extractor drives every PDF through a three-rung ladder, reusing the tabular pipeline once a document becomes rows. Implementation: `src/moneybin/extractors/pdf/`.
+PDF ingestion is generic, not a per-institution parser. One extractor drives every PDF through a three-rung ladder and reuses the tabular pipeline once a document becomes rows. Implementation: `src/moneybin/extractors/pdf/`.
 
-**Extraction ladder** (`routing.py`, `auto_derive.py`, `bridge.py`):
+### How a PDF is extracted
 
-1. **Deterministic replay.** A layout-fingerprint match against `app.pdf_formats` replays its saved recipe — no LLM involvement. `front_end` records which extractor produced the recipe. Every row written today reads `pdfplumber` — it is the only front end wired up; no camelot or vision path writes this field yet.
-2. **Deterministic auto-derive.** No fingerprint match — `derive_recipe` reconstructs the transaction table from pdfplumber's ruled tables, falling back to whitespace-column reconstruction from raw text lines when the statement draws no ruling lines. A confidence threshold gates whether the derived recipe saves and runs, or escalates.
-3. **Bridge escalation.** A transaction-shaped document (`transaction_table_underivable`) the deterministic rung can't crack is surfaced to the driving agent, which proposes a recipe; a `smart_import_parse` audit-log row records the hand-off every time. A scanned PDF with no text layer returns `import_pdf_no_text_layer` instead of attempting extraction — no vision/OCR backend runs today.
+MoneyBin tries a saved recipe first, then derives one itself, then asks the driving agent for one.
 
-**Routing — three outcomes**. Transactions are gated by a ±1¢ reconciliation check (statement balance math, row count) before they load:
+- **Recipe:** the extraction rules for one statement layout, such as where the transaction table starts, the pattern for each field, date format, and sign convention.
+- **Driving agent:** the AI client running the import.
 
-| Outcome | Where it lands | Notes |
+The three rungs:
+
+1. **Deterministic replay.** A layout-fingerprint match against `app.pdf_formats` replays its saved recipe, with no LLM involvement.
+2. **Deterministic auto-derive.** When no fingerprint matches, `derive_recipe` reconstructs the transaction table.
+    - It reads pdfplumber's ruled tables. When the statement draws no ruling lines, it falls back to whitespace-column reconstruction from raw text lines.
+    - A confidence threshold gates whether the derived recipe saves and runs, or escalates.
+3. **Bridge escalation.** The deterministic rung can fail on a transaction-shaped document (`transaction_table_underivable`). That document is surfaced to the driving agent, which proposes a recipe. A `smart_import_parse` audit-log row records the hand-off every time.
+
+The rungs live in `routing.py`, `auto_derive.py`, and `bridge.py`.
+
+`front_end` records which extractor produced the recipe. Every row written today reads `pdfplumber`, the only front end wired up. No camelot or vision path writes this field yet.
+
+**Scanned PDFs are declined.** A scanned or image-only PDF with no text layer returns `import_pdf_no_text_layer` instead of attempting extraction. No vision/OCR backend runs today.
+
+### Routing outcomes
+
+Transactions are gated by a ±1¢ reconciliation check (statement balance math, row count) before they load. Each document takes one of three outcomes:
+
+| Outcome | Condition | Where it lands |
 |---|---|---|
-| Transaction-shaped, reconciles | `raw.tabular_transactions`, `source_type='pdf'` | Same categorization / reports pipeline as every other tabular source. The account resolver uses an opaque document-content native key under an issuer-independent origin. An identifier proven complete is retained only as a validated-routing-scoped encrypted `full_number` ref and may auto-adopt. Issuer, last four, labelled name/product, and incoming-ledger overlap support candidate review; currency constrains that overlap, while balances remain reconciliation evidence. Partial or unscoped statements never become strong keys. Existing links made under the legacy issuer-plus-last-four derivation are shown alongside current candidates, not silently adopted. |
-| Not a statement (`no_transaction_table`, with no credit-card disclosures and no transaction header) and has at least one table | `raw.pdf_seeds` (JSON) + auto-generated `raw.pdf_<alias>` typed view | Catch-all. The alias is derived from the file stem (`extractors.pdf.fingerprint.file_alias`) — there is no `--alias` flag on `import files`; rename the file to change the view name. Does not participate in matching, categorization, or `reports.*`. Read the view with `moneybin db query` / `db shell`, `moneybin sql query`, or the `sql_query` MCP tool — nothing in it is masked, and the MCP tool refuses it until the person has remembered PDF consent for that AI app; see [`sql_query` rules](../guides/sql-access.md#sql_query-rules-mcp-tool-and-moneybin-sql-query-cli). |
-| A statement MoneyBin cannot read: any other routing reason | Nowhere. Zero rows, and one `failed` row in `app.import_log` | Fails with `import_pdf_needs_help`, or `needs_extraction` in the inbox. Never stored as tables. |
+| [Transactions](#transaction-shaped-documents) | Transaction-shaped, reconciles | `raw.tabular_transactions`, `source_type='pdf'` |
+| [Seed](#documents-that-are-not-statements) | Not a statement, and has at least one table | `raw.pdf_seeds` (JSON) + auto-generated `raw.pdf_<alias>` typed view |
+| [Failure](#statements-moneybin-cannot-read) | A statement MoneyBin cannot read | Nowhere. Zero rows, and one `failed` row in `app.import_log` |
 
-**Sign convention.** A bank statement usually uses `negative_is_expense`. On a card statement with `negative_is_income`, charges print positive and payments negative. Review the proposed inversion before approving it through [MCP](../guides/data-import.md#approving-import-signs-over-mcp) or the CLI. For a deterministic recipe, use `moneybin import files <file> --confirm`. For a recipe proposed by the driving agent, use `moneybin import confirm <file> --bridge-response <response>.json --confirm`. Only a person can override the proposal with `--sign` on the CLI.
+The opening and closing balances that check uses keep their printed sign:
 
-**Reversibility.** Every PDF import gets an `import_id` in `app.import_log`, identical to tabular and OFX — `moneybin import revert` undoes it. The two outcomes that load rows identify them differently. A transaction-shaped row hashes its **content** — statement period, date, raw amount or debit/credit, description, and account — and deliberately excludes page and row position, so re-running a recipe that reorders rows does not change transaction IDs; two genuinely identical rows survive because a collision appends an occurrence index. A seed row is position-aware instead, hashing `alias|<doc_key>|p<page>r<row_index>|content`, which preserves duplicate cells within a page. Either way, re-importing the same statement adds no transaction rows, though it does open a second batch in the import log: only the OFX channel is refused there.
+- A minus sign or parentheses means negative.
+- `CR` is negative under `negative_is_income` and positive otherwise; `DR` is the reverse.
+- A balance whose sign cannot be read is treated as missing, not as positive.
 
-**Out of scope today.** Brokerage positions/holdings PDFs route to seed — no core investments table reads `raw.pdf_seeds`. W-2, 1099, and other tax-form PDFs are not extracted; no tax-form parser exists. Scanned/image-only PDFs (no text layer) are declined outright.
+#### Transaction-shaped documents
+
+These rows use the same categorization / reports pipeline as every other tabular source. The statement's opening and closing balances land in `raw.pdf_balances`.
+
+A complete account number with a validated routing number can match an account automatically. Weaker evidence is shown for review. [Account matching](account-matching.md#full-account-numbers) explains the mechanism.
+
+The account resolver uses an opaque document-content native key under an issuer-independent origin. It treats three kinds of evidence differently:
+
+- **A complete identifier.** An identifier proven complete is retained only as a validated-routing-scoped encrypted `full_number` ref. It may auto-adopt. Partial or unscoped statements never become strong keys.
+- **Supporting evidence.** Issuer, last four, labelled name/product, and incoming-ledger overlap support candidate review. Currency constrains that overlap, while balances remain reconciliation evidence.
+- **Legacy links.** Existing links made under the legacy issuer-plus-last-four derivation are shown alongside current candidates, not silently adopted.
+
+#### Documents that are not statements
+
+A PDF that is not a statement lands in `raw.pdf_seeds` with a typed view, and adds no transactions. This outcome is the catch-all. It applies on `no_transaction_table`, with no credit-card disclosures, no transaction header, and at least one table.
+
+- **View name.** The alias is derived from the file stem (`extractors.pdf.fingerprint.file_alias`). There is no `--alias` flag on `import files`; rename the file to change the view name.
+- **Scope.** The data does not participate in matching, categorization, or `reports.*`.
+- **Reading it.** Use `moneybin db query` / `db shell`, `moneybin sql query`, or the `sql_query` MCP tool.
+- **Privacy.** Nothing in the view is masked. The MCP tool refuses it until the person has remembered PDF consent for that AI app. See [`sql_query` rules](../guides/sql-access.md#sql_query-rules-mcp-tool-and-moneybin-sql-query-cli).
+
+Out of scope today:
+
+- **Brokerage positions/holdings PDFs** route to seed. No core investments table reads `raw.pdf_seeds`.
+- **Tax forms** are not extracted: no W-2, 1040, 1099-INT/DIV/B, K-1, or state-form parser exists. A text-layer tax PDF lands in `raw.pdf_seeds` rather than a tax-shaped table.
+
+#### Statements MoneyBin cannot read
+
+A statement that reaches any other routing reason fails with `import_pdf_needs_help`, or `needs_extraction` in the inbox. It is never stored as tables.
+
+Other PDF failures carry their own codes, listed under [Failure modes](#failure-modes):
+
+- `import_pdf_no_text_layer`: a scanned or image-only PDF.
+- `import_pdf_no_tables`: not a statement, and no table to store.
+- `ai_assistance_required`: an agent-driven import of a layout AI help could read.
+
+### PDF sign convention
+
+A bank statement usually uses `negative_is_expense`. On a card statement with `negative_is_income`, charges print positive and payments negative.
+
+Review the proposed inversion before approving it through [MCP](../guides/data-import.md#approving-import-signs-over-mcp) or the CLI. The CLI command depends on who proposed the recipe:
+
+- **Deterministic recipe:** `moneybin import files <file> --confirm`.
+- **Recipe proposed by the driving agent:** `moneybin import confirm <file> --bridge-response <response>.json --confirm`. The JSON file holds the agent's `{recipe, rows}` response; see [`import confirm`](cli/import.md#moneybin-import-confirm).
+
+Only a person can override the proposal with `--sign` on the CLI.
+
+A PDF sign question can also be answered with `moneybin import confirm <file> --accept --sign <convention>`. Once the layout is saved, MoneyBin [retries the other inbox files waiting on it](../guides/data-import.md#import-the-other-statements-waiting-on-a-pdf-layout).
+
+### Reverting and re-importing a PDF
+
+Every PDF import gets an `import_id` in `app.import_log`, identical to tabular and OFX. `moneybin import revert` undoes it.
+
+Re-importing the same bytes loads nothing and opens no batch, as for tabular and OFX files. With `--force`, a repeat from the same path opens a second batch and adds no transaction rows.
+
+The two outcomes that load rows identify them differently:
+
+- **A transaction-shaped row hashes its content:** statement period, date, raw amount or debit/credit, description, and account.
+    - The hash deliberately excludes page and row position, so re-running a recipe that reorders rows does not change transaction IDs.
+    - Two genuinely identical rows survive because a collision appends an occurrence index.
+- **A seed row is position-aware.** It hashes `alias|<doc_key>|p<page>r<row_index>|content`, which preserves duplicate cells within a page.
 
 ## Plaid sync
 
-Live banking sync brokered through `moneybin-sync`. Implementation: `src/moneybin/extractors/plaid/extractor.py`, `src/moneybin/services/sync_service.py`, `src/moneybin/connectors/sync_client.py`. The client never talks to Plaid directly — it talks to the moneybin-sync API, which holds the Plaid integration as an implementation detail.
+Link an institution before the first pull: see [Live banking sync](../guides/data-import.md#live-banking-sync-plaid).
 
-**What's pulled per sync:**
+Live banking sync is brokered through `moneybin-sync`. The client never talks to Plaid directly. It talks to the moneybin-sync API, which holds the Plaid integration as an implementation detail.
 
-- **Accounts** (`raw.plaid_accounts`): `account_id`, `persistent_account_id`, `account_type`, `account_subtype`, `institution_name`, `name`, `official_name`, `mask` (last-4). `persistent_account_id` is the id that survives a relink where `account_id` does not; Plaid populates it only for depository accounts at institutions using tokenized account numbers (Chase, PNC, US Bank), so it is NULL elsewhere — and on every row synced before MoneyBin captured it.
-- **Transactions** (`raw.plaid_transactions`): `transaction_id`, `account_id`, `transaction_date`, `amount`, `description`, `merchant_name`, `category`, `pending`, `iso_currency_code`. Transactions carry the ISO field only — `unofficial_currency_code` is captured for balances, securities, investment transactions, and holdings, but not here.
-- **Balances** (`raw.plaid_balances`): `account_id`, `balance_date`, `current_balance`, `available_balance`, `balance_limit`, `margin_loan_amount`, `iso_currency_code` / `unofficial_currency_code`, `last_updated_datetime`. `balance_limit` is the wire's `limit` — a SQL reserved word — and holds the institution-reported credit or overdraft limit, distinct from the user-asserted `app.account_settings.credit_limit`. `margin_loan_amount` is populated on investment accounts only, and `core.fct_balances` subtracts it because Plaid reports `current_balance` as the gross value of assets.
-- **Removed transactions:** Plaid's incremental sync emits a separate `removed_transactions` list; corresponding rows are deleted from `raw.plaid_transactions` and surfaced as `transactions_removed` in the `PullResult`.
+Implementation: `src/moneybin/extractors/plaid/extractor.py`, `src/moneybin/services/sync_service.py`, `src/moneybin/connectors/sync_client.py`.
 
-**Sign convention.** `raw.plaid_transactions.amount` preserves Plaid's native convention (positive = expense). The sign flip happens exactly once, in `prep.stg_plaid__transactions`, so downstream `core.*` rows match the canonical MoneyBin convention (negative = expense).
+### What each sync pulls
 
-**Account-type coverage today:**
+#### Accounts
+
+`raw.plaid_accounts` holds `source_account_key`, `persistent_account_id`, `account_type`, `account_subtype`, `institution_name`, `name`, `official_name`, and `mask` (last-4).
+
+`persistent_account_id` is the id that survives a relink where Plaid's `account_id` does not. Plaid populates it only for depository accounts at institutions using tokenized account numbers (Chase, PNC, US Bank). It is NULL elsewhere, and on every row synced before MoneyBin captured it.
+
+#### Transactions
+
+`raw.plaid_transactions` holds `transaction_id`, `source_account_key`, `transaction_date`, `amount`, `description`, `merchant_name`, `category`, `pending`, and `iso_currency_code`.
+
+- **Currency.** Transactions carry the ISO field only. `unofficial_currency_code` is captured for balances, securities, investment transactions, and holdings, but not here.
+- **Sign.** `raw.plaid_transactions.amount` preserves Plaid's native convention (positive = expense). The flip happens exactly once, in `prep.stg_plaid__transactions`, so downstream `core.*` rows match the canonical MoneyBin convention (negative = expense).
+- **Removals.** Plaid's incremental sync emits a separate `removed_transactions` list. Corresponding rows are deleted from `raw.plaid_transactions` and surfaced as `transactions_removed` in the `PullResult`.
+
+#### Balances
+
+`raw.plaid_balances` holds `source_account_key`, `balance_date`, `current_balance`, `available_balance`, `balance_limit`, `margin_loan_amount`, `iso_currency_code` / `unofficial_currency_code`, and `last_updated_datetime`.
+
+- **`balance_limit`** is the wire's `limit`, a SQL reserved word. It holds the institution-reported credit or overdraft limit, distinct from the user-asserted `app.account_settings.credit_limit`.
+- **`margin_loan_amount`** is populated on investment accounts only. `core.fct_balances` subtracts it because Plaid reports `current_balance` as the gross value of assets.
+
+### Account-type coverage
 
 | Plaid account type | Status in core pipeline |
 |---|---|
 | Cash (`depository`: checking, savings) | First-class — flows into `core.fct_transactions` and `core.dim_accounts` |
 | Credit cards (`credit`) | First-class |
-| Investments (`investment`, `brokerage`) | First-class — see "Investments" below |
+| Investments (`investment`, `brokerage`) | First-class — see [Investments](#investments) |
 | Loans / mortgages (`loan`) | Rows land if exposed; no first-class treatment |
 | HSA (`depository.hsa`) | Rows land if exposed; no first-class treatment |
 
-**Incremental sync.** Plaid uses cursor-based incremental sync — each `sync pull` resumes from the last cursor stored server-side. `--force` resets the cursor and re-fetches full history; cross-source dedup collapses the overlap downstream. Transactions only: balances are point-in-time snapshots with no cursor, so a pull writes the current `balance_date` and never revises an earlier one.
+### Incremental sync
+
+Plaid uses cursor-based incremental sync. Each `sync pull` resumes from the last cursor stored server-side. `--force` resets the cursor and re-fetches full history; cross-source dedup collapses the overlap downstream.
+
+The cursor covers transactions only. Balances are point-in-time snapshots with no cursor, so a pull writes the current `balance_date` and never revises an earlier one.
 
 ### Investments
 
-A Plaid investment/brokerage account pulls five entities beyond the depository/credit set above, all captured through the same `sync pull`:
+A Plaid investment/brokerage account pulls six entities beyond the depository/credit set above, all captured through the same `sync pull`. Each one has a raw table:
 
-- **Securities** (`raw.plaid_securities`): `security_id`, `ticker_symbol`, `market_identifier_code`, `security_name`, `security_type`, `close_price`, `close_price_as_of`, `iso_currency_code` / `unofficial_currency_code`. Upserted in place, keyed `(security_id, source_origin)` — one row per security **per connected institution**, each overwritten on that connection's next pull. A security you hold at two connected brokerages is two raw rows; `SecurityResolver` merges them when resolving `core.dim_securities`, so count securities there, not here.
-- **Security prices** (`raw.security_prices`, append-only): the security-level close captured alongside every securities upsert, keyed `(source_type, source_origin, provider_security_key, price_date, quote_currency)` — the currency is part of the key, so the same security and date can carry one close per quote currency. `core.fct_security_prices` resolves one close per security/date/currency; `core.dim_holdings` uses it to price a position (`market_value`, `unrealized_gain`, and `valuation_status` — `valued` / `carried_forward` / `unpriced` / `withheld`, null rather than zero when a price can't be trusted).
-- **Investment transactions** (`raw.plaid_investment_transactions`): `investment_transaction_id`, `account_id`, `security_id`, `transaction_date`, `quantity`, `amount`, `price`, `fees`, `iso_currency_code` / `unofficial_currency_code`, plus Plaid's own `investment_transaction_type` / `investment_transaction_subtype`. `prep.stg_plaid__investment_transactions` maps Plaid's ~6 types × ~48 subtypes onto MoneyBin's closed 14-value ledger vocabulary (`buy`, `sell`, `dividend`, `fee`, `split`, `transfer_in`, …) and flips the amount sign (Plaid: positive = cash out) — the only place that flip happens. A row the taxonomy can't map lands with `ledger_include=FALSE` and a `review_reason` instead of guessing.
-- **Holdings** (`raw.plaid_investment_holdings`): `account_id`, `security_id`, `holdings_date`, `institution_price`, `institution_price_as_of`, `institution_value`, `cost_basis`, `quantity`, `iso_currency_code` / `unofficial_currency_code`, `vested_quantity`, `vested_value`. Keyed `(account_id, security_id, source_origin, source_file)` — one row per position per connection **per snapshot**, where `source_file` (`sync_{job_id}`) is the snapshot identity. Every pull retains its own full snapshot rather than overwriting the previous one, so aggregating this table across pulls double-counts positions. Read `core.dim_holdings` for current holdings, or restrict to the newest `source_file` per `source_origin`.
-- **Holding lots** (`raw.plaid_investment_holding_lots`): per-lot detail inside a holding (`institution_lot_id`, `original_purchase_datetime`, `quantity`, `purchase_price`, `cost_basis`, `current_value`, `position_type`) when the institution reports lot-level tax data. Keyed `(account_id, security_id, source_origin, lot_index, source_file)` — snapshot-retained on the same terms as holdings above, so the same newest-snapshot restriction applies.
-- **Holdings snapshots** (`raw.plaid_investment_holdings_snapshots`): one row per (item, holdings pull) — the receipt that the pull happened and what it returned (`holdings_date`, `holdings_count`), independent of whether any holdings rows were written. `core.dim_holdings` reads the newest snapshot to decide "as of when," not the presence of holdings rows — a fully liquidated brokerage account writes zero holdings but still writes its snapshot, so the newest-snapshot join (not a row scan) is what correctly shows an emptied account holding nothing.
+| Entity | Raw table |
+|---|---|
+| [Securities](#securities) | `raw.plaid_securities` |
+| [Security prices](#security-prices) | `raw.security_prices` |
+| [Investment transactions](#investment-transactions) | `raw.plaid_investment_transactions` |
+| [Holdings](#holdings) | `raw.plaid_investment_holdings` |
+| [Holding lots](#holding-lots) | `raw.plaid_investment_holding_lots` |
+| [Holdings snapshots](#holdings-snapshots) | `raw.plaid_investment_holdings_snapshots` |
 
-Landing tables: `core.dim_securities`, `core.fct_investment_transactions`, `core.fct_investment_lots`, `core.fct_realized_gains`, `core.dim_holdings`. Securities resolve to canonical identity through `app.security_links` (same accept/decide pattern as account linking); an unresolved security's rows carry `NULL` `security_id` rather than the raw provider id, so an unbound security can't silently masquerade as canonical.
+Landing tables: `core.dim_securities`, `core.fct_investment_transactions`, `core.fct_investment_lots`, `core.fct_realized_gains`, `core.dim_holdings`. Cost basis is implemented with four methods: FIFO, HIFO, specific-identification, and average-cost.
 
-## JSON output (`--output json`)
+Securities resolve to canonical identity through `app.security_links`, with the same accept/decide pattern as account linking. An unresolved security's rows carry `NULL` `security_id` rather than the raw provider id. An unbound security can't silently masquerade as canonical.
 
-Every read-only and write-shaped CLI command supports `--output json` and emits the cross-transport response envelope (`src/moneybin/protocol/envelope.py`):
+#### Securities
 
-```json
-{
-  "status": "ok",
-  "summary": {
-    "total_count": 1,
-    "returned_count": 1,
-    "has_more": false,
-    "sensitivity": "low",
-    "display_currency": "USD"
-  },
-  "data": { ... },
-  "actions": []
-}
-```
+`raw.plaid_securities` holds `security_id`, `ticker_symbol`, `market_identifier_code`, `security_name`, `security_type`, `close_price`, `close_price_as_of`, and `iso_currency_code` / `unofficial_currency_code`.
 
-`status` flips to `"error"` and an `error` block is added on classified failure. `summary.degraded` + `summary.degraded_reason` appear when the response is less than what was asked for — two cases: a `system status` section could not be read, or a report's stored column classification is stale. `degraded_reason` names which one. `summary.display_currency` is always emitted and is `null` when the rows span more than one currency or none is known — read each row's `currency_code` in that case.
+Rows are upserted in place, keyed `(security_id, source_origin)`. There is one row per security **per connected institution**, each overwritten on that connection's next pull.
 
-**`moneybin import files --output json` `data` shape** (`src/moneybin/cli/commands/import_cmd.py`):
+Count securities in `core.dim_securities`, not here. A security you hold at two connected brokerages is two raw rows; `SecurityResolver` merges them when resolving `core.dim_securities`.
 
-```json
-{
-  "imported_count": 142,
-  "failed_count": 0,
-  "total_count": 142,
-  "transforms_applied": true,
-  "transforms_duration_seconds": 3.7,
-  "files": [
-    {
-      "path": "/abs/path/statement.ofx",
-      "status": "imported",
-      "source_type": "ofx",
-      "rows_loaded": 142,
-      "import_id": "8f3a...",
-      "error": null
-    }
-  ]
-}
-```
+#### Security prices
 
-On extractor failure (single-file path), the same envelope shape is emitted with `failed_count: 1` and `files[0].error` set to the exception class name (e.g. `"ValueError"`, `"PermissionError"`).
+`raw.security_prices` holds the security-level close captured alongside every securities upsert. It is append-only.
 
-**`moneybin sync pull --output json` `data` shape** — the `SyncPullPayload` the `sync_pull` MCP tool also returns (`src/moneybin/privacy/payloads/sync.py`), projected from the internal `PullResult` model:
+Its key is `(source_type, source_origin, provider_security_key, price_date, quote_currency)`. The currency is part of the key, so the same security and date can carry one close per quote currency.
 
-```json
-{
-  "job_id": "...",
-  "transactions_loaded": 87,
-  "accounts_loaded": 4,
-  "balances_loaded": 4,
-  "transactions_removed": 1,
-  "securities_loaded": 12,
-  "investment_transactions_loaded": 9,
-  "holdings_loaded": 12,
-  "holding_lots_loaded": 0,
-  "security_prices_loaded": 12,
-  "institutions": [
-    {
-      "provider_item_id": "...",
-      "institution_name": "Chase",
-      "status": "completed",
-      "transaction_count": 87,
-      "error": null,
-      "error_code": null
-    }
-  ],
-  "transforms_applied": true,
-  "transforms_duration_seconds": 2.1,
-  "transforms_error": null
-}
-```
+`core.fct_security_prices` resolves one close per security/date/currency. `core.dim_holdings` uses it to price a position through three columns:
 
-The investments fields default to `0` for a non-investment account. `accounts_loaded`, `balances_loaded`, `securities_loaded`, and `investment_transactions_loaded` count rows that are new or whose content changed; `holdings_loaded` and `holding_lots_loaded` count positions and lots added, removed, or revalued since that institution's previous snapshot. Pulling again with nothing new upstream reports `0` for each. A pull on a later day can still count changes when nothing was bought or sold: each day adds a new balance date per account, and market prices revalue positions. `PullResult` also carries `opening_bootstrap_rows`, `investment_source_overlap_accounts` (accounts with both manual and Plaid investment rows — lots and gains double-count until one source is chosen per account), and `security_resolution` / `security_resolution_error` (the `app.security_links` resolution sweep run after load), omitted above for brevity.
+- `market_value`
+- `unrealized_gain`
+- `valuation_status` — `valued` / `carried_forward` / `unpriced` / `withheld`
 
-Every `sync` command that emits JSON goes through the same `render_or_json` path as `import files`, so the shape above is the `data` block of the envelope, not a bare payload.
+Values are null rather than zero when a price can't be trusted.
 
-## Idempotency across sources
+#### Investment transactions
 
-Re-importing the same content produces no duplicates because every raw table dedupes on a stable per-row key. Re-importing a corrected file (different content) produces new rows under a new `import_id`.
+`raw.plaid_investment_transactions` holds:
 
-| Source | Dedup key on raw table | Mechanism | Notes |
-|---|---|---|---|
-| Tabular | `(transaction_id, account_id, source_file)` | When the source carries a transaction ID column (e.g., Tiller's `Transaction ID`), `transaction_id` is `<account_id>:<source_id>`. Otherwise, content hash: `<source_type>_<sha256-of "date\|amount\|description\|account_id">[:16]` (`src/moneybin/extractors/tabular/transforms.py`). Loader uses `on_conflict="upsert"`. | Primary key includes `source_file`, so re-importing the same content under a different filename produces a second raw row. Cross-source dedup in `core` collapses these. |
-| OFX | `(source_transaction_id, account_id, source_file)` | Source-provided `<FITID>`. Loader uses `on_conflict="upsert"`. | Same `source_file` caveat as tabular. |
-| PDF (transactions) | Same as Tabular — `(transaction_id, account_id, source_file)` | Content hash, `pdf_` prefix (`services/import_service.py::_import_pdf_transactions`), same occurrence-suffix rule as tabular. | Lands in `raw.tabular_transactions` alongside every other tabular source. |
-| PDF (seeds) | `(alias, row_hash)` | Position-aware content hash: `pdf_<sha256-of "alias\|<doc_key>\|p<page>r<row_idx>\|json(row)">[:16]` (`extractors/pdf/seed_store.py`). Loader uses `INSERT OR IGNORE`. | Re-imports keep the first import's `import_id`. The page+row-index component is load-bearing — two genuinely identical rows (same-day, same-amount charges) at different physical positions both survive; a pure content hash would collapse them to one. `<doc_key>` is `_document_key(doc)`, a hash of the document's extracted content: an alias is only a filename stem, so it keeps a row identical in both content and position across two statements sharing one alias from colliding. |
-| Plaid | `transaction_id` | Source-provided. Loader upserts in place; Plaid's `removed_transactions` list triggers deletes. | Cursor-driven — incremental by default; `--force` resets and re-fetches. |
-| Manual | `source_transaction_id` (`manual_<uuid4>[:12]`) | New ID per `transactions create` call. | A second create call with identical fields creates a new row — there is no content-hash collapse for manual entries. |
+- `investment_transaction_id`, `source_account_key`, `security_id`, `transaction_date`
+- `quantity`, `amount`, `price`, `fees`, `iso_currency_code` / `unofficial_currency_code`
+- Plaid's own `investment_transaction_type` / `investment_transaction_subtype`
 
-There is no file-content SHA-256 short-circuit before extraction — re-running an unchanged file re-parses and upserts; row counts in `app.import_log` reflect the upsert, not new inserts.
+`prep.stg_plaid__investment_transactions` does two things:
 
-## Failure modes
+- **Maps the taxonomy.** Plaid's ~6 types × ~48 subtypes map onto MoneyBin's closed 14-value ledger vocabulary (`buy`, `sell`, `dividend`, `fee`, `split`, `transfer_in`, …).
+- **Flips the amount sign** (Plaid: positive = cash out). This is the only place that flip happens.
 
-Per-source error surfaces. CLI exits 1 with the exception class name visible in `--output json` at `data.files[].error`.
+A row the taxonomy can't map lands with `ledger_include=FALSE` and a `review_reason` instead of guessing.
 
-| Source | Exception | Trigger |
-|---|---|---|
-| Tabular | `ValueError` | Smart-import confidence `low` (date / amount / description not all mapped); unknown `--format` name; zero data rows; single-account profile with no `--new-account` / `--account`; unsupported extension; size-limit trip (use `--no-size-limit`). |
-| OFX | `ValueError` | Malformed OFX payload or read error (wraps the underlying parser exception). |
-| OFX | `InstitutionResolutionError` | Institution chain exhausted with no match and no `--institution` override (non-interactive only). |
-| PDF | `UserError` (code `import_pdf_no_text_layer`) | Scanned / image-only PDF with no selectable text layer; no vision backend to fall back to. |
-| PDF | `UserError` (code `import_pdf_needs_help`) | A statement MoneyBin could not read. Nothing is imported. An agent-driven import of a layout AI help could read returns `ai_assistance_required` instead. |
-| PDF | `UserError` (code `import_pdf_no_tables`) | Not a statement, and no table in the text layer to store. |
-| PDF | `typer.BadParameter` (exit 2, `moneybin import confirm`) | `--bridge-response` combined with `--accept`/`--mapping`; or supplied without `--confirm`, since its recipe may invert every amount in the statement. |
-| Plaid | `httpx`-shaped errors via `sync_client` | Auth / network / rate-limit failures from moneybin-sync. |
-| All | `DatabaseKeyError`, `DatabaseLockError`, `DatabaseNotInitializedError` | Database lifecycle; surfaced with `db unlock` guidance. |
+#### Holdings
+
+`raw.plaid_investment_holdings` holds:
+
+- `source_account_key`, `security_id`, `holdings_date`
+- `institution_price`, `institution_price_as_of`, `institution_value`
+- `cost_basis`, `quantity`, `iso_currency_code` / `unofficial_currency_code`
+- `vested_quantity`, `vested_value`
+
+Aggregating this table across pulls double-counts positions, because every pull retains its own full snapshot rather than overwriting the previous one. Read `core.dim_holdings` for current holdings, or restrict to the newest `source_file` per `source_origin`.
+
+The key is `(source_account_key, security_id, source_origin, source_file)`: one row per position per connection **per snapshot**. `source_file` (`sync_{job_id}`) is the snapshot identity.
+
+#### Holding lots
+
+`raw.plaid_investment_holding_lots` holds per-lot detail inside a holding when the institution reports lot-level tax data. Its fields are `institution_lot_id`, `original_purchase_datetime`, `quantity`, `purchase_price`, `cost_basis`, `current_value`, and `position_type`.
+
+The key is `(source_account_key, security_id, source_origin, lot_index, source_file)`. Lots are snapshot-retained on the same terms as holdings, so the same newest-snapshot restriction applies.
+
+#### Holdings snapshots
+
+`raw.plaid_investment_holdings_snapshots` holds one row per (item, holdings pull). The row is the receipt that the pull happened and what it returned (`holdings_date`, `holdings_count`). It is written whether or not any holdings rows were.
+
+`core.dim_holdings` reads the newest snapshot, not the presence of holdings rows, to decide "as of when." A fully liquidated brokerage account writes zero holdings but still writes its snapshot. The newest-snapshot join (not a row scan) is what correctly shows an emptied account holding nothing.
+
+## Google Sheets and SimpleFIN
+
+Both connections are documented in their guides, not on this page:
+
+- **Google Sheets** re-pulls connected sheets on every full `moneybin refresh`, except connections that need your action, such as an expired sign-in. Setup, adapters, and landing tables: [Connect a Google Sheet](../guides/connect-gsheet.md).
+- **SimpleFIN** syncs through `moneybin-sync` with your own SimpleFIN Bridge subscription. Setup, account review, and what Early Access still requires: [SimpleFIN sync](../guides/data-import.md#simplefin-sync).
 
 ## Manual entry
 
-`moneybin transactions create` for cash, gifts, reimbursements, anything that doesn't come from a file or sync. Backed by `src/moneybin/services/transaction_service.py` and lands in `raw.manual_transactions` (`src/moneybin/sql/schema/raw_manual_transactions.sql`).
+Use `moneybin transactions create` for cash, gifts, reimbursements, and anything else that doesn't come from a file or sync. Each call creates one row. For bulk entry, build a CSV and run it through `moneybin import files` instead.
+
+The command is backed by `src/moneybin/services/transaction_service.py` and lands in `raw.manual_transactions` (`src/moneybin/sql/schema/raw_manual_transactions.sql`).
 
 **Accepted fields:**
 
@@ -384,9 +552,9 @@ category, subcategory = NULL  -- categories always live in app.transaction_categ
 created_by            = 'cli' | 'mcp'
 ```
 
-`created_by` is hardcoded per surface: `'cli'` for `moneybin transactions create`, `'mcp'` for the `transactions_create` MCP tool. No other values are written today; the column is `VARCHAR NOT NULL` to leave room for multi-user identity later.
+`created_by` is hardcoded per surface: `'cli'` for `moneybin transactions create`, `'mcp'` for the `transactions_create` MCP tool. No other values are written today. The column is `VARCHAR NOT NULL` to leave room for multi-user identity later.
 
-In `core.fct_transactions` the row appears with `source_type = 'manual'` and is treated identically to any imported row — same dedup, same matching pipeline, same MCP / CLI access. One CLI call = one batch = one `app.import_log` row. Bulk manual entry: build a CSV and run it through `moneybin import files` instead.
+In `core.fct_transactions` the row appears with `source_type = 'manual'`. It is treated identically to any imported row: same dedup, same matching pipeline, same MCP / CLI access. One CLI call = one batch = one `app.import_log` row.
 
 ## Inbox: watched folder
 
@@ -399,23 +567,204 @@ Drop files into the per-profile inbox; `moneybin import inbox` drains them in on
 ├── inbox/             # drop files here
 ├── processed/YYYY-MM/ # successes move here, dated by drain month
 ├── failed/YYYY-MM/    # failures move here with a .error.yml sidecar
+├── pending/           # files waiting on an answer, with a .pending.yml sidecar
 └── .inbox.lock        # advisory flock — prevents concurrent drains per profile
 ```
 
-`moneybin import inbox` (no subcommand) drains pending files via the default callback. `moneybin import inbox list` is a dry-run preview of pending files. `moneybin import inbox path` prints the active inbox directory.
+**Commands:**
 
-**Failure sidecars.** Each failed file lands in `failed/YYYY-MM/` alongside a `<filename>.error.yml` describing what went wrong; exception text is length-capped to keep unbounded library messages from leaking sensitive content. The drain exits 0 even if individual files moved to `failed/` — parse the `--output json` envelope (same shape as `import files`) or check the `failed/` directory directly to detect per-file failures. `.inbox.lock` is an advisory `flock`; a crashed drain releases it on process exit. There is no built-in `--watch` mode; cron, `launchd`, or `systemd` is the supported scheduling pattern.
+- `moneybin import inbox` (no subcommand) drains pending files via the default callback.
+- `moneybin import inbox list` is a dry-run preview of pending files.
+- `moneybin import inbox path` prints the active inbox directory.
+
+A file that needs an answer waits in `pending/`. `moneybin import confirm` moves any file type to `processed/` once it imports. `import files` does that only for a PDF imported on its own.
+
+There is no built-in `--watch` mode; cron, `launchd`, or `systemd` is the supported scheduling pattern.
+
+### Drain failures
+
+The drain exits 1 in any of these cases:
+
+- a file failed
+- a file awaits confirmation
+- the closing refresh failed
+- another drain holds the lock
+
+To see which files failed, parse `data.failed` in the `--output json` envelope or check the `failed/` directory.
+
+Each failed file lands in `failed/YYYY-MM/` alongside a `<filename>.error.yml` describing what went wrong. Exception text is length-capped to keep unbounded library messages from leaking sensitive content.
+
+`.inbox.lock` is an advisory `flock`; a crashed drain releases it on process exit.
+
+## JSON output (`--output json`)
+
+Every read-only and write-shaped CLI command supports `--output json` and emits the cross-transport response envelope (`src/moneybin/protocol/envelope.py`):
+
+```json
+{
+  "status": "ok",
+  "summary": {
+    "total_count": 1,
+    "returned_count": 1,
+    "has_more": false,
+    "sensitivity": "low",
+    "display_currency": "USD"
+  },
+  "data": { ... },
+  "actions": []
+}
+```
+
+- **`status`** flips to `"error"` and an `error` block is added on classified failure.
+- **`summary.degraded` + `summary.degraded_reason`** appear when the response is less than what was asked for. `degraded_reason` names which of two cases applies:
+    - a `system status` section could not be read
+    - a report's stored column classification is stale
+- **`summary.display_currency`** is always emitted. It is `null` when the rows span more than one currency or none is known. In that case, read each row's `currency_code`.
+
+### `import files` data shape
+
+`moneybin import files --output json` returns this `data` block (`src/moneybin/cli/commands/import_cmd.py`):
+
+```json
+{
+  "imported_count": 142,
+  "already_imported_count": 0,
+  "failed_count": 0,
+  "total_count": 142,
+  "transforms_applied": true,
+  "transforms_duration_seconds": 3.7,
+  "files": [
+    {
+      "path": "/abs/path/statement.ofx",
+      "status": "imported",
+      "source_type": "ofx",
+      "rows_loaded": 142,
+      "import_id": "8f3a...",
+      "error": null
+    }
+  ]
+}
+```
+
+On extractor failure (single-file path), the same envelope shape is emitted with `failed_count: 1` and `files[0].error` set to the exception class name (e.g. `"ValueError"`, `"PermissionError"`).
+
+### `sync pull` data shape
+
+`moneybin sync pull --output json` returns the `SyncPullPayload` that the `sync_pull` MCP tool also returns (`src/moneybin/privacy/payloads/sync.py`). It is projected from the internal `PullResult` model:
+
+```json
+{
+  "job_id": "...",
+  "transactions_loaded": 87,
+  "accounts_loaded": 4,
+  "balances_loaded": 4,
+  "transactions_removed": 1,
+  "securities_loaded": 12,
+  "investment_transactions_loaded": 9,
+  "holdings_loaded": 12,
+  "holding_lots_loaded": 0,
+  "security_prices_loaded": 12,
+  "institutions": [
+    {
+      "provider_item_id": "...",
+      "institution_name": "Chase",
+      "status": "completed",
+      "transaction_count": 87,
+      "error": null,
+      "error_code": null
+    }
+  ],
+  "transforms_applied": true,
+  "transforms_duration_seconds": 2.1,
+  "transforms_error": null
+}
+```
+
+Every `sync` command that emits JSON goes through the same `render_or_json` path as `import files`. The shape above is the `data` block of the envelope, not a bare payload.
+
+**What the counts mean.** The investments fields default to `0` for a non-investment account.
+
+- **New or changed rows:** `accounts_loaded`, `balances_loaded`, `securities_loaded`, and `investment_transactions_loaded` count rows that are new or whose content changed.
+- **Snapshot differences:** `holdings_loaded` and `holding_lots_loaded` count positions and lots added, removed, or revalued since that institution's previous snapshot.
+
+Pulling again with nothing new upstream reports `0` for each. A pull on a later day can still count changes when nothing was bought or sold. Each day adds a new balance date per account, and market prices revalue positions.
+
+**Fields omitted above for brevity.** `PullResult` also carries:
+
+- `opening_bootstrap_rows`.
+- `investment_source_overlap_accounts` — accounts with both manual and Plaid investment rows. Lots and gains double-count until one source is chosen per account.
+- `security_resolution` / `security_resolution_error` — the `app.security_links` resolution sweep run after load.
+
+## Idempotency across sources
+
+Re-importing the same file bytes loads nothing unless you pass `--force`. Every raw table also dedupes on a stable per-row key, so re-importing the same content produces no duplicates, within these limits:
+
+- **Same content, different filename:** forcing it in can add a second raw row, which cross-source dedup in `core` collapses.
+- **Manual entries:** each `transactions create` call adds a row, even with identical fields.
+
+Re-importing a corrected file (different content) produces new rows under a new `import_id`.
+
+### Repeated files
+
+Before parsing, every file import looks up the SHA-256 of the raw bytes in `app.import_log`. Bytes a finished batch already holds load nothing and report `already_imported`. An Excel workbook is checked per sheet.
+
+`--force` skips the check: the file is parsed and upserted again under a new batch.
+
+### Dedup keys
+
+| Source | Dedup key on raw table | Mechanism | Notes |
+|---|---|---|---|
+| Tabular | `(transaction_id, source_account_key, source_file)` | When the source carries a transaction ID column (e.g., Tiller's `Transaction ID`), `transaction_id` is `<source_account_key>:<source_id>`. Otherwise, content hash: `<source_type>_<sha256-of "date\|amount\|description\|source_account_key">[:16]` (`src/moneybin/extractors/tabular/transforms.py`). Loader uses `on_conflict="upsert"`. | Primary key includes `source_file`, so forcing the same content in under a different filename produces a second raw row. Cross-source dedup in `core` collapses these. |
+| OFX | `(source_transaction_id, source_account_key, source_file)` | Source-provided `<FITID>`. Loader uses `on_conflict="upsert"`. | Same `source_file` caveat as tabular. |
+| PDF (transactions) | Same as Tabular — `(transaction_id, source_account_key, source_file)` | Content hash, `pdf_` prefix (`services/import_service.py::_import_pdf_transactions`), same occurrence-suffix rule as tabular. | Lands in `raw.tabular_transactions` alongside every other tabular source. |
+| PDF (seeds) | `(alias, row_hash)` | Position-aware content hash: `pdf_<sha256-of "alias\|<doc_key>\|p<page>r<row_idx>\|json(row)">[:16]` (`extractors/pdf/seed_store.py`). Loader uses `INSERT OR IGNORE`. | Re-imports keep the first import's `import_id`. See [PDF seed row identity](#pdf-seed-row-identity). |
+| Plaid | `transaction_id` | Source-provided. Loader upserts in place; Plaid's `removed_transactions` list triggers deletes. | Cursor-driven — incremental by default; `--force` resets and re-fetches. |
+| Manual | `source_transaction_id` (`manual_<uuid4>[:12]`) | New ID per `transactions create` call. | A second create call with identical fields creates a new row — there is no content-hash collapse for manual entries. |
+
+### PDF seed row identity
+
+Two components of the seed hash prevent different rows from collapsing to one:
+
+- **Page and row index.** Two genuinely identical rows (same-day, same-amount charges) at different physical positions both survive. A pure content hash would collapse them to one.
+- **`<doc_key>`.** This is `_document_key(doc)`, a hash of the document's extracted content. An alias is only a filename stem, so two statements can share one. The document key keeps a row identical in both content and position across them from colliding.
+
+## Failure modes
+
+The CLI exits 1 on a per-source error, with the exception class name visible in `--output json` at `data.files[].error`.
+
+| Source | Exception | Trigger |
+|---|---|---|
+| Tabular | `ValueError` | Smart-import confidence `low` (date / amount / description not all mapped) |
+| Tabular | `ValueError` | Unknown `--format` name |
+| Tabular | `ValueError` | Zero data rows |
+| Tabular | `ValueError` | Single-account format profile with no `--new-account` / `--account` |
+| Tabular | `ValueError` | Unsupported extension |
+| Tabular | `ValueError` | Size-limit trip (use `--no-size-limit`) |
+| OFX | `ValueError` | Malformed OFX payload or read error (wraps the underlying parser exception). |
+| OFX | `InstitutionResolutionError` | Institution chain exhausted with no match and no `--institution` override (non-interactive only). |
+| PDF | `UserError` (code `import_pdf_no_text_layer`) | Scanned / image-only PDF with no selectable text layer; no vision backend to fall back to. |
+| PDF | `UserError` (code `import_pdf_needs_help`) | A statement MoneyBin could not read. Nothing is imported. An agent-driven import of a layout AI help could read returns `ai_assistance_required` instead. |
+| PDF | `UserError` (code `import_pdf_no_tables`) | Not a statement, and no table in the text layer to store. |
+| PDF | `typer.BadParameter` (exit 2, `moneybin import confirm`) | `--bridge-response` combined with `--accept`/`--mapping`; or supplied without `--confirm`, since its recipe may invert every amount in the statement. |
+| Plaid | `httpx`-shaped errors via `sync_client` | Auth / network / rate-limit failures from moneybin-sync. |
+| All | `DatabaseKeyError`, `DatabaseLockError`, `DatabaseNotInitializedError` | Database lifecycle; surfaced with `db unlock` guidance. |
 
 ## What MoneyBin doesn't ingest today
 
-Honest gap list. See [`docs/roadmap.md`](../roadmap.md) for current sequencing.
+These sources and conversions are unsupported. See the [roadmap](../roadmap.md) for current sequencing.
 
 - **Beancount / hledger ledger files.** No plain-text-accounting parsers. Workaround: export the source transactions your ledger was built from and import those.
-- **Broker / investment statements outside Plaid.** No eTrade, Schwab, Fidelity, or Vanguard CSV parsers, and no investments-aware PDF routing — a brokerage positions/holdings PDF lands in `raw.pdf_seeds`, not a core investments table. A Plaid-linked brokerage account is first-class: securities, investment transactions, holdings, and cost basis (FIFO, HIFO, specific-identification, average-cost) are implemented — see "Investments" under Plaid sync above.
+- **Broker / investment statements outside Plaid.** There are no eTrade, Schwab, Fidelity, or Vanguard CSV parsers and no investments-aware PDF routing. A Plaid-linked brokerage account is first-class; see [Investments](#investments).
 - **HSA / 401(k) transaction history outside Plaid.** If Plaid exposes the account, raw rows land; otherwise unsupported.
-- **FX conversion inside `core.*`.** Conversion is presentation-only: three reports price into a display currency, and every stored amount keeps the currency its source stated — see "Multi-currency files" above. So `core.fct_balances_daily` still drops a transaction denominated in anything but the balance's own currency rather than converting it, and that movement resurfaces as `reconciliation_delta` drift instead. `moneybin refresh` caches direct rates for the home currency and declared display targets; an undeclared target falls back to per-currency segmentation until its own rates are stored.
-- **Scanned / image-only PDFs.** A PDF with no text layer is declined outright (`import_pdf_no_text_layer`); no vision/OCR backend runs. Text-layer bank and credit-card statements extract deterministically or through agent-assisted recipe derivation — see "PDF statements" above.
-- **Tax forms.** No W-2, 1040, 1099-INT/DIV/B, K-1, or state-form parsers — including from a text-layer PDF, which lands in `raw.pdf_seeds` rather than a tax-shaped table.
+- **FX conversion inside `core.*`.** Every stored amount keeps the currency its source stated. See [Currency across sources](#currency-across-sources).
+- **Scanned / image-only PDFs.** A PDF with no text layer is declined outright. Text-layer bank and credit-card statements extract deterministically or through agent-assisted recipe derivation; see [PDF statements](#pdf-statements).
+- **Tax forms.** No parsers, including from a text-layer PDF. See [Documents that are not statements](#documents-that-are-not-statements).
 - **Direct Monarch / Copilot API pulls.** CSV-only — export from the tool, import the file.
-- **Programmatic format-profile registration.** New profiles require a YAML file in the repo or interactive acceptance during smart-import; no external registration API.
+- **Programmatic format-profile registration.** No external registration API. See [Adding a format profile](#adding-a-format-profile).
 - **Bulk manual entry.** `moneybin transactions create` is one row per call. For batches, build a CSV.
+
+## Next steps
+
+- [Data import guide](../guides/data-import.md) — import a file with `moneybin import files <path>`, or connect a bank.
+- [Data model](data-model.md) — the schema these sources resolve into.
+- [Account matching](account-matching.md#full-account-numbers) — how these sources resolve to one canonical account, and which identity signal each format provides.

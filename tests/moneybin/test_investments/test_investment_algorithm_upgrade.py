@@ -11,7 +11,7 @@ from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.investments import event_fingerprints, event_planning
-from moneybin.mcp.tools.reviews import reviews_decide_coarse
+from moneybin.mcp.tools.reviews import reviews_decide
 from moneybin.protocol.write_contracts import InvestmentMatchDecisionRequest
 from moneybin.repositories.investment_event_members_repo import (
     InvestmentEventMembersRepo,
@@ -106,7 +106,7 @@ async def test_upgraded_pending_evidence_requires_fresh_human_confirmation(
         kind="investment_match", decision_id=current["proposal_id"], decision="accept"
     )
     audit_count = AuditService(db).count_events()
-    denied = await reviews_decide_coarse([request])
+    denied = await reviews_decide([request])
     assert denied.error is not None
     assert denied.error.code == error_codes.MUTATION_CONFIRMATION_REQUIRED
     context.elicit.assert_not_awaited()
@@ -118,7 +118,7 @@ async def test_upgraded_pending_evidence_requires_fresh_human_confirmation(
     monkeypatch.setattr(
         "moneybin.mcp.confirmation.supports_elicitation", MagicMock(return_value=True)
     )
-    accepted = await reviews_decide_coarse([request])
+    accepted = await reviews_decide([request])
     assert accepted.data is not None and accepted.data.applied_count == 1
     context.elicit.assert_awaited_once()
     assert current["proposal_id"] in context.elicit.call_args.args[0]

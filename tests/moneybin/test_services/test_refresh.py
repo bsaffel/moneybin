@@ -38,8 +38,8 @@ from moneybin.orchestration.refresh import (
     refresh,
     step_outcome,
 )
+from moneybin.privacy.payloads.merchants import MerchantLinksRunPayload
 from moneybin.services import matching_service
-from moneybin.services.merchant_resolver import HarvestResult
 from moneybin.services.rate_backfill import (
     RateBackfillNotReadyError,
     RateBackfillResult,
@@ -83,7 +83,7 @@ def patched_services() -> Iterator[dict[str, MagicMock]]:
     gsheet_pull = MagicMock(return_value=[])
     matcher_run = MagicMock(return_value=_match_double())
     transform_apply = MagicMock(return_value=_make_apply_result(applied=True))
-    transform_sqlmesh = MagicMock(return_value=_make_apply_result(applied=True))
+    restate_models = MagicMock(return_value=_make_apply_result(applied=True))
     categorize_pending = MagicMock(
         return_value={
             "total": 0,
@@ -93,6 +93,7 @@ def patched_services() -> Iterator[dict[str, MagicMock]]:
             "source_category_map": 0,
         }
     )
+    coverage = MagicMock(return_value={"total": 0, "categorized": 0})
     auto_stats = MagicMock(return_value=MagicMock(pending_proposals=0))
     identity = MagicMock(
         return_value=(StageOutcome(step="identity", ran=True), ()),
@@ -115,7 +116,7 @@ def patched_services() -> Iterator[dict[str, MagicMock]]:
             "moneybin.orchestration.refresh.TransformService",
             return_value=MagicMock(
                 apply=transform_apply,
-                _apply_sqlmesh=transform_sqlmesh,
+                restate_models=restate_models,
                 prepare_investments=MagicMock(
                     return_value=StageOutcome(step="investment_match", ran=True)
                 ),
@@ -123,7 +124,10 @@ def patched_services() -> Iterator[dict[str, MagicMock]]:
         ),
         patch(
             "moneybin.services.categorization.CategorizationService",
-            return_value=MagicMock(categorize_pending=categorize_pending),
+            return_value=MagicMock(
+                orchestrator=MagicMock(categorize_pending=categorize_pending),
+                queries=MagicMock(categorization_stats=coverage),
+            ),
         ),
         patch(
             "moneybin.services.auto_rule_service.AutoRuleService",
@@ -139,8 +143,9 @@ def patched_services() -> Iterator[dict[str, MagicMock]]:
             "gsheet_pull": gsheet_pull,
             "matcher_run": matcher_run,
             "transform_apply": transform_apply,
-            "transform_sqlmesh": transform_sqlmesh,
+            "restate_models": restate_models,
             "categorize_pending": categorize_pending,
+            "coverage": coverage,
             "auto_stats": auto_stats,
             "identity": identity,
         }
@@ -174,8 +179,12 @@ def patch_all_refresh_stages(monkeypatch: pytest.MonkeyPatch, calls: list[str]) 
             calls.append("transform")
             return _make_apply_result()
 
+        def _restate_models(models: Collection[str]) -> ApplyResult:
+            calls.append(f"restate {' '.join(sorted(models))}")
+            return _make_apply_result()
+
         service.apply.side_effect = _apply
-        service._apply_sqlmesh.side_effect = _apply
+        service.restate_models.side_effect = _restate_models
         return service
 
     def _categorize(_db: Database) -> StageOutcome:
@@ -386,6 +395,33 @@ def test_refresh_categorizer_crash_populates_the_categorize_stage_error(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    ("stats", "expected"),
+    [
+        ({"total": 8, "categorized": 6, "by_user": 2}, 0.5),
+        ({"total": 4, "categorized": 4}, 1.0),
+        ({"total": 0, "categorized": 0}, None),
+    ],
+)
+def test_refresh_records_how_much_was_categorized_without_the_user(
+    patched_services: dict[str, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+    stats: dict[str, int],
+    expected: float | None,
+) -> None:
+    from moneybin.metrics import registry
+
+    gauge = MagicMock()
+    monkeypatch.setattr(registry, "CATEGORIZATION_AUTO_RATE", gauge)
+    patched_services["coverage"].return_value = stats
+
+    refresh(MagicMock())
+
+    recorded = [call.args[0] for call in gauge.set.call_args_list]
+    assert recorded == ([] if expected is None else [expected])
+
+
+@pytest.mark.unit
 def test_refresh_auto_rule_stats_crash_is_not_a_categorize_stage_error(
     patched_services: dict[str, MagicMock],
 ) -> None:
@@ -467,7 +503,7 @@ def test_identity_can_run_surgically(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_rates_run_after_transform_when_no_new_rates_need_consuming(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Rate planning needs Core rows, and a no-op backfill needs no second apply."""
+    """Rate planning needs Core rows, and a no-op backfill needs no rebuild."""
     calls: list[str] = []
     patch_all_refresh_stages(monkeypatch, calls)
 
@@ -478,7 +514,7 @@ def test_rates_run_after_transform_when_no_new_rates_need_consuming(
 
 
 @pytest.mark.unit
-def test_refresh_rebuilds_transforms_after_writing_rates(
+def test_refresh_rebuilds_only_rate_readers_after_writing_rates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A fetched rate affects FX accounting before the same refresh succeeds."""
@@ -501,7 +537,7 @@ def test_refresh_rebuilds_transforms_after_writing_rates(
         "categorize",
         "identity",
         "rates",
-        "transform",
+        "restate raw.exchange_rate_coverage raw.exchange_rates",
     ]
     assert [stage.step for stage in result.stages].count("transform") == 1
     assert result.stage("transform") == StageOutcome(step="transform", ran=True)
@@ -516,7 +552,7 @@ def test_refresh_surfaces_failure_while_consuming_written_rates(
     patch_all_refresh_stages(monkeypatch, calls)
     transform = MagicMock()
     transform.apply.return_value = _make_apply_result()
-    transform._apply_sqlmesh.return_value = ApplyResult(
+    transform.restate_models.return_value = ApplyResult(
         applied=False, duration_seconds=2.0, error="SecondPassError"
     )
     monkeypatch.setattr(
@@ -690,12 +726,12 @@ def test_identity_failure_does_not_prevent_other_domain(
         calls.append("accounts")
         raise RuntimeError(sensitive_error)
 
-    def _merchants_run() -> HarvestResult:
+    def _merchants_run() -> MerchantLinksRunPayload:
         calls.append("merchants")
         # Mirrors the real return type: refresh reads `.conflicts` to decide
         # whether to surface a review notice, so a bare None here would only
         # pass by accident.
-        return HarvestResult(bound=0, conflicts=0)
+        return MerchantLinksRunPayload(bound=0, conflicts=0)
 
     accounts_run = MagicMock(side_effect=_accounts_run)
     merchants_run = MagicMock(side_effect=_merchants_run)
@@ -1360,7 +1396,7 @@ def test_refresh_keeps_a_crashed_categorizers_cause_out_of_its_error_field() -> 
     from moneybin.services import categorization
 
     with patch.object(
-        categorization.CategorizationService,
+        categorization.CategorizationOrchestrator,
         "categorize_pending",
         side_effect=RuntimeError("row 4412 amount -2412.55 failed /Users/x/db"),
     ):
@@ -1611,7 +1647,7 @@ def test_refresh_surfaces_a_blocking_investment_match_failure(
     # The service attempted prerequisites, but SQLMesh never ran.
     assert result.stage("transform") is None
     patched_services["transform_apply"].assert_called_once_with(actor="system")
-    patched_services["transform_sqlmesh"].assert_not_called()
+    patched_services["restate_models"].assert_not_called()
 
 
 def test_refresh_marks_a_requested_categorize_that_could_not_run(
@@ -1643,7 +1679,7 @@ def test_identity_step_reports_what_both_domains_bound(
     """Both identity services return a count, and both were being thrown away.
 
     ``AccountLinksService.run`` returns an int and ``MerchantLinksService.run``
-    a ``HarvestResult``; the step's loop called each for its side effect and
+    a ``MerchantLinksRunPayload``; the step's loop called each for its side effect and
     kept only the labels of the ones that raised, so a clean pass had no
     observable outcome at all.
     """
@@ -1653,7 +1689,7 @@ def test_identity_step_reports_what_both_domains_bound(
 
     def _merchants(_db: Database) -> MagicMock:
         return MagicMock(
-            run=MagicMock(return_value=HarvestResult(bound=12, conflicts=3))
+            run=MagicMock(return_value=MerchantLinksRunPayload(bound=12, conflicts=3))
         )
 
     monkeypatch.setattr(
@@ -1688,7 +1724,7 @@ def test_identity_step_keeps_the_healthy_domain_s_count_when_the_other_fails(
 
     def _merchants(_db: Database) -> MagicMock:
         return MagicMock(
-            run=MagicMock(return_value=HarvestResult(bound=12, conflicts=0))
+            run=MagicMock(return_value=MerchantLinksRunPayload(bound=12, conflicts=0))
         )
 
     monkeypatch.setattr(

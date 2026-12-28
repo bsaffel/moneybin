@@ -1,9 +1,7 @@
 """Typed payload dataclasses for the import surface.
 
-Covers: import_files, import_preview, import_status, import_revert,
-import_formats, import_inbox_sync, import_inbox_pending,
-import_labels_set (curation tool migrated from batch 4 stopgap),
-and import_confirm_coarse (registered as ``import_confirm``).
+Covers: import_files, import_preview, import_confirm, import_status,
+import_revert, import_inbox_sync, and import_labels_set.
 
 Each field carries ``Annotated[T, DataClass.X]`` metadata so the Phase 6
 middleware can derive sensitivity via ``derive_tier`` without inspecting
@@ -52,6 +50,40 @@ from moneybin.protocol.row_set import NO_ROW_SET, row_set
 # ---------------------------------------------------------------------------
 # import_files — per-file result row
 # ---------------------------------------------------------------------------
+
+
+class ImportDiagnosisRow(TypedDict, total=False):
+    """Where a row that could not be placed is, and why; never what it says.
+
+    A PDF row has ``page`` and ``line``; a CSV or Excel row has ``row``.
+    """
+
+    page: Annotated[int, DataClass.AGGREGATE]
+    line: Annotated[int, DataClass.AGGREGATE]
+    row: Annotated[int, DataClass.AGGREGATE]
+    cause: Annotated[str, DataClass.TXN_TYPE]
+
+
+class ImportDiagnosisPayload(TypedDict):
+    """Why a file needs help: counts and closed-list values, no file content."""
+
+    reason: Annotated[str, DataClass.TXN_TYPE]
+    stage: Annotated[str | None, DataClass.TXN_TYPE]
+    summary: Annotated[str, DataClass.TXN_TYPE]
+    rows_read: Annotated[int | None, DataClass.AGGREGATE]
+    rows_not_placed: Annotated[int | None, DataClass.AGGREGATE]
+    balances_found: Annotated[bool | None, DataClass.TXN_TYPE]
+    rows: list[ImportDiagnosisRow]
+
+
+class ImportChoicePayload(TypedDict):
+    """One thing the person can do next. ``call`` and ``command`` name how."""
+
+    kind: Annotated[str, DataClass.TXN_TYPE]
+    text: Annotated[str, DataClass.TXN_TYPE]
+    # Either may repeat the path the caller sent.
+    call: Annotated[str | None, DataClass.RECORD_ID]
+    command: Annotated[str | None, DataClass.RECORD_ID]
 
 
 class ImportConfirmationBridgeTable(TypedDict, total=False):
@@ -164,7 +196,7 @@ class ImportConfirmationAccountCandidate(TypedDict, total=False):
 class ImportCreatedAccount(TypedDict, total=False):
     """One canonical account an import minted.
 
-    Same two fields, and the same classes, as an existing-account candidate: a
+    The first two fields and classes are an existing-account candidate's: a
     minted account is the account a candidate would have been, and USER_NOTE is
     what ``core.dim_accounts.account_name`` carries everywhere else — because
     ``account_name`` here IS that label, derived at mint time from the same seed
@@ -182,6 +214,48 @@ class ImportCreatedAccount(TypedDict, total=False):
 
     account_id: Annotated[str, DataClass.RECORD_ID]
     account_name: Annotated[str, DataClass.USER_NOTE]
+    currency_code: Annotated[str | None, DataClass.CURRENCY]
+
+
+class ImportBoundAccount(TypedDict):
+    """The account one approval put a retried file into.
+
+    The fields and classes of ``ImportCreatedAccount``, for an account that
+    already existed when the file loaded.
+    """
+
+    account_id: Annotated[str, DataClass.RECORD_ID]
+    account_name: Annotated[str, DataClass.USER_NOTE]
+
+
+class ImportRetriedFile(TypedDict, total=False):
+    """One inbox PDF retried because its layout's question was just answered.
+
+    Classed field by field as the inbox drain's entries are. A key with nothing
+    to say is omitted.
+    """
+
+    filename: Annotated[str, DataClass.RECORD_ID]
+    # imported, already_imported, confirmation_required, failed or waiting.
+    status: Annotated[str, DataClass.TXN_TYPE]
+    # Where the file is now, relative to the inbox root.
+    moved_to: Annotated[str, DataClass.RECORD_ID]
+    outcome: Annotated[str, DataClass.TXN_TYPE]
+    row_count: Annotated[int, DataClass.AGGREGATE]
+    sidecar: Annotated[str, DataClass.RECORD_ID]
+    # The question it now asks, or why the run stopped before a waiting file:
+    # inbox_busy, time_limit or error.
+    reason: Annotated[str, DataClass.TXN_TYPE]
+    error_code: Annotated[str, DataClass.TXN_TYPE]
+    message: Annotated[str, DataClass.DESCRIPTION]
+    import_id: Annotated[str, DataClass.RECORD_ID]
+    accounts_created: list[ImportCreatedAccount]
+    # Present only when the confirmed file's approval also settled this account.
+    bound_account: ImportBoundAccount
+    sign_correction_suggested: Annotated[bool, DataClass.TXN_TYPE]
+    sign_override_replayed: Annotated[bool, DataClass.TXN_TYPE]
+    diagnosis: ImportDiagnosisPayload
+    choices: list[ImportChoicePayload]
 
 
 class ImportConfirmationAccountProposal(TypedDict, total=False):
@@ -224,6 +298,9 @@ class ImportConfirmationPayload(TypedDict, total=False):
     sign_sample_rows: list[ImportConfirmationSignSample]
     sign_positive_row_count: Annotated[int | None, DataClass.AGGREGATE]
     sign_negative_row_count: Annotated[int | None, DataClass.AGGREGATE]
+    layout_key: Annotated[str | None, DataClass.RECORD_ID]
+    # How many files in this run wait on the same question as this one.
+    files_waiting: Annotated[int, DataClass.AGGREGATE]
     account_proposals: list[ImportConfirmationAccountProposal]
     # The disputed row(s) behind reason='header_position_ambiguous',
     # allowlisted (disputed_row_fields, applied in confirmation_payload_dict)
@@ -235,6 +312,25 @@ class ImportConfirmationPayload(TypedDict, total=False):
     header_position_ambiguous_rows: Annotated[
         list[dict[str, str]], DataClass.DESCRIPTION
     ]
+
+
+@row_set(NO_ROW_SET)
+@dataclass(frozen=True, slots=True)
+class CLITabularPreviewPayload:
+    """``import preview --output json`` for a CSV or Excel file."""
+
+    status: Annotated[Literal["preview"], DataClass.TXN_TYPE]
+    file: Annotated[str, DataClass.RECORD_ID]
+    rows_read: Annotated[int, DataClass.AGGREGATE]
+    columns: Annotated[list[str], DataClass.TXN_TYPE]
+    mapping: Annotated[dict[str, str], DataClass.TXN_TYPE]
+    outcome: Annotated[str, DataClass.TXN_TYPE]
+    row_count: Annotated[int, DataClass.AGGREGATE]
+    row_kind: Annotated[str, DataClass.TXN_TYPE]
+    header_position_ambiguous: Annotated[bool, DataClass.AGGREGATE] = False
+    header_position_ambiguous_rows: Annotated[
+        list[dict[str, str]], DataClass.DESCRIPTION
+    ] = field(default_factory=list)
 
 
 @row_set(NO_ROW_SET)
@@ -283,12 +379,18 @@ class CLIConfirmationRequiredPayload:
     sign_sample_rows: list[ImportConfirmationSignSample]
     sign_positive_row_count: Annotated[int | None, DataClass.AGGREGATE]
     sign_negative_row_count: Annotated[int | None, DataClass.AGGREGATE]
+    layout_key: Annotated[str | None, DataClass.RECORD_ID]
+    # How many files in this run wait on the same question as this one.
+    files_waiting: Annotated[int, DataClass.AGGREGATE]
     account_proposals: list[ImportConfirmationAccountProposal]
     # Mirrors ImportConfirmationPayload's field of the same name; already
     # allowlisted by confirmation_payload_dict (disputed_row_fields).
     header_position_ambiguous_rows: Annotated[
         list[dict[str, str]], DataClass.DESCRIPTION
     ]
+    outcome: Annotated[str, DataClass.TXN_TYPE]
+    row_count: Annotated[int, DataClass.AGGREGATE]
+    row_kind: Annotated[str, DataClass.TXN_TYPE]
 
 
 @row_set(NO_ROW_SET)
@@ -338,6 +440,17 @@ class ImportPerFileRow:
     # proposal + samples + flagged + missing_required so nested CRITICAL PDF
     # bridge values receive the same redaction as import_preview.
     confirmation_payload: ImportConfirmationPayload | None = None
+    # What the file came to, equal to `app.import_log.outcome` when the attempt
+    # wrote a row. Closed vocabulary (`IMPORT_OUTCOMES`, plus `already_imported`
+    # for a repeat file, which writes none) → TXN_TYPE.
+    outcome: Annotated[str | None, DataClass.TXN_TYPE] = None
+    row_count: Annotated[int, DataClass.AGGREGATE] = 0
+    # What `row_count` counts: "transactions" or "table_rows".
+    row_kind: Annotated[str, DataClass.TXN_TYPE] = "transactions"
+    # Why the file needs help and what the person can do, in the order to offer
+    # it. Empty for a file that does not, and `choices` once they chose AI help.
+    diagnosis: ImportDiagnosisPayload | None = None
+    choices: list[ImportChoicePayload] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -357,6 +470,8 @@ class ImportFilesPayload:
     transforms_duration_seconds: Annotated[float | None, DataClass.AGGREGATE]
     transforms_error: Annotated[str | None, DataClass.DESCRIPTION]
     files: list[ImportPerFileRow]
+    # Files the import log already held: a success that loaded nothing.
+    already_imported_count: Annotated[int, DataClass.AGGREGATE] = 0
     # Accepted transfers this import's refresh reversed (AGGREGATE, Tier.LOW).
     transfers_retired: Annotated[int, DataClass.AGGREGATE] = 0
     # This import's own refresh, step by step. Named exactly as
@@ -380,6 +495,13 @@ class ImportFilesPayload:
     # One consent request covering every PDF in this call that needs AI help;
     # None when no file is waiting on disclosure consent.
     consent_request: ImportConsentRequest | None = None
+    # Files per outcome; outcomes no file came to are omitted.
+    outcome_counts: Annotated[dict[str, int], DataClass.AGGREGATE] = field(
+        default_factory=dict
+    )
+    # Inbox PDFs this call also retried; they are not in `files` or its counts.
+    retried_files: list[ImportRetriedFile] = field(default_factory=list)
+    files_still_waiting: Annotated[int, DataClass.AGGREGATE] = 0
 
 
 # ---------------------------------------------------------------------------
@@ -432,15 +554,27 @@ class ImportPreviewPayload:
     skip_rows: Annotated[int, DataClass.AGGREGATE]
     has_header: Annotated[bool, DataClass.AGGREGATE]
     rows_in_file: Annotated[int, DataClass.AGGREGATE]
-    header_row_looks_like_data: Annotated[bool, DataClass.AGGREGATE]
+    outcome: Annotated[str, DataClass.TXN_TYPE]
+    row_count: Annotated[int, DataClass.AGGREGATE]
+    row_kind: Annotated[str, DataClass.TXN_TYPE]
     header_position_ambiguous: Annotated[bool, DataClass.AGGREGATE] = False
     header_position_ambiguous_rows: Annotated[
         list[dict[str, str]], DataClass.DESCRIPTION
     ] = field(default_factory=list)
+    diagnosis: ImportDiagnosisPayload | None = None
+    choices: list[ImportChoicePayload] = field(default_factory=list)
+
+
+class _ResultOutcome(BaseModel):
+    """What the file came to, or for a preview what importing it would report."""
+
+    outcome: Annotated[str, DataClass.TXN_TYPE]
+    row_count: Annotated[int, DataClass.AGGREGATE]
+    row_kind: Annotated[str, DataClass.TXN_TYPE]
 
 
 @row_set(NO_ROW_SET)
-class ImportTabularPreviewCoarsePayload(BaseModel):
+class ImportTabularPreviewCoarsePayload(_ResultOutcome):
     """Persisted tabular preview plus its confirmable trust-state handle."""
 
     model_config = ConfigDict(frozen=True)
@@ -464,11 +598,12 @@ class ImportTabularPreviewCoarsePayload(BaseModel):
     skip_rows: Annotated[int, DataClass.AGGREGATE]
     has_header: Annotated[bool, DataClass.AGGREGATE]
     rows_in_file: Annotated[int, DataClass.AGGREGATE]
-    header_row_looks_like_data: Annotated[bool, DataClass.AGGREGATE]
     header_position_ambiguous: Annotated[bool, DataClass.AGGREGATE] = False
     header_position_ambiguous_rows: Annotated[
         list[dict[str, str]], DataClass.DESCRIPTION
     ] = Field(default_factory=list)
+    diagnosis: ImportDiagnosisPayload | None = None
+    choices: list[ImportChoicePayload] = Field(default_factory=list)
 
 
 @row_set("rows")
@@ -499,7 +634,7 @@ class ImportBridgeStatementPayload(BaseModel):
     ] = None
 
 
-class ImportPdfBridgePreviewPayload(BaseModel):
+class ImportPdfBridgePreviewPayload(_ResultOutcome):
     """Confirmable PDF bridge preview."""
 
     model_config = ConfigDict(frozen=True)
@@ -514,9 +649,11 @@ class ImportPdfBridgePreviewPayload(BaseModel):
     score: Annotated[float, DataClass.AGGREGATE]
     reason: Annotated[str, DataClass.TXN_TYPE]
     bridge_payload: ImportBridgeStatementPayload
+    # No choices: the person already chose AI help.
+    diagnosis: ImportDiagnosisPayload | None = None
 
 
-class ImportPdfDirectPreviewPayload(BaseModel):
+class ImportPdfDirectPreviewPayload(_ResultOutcome):
     """Deterministic or seed PDF preview routed directly to import_files."""
 
     model_config = ConfigDict(frozen=True)
@@ -533,7 +670,6 @@ class ImportPdfDirectPreviewPayload(BaseModel):
     deterministic: Annotated[bool, DataClass.TXN_TYPE]
     decision_reason: Annotated[str, DataClass.TXN_TYPE]
     confidence: Annotated[float, DataClass.AGGREGATE]
-    row_count: Annotated[int, DataClass.AGGREGATE]
     fingerprint: Annotated[dict[str, Any] | None, DataClass.DESCRIPTION]
 
 
@@ -548,7 +684,7 @@ class ImportPdfSignSample(BaseModel):
 
 
 @row_set(NO_ROW_SET)
-class ImportPdfSignPreviewPayload(BaseModel):
+class ImportPdfSignPreviewPayload(_ResultOutcome):
     """Human-confirmable credit-card sign inversion preview."""
 
     model_config = ConfigDict(frozen=True)
@@ -587,6 +723,11 @@ class ImportAIAssistanceRequiredPayload(BaseModel):
     )
     channel: Annotated[Literal["pdf"], DataClass.TXN_TYPE] = "pdf"
     consent_request: ImportConsentRequest
+    outcome: Annotated[str, DataClass.TXN_TYPE] = "needs_help"
+    row_count: Annotated[int, DataClass.AGGREGATE] = 0
+    row_kind: Annotated[str, DataClass.TXN_TYPE] = "transactions"
+    diagnosis: ImportDiagnosisPayload | None = None
+    choices: list[ImportChoicePayload] = Field(default_factory=list)
 
 
 ImportPreviewCoarsePayload = Annotated[
@@ -676,7 +817,7 @@ class ImportSavedFormatDeletePayload:
 
 
 # ---------------------------------------------------------------------------
-# import_formats — per-format row + top-level payload
+# import formats — per-format row + top-level payload
 # ---------------------------------------------------------------------------
 
 
@@ -719,7 +860,7 @@ ImportFormatEntry = ImportFormatRow | ImportPdfFormatRow
 @row_set("formats")
 @dataclass(frozen=True, slots=True)
 class ImportFormatsPayload:
-    """Payload for ``import_formats`` — every available format, tabular and PDF.
+    """Payload for ``import formats list`` — every available format, tabular and PDF.
 
     One list with a ``type`` discriminator rather than a list per kind: the
     caller filtering for PDFs writes ``jq '.data.formats | map(select(.type ==
@@ -855,6 +996,12 @@ class ImportInboxPendingEntry(TypedDict, total=False):
     moved_to: Annotated[str, DataClass.RECORD_ID]
     sidecar: Annotated[str, DataClass.RECORD_ID]
     account_proposals: list[ImportConfirmationAccountProposal]
+    # The next four are present only for reason='sign_convention'.
+    sign_convention: Annotated[str | None, DataClass.TXN_TYPE]
+    sign_prior_convention: Annotated[str | None, DataClass.TXN_TYPE]
+    layout_key: Annotated[str | None, DataClass.RECORD_ID]
+    # How many files in this run wait on the same question as this one.
+    files_waiting: Annotated[int, DataClass.AGGREGATE]
     outcome: Annotated[str, DataClass.TXN_TYPE]
     row_count: Annotated[int, DataClass.AGGREGATE]
     row_kind: Annotated[str, DataClass.TXN_TYPE]
@@ -862,8 +1009,7 @@ class ImportInboxPendingEntry(TypedDict, total=False):
     # (disputed_row_fields) where the entry is built, same as
     # ImportConfirmationPayload's field of the same name. This is the live
     # drain summary; the persisted `.pending.yml` sidecar carries the
-    # identical projection under the same key (see
-    # header_position_ambiguous_recovery_sidecar) so a later
+    # identical projection under the same key so a later
     # `import confirm --accept` also has evidence to show.
     header_position_ambiguous_rows: Annotated[
         list[dict[str, str]], DataClass.DESCRIPTION
@@ -1005,8 +1151,43 @@ class ImportLabelsSetPayload:
     labels: Annotated[list[str], DataClass.USER_NOTE]
 
 
+@row_set(NO_ROW_SET)
+class _ImportConfirmRefreshFields(_ResultOutcome):
+    """The confirmed import's own refresh, named as ``ImportFilesPayload`` names it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    transforms_applied: Annotated[bool, DataClass.TXN_TYPE] = False
+    transforms_duration_seconds: Annotated[float | None, DataClass.AGGREGATE] = None
+    transforms_error: Annotated[str | None, DataClass.DESCRIPTION] = None
+    transfers_retired: Annotated[int, DataClass.AGGREGATE] = 0
+    stages: list[RefreshStageRow] = Field(default_factory=list)
+    identity_errors: Annotated[list[str], DataClass.TXN_TYPE] = Field(
+        default_factory=list
+    )
+    rate_pairs_failed: Annotated[list[str], DataClass.CURRENCY] = Field(
+        default_factory=list
+    )
+    rate_pairs_unsupported: Annotated[list[str], DataClass.CURRENCY] = Field(
+        default_factory=list
+    )
+    rate_pairs_discarded: Annotated[list[str], DataClass.CURRENCY] = Field(
+        default_factory=list
+    )
+
+
+@row_set(NO_ROW_SET)
+class _ImportConfirmPdfFields(_ImportConfirmRefreshFields):
+    """The other inbox PDFs that one layout answer retried."""
+
+    model_config = ConfigDict(frozen=True)
+
+    retried_files: list[ImportRetriedFile] = Field(default_factory=list)
+    files_still_waiting: Annotated[int, DataClass.AGGREGATE] = 0
+
+
 @row_set("accounts_created")
-class ImportTabularConfirmCoarsePayload(BaseModel):
+class ImportTabularConfirmCoarsePayload(_ImportConfirmRefreshFields):
     """Successful tabular preview confirmation."""
 
     model_config = ConfigDict(frozen=True)
@@ -1025,7 +1206,7 @@ class ImportTabularConfirmCoarsePayload(BaseModel):
 
 
 @row_set("accounts_created")
-class ImportPdfBridgeAppliedPayload(BaseModel):
+class ImportPdfBridgeAppliedPayload(_ImportConfirmPdfFields):
     """Successful PDF bridge confirmation."""
 
     model_config = ConfigDict(frozen=True)
@@ -1044,7 +1225,7 @@ class ImportPdfBridgeAppliedPayload(BaseModel):
 
 
 @row_set("accounts_created")
-class ImportPdfSignAppliedPayload(BaseModel):
+class ImportPdfSignAppliedPayload(_ImportConfirmPdfFields):
     """Successful human-confirmed PDF sign inversion."""
 
     model_config = ConfigDict(frozen=True)
@@ -1061,7 +1242,25 @@ class ImportPdfSignAppliedPayload(BaseModel):
     """Accounts this confirmed import minted; empty when it adopted existing ones."""
 
 
-class ImportPdfBridgeInvalidPayload(BaseModel):
+@row_set(NO_ROW_SET)
+class ImportAlreadyImportedPayload(_ImportConfirmPdfFields):
+    """A confirmation of a file the import log already held: nothing loaded."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Annotated[Literal["already_imported"], DataClass.TXN_TYPE] = (
+        "already_imported"
+    )
+    preview_id: Annotated[str, DataClass.RECORD_ID]
+    import_id: Annotated[str, DataClass.RECORD_ID]
+    """The earlier import that holds the file."""
+    status: Annotated[Literal["already_imported"], DataClass.TXN_TYPE] = (
+        "already_imported"
+    )
+
+
+@row_set(NO_ROW_SET)
+class ImportPdfBridgeInvalidPayload(_ResultOutcome):
     """Retryable invalid PDF bridge response."""
 
     model_config = ConfigDict(frozen=True)
@@ -1075,17 +1274,18 @@ class ImportPdfBridgeInvalidPayload(BaseModel):
     expected_row_count: Annotated[int, DataClass.AGGREGATE]
     actual_row_count: Annotated[int, DataClass.AGGREGATE]
     rows_diverged: Annotated[bool, DataClass.TXN_TYPE]
+    diagnosis: ImportDiagnosisPayload
+    choices: list[ImportChoicePayload]
 
 
 @row_set(NO_ROW_SET)
-class ImportConfirmRequiredPayload(BaseModel):
+class ImportConfirmRequiredPayload(_ResultOutcome):
     """A non-sign confirmation the confirm call could not resolve on its own.
 
     Typed rather than a raw dict because ``import_confirm`` is
-    ``dynamic_classification=True``: the decorator does not redact on the
-    tool's behalf, so an untyped envelope would ship
-    ``account_proposals[].source_account_key`` (ACCOUNT_IDENTIFIER → CRITICAL)
-    unmasked and record no ``classes_returned``.
+    ``dynamic_classification=True``: the decorator masks by the payload's own
+    type, which is what covers ``account_proposals[].source_account_key``
+    (ACCOUNT_IDENTIFIER → CRITICAL), and refuses one that declares no classes.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -1122,11 +1322,10 @@ class ImportConfirmRequiredPayload(BaseModel):
     )
     # The disputed row(s) behind reason='header_position_ambiguous', already
     # allowlisted by confirmation_payload_dict (disputed_row_fields).
-    # Declared here because
-    # header_position_ambiguous_recovery_mcp() names this exact field — a
+    # Declared here because import_next_steps() names this exact field — a
     # Pydantic model silently drops an undeclared kwarg (its default
-    # extra='ignore'), so omitting this would let that recovery text point
-    # at a field this response never carries.
+    # extra='ignore'), so omitting this would let that step point at a field
+    # this response never carries.
     header_position_ambiguous_rows: Annotated[
         list[dict[str, str]], DataClass.DESCRIPTION
     ] = Field(default_factory=list)
@@ -1142,6 +1341,7 @@ ImportConfirmCoarsePayload = Annotated[
     ImportTabularConfirmCoarsePayload
     | ImportPdfBridgeAppliedPayload
     | ImportPdfSignAppliedPayload
+    | ImportAlreadyImportedPayload
     | ImportPdfBridgeInvalidPayload
     | ImportConfirmRequiredPayload,
     Field(discriminator="kind"),

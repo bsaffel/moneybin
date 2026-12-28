@@ -1,22 +1,18 @@
 """Match review and management commands."""
 
 import logging
-from typing import Any
 
 import duckdb as duckdb_mod
 import typer
 
 from moneybin.cli.output import (
-    OutputFormat,
     emit_human_result,
-    no_pager_option,
-    output_option,
-    quiet_option,
-    render_or_json,
 )
-from moneybin.cli.render import build_rows, build_summary, compose_human_result
+from moneybin.cli.render import (
+    build_summary,
+    compose_human_result,
+)
 from moneybin.cli.utils import (
-    confidence_cell,
     get_terminal_policy,
     handle_cli_errors,
     warn_match_decisions_committed,
@@ -25,7 +21,6 @@ from moneybin.cli.utils import (
 from moneybin.database import get_database
 from moneybin.errors import exception_origin
 from moneybin.matching.engine import MatchRunError
-from moneybin.matching.persistence import VALID_MATCH_TYPES
 from moneybin.matching.reconciliation import RETIRED_SIDES_COLLAPSED
 from moneybin.services.matching_service import PENDING_MATCHES_HINT, MatchingService
 from moneybin.tables import INT_TRANSACTIONS_UNIONED
@@ -62,144 +57,9 @@ def _emit_cancelled_receipt(action: str, saved_state: str) -> None:
     )
 
 
-def _score(row: dict[str, Any]) -> float | None:
-    """This match's confidence, keeping "no score recorded" distinct from zero.
-
-    The two hand-built tables this replaced coerced a missing score to ``0.00``,
-    which reads as the engine having compared the pair and found nothing in
-    common — the opposite of what an exact-id match, which records no score at
-    all, actually means. Its sibling queues already printed a dash here.
-    """
-    value = row.get("confidence_score")
-    return None if value is None else float(value)
-
-
 _NO_TRANSFORMS_MSG = (
     "No transaction data available — run 'moneybin transform apply' first"
 )
-
-
-@app.command("pending")
-def matches_pending(
-    match_type: str | None = typer.Option(
-        None, "--type", help="Filter by match type: dedup or transfer"
-    ),
-    limit: int = typer.Option(50, "--limit", "-n", help="Max records to show"),
-    no_pager: bool = no_pager_option,
-    output: OutputFormat = output_option,
-    quiet: bool = quiet_option,
-) -> None:
-    """List pending matches, grouped by component (copies of the same transaction cluster together)."""
-    if match_type and match_type not in VALID_MATCH_TYPES:
-        logger.error("--type must be 'dedup' or 'transfer'")
-        raise typer.Exit(2)
-
-    with handle_cli_errors(cli_actor="matches_pending"):
-        with get_database(read_only=True) as db:
-            service = MatchingService(db)
-            rows = service.get_pending(match_type=match_type, limit=limit)
-
-            if output == OutputFormat.JSON:
-                from moneybin.adapters.matching_adapters import (
-                    matches_pending_envelope,
-                )
-
-                # Both counts span the whole queue, not this page: an agent
-                # that sees `has_more` needs to know how much is behind it,
-                # and a page-local group count would understate the review
-                # still to do. Computed inside the JSON branch because the
-                # text branch below renders neither, and
-                # `count_pending_dedup_groups` reloads the entire pending
-                # queue and rebuilds the component graph `get_pending` just
-                # walked.
-                render_or_json(
-                    matches_pending_envelope(
-                        rows,
-                        total_count=service.count_pending(match_type=match_type),
-                        n_dedup_groups=service.count_pending_dedup_groups(
-                            match_type=match_type
-                        ),
-                        actions=[
-                            "Use 'moneybin transactions matches set <id> --status "
-                            "accepted|rejected' to decide one match",
-                            "Rows sharing a component_key are copies of one "
-                            "transaction — decide the whole cluster together with "
-                            "'moneybin transactions matches set'",
-                        ],
-                    ),
-                    output,
-                    cli_actor="matches_pending",
-                )
-                return
-
-            total_count = service.count_pending(match_type=match_type)
-
-        if not rows:
-            scope = f" {match_type}" if match_type else ""
-            action = (
-                "Run 'moneybin transactions matches run' to find new matches."
-                if match_type is None
-                else "Try 'moneybin transactions matches pending' without --type."
-            )
-            emit_human_result(
-                compose_human_result(
-                    [build_summary([(f"No pending{scope} matches", "")])],
-                    disclosures=[action],
-                ),
-                policy=get_terminal_policy(no_pager=no_pager),
-                finite_read=True,
-                no_pager=no_pager,
-            )
-            return
-
-        # Group by component_key so N-way clusters surface as one block.
-        # Insertion order in dict preserves first-seen component ordering.
-        # get_pending always sets component_key on every row.
-        groups: dict[str, list[dict[str, Any]]] = {}
-        for row in rows:
-            groups.setdefault(str(row["component_key"]), []).append(row)
-
-        parts: list[object] = [
-            build_summary(
-                [("Scope", f"Showing {len(rows)} of {total_count} pending matches")],
-                title="Pending matches",
-            )
-        ]
-        for component_key, group_rows in groups.items():
-            parts.extend((
-                build_summary([
-                    ("Component", f"{component_key} ({len(group_rows)} edge(s))")
-                ]),
-                build_rows(
-                    ["match id", "type", "tier", "score", "type a", "type b"],
-                    [
-                        (
-                            str(row["match_id"]),
-                            str(row.get("match_type", "dedup")),
-                            str(row.get("match_tier") or "-"),
-                            confidence_cell(_score(row)),
-                            str(row["source_type_a"]),
-                            str(row["source_type_b"]),
-                        )
-                        for row in group_rows
-                    ],
-                    numeric=("score",),
-                    fit=True,
-                ),
-            ))
-        disclosures = [
-            "Use 'moneybin transactions matches set <match-id> --status accepted|rejected' to decide a match."
-        ]
-        if len(rows) < total_count:
-            disclosures.insert(
-                0, "More pending matches remain; raise --limit to review them."
-            )
-        emit_human_result(
-            compose_human_result(parts, disclosures=disclosures),
-            policy=get_terminal_policy(no_pager=no_pager),
-            finite_read=True,
-            no_pager=no_pager,
-        )
 
 
 @app.command("run")
@@ -259,105 +119,6 @@ def matches_run(
         raise typer.Exit(1) from None
 
 
-@app.command("history")
-def matches_history(
-    limit: int = typer.Option(20, "--limit", "-n", help="Max records to show"),
-    match_type: str | None = typer.Option(
-        None, "--type", help="Filter by match type: dedup or transfer"
-    ),
-    no_pager: bool = no_pager_option,
-    output: OutputFormat = output_option,
-    quiet: bool = quiet_option,
-) -> None:
-    """Show recent match decisions."""
-    if match_type and match_type not in VALID_MATCH_TYPES:
-        logger.error("--type must be 'dedup' or 'transfer'")
-        raise typer.Exit(2)
-
-    with handle_cli_errors(cli_actor="matches_history"):
-        with get_database(read_only=True) as db:
-            entries = MatchingService(db).get_log(limit=limit, match_type=match_type)
-
-            if output == OutputFormat.JSON:
-                from moneybin.adapters.matching_adapters import (
-                    matches_history_envelope,
-                )
-
-                render_or_json(
-                    matches_history_envelope(
-                        entries,
-                        actions=[
-                            "Use 'moneybin transactions matches pending' for "
-                            "the active queue",
-                            "Use 'moneybin transactions matches undo <id>' to "
-                            "reverse an accepted decision",
-                        ],
-                    ),
-                    output,
-                    cli_actor="matches_history",
-                )
-                return
-
-            if not entries:
-                emit_human_result(
-                    compose_human_result(
-                        [build_summary([("No match decisions found", "")])],
-                        disclosures=[
-                            "Run 'moneybin transactions matches pending' to review the active queue."
-                        ],
-                    ),
-                    policy=get_terminal_policy(no_pager=no_pager),
-                    finite_read=True,
-                    no_pager=no_pager,
-                )
-                return
-
-            emit_human_result(
-                compose_human_result(
-                    [
-                        build_summary(
-                            [("Scope", f"Showing up to {limit} most recent decisions")],
-                            title="Match decision history",
-                        ),
-                        build_rows(
-                            [
-                                "match id",
-                                "type",
-                                "status",
-                                "tier",
-                                "score",
-                                "decided by",
-                                "type a",
-                                "type b",
-                            ],
-                            [
-                                (
-                                    entry["match_id"],
-                                    entry.get("match_type", "dedup"),
-                                    entry["match_status"],
-                                    entry.get("match_tier") or "-",
-                                    confidence_cell(_score(entry)),
-                                    entry["decided_by"],
-                                    entry["source_type_a"],
-                                    entry["source_type_b"],
-                                )
-                                for entry in entries
-                            ],
-                            numeric=("score",),
-                            fit=True,
-                        ),
-                    ],
-                    disclosures=[
-                        "The complete history count is unavailable; raise --limit to inspect earlier decisions.",
-                        "Use 'moneybin transactions matches undo <match-id>' to reverse an accepted decision.",
-                    ],
-                ),
-                policy=get_terminal_policy(no_pager=no_pager),
-                finite_read=True,
-                no_pager=no_pager,
-            )
-
-
 @app.command("undo")
 def matches_undo(
     match_id: str = typer.Argument(..., help="Match ID to reverse"),
@@ -383,43 +144,6 @@ def matches_undo(
     except ValueError as e:
         logger.error(str(e))
         raise typer.Exit(1) from e
-
-
-@app.command("set")
-def matches_set(
-    match_id: str = typer.Argument(..., help="Match ID to accept or reject"),
-    status: str = typer.Option(..., "--status", help="accepted or rejected"),
-) -> None:
-    """Accept or reject one pending match by id."""
-    if status not in {"accepted", "rejected"}:
-        logger.error("--status must be 'accepted' or 'rejected'")
-        raise typer.Exit(2)
-    with handle_cli_errors():
-        with get_database(read_only=False) as db:
-            outcome = MatchingService(db).set_status(
-                match_id, status=status, actor="cli"
-            )
-    if outcome.match_status == status:
-        _emit_match_receipt("Match updated", f"Set match {match_id} to {status}")
-    else:
-        # The reconciliation this accept triggered reversed this very row. A success
-        # here would report the opposite of what committed, and the count-shaped
-        # warning below would not contradict it.
-        logger.warning(
-            f"Match {match_id} was not {status}: it is "
-            f"{outcome.match_status} — an accepted transfer already claims the "
-            "merged pair, and the earlier decision stands"
-        )
-    warn_transfers_retired(
-        outcome.transfers_retired,
-        cause=RETIRED_SIDES_COLLAPSED,
-        rematch_follow_up=True,
-    )
-    if outcome.match_status != status:
-        # The status the caller asked for is not the one that committed, which
-        # cli.md calls a failed operation. Warning alone leaves an agent gating
-        # on exit status recording an accept the reconciliation refused.
-        raise typer.Exit(1)
 
 
 @app.command("backfill")

@@ -10,6 +10,8 @@ import pytest
 
 from moneybin.database import Database
 from moneybin.services.investment_matching_service import InvestmentMatchingService
+from moneybin.services.investment_membership_service import InvestmentMembershipService
+from moneybin.tables import INVESTMENT_EVENT_EVIDENCE
 from tests.moneybin.test_investments.comparison_helpers import (
     install_comparison_models,
     seed_manual_event,
@@ -154,3 +156,53 @@ def test_unrelated_event_rows_do_not_cross_into_python_planning(
     monkeypatch.setattr(service_module, "evaluate_plan", observe)
     assert InvestmentMatchingService(comparison_db).run().proposed == 1
     assert observed == [(2, 2)]
+
+
+@pytest.fixture
+def evidence_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every query that selects from the pairwise evidence view."""
+    reads: list[str] = []
+    original = Database.execute
+
+    def record(self: Database, query: str, *args: Any, **kwargs: Any) -> Any:
+        if INVESTMENT_EVENT_EVIDENCE.full_name in query:
+            reads.append(query)
+        return original(self, query, *args, **kwargs)
+
+    monkeypatch.setattr(Database, "execute", record)
+    return reads
+
+
+def test_a_pass_that_writes_nothing_reads_the_evidence_once(
+    comparison_db: Database, evidence_reads: list[str]
+) -> None:
+    seed_manual_event(comparison_db, "manual")
+    install_comparison_models(comparison_db)
+    evidence_reads.clear()
+
+    assert InvestmentMatchingService(comparison_db).run().proposed == 0
+    # Nothing is pending, so membership has no proposal to check for staleness.
+    InvestmentMembershipService(comparison_db).reconcile(actor="test")
+
+    assert len(evidence_reads) == 1
+
+
+def test_a_decision_is_followed_by_a_fresh_evidence_read(
+    comparison_db: Database, evidence_reads: list[str]
+) -> None:
+    seed_manual_event(comparison_db, "manual")
+    seed_plaid_event(comparison_db, "native")
+    seed_plaid_event(comparison_db, "alternative")
+    install_comparison_models(comparison_db)
+    service = InvestmentMatchingService(comparison_db)
+    service.run()
+    rejected, remaining = service.pending()
+    evidence_reads.clear()
+
+    service.decide(rejected["proposal_id"], decision="reject", actor="test")
+
+    # One read validates the decision; the other re-plans after it is written.
+    assert len(evidence_reads) == 2
+    assert remaining["proposal_id"] not in {
+        row["proposal_id"] for row in service.pending()
+    }

@@ -6,7 +6,7 @@ MODEL (
 /* category and subcategory are nulled out when blank for the reason
    stg_plaid__accounts states for its own free-text columns: '' passes a NULL
    check while rendering as a malformed label. Here the NULL check that matters
-   is the one `categories mappings pending` applies before offering a term: a
+   is the one `review --type source-categories` applies before offering a term: a
    category of spaces would be offered as a term nobody can read.
 
    The regex matches stg_tabular__transactions, which carries the full note on
@@ -25,9 +25,14 @@ MODEL (
    kept when the id is one MoneyBin issued, under any link status: a merge or
    undo does not turn an issued id into a source-native key.
 
-   db reissue-account-ids replaces an id without touching this raw row, and
-   leaves a link from the old id to the new one. That link is reversed when the
-   account was already merged away, so its status is not a filter here. */
+   A one-time repair, since removed, replaced ids without touching this raw row,
+   and left a link from the old id to the new one. That link is reversed when the
+   account was already merged away, so its status is not a filter here.
+
+   A merge moves the absorbed account's links and cannot move a row that has
+   none, so the entry follows the accepted merges in prep.int_accounts__survivors.
+   source_account_key stays the stored id, so the transaction_id does not
+   change. */
 WITH aliases AS (
   SELECT
     account_id,
@@ -73,7 +78,7 @@ WITH aliases AS (
   FROM raw.manual_transactions
 )
 SELECT
-  COALESCE(links.account_id, t.account_id) AS account_id,
+  COALESCE(survivors.account_id, links.account_id, t.account_id) AS account_id,
   t.account_id AS source_account_key,
   t.source_transaction_id,
   t.source_type,
@@ -99,6 +104,8 @@ LEFT JOIN aliases AS links
   ON links.source_type = t.source_type
   AND links.source_origin = t.source_origin
   AND links.ref_value = t.account_id
+LEFT JOIN prep.int_accounts__survivors AS survivors
+  ON survivors.absorbed_id = COALESCE(links.account_id, t.account_id)
 WHERE
   NOT links.account_id IS NULL
   OR EXISTS(

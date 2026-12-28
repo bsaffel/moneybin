@@ -157,7 +157,7 @@ def _active_agent_instruction_files(repo_root: Path = _REPO_ROOT) -> list[Path]:
         relative = Path(raw_path)
         posix = relative.as_posix()
         if (
-            relative.name in {"AGENTS.md", "CLAUDE.md", "CONTEXT.md"}
+            relative.name in {"AGENTS.md", "CLAUDE.md", "CONTEXT.md", "REVIEW.md"}
             or (posix.startswith(".claude/") and relative.suffix == ".md")
             or posix
             in {
@@ -207,6 +207,7 @@ def test_active_agent_instruction_files_include_all_harness_surfaces() -> None:
         _REPO_ROOT / "AGENTS.md",
         _REPO_ROOT / "CLAUDE.md",
         _REPO_ROOT / "CONTEXT.md",
+        _REPO_ROOT / "REVIEW.md",
         _REPO_ROOT / "design-system/CLAUDE.md",
     }
     for root in (
@@ -1167,8 +1168,8 @@ def _spec_domain_table() -> dict[str, frozenset[str]]:
     return rows
 
 
-def _hidden_stub_counts() -> tuple[int, int]:
-    """(all whole-command stubs, the ones that exit 1) from the one enumeration.
+def _hidden_stub_count() -> int:
+    """How many whole-command stubs the one enumeration lists.
 
     test_capability_parity.py owns that list and explains why it is written by
     hand rather than grepped for `_not_implemented`; a second derivation here
@@ -1176,23 +1177,22 @@ def _hidden_stub_counts() -> tuple[int, int]:
     """
     from tests.moneybin.test_mcp.test_capability_parity import (
         UNIMPLEMENTED_CLI_PATHS,
-        UNIMPLEMENTED_EXIT_ONE_CLI_PATHS,
     )
 
-    exit_one = len(UNIMPLEMENTED_EXIT_ONE_CLI_PATHS)
-    return len(UNIMPLEMENTED_CLI_PATHS) + exit_one, exit_one
+    return len(UNIMPLEMENTED_CLI_PATHS)
 
 
 def _doctor_investment_check_count() -> int:
-    """Length of the `investment_checks` list `DoctorService.run_all` runs.
+    """Investment checks `DoctorService.run_all` runs: its own list and the queries.
 
-    The list is local to the method, so it is read from the source rather
-    than by running the doctor against a database.
+    `investment_checks` is local to the method, so it is read from the source
+    rather than by running the doctor against a database.
     """
     import ast
     import inspect
     import textwrap
 
+    from moneybin.services.doctor_checks import INVESTMENT_ROW_CHECKS
     from moneybin.services.doctor_service import DoctorService
 
     tree = ast.parse(textwrap.dedent(inspect.getsource(DoctorService.run_all)))
@@ -1217,7 +1217,7 @@ def _doctor_investment_check_count() -> int:
     assert not any(isinstance(e, ast.Starred) for e in checks.elts), (
         "investment_checks unpacks a sequence; count it another way"
     )
-    return len(checks.elts)
+    return len(checks.elts) + len(INVESTMENT_ROW_CHECKS)
 
 
 def _duckdb_versions() -> tuple[tuple[int, ...], tuple[int, ...]]:
@@ -1296,7 +1296,7 @@ def _stated_figures() -> list[_Figure]:
     seeded_primaries = len({row["category"] for row in seed_rows})
     mcp_defaults = MCPConfig()
     duckdb_pinned, duckdb_floor = _duckdb_versions()
-    stub_count, exit_one_stub_count = _hidden_stub_counts()
+    stub_count = _hidden_stub_count()
     n = _NUMBER
     return [
         _Figure(
@@ -1343,22 +1343,12 @@ def _stated_figures() -> list[_Figure]:
         ),
         _Figure(
             "hidden stub commands",
-            (rf"\b{n} commands are stubs\b",),
-            (stub_count,),
-        ),
-        _Figure(
-            "hidden stubs that exit 0",
             (
-                rf"\bthe first {n} exit `0`",
+                rf"\b{n} commands are stubs\b",
                 rf"\b{n} reserved Typer paths that are still explicit "
                 r"`_not_implemented` stubs",
             ),
-            (stub_count - exit_one_stub_count,),
-        ),
-        _Figure(
-            "hidden stubs under `db key`",
-            (rf"\b{n} `db key` names\b",),
-            (exit_one_stub_count,),
+            (stub_count,),
         ),
         _Figure(
             "seeded categories",
@@ -1613,7 +1603,6 @@ def test_cli_reference_enumerates_exactly_the_hidden_stubs() -> None:
     """
     from tests.moneybin.test_mcp.test_capability_parity import (
         UNIMPLEMENTED_CLI_PATHS,
-        UNIMPLEMENTED_EXIT_ONE_CLI_PATHS,
     )
 
     text = (_REPO_ROOT / "docs" / "guides" / "cli-reference.md").read_text()
@@ -1631,13 +1620,9 @@ def test_cli_reference_enumerates_exactly_the_hidden_stubs() -> None:
         prefix = names[0].rsplit(" ", 1)[0]
         listed.add(names[0])
         listed.update(f"{prefix} {name}" for name in names[1:])
-    expected = UNIMPLEMENTED_CLI_PATHS | UNIMPLEMENTED_EXIT_ONE_CLI_PATHS
+    expected = UNIMPLEMENTED_CLI_PATHS
     assert listed == expected, (
         f"missing={sorted(expected - listed)!r}; extra={sorted(listed - expected)!r}"
-    )
-    assert all(path.startswith("db key ") for path in UNIMPLEMENTED_EXIT_ONE_CLI_PATHS)
-    assert not any(path.startswith("db key ") for path in UNIMPLEMENTED_CLI_PATHS), (
-        "the sentence's `db key` exit-1 attribution no longer holds"
     )
 
 

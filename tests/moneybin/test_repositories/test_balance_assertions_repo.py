@@ -15,13 +15,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from moneybin import error_codes
 from moneybin.database import Database
+from moneybin.errors import UserError
 from moneybin.repositories.balance_assertions_repo import BalanceAssertionsRepo
+from moneybin.services.undo_service import UndoService
 from tests.moneybin.test_repositories.conftest import audit_rows_for as _audit_rows_for
-from tests.moneybin.test_repositories.conftest import metric_for
-
-_metric = metric_for("balance_assertions")
-
 
 _DAY = date(2026, 5, 1)
 _TARGET = "acct_a|2026-05-01"
@@ -29,7 +28,6 @@ _TARGET = "acct_a|2026-05-01"
 
 def test_set_inserts_row_and_audit(db: Database) -> None:
     repo = BalanceAssertionsRepo(db)
-    before_metric = _metric("balance_assertion.set")
 
     event = repo.set(
         "acct_a", _DAY, balance=Decimal("100.00"), notes="paper", actor="cli"
@@ -51,8 +49,6 @@ def test_set_inserts_row_and_audit(db: Database) -> None:
     assert before is None
     assert json.loads(after)["balance"] == "100.00"  # Decimal serialized as str
     assert actor == "cli"
-
-    assert _metric("balance_assertion.set") - before_metric == 1.0
 
 
 def test_set_update_captures_full_prior_row(db: Database) -> None:
@@ -130,3 +126,18 @@ def test_set_rolls_back_when_audit_raises(db: Database) -> None:
         "SELECT 1 FROM app.balance_assertions WHERE account_id = ?", ["ghost"]
     ).fetchall()
     assert rows == []
+
+
+def test_undoing_an_undo_will_not_clobber_a_later_balance(db: Database) -> None:
+    """Undoing the undo would write the 150 back over the later 250."""
+    repo = BalanceAssertionsRepo(db)
+    repo.set("acct_a", _DAY, balance=Decimal("100"), notes=None, actor="cli")
+    edit = repo.set("acct_a", _DAY, balance=Decimal("150"), notes=None, actor="cli")
+    undo = repo.undo_event(edit, actor="cli")
+    assert undo is not None
+    repo.set("acct_a", _DAY, balance=Decimal("250"), notes=None, actor="cli")
+
+    with pytest.raises(UserError) as caught:
+        UndoService(db).undo(undo.operation_id, actor="cli")
+
+    assert caught.value.code == error_codes.UNDO_CASCADE_BLOCKED

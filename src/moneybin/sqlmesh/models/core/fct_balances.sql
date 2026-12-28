@@ -1,9 +1,10 @@
-/* One row per balance observation from OFX, tabular running balances,
-   user-entered assertions, Plaid, or SimpleFIN. No unique key is declared here:
-   multiple observations may share (account_id, balance_date), so joining on
-   account/date can multiply rows. Balances are alternative point-in-time claims,
-   never amounts to sum across observations or dates. core.fct_balances_daily owns
-   source selection, carry-forward, reconciliation, and one account/day grain. */
+/* One row per balance observation from OFX, PDF statements, tabular running
+   balances, user-entered assertions, Plaid, or SimpleFIN. No unique key is
+   declared here: multiple observations may share (account_id, balance_date), so
+   joining on account/date can multiply rows. Balances are alternative
+   point-in-time claims, never amounts to sum across observations or dates.
+   core.fct_balances_daily owns source selection, carry-forward, reconciliation,
+   and one account/day grain. */
 MODEL (
   name core.fct_balances,
   kind VIEW
@@ -19,6 +20,16 @@ WITH ofx_balances AS (
     loaded_at AS updated_at,
     currency_code
   FROM prep.stg_ofx__balances
+), pdf_balances AS (
+  SELECT
+    account_id,
+    balance_date,
+    balance,
+    'pdf' AS source_type,
+    source_file AS source_ref,
+    loaded_at AS updated_at,
+    currency_code
+  FROM prep.stg_pdf__balances
 ), tabular_balances AS (
   SELECT
     account_id,
@@ -40,7 +51,7 @@ WITH ofx_balances AS (
     'user' AS source_ref,
     updated_at,
     NULL::TEXT AS currency_code
-  FROM app.balance_assertions
+  FROM prep.int_balance_assertions__merged
 ), plaid_balances AS (
   /* Plaid reports credit/loan balances as a positive amount owed, core.fct_balances
      and reports.net_worth treat liabilities as negative (net_worth sums balances,
@@ -97,6 +108,10 @@ WITH ofx_balances AS (
   UNION ALL
   SELECT
     *
+  FROM pdf_balances
+  UNION ALL
+  SELECT
+    *
   FROM tabular_balances
   UNION ALL
   SELECT
@@ -113,8 +128,8 @@ WITH ofx_balances AS (
 )
 SELECT
   u.account_id, /* Source-system account identifier */
-  u.source_type, /* Observation source: ofx, tabular, assertion, or plaid */
-  u.source_ref, /* Source file path (ofx/tabular), 'user' for assertions, or the Plaid item id */
+  u.source_type, /* Observation source: ofx, pdf, tabular, assertion, plaid, or simplefin */
+  u.source_ref, /* Source file path (ofx/pdf/tabular/simplefin), 'user' for assertions, or the Plaid item id */
   COALESCE(u.currency_code, a.currency_code) AS currency_code, /* the observation's own captured currency, else inherited from core.dim_accounts.currency_code (multi-currency.md Requirement 3) */
   u.balance, /* Observed balance amount */
   u.balance_date, /* Date the balance was observed */
@@ -126,7 +141,7 @@ SELECT
       account_base.account_subtype_changed_at
     )
     ELSE u.updated_at
-  END AS updated_at /* Latest of all per-row input timestamps contributing to this row's current values. From the contributing observation's loaded_at (OFX/tabular) or created_at (user assertion). See docs/specs/core-updated-at-convention.md. */
+  END AS updated_at /* Latest of all per-row input timestamps contributing to this row's current values. From the contributing observation's loaded_at (OFX/PDF/tabular) or created_at (user assertion). See docs/specs/core-updated-at-convention.md. */
 FROM unioned AS u
 LEFT JOIN prep.int_accounts__merged AS account_base
   ON u.account_id = account_base.account_id

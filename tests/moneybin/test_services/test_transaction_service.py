@@ -11,6 +11,7 @@ import pytest
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
+from moneybin.privacy.payloads.transactions import NotePayload
 from moneybin.protocol.write_contracts import (
     AnnotationRequest,
     NoteAdd,
@@ -23,15 +24,20 @@ from moneybin.protocol.write_contracts import (
 )
 from moneybin.services._validators import CATEGORY_NAME_MAX_LEN, InvalidSlugError
 from moneybin.services.audit_service import AuditService
+from moneybin.services.categorization import CategorizationService
+from moneybin.services.categorization.applier import MatchApplier
 from moneybin.services.transaction_service import (
     ManualBatchResult,
     ManualEntryRawResult,
-    Note,
     Split,
     TagRenameResult,
     TransactionService,
 )
-from tests.moneybin.db_helpers import create_core_tables_raw, link_dim_accounts
+from tests.moneybin.db_helpers import (
+    add_user_categories,
+    create_core_tables_raw,
+    link_dim_accounts,
+)
 
 
 @pytest.fixture()
@@ -706,6 +712,7 @@ class TestAnnotationBatches:
         Without this, `>` could become `>=` and the refusal test above would
         still pass.
         """
+        add_user_categories(transaction_db, "x" * CATEGORY_NAME_MAX_LEN)
         TransactionService(transaction_db).set_splits(
             "T1",
             [{"amount": Decimal("-50"), "category": "x" * CATEGORY_NAME_MAX_LEN}],
@@ -741,7 +748,7 @@ class TestNotes:
         note = txn_service.add_note(
             sample_transaction_id, "checked statement", actor="cli"
         )
-        assert isinstance(note, Note)
+        assert isinstance(note, NotePayload)
         assert note.note_id and len(note.note_id) == 12
         assert note.transaction_id == sample_transaction_id
         assert note.text == "checked statement"
@@ -1064,6 +1071,15 @@ class TestTags:
 
 class TestSplits:
     """Tests for TransactionService split operations (Req 17–21)."""
+
+    @pytest.fixture(autouse=True)
+    def split_categories(self, transaction_db: Database) -> None:
+        add_user_categories(
+            transaction_db,
+            *("Supplies", "Gas", "Misc", "Coffee", "Keep", "Legacy"),
+            *("A", "B", "x", "y", "x" * CATEGORY_NAME_MAX_LEN),
+            ("Legacy", "Adapter"),
+        )
 
     @pytest.fixture()
     def audit_service(self, transaction_db: Database) -> AuditService:
@@ -1557,7 +1573,9 @@ class TestSplitsDualWrite:
         from tests.moneybin.db_helpers import seed_categories_view
 
         seed_categories_view(transaction_db)
-        cat_id = CategorizationService(transaction_db).create_category("Hobbies")
+        cat_id = CategorizationService(transaction_db).applier.create_category(
+            "Hobbies"
+        )
         split = txn_service.add_split(
             sample_transaction_id,
             Decimal("-15.00"),
@@ -1603,7 +1621,9 @@ class TestSplitsDualWrite:
         from tests.moneybin.db_helpers import seed_categories_view
 
         seed_categories_view(transaction_db)
-        cat_id = CategorizationService(transaction_db).create_category("Hobbies")
+        cat_id = CategorizationService(transaction_db).applier.create_category(
+            "Hobbies"
+        )
         result = txn_service.set_splits(
             sample_transaction_id,
             [
@@ -1876,6 +1896,7 @@ class TestManualEntry:
         import hashlib
 
         self._seed_account(transaction_db)
+        add_user_categories(transaction_db, ("Food & Drink", "Coffee Shops"))
         service = TransactionService(transaction_db)
         result = service.create_manual_batch(
             [self._entry(category="Food & Drink", subcategory="Coffee Shops")],
@@ -1928,6 +1949,12 @@ class TestManualEntry:
         catalog+liveness round trips for zero benefit.
         """
         self._seed_account(transaction_db)
+        add_user_categories(
+            transaction_db,
+            "Food & Drink",
+            "Shopping",
+            ("Food & Drink", "Coffee Shops"),
+        )
         service = TransactionService(transaction_db)
 
         real_execute = transaction_db.execute
@@ -2078,6 +2105,126 @@ class TestManualEntry:
         service = TransactionService(transaction_db)
         with pytest.raises(ValueError, match=r"entries\[0\]\.currency_code"):
             service.create_manual_batch([self._entry(currency_code="usd")], actor="cli")
+
+
+def _interrupt_after(
+    monkeypatch: pytest.MonkeyPatch, target: object, name: str, *, calls: int
+) -> None:
+    """Let ``target.name`` finish ``calls`` times, then raise as Ctrl-C would."""
+    original = getattr(target, name)
+    seen = 0
+
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        nonlocal seen
+        result = original(*args, **kwargs)
+        seen += 1
+        if seen == calls:
+            raise KeyboardInterrupt
+        return result
+
+    monkeypatch.setattr(target, name, wrapper)
+
+
+class TestInterruptedWrites:
+    """Ctrl-C part-way through a write undoes it and leaves the database usable."""
+
+    @pytest.fixture()
+    def service(self, transaction_db: Database) -> TransactionService:
+        add_user_categories(transaction_db, "Supplies")
+        return TransactionService(transaction_db)
+
+    @pytest.mark.unit
+    def test_add_tags(
+        self, service: TransactionService, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        with monkeypatch.context() as patch:
+            _interrupt_after(patch, service._tags_repo, "add", calls=1)  # pyright: ignore[reportPrivateUsage]
+            with pytest.raises(KeyboardInterrupt):
+                service.add_tags("T1", ["one", "two"], actor="cli")
+        assert service.list_tags("T1") == []
+        assert service.add_tags("T1", ["one", "two"], actor="cli") == ["one", "two"]
+
+    @pytest.mark.unit
+    def test_remove_tags(
+        self, service: TransactionService, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        service.add_tags("T1", ["one", "two"], actor="cli")
+        with monkeypatch.context() as patch:
+            _interrupt_after(patch, service._tags_repo, "remove", calls=1)  # pyright: ignore[reportPrivateUsage]
+            with pytest.raises(KeyboardInterrupt):
+                service.remove_tags("T1", ["one", "two"], actor="cli")
+        assert service.list_tags("T1") == ["one", "two"]
+        assert service.remove_tags("T1", ["one", "two"], actor="cli") == ["one", "two"]
+
+    @pytest.mark.unit
+    def test_add_split(
+        self, service: TransactionService, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def add() -> Split:
+            return service.add_split(
+                "T1", Decimal("-30.00"), category="Supplies", actor="cli"
+            )
+
+        with monkeypatch.context() as patch:
+            _interrupt_after(patch, service._splits_repo, "insert", calls=1)  # pyright: ignore[reportPrivateUsage]
+            with pytest.raises(KeyboardInterrupt):
+                add()
+        assert service.list_splits("T1") == []
+        assert add().ord == 0
+
+    @pytest.mark.unit
+    def test_manual_batch_is_undone_and_marked_failed(
+        self,
+        service: TransactionService,
+        transaction_db: Database,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        TestManualEntry._seed_account(transaction_db)  # pyright: ignore[reportPrivateUsage]
+        _interrupt_after(
+            monkeypatch,
+            service._audit,  # pyright: ignore[reportPrivateUsage]
+            "record_audit_event",
+            calls=1,
+        )
+        with pytest.raises(KeyboardInterrupt):
+            service.create_manual_batch(
+                [TestManualEntry._entry()],  # pyright: ignore[reportPrivateUsage]
+                actor="cli",
+            )
+        assert transaction_db.conn.execute(
+            "SELECT COUNT(*) FROM raw.manual_transactions"
+        ).fetchone() == (0,)
+        assert transaction_db.conn.execute(
+            "SELECT status FROM app.import_log"
+        ).fetchall() == [("failed",)]
+
+    @pytest.mark.unit
+    def test_manual_batch_categories_are_all_or_nothing(
+        self,
+        service: TransactionService,
+        transaction_db: Database,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        TestManualEntry._seed_account(transaction_db)  # pyright: ignore[reportPrivateUsage]
+        _interrupt_after(
+            monkeypatch,
+            MatchApplier,
+            "set_category_in_active_txn",
+            calls=1,
+        )
+        count_categories = "SELECT COUNT(*) FROM app.transaction_categories"
+        before = transaction_db.conn.execute(count_categories).fetchone()
+        entry = TestManualEntry._entry(category="Supplies")  # pyright: ignore[reportPrivateUsage]
+        with pytest.raises(KeyboardInterrupt):
+            service.create_manual_batch([entry, entry], actor="cli")
+        # The entries were already saved; only their categories are undone.
+        assert transaction_db.conn.execute(
+            "SELECT COUNT(*) FROM raw.manual_transactions"
+        ).fetchone() == (2,)
+        assert transaction_db.conn.execute(count_categories).fetchone() == before
+        # A new transaction can start, so none was left open.
+        transaction_db.begin()
+        transaction_db.rollback()
 
 
 class TestCurationTransactionIdResolution:
@@ -2298,7 +2445,7 @@ class TestCurationTransactionIdResolution:
     #
     # Coverage that the coarse batch pipeline behind the `transactions_annotate`
     # MCP tool resolves a superseded id exactly like the granular writers above
-    # — the seam previously covered only add_note/add_tags/add_split/set_category
+    # — the seam previously covered only add_note/add_tags/add_split/category writes
     # via their own direct methods, leaving the batch path unresolved.
 
     @pytest.mark.unit
@@ -2504,3 +2651,171 @@ class TestCurationTransactionIdResolution:
             f"Expected exactly 1 bulk liveness query for 5 requests in one "
             f"batch, got {len(liveness_queries)}"
         )
+
+
+class TestUnknownCategoryRefused:
+    """A category a person names must exist (MB-316).
+
+    Stored as text with no id, a typo ranks as the user's own choice: it never
+    reads as uncategorized and nothing automatic may replace it.
+    """
+
+    @pytest.fixture()
+    def groceries_id(self, transaction_db: Database) -> str:
+        transaction_db.conn.execute(
+            "INSERT INTO core.dim_accounts (account_id) VALUES ('A1')"
+        )
+        link_dim_accounts(transaction_db)
+        categories = CategorizationService(transaction_db)
+        categories.applier.create_category("Food & Drink")
+        return categories.applier.create_category(
+            "Food & Drink", subcategory="Groceries"
+        )
+
+    @staticmethod
+    def _entry(**fields: object) -> dict[str, object]:
+        return {
+            "account": "A1",
+            "amount": Decimal("-5.00"),
+            "transaction_date": "2026-04-01",
+            "description": "Corner shop",
+            **fields,
+        }
+
+    @staticmethod
+    def _count(db: Database, table: str) -> int:
+        row = db.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()  # noqa: S608  # test-owned table name
+        assert row is not None
+        return int(row[0])
+
+    @pytest.mark.unit
+    def test_manual_entry_refuses_and_writes_nothing(
+        self, transaction_db: Database, groceries_id: str
+    ) -> None:
+        before = self._count(transaction_db, "app.transaction_categories")
+        with pytest.raises(UserError) as exc:
+            TransactionService(transaction_db).create_manual_batch(
+                [self._entry(), self._entry(category="Grocries")], actor="cli"
+            )
+
+        error = exc.value
+        assert error.code == error_codes.TAXONOMY_CATEGORY_REFERENCE_NOT_FOUND
+        assert error.message.startswith("entries[1].category matches no category")
+        assert "Food & Drink / Groceries" in error.message
+        # Typed text is unvetted, so it stays out of the logged message.
+        assert "Grocries" not in error.message
+        assert "Grocries" in (error.hint or "")
+        assert error.details == {
+            "close_matches": [{"category": "Food & Drink", "subcategory": "Groceries"}]
+        }
+        assert self._count(transaction_db, "raw.manual_transactions") == 0
+        assert self._count(transaction_db, "app.import_log") == 0
+        assert self._count(transaction_db, "app.transaction_categories") == before
+
+    @pytest.mark.unit
+    def test_manual_entry_stores_the_category_id(
+        self, transaction_db: Database, groceries_id: str
+    ) -> None:
+        result = TransactionService(transaction_db).create_manual_batch(
+            [self._entry(category="Food & Drink", subcategory="Groceries")],
+            actor="cli",
+        )
+        assert transaction_db.conn.execute(
+            "SELECT category_id FROM app.transaction_categories "
+            "WHERE transaction_id = ?",
+            [result.results[0].transaction_id],
+        ).fetchone() == (groceries_id,)
+
+    @pytest.mark.unit
+    def test_a_name_unlike_any_category_lists_no_matches(
+        self, transaction_db: Database, groceries_id: str
+    ) -> None:
+        with pytest.raises(UserError) as exc:
+            TransactionService(transaction_db).create_manual_batch(
+                [self._entry(category="zzzz")], actor="cli"
+            )
+        assert exc.value.message == "entries[0].category matches no category."
+        assert exc.value.details == {"close_matches": []}
+
+    @pytest.mark.unit
+    def test_a_parent_with_no_row_of_its_own_suggests_its_children(
+        self, transaction_db: Database, groceries_id: str
+    ) -> None:
+        CategorizationService(transaction_db).applier.create_category(
+            "Hobbies", subcategory="Chess"
+        )
+        with pytest.raises(UserError, match="Hobbies / Chess"):
+            TransactionService(transaction_db).add_split(
+                "T1", Decimal("-5"), category="Hobbies", actor="cli"
+            )
+
+    @pytest.mark.unit
+    def test_an_inactive_category_is_refused(
+        self, transaction_db: Database, groceries_id: str
+    ) -> None:
+        CategorizationService(transaction_db).applier.toggle_category(
+            groceries_id, is_active=False
+        )
+        with pytest.raises(UserError, match="inactive category") as exc:
+            TransactionService(transaction_db).create_manual_batch(
+                [self._entry(category="Food & Drink", subcategory="Groceries")],
+                actor="cli",
+            )
+        assert exc.value.code == error_codes.TAXONOMY_CATEGORY_REFERENCE_NOT_FOUND
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("duplicate_active", [True, False])
+    def test_duplicate_names(
+        self, transaction_db: Database, groceries_id: str, duplicate_active: bool
+    ) -> None:
+        """Two active rows are ambiguous; an inactive twin is never chosen."""
+        transaction_db.conn.execute(
+            "INSERT INTO app.user_categories "
+            "(category_id, category, subcategory, is_active) "
+            "VALUES ('000000000000', 'Food & Drink', 'Groceries', ?)",
+            [duplicate_active],
+        )
+        service = TransactionService(transaction_db)
+        entry = self._entry(category="Food & Drink", subcategory="Groceries")
+        if duplicate_active:
+            with pytest.raises(UserError, match="more than one category") as exc:
+                service.create_manual_batch([entry], actor="cli")
+            assert exc.value.code == error_codes.MUTATION_AMBIGUOUS
+            assert exc.value.details == {
+                "candidate_ids": sorted(["000000000000", groceries_id])
+            }
+            return
+        result = service.create_manual_batch([entry], actor="cli")
+        assert transaction_db.conn.execute(
+            "SELECT category_id FROM app.transaction_categories "
+            "WHERE transaction_id = ?",
+            [result.results[0].transaction_id],
+        ).fetchone() == (groceries_id,)
+
+    @pytest.mark.unit
+    def test_add_split_refuses_and_writes_nothing(
+        self, transaction_db: Database, groceries_id: str
+    ) -> None:
+        with pytest.raises(UserError, match="Food & Drink / Groceries") as exc:
+            TransactionService(transaction_db).add_split(
+                "T1", Decimal("-5"), category="Grocries", actor="cli"
+            )
+        assert exc.value.code == error_codes.TAXONOMY_CATEGORY_REFERENCE_NOT_FOUND
+        assert self._count(transaction_db, "app.transaction_splits") == 0
+
+    @pytest.mark.unit
+    def test_set_splits_refuses_and_keeps_the_existing_splits(
+        self, transaction_db: Database, groceries_id: str
+    ) -> None:
+        service = TransactionService(transaction_db)
+        service.add_split("T1", Decimal("-5"), actor="cli")
+        with pytest.raises(UserError, match=r"splits\[1\]\.category matches no"):
+            service.set_splits(
+                "T1",
+                [
+                    {"amount": Decimal("-1"), "category": "Food & Drink"},
+                    {"amount": Decimal("-2"), "category": "Grocries"},
+                ],
+                actor="cli",
+            )
+        assert [s.amount for s in service.list_splits("T1")] == [Decimal("-5.00")]

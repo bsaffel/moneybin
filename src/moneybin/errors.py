@@ -22,14 +22,17 @@ from __future__ import annotations
 
 import platform
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import InvalidOperation
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from moneybin import error_codes
+
+if TYPE_CHECKING:
+    from moneybin.privacy.metadata import ClassifiedValue
 
 
 class RecoveryAction(BaseModel):
@@ -83,6 +86,11 @@ class NextStep:
     """'Run' or 'Rerun' — used by the MCP text only."""
     required: bool = False
     """Required terminal recovery remains visible under quiet; never a wire field."""
+    when: Literal["always", "rows", "empty"] = "always"
+    """Offer the step on any result, only beside rows, or only on an empty one."""
+    mcp_disclosure: ClassifiedValue | None = field(
+        default=None, repr=False, compare=False
+    )
 
     def for_mcp(self) -> str:
         """The MCP envelope's ``actions[]`` string."""
@@ -312,7 +320,11 @@ def classify_user_error(exc: BaseException) -> UserError | None:
         SchemaDriftError,
         database_key_error_hint,
     )
-    from moneybin.migrations import UnsupportedDatabaseError
+    from moneybin.migrations import (
+        MigrationError,
+        MigrationRestartRequiredError,
+        UnsupportedDatabaseError,
+    )
     from moneybin.secrets import (  # keeps errors.py import-light
         SecretNotFoundError,
         SecretStorageUnavailableError,
@@ -325,6 +337,36 @@ def classify_user_error(exc: BaseException) -> UserError | None:
             str(exc),
             code=error_codes.INFRA_DATABASE_BASELINE_UNSUPPORTED,
             hint="Keep the original file until a restored or upgraded copy opens.",
+        )
+    if isinstance(exc, MigrationRestartRequiredError):
+        # No `db migrate apply` here: it would upgrade the database underneath
+        # a server that is still running the old code.
+        return UserError(
+            str(exc),
+            code=error_codes.INFRA_RESTART_REQUIRED,
+            hint=(
+                "If an AI app runs MoneyBin for you, quit and reopen that app. "
+                "In a terminal, run the command again."
+            ),
+        )
+    if isinstance(exc, MigrationError):
+        if not exc.retryable:
+            return UserError(
+                f"An earlier database update did not finish: "
+                f"{exc.migration or 'unknown'}. This version of MoneyBin does not "
+                "include it.",
+                code=error_codes.INFRA_MIGRATION_FAILED,
+                hint="Install the newest version of MoneyBin, then run the command again.",
+            )
+        # Never str(exc): it can carry engine text.
+        return UserError(
+            f"A database update did not finish: {exc.migration or 'unknown'}. "
+            "Its changes were rolled back.",
+            code=error_codes.INFRA_MIGRATION_FAILED,
+            hint=(
+                "Run 'moneybin db migrate apply' to try again. If it fails "
+                "again, update MoneyBin, then report the failure from the log."
+            ),
         )
     if isinstance(exc, UTCUpgradeRequiredError):
         return UserError(
@@ -415,7 +457,7 @@ def classify_user_error(exc: BaseException) -> UserError | None:
         return UserError(
             str(exc),
             code=error_codes.INFRA_SCHEMA_DRIFT,
-            hint="💡 Run 'moneybin transform apply' to rebuild stale models",
+            hint="💡 Run 'moneybin refresh' to rebuild the tables",
         )
     if isinstance(exc, SecretUnavailableError):
         # Above its SecretNotFoundError base on purpose: the keychain reported

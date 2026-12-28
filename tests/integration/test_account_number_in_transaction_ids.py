@@ -22,6 +22,7 @@ from moneybin.errors import UserError
 from moneybin.orchestration.refresh import refresh
 from moneybin.privacy.redaction import redact_typed
 from moneybin.privacy.sql_query import execute_sql_query
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import ImportService
 from moneybin.services.matching_service import MatchingService
 
@@ -76,11 +77,9 @@ def _import(
 ) -> None:
     ImportService(db).import_file(
         path,
+        ImportRequest(confirm=True, account=account, force=force),
         refresh=False,
-        confirm=True,
         actor_kind="human",
-        account=account,
-        force=force,
     )
 
 

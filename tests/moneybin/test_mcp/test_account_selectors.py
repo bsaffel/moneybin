@@ -22,12 +22,13 @@ from tests.moneybin.db_helpers import name_account
 
 # Names that select an existing account. `candidate_account` is the second of a pair.
 SELECTORS = {"account", "accounts", "candidate_account"}
-# Everything else that may say "account". `new_account` names one that does not
-# exist, `account_name` renames one, and the rest describe an account someone already picked.
+# Binding maps contain choices keyed by proposal, optionally grouped by path.
+# Their values can select accounts, but the maps are not individual selectors.
 NOT_SELECTORS = {
     "new_account",
     "account_name",
     "account_bindings",
+    "account_bindings_by_path",
     "account_metadata",
     "account_type",
     "account_subtype",

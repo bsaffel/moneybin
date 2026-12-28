@@ -14,19 +14,13 @@ import pytest
 
 from moneybin import config as config_module
 from moneybin import error_codes
-from moneybin.adapters.categorize_adapters import auto_review_envelope
 from moneybin.config import clear_settings_cache, set_current_profile
 from moneybin.database import Database
-from moneybin.metrics.registry import (
-    AUTO_RULE_BROAD_ACCEPT_BLOCKED_TOTAL,
-    AUTO_RULE_BROAD_PENDING,
-    AUTO_RULE_PATTERN_DOWNGRADED_TOTAL,
-)
 from moneybin.services.audit_service import AuditService
 from moneybin.services.auto_rule_service import AutoRuleService
 from moneybin.services.categorization import CategorizationService
 from moneybin.tables import PROPOSED_RULES
-from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.db_helpers import create_core_tables, mock_database
 
 pytestmark = pytest.mark.unit
 
@@ -52,7 +46,7 @@ def test_extract_pattern_uses_merchant_raw_pattern_when_present() -> None:
 
 
 def test_strict_decision_preflight_runs_inside_write_transaction() -> None:
-    db = MagicMock()
+    db = mock_database()
     service = AutoRuleService(db)
 
     def changed_status(_ids: list[str]) -> dict[str, str]:
@@ -75,7 +69,7 @@ def test_strict_decision_preflight_runs_inside_write_transaction() -> None:
 
 
 def test_strict_decision_rolls_back_late_external_state_change() -> None:
-    db = MagicMock()
+    db = mock_database()
     service = AutoRuleService(db)
     service.proposal_statuses = MagicMock(  # type: ignore[method-assign]
         side_effect=[
@@ -151,13 +145,8 @@ def test_extract_pattern_downgrades_short_invented_pattern_to_exact() -> None:
         (None,),  # no merchant_id on the categorization row
         ("TO", None),  # (raw description, memo)
     ]
-    downgraded_before = AUTO_RULE_PATTERN_DOWNGRADED_TOTAL._value.get()  # type: ignore[reportPrivateUsage] — prometheus internals
     extracted = AutoRuleService(db)._extract_pattern("t_to")
     assert extracted == ("TO", "exact")
-    assert (
-        AUTO_RULE_PATTERN_DOWNGRADED_TOTAL._value.get()  # type: ignore[reportPrivateUsage]
-        == downgraded_before + 1
-    )
 
 
 def test_extract_pattern_keeps_contains_for_long_invented_pattern() -> None:
@@ -494,7 +483,7 @@ def test_approve_promotes_to_active_rule(real_db: Database) -> None:
     pid = svc.record_categorization("t1", "Food & Drink", subcategory="Coffee")
     assert pid is not None
 
-    result = svc.accept(accept=[pid], actor="cli")
+    result = svc.approve([pid], actor="cli")
     assert result.approved == 1
 
     rule = real_db.execute(
@@ -522,7 +511,7 @@ def test_approve_cascade_threads_parent_audit_id(real_db: Database) -> None:
     pid = svc.record_categorization("t1", "Food & Drink", subcategory="Coffee")
     assert pid is not None
 
-    svc.accept(accept=[pid], actor="cli")
+    svc.approve([pid], actor="cli")
 
     rule_row = real_db.execute(
         "SELECT rule_id FROM app.categorization_rules WHERE created_by = 'auto_rule'"
@@ -567,7 +556,7 @@ def test_approve_immediately_categorizes_existing_uncategorized(
         "INSERT INTO core.fct_transactions (transaction_id, account_id, transaction_date, amount, description, source_type) "
         "VALUES ('t9', 'a1', DATE '2026-01-02', -7.00, 'STARBUCKS DOWNTOWN', 'csv')"
     )
-    result = svc.accept(accept=[pid])
+    result = svc.approve([pid])
     assert result.newly_categorized == 1
 
     cat = real_db.execute(
@@ -641,7 +630,7 @@ def test_reject_marks_proposal_rejected_without_creating_rule(
     svc = AutoRuleService(real_db)
     pid = svc.record_categorization("t1", "Food & Drink")
     assert pid is not None
-    svc.accept(reject=[pid], actor="cli")
+    svc.reject([pid], actor="cli")
 
     status = real_db.execute(
         f"SELECT status, decided_by FROM {PROPOSED_RULES.full_name} WHERE proposed_rule_id = ?",  # noqa: S608  # building test input string, not executing SQL
@@ -655,7 +644,7 @@ def test_reject_marks_proposal_rejected_without_creating_rule(
 
 
 def test_review_caps_at_limit_and_reports_total(real_db: Database) -> None:
-    """review() respects limit and surfaces total_count for has_more."""
+    """review() respects limit and reports the whole count."""
     svc = AutoRuleService(real_db)
     for i in range(5):
         _seed_transaction(real_db, f"t{i}", description=f"MERCHANT{i}")
@@ -664,9 +653,6 @@ def test_review_caps_at_limit_and_reports_total(real_db: Database) -> None:
     result = svc.review(limit=2)
     assert len(result.proposals) == 2
     assert result.total_count == 5
-    envelope = auto_review_envelope(result, accept_action="Use x to accept")
-    assert envelope.summary.has_more is True
-    assert envelope.summary.total_count == 5
 
 
 def test_review_uses_configured_default_when_limit_omitted(real_db: Database) -> None:
@@ -680,24 +666,10 @@ def test_review_uses_configured_default_when_limit_omitted(real_db: Database) ->
     result = svc.review()
     assert len(result.proposals) == 3
     assert result.total_count == 3
-    assert (
-        auto_review_envelope(result, accept_action="Use x to accept").summary.has_more
-        is False
-    )
 
 
-def test_review_broad_gauge_is_queue_wide_not_page_scoped(real_db: Database) -> None:
-    """AUTO_RULE_BROAD_PENDING must reflect the whole pending queue, not just the page.
-
-    Two pending proposals. "A1MERCHANT" has trigger_count=2 (two categorized
-    txns) so it sorts first (``trigger_count DESC``) and is the only one on a
-    ``limit=1`` page; its estimated match count (2) stays under the broad
-    floor. "BROADCO" has trigger_count=1 but a true blast radius of 25 rows —
-    comfortably past the floor(20)/10x-evidence ratio — so it IS broad, yet it
-    is excluded from the returned page. A page-scoped gauge (the pre-fix
-    behavior) would see only A1MERCHANT and report 0 broad proposals; the
-    gauge must report 1.
-    """
+def test_review_pages_by_trigger_count_and_totals_the_queue(real_db: Database) -> None:
+    """The most-evidenced proposal pages first; the total covers the whole queue."""
     svc = AutoRuleService(real_db)
     _seed_transaction(real_db, "t_a1a", description="A1MERCHANT")
     _seed_transaction(real_db, "t_a1b", description="A1MERCHANT")
@@ -721,12 +693,11 @@ def test_review_broad_gauge_is_queue_wide_not_page_scoped(real_db: Database) -> 
     assert len(result.proposals) == 1
     assert result.proposals[0]["merchant_pattern"] == "A1MERCHANT"
     assert result.total_count == 2
-    assert AUTO_RULE_BROAD_PENDING._value.get() == 1  # type: ignore[reportPrivateUsage] — prometheus internals
 
 
 @pytest.mark.parametrize(
     "cls_name",
-    ["AutoReviewResult", "AutoConfirmResult", "AutoStatsResult"],
+    ["AutoReviewResult", "AutoConfirmResult"],
 )
 def test_auto_rule_results_are_pure_data_carriers(cls_name: str) -> None:
     """Service result dataclasses must not depend on transport-layer types."""
@@ -785,7 +756,7 @@ def test_manual_user_category_does_not_count_as_override(
     svc = AutoRuleService(real_db)
     pid = svc.record_categorization("t1", "Food & Drink")
     assert pid is not None
-    svc.accept(accept=[pid])
+    svc.approve([pid])
 
     # Two override corrections — but on MANUAL rows. These should be ignored.
     for tid in ("m1", "m2"):
@@ -812,13 +783,13 @@ class TestPromoteProposedRuleDualWrite:
     """Phase 1 dual-write: approving a proposal populates category_id on the rule."""
 
     def test_promoted_rule_carries_category_id(self, real_db: Database) -> None:
-        cat_id = CategorizationService(real_db).create_category("PromoteMe")
+        cat_id = CategorizationService(real_db).applier.create_category("PromoteMe")
         _seed_transaction(real_db, "t_promote")
         svc = AutoRuleService(real_db)
         pid = svc.record_categorization("t_promote", "PromoteMe")
         assert pid is not None
 
-        result = svc.accept(accept=[pid])
+        result = svc.approve([pid])
         assert result.approved == 1
         rule_id = result.rule_ids[0]
 
@@ -835,7 +806,7 @@ class TestProposedRulesDualWrite:
 
     def test_proposed_rule_carries_category_id(self, real_db: Database) -> None:
         """Initial detection via record_categorization stores the resolved FK."""
-        cat_id = CategorizationService(real_db).create_category("Food & Drink")
+        cat_id = CategorizationService(real_db).applier.create_category("Food & Drink")
         _seed_transaction(real_db, "t1")
         svc = AutoRuleService(real_db)
         pid = svc.record_categorization("t1", "Food & Drink")
@@ -862,7 +833,7 @@ class TestProposedRulesDualWrite:
         svc = AutoRuleService(real_db)
         pid = svc.record_categorization("t1", "Food & Drink")
         assert pid is not None
-        svc.accept(accept=[pid])
+        svc.approve([pid])
 
         for tid in ("t10", "t11"):
             real_db.execute(
@@ -896,7 +867,7 @@ class TestSupersessionByRuleId:
         pid = svc.record_categorization("t1", "Food & Drink")
         assert pid is not None
 
-        result = svc.accept(accept=[pid])
+        result = svc.approve([pid])
         rule_id = result.rule_ids[0]
 
         row = real_db.execute(
@@ -923,7 +894,7 @@ class TestSupersessionByRuleId:
         svc = AutoRuleService(real_db)
         linked_pid = svc.record_categorization("t1", "Food & Drink")
         assert linked_pid is not None
-        svc.accept(accept=[linked_pid])
+        svc.approve([linked_pid])
 
         # Two user overrides correcting STARBUCKS to Groceries.
         for tid in ("t10", "t11"):
@@ -966,7 +937,7 @@ class TestDeactivateOverriddenRules:
         svc = AutoRuleService(real_db)
         pid = svc.record_categorization("t1", "Food & Drink")
         assert pid is not None
-        svc.accept(accept=[pid])
+        svc.approve([pid])
 
         # Two user overrides correcting STARBUCKS to Groceries — meets threshold.
         for tid in ("t10", "t11"):
@@ -1196,23 +1167,17 @@ def test_approve_refuses_broad_proposal_without_allow_broad(real_db: Database) -
     ).target_id
     assert pid is not None
 
-    blocked_before = AUTO_RULE_BROAD_ACCEPT_BLOCKED_TOTAL._value.get()  # type: ignore[reportPrivateUsage] — prometheus internals
-
     # The agent's accept-all path: pass every pending id.
-    blocked = service.accept(accept=[pid], reject=[], actor="test")
+    blocked = service.approve([pid], actor="test")
     assert blocked.approved == 0
     assert blocked.skipped == 1
     assert blocked.rule_ids == []
     # The refusal reason rides on the result for the surface to present.
     assert blocked.refused_broad == [pid]
     assert blocked.refused_unselective == []
-    assert (
-        AUTO_RULE_BROAD_ACCEPT_BLOCKED_TOTAL._value.get()  # type: ignore[reportPrivateUsage]
-        == blocked_before + 1
-    )
 
     # The human's informed override, after seeing estimated_match_count.
-    allowed = service.accept(accept=[pid], reject=[], actor="test", allow_broad=True)
+    allowed = service.approve([pid], actor="test", allow_broad_ids={pid})
     assert allowed.approved == 1
 
 
@@ -1264,7 +1229,7 @@ def test_approve_refuses_legacy_short_contains_proposal_without_allow_broad(
     assert rule_count_row is not None and rule_count_row[0] == 0
 
     # The human's informed override, after seeing the pattern is too short.
-    allowed = service.approve([pid], actor="test", allow_broad=True)
+    allowed = service.approve([pid], actor="test", allow_broad_ids={pid})
     assert allowed.approved == 1
 
 
@@ -1334,7 +1299,7 @@ def test_estimated_match_count_agrees_with_what_approval_categorizes(
     silently relabel all 500 on the rule's next backfill. Under-counting is
     the one direction this guard must never move in; over-counting is safe.
     A failure here still means ``_pattern_hits`` (the estimator) has
-    diverged from ``CategorizationService.match_first_rule`` (the matcher) —
+    diverged from ``CategorizationMatcher.match_first_rule`` (the matcher) —
     investigate that divergence, don't relax the assertion to match it.
     """
     service = AutoRuleService(real_db)
@@ -1367,10 +1332,10 @@ def test_estimated_match_count_agrees_with_what_approval_categorizes(
     assert pid is not None
 
     estimated = service._estimate_match_counts(service.list_pending_proposals())[pid]
-    # allow_broad=True: 25 matches on 1 trigger clears the broad floor/ratio
+    # Allowed explicitly: 25 matches on 1 trigger clears the broad floor/ratio
     # (20 floor, 10x factor) — this is the human's informed override after
     # seeing estimated_match_count, not a bypass of the guard under test.
-    approved = service.approve([pid], actor="test", allow_broad=True)
+    approved = service.approve([pid], actor="test", allow_broad_ids={pid})
 
     assert estimated == 25
     assert approved.newly_categorized == estimated

@@ -94,23 +94,22 @@ format-neutral prepared snapshot. The snapshot contains:
 Both export subjects carry that build stamp — it is every artifact's only
 record of which code wrote it once the file leaves this machine. For a
 report, the snapshot additionally carries its provenance receipt: report
-identifier, resolved parameters, SQL, lineage, output classes, freshness,
-graduation eligibility, and classification-drift state. This is the same
+identifier, resolved parameters, SQL, lineage, output classes, freshness, and
+graduation eligibility. This is the same
 information exposed by the report verification surface, rendered as artifact
 metadata rather than a new query path. Durable report artifacts are
 complete-or-fail: interactive MCP response row caps do not truncate the prepared
 snapshot.
 
-A saved report whose stored class map has drifted from its SQL still exports —
-masking more than declared is not an availability failure — and the receipt
-records `degraded` plus R4's `degraded_reason`. Without them the artifact's
-masked columns would be indistinguishable from columns that were empty at
-source, months after the session that produced the file.
+When a report was degraded, for instance because imported transactions still await
+duplicate checks, the receipt records `degraded` and `degraded_reason`.
 
 The report framework exposes the executed records and class map internally
 before its terminal response renderer masks them. `ExportService` uses that
-shared execution result and applies the selected export policy through the same
-redaction engine. Existing CLI and MCP report responses retain their current
+shared execution result and applies the selected export policy: a built-in
+report's rows go through the same redaction engine, and a saved report's SQL runs
+against the masked views for a redacted export and the real tables for an
+unredacted one. Existing CLI and MCP report responses retain their current
 redacted terminal path. Export therefore changes the output policy, not report
 selection, parameter binding, SQL generation, or provenance.
 
@@ -140,9 +139,8 @@ Parquet schema therefore describe the artifact beside them rather than the
 unredacted export of the same query, and the two modes differ in declared type
 exactly where they differ in value.
 
-A saved report reaches this path when its lineage carries a masking class through
-an expression (`SELECT length(last_four)`) without carrying the expression's
-type; no built-in report declares a masking class on an output column.
+A saved report's hidden columns are text already, because the views it reads return
+stand-ins; no built-in report declares a masking class on an output column.
 
 A redacted export of a **user-created** report also withholds the executed
 query: the receipt's `sql` is `null`, and the unredacted artifact carries it
@@ -182,15 +180,8 @@ A `builtin` or `extension` name is repo-authored and describes the column or
 filter rather than a value, so it survives unchanged; an unredacted artifact
 keeps the author's own names, because it publishes the values beside them.
 
-The receipt's `degraded_reason` is the third field carrying that text. A drifted
-saved report names the columns whose class moved (`stale_classification:
-upstream classification changed for 021000021; …`), and the two other drift
-branches embed the derivation or decode error, which quotes the query back. A
-redacted export of a user-tier report therefore publishes the reason *code*
-alone — `stale_classification`, `unresolvable_query`, or `unreadable_row` — which
-still distinguishes a stale class map from an unreadable row for a reader months
-later. `degraded` is unchanged in both modes, and an unredacted artifact keeps
-the full sentence.
+The receipt's `degraded_reason` names a cause and never quotes the report's own
+text, so both modes carry it in full.
 
 MCP callers supply `redaction_mode="redacted"` or
 `redaction_mode="unredacted"`. An explicit `redaction_mode` does not prompt.

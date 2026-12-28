@@ -10,7 +10,8 @@ import pytest
 from moneybin.config import MatchingSettings
 from moneybin.database import Database
 from moneybin.matching.engine import TransactionMatcher
-from moneybin.matching.persistence import get_active_matches, get_pending_matches
+from moneybin.matching.persistence import get_pending_matches
+from tests.moneybin.db_helpers import active_match_decisions
 from tests.moneybin.matching.conftest import create_matcher_tables as _create_test_table
 from tests.moneybin.matching.conftest import insert_matcher_row as _insert
 
@@ -53,7 +54,7 @@ class TestMatcherManualExemption:
         result = matcher.run()
         assert result.auto_merged == 0
         assert result.pending_review == 0
-        assert get_active_matches(db, match_type="dedup") == []
+        assert active_match_decisions(db, match_type="dedup") == []
 
     def test_manual_row_not_matched_against_other_manual_row(
         self, db: Database
@@ -86,7 +87,7 @@ class TestMatcherManualExemption:
         result = matcher.run()
         assert result.auto_merged == 0
         assert result.pending_review == 0
-        assert get_active_matches(db, match_type="dedup") == []
+        assert active_match_decisions(db, match_type="dedup") == []
 
     def test_manual_row_not_matched_as_transfer(self, db: Database) -> None:
         """Manual debit + imported credit across accounts — no transfer pair.

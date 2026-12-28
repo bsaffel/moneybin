@@ -10,13 +10,12 @@ covered the day it lands. See docs/specs/materialization-freshness-contract.md.
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection, Sequence
+from collections.abc import Collection
 from typing import TYPE_CHECKING, Literal
 
 from moneybin import error_codes, sqlmesh_registry
 from moneybin.database import Database
 from moneybin.errors import UserError
-from moneybin.metrics.registry import MATERIALIZED_RESTATE_TOTAL
 from moneybin.sqlmesh_freshness import restates
 from moneybin.tables import MATCH_DECISIONS, TableRef
 
@@ -85,24 +84,19 @@ def restate_after_write(
     )
     if not roots:
         return
-    label = ",".join(sorted(roots))
     try:
         presence = sqlmesh_registry.model_presence(db)
     except UserError as exc:
-        _record(roots, "failed")
         raise _committed_refresh_error(committed_change) from exc
-    if presence.never_built or not _has_prod_environment(db):
-        _record(roots, "unbuilt")
+    if presence.never_built or not has_prod_environment(db):
         return
 
     # Function-local: the transform stack imports SQLMesh.
     from moneybin.services.transform_service import TransformService
 
-    logger.info(f"Restating models downstream of {label}")
+    logger.info(f"Restating models downstream of {','.join(sorted(roots))}")
     if TransformService(db).restate_models(roots).applied:
-        _record(roots, "applied")
         return
-    _record(roots, "failed")
     raise _committed_refresh_error(committed_change)
 
 
@@ -111,7 +105,7 @@ def _is_external_model(table: TableRef) -> bool:
     return table.full_name in sqlmesh_registry.external_model_names()
 
 
-def _has_prod_environment(db: Database) -> bool:
+def has_prod_environment(db: Database) -> bool:
     """Whether SQLMesh has ever promoted a build; without one there is no model to restate.
 
     The catalog alone cannot say: relations created outside SQLMesh (a profile
@@ -132,14 +126,6 @@ def _has_prod_environment(db: Database) -> bool:
         ).fetchone()
         is not None
     )
-
-
-def _record(roots: Sequence[str], outcome: str) -> None:
-    for root in roots:
-        try:
-            MATERIALIZED_RESTATE_TOTAL.labels(input=root, outcome=outcome).inc()
-        except Exception as exc:  # telemetry must not mask the restate's outcome
-            logger.warning(f"Could not record the restate: {type(exc).__name__}")
 
 
 def restate_after_match_effects(db: Database, effects: MatchApplicationEffects) -> None:

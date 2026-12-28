@@ -35,6 +35,7 @@ class TestRecordCategorizationWithContext:
         )
         svc = AutoRuleService(db_mock)
         svc._find_pending_proposal = MagicMock(return_value=None)  # pyright: ignore[reportPrivateUsage]  # stubbing internal to isolate read paths
+        svc._proposed = MagicMock()  # pyright: ignore[reportPrivateUsage]  # its insert reads the row back, which a mocked database cannot store
 
         svc.record_categorization("csv_a", "Food", subcategory=None, context=ctx)
 

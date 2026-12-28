@@ -11,10 +11,19 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from typing import get_type_hints
 from zoneinfo import ZoneInfo
 
 from moneybin import error_codes
 from moneybin.errors import NextStep, UserError
+from moneybin.privacy.metadata import (
+    classified_next_step,
+    classified_value,
+    encoded_value,
+    formatted_text,
+    public_literal,
+)
+from moneybin.privacy.payloads.reports import ReportResultPayload
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.reports._framework.contract import Binding, SyncReportScope
 from moneybin.tables import TableRef
@@ -131,12 +140,19 @@ def resolve_window(
         period = None
     hint = None
     if defaulted:
-        hint = NextStep(
-            reason="a wider or shifted window than the last 12 months",
+        identity = classified_value(
+            report_id,
+            contract_type=get_type_hints(ReportResultPayload, include_extras=True)[
+                "report_id"
+            ],
+        )
+        hint = classified_next_step(
+            reason=public_literal("a wider or shifted window than the last 12 months"),
             cli=(*cli, "--from-month", "<YYYY-MM>", "--to-month", "<YYYY-MM>"),
-            mcp=(
-                f"reports(report_id={report_id!r}, "
-                "parameters={'from_month': 'YYYY-MM', 'to_month': 'YYYY-MM'})"
+            mcp=formatted_text(
+                "reports(report_id={report_id}, "
+                "parameters={{'from_month': 'YYYY-MM', 'to_month': 'YYYY-MM'}})",
+                report_id=encoded_value(repr(report_id), identity, repr),
             ),
             verb="Rerun",
         )

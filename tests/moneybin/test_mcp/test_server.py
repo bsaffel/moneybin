@@ -17,17 +17,6 @@ from moneybin.tables import DIM_ACCOUNTS, TableRef
 pytestmark = pytest.mark.usefixtures("mcp_db")
 
 
-class TestGetDbPath:
-    """Tests for get_db_path()."""
-
-    @pytest.mark.unit
-    def test_returns_path(self, mcp_db: Path) -> None:
-        """get_db_path() returns a Path object pointing to the database file."""
-        path = server.get_db_path()
-        assert isinstance(path, Path)
-        assert path.name == "test.duckdb"
-
-
 class TestTableRef:
     """Tests for the TableRef named tuple."""
 
@@ -45,18 +34,6 @@ class TestTableRef:
     @pytest.mark.unit
     def test_module_constants_defined(self) -> None:
         assert DIM_ACCOUNTS.full_name == "core.dim_accounts"
-
-
-class TestTableExists:
-    """Tests for the table_exists function."""
-
-    @pytest.mark.unit
-    def test_existing_table_returns_true(self, mcp_db: Path) -> None:
-        assert server.table_exists(DIM_ACCOUNTS) is True
-
-    @pytest.mark.unit
-    def test_nonexistent_table_returns_false(self, mcp_db: Path) -> None:
-        assert server.table_exists(TableRef("core", "no_such_table")) is False
 
 
 class TestCloseDb:

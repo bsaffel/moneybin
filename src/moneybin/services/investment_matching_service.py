@@ -4,20 +4,14 @@ import logging
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from time import perf_counter
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from moneybin import error_codes
-from moneybin.database import Database, has_column
+from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.investments.event_choices import validate_selection
 from moneybin.investments.event_planning import PlanningResult, Proposal, evaluate_plan
-from moneybin.metrics.registry import (
-    INVESTMENT_MATCH_DECISIONS_TOTAL,
-    INVESTMENT_MATCH_DURATION_SECONDS,
-    INVESTMENT_MATCH_PROPOSALS_TOTAL,
-)
 from moneybin.repositories.investment_match_decisions_repo import (
     InvestmentMatchDecisionsRepo,
 )
@@ -58,26 +52,6 @@ def supports_investment_operation_undo(actions: Iterable[str]) -> bool:
     }
 
 
-def record_committed_investment_decisions(
-    decisions: Sequence[tuple[Literal["accepted", "rejected", "reversed"], bool]],
-    *,
-    duration_seconds: float,
-) -> None:
-    """Publish bounded first-decision telemetry only after its transaction commits."""
-    if not decisions:
-        return
-    try:
-        for status, eligible in decisions:
-            INVESTMENT_MATCH_DECISIONS_TOTAL.labels(
-                decision=status, auto_eligible=str(eligible).lower()
-            ).inc()
-        INVESTMENT_MATCH_DURATION_SECONDS.labels(operation="decision").observe(
-            duration_seconds
-        )
-    except Exception:
-        logger.warning("Investment decision telemetry could not be recorded")
-
-
 @dataclass(frozen=True)
 class InvestmentPlanResult:
     """Committed planner dispositions, never accepted ledger changes."""
@@ -98,10 +72,12 @@ class InvestmentMatchingService:
         self._db = db
         self._repo = InvestmentMatchDecisionsRepo(db)
 
-    def _facts(
-        self, table: TableRef, locked_components: Sequence[Mapping[str, Any]] = ()
-    ) -> list[dict[str, Any]]:
-        """Candidate-scoped planner facts, minus accounts with a source chosen.
+    def _plan(
+        self,
+        existing: Sequence[Mapping[str, Any]],
+        locked_components: Sequence[Mapping[str, Any]],
+    ) -> PlanningResult:
+        """Plan candidate events, minus accounts with a source chosen.
 
         A chosen account's ledger has one source, so a proposal there is noise;
         existing pending proposals go stale under the existing rules. Reserved
@@ -109,40 +85,58 @@ class InvestmentMatchingService:
         The saved setting is read, not the built dim, because matching runs
         before the transform.
         """
-        evidence = INVESTMENT_EVENT_EVIDENCE.full_name
         legs = INVESTMENT_EVENT_LEGS.full_name
-        parameters: list[Any] = []
-        reserved = ""
-        for component in locked_components:
-            for row in component["reserved_rows"]:
-                reserved += " OR (source_type = ? AND source_origin = ? AND native_reference = ?)"
-                parameters.extend(row)
-        candidate = "is_candidate"
-        if has_column(self._db, ACCOUNT_SETTINGS, "investment_source_type"):
-            chosen = f"""
-                SELECT source_event_key FROM {legs}
-                WHERE account_id IN (
-                    SELECT account_id FROM {ACCOUNT_SETTINGS.full_name}
-                    WHERE investment_source_type IS NOT NULL
-                )
-            """  # fixed TableRefs
-            candidate += (
-                f" AND left_source_event_key NOT IN ({chosen})"
-                f" AND right_source_event_key NOT IN ({chosen})"
+        chosen = f"""
+            SELECT source_event_key FROM {legs}
+            WHERE account_id IN (
+                SELECT account_id FROM {ACCOUNT_SETTINGS.full_name}
+                WHERE investment_source_type IS NOT NULL
             )
-        candidate_events = f"""
-            SELECT left_source_event_key AS source_event_key FROM {evidence} WHERE {candidate}
-            UNION SELECT right_source_event_key FROM {evidence} WHERE {candidate}
-            UNION SELECT source_event_key FROM {legs} WHERE FALSE {reserved}
-        """  # fixed TableRefs and parameterized reserved-row identities
-        predicate = (
-            candidate
-            if table == INVESTMENT_EVENT_EVIDENCE
-            else f"source_event_key IN ({candidate_events})"
+        """  # fixed TableRefs
+        candidate = (
+            "is_candidate"
+            f" AND left_source_event_key NOT IN ({chosen})"
+            f" AND right_source_event_key NOT IN ({chosen})"
         )
+        # The evidence view compares every pair of legs, so it is read once and
+        # its event keys select the headers and legs.
+        evidence = self._rows(INVESTMENT_EVENT_EVIDENCE, candidate)
+        event_keys = {
+            row[side]
+            for row in evidence
+            for side in ("left_source_event_key", "right_source_event_key")
+        }
+        reserved = [
+            row for component in locked_components for row in component["reserved_rows"]
+        ]
+        if reserved:
+            identity = (
+                "(source_type = ? AND source_origin = ? AND native_reference = ?)"
+            )
+            event_keys.update(
+                row["source_event_key"]
+                for row in self._rows(
+                    INVESTMENT_EVENT_LEGS,
+                    " OR ".join([identity] * len(reserved)),
+                    [value for row in reserved for value in row],
+                )
+            )
+        in_scope = "source_event_key IN (SELECT unnest(?::VARCHAR[]))"
+        scope = [sorted(event_keys)]
+        return evaluate_plan(
+            self._rows(INVESTMENT_EVENT_HEADERS, in_scope, scope) if event_keys else [],
+            self._rows(INVESTMENT_EVENT_LEGS, in_scope, scope) if event_keys else [],
+            evidence,
+            decisions=existing,
+            locked_components=locked_components,
+        )
+
+    def _rows(
+        self, table: TableRef, predicate: str, parameters: Sequence[Any] = ()
+    ) -> list[dict[str, Any]]:
         cursor = self._db.execute(
             f"SELECT * FROM {table.full_name} WHERE {predicate}",  # fixed private TableRefs and predicates
-            [] if table == INVESTMENT_EVENT_EVIDENCE else parameters,
+            list(parameters),
         )
         columns = [column[0] for column in cursor.description]
         return [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
@@ -154,10 +148,7 @@ class InvestmentMatchingService:
         locked_components: Sequence[Mapping[str, Any]] | None = None,
     ) -> InvestmentPlanResult:
         """Plan against one transaction snapshot and commit only pending/stale rows."""
-        started = perf_counter()
-        dispositions: list[tuple[str, str]] = []
-        self._db.begin()
-        try:
+        with self._db.transaction():
             from moneybin.services.investment_membership_service import (
                 InvestmentMembershipService,
             )
@@ -192,14 +183,7 @@ class InvestmentMatchingService:
                         "Supplied investment membership is incomplete.",
                         code=error_codes.MUTATION_INVALID_INPUT,
                     )
-            plan = evaluate_plan(
-                self._facts(INVESTMENT_EVENT_HEADERS, authoritative_components),
-                self._facts(INVESTMENT_EVENT_LEGS, authoritative_components),
-                self._facts(INVESTMENT_EVENT_EVIDENCE),
-                decisions=existing,
-                locked_components=authoritative_components,
-            )
-            dispositions.extend((band, "suppressed") for band in plan.suppressed_bands)
+            plan = self._plan(existing, authoritative_components)
             proposals = plan.proposals
             desired = {
                 (p.relationship_fingerprint, p.candidate_graph_fingerprint)
@@ -215,7 +199,6 @@ class InvestmentMatchingService:
                     stale += self._repo.mark_stale(
                         row["proposal_id"], actor=actor, in_outer_txn=True
                     )
-                    dispositions.append((row["confidence_band"], "stale"))
             pending = {
                 (row["relationship_fingerprint"], row["candidate_graph_fingerprint"])
                 for row in existing
@@ -237,11 +220,7 @@ class InvestmentMatchingService:
                     continue
                 self._repo.insert_pending(proposal, actor=actor, in_outer_txn=True)
                 proposed += 1
-                dispositions.append((
-                    proposal.confidence_band,
-                    "pending_competing" if proposal.is_competing else "pending_unique",
-                ))
-            result = InvestmentPlanResult(
+            return InvestmentPlanResult(
                 proposed,
                 stale,
                 len(plan.suppressed_relationships),
@@ -249,21 +228,6 @@ class InvestmentMatchingService:
                 sum(p.is_competing for p in proposals),
                 unchanged,
             )
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
-        try:
-            for band, outcome in dispositions:
-                INVESTMENT_MATCH_PROPOSALS_TOTAL.labels(
-                    band=band, outcome=outcome
-                ).inc()
-            INVESTMENT_MATCH_DURATION_SECONDS.labels(operation="plan").observe(
-                perf_counter() - started
-            )
-        except Exception:
-            logger.warning("Investment planning telemetry could not be recorded")
-        return result
 
     def pending(self) -> list[dict[str, Any]]:
         """Read persisted pending evidence without rerunning assignment."""
@@ -275,13 +239,7 @@ class InvestmentMatchingService:
         )
 
         locked = InvestmentMembershipService(self._db).locked_components(existing)
-        return evaluate_plan(
-            self._facts(INVESTMENT_EVENT_HEADERS, locked),
-            self._facts(INVESTMENT_EVENT_LEGS, locked),
-            self._facts(INVESTMENT_EVENT_EVIDENCE),
-            decisions=existing,
-            locked_components=locked,
-        )
+        return self._plan(existing, locked)
 
     def prepare_decision(
         self,
@@ -567,6 +525,8 @@ class InvestmentMatchingService:
     ) -> None:
         """Stale changed assignment space in the caller's decision transaction."""
         existing = self._repo.all_rows()
+        if not any(row["status"] == "pending" for row in existing):
+            return
         desired = {
             (p.relationship_fingerprint, p.candidate_graph_fingerprint)
             for p in self._decision_plan(existing).proposals
@@ -596,39 +556,18 @@ class InvestmentMatchingService:
         field_choices: Sequence[Mapping[str, str]] = (),
     ) -> None:
         """Commit a whole-Proposal rejection and affected stale rows atomically."""
-        started = perf_counter()
-        self._db.begin()
-        try:
+        with self._db.transaction():
             proposal = self.prepare_decision(
                 decision_id, decision=decision, field_choices=field_choices
             )
-            reversed_outcomes: list[
-                tuple[Literal["accepted", "rejected", "reversed"], bool]
-            ] = [
-                ("reversed", bool(row["auto_eligible"]))
-                for row in self._repo.all_rows()
-                if decision == "accept"
-                and row["proposal_id"] in proposal.supersedes_decision_ids
-            ]
             event = self.apply_in_active_txn(
-                decision_id, decision=decision, actor=actor, field_choices=field_choices
+                decision_id,
+                decision=decision,
+                actor=actor,
+                field_choices=field_choices,
+                prepared=proposal,
             )
             self.invalidate_pending(actor=actor, parent_audit_id=event.audit_id)
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
-        outcomes: list[tuple[Literal["accepted", "rejected", "reversed"], bool]] = [
-            (
-                "accepted" if decision == "accept" else "rejected",
-                proposal.auto_eligible,
-            )
-        ]
-        record_committed_investment_decisions(
-            outcomes + reversed_outcomes,
-            duration_seconds=perf_counter() - started,
-        )
-
         if decision == "accept":
             from moneybin.services.restate import restate_after_write
             from moneybin.tables import (

@@ -49,7 +49,6 @@ _ALLOWED: dict[_Site, tuple[int, str]] = {
     ),
     ("mcp/middleware.py", "_accepted_params"): (1, "Tool schema lookup."),
     ("metrics/persistence.py", "flush_to_duckdb"): (1, "Metrics persistence."),
-    ("metrics/persistence.py", "load_from_duckdb"): (1, "Metrics persistence."),
     ("observability.py", "flush_metrics"): (1, "Metrics persistence."),
     ("services/import_service.py", "ImportService.revert_confirmed"): (
         1,

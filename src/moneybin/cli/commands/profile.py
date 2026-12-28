@@ -16,7 +16,11 @@ from moneybin.cli.output import (
     render_or_json,
 )
 from moneybin.cli.render import build_summary, compose_human_result
-from moneybin.cli.utils import get_terminal_policy, handle_cli_errors
+from moneybin.cli.utils import (
+    get_terminal_policy,
+    handle_cli_errors,
+    prompt_home_currency,
+)
 from moneybin.config import get_current_profile, set_current_profile
 from moneybin.database import get_database
 from moneybin.errors import UserError
@@ -87,6 +91,17 @@ def profile_create(
             help="IANA reporting timezone; fresh headless profiles use UTC.",
         ),
     ] = None,
+    home_currency: Annotated[
+        str | None,
+        typer.Option(
+            "--home-currency",
+            help=(
+                "ISO 4217 home currency, such as USD. New accounts use it when "
+                "their file states none. If unset, prompts when interactive and "
+                "stays unset when not."
+            ),
+        ),
+    ] = None,
     init_inbox: Annotated[
         bool | None,
         typer.Option(
@@ -138,10 +153,15 @@ def profile_create(
             )
         else:
             reporting_timezone = "UTC"
+    if home_currency is None and not preserving_db:
+        home_currency = prompt_home_currency()
     previous = next((str(p["name"]) for p in svc.list() if p["active"]), None)
     try:
         profile_dir = svc.create(
-            name, init_inbox=init_inbox, reporting_timezone=reporting_timezone
+            name,
+            init_inbox=init_inbox,
+            reporting_timezone=reporting_timezone,
+            home_currency=home_currency,
         )
     except ProfileExistsError as e:
         logger.error(str(e))
@@ -162,9 +182,16 @@ def profile_create(
     marker = "" if activation_error else " (active)"
     pairs = [("Profile", f"{normalized}{marker}"), ("Location", str(profile_dir))]
     pairs.append(("Reporting timezone", svc.reporting_timezone(normalized)))
+    currency = svc.home_currency(normalized)
+    pairs.append(("Home currency", currency or "not set"))
     if preserving_db:
         pairs.append(("Database", "Existing database was preserved."))
     disclosures: list[str] = []
+    if currency is None:
+        disclosures.append(
+            f"{get_terminal_policy().symbols.action} Set your home currency: "
+            "moneybin profile set home_currency <CODE>"
+        )
     if activation_error is None and previous is not None and previous != normalized:
         action = get_terminal_policy().symbols.action
         disclosures.append(
@@ -205,12 +232,12 @@ def profile_list(
     svc = ProfileService()
     profiles = svc.list()
 
+    render_or_json(
+        build_envelope(data=profiles, sensitivity="low"),
+        output,
+        cli_actor="profile_list",
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(data=profiles, sensitivity="low"),
-            output,
-            cli_actor="profile_list",
-        )
         return
 
     if not profiles:
@@ -411,12 +438,12 @@ def profile_show(
     with handle_cli_errors(cli_actor="profile_show"):
         info = svc.show(name)
         info["settings"] = _read_managed_settings(svc, info)
+        render_or_json(
+            build_envelope(data=info, sensitivity="low"),
+            output,
+            cli_actor="profile_show",
+        )
         if output == OutputFormat.JSON:
-            render_or_json(
-                build_envelope(data=info, sensitivity="low"),
-                output,
-                cli_actor="profile_show",
-            )
             return
         marker = " (active)" if info["active"] else ""
         db_status = "exists" if info["database_exists"] else "not created"

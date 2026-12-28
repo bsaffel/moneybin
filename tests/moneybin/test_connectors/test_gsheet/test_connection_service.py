@@ -26,13 +26,11 @@ from moneybin.connectors.gsheet.testing.fake_sheets_client import (
     TestSheetsClient,
 )
 from moneybin.database import Database
-from moneybin.metrics.registry import IMPORT_CONFIRMATIONS_TOTAL
 from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.repositories.export_destinations_repo import ExportDestinationsRepo
 from moneybin.repositories.gsheet_connections_repo import (
     GSheetConnectionExportDestinationConflictError,
 )
-from moneybin.services.account_id_reissue import AccountIdReissueService
 from moneybin.services.account_service import AccountNotFoundError
 from moneybin.services.withheld_accounts import withheld_accounts
 from moneybin.tables import (
@@ -60,18 +58,6 @@ def test_connect_rejects_an_unknown_account_id_before_the_sheets_api(
 
     assert "999900001111" not in str(refused.value)
     assert oauth.authorize_called == 0
-
-
-def _confirmation_count(outcome: str) -> float:
-    """Return the aggregate GSheet confirmation count across confidence tiers."""
-    return sum(
-        IMPORT_CONFIRMATIONS_TOTAL.labels(
-            channel="gsheet",
-            tier=tier,
-            outcome=outcome,
-        )._value.get()  # type: ignore[reportPrivateUsage]  # test metric
-        for tier in ("low", "medium", "high")
-    )
 
 
 def _make_service(
@@ -398,11 +384,9 @@ def test_internal_human_sign_confirmation_succeeds_without_persisting_signal(
     )
 
     assert result.connection.sign_convention == "negative_is_income"
-    before = _confirmation_count("accepted")
 
     with pytest.raises(gsheet_errors.GSheetSignConfirmationRequiredError):
         svc.reconnect(result.connection.connection_id, yes=True)
-    assert _confirmation_count("accepted") == before
 
     reconnected = svc.reconnect(
         result.connection.connection_id,
@@ -410,7 +394,6 @@ def test_internal_human_sign_confirmation_succeeds_without_persisting_signal(
         human_sign_confirmation=True,
     )
     assert reconnected.connection.sign_convention == "negative_is_income"
-    assert _confirmation_count("accepted") == before + 1
 
 
 def test_split_debit_override_requires_human_then_loads_negative_expense(
@@ -427,8 +410,6 @@ def test_split_debit_override_requires_human_then_loads_negative_expense(
         yes=True,
     )
 
-    before = _confirmation_count("overridden")
-
     with (
         patch(
             "moneybin.connectors.gsheet.pull_service.GSheetPullService.pull_connection"
@@ -441,7 +422,6 @@ def test_split_debit_override_requires_human_then_loads_negative_expense(
     assert exc_info.value.evidence_header == "Debit"
     assert svc.list_connections() == []
     pull.assert_not_called()
-    assert _confirmation_count("overridden") == before
 
     approved = svc.connect(replace(request, human_sign_confirmation=True))
 
@@ -454,7 +434,6 @@ def test_split_debit_override_requires_human_then_loads_negative_expense(
         [approved.connection.connection_id],
     ).fetchall()
     assert amounts == [(Decimal("-87.42"),)]
-    assert _confirmation_count("overridden") == before + 1
 
 
 def test_split_credit_override_retains_positive_income_polarity(
@@ -1280,14 +1259,12 @@ def test_reconnect_refuses_to_strand_an_unbound_connection(
     cid = result.connection.connection_id
 
     sheets.register_workbook("ssU", _renamed_account_column_workbook())
-    before = _confirmation_count("accepted")
 
     with pytest.raises(GSheetError, match="account column"):
         svc.reconnect(cid, yes=True)
 
     # A refusal that still books an accepted confirmation overstates the
     # metric for a mapping that was never persisted.
-    assert _confirmation_count("accepted") == before
 
 
 def _connect_multi_account(
@@ -1345,7 +1322,7 @@ def test_purge_plan_counts_the_account_rows_it_will_delete(
 
     assert plan.blast_radius["raw_account_rows"] == 2
     assert len(plan.account_before_state) == 2
-    assert {row["account_id"] for row in plan.account_before_state} == {
+    assert {row["source_account_key"] for row in plan.account_before_state} == {
         "everyday",
         "rewards",
     }
@@ -1634,7 +1611,7 @@ def _insert_foreign_channel_rows(db: Database, source_origin: str) -> None:
     db.execute(
         """
         INSERT INTO raw.tabular_accounts
-            (account_id, account_name, source_file, source_type,
+            (source_account_key, account_name, source_file, source_type,
              source_origin, import_id)
         VALUES ('csv-checking', 'CSV Checking', '/tmp/x.csv', 'csv', ?, 'imp-csv')
         """,
@@ -1643,7 +1620,7 @@ def _insert_foreign_channel_rows(db: Database, source_origin: str) -> None:
     db.execute(
         """
         INSERT INTO raw.tabular_transactions
-            (transaction_id, account_id, transaction_date, amount, source_file,
+            (transaction_id, source_account_key, transaction_date, amount, source_file,
              source_type, source_origin, import_id)
         VALUES ('csv-t1', 'csv-checking', DATE '2026-01-01', -1.00, '/tmp/x.csv',
                 'csv', ?, 'imp-csv')
@@ -1848,12 +1825,18 @@ def test_a_bound_sheet_keeps_its_row_ids_after_its_account_id_is_replaced(
 
     def rows() -> list[Any]:
         return db.execute(
-            "SELECT transaction_id, account_id FROM raw.tabular_transactions"
+            "SELECT transaction_id, source_account_key FROM raw.tabular_transactions"
         ).fetchall()
 
     before = rows()
     db.execute("DELETE FROM app.account_links WHERE source_type = 'seed'")
-    assert AccountIdReissueService(db).apply().replaced == 1
+    # What the removed `db reissue-account-ids` did in a repaired profile.
+    for table in ("account_links", "gsheet_connections"):
+        db.execute(
+            f"UPDATE app.{table} SET account_id = '0a1b2c3d4e5f' "  # noqa: S608  # fixed test names
+            "WHERE account_id = ?",
+            [number],
+        )
     GSheetPullService(db=db, sheets_client=sheets, oauth_client=oauth).pull_connection(
         connection_id
     )

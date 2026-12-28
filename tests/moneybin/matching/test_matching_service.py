@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Collection
+from typing import Literal
 
 import pytest
 from pytest_mock import MockerFixture
@@ -11,9 +12,8 @@ from pytest_mock import MockerFixture
 import moneybin.services.matching_service as matching_service
 from moneybin import error_codes
 from moneybin.database import Database
-from moneybin.errors import RecoveryAction, UserError
+from moneybin.errors import UserError
 from moneybin.matching.aliasing import AliasForwardResult
-from moneybin.matching.application import MatchApplicationEffects, MatchStatusChange
 from moneybin.matching.engine import MatchResult, MatchRunError
 from moneybin.matching.persistence import (
     MatchStatus,
@@ -23,9 +23,7 @@ from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
 from moneybin.services.audit_service import AuditService
 from moneybin.services.matching_service import MatchingService
 from moneybin.tables import MATCH_DECISIONS, TableRef
-from tests.moneybin.test_mcp.schema_assertions import (
-    assert_recovery_actions_executable,
-)
+from tests.moneybin.db_helpers import decide_match
 
 
 def _seed(
@@ -61,14 +59,6 @@ def _status_of(db: Database, match_id: str) -> str:
     row = get_match_decision(db, match_id)
     assert row is not None
     return row["match_status"]
-
-
-def _retirement_count() -> float:
-    """Read the committed retirement counter for the matching reconciliation."""
-    from moneybin.metrics.registry import TRANSFER_RETIREMENTS_TOTAL
-
-    counter = TRANSFER_RETIREMENTS_TOTAL.labels(cause="dedup_component")
-    return counter._value.get()  # pyright: ignore[reportPrivateUsage]  # no public counter getter
 
 
 def _seed_transfer_collision_fixture(db: Database) -> tuple[str, str, str]:
@@ -128,9 +118,9 @@ def _audit_actions(db: Database, match_id: str) -> list[str]:
     ]
 
 
-def test_set_status_accepts_pending(db: Database) -> None:
+def test_deciding_accepts_pending(db: Database) -> None:
     _seed(db, "m1", "pending")
-    MatchingService(db).set_status("m1", status="accepted")
+    decide_match(db, "m1", "accepted")
     assert _status_of(db, "m1") == "accepted"
 
 
@@ -158,7 +148,7 @@ def test_accepting_a_match_restates_match_decisions(
     _seed(db, "accepted-match", "pending", match_type=match_type)
     restated = _record_restatements(monkeypatch)
 
-    MatchingService(db).set_status("accepted-match", status="accepted")
+    decide_match(db, "accepted-match", "accepted")
 
     assert restated == [(db, [MATCH_DECISIONS], "match decision")]
 
@@ -171,7 +161,7 @@ def test_rejecting_a_pending_match_restates_nothing(
     _seed(db, "rejected-match", "pending", match_type=match_type)
     restated = _record_restatements(monkeypatch)
 
-    MatchingService(db).set_status("rejected-match", status="rejected")
+    decide_match(db, "rejected-match", "rejected")
 
     assert restated == []
 
@@ -188,117 +178,20 @@ def test_reversing_a_match_restates_match_decisions_as_committed_undo(
     assert restated == [(db, [MATCH_DECISIONS], "undo")]
 
 
-def test_set_status_rejects_pending(db: Database) -> None:
+def test_deciding_rejects_pending(db: Database) -> None:
     _seed(db, "m2", "pending")
-    MatchingService(db).set_status("m2", status="rejected")
+    decide_match(db, "m2", "rejected")
     assert _status_of(db, "m2") == "rejected"
 
 
-def test_set_status_same_status_is_idempotent(db: Database) -> None:
-    _seed(db, "m3", "accepted")
-    MatchingService(db).set_status("m3", status="accepted")  # no error
-    assert _status_of(db, "m3") == "accepted"
-
-
-def test_set_status_rejected_to_rejected_is_idempotent(db: Database) -> None:
-    _seed(db, "m3b", "rejected")
-    MatchingService(db).set_status("m3b", status="rejected")  # no error
-    assert _status_of(db, "m3b") == "rejected"
-
-
-async def test_set_status_unknown_id_raises_not_found_with_recovery(
-    db: Database,
+@pytest.mark.parametrize("status", ["accepted", "rejected"])
+def test_a_decided_match_cannot_be_decided_again(
+    db: Database, status: Literal["accepted", "rejected"]
 ) -> None:
-    with pytest.raises(UserError) as exc:
-        MatchingService(db).set_status("missing", status="accepted")
-    err = exc.value
-    assert err.code == error_codes.MUTATION_NOT_FOUND
-    assert err.recovery_actions
-    await assert_recovery_actions_executable(err.recovery_actions)
-    assert (err.recovery_actions[0].tool, err.recovery_actions[0].arguments) == (
-        "reviews",
-        {"kind": "matches", "status": "pending"},
-    )
-
-
-async def test_reject_accepted_raises_constraint_with_undo_recovery(
-    db: Database,
-) -> None:
-    _seed(db, "m4", "pending")
-    insert_operation_id = (
-        AuditService(db)
-        .list_events(
-            target_table="match_decisions",
-            target_id="m4",
-            limit=1,
-        )[0]
-        .operation_id
-    )
-    MatchingService(db).set_status("m4", status="accepted")
-    acceptance_operation_id = (
-        AuditService(db)
-        .list_events(
-            target_table="match_decisions",
-            target_id="m4",
-            limit=1,
-        )[0]
-        .operation_id
-    )
-    assert acceptance_operation_id != insert_operation_id
-
-    with pytest.raises(UserError) as exc:
-        MatchingService(db).set_status("m4", status="rejected")
-    err = exc.value
-    assert err.code == error_codes.MUTATION_CONSTRAINT_VIOLATION
-    assert err.recovery_actions
-    action = err.recovery_actions[0]
-    await assert_recovery_actions_executable(err.recovery_actions)
-    assert action.tool == "system_audit_undo"
-    assert action.arguments == {"operation_id": acceptance_operation_id}
-
-
-async def test_set_rejected_match_recovery_points_at_history(db: Database) -> None:
-    # A rejected row isn't in the pending queue; recovery must point at history.
-    _seed(db, "m4b", "rejected")
-    with pytest.raises(UserError) as exc:
-        MatchingService(db).set_status("m4b", status="accepted")
-    err = exc.value
-    assert err.recovery_actions
-    await assert_recovery_actions_executable(err.recovery_actions)
-    assert (err.recovery_actions[0].tool, err.recovery_actions[0].arguments) == (
-        "reviews",
-        {"kind": "matches", "status": "history"},
-    )
-
-
-async def test_set_reversed_match_recovery_points_at_history(db: Database) -> None:
-    # The other terminal non-pending status: reversed routes to history too.
-    _seed(db, "m4c", "reversed")
-    with pytest.raises(UserError) as exc:
-        MatchingService(db).set_status("m4c", status="accepted")
-    err = exc.value
-    assert err.recovery_actions
-    await assert_recovery_actions_executable(err.recovery_actions)
-    assert (err.recovery_actions[0].tool, err.recovery_actions[0].arguments) == (
-        "reviews",
-        {"kind": "matches", "status": "history"},
-    )
-
-
-def test_invalid_status_value_raises(db: Database) -> None:
-    _seed(db, "m5", "pending")
-    with pytest.raises(UserError) as exc:
-        MatchingService(db).set_status("m5", status="bogus")
-    assert exc.value.code == error_codes.MUTATION_INVALID_INPUT
-
-
-def test_set_status_to_pending_is_invalid_input(db: Database) -> None:
-    # "pending" is a real status but not user-settable (only accept/reject are);
-    # an agent trying to "un-decide" a match hits the invalid-input guard.
-    _seed(db, "m5b", "accepted")
-    with pytest.raises(UserError) as exc:
-        MatchingService(db).set_status("m5b", status="pending")
-    assert exc.value.code == error_codes.MUTATION_INVALID_INPUT
+    _seed(db, "m3", status)
+    with pytest.raises(UserError):
+        decide_match(db, "m3", status)
+    assert _status_of(db, "m3") == status
 
 
 def test_get_pending_returns_only_pending(db: Database) -> None:
@@ -309,192 +202,23 @@ def test_get_pending_returns_only_pending(db: Database) -> None:
     assert ids == {"p1"}
 
 
-def test_accept_all_pending_accepts_and_counts(db: Database) -> None:
-    _seed(db, "q1", "pending")
-    _seed(db, "q2", "pending")
-    _seed(db, "q3", "accepted")
-    outcome = MatchingService(db).accept_all_pending()
-    assert outcome.accepted == 2
-    # No transfer decisions in this fixture, so the reconciliation the bulk
-    # accept now runs has nothing to invalidate and nothing of its own to undo.
-    assert outcome.transfers_retired == 0
-    assert outcome.reversed_by_reconciliation == 0
-    assert _status_of(db, "q1") == "accepted"
-    assert MatchingService(db).get_pending() == []
-
-
-def test_accept_previewed_changes_only_the_limited_selection(db: Database) -> None:
-    """A bounded approval cannot widen to the rest of the pending queue."""
-    _seed(db, "low", "pending", confidence_score=0.7)
-    _seed(db, "middle", "pending", confidence_score=0.8)
-    _seed(db, "high", "pending", confidence_score=0.9)
-
-    service = MatchingService(db)
-    selection = service.preview_pending(limit=1)
-    outcome = service.accept_previewed(selection, actor="cli")
-
-    assert selection.ids == ("high",)
-    assert outcome.accepted == 1
-    assert {
-        match_id: _status_of(db, match_id) for match_id in ("high", "middle", "low")
-    } == {"high": "accepted", "middle": "pending", "low": "pending"}
-    updates = db.conn.execute(
-        "SELECT COUNT(*) FROM app.audit_log "
-        "WHERE action = 'match_decision.update_status'"
-    ).fetchone()
-    assert updates == (1,)
-
-
-@pytest.mark.parametrize("drift", ["changed", "deleted", "displaced"])
-def test_accept_previewed_refuses_a_stale_selection(db: Database, drift: str) -> None:
-    """A changed selected set requires another explicit approval."""
-    _seed(db, "selected", "pending", confidence_score=0.9)
-    _seed(db, "outside", "pending", confidence_score=0.8)
-    service = MatchingService(db)
-    selection = service.preview_pending(limit=1)
-
-    if drift == "changed":
-        db.execute(
-            "UPDATE app.match_decisions SET match_reason = 'changed' "
-            "WHERE match_id = ?",
-            ["selected"],
-        )
-    elif drift == "deleted":
-        db.execute("DELETE FROM app.match_decisions WHERE match_id = ?", ["selected"])
-    else:
-        _seed(db, "new-high", "pending", confidence_score=0.99)
-
-    with pytest.raises(UserError, match="changed") as exc:
-        service.accept_previewed(selection, actor="cli")
-
-    assert exc.value.code == error_codes.MUTATION_CONFIRMATION_MISMATCH
-    assert _status_of(db, "outside") == "pending"
-    if drift != "deleted":
-        assert _status_of(db, "selected") == "pending"
-    updates = db.conn.execute(
-        "SELECT COUNT(*) FROM app.audit_log "
-        "WHERE action = 'match_decision.update_status'"
-    ).fetchone()
-    assert updates == (0,)
-
-
-def test_accept_previewed_ignores_new_rows_outside_the_limited_selection(
+def test_get_pending_reports_unloaded_sides_before_the_first_transform(
     db: Database,
 ) -> None:
-    """The preview fingerprint intentionally excludes unrelated lower-ranked work."""
-    _seed(db, "selected", "pending", confidence_score=0.9)
-    service = MatchingService(db)
-    selection = service.preview_pending(limit=1)
-    _seed(db, "outside", "pending", confidence_score=0.1)
-
-    service.accept_previewed(selection, actor="cli")
-
-    assert _status_of(db, "selected") == "accepted"
-    assert _status_of(db, "outside") == "pending"
+    """With no source view yet, a pending match still lists, without evidence."""
+    _seed(db, "p1", "pending")
+    row = MatchingService(db).get_pending()[0]
+    assert row["transaction_a"] is None
+    assert row["transaction_b"] is None
 
 
-def test_accept_previewed_accepts_equivalent_match_signals_json(db: Database) -> None:
-    """Database JSON key order is not a change to the reviewed proposal."""
-    _seed(db, "selected", "pending", match_signals={"a": 1, "b": 2})
-    service = MatchingService(db)
-    selection = service.preview_pending(limit=1)
-    db.execute(
-        "UPDATE app.match_decisions SET match_signals = ? WHERE match_id = ?",
-        ['{"b":2,"a":1}', "selected"],
-    )
-
-    service.accept_previewed(selection, actor="cli")
-
-    assert _status_of(db, "selected") == "accepted"
-
-
-def test_accept_previewed_reports_committed_effects_when_restatement_fails(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The restate runs after commit, so its failure cannot roll saved work back."""
-    _seed(db, "selected", "pending")
-    selection = MatchingService(db).preview_pending(limit=1)
-
-    def _fail_restatement(*_args: object, **_kwargs: object) -> None:
-        raise UserError(
-            "The match decision was committed, but the reports that read it "
-            "could not be rebuilt.",
-            code=error_codes.REFRESH_MODEL_FAILED,
-            hint="Run 'moneybin refresh' before relying on balances, holdings, "
-            "lots or gains.",
-            recovery_actions=[
-                RecoveryAction(
-                    tool="refresh",
-                    arguments={},
-                    rationale="Rebuild the reports after the saved match decision.",
-                    confidence="suggested",
-                    idempotent=True,
-                )
-            ],
-        )
-
-    monkeypatch.setattr(
-        "moneybin.services.restate.restate_after_match_effects",
-        _fail_restatement,
-    )
-
-    outcome = MatchingService(db).accept_previewed(selection, actor="cli")
-
-    assert outcome.accepted == 1
-    assert outcome.accounting_stale is True
-    assert outcome.accounting_error_code == error_codes.REFRESH_MODEL_FAILED
-    assert outcome.accounting_hint == (
-        "Run 'moneybin refresh' before relying on balances, holdings, lots or gains."
-    )
-    assert outcome.accounting_recovery_actions[0].tool == "refresh"
-    assert _status_of(db, "selected") == "accepted"
-
-
-def test_accept_all_pending_keeps_its_existing_restatement_error_behavior(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The bounded receipt does not change legacy bulk callers' exception contract."""
-    _seed(db, "selected", "pending")
-
-    def _fail_restatement(*_args: object, **_kwargs: object) -> None:
-        raise UserError(
-            "The match decision was committed, but the reports that read it could "
-            "not be rebuilt.",
-            code=error_codes.REFRESH_MODEL_FAILED,
-        )
-
-    monkeypatch.setattr(
-        "moneybin.services.restate.restate_after_match_effects",
-        _fail_restatement,
-    )
-
-    with pytest.raises(UserError, match="could not be rebuilt"):
-        MatchingService(db).accept_all_pending(actor="cli")
-
-    assert _status_of(db, "selected") == "accepted"
-
-
-@pytest.mark.parametrize("match_type", ["transfer", "dedup"])
-def test_accept_all_pending_restates_match_decisions(
-    db: Database, monkeypatch: pytest.MonkeyPatch, match_type: str
-) -> None:
-    _seed(db, "bulk-match", "pending", match_type=match_type)
-    restated = _record_restatements(monkeypatch)
-
-    MatchingService(db).accept_all_pending(match_type=match_type)
-
-    assert restated == [(db, [MATCH_DECISIONS], "match decision")]
-
-
-def test_set_status_application_effects_match_persisted_outcome(db: Database) -> None:
-    """A decision, its audited reversals, and the metric agree after commit."""
+def test_deciding_application_effects_match_persisted_outcome(db: Database) -> None:
+    """A decision and its audited reversals agree after commit."""
     keep_id, drop_id, dedup_id = _seed_transfer_collision_fixture(db)
-    before = _retirement_count()
 
-    outcome = MatchingService(db).set_status(dedup_id, status="accepted", actor="cli")
+    outcome = decide_match(db, dedup_id, "accepted", actor="cli")
 
-    assert outcome.match_status == "accepted"
-    assert outcome.transfers_retired == 1
+    assert outcome == ("accepted", 1)
     assert {
         keep_id: _status_of(db, keep_id),
         drop_id: _status_of(db, drop_id),
@@ -512,45 +236,13 @@ def test_set_status_application_effects_match_persisted_outcome(db: Database) ->
         "match_decision.reverse",
         "match_decision.insert",
     ]
-    assert _retirement_count() - before == 1
 
 
-def test_accept_all_application_effects_match_persisted_outcome(db: Database) -> None:
-    """Bulk acceptance reports only standing reversals and audits all effects."""
-    keep_id, drop_id, dedup_id = _seed_transfer_collision_fixture(db)
-    before = _retirement_count()
-
-    outcome = MatchingService(db).accept_all_pending(actor="cli")
-
-    assert outcome.accepted == 1
-    assert outcome.reversed_by_reconciliation == 0
-    assert outcome.transfers_retired == 1
-    assert {
-        keep_id: _status_of(db, keep_id),
-        drop_id: _status_of(db, drop_id),
-        dedup_id: _status_of(db, dedup_id),
-    } == {
-        keep_id: "accepted",
-        drop_id: "reversed",
-        dedup_id: "accepted",
-    }
-    assert _audit_actions(db, dedup_id) == [
-        "match_decision.update_status",
-        "match_decision.insert",
-    ]
-    assert _audit_actions(db, drop_id) == [
-        "match_decision.reverse",
-        "match_decision.insert",
-    ]
-    assert _retirement_count() - before == 1
-
-
-def test_set_status_does_not_record_metrics_when_commit_fails(
+def test_deciding_rolls_back_when_commit_fails(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A failed decision commit rolls back rows and emits no durable metric."""
+    """A failed decision commit rolls back the rows and their audit entries."""
     keep_id, drop_id, dedup_id = _seed_transfer_collision_fixture(db)
-    before = _retirement_count()
 
     def _fail_commit() -> None:
         raise RuntimeError("commit failed")
@@ -558,7 +250,7 @@ def test_set_status_does_not_record_metrics_when_commit_fails(
     monkeypatch.setattr(db, "commit", _fail_commit)
 
     with pytest.raises(RuntimeError, match="commit failed"):
-        MatchingService(db).set_status(dedup_id, status="accepted", actor="cli")
+        decide_match(db, dedup_id, "accepted", actor="cli")
 
     assert {
         keep_id: _status_of(db, keep_id),
@@ -571,112 +263,6 @@ def test_set_status_does_not_record_metrics_when_commit_fails(
     }
     assert _audit_actions(db, dedup_id) == ["match_decision.insert"]
     assert _audit_actions(db, drop_id) == ["match_decision.insert"]
-    assert _retirement_count() == before
-
-
-def test_accept_all_does_not_record_metrics_when_commit_fails(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A failed bulk commit rolls back rows and emits no durable metric."""
-    keep_id, drop_id, dedup_id = _seed_transfer_collision_fixture(db)
-    before = _retirement_count()
-
-    def _fail_commit() -> None:
-        raise RuntimeError("commit failed")
-
-    monkeypatch.setattr(db, "commit", _fail_commit)
-
-    with pytest.raises(RuntimeError, match="commit failed"):
-        MatchingService(db).accept_all_pending(actor="cli")
-
-    assert {
-        keep_id: _status_of(db, keep_id),
-        drop_id: _status_of(db, drop_id),
-        dedup_id: _status_of(db, dedup_id),
-    } == {
-        keep_id: "accepted",
-        drop_id: "accepted",
-        dedup_id: "pending",
-    }
-    assert _audit_actions(db, dedup_id) == ["match_decision.insert"]
-    assert _audit_actions(db, drop_id) == ["match_decision.insert"]
-    assert _retirement_count() == before
-
-
-def test_set_status_returns_the_application_effects_outcome(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The returned decision outcome is the finalized boundary effect."""
-    _seed(db, "seam-single", "pending")
-    effects = MatchApplicationEffects(
-        changes=(
-            MatchStatusChange(
-                match_id="seam-single",
-                requested_status="accepted",
-                prior_status="pending",
-                effective_status="reversed",
-                changed=True,
-            ),
-        ),
-        reconciliation_reversals=6,
-    )
-
-    class _Application:
-        def __init__(self, *_args: object, **_kwargs: object) -> None:
-            pass
-
-        def set_status(self, *_args: object, **_kwargs: object) -> None:
-            pass
-
-        def finalize(self) -> MatchApplicationEffects:
-            return effects
-
-    monkeypatch.setattr(
-        "moneybin.services.matching_service.MatchDecisionApplication",
-        _Application,
-        raising=False,
-    )
-
-    outcome = MatchingService(db).set_status("seam-single", status="accepted")
-
-    assert outcome.match_status == "reversed"
-    assert outcome.transfers_retired == 5
-
-
-def test_accept_all_returns_the_application_effects_outcome(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The bulk outcome is derived from the finalized boundary effect."""
-    effects = MatchApplicationEffects(
-        changes=(
-            MatchStatusChange("one", "accepted", "pending", "accepted", True),
-            MatchStatusChange("two", "accepted", "pending", "accepted", True),
-            MatchStatusChange("three", "accepted", "pending", "reversed", True),
-        ),
-        reconciliation_reversals=5,
-    )
-
-    class _Application:
-        def __init__(self, *_args: object, **_kwargs: object) -> None:
-            pass
-
-        def accept_pending(self, *_args: object, **_kwargs: object) -> None:
-            pass
-
-        def finalize(self) -> MatchApplicationEffects:
-            return effects
-
-    monkeypatch.setattr(
-        "moneybin.services.matching_service.MatchDecisionApplication",
-        _Application,
-        raising=False,
-    )
-
-    outcome = MatchingService(db).accept_all_pending()
-
-    assert outcome.accepted == 2
-    assert outcome.reversed_by_reconciliation == 1
-    assert outcome.transfers_retired == 4
 
 
 def test_count_pending_filters_by_match_type(db: Database) -> None:
@@ -728,28 +314,6 @@ def _seed_dedup(
         match_type="dedup",
         actor="system",
     )
-
-
-def test_count_pending_dedup_groups_respects_match_type_filter(db: Database) -> None:
-    """The group count must honour the caller's match_type, not hardcode dedup.
-
-    transactions_matches_pending(match_type="transfer") returns transfer rows;
-    reporting the full dedup-queue group count alongside them is a
-    self-contradictory payload. A transfer-scoped call has zero dedup groups.
-    """
-    # 3-copy dedup cluster on acct1: T1-T2-T3 (two pending edges, one component)
-    _seed_dedup(
-        db, "g_ab", "pending", stid_a="t1", stype_a="csv", stid_b="t2", stype_b="ofx"
-    )
-    _seed_dedup(
-        db, "g_bc", "pending", stid_a="t2", stype_a="ofx", stid_b="t3", stype_b="tiller"
-    )
-    svc = MatchingService(db)
-    # Unfiltered and dedup-scoped both see the one component.
-    assert svc.count_pending_dedup_groups() == 1
-    assert svc.count_pending_dedup_groups(match_type="dedup") == 1
-    # Transfer-scoped: no dedup groups are in scope.
-    assert svc.count_pending_dedup_groups(match_type="transfer") == 0
 
 
 def test_get_pending_warns_when_component_node_absent(

@@ -85,10 +85,12 @@ different remedies. A position in an account whose investment ledger
 arrives from two sources at once keeps its figures, which double-count: a
 ``reconciliation`` column marks it ``unreconciled`` and a warning beneath
 the table names how many accounts are affected and the fix; ``-q`` does
-not silence it. A position is named by its ticker. ``--wide`` adds the
-security's catalog id, the cost basis, the average cost, and the date the
-price was observed, omitting those it cannot fit the terminal and saying
-which.
+not silence it. A warning also names any security your broker lists with no
+shares, or with shares that have not vested, because company stock can then
+be missing or overstated here. A position is named by its ticker.
+``--wide`` adds the security's catalog id, the cost basis, the average
+cost, and the date the price was observed, omitting those it cannot fit
+the terminal and saying which.
 
 The closing portfolio line reports ``max_days_since_observed``: the age in
 days of the stalest close behind any figure above, or ``-`` when no
@@ -239,39 +241,7 @@ Usage: `moneybin investments matches [OPTIONS] COMMAND [ARGS]...`
 
 | Command | Purpose |
 |---|---|
-| [`moneybin investments matches pending`](#moneybin-investments-matches-pending) | Inspect pending Proposals with their issued review evidence. |
-| [`moneybin investments matches history`](#moneybin-investments-matches-history) | Inspect historical Proposal evidence without rerunning matching. |
 | [`moneybin investments matches run`](#moneybin-investments-matches-run) | Plan whole-event Proposals without changing the Golden ledger. |
-
-## moneybin investments matches pending
-
-Inspect pending Proposals with their issued review evidence.
-
-Usage: `moneybin investments matches pending [OPTIONS]`
-
-**Options**
-
-| Option | Type | Default | Description |
-|---|---|---|---|
-| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
-| `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
-| `--wide` | flag |  | Render every column, not just the default set. |
-| `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
-
-## moneybin investments matches history
-
-Inspect historical Proposal evidence without rerunning matching.
-
-Usage: `moneybin investments matches history [OPTIONS]`
-
-**Options**
-
-| Option | Type | Default | Description |
-|---|---|---|---|
-| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
-| `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
-| `--wide` | flag |  | Render every column, not just the default set. |
-| `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
 
 ## moneybin investments matches run
 
@@ -450,7 +420,6 @@ Usage: `moneybin investments securities [OPTIONS] COMMAND [ARGS]...`
 | [`moneybin investments securities list`](#moneybin-investments-securities-list) | List the securities catalog. |
 | [`moneybin investments securities add`](#moneybin-investments-securities-add) | Add one security to the catalog. |
 | [`moneybin investments securities set`](#moneybin-investments-securities-set) | Update one or more fields of an existing security (partial update). |
-| [`moneybin investments securities links`](#moneybin-investments-securities-links) | Review security identity merges and price-feed key proposals |
 
 ## moneybin investments securities list
 
@@ -524,114 +493,3 @@ Usage: `moneybin investments securities set [OPTIONS] {security_id}`
 | `--method` | text |  | Cost-basis method: fifo, hifo, specific, or average (average requires mutual_fund or etf). Changing this recomputes cost basis and gains for ALL of this security's past disposals on the next refresh_run, not just future ones. |
 | `--currency` | text |  | ISO-4217 denominating currency |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
-
-## moneybin investments securities links
-
-Review security identity merges and price-feed key proposals
-
-Usage: `moneybin investments securities links [OPTIONS] COMMAND [ARGS]...`
-
-**Commands**
-
-| Command | Purpose |
-|---|---|
-| [`moneybin investments securities links pending`](#moneybin-investments-securities-links-pending) | List pending security merge decisions, grouped by provider ref. |
-| [`moneybin investments securities links set`](#moneybin-investments-securities-links-set) | Accept or reject a pending security-link decision. |
-| [`moneybin investments securities links history`](#moneybin-investments-securities-links-history) | Show recent security-link decisions (all statuses), newest first. |
-
-## moneybin investments securities links pending
-
-List pending security merge decisions, grouped by provider ref.
-
-Shows the provider's ref (plaid_security_id or institution_security_id)
-with candidate merge-survivor proposals. The group header shows BOTH
-sides of the proposed merge: the provider's own ticker/name (what's
-being merged) next to each candidate's ticker/name (what it would merge
-into) — this matters most for a fuzzy_name proposal, where name
-similarity is the entire basis. Each candidate also lists its Reason
-(identifier_tie, exchange_contradiction, fuzzy_name, ...) — the field
-that conveys HOW risky accepting is; an identifier_tie is a much safer
-accept than an exchange_contradiction, which is a signal the two
-instruments are probably NOT the same. Use
-`investments securities links set` to decide each group.
-
-Usage: `moneybin investments securities links pending [OPTIONS]`
-
-**Options**
-
-| Option | Type | Default | Description |
-|---|---|---|---|
-| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
-| `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
-| `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
-
-## moneybin investments securities links set
-
-Accept or reject a pending security-link decision.
-
-Pass exactly one of:
-
-```text
---accept --into <candidate_security_id>   act on this candidate
---reject                                  refuse the pairing;
-                                           it is not re-proposed
-```
-
-What accepting does depends on the decision's ref_kind, shown in the group
-header of `investments securities links pending`:
-
-An identity ref (plaid_security_id) MERGES. It re-points every accepted
-provider ref, tax lot, manual investment ledger row, and price mark you set
-by hand onto the candidate in one transaction, then deletes the provisional
-catalog row.
-
-A feed-key ref (tiingo_ticker, coingecko_slug) BINDS. It records that the
-symbol prices this security, so later pulls fetch under that key. Nothing
-is re-pointed and nothing is deleted.
-
-Review the candidate's ticker, name, and Reason in
-`investments securities links pending` before accepting. There is no
-interactive prompt: `--into` is the confirmation, so this help text is the
-only place the blast radius is stated.
-`--into` must equal the decision's own candidate_security_id: on a tied
-group the resolver files one decision per candidate, so this is the
-confirming check that stops a mistyped or stale decision_id from acting on
-the wrong security.
-
-Examples:
-
-```console
-moneybin investments securities links set dec001 --accept --into sec001aabbcc
-moneybin investments securities links set dec001 --reject
-```
-
-Usage: `moneybin investments securities links set [OPTIONS] {decision_id}`
-
-**Arguments**
-
-| Argument | Type | Required | Description |
-|---|---|---|---|
-| `decision_id` | text | yes | Decision ID to act on (from `investments securities links pending`) |
-
-**Options**
-
-| Option | Type | Default | Description |
-|---|---|---|---|
-| `--accept` | flag |  | Accept: an identity ref merges into the candidate, a feed-key ref only binds the symbol to it |
-| `--reject` | flag |  | Reject: no merge and no binding; the pairing is not re-proposed |
-| `--into` | text |  | Required with --accept: the decision's own candidate_security_id (confirming safety check — must match, not just be A candidate) |
-
-## moneybin investments securities links history
-
-Show recent security-link decisions (all statuses), newest first.
-
-Usage: `moneybin investments securities links history [OPTIONS]`
-
-**Options**
-
-| Option | Type | Default | Description |
-|---|---|---|---|
-| `--limit, -n` | int (≥ 1) | `50` | Max records to show |
-| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
-| `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
-| `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |

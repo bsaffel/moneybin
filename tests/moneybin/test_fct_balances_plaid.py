@@ -44,7 +44,7 @@ def _insert_plaid_account(
     db.execute(
         """
         INSERT INTO raw.plaid_accounts
-            (account_id, account_type, account_subtype, institution_name,
+            (source_account_key, account_type, account_subtype, institution_name,
              official_name, mask, source_file, source_type, source_origin,
              extracted_at, loaded_at)
         VALUES (?, ?, ?, 'TestBank', ?, ?, 'sync_test', 'plaid', ?,
@@ -66,7 +66,7 @@ def _insert_plaid_balance(
     db.execute(
         """
         INSERT INTO raw.plaid_balances
-            (account_id, balance_date, current_balance, available_balance,
+            (source_account_key, balance_date, current_balance, available_balance,
              margin_loan_amount, source_file, source_type, source_origin,
              extracted_at, loaded_at)
         VALUES (?, ?::DATE, ?, ?, ?, 'sync_test', 'plaid', ?,

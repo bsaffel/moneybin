@@ -30,6 +30,7 @@ from moneybin.tables import (
     OFX_ACCOUNTS,
     OFX_BALANCES,
     OFX_TRANSACTIONS,
+    PDF_BALANCES,
     PLAID_ACCOUNTS,
     PLAID_BALANCES,
     PLAID_INVESTMENT_HOLDINGS,
@@ -51,6 +52,7 @@ _LINKED_TABLES: tuple[tuple[TableRef, bool], ...] = (
     (OFX_TRANSACTIONS, True),
     (TABULAR_ACCOUNTS, False),
     (TABULAR_TRANSACTIONS, True),
+    (PDF_BALANCES, False),
     (PLAID_ACCOUNTS, False),
     (PLAID_BALANCES, False),
     (PLAID_TRANSACTIONS, True),
@@ -94,42 +96,19 @@ def bound_account_owner(db: Database, bound_id: str) -> str | None:
     return str(merged_into[0][0]) if len(merged_into) == 1 else None
 
 
-def unlinked_source_keys(db: Database) -> set[str]:
-    """Source keys of raw accounts that no accepted link maps to an account."""
-    union = " UNION ".join(
-        f"SELECT source_type, source_origin, account_id FROM {table.full_name}"  # TableRef constants
-        for table, _ in _LINKED_TABLES
-    )
-    return {
-        str(row[0])
-        for row in db.execute(
-            f"""
-            SELECT DISTINCT r.account_id FROM ({union}) AS r
-            WHERE NOT EXISTS (
-                SELECT 1 FROM {ACCOUNT_LINKS.full_name} AS l
-                WHERE l.status = 'accepted' AND l.ref_kind = 'source_native'
-                  AND l.source_type = r.source_type
-                  AND l.source_origin = r.source_origin
-                  AND l.ref_value = r.account_id
-            )
-            """  # TableRef constants
-        ).fetchall()
-    }
-
-
 def withheld_accounts(db: Database) -> WithheldAccounts:
     """Find raw accounts with no accepted link, grouped by how to repair them."""
     union = " UNION ALL ".join(
         # Plaid is repaired by a pull, so no file path is read; its investment
         # tables have no source_file column.
-        f"SELECT source_type, source_origin, account_id, "  # TableRef constants
+        f"SELECT source_type, source_origin, source_account_key, "  # TableRef constants
         f"{'NULL' if table.name.startswith('plaid_') else 'source_file'} AS source_file, "
         f"{'1' if is_transaction else '0'} AS is_transaction FROM {table.full_name}"
         for table, is_transaction in _LINKED_TABLES
     )
     rows = db.execute(
         f"""
-        SELECT r.source_type, r.source_origin, r.account_id, r.source_file,
+        SELECT r.source_type, r.source_origin, r.source_account_key, r.source_file,
                SUM(r.is_transaction)
         FROM ({union}) AS r
         WHERE NOT EXISTS (
@@ -137,7 +116,7 @@ def withheld_accounts(db: Database) -> WithheldAccounts:
             WHERE l.status = 'accepted' AND l.ref_kind = 'source_native'
               AND l.source_type = r.source_type
               AND l.source_origin = r.source_origin
-              AND l.ref_value = r.account_id
+              AND l.ref_value = r.source_account_key
         )
         GROUP BY ALL
         ORDER BY r.source_type, r.source_file
@@ -171,12 +150,12 @@ def withheld_accounts(db: Database) -> WithheldAccounts:
         ).fetchall()
     }
     transactions = 0
-    for source_type, origin, account_id, source_file, count in rows:
-        accounts.add((source_type, origin, account_id))
+    for source_type, origin, source_key, source_file, count in rows:
+        accounts.add((source_type, origin, source_key))
         transactions += int(count)
         if source_type == "gsheet":
-            url = bound.get((str(origin), str(account_id)))
-            if url is not None and bound_account_owner(db, str(account_id)) is None:
+            url = bound.get((str(origin), str(source_key)))
+            if url is not None and bound_account_owner(db, str(source_key)) is None:
                 unidentified[str(origin)] = url
             else:
                 connections.add(str(origin))
@@ -257,19 +236,19 @@ def _single_account_batches(
     for import_id, source_type, origin, source_file, key, names in db.execute(
         f"""
         SELECT r.import_id, ANY_VALUE(r.source_type), ANY_VALUE(r.source_origin),
-               ANY_VALUE(r.source_file), ANY_VALUE(r.account_id),
+               ANY_VALUE(r.source_file), ANY_VALUE(r.source_account_key),
                ANY_VALUE(log.account_names)
         FROM (
-            SELECT import_id, source_type, source_origin, source_file, account_id
+            SELECT import_id, source_type, source_origin, source_file, source_account_key
             FROM {TABULAR_ACCOUNTS.full_name}
             UNION
-            SELECT import_id, source_type, source_origin, source_file, account_id
+            SELECT import_id, source_type, source_origin, source_file, source_account_key
             FROM {TABULAR_TRANSACTIONS.full_name}
         ) AS r
         LEFT JOIN {IMPORT_LOG.full_name} AS log ON log.import_id = r.import_id
         WHERE r.source_type <> 'gsheet'
         GROUP BY r.import_id
-        HAVING COUNT(DISTINCT r.account_id) = 1
+        HAVING COUNT(DISTINCT r.source_account_key) = 1
         ORDER BY r.import_id
         """  # TableRef constants
     ).fetchall():

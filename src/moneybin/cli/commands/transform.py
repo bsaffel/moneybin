@@ -25,6 +25,7 @@ from moneybin.cli.utils import (
     emit_json_failure,
     get_terminal_policy,
     handle_cli_errors,
+    parse_cli_date,
     sqlmesh_command,
 )
 from moneybin.database import sqlmesh_context
@@ -81,21 +82,21 @@ def transform_plan(
     with handle_cli_errors(), get_database(read_only=True) as db:
         plan = TransformService(db).plan()
 
+    render_or_json(
+        build_envelope(
+            data={
+                "has_changes": plan.has_changes,
+                "directly_modified": plan.directly_modified,
+                "indirectly_modified": plan.indirectly_modified,
+                "added": plan.added,
+                "removed": plan.removed,
+            },
+            sensitivity="low",
+        ),
+        output,
+        cli_actor="transform_plan",
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(
-                data={
-                    "has_changes": plan.has_changes,
-                    "directly_modified": plan.directly_modified,
-                    "indirectly_modified": plan.indirectly_modified,
-                    "added": plan.added,
-                    "removed": plan.removed,
-                },
-                sensitivity="low",
-            ),
-            output,
-            cli_actor="transform_plan",
-        )
         return
 
     if not plan.has_changes:
@@ -257,36 +258,34 @@ def transform_status(
 
             reporting_timezone = ProfileSettingsRepo(db).get_reporting_timezone()
 
-    if output == OutputFormat.JSON:
-        actions: list[str] = []
-        if status.pending:
-            actions.append(
-                "Run `moneybin refresh --step transform` "
-                "(or `refresh_run(steps=['transform'])` on MCP) to refresh derived tables"
-            )
-        render_or_json(
-            build_envelope(
-                data={
-                    "environment": status.environment,
-                    "initialized": status.initialized,
-                    "last_apply_at": (
-                        status.last_apply_at
-                        if status.last_apply_at is not None
-                        else None
-                    ),
-                    "pending": status.pending,
-                    "latest_import_at": (
-                        status.latest_import_at
-                        if status.latest_import_at is not None
-                        else None
-                    ),
-                },
-                sensitivity="low",
-                actions=actions,
-            ),
-            output,
-            cli_actor="transform_status",
+    actions: list[str] = []
+    if status.pending:
+        actions.append(
+            "Run `moneybin refresh --step transform` "
+            "(or `refresh_run(steps=['transform'])` on MCP) to refresh derived tables"
         )
+    render_or_json(
+        build_envelope(
+            data={
+                "environment": status.environment,
+                "initialized": status.initialized,
+                "last_apply_at": (
+                    status.last_apply_at if status.last_apply_at is not None else None
+                ),
+                "pending": status.pending,
+                "latest_import_at": (
+                    status.latest_import_at
+                    if status.latest_import_at is not None
+                    else None
+                ),
+            },
+            sensitivity="low",
+            actions=actions,
+        ),
+        output,
+        cli_actor="transform_status",
+    )
+    if output == OutputFormat.JSON:
         return
 
     if not status.initialized:
@@ -332,15 +331,15 @@ def transform_validate(
     with handle_cli_errors(), get_database(read_only=True) as db:
         result = TransformService(db).validate()
 
+    render_or_json(
+        build_envelope(
+            data={"valid": result.valid, "errors": result.errors},
+            sensitivity="low",
+        ),
+        output,
+        cli_actor="transform_validate",
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(
-                data={"valid": result.valid, "errors": result.errors},
-                sensitivity="low",
-            ),
-            output,
-            cli_actor="transform_validate",
-        )
         if not result.valid:
             raise typer.Exit(1)
         return
@@ -383,22 +382,24 @@ def transform_audit(
     from moneybin.protocol.envelope import build_envelope
     from moneybin.services.transform_service import TransformService
 
+    start = parse_cli_date(start, "--start").isoformat()
+    end = parse_cli_date(end, "--end").isoformat()
     with handle_cli_errors(), get_database(read_only=False) as db:
         result = TransformService(db).audit(start, end)
 
+    render_or_json(
+        build_envelope(
+            data={
+                "passed": result.passed,
+                "failed": result.failed,
+                "audits": result.audits,
+            },
+            sensitivity="low",
+        ),
+        output,
+        cli_actor="transform_audit",
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(
-                data={
-                    "passed": result.passed,
-                    "failed": result.failed,
-                    "audits": result.audits,
-                },
-                sensitivity="low",
-            ),
-            output,
-            cli_actor="transform_audit",
-        )
         if result.failed:
             raise typer.Exit(1)
         return
@@ -427,10 +428,15 @@ def transform_restate(
     start: str = typer.Option(
         ..., "--start", help="Start date for restatement (YYYY-MM-DD)"
     ),
-    end: str | None = typer.Option(None, "--end", help="End date (defaults to today)"),
+    end: str | None = typer.Option(
+        None, "--end", help="End date YYYY-MM-DD (defaults to today)"
+    ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation"),
 ) -> None:
     """Force recompute a model for a date range."""
+    start = parse_cli_date(start, "--start").isoformat()
+    if end is not None:
+        end = parse_cli_date(end, "--end").isoformat()
     if not yes and not get_terminal_policy().interactive:
         message = "Restate requires an interactive confirmation or --yes."
         typer.echo(message, err=True)

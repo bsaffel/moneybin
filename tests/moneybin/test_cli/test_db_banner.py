@@ -80,15 +80,11 @@ class TestDbQueryInvocationBanner:
         return mocker.patch("moneybin.cli.commands.db.subprocess.run")
 
     @pytest.fixture
-    def mock_create_init_script(self, mocker: Any, tmp_path: Path) -> MagicMock:
-        script = tmp_path / "init.sql"
-        script.touch()
-        mocker.patch(
-            "moneybin.cli.commands.db._duckdb_cli_environment", return_value={}
-        )
+    def mock_cli_environment(self, mocker: Any) -> MagicMock:
+        """Stand in for the key lookup so no test touches SecretStore."""
         return mocker.patch(
-            "moneybin.cli.commands.db._create_init_script",
-            return_value=script,
+            "moneybin.cli.commands.db._duckdb_cli_environment",
+            return_value={},
         )
 
     def test_db_query_invocation_emits_banner(
@@ -96,7 +92,7 @@ class TestDbQueryInvocationBanner:
         mocker: Any,
         mock_duckdb_cli: MagicMock,
         mock_subprocess_run: MagicMock,
-        mock_create_init_script: MagicMock,
+        mock_cli_environment: MagicMock,
         tmp_path: Path,
     ) -> None:
         """Banner is present in output (stderr merged) on a successful db query invocation."""

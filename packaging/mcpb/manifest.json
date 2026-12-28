@@ -1,0 +1,64 @@
+{
+  "manifest_version": "0.4",
+  "name": "moneybin",
+  "display_name": "MoneyBin",
+  "version": "0.0.0",
+  "description": "Ask Claude about your own finances, kept in an encrypted database on your Mac.",
+  "long_description": "MoneyBin imports your financial records into an encrypted database on this computer and lets Claude query and organize them.\n\nThe first launch downloads Python and MoneyBin's dependencies, so it needs an internet connection. On your first question, MoneyBin creates an encrypted database under `~/.moneybin`, using the profile name you choose here.\n\nClaude Desktop sends the results it receives to Anthropic, including amounts, balances and transaction descriptions. Account and routing numbers are masked.\n\nRequires a Mac with Apple silicon. Removing this extension leaves your MoneyBin data in place.",
+  "author": {
+    "name": "Brandon Saffel",
+    "url": "https://github.com/bsaffel"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bsaffel/moneybin"
+  },
+  "homepage": "https://github.com/bsaffel/moneybin",
+  "documentation": "https://github.com/bsaffel/moneybin/blob/main/docs/guides/setting-up-claude-desktop.md",
+  "support": "https://github.com/bsaffel/moneybin/issues",
+  "icon": "icon-light.png",
+  "icons": [
+    { "src": "icon-light.png", "size": "512x512", "theme": "light" },
+    { "src": "icon-dark.png", "size": "512x512", "theme": "dark" }
+  ],
+  "server": {
+    "type": "uv",
+    "entry_point": "server/main.py",
+    "mcp_config": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--directory",
+        "${__dirname}",
+        "--frozen",
+        "--no-dev",
+        "server/main.py"
+      ],
+      "env": {
+        "MONEYBIN_FIRST_PROFILE": "${user_config.profile_name}"
+      }
+    }
+  },
+  "user_config": {
+    "profile_name": {
+      "type": "string",
+      "title": "Profile name",
+      "description": "Names the encrypted database MoneyBin creates on your first question. If you already use MoneyBin on this Mac, it opens your active profile and ignores this name.",
+      "default": "personal",
+      "required": false
+    }
+  },
+  "tools_generated": true,
+  "prompts_generated": true,
+  "keywords": ["finance", "budgeting", "local-first", "duckdb"],
+  "license": "AGPL-3.0-or-later",
+  "privacy_policies": [
+    "https://github.com/bsaffel/moneybin/blob/main/docs/guides/what-the-ai-sees.md"
+  ],
+  "compatibility": {
+    "platforms": ["darwin"],
+    "runtimes": {
+      "python": ">=3.12,<3.14"
+    }
+  }
+}

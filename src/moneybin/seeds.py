@@ -8,11 +8,8 @@ These views are also declared as SQLMesh models in
 ``src/moneybin/sqlmesh/models/core/dim_*.sql`` and ``bridge_category_source_map.sql``
 (the canonical definitions). ``refresh_views`` installs the live views during
 database initialization and reinstalls them after SQLMesh applies a plan or
-restates models. Its projections must match the SQLMesh models while
-supporting older schemas during bootstrap.
-
-Also drops the legacy ``app.categories`` / ``app.merchants`` views from
-existing databases (retired in favor of the ``core.dim_*`` models).
+restates models. Its projections must match the SQLMesh models, and must resolve
+over ``seeds.*`` tables that a transform has yet to rebuild in their current shape.
 """
 
 from __future__ import annotations
@@ -113,8 +110,8 @@ def _drop_seed_placeholders(db: Database) -> None:
     """Drop empty placeholder seed tables so SQLMesh can promote its views there.
 
     SQLMesh exposes each seed as a VIEW. A BASE TABLE under a seed name is only
-    ever MoneyBin's empty placeholder (``_ensure_seed_tables_exist``, frozen
-    V014); left in place, SQLMesh drops it itself and logs a warning.
+    ever MoneyBin's empty placeholder (``_ensure_seed_tables_exist``); left
+    in place, SQLMesh drops it itself and logs a warning.
     """
     for table in SEED_PLACEHOLDERS:
         is_base_table = db.execute(
@@ -135,16 +132,6 @@ def _ensure_seed_tables_exist(db: Database) -> None:
     SQLMesh hasn't run), the empty table lets ``refresh_views`` assemble the
     ``core.dim_categories`` view without hitting a CatalogException on the
     missing source.
-
-    ``seeds.categories``'s column list intentionally matches frozen V014's
-    historical shape (``plaid_detailed``, not ``class``): a never-migrated DB
-    opened with ``no_auto_upgrade=True`` skips migrations but still calls
-    ``refresh_views`` on every open, so this is the only thing standing
-    between V014's later ``SELECT s.plaid_detailed`` replay and a
-    BinderException. No functional loss — ``refresh_views`` derives ``class``
-    from the ``category_id`` prefix when the column is absent, and the CSV /
-    view / consumer layers no longer read ``plaid_detailed`` (hard-cut intact
-    there).
     """
     db.execute("CREATE SCHEMA IF NOT EXISTS seeds")
     db.execute(
@@ -154,7 +141,7 @@ def _ensure_seed_tables_exist(db: Database) -> None:
             category VARCHAR,
             subcategory VARCHAR,
             description VARCHAR,
-            plaid_detailed VARCHAR
+            class VARCHAR
         )
         """  # SEED_CATEGORIES is a TableRef constant, not user input
     )
@@ -173,59 +160,15 @@ def _ensure_seed_tables_exist(db: Database) -> None:
 
 
 def refresh_views(db: Database) -> None:
-    """Create or replace the resolved dim views and drop retired legacy views.
-
-    Idempotent and safe to call before migrations run.
-
-    ``core.dim_categories`` has no V006 dependency and is always built.
-
-    ``core.dim_merchants`` requires ``app.user_merchants`` (created by V006).
-    If V006 has not yet run — ``app.merchants`` is still a TABLE because the
-    operator opened the database with ``no_auto_upgrade=True`` — build a
-    backward-compat passthrough that wraps the legacy table so categorization
-    reads still resolve. After migration the view resolves merchant category
-    names through ``core.dim_categories``.
-    """
+    """Create or replace the resolved category and merchant views. Idempotent."""
     _ensure_seed_tables_exist(db)
-    legacy = db.execute(
-        "SELECT table_type FROM information_schema.tables "
-        "WHERE table_schema = 'app' AND table_name = 'merchants'"
-    ).fetchone()
-    is_pre_v006_table = legacy is not None and legacy[0] == "BASE TABLE"
 
-    # Drop the retired app.categories view (no V006 dependency).
-    db.execute("DROP VIEW IF EXISTS app.categories")
-    # app.merchants is dropped only post-V006 — pre-V006 it's the user-data
-    # TABLE we are about to wrap.
-    if not is_pre_v006_table:
-        db.execute("DROP VIEW IF EXISTS app.merchants")
-
-    # `class` is projected conditionally rather than assumed present: a
-    # pre-V032 database (no_auto_upgrade=True, migrations skipped) still has
-    # seeds.categories / app.user_categories in their pre-V032 shape (no
-    # `class` column). Rather than ALTER the table to add it — which broke
-    # V015's `SELECT *` rebuild — fall back to the same category_id-prefix
-    # CASE expression V032 uses to backfill it, computed on the fly.
+    # An empty placeholder made by an earlier release has no `class` column and
+    # stays until the first transform; derive it from the category_id there.
     seed_class_expr = (
         "s.class"
         if has_column(db, SEED_CATEGORIES, "class")
         else f"({CATEGORY_CLASS_FROM_ID_CASE_SQL}) AS class"
-    )
-    user_class_expr = (
-        "class"
-        if has_column(db, USER_CATEGORIES, "class")
-        else f"({CATEGORY_CLASS_FROM_ID_CASE_SQL}) AS class"
-    )
-    # V010 adds updated_at to both tables; guarded the same way for a pre-V010 open.
-    override_updated_at_expr = (
-        "o.updated_at"
-        if has_column(db, CATEGORY_OVERRIDES, "updated_at")
-        else "NULL::TIMESTAMPTZ"
-    )
-    user_updated_at_expr = (
-        "updated_at"
-        if has_column(db, USER_CATEGORIES, "updated_at")
-        else "NULL::TIMESTAMPTZ"
     )
     db.execute(
         f"""
@@ -239,7 +182,7 @@ def refresh_views(db: Database) -> None:
             true AS is_default,
             COALESCE(o.is_active, true) AS is_active,
             NULL::TIMESTAMPTZ AS created_at,
-            {override_updated_at_expr} AS updated_at
+            o.updated_at
         FROM {SEED_CATEGORIES.full_name} s
         LEFT JOIN {CATEGORY_OVERRIDES.full_name} o USING (category_id)
         UNION
@@ -248,11 +191,11 @@ def refresh_views(db: Database) -> None:
             category,
             subcategory,
             description,
-            {user_class_expr},
+            class,
             false AS is_default,
             is_active,
             created_at,
-            {user_updated_at_expr} AS updated_at
+            updated_at
         FROM {USER_CATEGORIES.full_name}
         """  # noqa: S608  # all interpolated names are TableRef constants or the category_class module constant, not user input
     )
@@ -312,28 +255,6 @@ def refresh_views(db: Database) -> None:
         FROM {CATEGORY_SOURCE_MAP.full_name}
         """  # noqa: S608  # all interpolated names are TableRef constants, not user input
     )
-
-    if is_pre_v006_table:
-        logger.warning(
-            "app.merchants exists as a TABLE (pre-V006 schema); building "
-            "core.dim_merchants as a passthrough over the legacy table. "
-            "Run migrations to complete the upgrade."
-        )
-        db.execute(
-            f"""
-            CREATE OR REPLACE VIEW {MERCHANTS.full_name} AS
-            SELECT
-                merchant_id,
-                CAST(NULL AS VARCHAR) AS category_id,
-                raw_pattern, match_type, canonical_name,
-                category, subcategory, created_by,
-                CAST([] AS VARCHAR[]) AS exemplars,
-                created_at,
-                CAST(NULL AS TIMESTAMPTZ) AS updated_at
-            FROM app.merchants
-            """  # noqa: S608  # MERCHANTS is a TableRef constant; app.merchants is the legacy TABLE
-        )
-        return
 
     db.execute(
         f"""

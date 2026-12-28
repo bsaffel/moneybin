@@ -3,6 +3,7 @@
 import json
 import logging
 import sys
+from dataclasses import asdict
 from pathlib import Path
 
 import typer
@@ -37,8 +38,10 @@ def categorize_export_uncategorized(
     Output is a JSON array of objects with the full ``RedactedTransaction``
     shape — ``transaction_id``, ``description_scrubbed``, ``memo_scrubbed``,
     ``source_type``, plus structural signals (``transaction_type``,
-    ``check_number``, ``is_transfer``, ``transfer_pair_id``,
-    ``payment_channel``, ``amount_sign``). Merchant text is sent in full —
+    ``check_number``, ``is_transfer``, ``possible_transfer``,
+    ``transfer_pair_id``, ``payment_channel``, ``amount_sign``).
+    ``possible_transfer`` marks a row its source typed as a transfer with no
+    confirmed other leg. Merchant text is sent in full —
     only embedded PII (e.g. account numbers) is masked. No amounts, dates, or
     account identifiers. Feed the output to an LLM, fill in
     category/subcategory, then pipe back through
@@ -46,7 +49,6 @@ def categorize_export_uncategorized(
     are stripped at the commit boundary).
     """
     from moneybin.config import get_settings
-    from moneybin.metrics.registry import CATEGORIZE_ASSIST_CALLS_TOTAL
     from moneybin.privacy.sensitivity import audit_log
     from moneybin.services.account_service import AccountService
     from moneybin.services.categorization import CategorizationService
@@ -61,12 +63,10 @@ def categorize_export_uncategorized(
             )
             resolver = AccountService(db)
             account_ids = [resolver.resolve_account(a) for a in accounts] or None
-            rows = svc.categorize_assist(
+            rows = svc.assist.categorize_assist(
                 limit=effective_limit,
                 account_filter=account_ids,
             )
-
-    CATEGORIZE_ASSIST_CALLS_TOTAL.labels(surface="cli").inc()
 
     audit_log(
         tool="categorize_export_uncategorized_cli",
@@ -85,7 +85,7 @@ def categorize_export_uncategorized(
     # every row is a `RedactedTransaction` (PII scrubbed at the service
     # boundary, no amounts, dates, or account identifiers) and the `audit_log`
     # call above records the read.
-    payload = [row.to_dict() for row in rows]
+    payload = [asdict(row) for row in rows]
     json_text = json.dumps(payload, indent=2)
 
     if output is not None:
@@ -93,7 +93,7 @@ def categorize_export_uncategorized(
         emit_human_result(
             compose_human_result([
                 build_summary(
-                    [("Transactions", str(len(payload))), ("File", str(output))],
+                    [("Transactions", len(payload)), ("File", str(output))],
                     title="Uncategorized transactions exported",
                     terminal=get_terminal_policy(),
                 )

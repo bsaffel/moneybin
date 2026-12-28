@@ -25,16 +25,16 @@ from moneybin.connectors.sync_auth import SyncAuthService
 from moneybin.connectors.sync_models import DeviceAuthorizationChallenge
 from moneybin.database import get_database
 from moneybin.mcp.surface import STANDARD_TOOL_NAMES
-from moneybin.mcp.tools.accounts import accounts_balances_coarse
-from moneybin.mcp.tools.import_tools import import_files_coarse, import_revert_coarse
-from moneybin.mcp.tools.investments import investments_coarse
-from moneybin.mcp.tools.privacy import privacy_consent_set_coarse
+from moneybin.mcp.tools.accounts import accounts_balances
+from moneybin.mcp.tools.import_tools import import_files, import_revert
+from moneybin.mcp.tools.investments import investments
+from moneybin.mcp.tools.privacy import privacy_consent_set
 from moneybin.mcp.tools.refresh import refresh_run
 from moneybin.mcp.tools.reports import reports
 from moneybin.mcp.tools.sql import sql_query
 from moneybin.mcp.tools.sync import sync_disconnect
-from moneybin.mcp.tools.taxonomy import taxonomy_coarse, taxonomy_set_coarse
-from moneybin.mcp.tools.transactions import transactions_annotate_coarse
+from moneybin.mcp.tools.taxonomy import taxonomy, taxonomy_set
+from moneybin.mcp.tools.transactions import transactions_annotate
 from moneybin.protocol.write_contracts import (
     CategoryStateRequest,
     MerchantStateRequest,
@@ -46,28 +46,21 @@ from tests.moneybin.db_helpers import create_core_dim_stub_views
 OUTCOME_MAP_PATH = (
     Path(__file__).parents[2] / "fixtures" / "mcp_capabilities" / "outcome-map.json"
 )
+# The single enumeration of the CLI's whole-command stubs.
+# `test_message_hygiene.py` imports it rather than restating it: a stub added
+# here but not there would otherwise keep its parity mapping while escaping
+# every exit-code, message-shape, and repo-path assertion.
 UNIMPLEMENTED_CLI_INVOCATIONS = {
     "budget delete": ("Food",),
     "budget set": ("Food", "100"),
+    "db key export": (),
+    "db key import": ("envelope.bin",),
     "sync key rotate": (),
     "transactions categorize ml apply": (),
     "transactions categorize ml status": (),
     "transactions categorize ml train": (),
 }
 UNIMPLEMENTED_CLI_PATHS = set(UNIMPLEMENTED_CLI_INVOCATIONS)
-# Whole-command stubs that exit 1 rather than 0. Kept out of the map above
-# because that one drives the exit-0 / shared-message assertions; these
-# predate that policy and MB-37 preserves their exit code.
-#
-# These two maps are the single enumeration of the CLI's whole-command stubs.
-# `test_message_hygiene.py` imports them rather than restating them: a stub
-# added here but not there would otherwise keep its parity mapping while
-# escaping every exit-code, message-shape, and repo-path assertion.
-UNIMPLEMENTED_EXIT_ONE_CLI_INVOCATIONS = {
-    "db key export": (),
-    "db key import": ("envelope.bin",),
-}
-UNIMPLEMENTED_EXIT_ONE_CLI_PATHS = set(UNIMPLEMENTED_EXIT_ONE_CLI_INVOCATIONS)
 HIDDEN_COMPATIBILITY_ALIASES = {
     "sync connect": "sync link",
     "sync connect-status": "sync link-status",
@@ -221,7 +214,7 @@ def test_unimplemented_cli_exclusions_execute_as_explicit_stubs(
 ) -> None:
     result = CliRunner().invoke(app, [*path.split(), *arguments])
 
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 1, result.output
     assert "This command is not yet implemented." in result.stderr
     assert "moneybin --help" in result.stderr
 
@@ -240,7 +233,6 @@ def test_hidden_cli_paths_are_aliases_stubs_or_internal_entries() -> None:
     assert hidden == (
         set(HIDDEN_COMPATIBILITY_ALIASES)
         | UNIMPLEMENTED_CLI_PATHS
-        | UNIMPLEMENTED_EXIT_ONE_CLI_PATHS
         | INTERNAL_CLI_ENTRY_POINTS
     )
     assert set(HIDDEN_COMPATIBILITY_ALIASES) <= mapped
@@ -318,7 +310,7 @@ def test_flagged_routes_map_their_actual_owners() -> None:
 
     assert (
         "transactions categorize stats" in rows["system.status"].cli_commands
-        and "moneybin.services.categorization.CategorizationService.categorization_stats"
+        and "moneybin.services.categorization.queries.CategorizationQueries.categorization_stats"
         in rows["system.status"].service_methods
     )
     assert (
@@ -330,12 +322,12 @@ def test_flagged_routes_map_their_actual_owners() -> None:
     assert (
         "transactions categorize rules list"
         in rows["transactions.categorize.rules.read"].cli_commands
-        and "moneybin.services.categorization.CategorizationService.list_rules"
+        and "moneybin.services.categorization.queries.CategorizationQueries.list_rules"
         in rows["transactions.categorize.rules.read"].service_methods
     )
     assert (
         "categories delete" in rows["taxonomy.set"].cli_commands
-        and "moneybin.services.categorization.CategorizationService.delete_category"
+        and "moneybin.services.categorization.applier.MatchApplier.delete_category"
         in rows["taxonomy.set"].service_methods
     )
     assert {"import formats list", "import formats show"} <= set(
@@ -352,10 +344,6 @@ def test_flagged_routes_map_their_actual_owners() -> None:
     assert (
         "moneybin.services.auto_rule_service.AutoRuleService.review"
         in rows["reviews.read"].service_methods
-    )
-    assert (
-        "moneybin.services.auto_rule_service.AutoRuleService.accept"
-        in rows["reviews.decide"].service_methods
     )
     assert (
         "moneybin.services.auto_rule_service.AutoRuleService.decide"
@@ -388,7 +376,7 @@ def test_flagged_cli_routes_execute_the_mapped_owner(
     db_context = MagicMock()
     db_context.__enter__.return_value = db
     categorization_service = MagicMock()
-    categorization_service.stats.return_value = CategorizationStats(
+    categorization_service.queries.stats.return_value = CategorizationStats(
         total=3,
         categorized=2,
         uncategorized=1,
@@ -414,14 +402,14 @@ def test_flagged_cli_routes_execute_the_mapped_owner(
         ["transactions", "categorize", "stats", "--output", "json"],
     )
     assert stats.exit_code == 0, stats.output
-    categorization_service.stats.assert_called_once_with()
-    categorization_service.list_rules.return_value.rules = []
+    categorization_service.queries.stats.assert_called_once_with()
+    categorization_service.queries.list_rules.return_value.rules = []
     listed_rules = CliRunner().invoke(
         app,
         ["transactions", "categorize", "rules", "list", "--output", "json"],
     )
     assert listed_rules.exit_code == 0, listed_rules.output
-    categorization_service.list_rules.assert_called_once_with()
+    categorization_service.queries.list_rules.assert_called_once_with()
 
     delete_service = MagicMock()
 
@@ -438,7 +426,7 @@ def test_flagged_cli_routes_execute_the_mapped_owner(
         ["categories", "delete", "category_parity", "--output", "json"],
     )
     assert deleted.exit_code == 0, deleted.output
-    delete_service.delete_category.assert_called_once_with(
+    delete_service.applier.delete_category.assert_called_once_with(
         "category_parity",
         force=False,
         actor="cli",
@@ -794,12 +782,12 @@ async def test_balance_as_of_and_reconciliation_have_same_rows(
     assert cli_show.exit_code == cli_reconcile.exit_code == 0
 
     _select_database(mcp_path)
-    mcp_show = await accounts_balances_coarse(
+    mcp_show = await accounts_balances(
         view="latest",
         account="ACC001",
         as_of=date(2026, 6, 29),
     )
-    mcp_reconcile = await accounts_balances_coarse(
+    mcp_reconcile = await accounts_balances(
         view="reconcile",
         account="ACC001",
         threshold=Decimal("20"),
@@ -836,8 +824,8 @@ async def test_investment_lot_open_and_all_have_same_rows(
     assert cli_open.exit_code == cli_all.exit_code == 0
 
     _select_database(mcp_path)
-    mcp_open = await investments_coarse(view="lots", open_only=True)
-    mcp_all = await investments_coarse(view="lots", open_only=False)
+    mcp_open = await investments(view="lots", open_only=True)
+    mcp_all = await investments(view="lots", open_only=False)
 
     assert (
         json.loads(cli_open.stdout)["data"]["rows"]
@@ -874,7 +862,7 @@ async def test_annotation_writes_same_complete_tag_state(
     assert cli.exit_code == 0, cli.output
 
     _select_database(mcp_path)
-    await transactions_annotate_coarse(
+    await transactions_annotate(
         requests=[
             TagsSet(
                 kind="tags_set",
@@ -915,7 +903,7 @@ async def test_taxonomy_writes_same_category_state(
     assert cli_merchant.exit_code == 0, cli_merchant.output
 
     _select_database(mcp_path)
-    await taxonomy_set_coarse(
+    await taxonomy_set(
         items=[
             CategoryStateRequest(
                 kind="category",
@@ -940,7 +928,7 @@ async def test_taxonomy_writes_same_category_state(
         """,
     )[0][0]
     _select_database(mcp_path)
-    await taxonomy_set_coarse(
+    await taxonomy_set(
         items=[
             CategoryStateRequest(
                 kind="category",
@@ -980,9 +968,9 @@ async def test_taxonomy_writes_same_category_state(
     assert cli_categories.exit_code == cli_merchants.exit_code == 0
     _select_database(mcp_path)
     mcp_categories = (
-        await taxonomy_coarse(view="categories", include_inactive=True)
+        await taxonomy(view="categories", include_inactive=True)
     ).to_dict()
-    mcp_merchants = (await taxonomy_coarse(view="merchants")).to_dict()
+    mcp_merchants = (await taxonomy(view="merchants")).to_dict()
     assert len(json.loads(cli_categories.stdout)["data"]["categories"]) == len(
         mcp_categories["data"]["rows"]
     )
@@ -1012,7 +1000,7 @@ async def test_consent_writes_same_effective_grant(
     assert cli.exit_code == 0, cli.output
 
     _select_database(mcp_path)
-    await privacy_consent_set_coarse(
+    await privacy_consent_set(
         categories=["mcp-data-sharing"],
         state="granted",
         backend="parity",
@@ -1048,7 +1036,7 @@ async def test_import_writes_same_log_and_raw_row_counts(
 
     _select_database(mcp_path)
     mcp = (
-        await import_files_coarse(
+        await import_files(
             paths=[str(source)],
             refresh=False,
         )
@@ -1098,14 +1086,14 @@ async def test_saved_format_deletion_has_same_audited_outcome(
     assert cli.exit_code == 0, cli.output
 
     _select_database(mcp_path)
-    required = await import_revert_coarse(
+    required = await import_revert(
         operation="delete_saved_format",
         format_name="parity_saved",
     )
     assert required.error is not None
     assert required.error.details is not None
     mcp = (
-        await import_revert_coarse(
+        await import_revert(
             operation="delete_saved_format",
             format_name="parity_saved",
             confirmation_token=str(required.error.details["confirmation_token"]),

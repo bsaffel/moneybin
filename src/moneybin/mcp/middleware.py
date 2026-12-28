@@ -49,7 +49,7 @@ logger = logging.getLogger(__name__)
 # Label value for a tools/call request naming a tool that doesn't exist. The
 # raw request name is client-supplied and unbounded — a buggy or hostile
 # client could otherwise mint an unbounded number of Prometheus label series
-# (and, via the periodic metrics flush, `app.metrics` rows) just by spraying
+# (and, via the metrics flush, `app.metrics` rows) just by spraying
 # distinct nonexistent names.
 _UNKNOWN_TOOL_LABEL = "unknown"
 
@@ -92,9 +92,14 @@ class ValidationErrorMiddleware(Middleware):
         one — since MoneyBin never disables a tool today.
         """
         tool_name = context.message.name
+        outcome = "failure"
         started = time.monotonic()
         try:
-            return await call_next(context)
+            result = await call_next(context)
+            # A tool that fails still returns: its envelope carries the error.
+            if (result.structured_content or {}).get("status") != "error":
+                outcome = "success"
+            return result
         except (ValidationError, FastMCPValidationError) as raised:
             # fastmcp >=3.4 wraps a FunctionTool's argument-binding error in its
             # own ValidationError, keeping the pydantic error as __cause__.
@@ -119,7 +124,7 @@ class ValidationErrorMiddleware(Middleware):
             raise
         finally:
             duration = time.monotonic() - started
-            MCP_TOOL_CALLS_TOTAL.labels(tool_name=tool_name).inc()
+            MCP_TOOL_CALLS_TOTAL.labels(tool_name=tool_name, outcome=outcome).inc()
             MCP_TOOL_DURATION_SECONDS.labels(tool_name=tool_name).observe(duration)
             logger.debug(f"Tool {tool_name} completed in {duration:.3f}s")
 

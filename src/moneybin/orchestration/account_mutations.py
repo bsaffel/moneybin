@@ -10,10 +10,11 @@ from moneybin import error_codes, sqlmesh_registry
 from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.orchestration.refresh import refresh
+from moneybin.privacy.payloads.system import SystemAuditUndoPayload
 from moneybin.services.account_service import AccountService, AccountSettings
 from moneybin.services.audit_service import AuditService
 from moneybin.services.mutation_context import current_operation_id, operation
-from moneybin.services.undo_service import UndoResult, UndoService
+from moneybin.services.undo_service import UndoService
 
 if TYPE_CHECKING:
     from moneybin.investments.source_choice import SourceChoicePreview
@@ -42,14 +43,12 @@ def _finish_classification(
         )
         if not changed or sqlmesh_registry.model_presence(db).never_built:
             return
-        # The service has already restated dim_accounts, so matching now sees
-        # the changed eligibility. Keep this cascade local to the warehouse.
-        result = refresh(db, steps=["match", "transform", "categorize"], actor=actor)
-        stages = [
-            result.stage(step)
-            for step in ("match", "investment_match", "transform", "categorize")
-        ]
-        if result.applied and all(
+        # The service has already rebuilt every model that reads the setting, so
+        # matching sees the changed eligibility. Without `transform`, the match
+        # step rebuilds what its decisions feed, and only when one changed.
+        result = refresh(db, steps=["match", "categorize"], actor=actor)
+        stages = [result.stage(step) for step in ("match", "categorize")]
+        if all(
             stage is not None and stage.ran and stage.error is None for stage in stages
         ):
             return
@@ -125,7 +124,7 @@ def undo_operation(
     *,
     actor: str,
     expected_audit_ids: tuple[str, ...] | None = None,
-) -> UndoResult:
+) -> SystemAuditUndoPayload:
     """Reverse an operation and process any resulting account eligibility change."""
     result = UndoService(db).undo(
         operation_id, actor=actor, expected_audit_ids=expected_audit_ids

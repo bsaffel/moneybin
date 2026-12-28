@@ -7,6 +7,7 @@ from typing import Any
 
 from moneybin.database import Database
 from moneybin.errors import NextStep
+from moneybin.privacy.metadata import classified_next_step, public_literal
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.reports._framework.contract import (
     Binding,
@@ -87,25 +88,6 @@ def _rebucket_status(rows: list[dict[str, Any]], _currency: str) -> None:
     report_id="core:balance_drift",
     name="balance_drift",
     view=REPORTS_BALANCE_DRIFT,
-    classes={
-        "account_id": DataClass.RECORD_ID,
-        # dim_accounts.account_name (user-authored) → USER_NOTE; not the bank's
-        # official_name (INSTITUTION) nor gsheet_connections.account_name.
-        "account_name": DataClass.USER_NOTE,
-        "currency_code": DataClass.CURRENCY,
-        "assertion_date": DataClass.TXN_DATE,
-        "asserted_balance": DataClass.BALANCE,
-        "computed_balance": DataClass.BALANCE,
-        "drift": DataClass.TXN_AMOUNT,
-        "drift_abs": DataClass.TXN_AMOUNT,
-        "drift_pct": DataClass.AGGREGATE,
-        # CURRENT_DATE is public, so a day-count is bijective with
-        # assertion_date (assertion_date = CURRENT_DATE - days_since_assertion) —
-        # this is a date, not an aggregate; a LOW-tier session must not see it
-        # unmasked when assertion_date itself would be masked.
-        "days_since_assertion": DataClass.TXN_DATE,
-        "status": DataClass.TXN_TYPE,
-    },
     parameter_classes={
         "account": DataClass.ACCOUNT_IDENTIFIER,
         "status": DataClass.TXN_TYPE,
@@ -113,6 +95,8 @@ def _rebucket_status(rows: list[dict[str, Any]], _currency: str) -> None:
     },
     columns=(
         OutputColumn("account_id", "Owning account identifier.", DataClass.RECORD_ID),
+        # dim_accounts.account_name (user-authored) → USER_NOTE; not the bank's
+        # official_name (INSTITUTION) nor gsheet_connections.account_name.
         OutputColumn("account_name", "Account display name.", DataClass.USER_NOTE),
         OutputColumn(
             "currency_code",
@@ -126,6 +110,10 @@ def _rebucket_status(rows: list[dict[str, Any]], _currency: str) -> None:
         OutputColumn(
             "days_since_assertion",
             "Days from assertion_date through current date.",
+            # CURRENT_DATE is public, so a day-count is bijective with
+            # assertion_date (assertion_date = CURRENT_DATE - days_since_assertion) —
+            # this is a date, not an aggregate; a LOW-tier session must not see it
+            # unmasked when assertion_date itself would be masked.
             DataClass.TXN_DATE,
         ),
         OutputColumn(
@@ -312,20 +300,46 @@ def balance_drift(
     """
 
     actions: list[NextStep] = [
-        NextStep(
-            reason="filtering to one account",
+        classified_next_step(
+            reason=public_literal("filtering to one account"),
             cli=("reports", "balance-drift", "--account", "<name or id>"),
-            mcp="reports(report_id='core:balance_drift', "
-            "parameters={'account': '<name or id>'})",
+            mcp=public_literal(
+                "reports(report_id='core:balance_drift', "
+                "parameters={'account': '<name or id>'})"
+            ),
             verb="Rerun",
+            when="rows",
         ),
-        NextStep(
-            reason="showing drift rows",
+        classified_next_step(
+            reason=public_literal("showing drift rows"),
             cli=("reports", "balance-drift", "--status", "drift"),
-            mcp="reports(report_id='core:balance_drift', parameters={'status': 'drift'})",
+            mcp=public_literal(
+                "reports(report_id='core:balance_drift', parameters={'status': 'drift'})"
+            ),
             verb="Rerun",
+            when="rows",
         ),
     ]
+    if account is None and status == "all" and since is None:
+        # Unfiltered and empty means no balance was ever asserted.
+        actions.append(
+            classified_next_step(
+                reason=public_literal("recording a balance to check against"),
+                cli=(
+                    "accounts",
+                    "balance",
+                    "assert",
+                    "<account>",
+                    "<YYYY-MM-DD>",
+                    "<amount>",
+                ),
+                mcp=public_literal(
+                    "accounts_balance_assert(account='<name or id>', "
+                    "as_of='<YYYY-MM-DD>', amount='<amount>')"
+                ),
+                when="empty",
+            )
+        )
     return ReportQuery(
         sql,
         params,

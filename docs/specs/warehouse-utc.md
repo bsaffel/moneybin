@@ -93,13 +93,6 @@ uses completed UTC days; that extraction cutoff does not define reporting
 Security-price key retirement and handover days also use the saved reporting
 timezone; source price dates remain unchanged.
 
-The `calendar_bounds` helper requires an unambiguous, existing local midnight
-at both endpoints. It rejects midnight gaps, repeated midnights and skipped
-calendar dates; it does not choose an offset or shift a boundary. Current
-reporting paths do not call this helper. A caller requiring those boundaries
-must first define the calendar-selection policy separately from strict legacy
-timestamp interpretation.
-
 ## Incompatible profiles and offline maintenance
 
 Normal opens inspect stored types and the temporal contract before schema

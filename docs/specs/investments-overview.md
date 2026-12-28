@@ -112,6 +112,9 @@ is specified, and the other children remain planned stubs:
 
 - [`sync-plaid-investments.md`](sync-plaid-investments.md) — shipped Plaid
   Investments product (holdings, securities, investment transactions).
+- [`investments-employer-equity.md`](investments-employer-equity.md) — how RSUs,
+  ESPP shares, and employer options map onto lots, holdings, gains, and net worth;
+  the disclosure phase is built.
 - Investment OFX import — `<INVSTMTRS>` handling, a child of `smart-import-financial.md`.
 - Portfolio/holdings reports — `reports.portfolio`, `reports.holdings`, gated per `reports-recipe-library.md`.
 - [`investment-event-matching.md`](investment-event-matching.md) — whole-event
@@ -219,7 +222,9 @@ cost-basis methods.
 ## Out of scope
 
 - **Options** (exercise/assignment/expiration) — distinct modeling, not in the M1J
-  bar. Reserved for a later child.
+  bar. Employer stock options are decided in
+  [`investments-employer-equity.md`](investments-employer-equity.md);
+  exchange-traded options are reserved for a later child.
 - **Wash-sale detection / Schedule D** — owned by the `us_tax` package
   (`extension-contracts.md`), which consumes the core tables defined here.
 - **Multi-currency FX conversion** — M1K. The `currency` column lands now; conversion

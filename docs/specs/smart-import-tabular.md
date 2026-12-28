@@ -501,6 +501,16 @@ unmapped required fields. Rank candidates by:
 3. Average string length (descriptions are longer than reference codes)
 4. Column position (earlier columns preferred as tiebreaker)
 
+`amount` has two exclusions, because a wrong guess loads balances as transactions:
+
+- When a debit or credit column is already mapped, no `amount` is guessed. If only
+  one half matched, the other half is reported as the missing field.
+- A column is never a candidate when its header names a balance (`bal`, `balance`,
+  `running`), or when at least 80% of its row-to-row steps (three or more, of at
+  least two sizes) equal another column's value on the same row.
+
+Every field mapped by content alone is listed in `flagged`.
+
 #### Step 5 — Sign convention inference
 
 - If single amount column with negatives present → `negative_is_expense`
@@ -521,6 +531,9 @@ If the mapping engine matched any account-identifying fields (`account_name`,
 switches to per-row account extraction:
 
 - Extract unique accounts from the data.
+- Refuse the file (`import_account_names_collide`) when two different account names
+  derive one key, such as `Savings!` and `Savings?`. Names that differ only in case or
+  spacing are one account.
 - For each unique account, match against the full account registry (all existing
   accounts, regardless of source type) by account number first, then by name.
 - Present the match results for confirmation: matched accounts, new accounts to create.
@@ -640,8 +653,8 @@ CREATE TABLE raw.tabular_transactions (
        Parquet, Feather). Each row represents a single transaction as extracted from the
        source file with minimal transformation — amounts are sign-normalized but all
        original values are preserved for audit. */
-    transaction_id VARCHAR NOT NULL,            -- Deterministic identifier: source_transaction_id when available, else SHA-256 hash of date|amount|description|account_id|row_number
-    account_id VARCHAR NOT NULL,                -- Source-system account identifier; for multi-account files extracted from per-row account column, for single-account files provided or generated <!-- NOTE: should not be a slug of account_name. See testing-synthetic-data.md for corrected semantics. -->
+    transaction_id VARCHAR NOT NULL,            -- Deterministic identifier: source_transaction_id when available, else SHA-256 hash of date|amount|description|source_account_key|row_number
+    source_account_key VARCHAR NOT NULL,                -- Source-system account identifier; for multi-account files extracted from per-row account column, for single-account files provided or generated <!-- NOTE: should not be a slug of account_name. See testing-synthetic-data.md for corrected semantics. -->
     transaction_date DATE NOT NULL,             -- Primary transaction date parsed from source using detected or specified date format
     post_date DATE,                             -- Settlement or posting date when distinct from transaction date; NULL if source provides only one date
     amount DECIMAL(18, 2) NOT NULL,             -- Normalized amount: negative = expense, positive = income regardless of source sign convention
@@ -666,7 +679,7 @@ CREATE TABLE raw.tabular_transactions (
     row_number INTEGER,                         -- 1-based row/line number in the source file; invaluable for debugging import issues and deterministic hash generation
     extracted_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, -- Timestamp when the extraction pipeline processed this record
     loaded_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,    -- Timestamp when this record was written to the raw table
-    PRIMARY KEY (transaction_id, account_id, source_file)
+    PRIMARY KEY (transaction_id, source_account_key, source_file)
 );
 
 CREATE TABLE raw.tabular_accounts (
@@ -674,21 +687,22 @@ CREATE TABLE raw.tabular_accounts (
        record is created from the --new-account flag. For multi-account files (Tiller,
        Mint), one record per unique account found in the data. Account numbers are stored
        here (not per-transaction) and masked at the application layer for display. */
-    account_id VARCHAR NOT NULL,                -- Source-system account identifier; not derived from account_name <!-- NOTE: should not be a slug. See testing-synthetic-data.md for corrected semantics. -->
+    source_account_key VARCHAR NOT NULL,                -- Source-system account identifier; not derived from account_name <!-- NOTE: should not be a slug. See testing-synthetic-data.md for corrected semantics. -->
     account_name VARCHAR NOT NULL,              -- Human-readable account label provided by user or extracted from multi-account file
     account_label VARCHAR,                      -- Display-safe form of account_name for core.dim_accounts.account_name: trailing last-four token dropped, embedded account numbers masked. NULL when no human authored a name and the importer synthesized one from the filename
     account_number VARCHAR,                     -- Full account number if available in source; stored encrypted at rest, masked at application layer for all output
     account_number_masked VARCHAR,              -- Last 4 digits for display (e.g. "...4521"); derived from account_number or extracted directly if source only provides masked
     account_type VARCHAR,                       -- Account type if known (e.g. checking, savings, credit, brokerage, investment)
     institution_name VARCHAR,                   -- Financial institution name from format metadata, source file content, or user input
-    currency VARCHAR,                           -- Default currency for this account if known (ISO 4217 code)
+    currency VARCHAR,                           -- Currency the file states for this account, if any (ISO 4217 code)
     source_file VARCHAR NOT NULL,               -- Absolute path to the imported file that created or updated this account record
     source_type VARCHAR NOT NULL,               -- Import pathway that produced this record: csv, tsv, excel, parquet, feather, pipe
     source_origin VARCHAR NOT NULL,             -- Institution/connection/format that produced this data; matches the format name for tabular imports
     import_id VARCHAR NOT NULL,                 -- UUID linking this row to its import batch in app.import_log; enables import reverting and history
     extracted_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, -- Timestamp when the extraction pipeline processed this record
     loaded_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,    -- Timestamp when this record was written to the raw table
-    PRIMARY KEY (account_id, source_file)
+    default_currency VARCHAR,                   -- Home currency at first import, used only when nothing else states the account's currency
+    PRIMARY KEY (source_account_key, source_file)
 );
 ```
 
@@ -720,7 +734,8 @@ CREATE TABLE app.import_log (
     started_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, -- When the import batch began
     completed_at TIMESTAMPTZ,                     -- When the import batch finished (NULL if still running or failed)
     reverted_at TIMESTAMPTZ,                      -- When the import was reverted (NULL if not reverted)
-    outcome VARCHAR                               -- Added in V083, see smart-import-recovery.md: imported, needs_decision, needs_help, kept_as_tables, unsupported
+    outcome VARCHAR,                              -- Added in V083, see smart-import-recovery.md: imported, needs_decision, needs_help, kept_as_tables, unsupported
+    source_sheet VARCHAR                          -- Added in V087: the worksheet an Excel import read, so another sheet of the same workbook is not a repeat
 );
 ```
 
@@ -1179,7 +1194,11 @@ entries. A staged preview is completed through `import_confirm(preview_id=...)`.
 and imports its file. Optional `account_bindings`, `account_id`,
 `account_metadata`, `account_name`, and `bridge_response` complete the reviewed
 proposal. A sign inversion remains human-owned through elicitation; the agent
-does not receive a public sign parameter.
+does not receive a public sign parameter. After the import commits it runs the
+refresh `import_files` runs, unless `refresh=False`; a refresh failure is
+reported in the payload beside the `import_id`, never raised over it.
+Confirming a file the import log already holds loads nothing and returns
+`kind="already_imported"`; `force=True` loads it again.
 
 ### `import_preview` — preview file structure
 
@@ -1187,20 +1206,20 @@ does not receive a public sign parameter.
 def import_preview(file_path: str, mapping: dict[str, str] | None = None) -> PreviewResult:
     # Returns: headers, sample_rows, detected_format, delimiter, encoding,
     #          sheet_names (Excel), row_count_estimate, has_header, skip_rows,
-    #          rows_in_file (row-count reconciliation), header_row_looks_like_data
-    #          (structural red flag — forces confidence to low)
+    #          rows_in_file (row-count reconciliation)
 ```
+
+The preview runs the import's own read, saved-format match and layout decision, so the
+columns, date format, signs and row count it reports are the ones an import would use.
+It loads nothing, and it stops with the same question or error the import would.
 
 `mapping` is a partial field→column override — the same partial-merge
 validation `resolve_or_confirm`'s Override signal uses (Req 11): unrecognized
 destination fields or absent source columns raise. A validated override
-resolves the detected ambiguity and reports `confidence="high"` — except on the
-two facts an override does not answer. `header_row_looks_like_data` is orthogonal
-to the column mapping (a real transaction row was consumed as column names), so
-that structural red flag keeps the tier at `low` and the confirm gate armed; an
-override cannot clear it. A date column whose values nothing could parse
-(`date_format is None`) likewise keeps the detector's own tier, because remapping
-the column does not change how its values read.
+resolves the detected ambiguity and reports `confidence="high"` — except when
+nothing could parse the date column's values (`date_format is None`), which keeps
+the detector's own tier, because remapping the column does not change how its
+values read.
 An override that changes the amount shape also re-derives `sign_convention` and
 drops samples for the retired destination, so the persisted plan never carries a
 split rule against a single `amount` column. Staged previews are immutable

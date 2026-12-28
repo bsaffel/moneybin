@@ -11,7 +11,7 @@ MoneyBin's CLI covers everything its MCP server does. Read commands return text 
 
 This page covers the full user-facing surface. Per-command flag detail lives in `moneybin <cmd> --help`. `--help` is always side-effect free — it does not touch profiles, open the database, or hit the network.
 
-**Eight commands are stubs hidden from `--help`**, so the CLI never advertises what it cannot do: `budget set`/`delete`, `sync key rotate`, `transactions categorize ml train`/`status`/`apply`, and `db key export`/`import`. Each stays invocable, so a script that already calls one keeps working; the first six exit `0` and the two `db key` names exit `1`.
+**Eight commands are stubs hidden from `--help`**, so the CLI never advertises what it cannot do: `budget set`/`delete`, `sync key rotate`, `transactions categorize ml train`/`status`/`apply`, and `db key export`/`import`. Each stays invocable, so a script that calls one learns from the exit code that nothing happened: all eight exit `1`.
 
 ## Standard flags
 
@@ -30,7 +30,7 @@ These flags appear on commands across every group. They are not repeated in the 
 
 ### Date and duration formats
 
-- **Date arguments** (`--from`, `--to`, `--as-of`, `--date`) are ISO 8601 `YYYY-MM-DD`. Month-grain commands like `reports cash-flow` use `--from-month`/`--to-month` and document `YYYY-MM-01` in their `--help`.
+- **Date arguments** (`--from`, `--to`, `--as-of`, `--date`) are ISO 8601 `YYYY-MM-DD`. A mistyped date or amount names the option and the expected form and exits 2; with `--output json` the error is a JSON envelope on stdout. Month-grain commands like `reports cash-flow` use `--from-month`/`--to-month` and document `YYYY-MM-01` in their `--help`.
 - **Duration shortcuts** (`7d`, `24h`, `5m`) are accepted on `logs` (`--since`, `--until`) and `stats` (`--since`). They are **not** accepted on report or sync date filters — use absolute dates there.
 - Timestamps in JSON output are ISO 8601; dates are `YYYY-MM-DD` strings (not epoch seconds).
 
@@ -39,7 +39,7 @@ These flags appear on commands across every group. They are not repeated in the 
 | Code | Meaning |
 |---|---|
 | `0` | Success. |
-| `1` | Runtime error: the operation ran and failed (file not found, database locked, upstream API 5xx, validation error on data already accepted, partial-batch error). `transactions categorize commit` also exits `1` when any row fails or is skipped; `import files` exits `1` only when every file in the batch fails, so a partial batch exits `0` (see [Data import](data-import.md#for-scripts-and-agents)). |
+| `1` | Runtime error: the operation ran and failed (file not found, database locked, upstream API 5xx, validation error on data already accepted, partial-batch error). A batch that finishes only part of its work also exits `1`, and keeps what it saved: `import files` when any file fails or needs confirmation (see [Data import](data-import.md#for-scripts-and-agents)), `transactions categorize commit` when any row fails or is skipped, and `transactions categorize rules create` when any rule is skipped or refused. The JSON `status` stays `ok` on such a batch; read the per-item results for what was left out. Commands that are not implemented yet exit `1` too. |
 | `2` | Usage error: missing argument, invalid flag value, unknown subcommand, bad combination of flags. |
 
 Diagnostic output goes to stderr (fd 2). Data output goes to stdout (fd 1). Pipes (`| jq`, `| less`) are safe in both modes.
@@ -127,7 +127,7 @@ The CLI has a few task-shaped overlaps; this section disambiguates the common on
 
 - **`transactions list`** — filtered scanning ("show me April groceries"). Supports `--account`, `--from`/`--to`, `--category`, `--uncategorized`, `--limit`. Returns raw rows; no workflow.
 - **`transactions categorize pending`** — specifically hunting uncategorized rows for a categorization pass. Supports `--sort {date,impact}`, `--min-amount`, and `--account`.
-- **`review`** — the curator queue across every pending decision: dedup/transfer matches, uncategorized rows, account/merchant/security links, and account names to confirm. A bare `moneybin review` prints the counts; `--type` narrows to one queue and `--confirm`/`--reject` drive matches from a script.
+- **`review`** — the curator queue across every pending decision: dedup/transfer and investment matches, uncategorized rows, account/merchant/security links, account names to confirm, suggested automatic rules, rule conflicts, and imported category terms to map. A bare `moneybin review` prints the counts, `--interactive` decides any of them in a terminal, and `review list` and `review decide` do the same from a script.
 
 **"Refresh / transform / categorize run — which?"**
 
@@ -190,16 +190,15 @@ Commands: [`reference/cli/system.md`](../reference/cli/system.md).
 
 What needs your attention, across every queue that holds a pending decision.
 A bare `moneybin review` prints the counts for every queue: matches,
-investment-matches, uncategorized, account-links, merchant-links,
-security-links, account-names. `--type` narrows to one queue. `--interactive` walks pending decisions in a terminal, with
-accept, reject, skip, and quit actions; `--limit` bounds the items shown.
-For scripted match decisions, use `--type matches` with `--confirm <id>`,
-`--reject <id>`, or `--confirm-all`. To reject a categorization attempt, discover
-its ID with `transactions categorize pending --pending-only`, then pass
-`--type categorize --reject <decision-id>`. To inspect the queues, use
-`transactions matches pending`, `transactions categorize pending`,
-`accounts links pending`, `merchants links pending`, `investments securities
-links pending`, or `review --type account-names`. Commands: [`reference/cli/review.md`](../reference/cli/review.md).
+investment-matches, categorize, account-links, merchant-links,
+security-links, account-names, auto-rules, rule-conflicts,
+source-categories. The total covers the items that need you; suggested automatic
+rules are optional and counted separately. `--type` narrows to one queue.
+`--interactive` decides items from every queue in a terminal, with skip and quit
+on each; `--limit` bounds the items shown.
+From a script, `review list` shows one queue's items or its past decisions, and
+`review decide` answers them by id. See [Review from a
+script](#review-from-a-script).
 
 ## Ingestion
 
@@ -207,7 +206,10 @@ links pending`, or `review --type account-names`. Commands: [`reference/cli/revi
 
 File imports and inbox drain. `import files` auto-detects the type (CSV, OFX,
 QFX, PDF) and runs the refresh pipeline after loading; `import preview` reads
-the file's structure without writing anything. `import history` shows each
+the file's structure without writing anything. `import confirm` finishes a file
+that stopped to ask, and runs the same refresh `import files` does. Both take
+`--no-refresh` to defer it. Importing a file again succeeds and loads nothing
+unless `--force` is passed. `import history` shows each
 batch with its status and rows in and rejected; `--wide` adds the source file's
 full path, which is what tells two same-named imports apart. `import revert
 <batch-id>` deletes the batch's rows from `raw` and everything downstream.
@@ -261,7 +263,11 @@ job per MoneyBin home and profile. Scheduling is in progress: native desktop
 lifecycle acceptance remains incomplete.
 The current checkpoint is not ready for unattended financial work.
 
-The job follows local wall-clock time in a logged-in desktop session. macOS uses
+The daily time follows this computer's clock and time zone, not a `TZ` setting in
+your terminal, because the operating system starts the job and never sees that
+setting. Output names the zone in full, such as `America/New_York`, or gives its UTC
+offset when the system doesn't record a name, and says so when it ignores a different
+`TZ`. The job runs only in a logged-in desktop session. macOS uses
 an Aqua LaunchAgent; Linux uses a systemd user timer and service tied to
 `graphical-session.target`. No wake, cron fallback, or automatic retry is added.
 The nominal next run does not promise session, credential, or network availability.
@@ -318,8 +324,8 @@ and uncategorized state; its `--cursor` takes the `next_cursor` from a previous
 `--output json` response — treat it as opaque and restart from page one if it
 is rejected. `transactions create <amount> <description>` records a manual
 transaction with no upstream source. `transactions audit <transaction-id>`
-shows one transaction's audit chain. `transactions review` is a deprecated
-alias for the top-level `review`, removed after one minor release. Commands:
+shows one transaction's audit chain. Pending
+matches are answered in [`review`](#review). Commands:
 [`reference/cli/transactions.md`](../reference/cli/transactions.md).
 
 ### `transactions notes`
@@ -367,11 +373,9 @@ by source).
 
 `rules create <name>` takes a single pattern or `--from-file <path>` for a
 batch; `rules apply` applies only active rules to uncategorized transactions;
-`rules delete` can `--reapply` afterwards. `auto review` lists pending auto-rule
-proposals with sample transactions; `auto accept` accepts or rejects proposals
-by id or every pending one at once, and refuses a proposal that would match
-broadly unless `--allow-broad` is passed; `auto rules` and `auto stats` show
-the rules created from proposals and the activity summary. The `ml` commands
+`rules delete` can `--reapply` afterwards. `auto rules` and `auto stats` show
+the rules created from proposals and the activity summary. Suggested rules and
+rule conflicts are answered in [`review`](#review). The `ml` commands
 are stubs hidden from `--help`.
 
 **Related guides:** [`categorization.md`](categorization.md).
@@ -383,22 +387,16 @@ are stubs hidden from `--help`.
 Category taxonomy: list, create (with `--parent`), set, delete. Default
 (seeded) categories cannot be deleted — disable them with `set --inactive`.
 `delete` refuses a category that is still referenced unless `--force` is
-passed. `mappings pending` lists distinct imported category-source vocabulary
-terms with no curated mapping (grouped by term, not by transaction) with
-`did_you_mean` suggestions; `mappings set` maps one term via
-`--into <category_id>` or `--new <name>`, or ignores it with `--ignore` (the
-term leaves the pending list and categorizes nothing); `mappings remove`
-deletes a term's mapping or ignore and returns it to pending. An imported
-term is never shown as a category by itself: until it is mapped, its
-transactions read as uncategorized. The mapping applies at
-once: its transactions are categorized, and when a term's mapping changes, the
-categories it assigned earlier are withdrawn and re-evaluated — ones you set by
-hand, by rule, or by merchant are never touched. `set` accepts a term only when an
-imported transaction carries it or it is already mapped, so a mistyped term is
-refused rather than stored as a mapping that never matches. It also refuses an
-inactive `--into` category. A term belongs to one source type (`csv`, `excel`,
-…), shown by `pending`; `set` derives it, and asks for `--source-type` when the
-same term arrives in more than one. Commands:
+passed.
+
+A category word from an imported file is never shown as a category by itself:
+until you map it, its transactions read as uncategorized. `review list --type
+source-categories` lists each unmapped word once, with suggestions, and `review
+decide` maps it, creates a category for it, or ignores it. The answer
+applies at once: transactions are categorized, and when a word's mapping changes,
+the categories it assigned earlier are withdrawn and re-evaluated. Categories you
+set by hand, by rule, or by merchant are never touched. `mappings remove` deletes
+a mapping or ignore and returns the word to the queue. Commands:
 [`reference/cli/categories.md`](../reference/cli/categories.md).
 
 ### `merchants`
@@ -412,19 +410,17 @@ optional default category. Commands:
 ### `accounts`
 
 Account entities (dim records) plus per-account workflows. `accounts list`
-hides archived accounts by default. `accounts resolve <query>` fuzzy-matches a
-free-text reference (for example `"my Chase account"`) to ranked account-ID
-candidates; use it before any command that needs an account id. `accounts
+hides archived accounts by default. `accounts resolve <query>` ranks the
+accounts that a free-text reference (for example `"my Chase account"`) or an
+account number could mean; use it before any command that needs an account. `accounts
 balance show` gives the current or as-of balance per account, `balance
 history` a daily series with carry-forward interpolation, `balance assert
 <account> <date> <amount>` a point-in-time assertion that reconciles through
 a delta row, `balance assertion-delete` its removal, and `balance reconcile`
 the observed days whose reconciliation delta is non-zero. `accounts links
-pending` lists provisional accounts and the merges proposed for them with the
-ledger evidence behind each; `links set <decision-id>` merges the provisional
-into a candidate or keeps it standalone; `links run` with no ids sweeps every
-account for duplicates, and with two ids proposes exactly that pair — the
-escape hatch for a duplicate no signal reaches. Commands:
+run` with no ids sweeps every account for duplicates, and with two ids proposes
+exactly that pair — the escape hatch for a duplicate no signal reaches. Proposed
+merges are answered in [`review`](#review). Commands:
 [`reference/cli/accounts.md`](../reference/cli/accounts.md).
 
 `accounts set`'s `--archive`/`--unarchive` and `--include`/`--exclude` are
@@ -472,11 +468,9 @@ Behaviour to know before reading the tables there:
   <disposal-txn-id>` sets the full specific-identification lot selection for a
   disposal as a declarative replace, requires the security to resolve to the
   `specific` cost-basis method, and `--clear` reverts to FIFO.
-- `investments securities links pending` lists the security merges the Plaid
-  sync resolver could not auto-bind (identifier tie, stripped ticker, fuzzy
-  name); `links set <decision-id> --accept --into <candidate-security-id>`
-  merges, where `--into` must equal the decision's own candidate, and
-  `--reject` declines.
+- Security merges the Plaid sync resolver could not auto-bind (identifier tie,
+  stripped ticker, fuzzy name) wait in `review list --type security-links`.
+  Accepting one takes the candidate the item names in `--into`.
 
 The per-account cost-basis default is a field on `accounts set
 --default-cost-basis-method`; the per-security override is `investments
@@ -530,24 +524,21 @@ tier; `--include-archived` adds the saved reports you have archived, marked
 `[archived]` in the tier column. `reports run` takes `--param key=value`
 (repeatable) and `--limit`. `reports explain` prints the report's query in
 both forms, each column's privacy class and where it came from, its lineage,
-freshness, and whether it can be materialized — and runs nothing.
+and whether it can be materialized — and runs nothing.
 
 ### Your own reports
 
-`create` / `set` / `delete` / `reclassify` act only on saved reports — a
-built-in is a file in the repo. Privacy classes are derived from the SQL and
-stored; you never declare them.
+`create` / `set` / `delete` act only on saved reports — a built-in is a file in
+the repo. A saved report hides account and routing numbers the way
+`moneybin sql query` does, and `create` names the hidden columns your query reads.
 
 - `reports create NAME` saves a read-only SELECT as a durable report from
   `--sql` or `--sql-file` (exactly one), with `--description` and `--param
   name[:type][=default]` declarations.
 - `reports set HANDLE` renames, re-describes, re-queries, archives, or
-  restores. Changing the SQL or the parameters re-derives the privacy contract;
+  restores. Changing the SQL or the parameters checks the query again;
   `--clear-params` is the only way to drop every declaration.
 - `reports delete HANDLE` deletes permanently; `system audit undo` restores it.
-- `reports reclassify HANDLE` lowers one column's masking floor. It is audited,
-  takes `--column`, `--to`, and `--reason` (all required), and is the only path
-  that does so.
 
 ```bash
 uv run moneybin reports create coffee \
@@ -571,19 +562,10 @@ materialization derives only from `core.*` and `app.*`.
 
 Two behaviours worth knowing before they surprise you:
 
-- **`reports explain` withholds a sensitive parameter's value.** The executed SQL
-  form renders a literal only for parameters classed at the lowest tier;
-  everything above keeps its `$name`. Rendering is not execution, so it never
-  passes through the redaction the report's own rows do — printing the value
-  there would publish what every result row masks.
-- **`reclassify --yes` states a human decision, and the audit row says it was a
-  flag.** Nothing at a terminal can tell a person from an assistant, so the flag
-  is taken at its word — but never recorded as a prompt. `system audit list
-  --action user_report.set` shows `confirmed_via` as `prompt` or `flag`, so a
-  downgrade an assistant confirmed on your behalf is distinguishable after the
-  fact from one you approved. An assistant driving this command must not supply
-  the flag unasked. With no prompt available and no `--yes`, the command refuses
-  rather than assuming either answer.
+- **`reports explain` withholds a built-in's sensitive parameter value.** The
+  executed SQL form renders a literal only for parameters classed at the lowest
+  tier; everything above keeps its placeholder. A saved report's parameters are
+  your own text and always render.
 - **Archiving hides a report; it does not retire it.** An archived report stays
   runnable, exportable, and explainable by ID or name — `--archive` suppresses
   catalog noise, and only the listing honours it. To retire one for good, delete
@@ -619,14 +601,13 @@ statement with `text`, `json`, `csv`, `markdown`, or `box` output; its JSON is
 raw rows, not the envelope. `db lock` purges the cached key and `db unlock`
 loads it back from the keychain. `db backup` writes a timestamped encrypted
 backup and `db restore --from <backup-path>` (or `--latest`) restores one. `db
-reissue-account-ids` replaces account ids that an older version took from an
-account number; `system doctor` says when a profile needs it. `db
 ps` lists the processes holding the database file and `db kill` ends them. `db
 key show` prints the key to stderr and `db key rotate` re-encrypts under a new
 one. `db key verify` checks the effective credential against the existing
 database without changing it; `db key export` and `import` remain hidden stubs.
-`db migrate apply` runs pending schema migrations (`--dry-run` previews) and
-`db migrate status` lists applied and pending ones. Commands:
+`db migrate apply` runs pending schema migrations and retries failed ones
+(`--dry-run` previews), and `db migrate status` lists applied, failed, and
+pending ones. Commands:
 [`reference/cli/db.md`](../reference/cli/db.md).
 
 **Related guides:** [`database-security.md`](database-security.md), [`threat-model.md`](threat-model.md).
@@ -701,8 +682,8 @@ tool names are intentionally not required to map 1:1.
 filters the active profile's logs, where the stream is `cli`, `mcp`, or
 `sqlmesh`; the `stream` argument is required unless `--print-path` or `--prune`
 is used (exit code 2 on misuse — the convention of `docker logs` and `kubectl
-logs`). `stats` prints lifetime metric aggregates from `app.metrics`, narrowed
-by `--since <duration>` and `--metric <family>`. Commands:
+logs`). `stats` prints usage totals from `app.metrics`, narrowed by
+`--since <duration>` and `--metric <family>`. Commands:
 [`reference/cli/logs.md`](../reference/cli/logs.md),
 [`reference/cli/stats.md`](../reference/cli/stats.md).
 
@@ -822,8 +803,8 @@ moneybin system status --output json \
 ### Interactive review
 
 Run `moneybin review --interactive --type all --limit 20` in a terminal to
-review matches, uncategorized transactions, account, merchant, and security
-links, and accounts MoneyBin had to name. Bare `moneybin review` continues to show queue counts.
+review every queue. Items that need you come first and suggested automatic rules
+last. Bare `moneybin review` continues to show queue counts.
 
 Each item shows its evidence before offering accept, reject, skip, or quit.
 Identity groups show all candidates together; accepting requires an explicit
@@ -833,25 +814,61 @@ the provisional security; price-feed accepts only bind a key. An account name
 offers keep or rename instead, and either settles it for good; `accounts set
 <account> --account-name <name>` does the same from a script.
 
+An investment match shows both sides and asks which value to keep for each field
+the sources disagree on. A rule conflict offers replacing the active rule, keeping
+both with a new priority, or cancelling the refused rule. An imported category
+term maps to an existing category, a new one, or is ignored. A suggested automatic
+rule that is broad or has a very short pattern asks again before it is created;
+answering no leaves it pending.
+
 The session limit counts every displayed item, including skipped items; one
 identity group counts as one item. Changed decisions are skipped for fresh review.
 Each authorized decision commits separately, so quitting or cancelling keeps
 earlier decisions and prints their saved count. JSON output and redirected input
-reject interactive mode before opening a writable database. Use the existing
-`transactions matches set`, `transactions categorize`, `accounts links set`,
-`merchants links set`, and `investments securities links set` commands for
-scripted decisions. Categorization rejection uses the existing review command:
+reject interactive mode before opening a writable database.
+
+### Review from a script
+
+`moneybin review list` shows one queue with the id and evidence of each item, and
+`moneybin review decide` answers items by id. The answer is the last word:
+
+```bash
+moneybin review list --type matches
+moneybin review decide <id> accept --type matches
+moneybin review decide <id> <id> reject --type merchant-links
+moneybin review list --type matches --history
+```
+
+| `--type` | Answers |
+|---|---|
+| `matches`, `investment-matches` | `accept`, `reject` |
+| `categorize` | `accept --into <category-id>`, `reject` |
+| `account-links` | `accept --into <account>`, `reject` |
+| `merchant-links`, `security-links` | `accept --into <id>`, `reject` |
+| `account-names` | `keep`, `rename --name <name>` |
+| `rule-conflicts` | `replace`, `reprioritize --priority <n>`, `cancel` |
+| `source-categories` | `map --into <category-id>`, `new --name <name>`, `ignore` |
+| `auto-rules` | `accept`, `reject` |
+
+- **Account merges** show what moves and ask first; pass `--yes` in a script.
+- **Imported categories** that are already mapped can be answered again. Their
+  transactions move to the new category at once.
+- **Broad suggested rules** stay pending unless you add `--allow-broad`.
+- **Several at once:** `--all` accepts every waiting match, and accepts or rejects
+  every suggested rule.
+
+An item that does not end up as you asked is named in the result, and the command
+exits with 1. To reject a categorization attempt from the uncategorized list:
 
 ```bash
 moneybin transactions categorize pending --pending-only --output json
-moneybin review --type categorize --reject <decision-id> --output json
+moneybin review decide <decision-id> reject --type categorize --output json
 ```
 
 Use `data.transactions[].decision_id` from the pending response, or the complete
 Decision ID in its text output. IDs are projected without creating decisions;
 `null` means the transaction has no pending review attempt, including after a
 rejection. The transaction remains uncategorized until an assignment is committed.
-JSON review decisions require an explicit `--type` and never prompt for it.
 
 `--pending-only` filters eligible review attempts before applying the limit, so
 closed rejections cannot hide older pending items. Without that flag, the command

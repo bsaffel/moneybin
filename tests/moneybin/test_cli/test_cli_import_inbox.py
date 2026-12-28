@@ -14,10 +14,13 @@ from pytest_mock import MockerFixture
 from typer.testing import CliRunner, Result
 
 from moneybin.cli.main import app
+from moneybin.privacy.payloads.imports import ImportInboxPendingPayload
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.inbox_service import (
-    InboxListResult,
+    InboxStop,
     InboxSyncResult,
 )
+from tests.moneybin.import_stops import import_stop
 
 
 @contextmanager
@@ -191,6 +194,13 @@ def test_inbox_drain_renders_pending_files(
                 "sidecar": "pending/2026-05/unknown-statement.csv.pending.yml",
             }
         ],
+        stops={
+            "unknown-statement.csv": InboxStop(
+                Path("pending/2026-05/unknown-statement.csv"),
+                import_stop("unknown_layout"),
+                ImportRequest(new_account="travel"),
+            )
+        },
     )
 
     result = runner.invoke(app, ["import", "inbox"])
@@ -199,60 +209,14 @@ def test_inbox_drain_renders_pending_files(
     assert "unknown-statement.csv" in result.stdout
     assert "Pending confirmation" in result.stdout
     assert "moneybin import confirm" in result.stdout
-    # Non-low tier: --accept ratifies the detected mapping.
-    assert "--accept" in result.stdout
-    assert "Pending confirmation" in result.stdout
+    assert "To finish unknown-statement.csv:" in result.stdout
+    assert "unknown-statement.csv --accept --new-account travel`" in result.stdout
 
 
-def test_inbox_drain_low_tier_mapping_hint_omits_accept(
+def test_inbox_drain_shows_the_disputed_row(
     runner: CliRunner, patch_inbox: MagicMock
 ) -> None:
-    """A low-tier mapping confirmation points at --mapping, never --accept.
-
-    resolve_or_confirm re-surfaces low-tier proposals on --accept (it never
-    loads them), so an --accept hint would loop the user; only --mapping works.
-    """
-    patch_inbox.sync.return_value = InboxSyncResult(
-        processed=[],
-        failed=[],
-        pending=[
-            {
-                "filename": "fuzzy.csv",
-                "channel": "tabular",
-                "tier": "low",
-                "score": 0.3,
-                "reason": "unknown_layout",
-                "moved_to": "pending/2026-05/fuzzy.csv",
-                "sidecar": "pending/2026-05/fuzzy.csv.pending.yml",
-            }
-        ],
-    )
-
-    result = runner.invoke(app, ["import", "inbox"])
-
-    assert result.exit_code == 1, result.stderr
-    assert "fuzzy.csv" in result.stdout
-    # The suggested command points at --mapping, not --accept. (The only
-    # "--accept" in the output is the explanatory "--accept would be rejected".)
-    assert "fuzzy.csv --mapping" in result.stdout
-    assert "fuzzy.csv --accept" not in result.stdout
-
-
-def test_inbox_drain_header_position_ambiguous_routes_on_reason_not_tier(
-    runner: CliRunner, patch_inbox: MagicMock
-) -> None:
-    """header_position_ambiguous must recommend --accept despite tier="low".
-
-    ``_gate_header_position_ambiguous`` always packs this reason with
-    tier="low" (Confidence(score=0.0, tier="low", ...)), so a generic
-    low-tier branch would wrongly claim "--accept would be rejected" —
-    exactly backwards, since --accept is the recovery this reason's own
-    gate ratifies on, and the one the persisted sidecar
-    (inbox_service.py) already recommends. Must also NOT recommend
-    `import files ... --confirm`: that command never archives the
-    pending file, so the next inbox sync would reprocess it and
-    duplicate every transaction just loaded.
-    """
+    """The question is whether that row is a transaction, so it has to be seen."""
     patch_inbox.sync.return_value = InboxSyncResult(
         processed=[],
         failed=[],
@@ -279,14 +243,7 @@ def test_inbox_drain_header_position_ambiguous_routes_on_reason_not_tier(
     result = runner.invoke(app, ["import", "inbox"])
 
     assert result.exit_code == 1, result.stderr
-    assert "data_before_header.csv --accept" in result.stdout
-    assert "would be rejected" not in result.stdout
-    assert "--mapping" not in result.stdout
-    assert "import files" not in result.stdout
-    # The disputed row is live drain-summary data, not part of the
-    # row-free persisted sidecar — the drain must still show it.
-    # Already allowlisted (disputed_row_fields) by the time it reaches
-    # here, so the rendering is dest=value pairs, not raw positional cells.
+    # Allowlisted (disputed_row_fields), so dest=value pairs, not raw cells.
     assert "transaction_date" in result.stdout
     assert "Coffee" in result.stdout
 
@@ -360,7 +317,8 @@ def test_inbox_drain_receipt_never_opens_a_pager(
         processed=[
             {"filename": f"file-{index}.csv", "transactions": index}
             for index in range(20)
-        ]
+        ],
+        ignored=[],
     )
     mocker.patch(
         "moneybin.cli.utils.get_terminal_policy",
@@ -444,7 +402,11 @@ def test_inbox_drain_json_minted_account_is_medium_sensitivity(
                 "filename": "march.ofx",
                 "transactions": 47,
                 "accounts_created": [
-                    {"account_id": "9f8e7d6c5b4a", "account_name": "Chase Checking"}
+                    {
+                        "account_id": "9f8e7d6c5b4a",
+                        "account_name": "Chase Checking",
+                        "currency_code": "USD",
+                    }
                 ],
             }
         ],
@@ -475,7 +437,11 @@ def test_inbox_drain_names_accounts_it_minted(
                 "filename": "chase-checking/march.ofx",
                 "transactions": 47,
                 "accounts_created": [
-                    {"account_id": "9f8e7d6c5b4a", "account_name": "Chase Checking"}
+                    {
+                        "account_id": "9f8e7d6c5b4a",
+                        "account_name": "Chase Checking",
+                        "currency_code": "USD",
+                    }
                 ],
             }
         ],
@@ -559,20 +525,24 @@ def test_the_drains_copyable_confirm_command_round_trips_ordinary_paths(
                 ],
             }
         ],
+        stops={
+            "statement.ofx": InboxStop(
+                pending_file,
+                import_stop("account_confirmation", channel="ofx"),
+                ImportRequest(),
+            )
+        },
     )
 
     drain = runner.invoke(app, ["import", "inbox"])
     assert drain.exit_code == 1, drain.stderr
 
-    hint = next(
-        line
+    command = next(
+        line.split("`")[1]
         for line in drain.stdout.splitlines()
-        if line.startswith("moneybin import confirm ") and "--account-binding" in line
+        if "`moneybin import confirm " in line
     )
-    command = hint[hint.index("moneybin") :]
-    # The two placeholders the caller substitutes: the ref is listed beside each
-    # proposal, and the target is theirs to choose.
-    argv = shlex.split(command.replace("@N=<account|new>", "@0=new"))[1:]
+    argv = shlex.split(command.replace("<account|new>", "new"))[1:]
 
     # This is a shell-argv stub, not a second MoneyBin CLI invocation: it tests
     # the command text the shell receives without creating an import/profile.
@@ -583,6 +553,8 @@ def test_the_drains_copyable_confirm_command_round_trips_ordinary_paths(
         "--accept",
         "--account-binding",
         "@0=new",
+        "--account-meta",
+        "@0:account_name=Everyday Checking",
     ]
 
 
@@ -609,7 +581,12 @@ def test_inbox_drain_control_path_uses_a_safe_recovery_fallback(
                 "moved_to": moved_to,
                 "account_proposals": [],
             }
-        ]
+        ],
+        stops={
+            "statement.csv": InboxStop(
+                Path(moved_to), import_stop("unknown_layout"), ImportRequest()
+            )
+        },
     )
 
     result = runner.invoke(app, ["import", "inbox"])
@@ -621,10 +598,7 @@ def test_inbox_drain_control_path_uses_a_safe_recovery_fallback(
     assert "\x1b" not in result.stdout
     assert "\r" not in result.stdout
     assert "\x07" not in result.stdout
-    assert not any(
-        line.startswith("moneybin import confirm ")
-        for line in result.stdout.splitlines()
-    )
+    assert "import confirm" not in result.stdout
 
 
 def test_inbox_drain_json_keeps_an_exact_control_path(
@@ -656,10 +630,11 @@ def test_inbox_list_prints_would_process(
     runner: CliRunner, patch_inbox: MagicMock
 ) -> None:
     """`inbox list` shows each file that would be processed."""
-    patch_inbox.enumerate.return_value = InboxListResult(
+    patch_inbox.enumerate.return_value = ImportInboxPendingPayload(
         would_process=[
             {"filename": "chase-checking/march.csv", "account_hint": "chase-checking"}
         ],
+        ignored=[],
     )
 
     result = runner.invoke(app, ["import", "inbox", "list"])
@@ -672,7 +647,9 @@ def test_inbox_list_quiet_keeps_scope_and_empty_recovery(
     runner: CliRunner, patch_inbox: MagicMock
 ) -> None:
     """An empty finite preview remains an actionable answer under --quiet."""
-    patch_inbox.enumerate.return_value = InboxListResult()
+    patch_inbox.enumerate.return_value = ImportInboxPendingPayload(
+        would_process=[], ignored=[]
+    )
 
     result = runner.invoke(app, ["import", "inbox", "list", "--quiet"])
 
@@ -686,11 +663,12 @@ def test_inbox_list_pages_complete_answer_unless_no_pager_is_requested(
     runner: CliRunner, patch_inbox: MagicMock, mocker: MockerFixture
 ) -> None:
     """The finite preview uses the pager boundary; its escape prints every file."""
-    patch_inbox.enumerate.return_value = InboxListResult(
+    patch_inbox.enumerate.return_value = ImportInboxPendingPayload(
         would_process=[
             {"filename": f"account/file-{index}.csv", "account_hint": "account"}
             for index in range(20)
-        ]
+        ],
+        ignored=[],
     )
     mocker.patch(
         "moneybin.cli.utils.get_terminal_policy",
@@ -735,40 +713,6 @@ def test_inbox_path_quiet_stays_raw_for_command_substitution(
 
     assert result.exit_code == 0, result.output
     assert result.stdout == f"{patch_inbox.root}\n"
-
-
-def test_inbox_drain_renders_account_confirmation_pending(
-    runner: CliRunner, patch_inbox: MagicMock
-) -> None:
-    """An account_confirmation pending entry tells the user to bind/name the account.
-
-    Asserts the --account-binding hint appears instead of the generic --mapping text.
-    """
-    patch_inbox.sync.return_value = InboxSyncResult(
-        processed=[],
-        failed=[],
-        pending=[
-            {
-                "filename": "statement.csv",
-                "channel": "tabular",
-                "tier": "high",
-                "score": 1.0,
-                "reason": "account_confirmation",
-                "moved_to": "pending/2026-05/statement.csv",
-                "sidecar": "pending/2026-05/statement.csv.pending.yml",
-            }
-        ],
-    )
-
-    result = runner.invoke(app, ["import", "inbox"])
-
-    assert result.exit_code == 1, result.stderr
-    assert "statement.csv" in result.stdout
-    # --accept (ratifies the settled mapping) is paired with the binding so the
-    # copy-pasted command passes the `import confirm` guard; no --mapping override.
-    assert "--accept --account-binding" in result.stdout
-    assert "Pending confirmation" in result.stdout
-    assert "--mapping" not in result.stdout
 
 
 def test_inbox_drain_names_each_proposal_by_its_ref(
@@ -832,7 +776,11 @@ def _outcome_drain() -> InboxSyncResult:
                 "row_count": 0,
                 "row_kind": "transactions",
                 "accounts_created": [
-                    {"account_id": "9f8e7d6c5b4a", "account_name": "Checking"}
+                    {
+                        "account_id": "9f8e7d6c5b4a",
+                        "account_name": "Checking",
+                        "currency_code": "USD",
+                    }
                 ],
             }
         ],
@@ -848,7 +796,7 @@ def _outcome_drain() -> InboxSyncResult:
     )
 
 
-def test_cli_json_and_mcp_report_the_same_outcomes(
+async def test_cli_json_and_mcp_report_the_same_outcomes(
     runner: CliRunner, patch_inbox: MagicMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from moneybin.mcp.tools import import_inbox as mcp_tool
@@ -858,10 +806,11 @@ def test_cli_json_and_mcp_report_the_same_outcomes(
     monkeypatch.setattr(mcp_tool, "get_database", _fake_get_database)
     settings = MagicMock()
     settings.categorization.assist_offer_threshold = 10
+    settings.mcp.tool_timeout_seconds = 30.0
     monkeypatch.setattr("moneybin.config.get_settings", lambda: settings)
 
     cli = json.loads(runner.invoke(app, ["import", "inbox", "--output", "json"]).stdout)
-    mcp = json.loads(mcp_tool.import_inbox_sync().to_json())
+    mcp = json.loads((await mcp_tool.import_inbox_sync()).to_json())
 
     for bucket in ("processed", "failed", "pending"):
         assert cli["data"][bucket] == mcp["data"][bucket], bucket
@@ -937,3 +886,122 @@ def test_inbox_drain_renders_candidate_ledger_overlap(
     compact = " ".join(result.stdout.split())
     assert "ledger overlap: 2/2 matched" in compact
     assert "2024-01-15 to 2024-01-20" in compact
+
+
+def _sign_entries(count: int) -> list[dict[str, object]]:
+    return [
+        {
+            "filename": f"card-{i}.pdf",
+            "channel": "pdf",
+            "tier": "high",
+            "score": 1.0,
+            "reason": "sign_convention",
+            "moved_to": f"pending/2026-05/card-{i}.pdf",
+            "sidecar": f"pending/2026-05/card-{i}.pdf.pending.yml",
+            "sign_convention": "negative_is_income",
+            "sign_prior_convention": None,
+            "layout_key": "layout-a",
+            "files_waiting": count,
+        }
+        for i in range(count)
+    ]
+
+
+def _sign_drain(entries: list[dict[str, object]]) -> InboxSyncResult:
+    stop = import_stop("sign_convention", channel="pdf", layout_key="layout-a")
+    return InboxSyncResult(
+        pending=entries,
+        stops={
+            str(entry["filename"]): InboxStop(
+                Path("/inbox-root") / str(entry["moved_to"]), stop, ImportRequest()
+            )
+            for entry in entries
+        },
+    )
+
+
+def test_inbox_drain_asks_one_sign_question(
+    runner: CliRunner, patch_inbox: MagicMock
+) -> None:
+    """A sign question is asked once, with the direction spelled out."""
+    patch_inbox.sync.return_value = _sign_drain(_sign_entries(3))
+
+    result = runner.invoke(app, ["import", "inbox"])
+
+    assert result.stdout.count("--sign negative_is_income") == 1
+    assert result.stdout.count("--sign negative_is_expense") == 1
+    assert "/inbox-root/pending/2026-05/card-0.pdf" in result.stdout
+    assert "3 files are waiting on this same question" in " ".join(
+        result.stdout.split()
+    )
+
+
+def test_inbox_drain_explains_a_sign_path_it_cannot_print(
+    runner: CliRunner, patch_inbox: MagicMock
+) -> None:
+    entry = _sign_entries(1)[0]
+    entry["moved_to"] = "pending/2026-05/card\x1b[2J.pdf"
+    patch_inbox.sync.return_value = _sign_drain([entry])
+
+    result = runner.invoke(app, ["import", "inbox"])
+
+    text = " ".join(result.stdout.split())
+    assert "Sign convention needs a decision" in text
+    assert "Manual recovery required" in text
+    assert "moneybin import confirm" not in text
+    assert "\x1b" not in result.stdout
+
+
+def test_inbox_drain_same_as_line_cannot_be_split_by_a_filename(
+    runner: CliRunner, patch_inbox: MagicMock
+) -> None:
+    entries = _sign_entries(2)
+    entries[0]["filename"] = "a\x1b[31m\r\nforged.pdf"
+    patch_inbox.sync.return_value = _sign_drain(entries)
+
+    result = runner.invoke(app, ["import", "inbox"])
+
+    assert "Same as aforged.pdf" in " ".join(
+        line for line in result.stdout.splitlines() if "Same as" in line
+    )
+    assert "To finish aforged.pdf:" in result.stdout.splitlines()
+    assert "\x1b" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    "new_account",
+    ["Vacation\x1b[2JFund", "Vacation\nFund", "Vacation\x9b2JFund"],
+)
+def test_inbox_drain_withholds_a_step_holding_control_characters(
+    runner: CliRunner, patch_inbox: MagicMock, tmp_path: Path, new_account: str
+) -> None:
+    """A folder names the account, so its bytes reach the printed command."""
+    pending_file = tmp_path / "statement.ofx"
+    patch_inbox.sync.return_value = InboxSyncResult(
+        pending=[
+            {
+                "filename": "statement.ofx",
+                "channel": "ofx",
+                "tier": "high",
+                "reason": "account_confirmation",
+                "moved_to": str(pending_file),
+                "account_proposals": [],
+            }
+        ],
+        stops={
+            "statement.ofx": InboxStop(
+                pending_file,
+                import_stop("account_confirmation", channel="ofx"),
+                ImportRequest(new_account=new_account),
+            )
+        },
+    )
+
+    result = runner.invoke(app, ["import", "inbox"])
+
+    assert result.exit_code == 1, result.output
+    assert "\x1b" not in result.stdout
+    assert "\x9b" not in result.stdout
+    assert "Vacation\nFund" not in result.stdout
+    assert "import confirm" not in result.stdout
+    assert "or 'new': (not shown" in result.stdout

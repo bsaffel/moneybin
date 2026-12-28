@@ -48,6 +48,29 @@ abstractions for single-use code. No "flexibility" or "configurability" that
 wasn't requested. No error handling for impossible scenarios. If you write 200
 lines and it could be 50, rewrite it.
 
+## Evidence Before Code
+
+Handle a case only after someone has seen it. This binds issues, specs, plans,
+code, and review fixes alike: before adding a branch, guard, fallback, accepted
+format, or acceptance criterion, name its evidence in the issue or pull request.
+
+- **Evidence is** a real file or response, a bug someone hit, the provider's or
+  library's documentation, or a caller in this repository that reaches the path.
+  "A bank could print this", a reviewer's or agent's example, and a fixture we
+  invented are guesses.
+- **File formats and provider data need the first three.** Check the samples we
+  have before planning the work. Describe a private sample by shape and count,
+  never by its content.
+- **Without evidence, cut the case.** Leave it out of the issue, the code, and
+  the follow-up list. Input we do not recognize takes the existing generic path:
+  stop with a clear message, or record nothing. The real file that hits it is
+  the evidence to start from.
+- **Evidence covers only what it shows.** One sample with a trailing `CR`
+  justifies `CR`, not every other sign notation.
+
+Protecting Critical identifiers, encryption, and untrusted input from the
+network needs no prior incident.
+
 ## Design Philosophy
 
 - **Sync server is opaque.** The client communicates only with moneybin-sync's API surface. External aggregators are implementation details hidden behind the server.
@@ -132,7 +155,7 @@ Feature specs live in `docs/specs/`. The **[Spec Index](docs/specs/INDEX.md)** i
   update it to `implemented`. An implemented spec records the shipped decision
   boundary; supersede it only for a material replacement, not ordinary
   follow-up work. See `.claude/rules/shipping.md` for README updates.
-- **Observability wiring**: Specs touching app code must include metrics. See `docs/specs/observability.md` and `src/moneybin/metrics/registry.py`.
+- **Counters**: Add one only when you can name the question it answers and what someone would do differently; otherwise write a log line. Existing ones: `src/moneybin/metrics/registry.py`.
 - Statuses: `draft` → `ready` → `in-progress` → `implemented`.
 
 ## Plans vs Specs
@@ -165,9 +188,23 @@ Security-critical parameters (crypto cost factors, key lengths, salt sizes) defi
 ## Security
 
 - **Encryption at rest**: AES-256-GCM on all DuckDB databases. See [`privacy-data-protection.md`](docs/specs/privacy-data-protection.md).
-- **No PII or financial data in logs.** The permitted list is `privacy-data-protection.md` §"What CAN appear" — record counts, entity ids, masked identifiers, category labels and institution names, status codes and operation names, and file paths (never file contents). Nothing outside it. One exception: a masked account label (`****1234`) in a refusal message — and masking does not make every key safe. The bound and its closed three-surface list live in `.claude/rules/identifiers.md` → "Account identifiers".
+- **No PII or financial data in logs.** The permitted list is `privacy-data-protection.md` §"What CAN appear" — record counts, entity ids, masked identifiers, category labels and institution names, status codes and operation names, and file paths (never file contents). Nothing outside it. Account identifiers are stricter than that list: never put a caller's key or an `account_id` in a log line. What a refusal hint may echo instead is in `.claude/rules/identifiers.md` → "Account identifiers".
 - **Public text is stricter than logs.** Branch names, PR and issue titles and bodies, review comments, and commit messages are effectively permanent. The log list above does *not* transfer: it permits institution names and masked identifiers, which are exactly what must never identify a real holding in public. See `.claude/rules/branching.md` → "Branch names, PR and issue text, and comments are a public surface".
 - **Parameterized SQL** with `?` placeholders. See `.claude/rules/security.md` for full standards.
+
+## Review guidelines
+
+[`REVIEW.md`](REVIEW.md) sets the limits for every code or security review of
+this repository, by any AI reviewer. Read it before raising a finding, and apply
+it before acting on one: drop a finding it rules out instead of deferring it.
+
+## Sandbox
+
+- **Bypassing it**: quote the exact denied path, propose the smallest allowlist fix (never a credential path, `.env*`, or Claude settings), then ask Brandon before running anything unsandboxed. This applies even where the harness allows retrying without asking.
+- **Deletions**: never run `rm` outside the sandbox, and never run `rm -rf` at all. Give Brandon the exact command instead.
+- **Harness settings**: before editing `.claude/settings*.json`, say in chat what the change does and why, so the approval prompt is an informed one.
+- **Blocked hooks and config reads**: when a commit hook or Git fails on a denied path, the deny is intentional. Scope the hook or surface the error; don't use `--no-verify`, `HOME=` or `GIT_CONFIG_GLOBAL=` to get past it.
+- **False alarms**: check [`sandbox-known-cases.md`](.claude/references/sandbox-known-cases.md) before treating a failure as a sandbox block; it lists the real fixes.
 
 ## Rules Index
 
@@ -186,9 +223,10 @@ Files in `.claude/rules/` auto-load via `paths:` frontmatter — path-scoped loa
 | `data-extraction.md` | Incremental sync, dedup, parameter design, new data sources |
 | `identifiers.md` | Content hashes, truncated UUIDs, source IDs, semantic slugs |
 | `documentation.md` | Public vs private docs, the public-issue admission gate, external product references, ledger-grade voice, diagram conventions |
+| `doc-readability.md` | Public-doc shape: one job per page, answer first, paragraph/sentence/bullet/cell limits, the procedure unit, claim-preserving restructures, three subagent review reads before a PR — loads when touching README, CONTRIBUTING, `docs/*.md`, `docs/guides/**`, or `docs/reference/**` |
 | `reports.md` | The SQL-backed default (a non-SQL report kind needs approval before you write it), the `@report` contract, declared privacy classes + derivation/CI verification, the `reports.*`-means-user-facing boundary — loads when touching `reports/**` or SQLMesh `reports` models |
 | `shipping.md` | Post-implementation checklist (CHANGELOG, roadmap, features, README, INDEX) — loads when editing those |
 | `surface-design.md` | Cross-surface operation-shape taxonomy, verb vocabulary, audience layering — loads when touching mcp/cli/services code or the moneybin-mcp/cli/capabilities + mcp-architecture specs |
 | `column-ordering.md` | Column order on every dataset surface: dbt data-type order in `prep`/`core`, grain-first in `reports`, statement order inside the measure block, the SQL projection as the one source consumers read — loads when touching SQLMesh models, report specs, or exports |
 
-Unscoped rules (`design-principles.md`, `branching.md`, `sandboxing.md`, `agent-experience.md`) load every session.
+Unscoped rules (`design-principles.md`, `branching.md`, `agent-experience.md`) load every session.

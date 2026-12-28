@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 import polars as pl
 
 from moneybin.connectors.gsheet.drift import DriftReport
 from moneybin.database import Database
+
+if TYPE_CHECKING:
+    from moneybin.services.import_service import CreatedAccount
 
 Confidence = Literal["high", "medium", "low"]
 
@@ -45,6 +48,7 @@ class LoadResult:
     rows_soft_deleted: int
     rows_upserted: int
     rows_rejected: int = 0
+    accounts_created: tuple[CreatedAccount, ...] = ()
     notes: list[str] = field(default_factory=list)
 
 

@@ -36,6 +36,7 @@ from moneybin.services.undo_service import UndoService
 from moneybin.synthetic.engine import GeneratorEngine
 from moneybin.synthetic.writer import SyntheticWriter
 from tests.integration.conftest import make_secret_store
+from tests.moneybin.db_helpers import decide_match
 
 pytestmark = [pytest.mark.integration, pytest.mark.slow]
 
@@ -84,7 +85,7 @@ def template(tmp_path_factory: pytest.TempPathFactory) -> Generator[Path, None, 
             "WHERE match_status = 'pending' ORDER BY match_id"
         ).fetchall()
         for (match_id,) in pending[: len(pending) // 2]:
-            MatchingService(db).set_status(match_id, status="accepted", actor=_ACTOR)
+            decide_match(db, match_id, "accepted", actor=_ACTOR)
         assert TransformService(db).apply().applied
         conversions = _one(db, "SELECT COUNT(*) FROM core.bridge_currency_conversions")
         assert int(conversions) > 0, "the template must exercise the FX models"
@@ -159,7 +160,9 @@ def _categorize(db: Database) -> None:
     category = _one(
         db, "SELECT category FROM core.dim_categories ORDER BY category LIMIT 1"
     )
-    CategorizationService(db).set_category(_txn(db), category=category, actor=_ACTOR)
+    CategorizationService(db).applier.set_category_in_active_txn(
+        _txn(db), category=category, subcategory=None, actor=_ACTOR
+    )
 
 
 def _manual_transaction(db: Database) -> None:
@@ -229,7 +232,7 @@ def _accept_pending_match(db: Database) -> None:
         "SELECT match_id FROM app.match_decisions WHERE match_status = 'pending' "
         "ORDER BY match_id LIMIT 1",
     )
-    MatchingService(db).set_status(match_id, status="accepted", actor=_ACTOR)
+    decide_match(db, match_id, "accepted", actor=_ACTOR)
 
 
 def _undo_accepted_match(db: Database) -> None:

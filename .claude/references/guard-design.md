@@ -129,9 +129,9 @@ something renamed or deleted. Every exemption carries a one-line reason naming
 *what closing it needs*, never "TODO".
 
 Hand-maintained lists in MoneyBin: `_NON_PROVIDER_SCHEMA_FILES` (`schema.py`),
-the doctor's `_run_app_audit_coverage` call list, `EXPECTED_INTERFACE`
-(`test_tables.py`). `undo_dispatch` is the counter-example worth copying — it
-*discovers* `BaseRepo` subclasses by `table_ref`. When adding a registration
+`EXPECTED_INTERFACE` (`test_tables.py`). `undo_dispatch` and the doctor's audit
+coverage are the counter-examples worth copying — they *discover* `BaseRepo`
+subclasses by `table_ref`. When adding a registration
 point, prefer discovery; when you can't, add the equality guard in the same
 change.
 

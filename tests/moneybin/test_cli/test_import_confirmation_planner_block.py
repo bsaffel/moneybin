@@ -26,6 +26,7 @@ from moneybin.services.import_confirmation import (
     ImportConfirmationRequiredError,
     ProposedMapping,
 )
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import ImportResult
 from moneybin.services.inbox_service import InboxService
 from moneybin.services.refresh_outcome import RefreshStepOutcome, StageOutcome
@@ -52,6 +53,7 @@ def _committed_result(path: Path, *, bounded: bool) -> ImportResult:
         file_type="csv",
         transactions=3,
         import_id="saved-import",
+        outcome="imported",
         refresh_steps=RefreshStepOutcome(
             requested_steps=("investment_match", "transform"),
             stages=(
@@ -100,26 +102,7 @@ def test_confirmation_preserves_committed_planner_block(
         _complete_import_confirmation(
             cli_actor="import_files_command",
             file_path=pending_file,
-            accept=True,
-            mapping=[],
-            format_name=None,
-            bridge_response=None,
-            confirm=False,
-            confirm_sign=False,
-            sign=None,
-            date_format=None,
-            number_format=None,
-            sheet=None,
-            delimiter=None,
-            encoding=None,
-            no_row_limit=False,
-            no_size_limit=False,
-            institution=None,
-            account=None,
-            new_account=None,
-            account_binding=[],
-            account_meta=[],
-            save_format=False,
+            request=ImportRequest(confirm=True, save_format=False),
             output=output,
             quiet=quiet,
             refresh=True,

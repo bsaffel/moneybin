@@ -40,6 +40,7 @@ from moneybin.cli.utils import (
     format_cli_attention,
     get_terminal_policy,
     handle_cli_errors,
+    parse_cli_decimal,
     warn_withheld_accounts,
 )
 from moneybin.cli.utils import (
@@ -132,15 +133,15 @@ def accounts_list(
             held = withheld_accounts_or_none(db)
     # Both formats: a missing account is the question this command answers.
     warn_withheld_accounts(held)
+    # No explicit sensitivity: AccountSummary carries ACCOUNT_IDENTIFIER
+    # (CRITICAL); render_or_json derives the real tier. A literal "medium"
+    # understates it at the call site.
+    render_or_json(
+        build_envelope(data=result),
+        output,
+        cli_actor="accounts_list",
+    )
     if output == OutputFormat.JSON:
-        # No explicit sensitivity: AccountSummary carries ACCOUNT_IDENTIFIER
-        # (CRITICAL); render_or_json derives the real tier. A literal "medium"
-        # understates it at the call site.
-        render_or_json(
-            build_envelope(data=result),
-            output,
-            cli_actor="accounts_list",
-        )
         return
 
     if result.rows:
@@ -178,15 +179,15 @@ def accounts_summary(
             compose_human_result([
                 build_summary(
                     [
-                        ("Accounts", str(result.total_accounts)),
-                        ("Archived", str(result.count_archived)),
+                        ("Accounts", result.total_accounts),
+                        ("Archived", result.count_archived),
                         (
                             "Excluded from net worth",
-                            str(result.count_excluded_from_net_worth),
+                            result.count_excluded_from_net_worth,
                         ),
                         (
                             "With recent activity",
-                            str(result.count_with_recent_activity),
+                            result.count_with_recent_activity,
                         ),
                     ],
                     title="Accounts",
@@ -227,13 +228,13 @@ def accounts_get(
             cli_actor="accounts_get",
             payload_type=AccountDetail,
         )
+    # AccountDetail carries CRITICAL fields; render_or_json derives the tier.
+    render_or_json(
+        build_envelope(data=record),
+        output,
+        cli_actor="accounts_get",
+    )
     if output == OutputFormat.JSON:
-        # AccountDetail carries CRITICAL fields; render_or_json derives the tier.
-        render_or_json(
-            build_envelope(data=record),
-            output,
-            cli_actor="accounts_get",
-        )
         return
     pairs = [
         ("Name", record.account_name or UNNAMED_ACCOUNT_LABEL),
@@ -417,12 +418,19 @@ def accounts_set(
         clear_default_cost_basis_method,
     )
     _add("investment_source_type", investment_source_type, clear_investment_source_type)
+    _add(
+        "credit_limit",
+        parse_cli_decimal(credit_limit, "--credit-limit")
+        if credit_limit is not None
+        else None,
+        clear_credit_limit,
+    )
     if include_in_net_worth is not None:
         diff["include_in_net_worth"] = include_in_net_worth
     if is_archived is not None:
         diff["archived"] = is_archived
 
-    if not diff and credit_limit is None and not clear_credit_limit:
+    if not diff:
         typer.echo(
             "error: at least one --field flag is required (or use --clear-FIELD)",
             err=True,
@@ -481,13 +489,6 @@ def accounts_set(
                         typer.echo("Cancelled — nothing was changed.", err=True)
                         raise typer.Exit(0)
         with get_database(read_only=False) as db:
-            # Decimal conversion inside the handler so InvalidOperation surfaces
-            # via classify_user_error rather than as a raw traceback.
-            _add(
-                "credit_limit",
-                Decimal(credit_limit) if credit_limit is not None else None,
-                clear_credit_limit,
-            )
             settings, warnings = update_account_settings(
                 db,
                 account_id,
@@ -525,6 +526,7 @@ _RESOLVE_COLUMNS: list[tuple[str, Callable[[AccountResolutionItem], object]]] = 
     ("handle", lambda m: m.handle),
     ("subtype", lambda m: m.account_subtype),
     ("institution", lambda m: m.institution_name),
+    ("matched_on", lambda m: m.matched_on.replace("_", " ")),
     ("confidence", lambda m: Decimal(str(m.confidence)).quantize(Decimal("0.001"))),
     ("account_id", lambda m: m.account_id),
 ]
@@ -534,7 +536,7 @@ _RESOLVE_DEFAULT = ("account", "handle", "subtype", "institution", "confidence")
 @app.command("resolve")
 def accounts_resolve(
     query: str = typer.Argument(
-        ..., help="Free-text account reference (e.g., 'my Chase account')"
+        ..., help="Part of an account's name, or its account number"
     ),
     limit: int = typer.Option(
         5,
@@ -548,9 +550,11 @@ def accounts_resolve(
     wide: bool = wide_option,
     no_pager: bool = no_pager_option,
 ) -> None:
-    """Search accounts by free text and rank the candidates.
+    """Search accounts by free text or account number and rank the candidates.
 
     Fuzzy-matches against account_name, account_subtype, and institution_name.
+    An account number matches exactly; when MoneyBin holds only an account's
+    last four digits, it is listed as a possible match on those.
     Commands that take an account need its exact name, handle or id; use this
     when you only remember roughly what it is called. ``--wide`` adds the
     account_id.
@@ -561,16 +565,16 @@ def accounts_resolve(
         with get_database(read_only=True) as db:
             payload = AccountService(db).resolve(query=query, limit=limit)
 
+    # No explicit sensitivity: AccountResolvePayload carries
+    # ACCOUNT_IDENTIFIER (CRITICAL), and render_or_json derives the real
+    # tier via derive_log_sensitivity. A literal "low" here understates it
+    # at the call site even though the emitted value is corrected.
+    render_or_json(
+        build_envelope(data=payload),
+        output,
+        cli_actor="accounts_resolve",
+    )
     if output == OutputFormat.JSON:
-        # No explicit sensitivity: AccountResolvePayload carries
-        # ACCOUNT_IDENTIFIER (CRITICAL), and render_or_json derives the real
-        # tier via derive_log_sensitivity. A literal "low" here understates it
-        # at the call site even though the emitted value is corrected.
-        render_or_json(
-            build_envelope(data=payload),
-            output,
-            cli_actor="accounts_resolve",
-        )
         return
 
     if not payload.matches:
@@ -590,6 +594,12 @@ def accounts_resolve(
         )
         return
     policy = get_terminal_policy(no_pager=no_pager)
+    if not quiet and payload.matches[0].matched_on == "last_four":
+        typer.echo(
+            f"{policy.symbols.action} Matched on the last four digits only, which "
+            "several accounts can share.",
+            err=True,
+        )
     view = column_view(
         _RESOLVE_COLUMNS, payload.matches, default=_RESOLVE_DEFAULT, wide=wide
     )

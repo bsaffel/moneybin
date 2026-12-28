@@ -91,9 +91,7 @@ async def test_simplefin_link_selector_uses_browser_flow_without_token_argument(
         body = json.loads(result.stdout)
     else:
         body = (
-            await mcp_sync.sync_link_coarse(
-                provider="simplefin", connection_id=CONNECTION
-            )
+            await mcp_sync.sync_link(provider="simplefin", connection_id=CONNECTION)
         ).to_dict()
     assert body["data"]["link_type"] == "widget_flow"
     assert service.initiate_link.call_args.kwargs["provider"] == "simplefin"

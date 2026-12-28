@@ -168,7 +168,7 @@ def test_registration_inventory_keeps_generated_reports_aliases_and_no_assets_le
     root = get_command(app)
     leaves = set(_leaves(root))
 
-    assert len(leaves) == 213
+    assert len(leaves) == 203
     assert ("assets",) not in leaves
     assert {
         ("sync", "connect"),
@@ -188,6 +188,7 @@ def test_registration_inventory_keeps_generated_reports_aliases_and_no_assets_le
         ("reports", "net-worth-currencies"),
         ("reports", "net-worth-accounts"),
         ("mcp", "config", "path"),
+        ("mcp", "remote", "setup"),
         ("logs",),
     } <= leaves
     assert isinstance(root, TyperGroup)
@@ -216,8 +217,6 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
         ("accounts", "balance", "history"),
         ("accounts", "balance", "list"),
         ("accounts", "balance", "reconcile"),
-        ("accounts", "links", "pending"),
-        ("accounts", "links", "history"),
         ("reports", "list"),
         ("reports", "run"),
         ("reports", "explain"),
@@ -233,33 +232,22 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
         ("reports", "realized-fx"),
         ("transactions", "list"),
         ("transactions", "audit"),
-        ("transactions", "matches", "pending"),
-        ("transactions", "matches", "history"),
         ("transactions", "notes", "list"),
         ("transactions", "tags", "list"),
         ("transactions", "splits", "list"),
         ("transactions", "categorize", "pending"),
         ("transactions", "categorize", "stats"),
-        ("transactions", "categorize", "auto", "review"),
         ("transactions", "categorize", "auto", "stats"),
         ("transactions", "categorize", "auto", "rules"),
         ("transactions", "categorize", "rules", "list"),
-        ("transactions", "categorize", "rules", "list-conflicts"),
         ("investments", "list"),
         ("investments", "holdings"),
         ("investments", "gains"),
         ("investments", "lots", "list"),
         ("investments", "prices", "list"),
         ("investments", "securities", "list"),
-        ("investments", "securities", "links", "pending"),
-        ("investments", "securities", "links", "history"),
-        ("investments", "matches", "pending"),
-        ("investments", "matches", "history"),
         ("categories", "list"),
-        ("categories", "mappings", "pending"),
         ("merchants", "list"),
-        ("merchants", "links", "pending"),
-        ("merchants", "links", "history"),
         ("privacy", "status"),
         ("privacy", "log"),
         ("fx", "list"),
@@ -269,6 +257,7 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
         ("transform", "status"),
         ("transform", "validate"),
         ("transform", "audit"),
+        ("import", "diagnose"),
         ("import", "history"),
         ("import", "status"),
         ("import", "formats", "list"),
@@ -282,7 +271,7 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
         ("gsheet", "status"),
         ("logs",),
         ("stats",),
-        ("review",),
+        ("review", "list"),
         ("sql", "query"),
         ("export", "destination", "list"),
         ("db", "info"),
@@ -290,6 +279,8 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
         ("db", "migrate", "status"),
         ("mcp", "list-tools"),
         ("mcp", "list-prompts"),
+        ("mcp", "remote", "status"),
+        ("mcp", "remote", "connections"),
     }
 
     classes: dict[str, frozenset[PathKey]] = {
@@ -299,6 +290,7 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
             fx rate
             db key show
             db key verify
+            sync key status
             system doctor
             mcp config path
             import inbox path
@@ -323,7 +315,9 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
         "live_or_modeful": _paths(
             """
             logs
+            mcp remote setup
             mcp serve
+            mcp remote serve
             db shell
             db ui
             """
@@ -345,19 +339,16 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
             accounts balance assert
             accounts balance assertion-delete
             accounts links run
-            accounts links set
             accounts set
             categories create
             categories delete
             categories mappings remove
-            categories mappings set
             categories set
             db init
             db key rotate
             db kill
             db lock
             db migrate apply
-            db reissue-account-ids
             db restore
             db unlock
             demo
@@ -385,11 +376,13 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
             investments prices set
             investments prices token
             investments securities add
-            investments securities links set
             investments securities set
+            mcp remote disable
+            mcp remote lock
+            mcp remote revoke
+            mcp remote unlock
             merchants create
             merchants links run
-            merchants links set
             privacy grant
             privacy revoke
             privacy revoke-all
@@ -400,14 +393,16 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
             refresh
             reports create
             reports delete
-            reports reclassify
             reports set
+            review decide
             sync connect
             sync disconnect
             sync link
             sync login
             sync logout
             sync pull
+            sync key setup
+            sync key recover
             sync schedule remove
             sync schedule set
             sync schedule show
@@ -418,24 +413,20 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
             system audit show
             system audit undo
             transactions categorize assist
-            transactions categorize auto accept
             transactions categorize commit
             transactions categorize commit-from-file
             transactions categorize improve-ai
             transactions categorize rules apply
             transactions categorize rules create
             transactions categorize rules delete
-            transactions categorize rules resolve
             transactions categorize run
             transactions create
             transactions matches backfill
             transactions matches run
-            transactions matches set
             transactions matches undo
             transactions notes add
             transactions notes delete
             transactions notes edit
-            transactions review
             transactions splits add
             transactions splits clear
             transactions splits remove
@@ -476,6 +467,7 @@ def test_native_artifact_and_callback_modes_keep_their_explicit_exceptions() -> 
     assert "--no-pager" not in preview
     assert "--output" not in _options(root, ("privacy", "redact"))
     assert "--output" not in _options(root, ("mcp", "install"))
+    assert _options(root, ("mcp", "remote", "setup")) == {"--profile", "-p"}
     assert "--no-pager" not in _options(root, ("mcp", "serve"))
     assert "--follow" in _options(root, ("logs",))
 

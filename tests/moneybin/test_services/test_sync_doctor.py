@@ -1,5 +1,6 @@
 """Doctor separates local coverage, provider observation age and broker health."""
 
+import asyncio
 import json
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -15,7 +16,6 @@ from moneybin.config import SyncConfig, get_settings
 from moneybin.connectors.sync_client import SyncClient
 from moneybin.connectors.sync_errors import SyncAPIError
 from moneybin.database import Database
-from moneybin.metrics.registry import NET_WORTH_STALE_BALANCE_ACCOUNTS
 from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.repositories.profile_settings_repo import ProfileSettingsRepo
 from moneybin.services import doctor_service, profile_settings_service
@@ -35,14 +35,7 @@ def unconfigured_sync(monkeypatch: pytest.MonkeyPatch) -> None:
 def _check(db: Database, monkeypatch: pytest.MonkeyPatch, name: str) -> Any:
     db.execute("SET TimeZone = 'UTC'")
     create_core_tables(db)
-    context = MagicMock()
-    context.snapshots = {}
-
-    @contextmanager
-    def sqlmesh_context(*args: Any, **kwargs: Any) -> Generator[Any, None, None]:
-        yield context
-
-    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", sqlmesh_context)
+    monkeypatch.setattr("moneybin.audits.runner.load_audit_queries", dict)
     report = DoctorService(db).run_all()
     result = next((result for result in report.invariants if result.name == name), None)
     assert result is not None, f"Doctor must report {name}"
@@ -254,7 +247,7 @@ def test_unresolved_stale_source_id_is_never_published_as_canonical(
     from typer.testing import CliRunner
 
     from moneybin.cli.main import app
-    from moneybin.mcp.tools.system import system_doctor
+    from moneybin.mcp.tools.system import system_status
     from moneybin.services.doctor_service import DoctorReport
 
     native_id = "999999123456"
@@ -319,7 +312,8 @@ def test_unresolved_stale_source_id_is_never_published_as_canonical(
         assert rendered.exit_code == 0, rendered.output
         payload = json.loads(rendered.output)
     else:
-        payload = system_doctor().to_dict()
+        payload = asyncio.run(system_status(sections=["doctor"])).to_dict()
+        payload["data"] = payload["data"]["sections"][0]["doctor"]
     invariant = payload["data"]["invariants"][0]
     assert invariant["status"] == "warn"
     assert invariant["affected_ids"] == []
@@ -360,7 +354,7 @@ def test_stale_diagnostic_withholds_bound_target_ids(
 
 
 @pytest.mark.parametrize(("include", "archived"), [(False, False), (True, True)])
-def test_stale_gauge_uses_materialized_contribution_until_transform(
+def test_stale_balance_uses_materialized_contribution_until_transform(
     db: Database, monkeypatch: pytest.MonkeyPatch, include: bool, archived: bool
 ) -> None:
     create_core_tables(db)
@@ -376,7 +370,6 @@ def test_stale_gauge_uses_materialized_contribution_until_transform(
     stale = _check(db, monkeypatch, "net_worth_stale_balance")
     assert stale.status == "warn"
     assert stale.affected_ids == []
-    assert NET_WORTH_STALE_BALANCE_ACCOUNTS._value.get() == 1  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals
     assert stale.detail is not None
     assert "moneybin accounts balance assert" in stale.detail
     assert stale.recovery_actions is not None
@@ -392,7 +385,6 @@ def test_stale_gauge_uses_materialized_contribution_until_transform(
     unchanged = _check(db, monkeypatch, "net_worth_stale_balance")
     assert unchanged.status == "warn"
     assert unchanged.affected_ids == []
-    assert NET_WORTH_STALE_BALANCE_ACCOUNTS._value.get() == 1  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals
 
     # Model the refreshed evidence: exclusion clears history; archive today does not.
     db.execute(
@@ -403,19 +395,16 @@ def test_stale_gauge_uses_materialized_contribution_until_transform(
     refreshed = _check(db, monkeypatch, "net_worth_stale_balance")
     assert refreshed.status == ("warn" if include else "pass")
     assert refreshed.affected_ids == []
-    assert NET_WORTH_STALE_BALANCE_ACCOUNTS._value.get() == int(include)  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals
 
 
-def test_unreadable_balance_evidence_warns_without_resetting_gauge(
+def test_unreadable_balance_evidence_warns(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     create_core_tables(db)
     db.execute("ALTER TABLE core.fct_balances_daily DROP COLUMN balance_date")
-    NET_WORTH_STALE_BALANCE_ACCOUNTS.set(4242)
 
     result = _check(db, monkeypatch, "net_worth_stale_balance")
 
     assert result.status == "warn"
     assert result.detail is not None and "unknown" in result.detail
     assert result.affected_ids == []
-    assert NET_WORTH_STALE_BALANCE_ACCOUNTS._value.get() == 4242  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals

@@ -19,6 +19,7 @@ def _rows(db: Database, sql: str) -> list[tuple[Any, ...]]:
 
 
 def test_overrides_are_copied_numbered_and_audited(db: Database) -> None:
+    db.execute("ALTER TABLE app.account_settings ADD COLUMN display_name VARCHAR")
     db.execute(
         "INSERT INTO app.account_settings (account_id, display_name) VALUES "
         "('a1', 'Joint Checking'), ('a2', 'joint checking'), ('a3', NULL), "
@@ -54,6 +55,5 @@ def test_overrides_are_copied_numbered_and_audited(db: Database) -> None:
 
 
 def test_a_profile_without_the_old_column_is_left_alone(db: Database) -> None:
-    db.execute("ALTER TABLE app.account_settings DROP COLUMN display_name")
     _MIGRATION.migrate(db.conn)
     assert _rows(db, "SELECT * FROM app.account_names") == []

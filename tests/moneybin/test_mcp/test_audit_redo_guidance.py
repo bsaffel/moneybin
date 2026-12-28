@@ -4,8 +4,9 @@ import pytest
 from pytest_mock import MockerFixture
 
 from moneybin import error_codes
-from moneybin.mcp.tools.system import system_audit_get, system_audit_undo
-from moneybin.services.undo_service import OperationDetail, UndoResult
+from moneybin.mcp.tools.system import system_audit, system_audit_undo
+from moneybin.privacy.payloads.system import SystemAuditUndoPayload
+from moneybin.services.undo_service import OperationDetail
 
 
 def _inverse_detail(*, can_undo: bool) -> OperationDetail:
@@ -31,7 +32,9 @@ async def test_undo_actions_use_returned_operation_capability(
 ) -> None:
     mocker.patch(
         "moneybin.orchestration.account_mutations.undo_operation",
-        return_value=UndoResult("inverse-op", "original-op", 1, ["match_decisions"]),
+        return_value=SystemAuditUndoPayload(
+            "inverse-op", "original-op", 1, ["match_decisions"]
+        ),
     )
     inspect_operation = mocker.patch(
         "moneybin.services.undo_service.UndoService.get",
@@ -50,13 +53,13 @@ async def test_undo_actions_use_returned_operation_capability(
         assert "system_audit_undo(operation_id='inverse-op')" in result.actions[0]
 
 
-def test_operation_detail_reports_domain_refusal(
+async def test_operation_detail_reports_domain_refusal(
     mcp_db: object, mocker: MockerFixture
 ) -> None:
     detail = _inverse_detail(can_undo=False)
     mocker.patch("moneybin.services.undo_service.UndoService.get", return_value=detail)
 
-    result = system_audit_get("inverse-op")
+    result = await system_audit(view="detail", operation_id="inverse-op")
 
     assert result.data is not None
     assert result.data.can_undo is False

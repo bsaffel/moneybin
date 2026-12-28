@@ -25,14 +25,13 @@ from moneybin.cli.commands.import_cmd import app
 from moneybin.database import Database, get_database
 from moneybin.errors import UserError
 from moneybin.extractors.pdf.ir import PdfDocument
-from moneybin.mcp.tools.import_tools import import_files_coarse
-from moneybin.metrics.registry import PDF_IMPORT_TOTAL
+from moneybin.mcp.tools.import_tools import import_files
 from moneybin.services.import_confirmation import (
     AIAssistanceRequired,
     ImportConfirmationRequiredError,
 )
+from moneybin.services.import_diagnosis import BRIDGE_ELIGIBLE_REASONS
 from moneybin.services.import_service import (
-    _BRIDGE_ELIGIBLE_REASONS,  # pyright: ignore[reportPrivateUsage]  # the set under test
     ImportService,
     PDFNeedsExtractionError,
     PDFNoTablesError,
@@ -98,7 +97,7 @@ def surface(
         return {"ok": row["status"] == "imported", **row}
 
     async def _mcp(path: Path) -> dict[str, Any]:
-        env = await import_files_coarse(paths=[str(path)], refresh=False)
+        env = await import_files(paths=[str(path)], refresh=False)
         body = json.loads(env.to_json())
         files = body["data"].get("files")
         if not files:  # the consent request replaces the per-file rows
@@ -225,8 +224,6 @@ def test_error_offers_ai_help_only_where_it_can_help(
     db: Database, tmp_path: Path, monkeypatch: MonkeyPatch, reason: str
 ) -> None:
     _force_decision(monkeypatch, reason=reason, card_markers=("minimum payment",))
-    counter = PDF_IMPORT_TOTAL.labels(outcome="needs_extraction", rung="deterministic")
-    before = counter._value.get()  # type: ignore[reportPrivateUsage]  # prometheus internals
 
     with pytest.raises(PDFNeedsExtractionError) as excinfo:
         ImportService(db).import_file(write_holdings_pdf(tmp_path), refresh=False)
@@ -237,9 +234,8 @@ def test_error_offers_ai_help_only_where_it_can_help(
     assert error.reason == reason
     assert error.hint is not None
     assert ("moneybin import preview" in error.hint) == (
-        reason in _BRIDGE_ELIGIBLE_REASONS
+        reason in BRIDGE_ELIGIBLE_REASONS
     )
-    assert counter._value.get() == before + 1  # type: ignore[reportPrivateUsage]  # prometheus internals
 
 
 def test_a_future_routing_reason_fails_closed(
@@ -277,7 +273,7 @@ async def test_ai_help_request_never_offers_a_seed_fallback(
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     use_mcp_host(monkeypatch, None)
 
-    env = await import_files_coarse(
+    env = await import_files(
         paths=[str(write_debit_credit_statement_pdf(tmp_path))], refresh=False
     )
     body = json.loads(env.to_json())

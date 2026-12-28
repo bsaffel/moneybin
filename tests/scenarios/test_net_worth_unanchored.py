@@ -54,7 +54,7 @@ def _plaid_account(
     db.execute(
         """
         INSERT INTO raw.plaid_accounts
-            (account_id, account_type, name, source_file, source_type,
+            (source_account_key, account_type, name, source_file, source_type,
              source_origin, extracted_at)
         VALUES (?, ?, ?, 'sync_m2b3', 'plaid', ?, CURRENT_TIMESTAMP)
         """,
@@ -102,7 +102,7 @@ def _plaid_txn(db: Database, account_id: str, origin: str, day: str) -> None:
     db.execute(
         """
         INSERT INTO raw.plaid_transactions
-            (transaction_id, account_id, transaction_date, amount, description,
+            (transaction_id, source_account_key, transaction_date, amount, description,
              iso_currency_code, source_file, source_type, source_origin, extracted_at)
         VALUES (?, ?, ?, 25.00, 'Fixture purchase', 'USD', 'sync_m2b3', 'plaid', ?,
                 CURRENT_TIMESTAMP)
@@ -129,7 +129,7 @@ def _plaid_inv_txn(
     db.execute(
         """
         INSERT INTO raw.plaid_investment_transactions (
-            investment_transaction_id, account_id, security_id,
+            investment_transaction_id, source_account_key, security_id,
             investment_transaction_type, investment_transaction_subtype,
             transaction_date, quantity, price, amount, fees, iso_currency_code,
             observation_version, source_type, source_origin
@@ -178,7 +178,7 @@ def _snapshot(
         db.execute(
             """
             INSERT INTO raw.plaid_investment_holdings (
-                account_id, security_id, holdings_date, institution_price,
+                source_account_key, security_id, holdings_date, institution_price,
                 institution_price_as_of, institution_value, cost_basis, quantity,
                 iso_currency_code, transactions_window_start, source_file,
                 source_type, source_origin, extracted_at, loaded_at

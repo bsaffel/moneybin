@@ -37,6 +37,19 @@ from tests.moneybin.test_services.test_sync_grant_surfaces import CONNECTION
 client = synthetic_client.client
 
 
+def test_a_failed_ingestion_commit_leaves_no_receipt(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        db, "commit", MagicMock(side_effect=OSError("synthetic commit failure"))
+    )
+    with pytest.raises(OSError, match="synthetic commit failure"):
+        _service(db, _client(_envelope())).pull(refresh=False)
+    assert db.execute(
+        "SELECT count(*) FROM raw.simplefin_sync_receipts"
+    ).fetchone() == (0,)
+
+
 @pytest.mark.parametrize("method", ["_public_sources", "_investment_source_overlap"])
 def test_post_commit_inspection_failure_retains_real_completed_phases(
     db: Database,
@@ -293,7 +306,7 @@ async def test_status_discovers_older_unfinished_job_after_reopen_without_curren
             "_build_sync_service",
             MagicMock(return_value=nullcontext(service)),
         )
-        response = await mcp_sync.sync_status_coarse()
+        response = await mcp_sync.sync_status()
         payload = response.to_dict()
         jobs = payload["data"]["recovery_jobs"]
         assert [job["job_id"] for job in jobs] == [str(JOB)]

@@ -1,5 +1,6 @@
 """CLI exit status and text counts honor the investment stage outcome."""
 
+import asyncio
 import json
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -76,7 +77,7 @@ def test_normal_refresh_text_shows_investment_pending_counts(
     assert "0 competing" in result.output
 
 
-def _successful_apply(_service: object) -> ApplyResult:
+def _successful_apply(_service: object, _session: object = None) -> ApplyResult:
     return ApplyResult(applied=True, duration_seconds=0.1)
 
 
@@ -214,9 +215,9 @@ def _embedded_envelopes(
     monkeypatch.setattr(import_inbox, "get_database", MagicMock())
     monkeypatch.setattr(import_inbox, "_uncategorized_count", lambda: 0)
     return [
-        sync.sync_pull(),
-        import_tools.import_files(["a.csv", "b.csv"]),
-        import_inbox.import_inbox_sync(),
+        asyncio.run(sync.sync_pull()),
+        asyncio.run(import_tools.import_files(["a.csv", "b.csv"])),
+        asyncio.run(import_inbox.import_inbox_sync()),
     ]
 
 
@@ -473,7 +474,7 @@ def test_skipped_planner_and_failed_apply_retry_transform_without_cash_retry(
     def fail_cash(*args: object, **kwargs: object) -> None:
         raise RuntimeError("transient cash failure")
 
-    def fail_apply(_service: object) -> ApplyResult:
+    def fail_apply(_service: object, _session: object = None) -> ApplyResult:
         return ApplyResult(applied=False, duration_seconds=0.1, error="apply failed")
 
     monkeypatch.setattr(
@@ -524,6 +525,7 @@ def test_actual_single_file_import_preserves_blocked_planner_stage(
 
     def import_one(*_args: object, **_kwargs: object) -> ImportResult:
         return ImportResult(
+            outcome="imported",
             file_path=str(source),
             file_type="tabular",
             transactions=1,
@@ -567,7 +569,7 @@ def test_actual_single_file_import_preserves_blocked_planner_stage(
         monkeypatch.setattr(import_tools, "get_database", database_context)
         monkeypatch.setattr(import_tools, "_validate_file_path", validated_path)
         monkeypatch.setattr("moneybin.orchestration.refresh.refresh", scoped_refresh)
-        envelope = import_tools.import_files([str(source)]).to_dict()
+        envelope = asyncio.run(import_tools.import_files([str(source)])).to_dict()
     assert envelope["data"]["imported_count"] == 1
     assert envelope["data"]["files"][0]["import_id"] == "import-test"
     assert envelope["data"].get("transforms_error") is None

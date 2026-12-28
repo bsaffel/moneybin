@@ -489,7 +489,7 @@ def test_settings_undo_rebinds_current_currency_without_restoring_member_images(
     _manual_investment_txn(
         db, account_id="account", security_id="security", currency_code=None
     )
-    db.execute("""INSERT INTO raw.plaid_balances(account_id, balance_date, current_balance, available_balance,
+    db.execute("""INSERT INTO raw.plaid_balances(source_account_key, balance_date, current_balance, available_balance,
         iso_currency_code, source_file, source_origin, extracted_at)
         VALUES ('account', DATE '2026-07-08', 100, 100, 'USD', 'balance', 'fixture_metadata', CURRENT_TIMESTAMP)""")
     _publish_investment_fixture(db)

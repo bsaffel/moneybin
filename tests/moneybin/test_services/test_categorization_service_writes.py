@@ -9,8 +9,7 @@ service-layer behavior independently.
 from __future__ import annotations
 
 import logging
-from typing import Any, cast
-from unittest.mock import MagicMock
+from typing import Any
 
 import pytest
 
@@ -29,6 +28,7 @@ from moneybin.services.categorization import (
     RuleStateTarget,
     validate_rule_items,
 )
+from moneybin.services.categorization._shared import RuleAuthor
 from moneybin.services.categorization.applier import MatchApplier
 from moneybin.services.undo_dispatch import repo_for
 from tests.moneybin.db_helpers import (
@@ -277,7 +277,7 @@ class TestCreateRules:
 
     @pytest.mark.unit
     def test_empty_input_returns_zero_counts(self, db: Database) -> None:
-        result = CategorizationService(db).create_rules([])
+        result = CategorizationService(db).create_rules([], created_by="user")
         assert result.created == 0
         assert result.existing == 0
         assert result.skipped == 0
@@ -285,7 +285,10 @@ class TestCreateRules:
         assert result.rule_ids == []
 
     @pytest.mark.unit
-    def test_writes_rule_row_with_defaults(self, db: Database) -> None:
+    @pytest.mark.parametrize("author", ["user", "ai"])
+    def test_writes_rule_row_with_defaults(
+        self, db: Database, author: RuleAuthor
+    ) -> None:
         items = [
             CategorizationRuleInput(
                 name="Starbucks",
@@ -293,7 +296,7 @@ class TestCreateRules:
                 category="Food & Drink",
             )
         ]
-        result = CategorizationService(db).create_rules(items)
+        result = CategorizationService(db).create_rules(items, created_by=author)
 
         assert result.created == 1
         assert len(result.rule_ids) == 1
@@ -317,7 +320,7 @@ class TestCreateRules:
         )
         assert (min_a, max_a, acct, prio) == (None, None, None, 100)
         assert active is True
-        assert by == "ai"
+        assert by == author
 
     @pytest.mark.unit
     def test_writes_full_rule_row(self, db: Database) -> None:
@@ -335,7 +338,7 @@ class TestCreateRules:
                 priority=50,
             )
         ]
-        result = CategorizationService(db).create_rules(items)
+        result = CategorizationService(db).create_rules(items, created_by="user")
         assert result.created == 1
 
         row = db.execute(
@@ -355,7 +358,7 @@ class TestCreateRules:
             )
             for i in range(3)
         ]
-        result = CategorizationService(db).create_rules(items)
+        result = CategorizationService(db).create_rules(items, created_by="user")
         assert result.created == 3
         assert len(set(result.rule_ids)) == 3  # all unique
 
@@ -378,13 +381,16 @@ class TestCreateRules:
 
         monkeypatch.setattr(CategorizationRulesRepo, "insert", fail)
         with caplog.at_level(logging.DEBUG):
-            CategorizationService(db).create_rules([
-                CategorizationRuleInput(
-                    name="SYNTHETIC CAFE ZQ7X",
-                    merchant_pattern="PATTERN",
-                    category="Cat",
-                )
-            ])
+            CategorizationService(db).create_rules(
+                [
+                    CategorizationRuleInput(
+                        name="SYNTHETIC CAFE ZQ7X",
+                        merchant_pattern="PATTERN",
+                        category="Cat",
+                    )
+                ],
+                created_by="user",
+            )
 
         assert "create_rules failed for rule at index 0: RuntimeError at " in (
             caplog.text
@@ -425,7 +431,7 @@ class TestCreateRules:
 
         monkeypatch.setattr(db, "execute", fail_on_r1)
 
-        result = svc.create_rules(items)
+        result = svc.create_rules(items, created_by="user")
 
         assert result.created == 2
         assert result.skipped == 1
@@ -450,8 +456,8 @@ class TestCreateRules:
                 account="checking",
             )
         ]
-        first = svc.create_rules(items)
-        second = svc.create_rules(items)
+        first = svc.create_rules(items, created_by="user")
+        second = svc.create_rules(items, created_by="user")
 
         assert first.created == 1
         assert first.existing == 0
@@ -465,22 +471,28 @@ class TestCreateRules:
     def test_name_and_priority_excluded_from_dedup_key(self, db: Database) -> None:
         """Same matcher+output with different name/priority is treated as same rule."""
         svc = CategorizationService(db)
-        first = svc.create_rules([
-            CategorizationRuleInput(
-                name="Starbucks v1",
-                merchant_pattern="STARBUCKS",
-                category="Food & Drink",
-                priority=100,
-            )
-        ])
-        second = svc.create_rules([
-            CategorizationRuleInput(
-                name="Starbucks renamed",
-                merchant_pattern="STARBUCKS",
-                category="Food & Drink",
-                priority=50,
-            )
-        ])
+        first = svc.create_rules(
+            [
+                CategorizationRuleInput(
+                    name="Starbucks v1",
+                    merchant_pattern="STARBUCKS",
+                    category="Food & Drink",
+                    priority=100,
+                )
+            ],
+            created_by="user",
+        )
+        second = svc.create_rules(
+            [
+                CategorizationRuleInput(
+                    name="Starbucks renamed",
+                    merchant_pattern="STARBUCKS",
+                    category="Food & Drink",
+                    priority=50,
+                )
+            ],
+            created_by="user",
+        )
 
         assert first.created == 1
         assert second.existing == 1
@@ -498,20 +510,26 @@ class TestCreateRules:
         ``test_categorization_rule_conflicts.py``.
         """
         svc = CategorizationService(db)
-        first = svc.create_rules([
-            CategorizationRuleInput(
-                name="r1",
-                merchant_pattern="AMZN",
-                category="Shopping",
-            )
-        ])
-        second = svc.create_rules([
-            CategorizationRuleInput(
-                name="r2",
-                merchant_pattern="AMZN",
-                category="Business",
-            )
-        ])
+        first = svc.create_rules(
+            [
+                CategorizationRuleInput(
+                    name="r1",
+                    merchant_pattern="AMZN",
+                    category="Shopping",
+                )
+            ],
+            created_by="user",
+        )
+        second = svc.create_rules(
+            [
+                CategorizationRuleInput(
+                    name="r2",
+                    merchant_pattern="AMZN",
+                    category="Business",
+                )
+            ],
+            created_by="user",
+        )
 
         assert first.created == 1
         assert second.created == 0
@@ -527,22 +545,28 @@ class TestCreateRules:
         rule they previously soft-deleted.
         """
         svc = CategorizationService(db)
-        first = svc.create_rules([
-            CategorizationRuleInput(
-                name="r1",
-                merchant_pattern="STARBUCKS",
-                category="Food & Drink",
-            )
-        ])
+        first = svc.create_rules(
+            [
+                CategorizationRuleInput(
+                    name="r1",
+                    merchant_pattern="STARBUCKS",
+                    category="Food & Drink",
+                )
+            ],
+            created_by="user",
+        )
         svc.deactivate_rule(first.rule_ids[0])
 
-        second = svc.create_rules([
-            CategorizationRuleInput(
-                name="r1",
-                merchant_pattern="STARBUCKS",
-                category="Food & Drink",
-            )
-        ])
+        second = svc.create_rules(
+            [
+                CategorizationRuleInput(
+                    name="r1",
+                    merchant_pattern="STARBUCKS",
+                    category="Food & Drink",
+                )
+            ],
+            created_by="user",
+        )
 
         assert second.created == 1
         assert second.existing == 0
@@ -574,7 +598,7 @@ class TestCreateRulesUnselectiveContainsGate:
                 priority=7,
             )
         ]
-        result = CategorizationService(db).create_rules(items)
+        result = CategorizationService(db).create_rules(items, created_by="user")
 
         assert result.created == 0
         assert result.skipped == 1
@@ -612,7 +636,9 @@ class TestCreateRulesUnselectiveContainsGate:
                 match_type="contains",
             )
         ]
-        result = CategorizationService(db).create_rules(items, allow_broad=True)
+        result = CategorizationService(db).create_rules(
+            items, allow_broad=True, created_by="user"
+        )
 
         assert result.created == 1
         assert result.skipped == 0
@@ -638,7 +664,7 @@ class TestCreateRulesUnselectiveContainsGate:
                 match_type="exact",
             )
         ]
-        result = CategorizationService(db).create_rules(items)
+        result = CategorizationService(db).create_rules(items, created_by="user")
 
         assert result.created == 1
         assert result.skipped == 0
@@ -654,7 +680,7 @@ class TestCreateRulesUnselectiveContainsGate:
                 category="Shopping",
             )
         ]
-        result = CategorizationService(db).create_rules(items)
+        result = CategorizationService(db).create_rules(items, created_by="user")
 
         assert result.created == 1
         assert result.skipped == 0
@@ -682,11 +708,13 @@ class TestCreateRulesUnselectiveContainsGate:
                 match_type="contains",
             )
         ]
-        first = svc.create_rules(items, allow_broad=True)
+        first = svc.create_rules(items, allow_broad=True, created_by="user")
         assert first.created == 1
         original_rule_id = first.rule_ids[0]
 
-        second = svc.create_rules(items)  # no allow_broad on resubmit
+        second = svc.create_rules(
+            items, created_by="user"
+        )  # no allow_broad on resubmit
 
         assert second.existing == 1
         assert second.created == 0
@@ -712,7 +740,9 @@ class TestCreateRulesRecategorizedCount:
                 name="Amazon", merchant_pattern="AMAZON", category="Shopping"
             )
         ]
-        result = CategorizationService(db).create_rules(items, reapply=True)
+        result = CategorizationService(db).create_rules(
+            items, reapply=True, created_by="user"
+        )
 
         assert result.created == 1
         assert result.recategorized == 2
@@ -743,7 +773,7 @@ class TestCreateRulesRecategorizedCount:
             }
 
         monkeypatch.setattr(
-            svc._orchestrator,  # pyright: ignore[reportPrivateUsage]  # the sweep's counts, not the insert, are under test
+            svc.orchestrator,  # the sweep's counts, not the insert, are under test
             "categorize_pending",
             sweep,
         )
@@ -753,7 +783,7 @@ class TestCreateRulesRecategorizedCount:
             )
         ]
 
-        result = svc.create_rules(items, reapply=True)
+        result = svc.create_rules(items, reapply=True, created_by="user")
 
         assert result.created == 1
         assert result.recategorized == 1
@@ -765,7 +795,7 @@ class TestCreateRulesRecategorizedCount:
                 name="Amazon", merchant_pattern="AMAZON", category="Shopping"
             )
         ]
-        result = CategorizationService(db).create_rules(items)
+        result = CategorizationService(db).create_rules(items, created_by="user")
 
         assert result.created == 1
         assert result.recategorized is None
@@ -783,7 +813,9 @@ class TestCreateRulesRecategorizedCount:
                 match_type="contains",
             )
         ]
-        result = CategorizationService(db).create_rules(items, reapply=True)
+        result = CategorizationService(db).create_rules(
+            items, reapply=True, created_by="user"
+        )
 
         assert result.created == 0
         assert result.recategorized is None
@@ -800,7 +832,9 @@ class TestCreateRulesRecategorizedCount:
                 name="Netflix", merchant_pattern="NETFLIX", category="Entertainment"
             )
         ]
-        result = CategorizationService(db).create_rules(items, reapply=True)
+        result = CategorizationService(db).create_rules(
+            items, reapply=True, created_by="user"
+        )
 
         payload = result.to_payload()
         assert payload.recategorized == result.recategorized == 1
@@ -820,7 +854,7 @@ class TestDeactivateRule:
                 category="C",
             )
         ]
-        rule_id = svc.create_rules(items).rule_ids[0]
+        rule_id = svc.create_rules(items, created_by="user").rule_ids[0]
 
         result = svc.deactivate_rule(rule_id)
         assert result is True
@@ -835,9 +869,14 @@ class TestDeactivateRule:
     def test_returns_false_for_missing_rule(self, db: Database) -> None:
         # Ensure table exists by creating one rule, then ask for a different id.
         svc = CategorizationService(db)
-        svc.create_rules([
-            CategorizationRuleInput(name="x", merchant_pattern="xxxx", category="x"),
-        ])
+        svc.create_rules(
+            [
+                CategorizationRuleInput(
+                    name="x", merchant_pattern="xxxx", category="x"
+                ),
+            ],
+            created_by="user",
+        )
         assert svc.deactivate_rule("does-not-exist") is False
 
     @pytest.mark.unit
@@ -851,7 +890,7 @@ class TestDeactivateRule:
             )
             for i in range(3)
         ]
-        ids = svc.create_rules(items).rule_ids
+        ids = svc.create_rules(items, created_by="user").rule_ids
 
         svc.deactivate_rule(ids[1])
 
@@ -865,11 +904,11 @@ class TestDeactivateRule:
 
 
 class TestCreateCategory:
-    """CategorizationService.create_category — INSERT into app.user_categories."""
+    """MatchApplier.create_category — INSERT into app.user_categories."""
 
     @pytest.mark.unit
     def test_writes_user_category_and_returns_id(self, db: Database) -> None:
-        cat_id = CategorizationService(db).create_category(
+        cat_id = CategorizationService(db).applier.create_category(
             "Childcare",
             subcategory="Daycare",
             description="Kids daycare",
@@ -885,7 +924,7 @@ class TestCreateCategory:
 
     @pytest.mark.unit
     def test_top_level_only_category(self, db: Database) -> None:
-        cat_id = CategorizationService(db).create_category("Hobbies")
+        cat_id = CategorizationService(db).applier.create_category("Hobbies")
         row = db.execute(
             "SELECT subcategory, description FROM app.user_categories "
             "WHERE category_id = ?",
@@ -896,10 +935,10 @@ class TestCreateCategory:
     @pytest.mark.unit
     def test_duplicate_raises_user_error(self, db: Database) -> None:
         svc = CategorizationService(db)
-        svc.create_category("Childcare", subcategory="Daycare")
+        svc.applier.create_category("Childcare", subcategory="Daycare")
 
         with pytest.raises(UserError) as exc_info:
-            svc.create_category("Childcare", subcategory="Daycare")
+            svc.applier.create_category("Childcare", subcategory="Daycare")
 
         assert exc_info.value.code == "taxonomy_category_already_exists"
         assert "Childcare" in exc_info.value.message
@@ -908,22 +947,22 @@ class TestCreateCategory:
     @pytest.mark.unit
     def test_duplicate_top_level_raises_user_error(self, db: Database) -> None:
         svc = CategorizationService(db)
-        svc.create_category("Hobbies")
+        svc.applier.create_category("Hobbies")
 
         with pytest.raises(UserError) as exc_info:
-            svc.create_category("Hobbies")
+            svc.applier.create_category("Hobbies")
 
         assert exc_info.value.code == "taxonomy_category_already_exists"
         assert "Hobbies" in exc_info.value.message
 
 
 class TestToggleCategory:
-    """CategorizationService.toggle_category — branches by category origin."""
+    """MatchApplier.toggle_category — branches by category origin."""
 
     @pytest.mark.unit
     def test_default_category_writes_override(self, db: Database) -> None:
         seed_categories_view(db)
-        CategorizationService(db).toggle_category("FND", is_active=False)
+        CategorizationService(db).applier.toggle_category("FND", is_active=False)
 
         rows = db.execute(
             "SELECT category_id, is_active FROM app.category_overrides"
@@ -935,8 +974,8 @@ class TestToggleCategory:
         """Toggling twice updates the existing override row, not appending."""
         seed_categories_view(db)
         svc = CategorizationService(db)
-        svc.toggle_category("FND", is_active=False)
-        svc.toggle_category("FND", is_active=True)
+        svc.applier.toggle_category("FND", is_active=False)
+        svc.applier.toggle_category("FND", is_active=True)
 
         rows = db.execute(
             "SELECT category_id, is_active FROM app.category_overrides"
@@ -952,7 +991,7 @@ class TestToggleCategory:
             VALUES ('CUSTOM1', 'Childcare', 'Daycare', true)
         """)
 
-        CategorizationService(db).toggle_category("CUSTOM1", is_active=False)
+        CategorizationService(db).applier.toggle_category("CUSTOM1", is_active=False)
 
         row = db.execute(
             "SELECT is_active FROM app.user_categories WHERE category_id = ?",
@@ -967,7 +1006,7 @@ class TestToggleCategory:
     def test_missing_category_raises_user_error(self, db: Database) -> None:
         seed_categories_view(db)
         with pytest.raises(UserError) as exc_info:
-            CategorizationService(db).toggle_category("NOPE", is_active=False)
+            CategorizationService(db).applier.toggle_category("NOPE", is_active=False)
         assert exc_info.value.code == "taxonomy_category_not_found"
 
 
@@ -979,7 +1018,7 @@ class TestResolveCategoryId:
         from moneybin.services.categorization._shared import resolve_category_id
 
         svc = CategorizationService(db)
-        cat_id = svc.create_category("ResolveMe", subcategory="Sub")
+        cat_id = svc.applier.create_category("ResolveMe", subcategory="Sub")
 
         assert resolve_category_id(db, "ResolveMe", "Sub") == cat_id
 
@@ -1003,7 +1042,7 @@ class TestResolveCategoryId:
         from moneybin.services.categorization._shared import resolve_category_id
 
         svc = CategorizationService(db)
-        cat_id = svc.create_category("TopLevel")  # subcategory IS NULL
+        cat_id = svc.applier.create_category("TopLevel")  # subcategory IS NULL
 
         assert resolve_category_id(db, "TopLevel", None) == cat_id
 
@@ -1012,7 +1051,7 @@ class TestResolveCategoryId:
         from moneybin.services.categorization._shared import resolve_category_id
 
         svc = CategorizationService(db)
-        svc.create_category("HasSub", subcategory="Specific")
+        svc.applier.create_category("HasSub", subcategory="Specific")
 
         assert resolve_category_id(db, "HasSub", None) is None
 
@@ -1023,12 +1062,12 @@ class TestWriteCategorizationDualWrite:
     @pytest.mark.unit
     def test_write_categorization_populates_category_id(self, db: Database) -> None:
         svc = CategorizationService(db)
-        cat_id = svc.create_category("Dual")
+        cat_id = svc.applier.create_category("Dual")
         db.execute(
             "INSERT INTO core.fct_transactions (transaction_id, amount, transaction_date) "
             "VALUES ('txn-dual', -50, '2026-05-01')"
         )
-        svc.write_categorization(
+        svc.applier.write_categorization(
             transaction_id="txn-dual",
             category="Dual",
             subcategory=None,
@@ -1048,7 +1087,7 @@ class TestWriteCategorizationDualWrite:
             "INSERT INTO core.fct_transactions (transaction_id, amount, transaction_date) "
             "VALUES ('txn-orphan', -25, '2026-05-01')"
         )
-        svc.write_categorization(
+        svc.applier.write_categorization(
             transaction_id="txn-orphan",
             category="NeverDefined",
             subcategory=None,
@@ -1067,20 +1106,20 @@ class TestWriteCategorizationDualWrite:
     ) -> None:
         """ON CONFLICT DO UPDATE must replace category_id alongside text."""
         svc = CategorizationService(db)
-        svc.create_category("First")
-        second = svc.create_category("Second")
+        svc.applier.create_category("First")
+        second = svc.applier.create_category("Second")
         db.execute(
             "INSERT INTO core.fct_transactions (transaction_id, amount, transaction_date) "
             "VALUES ('txn-conflict', -10, '2026-05-01')"
         )
-        svc.write_categorization(
+        svc.applier.write_categorization(
             transaction_id="txn-conflict",
             category="First",
             subcategory=None,
             categorized_by="ai",
             confidence=0.4,
         )
-        svc.write_categorization(
+        svc.applier.write_categorization(
             transaction_id="txn-conflict",
             category="Second",
             subcategory=None,
@@ -1097,12 +1136,12 @@ class TestWriteCategorizationDualWrite:
         self, db: Database
     ) -> None:
         svc = CategorizationService(db)
-        cat_id = svc.create_category("ActiveTxn")
+        cat_id = svc.applier.create_category("ActiveTxn")
         db.execute(
             "INSERT INTO core.fct_transactions (transaction_id, amount, transaction_date) "
             "VALUES ('txn-active', -75, '2026-05-01')"
         )
-        svc.set_category(
+        svc.applier.set_category_in_active_txn(
             "txn-active",
             category="ActiveTxn",
             subcategory=None,
@@ -1127,7 +1166,7 @@ class TestSetCategoryResolvesSupersededId:
         self, db: Database
     ) -> None:
         svc = CategorizationService(db)
-        cat_id = svc.create_category("Reseated")
+        cat_id = svc.applier.create_category("Reseated")
         db.execute(
             "INSERT INTO core.fct_transactions (transaction_id, amount, transaction_date) "
             "VALUES ('txn-live', -25, '2026-05-01')"
@@ -1138,7 +1177,7 @@ class TestSetCategoryResolvesSupersededId:
             "(old_transaction_id, new_transaction_id, created_at) "
             "VALUES ('txn-superseded', 'txn-live', CURRENT_TIMESTAMP)"
         )
-        svc.set_category(
+        svc.applier.set_category_in_active_txn(
             "txn-superseded",
             category="Reseated",
             subcategory=None,
@@ -1165,10 +1204,10 @@ class TestSetCategoryResolvesSupersededId:
         self, db: Database
     ) -> None:
         svc = CategorizationService(db)
-        svc.create_category("Orphanable")
+        svc.applier.create_category("Orphanable")
         _mark_live(db)  # oracle present, but without the referenced id
         with pytest.raises(UserError, match="transaction reference") as exc_info:
-            svc.set_category(
+            svc.applier.set_category_in_active_txn(
                 "never-existed",
                 category="Orphanable",
                 subcategory=None,
@@ -1208,7 +1247,7 @@ class TestWriteCategorizationResolvesSupersededId:
     ) -> None:
         self._seed_live_and_superseded(db)
         svc = CategorizationService(db)
-        outcome = svc.write_categorization(
+        outcome = svc.applier.write_categorization(
             transaction_id="txn-superseded",
             category="Engine",
             subcategory=None,
@@ -1227,7 +1266,7 @@ class TestWriteCategorizationResolvesSupersededId:
         svc = CategorizationService(db)
         _mark_live(db)  # oracle present, but without the referenced id
         with pytest.raises(UserError, match="transaction reference") as exc_info:
-            svc.write_categorization(
+            svc.applier.write_categorization(
                 transaction_id="never-existed",
                 category="Engine",
                 subcategory=None,
@@ -1285,14 +1324,17 @@ class TestCreateRulesDualWrite:
     @pytest.mark.unit
     def test_create_rules_populates_category_id(self, db: Database) -> None:
         svc = CategorizationService(db)
-        cat_id = svc.create_category("RulesCat")
-        result = svc.create_rules([
-            CategorizationRuleInput(
-                name="Resolved rule",
-                merchant_pattern="RULESCAT-PATTERN",
-                category="RulesCat",
-            )
-        ])
+        cat_id = svc.applier.create_category("RulesCat")
+        result = svc.create_rules(
+            [
+                CategorizationRuleInput(
+                    name="Resolved rule",
+                    merchant_pattern="RULESCAT-PATTERN",
+                    category="RulesCat",
+                )
+            ],
+            created_by="user",
+        )
         rule_id = result.rule_ids[0]
         row = db.execute(
             "SELECT category, category_id FROM app.categorization_rules "
@@ -1305,13 +1347,16 @@ class TestCreateRulesDualWrite:
     def test_create_rules_unresolved_text_leaves_fk_null(self, db: Database) -> None:
         """Unresolvable category text stores the text snapshot with category_id NULL."""
         svc = CategorizationService(db)
-        result = svc.create_rules([
-            CategorizationRuleInput(
-                name="Orphan rule",
-                merchant_pattern="ORPHAN-PATTERN",
-                category="NeverDefined",
-            )
-        ])
+        result = svc.create_rules(
+            [
+                CategorizationRuleInput(
+                    name="Orphan rule",
+                    merchant_pattern="ORPHAN-PATTERN",
+                    category="NeverDefined",
+                )
+            ],
+            created_by="user",
+        )
         rule_id = result.rule_ids[0]
         row = db.execute(
             "SELECT category, category_id FROM app.categorization_rules "
@@ -1327,7 +1372,7 @@ class TestCreateMerchantDualWrite:
     @pytest.mark.unit
     def test_create_merchant_populates_category_id(self, db: Database) -> None:
         svc = CategorizationService(db)
-        cat_id = svc.create_category("Coffee")
+        cat_id = svc.applier.create_category("Coffee")
         merchant_id = svc.create_merchant(
             raw_pattern="STARBUCKS",
             canonical_name="Starbucks",
@@ -1444,7 +1489,7 @@ class TestCreateMerchantDualWrite:
         """
         svc = CategorizationService(db)
         with pytest.raises(UserError, match=message) as exc:
-            svc.create_category(category, subcategory=subcategory, actor="cli")
+            svc.applier.create_category(category, subcategory=subcategory, actor="cli")
         assert exc.value.code == error_codes.MUTATION_INVALID_INPUT
         remaining = db.execute("SELECT COUNT(*) FROM app.user_categories").fetchone()
         assert remaining is not None
@@ -1473,13 +1518,13 @@ class TestCreateMerchantDualWrite:
 
 
 class TestDeleteCategory:
-    """CategorizationService.delete_category — hard-delete with refuse/cascade."""
+    """MatchApplier.delete_category — hard-delete with refuse/cascade."""
 
     @pytest.mark.unit
     def test_deletes_unreferenced_user_category(self, db: Database) -> None:
         svc = CategorizationService(db)
-        cat_id = svc.create_category("TestCat")
-        svc.delete_category(cat_id)
+        cat_id = svc.applier.create_category("TestCat")
+        svc.applier.delete_category(cat_id)
 
         rows = db.execute(
             "SELECT 1 FROM app.user_categories WHERE category_id = ?", [cat_id]
@@ -1489,7 +1534,7 @@ class TestDeleteCategory:
     @pytest.mark.unit
     def test_refuses_when_referenced_by_transactions(self, db: Database) -> None:
         svc = CategorizationService(db)
-        cat_id = svc.create_category("LinkedCat")
+        cat_id = svc.applier.create_category("LinkedCat")
         db.execute(
             "INSERT INTO app.transaction_categories "
             "(transaction_id, category, category_id, categorized_by) "
@@ -1497,14 +1542,14 @@ class TestDeleteCategory:
             ["txn-test", "LinkedCat", cat_id],
         )
         with pytest.raises(UserError) as exc_info:
-            svc.delete_category(cat_id)
+            svc.applier.delete_category(cat_id)
         assert exc_info.value.code == "taxonomy_category_has_references"
         assert "transactions" in str(exc_info.value)
 
     @pytest.mark.unit
     def test_refuses_when_referenced_by_budget(self, db: Database) -> None:
         svc = CategorizationService(db)
-        cat_id = svc.create_category("BudgetCat")
+        cat_id = svc.applier.create_category("BudgetCat")
         db.execute(
             "INSERT INTO app.budgets "
             "(budget_id, category, category_id, monthly_amount, start_month) "
@@ -1512,14 +1557,14 @@ class TestDeleteCategory:
             ["bdg-test", "BudgetCat", cat_id, "200.00", "2026-01"],
         )
         with pytest.raises(UserError) as exc_info:
-            svc.delete_category(cat_id)
+            svc.applier.delete_category(cat_id)
         assert exc_info.value.code == "taxonomy_category_has_references"
         assert "budgets" in str(exc_info.value)
 
     @pytest.mark.unit
     def test_refuses_when_referenced_by_merchant(self, db: Database) -> None:
         svc = CategorizationService(db)
-        cat_id = svc.create_category("MerchCat")
+        cat_id = svc.applier.create_category("MerchCat")
         db.execute(
             "INSERT INTO app.user_merchants "
             "(merchant_id, raw_pattern, match_type, canonical_name, "
@@ -1528,14 +1573,14 @@ class TestDeleteCategory:
             ["mer-test01234", "starbucks", "Starbucks", cat_id],
         )
         with pytest.raises(UserError) as exc_info:
-            svc.delete_category(cat_id)
+            svc.applier.delete_category(cat_id)
         assert exc_info.value.code == "taxonomy_category_has_references"
         assert "merchants" in str(exc_info.value)
 
     @pytest.mark.unit
     def test_refuses_when_referenced_by_split(self, db: Database) -> None:
         svc = CategorizationService(db)
-        cat_id = svc.create_category("SplitCat")
+        cat_id = svc.applier.create_category("SplitCat")
         db.execute(
             "INSERT INTO app.transaction_splits "
             "(split_id, transaction_id, amount, category, category_id, created_by) "
@@ -1543,14 +1588,14 @@ class TestDeleteCategory:
             ["spl-test01234", "txn-split", "10.00", cat_id],
         )
         with pytest.raises(UserError) as exc_info:
-            svc.delete_category(cat_id)
+            svc.applier.delete_category(cat_id)
         assert exc_info.value.code == "taxonomy_category_has_references"
         assert "splits" in str(exc_info.value)
 
     @pytest.mark.unit
     def test_refuses_when_referenced_by_rule(self, db: Database) -> None:
         svc = CategorizationService(db)
-        cat_id = svc.create_category("RuleCat")
+        cat_id = svc.applier.create_category("RuleCat")
         db.execute(
             "INSERT INTO app.categorization_rules "
             "(rule_id, name, merchant_pattern, match_type, "
@@ -1559,14 +1604,14 @@ class TestDeleteCategory:
             ["rul-test01234", cat_id],
         )
         with pytest.raises(UserError) as exc_info:
-            svc.delete_category(cat_id)
+            svc.applier.delete_category(cat_id)
         assert exc_info.value.code == "taxonomy_category_has_references"
         assert "rules" in str(exc_info.value)
 
     @pytest.mark.unit
     def test_refuses_when_referenced_by_proposed_rule(self, db: Database) -> None:
         svc = CategorizationService(db)
-        cat_id = svc.create_category("ProposedCat")
+        cat_id = svc.applier.create_category("ProposedCat")
         db.execute(
             "INSERT INTO app.proposed_rules "
             "(proposed_rule_id, merchant_pattern, match_type, "
@@ -1575,14 +1620,14 @@ class TestDeleteCategory:
             ["pro-test01234", cat_id],
         )
         with pytest.raises(UserError) as exc_info:
-            svc.delete_category(cat_id)
+            svc.applier.delete_category(cat_id)
         assert exc_info.value.code == "taxonomy_category_has_references"
         assert "proposed rules" in str(exc_info.value)
 
     @pytest.mark.unit
     def test_refuses_when_referenced_by_category_source_map(self, db: Database) -> None:
         svc = CategorizationService(db)
-        cat_id = svc.create_category("MappedCat")
+        cat_id = svc.applier.create_category("MappedCat")
         db.execute(
             "INSERT INTO app.category_source_map "
             "(source_type, source_origin, source_category_code, code_level, "
@@ -1590,21 +1635,21 @@ class TestDeleteCategory:
             ["plaid", "", "FOOD_AND_DRINK_GROCERIES", "detailed", cat_id],
         )
         with pytest.raises(UserError) as exc_info:
-            svc.delete_category(cat_id)
+            svc.applier.delete_category(cat_id)
         assert exc_info.value.code == "taxonomy_category_has_references"
         assert "source mappings" in str(exc_info.value)
 
     @pytest.mark.unit
     def test_force_cascades_transaction_references(self, db: Database) -> None:
         svc = CategorizationService(db)
-        cat_id = svc.create_category("ForceCat")
+        cat_id = svc.applier.create_category("ForceCat")
         db.execute(
             "INSERT INTO app.transaction_categories "
             "(transaction_id, category, category_id, categorized_by) "
             "VALUES (?, ?, ?, 'user')",
             ["txn-force", "ForceCat", cat_id],
         )
-        svc.delete_category(cat_id, force=True)
+        svc.applier.delete_category(cat_id, force=True)
 
         assert (
             db.execute(
@@ -1623,14 +1668,14 @@ class TestDeleteCategory:
     @pytest.mark.unit
     def test_force_cascades_budget_references(self, db: Database) -> None:
         svc = CategorizationService(db)
-        cat_id = svc.create_category("BudgetForceCat")
+        cat_id = svc.applier.create_category("BudgetForceCat")
         db.execute(
             "INSERT INTO app.budgets "
             "(budget_id, category, category_id, monthly_amount, start_month) "
             "VALUES (?, ?, ?, ?, ?)",
             ["bdg-force", "BudgetForceCat", cat_id, "100.00", "2026-01"],
         )
-        svc.delete_category(cat_id, force=True)
+        svc.applier.delete_category(cat_id, force=True)
 
         assert (
             db.execute(
@@ -1642,7 +1687,7 @@ class TestDeleteCategory:
     @pytest.mark.unit
     def test_force_cascades_merchant_references(self, db: Database) -> None:
         svc = CategorizationService(db)
-        cat_id = svc.create_category("MerchForceCat")
+        cat_id = svc.applier.create_category("MerchForceCat")
         db.execute(
             "INSERT INTO app.user_merchants "
             "(merchant_id, raw_pattern, match_type, canonical_name, "
@@ -1650,7 +1695,7 @@ class TestDeleteCategory:
             "VALUES (?, ?, 'contains', ?, 'MerchForceCat', ?, 'user')",
             ["mer-force01234", "starbucks", "Starbucks", cat_id],
         )
-        svc.delete_category(cat_id, force=True)
+        svc.applier.delete_category(cat_id, force=True)
 
         assert (
             db.execute(
@@ -1669,14 +1714,14 @@ class TestDeleteCategory:
     @pytest.mark.unit
     def test_force_cascades_split_references(self, db: Database) -> None:
         svc = CategorizationService(db)
-        cat_id = svc.create_category("SplitForceCat")
+        cat_id = svc.applier.create_category("SplitForceCat")
         db.execute(
             "INSERT INTO app.transaction_splits "
             "(split_id, transaction_id, amount, category, category_id, created_by) "
             "VALUES (?, ?, ?, 'SplitForceCat', ?, 'cli')",
             ["spl-force01234", "txn-split-f", "10.00", cat_id],
         )
-        svc.delete_category(cat_id, force=True)
+        svc.applier.delete_category(cat_id, force=True)
 
         assert (
             db.execute(
@@ -1695,7 +1740,7 @@ class TestDeleteCategory:
     @pytest.mark.unit
     def test_force_cascades_rule_references(self, db: Database) -> None:
         svc = CategorizationService(db)
-        cat_id = svc.create_category("RuleForceCat")
+        cat_id = svc.applier.create_category("RuleForceCat")
         db.execute(
             "INSERT INTO app.categorization_rules "
             "(rule_id, name, merchant_pattern, match_type, "
@@ -1703,7 +1748,7 @@ class TestDeleteCategory:
             "VALUES (?, 'Rule Force', 'pattern', 'contains', 'RuleForceCat', ?)",
             ["rul-force01234", cat_id],
         )
-        svc.delete_category(cat_id, force=True)
+        svc.applier.delete_category(cat_id, force=True)
 
         assert (
             db.execute(
@@ -1722,7 +1767,7 @@ class TestDeleteCategory:
     @pytest.mark.unit
     def test_force_cascades_proposed_rule_references(self, db: Database) -> None:
         svc = CategorizationService(db)
-        cat_id = svc.create_category("ProposedForceCat")
+        cat_id = svc.applier.create_category("ProposedForceCat")
         db.execute(
             "INSERT INTO app.proposed_rules "
             "(proposed_rule_id, merchant_pattern, match_type, "
@@ -1730,7 +1775,7 @@ class TestDeleteCategory:
             "VALUES (?, 'pattern', 'contains', 'ProposedForceCat', ?, 'pending')",
             ["pro-force01234", cat_id],
         )
-        svc.delete_category(cat_id, force=True)
+        svc.applier.delete_category(cat_id, force=True)
 
         assert (
             db.execute(
@@ -1749,14 +1794,14 @@ class TestDeleteCategory:
     @pytest.mark.unit
     def test_force_cascades_category_source_map_references(self, db: Database) -> None:
         svc = CategorizationService(db)
-        cat_id = svc.create_category("MappedForceCat")
+        cat_id = svc.applier.create_category("MappedForceCat")
         db.execute(
             "INSERT INTO app.category_source_map "
             "(source_type, source_origin, source_category_code, code_level, "
             "category_id) VALUES (?, ?, ?, ?, ?)",
             ["plaid", "", "FOOD_AND_DRINK_GROCERIES", "detailed", cat_id],
         )
-        svc.delete_category(cat_id, force=True)
+        svc.applier.delete_category(cat_id, force=True)
 
         assert (
             db.execute(
@@ -1776,8 +1821,8 @@ class TestDeleteCategory:
     def test_subcategory_match_is_exact(self, db: Database) -> None:
         """Deleting (Childcare/Daycare) must not touch (Childcare/Preschool) refs."""
         svc = CategorizationService(db)
-        cat_id = svc.create_category("Childcare", subcategory="Daycare")
-        preschool_id = svc.create_category("Childcare", subcategory="Preschool")
+        cat_id = svc.applier.create_category("Childcare", subcategory="Daycare")
+        preschool_id = svc.applier.create_category("Childcare", subcategory="Preschool")
 
         db.execute(
             "INSERT INTO app.transaction_categories "
@@ -1785,7 +1830,7 @@ class TestDeleteCategory:
             "VALUES (?, ?, ?, ?, 'user')",
             ["txn-preschool", "Childcare", "Preschool", preschool_id],
         )
-        svc.delete_category(cat_id)
+        svc.applier.delete_category(cat_id)
 
         assert db.execute(
             "SELECT 1 FROM app.transaction_categories WHERE transaction_id = ?",
@@ -1796,13 +1841,13 @@ class TestDeleteCategory:
     def test_refuses_default_category(self, db: Database) -> None:
         seed_categories_view(db)
         with pytest.raises(UserError) as exc_info:
-            CategorizationService(db).delete_category("FND")
+            CategorizationService(db).applier.delete_category("FND")
         assert exc_info.value.code == "taxonomy_category_is_default"
 
     @pytest.mark.unit
     def test_raises_for_unknown_category(self, db: Database) -> None:
         with pytest.raises(UserError) as exc_info:
-            CategorizationService(db).delete_category("does-not-exist")
+            CategorizationService(db).applier.delete_category("does-not-exist")
         assert exc_info.value.code == "taxonomy_category_not_found"
 
     @pytest.mark.unit
@@ -1815,8 +1860,8 @@ class TestDeleteCategory:
         clobbered. After the fix, cascade DELETEs only run when force=True.
         """
         svc = CategorizationService(db)
-        cat_id = svc.create_category("Untouchable")
-        other_id = svc.create_category("OtherCat")
+        cat_id = svc.applier.create_category("Untouchable")
+        other_id = svc.applier.create_category("OtherCat")
         # Seed an unrelated row that references OtherCat (not Untouchable).
         db.execute(
             "INSERT INTO app.transaction_categories "
@@ -1824,7 +1869,7 @@ class TestDeleteCategory:
             "VALUES (?, ?, ?, 'user')",
             ["txn-bystander", "OtherCat", other_id],
         )
-        svc.delete_category(cat_id)
+        svc.applier.delete_category(cat_id)
         # The bystander row must still be present — force=False didn't run
         # cascade DELETEs that could have raced with a concurrent INSERT.
         assert db.execute(
@@ -1843,14 +1888,14 @@ class TestDeleteCategory:
         cascade DELETE ran — both states are observable.
         """
         svc = CategorizationService(db)
-        cat_id = svc.create_category("AtomicCat")
+        cat_id = svc.applier.create_category("AtomicCat")
         db.execute(
             "INSERT INTO app.transaction_categories "
             "(transaction_id, category, category_id, categorized_by) "
             "VALUES (?, ?, ?, 'user')",
             ["txn-atomic", "AtomicCat", cat_id],
         )
-        svc.delete_category(cat_id, force=True)
+        svc.applier.delete_category(cat_id, force=True)
         assert (
             db.execute(
                 "SELECT 1 FROM app.user_categories WHERE category_id = ?",
@@ -1878,7 +1923,7 @@ class TestDeleteCategory:
         ``target_id`` in the plan's ``source_mappings`` reference group,
         leaving the confirmation preview unable to tell them apart.
         """
-        cat_id = CategorizationService(db).create_category("SharedCodeCat")
+        cat_id = CategorizationService(db).applier.create_category("SharedCodeCat")
         db.execute(
             "INSERT INTO app.category_source_map "
             "(source_type, source_origin, source_category_code, "
@@ -1920,7 +1965,7 @@ class TestDeleteCategory:
         self, db: Database, applier: MatchApplier
     ) -> None:
         """Same type, term, and subcategory under two origins keep separate identities."""
-        cat_id = CategorizationService(db).create_category("SharedTermCat")
+        cat_id = CategorizationService(db).applier.create_category("SharedTermCat")
         for origin in ("chase_credit", "amex_gold"):
             db.execute(
                 "INSERT INTO app.category_source_map "
@@ -1996,7 +2041,7 @@ class TestBatchCategorizationWrites:
             return None
 
         monkeypatch.setattr(
-            "moneybin.services.categorization.applier.resolve_category_id",
+            "moneybin.services.categorization._shared.resolve_category_id",
             resolve_once,
         )
 
@@ -2026,7 +2071,7 @@ class TestBatchCategorizationWrites:
         assert written == {"batch-cache-1", "batch-cache-2"}
         assert resolved == [("Dining", None)]
 
-    def test_batches_precedence_skip_diagnostics(
+    def test_a_skipped_batch_runs_a_fixed_number_of_queries(
         self, applier: MatchApplier, db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         for transaction_id in ("batch-skip-1", "batch-skip-2"):
@@ -2072,12 +2117,8 @@ class TestBatchCategorizationWrites:
         ])
 
         assert written == set()
-        # 6, not 4: the shared curation-id liveness resolver (issue #538) now
-        # runs two extra bulk queries ahead of the precedence-guarded writes —
-        # a catalog probe confirming the liveness oracle exists (issue #593) plus
-        # the liveness query itself — still O(1) for the whole batch, not one
-        # per row.
-        assert database_calls == 6
+        # Two of these resolve live ids; none runs once per row.
+        assert database_calls == 5
 
 
 def test_taxonomy_target_batch_rolls_back_late_failure(
@@ -2136,7 +2177,7 @@ def test_rule_target_plan_rejects_ambiguous_natural_key(db: Database) -> None:
         )
 
     with pytest.raises(UserError) as exc_info:
-        CategorizationService(db).plan_rule_targets([
+        CategorizationService(db).applier.plan_rule_targets([
             RuleStateTarget(
                 rule_id=None,
                 state="present",
@@ -2158,26 +2199,29 @@ def test_rule_target_plan_rejects_ambiguous_natural_key(db: Database) -> None:
 def test_rule_target_plan_properties_cover_only_mutations(db: Database) -> None:
     """Plan metadata distinguishes no-ops, soft changes, and hard deletes."""
     service = CategorizationService(db)
-    created = service.create_rules([
-        CategorizationRuleInput(
-            name="Unchanged",
-            merchant_pattern="UNCHANGED MERCHANT",
-            category="Shopping",
-        ),
-        CategorizationRuleInput(
-            name="Deactivate",
-            merchant_pattern="DEACTIVATE MERCHANT",
-            category="Shopping",
-        ),
-        CategorizationRuleInput(
-            name="Delete",
-            merchant_pattern="DELETE MERCHANT",
-            category="Shopping",
-        ),
-    ])
+    created = service.create_rules(
+        [
+            CategorizationRuleInput(
+                name="Unchanged",
+                merchant_pattern="UNCHANGED MERCHANT",
+                category="Shopping",
+            ),
+            CategorizationRuleInput(
+                name="Deactivate",
+                merchant_pattern="DEACTIVATE MERCHANT",
+                category="Shopping",
+            ),
+            CategorizationRuleInput(
+                name="Delete",
+                merchant_pattern="DELETE MERCHANT",
+                category="Shopping",
+            ),
+        ],
+        created_by="user",
+    )
     unchanged_id, deactivate_id, delete_id = created.rule_ids
 
-    plan = service.plan_rule_targets([
+    plan = service.applier.plan_rule_targets([
         RuleStateTarget(
             rule_id=unchanged_id,
             state="present",
@@ -2202,27 +2246,30 @@ def test_rule_target_plan_properties_cover_only_mutations(db: Database) -> None:
 def test_apply_rule_targets_replans_and_preserves_request_order(db: Database) -> None:
     """Apply verifies the live plan and reports results in target order."""
     service = CategorizationService(db)
-    created = service.create_rules([
-        CategorizationRuleInput(
-            name="Deactivate",
-            merchant_pattern="DEACTIVATE IN ORDER",
-            category="Shopping",
-        ),
-        CategorizationRuleInput(
-            name="Delete",
-            merchant_pattern="DELETE IN ORDER",
-            category="Shopping",
-        ),
-    ])
+    created = service.create_rules(
+        [
+            CategorizationRuleInput(
+                name="Deactivate",
+                merchant_pattern="DEACTIVATE IN ORDER",
+                category="Shopping",
+            ),
+            CategorizationRuleInput(
+                name="Delete",
+                merchant_pattern="DELETE IN ORDER",
+                category="Shopping",
+            ),
+        ],
+        created_by="user",
+    )
     deactivate_id, delete_id = created.rule_ids
-    plan = service.plan_rule_targets([
+    plan = service.applier.plan_rule_targets([
         RuleStateTarget(rule_id=deactivate_id, state="inactive"),
         RuleStateTarget(rule_id=delete_id, state="absent"),
         RuleStateTarget(rule_id="missing-rule", state="absent"),
     ])
     verified: list[tuple[str, ...]] = []
 
-    results = service.apply_rule_targets(
+    results = service.applier.apply_rule_targets(
         plan,
         actor="test",
         verify=lambda live: verified.append(live.resolved_ids),
@@ -2266,7 +2313,7 @@ def test_taxonomy_target_plan_rejects_ambiguous_merchant_natural_key(
         merchant_ids.append(event.target_id)
 
     with pytest.raises(UserError) as exc_info:
-        CategorizationService(db).plan_taxonomy_targets([
+        CategorizationService(db).applier.plan_taxonomy_targets([
             MerchantStateTarget(
                 state="present",
                 raw_pattern="AMBIGUOUS MERCHANT",
@@ -2277,27 +2324,3 @@ def test_taxonomy_target_plan_rejects_ambiguous_merchant_natural_key(
 
     assert exc_info.value.code == error_codes.MUTATION_AMBIGUOUS
     assert exc_info.value.details == {"candidate_ids": sorted(merchant_ids)}
-
-
-@pytest.mark.unit
-def test_committed_review_merchants_log_once_for_the_batch(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """A batch of created merchants emits one record, not one per merchant.
-
-    A sync that creates nine merchants used to write nine near-identical
-    lines whose only payload was an opaque id. The count is the part a
-    reader can act on; the ids stay available at debug. Merchant names are
-    never logged (`.claude/rules/security.md`).
-    """
-    applier = MatchApplier(cast("Database", MagicMock()), audit=MagicMock())
-
-    with caplog.at_level(logging.INFO, logger="moneybin.services.categorization"):
-        applier.record_committed_review_merchants(
-            created_merchant_ids=("a1b2c3d4e5f6", "b2c3d4e5f6a1", "c3d4e5f6a1b2"),
-            touched_merchant_ids=(),
-        )
-
-    info_records = [r for r in caplog.records if r.levelno == logging.INFO]
-    assert len(info_records) == 1
-    assert "3" in info_records[0].getMessage()

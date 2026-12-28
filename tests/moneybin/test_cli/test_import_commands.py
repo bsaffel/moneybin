@@ -8,6 +8,7 @@ Business logic is tested in the import_service tests.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -16,11 +17,13 @@ import pytest
 from typer.testing import CliRunner
 
 from moneybin.cli.commands.import_cmd import app
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import (
     BatchImportResult,
     ImportResult,
     PerFileResult,
 )
+from tests.import_helpers import sent_options
 
 
 def _make_batch_result(
@@ -70,6 +73,7 @@ class TestImportFilesCommand:
         return mocker.patch(
             "moneybin.services.import_service.ImportService.import_file",
             return_value=ImportResult(
+                outcome="imported",
                 file_path="test.ofx",
                 file_type="ofx",
                 accounts=2,
@@ -104,7 +108,7 @@ class TestImportFilesCommand:
         result = runner.invoke(app, ["files", str(test_file)])
         assert result.exit_code == 0, result.output
         mock_import_file.assert_called_once()
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["refresh"] is True
         assert call_kwargs["force"] is False
         assert call_kwargs["confirm"] is False
@@ -123,7 +127,7 @@ class TestImportFilesCommand:
 
         result = runner.invoke(app, ["files", str(test_file), "--no-refresh"])
         assert result.exit_code == 0, result.output
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["refresh"] is False
 
     def test_import_files_with_institution(
@@ -142,28 +146,13 @@ class TestImportFilesCommand:
         )
         assert result.exit_code == 0, result.output
         mock_import_file.assert_called_once_with(
-            file_path=test_file,
+            test_file,
+            ImportRequest(institution="Wells Fargo"),
+            source_bytes=None,
             refresh=True,
-            institution="Wells Fargo",
-            force=False,
             interactive=False,
-            account=None,
-            new_account=None,
-            format_name=None,
-            overrides=None,
-            sign=None,
-            date_format=None,
-            number_format=None,
-            save_format=True,
-            sheet=None,
-            delimiter=None,
-            encoding=None,
-            no_row_limit=False,
-            no_size_limit=False,
-            auto_accept=False,
-            confirm=False,
             actor_kind="human",
-            account_bindings=None,
+            include_unmaterialized_account_candidates=True,
         )
 
     def test_import_files_force_flag(
@@ -179,10 +168,46 @@ class TestImportFilesCommand:
 
         result = runner.invoke(app, ["files", str(test_file), "--force"])
         assert result.exit_code == 0, result.output
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["force"] is True
 
-    def test_force_already_imported_error(
+    @pytest.mark.parametrize("command", [["files"], ["confirm", "--accept"]])
+    def test_a_repeated_file_exits_zero_and_says_nothing_to_do(
+        self,
+        runner: CliRunner,
+        mock_import_file: MagicMock,
+        mock_get_database: MagicMock,
+        tmp_path: Path,
+        command: list[str],
+    ) -> None:
+        test_file = tmp_path / "test.csv"
+        test_file.write_text("Date,Amount,Memo\n")
+        mock_import_file.return_value = ImportResult(
+            file_path=str(test_file),
+            file_type="tabular",
+            import_id="first123",
+            already_imported=True,
+            outcome="already_imported",
+        )
+        args = [command[0], str(test_file), *command[1:]]
+
+        text = runner.invoke(app, args)
+        assert text.exit_code == 0, text.output
+        assert "Already imported, nothing to do" in text.stdout
+        assert "--force" in text.stdout
+        assert "rows" not in text.stdout
+
+        machine = runner.invoke(app, [*args, "--output", "json"])
+        assert machine.exit_code == 0, machine.output
+        payload = json.loads(machine.stdout)
+        row = payload["data"]
+        if command == ["files"]:
+            assert (row["already_imported_count"], row["imported_count"]) == (1, 0)
+            [row] = row["files"]
+        assert (row["status"], row["import_id"]) == ("already_imported", "first123")
+        assert not any("import revert" in a for a in payload["actions"])
+
+    def test_a_file_error_is_a_classified_envelope(
         self,
         runner: CliRunner,
         mock_import_file: MagicMock,
@@ -195,11 +220,9 @@ class TestImportFilesCommand:
         exception it recognizes on this path — hence a real `error.code` rather
         than the bare exception class name.
         """
-        import json
-
         test_file = tmp_path / "test.ofx"
         test_file.touch()
-        mock_import_file.side_effect = ValueError("already imported")
+        mock_import_file.side_effect = ValueError("bad file")
 
         result = runner.invoke(app, ["files", str(test_file)])
         assert result.exit_code == 1
@@ -209,7 +232,7 @@ class TestImportFilesCommand:
         payload = json.loads(result.stdout)
         assert payload["status"] == "error"
         assert payload["error"]["code"] == "infra_invalid_input"
-        assert payload["error"]["message"] == "already imported"
+        assert payload["error"]["message"] == "bad file"
 
     def test_import_files_not_found(
         self,
@@ -310,10 +333,9 @@ class TestImportFilesCommand:
         assert result.exit_code == 1, result.output
         mock_import_files.assert_called_once_with(
             [str(good), str(missing)],
+            ImportRequest(),
             refresh=True,
-            force=False,
             interactive=False,
-            confirm=False,
             actor_kind="human",
         )
 
@@ -354,10 +376,9 @@ class TestImportFilesCommand:
         assert result.exit_code == 0, result.output
         mock_import_files.assert_called_once_with(
             [str(a), str(b)],
+            ImportRequest(),
             refresh=True,
-            force=False,
             interactive=False,
-            confirm=False,
             actor_kind="human",
         )
 
@@ -416,6 +437,7 @@ class TestImportFilesCommand:
         # always False would satisfy a presence check while telling a scripted
         # caller nothing.
         mock_import_file.return_value = ImportResult(
+            outcome="imported",
             file_path="test.ofx",
             file_type="ofx",
             accounts=2,
@@ -456,6 +478,7 @@ class TestImportFilesCommand:
         it is now INFO, and this line is the user-facing replacement.
         """
         mock_import_file.return_value = ImportResult(
+            outcome="imported",
             file_path="test.ofx",
             file_type="ofx",
             accounts=2,
@@ -480,6 +503,7 @@ class TestImportFilesCommand:
     ) -> None:
         """No attention line when the sign convention was never ambiguous."""
         mock_import_file.return_value = ImportResult(
+            outcome="imported",
             file_path="test.ofx",
             file_type="ofx",
             accounts=2,
@@ -864,7 +888,7 @@ class TestImportFilesCommand:
         # need the same nonzero partial-outcome signal as JSON callers while
         # retaining both rows' facts in the receipt.
         assert result.exit_code == 1, result.output
-        assert "Import partially completed" in result.stdout
+        assert "! Import partially completed" in result.stdout
         rendered = " ".join(result.stdout.split())
         assert "Operation not permitted" in rendered
         assert "Grant Full Disk Access" in rendered
@@ -1100,7 +1124,9 @@ class TestImportFilesCommand:
         result = runner.invoke(app, ["files", str(test_file)])
 
         assert result.exit_code == 1, result.output
-        assert "Import incomplete" in result.stdout
+        assert "× Import incomplete" in result.stdout
+        # Aligned with the success receipt, whose longest label this one lacks.
+        assert "Files:        0 of 1 imported" in result.stdout
         assert "Recovery" in result.stdout
 
     def test_clean_batch_stays_low_sensitivity(
@@ -1342,6 +1368,9 @@ class TestConfirmationEnvelopeData:
         assert asdict(data) == {
             "status": "confirmation_required",
             **confirmation_payload_dict(outcome),
+            "outcome": "needs_decision",
+            "row_count": 0,
+            "row_kind": "transactions",
         }
 
 

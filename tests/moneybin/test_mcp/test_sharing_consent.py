@@ -21,10 +21,9 @@ from moneybin.errors import UserError
 from moneybin.mcp import sharing_consent
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.sharing_consent import VerifiedCaller
-from moneybin.mcp.tools.privacy import privacy_coarse, privacy_consent_set_coarse
+from moneybin.mcp.tools.privacy import privacy, privacy_consent_set
 from moneybin.mcp.tools.reports import reports
 from moneybin.mcp.tools.sql import sql_query, sql_schema
-from moneybin.metrics.registry import MCP_SHARING_CONSENT_TOTAL
 from moneybin.privacy.consent import ConsentMode
 from moneybin.privacy.disclosure import (
     host_for_recipient_name,
@@ -208,7 +207,7 @@ def test_an_unverified_caller_is_refused_even_when_an_app_has_consent(
     assert "recovery_actions" not in body
 
 
-def test_no_caller_is_verified_before_authenticated_transport_ships(
+def test_self_reported_client_info_does_not_verify_a_caller(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.undo()
@@ -312,6 +311,28 @@ def test_a_low_answer_about_guarded_columns_is_refused(sql: str) -> None:
     assert _code(body) == _REQUIRED
 
 
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "DESCRIBE SELECT * FROM (PIVOT core.fct_transactions ON description USING count(*))",
+        "DESCRIBE (PIVOT core.fct_transactions ON description USING count(*))",
+        "DESCRIBE SELECT description FROM core.fct_transactions",
+    ],
+)
+def test_describing_a_query_returns_no_stored_value(sql: str) -> None:
+    """A pivot names its columns after stored values, so DESCRIBE would list them."""
+    body = _call(sql_query, sql)
+
+    assert _code(body) == error_codes.SQL_INVALID_QUERY
+    assert _CANARY not in repr(body)
+
+
+def test_describing_a_table_needs_no_consent() -> None:
+    body = _call(sql_query, "DESCRIBE core.fct_transactions")
+
+    assert "description" in [row["column_name"] for row in body["data"]]
+
+
 def test_a_query_over_low_columns_runs() -> None:
     body = _call(
         sql_query,
@@ -413,7 +434,7 @@ def test_consent_withdrawn_during_a_write_reports_it_finished() -> None:
 
 def test_a_network_app_cannot_grant_itself_consent() -> None:
     body = _call(
-        privacy_consent_set_coarse,
+        privacy_consent_set,
         categories=[SHARING_CATEGORY],
         state="granted",
         backend="anthropic",
@@ -425,15 +446,14 @@ def test_a_network_app_cannot_grant_itself_consent() -> None:
 
 
 def test_status_stays_readable_so_the_person_can_be_told() -> None:
-    assert _call(privacy_coarse)["status"] == "ok"
+    assert _call(privacy)["status"] == "ok"
 
 
 def test_the_privacy_log_records_each_decision(tmp_path: Path) -> None:
-    before = MCP_SHARING_CONSENT_TOTAL.labels(decision="refused")._value.get()  # pyright: ignore[reportPrivateUsage]
     _call(_read_amounts)
     _grant()
     _call(_read_amounts)
-    _call(privacy_coarse)
+    _call(privacy)
 
     calls = [e for e in _events(tmp_path) if e["action"] == "tool_call"]
 
@@ -445,8 +465,6 @@ def test_the_privacy_log_records_each_decision(tmp_path: Path) -> None:
     assert {c["recipient_key"] for c in calls} == {"remote:claude-ai"}
     assert calls[0]["sharing_grant_id"] is None
     assert calls[1]["sharing_grant_id"]
-    after = MCP_SHARING_CONSENT_TOTAL.labels(decision="refused")._value.get()  # pyright: ignore[reportPrivateUsage]
-    assert after == before + 1
 
 
 def test_an_ungated_call_logs_no_decision(

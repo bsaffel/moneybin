@@ -30,10 +30,9 @@ import logging
 import re
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
-from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import typer
 from pydantic import BaseModel
@@ -43,18 +42,18 @@ from pydantic import BaseModel
 # private path fails at import, not silently, if typer moves it.
 from typer._click.globals import get_current_context
 
-from moneybin.cli.render import render_human_text, render_note
+from moneybin.cli.render import render_human_text
 from moneybin.errors import UserError
-from moneybin.privacy.classified_envelope import classify
+from moneybin.privacy.classification import classify
 from moneybin.privacy.log import build_tool_call_event, write_privacy_event
-from moneybin.privacy.taxonomy import DataClass
+from moneybin.privacy.payloads.exports import ExportReceiptOutput
 from moneybin.protocol.envelope import (
     ResponseEnvelope,
     build_envelope,
     build_error_envelope,
     serialize_payload,
 )
-from moneybin.protocol.row_set import NO_ROW_SET, row_set, row_set_field
+from moneybin.protocol.row_set import row_set_field
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -105,6 +104,9 @@ def emit_human_result(
         if page_text(answer, color=policy.color, wide=wide):
             return
     sys.stdout.write(text)
+    # A redirected stdout is block-buffered, so notes a command writes to stderr
+    # next would otherwise land above the outcome they explain.
+    sys.stdout.flush()
 
 
 # DEPRECATED: direct-human-output — migrate this text path through the shared
@@ -152,33 +154,6 @@ def share_count(value: Decimal | None) -> str | None:
     """
     # `f`, because `normalize()` alone turns `60` into `6E+1`.
     return None if value is None else format(value.normalize(), "f")
-
-
-def echo_applied_rates(
-    applied_rates: Sequence[ResolvedRate], target_currency: str | None
-) -> None:
-    """State the rates behind a converted figure, on stderr.
-
-    Requirement 10 on the surfaces that cannot read `applied_rates` off an
-    envelope. Shared by every terminal path that prints a converted number —
-    the registered reports and the investments portfolio total — because two
-    renderings of one disclosure drift apart, and the one that drifts is the
-    one nobody is looking at.
-
-    Summarized rather than enumerated: a twelve-month rollup in three
-    currencies applies thirty-six rates, and thirty-six lines under a table is
-    a wall nobody reads. The exact rate prints when there is exactly one — the
-    common case, and the only one a single line can state without choosing
-    which rate to favour. The full set rides the JSON envelope.
-
-    stderr per `cli.md` "Exit Codes & stderr": this is a diagnostic about the
-    answer, not the answer, and redirecting to a file or a downstream parser
-    must not append prose to the data stream.
-    """
-    note = applied_rates_note(applied_rates, target_currency)
-    if note is None:
-        return
-    render_note(note)
 
 
 def applied_rates_note(
@@ -306,82 +281,11 @@ json_fields_option: str | None = typer.Option(
 )
 
 
-@dataclass(frozen=True, slots=True)
-class ExportDestinationOutput:
-    """Privacy-classified destination identity safe for CLI JSON output."""
-
-    destination_id: Annotated[str | None, DataClass.RECORD_ID]
-    name: Annotated[str, DataClass.USER_NOTE]
-    kind: Annotated[Literal["local", "sheets"], DataClass.TXN_TYPE]
-    local_path: Annotated[str | None, DataClass.USER_NOTE]
-
-
-@dataclass(frozen=True, slots=True)
-class ExportReceiptOutput:
-    """Typed transport projection of a completed export receipt."""
-
-    subject: Annotated[dict[str, object], DataClass.USER_NOTE]
-    format: Annotated[Literal["csv", "parquet", "xlsx", "sheets"], DataClass.TXN_TYPE]
-    redaction_mode: Annotated[Literal["redacted", "unredacted"], DataClass.TXN_TYPE]
-    destination: ExportDestinationOutput
-    artifact_path: Annotated[str | None, DataClass.USER_NOTE]
-    compressed_artifact_path: Annotated[str | None, DataClass.USER_NOTE]
-    sheets_identity: Annotated[str | None, DataClass.RECORD_ID]
-    row_counts: Annotated[dict[str, int], DataClass.AGGREGATE]
-    output_classes: Annotated[dict[str, dict[str, str]], DataClass.AGGREGATE]
-    checksums: Annotated[dict[str, str], DataClass.RECORD_ID]
-    export_id: Annotated[str, DataClass.RECORD_ID]
-
-
-@row_set(NO_ROW_SET)
-@dataclass(frozen=True, slots=True)
-class ExportDestinationStatusOutput:
-    """One saved export destination without a Sheets source identity.
-
-    ``reasons`` explains why this one destination is not ready; it is an
-    attribute of the destination, not a collection the payload returns.
-    """
-
-    destination_id: Annotated[str | None, DataClass.RECORD_ID]
-    name: Annotated[str, DataClass.USER_NOTE]
-    kind: Annotated[Literal["local", "sheets"], DataClass.TXN_TYPE]
-    local_path: Annotated[str | None, DataClass.USER_NOTE]
-    ready: Annotated[bool, DataClass.TXN_TYPE]
-    write_capable: Annotated[bool, DataClass.TXN_TYPE]
-    reasons: Annotated[list[str], DataClass.TXN_TYPE]
-
-
-@row_set("destinations")
-@dataclass(frozen=True, slots=True)
-class ExportDestinationsOutput:
-    """Typed wrapper retaining destination privacy metadata in JSON mode."""
-
-    destinations: list[ExportDestinationStatusOutput]
-
-
-@dataclass(frozen=True, slots=True)
-class ExportDestinationStateOutput:
-    """Observed target state after one destination mutation."""
-
-    destination_id: Annotated[str | None, DataClass.RECORD_ID]
-    kind: Annotated[Literal["local", "sheets"], DataClass.TXN_TYPE]
-    name: Annotated[str, DataClass.USER_NOTE]
-    state: Annotated[Literal["present", "absent"], DataClass.TXN_TYPE]
-
-
-@dataclass(frozen=True, slots=True)
-class ExportDestinationSetOutput:
-    """Audited receipt for one destination target-state assertion."""
-
-    destination: ExportDestinationStateOutput
-    operation_id: Annotated[str, DataClass.RECORD_ID]
-
-
 def derive_cli_actor() -> str | None:
     """The running command's audit actor, read off its click command path.
 
-    ``moneybin transactions matches pending`` becomes
-    ``transactions_matches_pending``; hyphens in a command name normalize to
+    ``moneybin transactions matches run`` becomes
+    ``transactions_matches_run``; hyphens in a command name normalize to
     underscores so ``mcp list-tools`` audits as ``mcp_list_tools`` — the
     spelling the hand-written actors and the report framework's
     ``f"reports_{spec.name}"`` both already use.
@@ -419,22 +323,25 @@ def render_or_json(
 ) -> None:
     """Render a response envelope as text or JSON.
 
-    TEXT path: delegates to ``render_fn`` (caller owns text formatting). No
-    privacy.log event.
+    Both formats write a ``privacy.log.jsonl`` event with
+    ``actor="cli.<actor>"`` and ``action="tool_call"``: an AI host reads a
+    command's text as easily as its JSON. A command that renders its own text
+    calls this first, unguarded, then returns when ``output`` is JSON.
+    ``actor`` is ``cli_actor`` when given and the derived command path
+    otherwise, so a command cannot lose its audit row by forgetting a keyword.
+    A call with no click context writes nothing rather than falling back to
+    ``"unknown"`` the way the error path does: that path only ever runs under a
+    CLI invocation, while this one is also called directly by unit tests and
+    library code, where a row would name an invocation that never happened. The
+    context is a ``ContextVar``, so render on the thread handling the command —
+    a render dispatched to a worker thread inherits no context and would audit
+    nothing.
+
+    TEXT path: delegates to ``render_fn`` (caller owns text formatting).
 
     JSON path:
     - Serialises the payload unredacted: local CLI output is the user's own
       data on their own machine. The envelope's sensitivity is still stamped.
-    - Writes a ``privacy.log.jsonl`` event with ``actor="cli.<actor>"`` and
-      ``action="tool_call"``. ``actor`` is ``cli_actor`` when given and the
-      derived command path otherwise, so a command cannot lose its audit row
-      by forgetting a keyword. A call with no click context writes nothing
-      rather than falling back to ``"unknown"`` the way the error path does:
-      that path only ever runs under a CLI invocation, while this one is also
-      called directly by unit tests and library code, where a row would name
-      an invocation that never happened. The context is a ``ContextVar``, so
-      render on the thread handling the command — a render dispatched to a
-      worker thread inherits no context and would audit nothing.
     - ``json_fields`` field-filter (``--json-fields`` flag) runs on a bare
       ``list`` payload or on the single list-valued field of a typed payload.
       See ``_project_fields`` for why exactly one is the condition.
@@ -450,11 +357,6 @@ def render_or_json(
     SQL lineage rather than the payload type; for typed payloads leave it
     ``None`` and the classes are derived from the payload's annotations.
     """
-    if output == OutputFormat.TEXT:
-        if render_fn is not None:
-            render_fn(envelope)
-        return
-
     # Capture the payload's declared classes BEFORE the json_fields filter
     # mutates envelope.data into a bare list[dict] — otherwise the privacy
     # log records classes_returned=[] for filtered responses, losing the
@@ -486,7 +388,7 @@ def render_or_json(
         )
         envelope = dataclasses.replace(envelope, summary=updated_summary)  # pyright: ignore[reportUnknownArgumentType]
 
-    if json_fields:
+    if json_fields and output == OutputFormat.JSON:
         fields = {f.strip() for f in json_fields.split(",") if f.strip()}
         projected = _project_fields(envelope.data, fields)  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType]
         if projected is not None:
@@ -513,6 +415,11 @@ def render_or_json(
                 row_count=envelope.summary.returned_count,
             )
         )
+
+    if output == OutputFormat.TEXT:
+        if render_fn is not None:
+            render_fn(envelope)
+        return
 
     typer.echo(envelope.to_json())
 
@@ -582,38 +489,7 @@ def render_export_receipt(
     cli_actor: str,
 ) -> None:
     """Render one export receipt through the standard typed envelope path."""
-    payload = ExportReceiptOutput(
-        subject=dict(receipt.subject),
-        format=receipt.format,
-        redaction_mode=receipt.redaction_mode,
-        destination=ExportDestinationOutput(
-            destination_id=receipt.destination.destination_id,
-            name=receipt.destination.name,
-            kind=receipt.destination.kind,
-            local_path=(
-                str(receipt.destination.local_path.resolve())
-                if receipt.destination.local_path is not None
-                else None
-            ),
-        ),
-        artifact_path=(
-            str(receipt.artifact_path.resolve())
-            if receipt.artifact_path is not None
-            else None
-        ),
-        compressed_artifact_path=(
-            str(receipt.compressed_artifact_path.resolve())
-            if receipt.compressed_artifact_path is not None
-            else None
-        ),
-        sheets_identity=receipt.sheets_identity,
-        row_counts=dict(receipt.row_counts),
-        output_classes={
-            table: dict(classes) for table, classes in receipt.output_classes.items()
-        },
-        checksums=dict(receipt.checksums),
-        export_id=receipt.export_id,
-    )
+    payload = ExportReceiptOutput.from_receipt(receipt)
 
     def _render_text(_: ResponseEnvelope[Any]) -> None:
         from moneybin.cli.utils import get_terminal_policy

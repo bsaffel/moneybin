@@ -100,7 +100,7 @@ class TestSyntheticWriter:
         counts = writer.write(result)
         assert counts["ofx_accounts"] == 1
         row = db.execute(
-            "SELECT account_id, institution_org FROM raw.ofx_accounts"
+            "SELECT source_account_key, institution_org FROM raw.ofx_accounts"
         ).fetchone()
         assert row is not None
         assert row[0] == "SYN00420001"
@@ -200,7 +200,7 @@ class TestSyntheticWriter:
         counts = writer.write(result)
         assert counts["tabular_accounts"] == 1
         row = db.execute(
-            "SELECT account_id, institution_name FROM raw.tabular_accounts"
+            "SELECT source_account_key, institution_name FROM raw.tabular_accounts"
         ).fetchone()
         assert row is not None
         assert row[0] == "SYN00420002"
@@ -281,11 +281,11 @@ class TestSyntheticWriter:
         SyntheticWriter(db).write(result)
 
         ofx = db.execute(
-            "SELECT currency_code FROM raw.ofx_balances WHERE account_id = ?",
+            "SELECT currency_code FROM raw.ofx_balances WHERE source_account_key = ?",
             ["SYN00420005"],
         ).fetchone()
         tabular = db.execute(
-            "SELECT currency FROM raw.tabular_accounts WHERE account_id = ?",
+            "SELECT currency FROM raw.tabular_accounts WHERE source_account_key = ?",
             ["SYN00420006"],
         ).fetchone()
         assert ofx is not None
@@ -330,6 +330,48 @@ class TestSyntheticWriter:
         ).fetchall()
         assert float(rows[0][0]) == pytest.approx(-50.00)  # type: ignore[reportUnknownArgumentType]  # 0 + (-50)
         assert float(rows[1][0]) == pytest.approx(-80.00)  # type: ignore[reportUnknownArgumentType]  # -50 + (-30)
+
+    def test_csv_rows_are_numbered_newest_first(self, db: Database) -> None:
+        """`core.fct_balances_daily` finds a day's close from file order."""
+        from moneybin.synthetic.writer import SyntheticWriter
+
+        acct = GeneratedAccount(
+            name="Card",
+            account_id="SYN00420002",
+            account_type="credit_card",
+            source_type="csv",
+            institution="Test",
+            opening_balance=Decimal("0"),
+        )
+        # The refund makes the closing balance the day's highest, so picking the
+        # lowest balance (the fallback without row numbers) is visibly wrong.
+        days_and_amounts = [
+            (date(2023, 12, 31), "-10.00"),
+            (date(2024, 1, 5), "-50.00"),
+            (date(2024, 1, 5), "20.00"),
+        ]
+        txns = [
+            GeneratedTransaction(
+                date=day,
+                amount=Decimal(amount),
+                description="A",
+                account_name="Card",
+                category="food",
+                transaction_id=f"SYN{i:010d}",
+            )
+            for i, (day, amount) in enumerate(days_and_amounts, start=1)
+        ]
+        SyntheticWriter(db).write(_make_result(accounts=[acct], transactions=txns))
+
+        rows = db.execute(
+            "SELECT transaction_date, row_number, balance "
+            "FROM raw.tabular_transactions ORDER BY transaction_date, row_number"
+        ).fetchall()
+        assert rows == [
+            (date(2023, 12, 31), 1, Decimal("-10.00")),
+            (date(2024, 1, 5), 1, Decimal("-40.00")),
+            (date(2024, 1, 5), 2, Decimal("-60.00")),
+        ]
 
     def test_write_ground_truth(self, db: Database) -> None:
         from moneybin.synthetic.writer import SyntheticWriter
@@ -464,3 +506,98 @@ def test_synthetic_writer_preserves_utc_instants(
     finally:
         monkeypatch.undo()
         time.tzset()
+
+
+class TestSeededImportHistory:
+    """`import history` accounts for every row the generator wrote."""
+
+    def _result(self) -> GenerationResult:
+        accounts = [
+            GeneratedAccount(
+                name=name,
+                account_id=account_id,
+                account_type="checking",
+                source_type=source_type,
+                institution=institution,
+                opening_balance=Decimal("1000.00"),
+            )
+            for name, account_id, source_type, institution in (
+                # One feed's name starts with the other's, the longer one first.
+                ("Bank A Card", "SYN00420001", "ofx", "Bank A Credit"),
+                ("Bank A Checking", "SYN00420002", "ofx", "Bank A"),
+                ("CSV Card", "SYN00420003", "csv", "Bank C"),
+                ("CSV Savings", "SYN00420004", "csv", "Bank D"),
+            )
+        ]
+        return _make_result(
+            accounts=accounts,
+            transactions=[
+                _txn_for(a.name, f"SYN000000000{i}") for i, a in enumerate(accounts)
+            ],
+        )
+
+    def test_one_complete_batch_per_source(self, db: Database) -> None:
+        from moneybin.repositories.import_log_repo import ImportLogRepo
+        from moneybin.synthetic.writer import SyntheticWriter
+
+        SyntheticWriter(db).write(self._result())
+
+        history = {
+            row["source_origin"]: row for row in ImportLogRepo(db).get_import_history()
+        }
+        assert {
+            origin: (row["source_type"], row["status"], row["rows_imported"])
+            for origin, row in history.items()
+        } == {
+            "Bank A": ("ofx", "complete", 1),
+            "Bank A Credit": ("ofx", "complete", 1),
+            "synthetic_test": ("csv", "complete", 2),
+        }
+        assert db.execute(
+            "SELECT COUNT(*) FROM app.import_log WHERE reverted_at IS NOT NULL"
+        ).fetchone() == (0,)
+        for table in (
+            "ofx_accounts",
+            "ofx_balances",
+            "ofx_transactions",
+            "tabular_accounts",
+            "tabular_transactions",
+        ):
+            assert db.execute(
+                f"""
+                    SELECT COUNT(*) FROM raw.{table} AS r
+                    LEFT JOIN app.import_log AS l
+                      ON l.import_id = r.import_id
+                     AND l.source_origin = r.source_origin
+                    WHERE l.import_id IS NULL
+                    """  # noqa: S608  # test input, not executing SQL
+            ).fetchone() == (0,)
+
+    def test_regenerating_supersedes_the_earlier_batches(self, db: Database) -> None:
+        from moneybin.synthetic.writer import SyntheticWriter
+
+        SyntheticWriter(db).write(self._result())
+        SyntheticWriter(db).write(self._result())
+
+        assert db.execute(
+            "SELECT status, COUNT(*) FROM app.import_log GROUP BY 1 ORDER BY 1"
+        ).fetchall() == [("complete", 3), ("reverted", 3)]
+
+    def test_reset_closes_the_batches_it_empties(self, db: Database) -> None:
+        from moneybin.repositories.import_log_repo import ImportLogRepo
+        from moneybin.synthetic.reset import reset_synthetic_rows
+        from moneybin.synthetic.writer import SyntheticWriter
+
+        real = ImportLogRepo(db).begin_import(
+            source_file="/statements/march.csv",
+            source_type="csv",
+            source_origin="example",
+            account_names=[],
+        )
+        SyntheticWriter(db).write(self._result())
+
+        reset_synthetic_rows(db)
+
+        assert db.execute(
+            "SELECT import_id FROM app.import_log WHERE status <> 'reverted'"
+        ).fetchall() == [(real,)]

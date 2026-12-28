@@ -89,17 +89,41 @@ class _LogEntry:
         return d
 
 
-def _parse_log_lines(lines: list[str]) -> list[_LogEntry]:
-    """Parse raw log lines into structured entries.
+def _parse_json_line(line: str) -> _LogEntry | None:
+    """Read one JSONFormatter record, or None when the line is not one."""
+    if not line.startswith("{"):
+        return None
+    try:
+        record = json.loads(line)
+        # JSON records are stamped in UTC, human ones in local time; the time
+        # filters compare against local.
+        stamp = datetime.fromisoformat(record["timestamp"]).astimezone()
+        entry = _LogEntry(
+            f"{stamp:%Y-%m-%d %H:%M:%S},{stamp.microsecond // 1000:03d}",
+            record["logger"],
+            record["level"],
+            record["message"],
+        )
+    except (ValueError, KeyError, TypeError):
+        return None
+    if exception := record.get("exception"):
+        entry.extra_lines = str(exception).splitlines()
+    return entry
 
-    Lines that don't match the log format (e.g. traceback continuations)
-    are attached to the preceding entry.
+
+def _parse_log_lines(lines: list[str]) -> list[_LogEntry]:
+    """Parse raw human- or JSON-format log lines into structured entries.
+
+    Lines that match neither format (e.g. traceback continuations) are
+    attached to the preceding entry.
     """
     entries: list[_LogEntry] = []
     for line in lines:
         m = _LOG_LINE_RE.match(line)
         if m:
             entries.append(_LogEntry(m.group(1), m.group(2), m.group(3), m.group(4)))
+        elif entry := _parse_json_line(line):
+            entries.append(entry)
         elif entries:
             entries[-1].extra_lines.append(line)
     return entries
@@ -220,18 +244,18 @@ def _render_prune_outcome(outcome: _PruneOutcome, *, dry_run: bool) -> None:
         lines = [action]
         if outcome.regular_file_count:
             verb = "Selected" if dry_run else "Removed"
-            lines.append(f"{verb} regular files: {outcome.regular_file_count}")
+            lines.append(f"{verb} regular files: {outcome.regular_file_count:,}")
             lines.append(
                 f"Removed file sizes: {outcome.regular_file_bytes} bytes "
                 "(logical sizes; not reclaimed disk space)"
             )
         if outcome.symlink_count:
             verb = "Selected" if dry_run else "Removed"
-            lines.append(f"{verb} symlinks: {outcome.symlink_count}")
+            lines.append(f"{verb} symlinks: {outcome.symlink_count:,}")
         for path, _ in outcome.removed:
             lines.append(f"  {path.name}")
         if outcome.failures:
-            lines.append(f"Failed: {len(outcome.failures)} file(s)")
+            lines.append(f"Failed: {len(outcome.failures):,} file(s)")
             lines.extend(
                 f"  {path.name}: {reason}" for path, reason in outcome.failures
             )

@@ -56,20 +56,20 @@ def _scope_ctes() -> str:
             SELECT al.account_id,
                    p.is_trade, p.trade_date
             FROM (
-                SELECT t.account_id, t.source_origin,
+                SELECT t.source_account_key, t.source_origin,
                        t.transaction_date AS trade_date, TRUE AS is_trade
                 FROM {PLAID_INVESTMENT_TRANSACTIONS.full_name} AS t
                 JOIN current_receipts AS r
                     USING (investment_transaction_id, source_origin, observation_version)
                 UNION ALL
-                SELECT h.account_id, h.source_origin,
+                SELECT h.source_account_key, h.source_origin,
                        NULL::DATE AS trade_date, FALSE AS is_trade
                 FROM {PLAID_INVESTMENT_HOLDINGS.full_name} AS h
             ) AS p
             JOIN {ACCOUNT_LINKS.full_name} AS al
               ON al.status = 'accepted' AND al.ref_kind = 'source_native'
               AND al.source_type = 'plaid' AND al.source_origin = p.source_origin
-              AND al.ref_value = p.account_id
+              AND al.ref_value = p.source_account_key
         )
     """  # noqa: S608  # TableRef constants
 
@@ -82,15 +82,6 @@ def investment_source_overlap(db: Database) -> list[str]:
     choice is ``stale_source_choice_accounts``'s question. Reads
     ``app.account_settings`` directly because it runs before any transform.
     """
-    unchosen = ""
-    if has_column(db, ACCOUNT_SETTINGS, "investment_source_type"):
-        unchosen = f"""
-        AND NOT EXISTS (
-            SELECT 1 FROM {ACCOUNT_SETTINGS.full_name} AS s
-            WHERE s.account_id = p.account_id
-              AND s.investment_source_type IS NOT NULL
-        )
-        """  # noqa: S608  # TableRef constant
     rows = db.execute(
         f"""
         WITH {_scope_ctes()}
@@ -99,7 +90,12 @@ def investment_source_overlap(db: Database) -> list[str]:
         WHERE EXISTS (
             SELECT 1 FROM manual_identity AS m
             WHERE COALESCE(m.account_id, m.frozen_account_id) = p.account_id
-        ) {unchosen}
+        )
+        AND NOT EXISTS (
+            SELECT 1 FROM {ACCOUNT_SETTINGS.full_name} AS s
+            WHERE s.account_id = p.account_id
+              AND s.investment_source_type IS NOT NULL
+        )
         ORDER BY p.account_id
         """,  # noqa: S608  # TableRef constants
     ).fetchall()
@@ -112,12 +108,10 @@ def stale_source_choice_accounts(db: Database) -> list[str]:
     The choice (or its clearing) commits before the ledger restates, so a failed
     restate leaves the settings ahead of the tables. Three signals: the dim row
     lags the settings, a ledger row predates the change, or a row of another
-    source remains. Empty before the models are built or on an unmigrated catalog.
+    source remains. Empty before the models are built.
     """
     if not (
-        has_column(db, ACCOUNT_SETTINGS, "investment_source_type")
-        and has_column(db, ACCOUNT_SETTINGS, "investment_source_type_changed_at")
-        and has_column(db, DIM_ACCOUNTS, "investment_source_type")
+        has_column(db, DIM_ACCOUNTS, "investment_source_type")
         and has_column(db, DIM_ACCOUNTS, "investment_source_type_changed_at")
         and has_column(db, FCT_INVESTMENT_TRANSACTIONS, "source_type")
         and has_column(db, FCT_INVESTMENT_TRANSACTIONS, "updated_at")
@@ -203,35 +197,6 @@ def investment_source_evidence(
         account_id: sorted(found, key=lambda e: e.source_type)
         for account_id, found in evidence.items()
     }
-
-
-def investment_source_choice_counts(db: Database) -> dict[str, int]:
-    """Accounts per chosen source type; every accepted type is a key, zeros included."""
-    counts: dict[str, int] = {}
-    if has_column(db, ACCOUNT_SETTINGS, "investment_source_type"):
-        rows = db.execute(
-            f"""
-            SELECT investment_source_type, COUNT(*)
-            FROM {ACCOUNT_SETTINGS.full_name}
-            WHERE investment_source_type IS NOT NULL
-            GROUP BY 1
-            """  # noqa: S608  # TableRef constant
-        ).fetchall()
-        counts = {str(source): int(n) for source, n in rows}
-    return {source: counts.get(source, 0) for source in sorted(INVESTMENT_SOURCE_TYPES)}
-
-
-def unreconciled_investment_accounts(db: Database) -> int:
-    """Accounts whose ledger rows are marked ``reconciliation_status = 'unreconciled'``."""
-    row = db.execute(
-        f"""
-        SELECT COUNT(DISTINCT account_id)
-        FROM {FCT_INVESTMENT_TRANSACTIONS.full_name}
-        WHERE reconciliation_status = ?
-        """,  # noqa: S608  # TableRef constant
-        ["unreconciled"],
-    ).fetchone()
-    return int(row[0]) if row else 0
 
 
 def history_phrase(source_type: str) -> str:

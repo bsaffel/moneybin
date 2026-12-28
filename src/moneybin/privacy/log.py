@@ -1,7 +1,8 @@
 """Profile-scoped privacy event log (JSONL with daily rotation).
 
-Every classified MCP tool call and CLI ``--output json`` invocation
-writes one JSON-per-line event here. Schema is deliberately fixed and
+Every classified MCP tool call, every CLI read in either output format, and
+every other CLI ``--output json`` invocation writes one JSON-per-line event
+here. Schema is deliberately fixed and
 minimal — the audit trail must remain machine-grepable across years of
 appends and the rotation cycle must not depend on a logging library
 (stdlib only, profile-local, fail-soft).
@@ -29,7 +30,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast, get_args
 
 logger = logging.getLogger(__name__)
 
@@ -46,21 +47,86 @@ _EVENT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 # rotated log into a Python list.
 MAX_LOG_ROWS = 1000
 
+type RemoteAuditAction = Literal[
+    "remote.denied",
+    "remote.revoked",
+    "remote.approved",
+    "remote.locked",
+    "remote.unlocked",
+]
+type RemoteAuditReason = Literal[
+    "authority",
+    "policy",
+    "disclosure",
+    "rate",
+    "concurrency",
+    "capacity",
+    "owner",
+    "lifecycle",
+    "storage",
+    "cancelled",
+    "unknown",
+]
+type RemoteAuditOperation = Literal[
+    "reports.read",
+    "accounts.read",
+    "investments.read",
+    "transactions.read",
+    "taxonomy.read",
+    "sql_query.read",
+    "sql_schema.read",
+    "schema.read",
+    "taxonomy.category.present",
+    "taxonomy.category.inactive",
+    "taxonomy.category.absent",
+    "unknown",
+]
+
+
+def build_remote_access_event(
+    *,
+    action: RemoteAuditAction,
+    reason: RemoteAuditReason,
+    operation: RemoteAuditOperation = "unknown",
+) -> dict[str, Any]:
+    """Record fixed security outcomes without identities, arguments or errors."""
+    if any(
+        value not in get_args(contract.__value__)
+        for value, contract in (
+            (action, RemoteAuditAction),
+            (reason, RemoteAuditReason),
+            (operation, RemoteAuditOperation),
+        )
+    ):
+        raise ValueError("Unsupported remote audit field.")
+    return {
+        "ts": datetime.now(UTC).isoformat(),
+        "actor": "remote_mcp",
+        "action": action,
+        "reason": reason,
+        "operation": operation,
+    }
+
 
 def _resolve_privacy_log_dir() -> Path:
     """Return the directory the privacy log lives in.
+
+    Reads the active or saved profile without resolving it. Every failed command
+    writes here, and resolving can start the first-run questions after the error.
 
     Indirected via this helper so tests can monkey-patch the location
     without touching the real profile dir.
     """
     from moneybin.config import get_base_dir, get_current_profile
+    from moneybin.utils.user_config import get_default_profile
 
     base = get_base_dir()
     try:
-        profile = get_current_profile()
+        profile = get_current_profile(auto_resolve=False)
     except RuntimeError:
-        # No profile resolved — fall back to base dir. Single-user
-        # bootstrap path before a profile is set.
+        profile = get_default_profile()
+    if profile is None:
+        # No profile exists yet; the base dir is the only place to record it.
         return base
     profile_dir = base / "profiles" / profile
     # Recovery surfaces can intentionally select a deleted profile without

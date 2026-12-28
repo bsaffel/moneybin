@@ -1397,21 +1397,6 @@ def test_provider_rate_ranking_accepts_null_and_aware_timestamps(reverse: bool) 
     assert row.valuation_source_type == "a-provider"
 
 
-@pytest.mark.parametrize("value", [datetime(2025, 7, 1, 1, 30), "2025-07-01T01:30:00"])
-def test_warehouse_timestamp_parser_refuses_naive_values(value: object) -> None:
-    module = importlib.import_module("moneybin.currency_lots.sqlmesh_loader")
-    with pytest.raises(ValueError, match="offset"):
-        module._opt_timestamp(value)  # pyright: ignore[reportPrivateUsage]  # strict warehouse boundary
-
-
-def test_warehouse_timestamp_parser_normalizes_offsets_and_null() -> None:
-    module = importlib.import_module("moneybin.currency_lots.sqlmesh_loader")
-    parsed = module._opt_timestamp("2025-07-01T01:30:00.123456-04:00")  # pyright: ignore[reportPrivateUsage]
-    assert parsed == datetime(2025, 7, 1, 5, 30, 0, 123456, tzinfo=UTC)
-    assert parsed.tzinfo is UTC
-    assert module._opt_timestamp(None) is None  # pyright: ignore[reportPrivateUsage]
-
-
 @pytest.mark.parametrize(
     "provenance", ["supported", "scoped", "wrong_side", "missing", "ambiguous"]
 )
@@ -1583,7 +1568,7 @@ def test_simplefin_classification_advances_explicit_currency_transfer_freshness(
             [stamp],
         )
         assert loaded_stamp() == stamp
-    db.execute("""UPDATE app.account_settings SET display_name = 'Renamed',
+    db.execute("""UPDATE app.account_settings SET official_name = 'Renamed',
         updated_at = TIMESTAMPTZ '2026-04-01 09:00:00+00' WHERE account_id = 'acct-a'
     """)
     assert loaded_stamp() == datetime(2026, 3, 21, 9, tzinfo=UTC)

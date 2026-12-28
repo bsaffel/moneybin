@@ -24,11 +24,9 @@ from moneybin.database import get_database
 from moneybin.errors import UserError
 from moneybin.privacy.payloads.transactions import (
     NoteDeletePayload,
-    NotePayload,
     NotesListPayload,
 )
 from moneybin.protocol.envelope import build_envelope
-from moneybin.services.transaction_service import Note
 from moneybin.temporal import parse_utc
 
 logger = logging.getLogger(__name__)
@@ -37,16 +35,6 @@ app = typer.Typer(
     help="Notes attached to transactions (multi-note threads)",
     no_args_is_help=True,
 )
-
-
-def _note_payload(n: Note) -> NotePayload:
-    return NotePayload(
-        note_id=n.note_id,
-        transaction_id=n.transaction_id,
-        text=n.text,
-        author=n.author,
-        created_at=n.created_at,
-    )
 
 
 @app.command("add")
@@ -71,7 +59,7 @@ def transactions_notes_add(
 
     if output == OutputFormat.JSON:
         render_or_json(
-            build_envelope(data=_note_payload(note), sensitivity="low"),
+            build_envelope(data=note, sensitivity="low"),
             output,
             cli_actor="transactions_notes_add",
         )
@@ -106,14 +94,12 @@ def transactions_notes_list(
 
             reporting_timezone = ProfileSettingsRepo(db).get_reporting_timezone()
 
+    render_or_json(
+        build_envelope(data=NotesListPayload(notes=notes)),
+        output,
+        cli_actor="transactions_notes_list",
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(
-                data=NotesListPayload(notes=[_note_payload(n) for n in notes])
-            ),
-            output,
-            cli_actor="transactions_notes_list",
-        )
         return
 
     policy = get_terminal_policy(no_pager=no_pager)
@@ -171,7 +157,7 @@ def transactions_notes_edit(
 
     if output == OutputFormat.JSON:
         render_or_json(
-            build_envelope(data=_note_payload(note), sensitivity="low"),
+            build_envelope(data=note, sensitivity="low"),
             output,
             cli_actor="transactions_notes_edit",
         )

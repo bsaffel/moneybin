@@ -199,7 +199,7 @@ def generate_profile_config(profile_dir: Path, profile_name: str) -> Path:
     profile_dir.mkdir(parents=True, exist_ok=True)
     config_path = profile_dir / "config.yaml"
 
-    config_data = {
+    config_data: dict[str, object] = {
         "database": {
             "encryption_key_mode": "auto",
         },
@@ -210,9 +210,11 @@ def generate_profile_config(profile_dir: Path, profile_name: str) -> Path:
     }
 
     header = f"# Profile: {profile_name}\n# Created: {date.today()}\n\n"
-    with open(config_path, "w") as f:
-        f.write(header)
-        yaml.safe_dump(config_data, f, default_flow_style=False, sort_keys=False)
+    from moneybin.services.profile_config import profile_config_transaction
+
+    with profile_config_transaction(profile_dir) as transaction:
+        if not config_path.exists():
+            transaction.replace(config_data, header=header)
 
     return config_path
 
@@ -321,12 +323,12 @@ def ensure_default_profile() -> str:
 
     svc = ProfileService()
     try:
-        from moneybin.cli.utils import get_terminal_policy
+        from moneybin.cli.utils import get_terminal_policy, prompt_home_currency
         from moneybin.services.profile_settings_service import (
             suggest_reporting_timezone,
         )
 
-        zone = None
+        zone = currency = None
         if not svc.has_database(profile_name):
             zone = (
                 typer.prompt(
@@ -335,7 +337,10 @@ def ensure_default_profile() -> str:
                 if get_terminal_policy().interactive
                 else "UTC"
             )
-        profile_dir = svc.create(profile_name, reporting_timezone=zone)
+            currency = prompt_home_currency()
+        profile_dir = svc.create(
+            profile_name, reporting_timezone=zone, home_currency=currency
+        )
     except ProfileExistsError:
         from moneybin.config import get_base_dir
 
@@ -358,25 +363,15 @@ def ensure_default_profile() -> str:
     typer.echo(f"\n🎉 Your default profile '{profile_name}' has been created!")
     typer.echo(f"    Data will be stored in: {profile_dir}")
     typer.echo(f"    Reporting timezone: {svc.reporting_timezone(profile_name)}")
+    typer.echo(
+        "    Home currency: "
+        + (
+            svc.home_currency(profile_name)
+            or "not set (moneybin profile set home_currency <CODE>)"
+        )
+    )
 
     # ProfileService.create() already initializes the encrypted database,
     # so no separate init step is needed here.
 
     return profile_name
-
-
-def reset_user_config() -> None:
-    """Reset user configuration by deleting the config file.
-
-    This will prompt user for profile setup on next run.
-    """
-    config_path = get_user_config_path()
-
-    import typer
-
-    if config_path.exists():
-        config_path.unlink()
-        logger.info(f"Deleted user config: {config_path}")
-        typer.echo(f"✅ Reset user configuration: {config_path}")
-    else:
-        typer.echo("ℹ️  No user configuration to reset.")

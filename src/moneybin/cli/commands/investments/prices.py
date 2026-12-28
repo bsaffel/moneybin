@@ -21,6 +21,7 @@ violation, not a capability gap.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
@@ -44,11 +45,9 @@ from moneybin.cli.utils import (
 )
 from moneybin.database import get_database
 from moneybin.privacy.payloads.investments import (
-    InvestmentFailedSourceEntry,
     InvestmentPriceMarkPayload,
     InvestmentPricePullPayload,
     InvestmentPricesPayload,
-    InvestmentUnpricedEntry,
 )
 from moneybin.protocol.envelope import build_envelope
 
@@ -102,7 +101,10 @@ def _report_refresh_failure(
 
 
 def _emit_receipt(
-    title: str, pairs: list[tuple[str, str]], *, disclosures: list[str] | None = None
+    title: str,
+    pairs: Sequence[tuple[str, str | int]],
+    *,
+    disclosures: list[str] | None = None,
 ) -> None:
     """Render a compact, unpaged mutation receipt."""
     policy = get_terminal_policy()
@@ -198,14 +200,8 @@ def investments_prices_pull(
         observations=result.observations,
         securities_priced=result.securities_priced,
         queued_for_review=result.queued_for_review,
-        unpriced=[
-            InvestmentUnpricedEntry(security_id=u.security_id, reason=u.reason)
-            for u in result.unpriced
-        ],
-        failed_sources=[
-            InvestmentFailedSourceEntry(source_type=f.source_type, message=f.message)
-            for f in result.failed_sources
-        ],
+        unpriced=list(result.unpriced),
+        failed_sources=list(result.failed_sources),
         refreshed=bool(refreshed and refreshed.applied),
         refresh_error=refreshed.error if refreshed else None,
         **refresh_steps_fields(steps),
@@ -234,7 +230,7 @@ def investments_prices_pull(
                 disclosures.append(f"Retry with 'moneybin refresh --step {step}'.")
     if result.queued_for_review:
         disclosures.append(
-            "Next: review feed keys with moneybin investments securities links pending."
+            "Next: review feed keys with moneybin review list --type security-links"
         )
     if result.rows_written and refreshed is None and not quiet:
         disclosures.append("Prices will value holdings after moneybin refresh.")
@@ -249,9 +245,9 @@ def investments_prices_pull(
                     "Outcome",
                     "partial" if result.failed_sources or incomplete else "complete",
                 ),
-                ("New price rows", str(result.rows_written)),
-                ("Securities priced", str(result.securities_priced)),
-                ("Feed keys awaiting review", str(result.queued_for_review)),
+                ("New price rows", result.rows_written),
+                ("Securities priced", result.securities_priced),
+                ("Feed keys awaiting review", result.queued_for_review),
             ],
             title="Price refresh",
         )
@@ -279,9 +275,9 @@ def investments_prices_pull(
                     "Outcome",
                     "partial" if result.failed_sources or incomplete else "complete",
                 ),
-                ("New price rows", str(result.rows_written)),
-                ("Securities priced", str(result.securities_priced)),
-                ("Feed keys awaiting review", str(result.queued_for_review)),
+                ("New price rows", result.rows_written),
+                ("Securities priced", result.securities_priced),
+                ("Feed keys awaiting review", result.queued_for_review),
             ],
             disclosures=disclosures,
         )
@@ -328,7 +324,7 @@ def investments_prices_set(
     The mark values holdings as soon as it is saved: the price models rebuild
     in the same command.
     """
-    parsed_date = parse_cli_date(price_date, "DATE")
+    parsed_date = parse_cli_date(price_date, "PRICE_DATE")
     parsed_price = parse_cli_decimal(price, "PRICE")
     with handle_cli_errors(
         cli_actor="investments_prices_set",
@@ -399,7 +395,7 @@ def investments_prices_delete(
     The removal takes effect as soon as it is saved: the price models rebuild
     in the same command.
     """
-    parsed_date = parse_cli_date(price_date, "DATE")
+    parsed_date = parse_cli_date(price_date, "PRICE_DATE")
     with handle_cli_errors(
         cli_actor="investments_prices_delete",
         payload_type=InvestmentPriceMarkPayload,
@@ -480,12 +476,12 @@ def investments_prices_list(
                 source_type=source.value if source is not None else None,
             )
 
+    render_or_json(
+        build_envelope(data=result),
+        output,
+        cli_actor="investments_prices_list",
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(data=InvestmentPricesPayload.from_result(result)),
-            output,
-            cli_actor="investments_prices_list",
-        )
         return
     policy = get_terminal_policy(no_pager=no_pager)
     # A close is a per-unit price, not an amount: it is stored `DECIMAL(28, 10)`

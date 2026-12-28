@@ -17,12 +17,10 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal
-from enum import StrEnum
 from typing import Any, Literal, cast
 
 from pydantic import BaseModel
 
-from moneybin import error_codes
 from moneybin.errors import ErrorDetail, RecoveryAction, UserError
 from moneybin.privacy.payloads.sync_completeness import SyncCompleteness
 from moneybin.protocol.row_set import row_set_rows
@@ -52,20 +50,6 @@ def serialize_payload(value: Any) -> Any:
     if isinstance(value, (tuple, list)):
         return [serialize_payload(item) for item in value]
     return value
-
-
-class DetailLevel(StrEnum):
-    """Detail level for tool responses.
-
-    Controls response verbosity:
-    - ``summary``: aggregates only (always tier-1 safe)
-    - ``standard``: default view
-    - ``full``: every available field
-    """
-
-    SUMMARY = "summary"
-    STANDARD = "standard"
-    FULL = "full"
 
 
 def resolve_display_currency(codes: Iterable[str | None]) -> str | None:
@@ -257,6 +241,8 @@ class ResponseEnvelope[T]:
     # NOT part of the wire contract — `to_dict()` omits it, and `to_dict()` is
     # what `_wire_result_adapter` sends, so it never reaches the MCP wire.
     classes_returned: list[str] | None = field(default=None, repr=False)
+    # Non-wire provenance for exact metadata values; interpreted by privacy egress.
+    metadata_disclosures: Mapping[str, object] | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         """Derive `status` from `error` so the two can never disagree.
@@ -321,6 +307,17 @@ class ResponseEnvelope[T]:
         return json.dumps(self.to_dict(), cls=PayloadEncoder)
 
 
+def render_period(start: date | None, end: date | None) -> str | None:
+    """Word a selected date window for ``summary.period``; None when unbounded."""
+    if start is not None and end is not None:
+        return f"{start.isoformat()} to {end.isoformat()}"
+    if start is not None:
+        return f"from {start.isoformat()}"
+    if end is not None:
+        return f"through {end.isoformat()}"
+    return None
+
+
 def build_envelope(
     *,
     data: Any,
@@ -338,6 +335,7 @@ def build_envelope(
     applied_rates: list[dict[str, Any]] | None = None,
     home_currency: str | None = None,
     sync_completeness: SyncCompleteness | None = None,
+    has_more: bool | None = None,
 ) -> ResponseEnvelope[Any]:
     """Build a ResponseEnvelope with computed metadata.
 
@@ -392,9 +390,13 @@ def build_envelope(
         sync_completeness: Local source coverage for the resolved report scope.
             Omitted when the report has no applicable sync evidence.
         classes_returned: Internal observability only — DataClass value strings
-            for dynamic-SQL tools that self-classify per call (``dynamic_classification``
-            mode). Read by the ``@mcp_tool`` decorator for privacy audit logging.
-            NOT serialized to the wire: ``to_dict()`` never emits this field.
+            from a ``dynamic_classification`` tool whose payload type cannot say
+            what this call returned (SQL rows, report rows, selected sections).
+            Omit it and the ``@mcp_tool`` decorator classifies the payload's own
+            type. NOT serialized to the wire: ``to_dict()`` never emits it.
+        has_more: Overrides the count-derived ``summary.has_more``. Paginated
+            surfaces pass ``next_cursor is not None`` to say "this is the last
+            page" even where ``total_count`` exceeds what was returned.
 
     Returns:
         A fully populated ResponseEnvelope.
@@ -416,7 +418,8 @@ def build_envelope(
             returned = _count_declared_row_set(data_any)
 
         actual_total = total_count if total_count is not None else returned
-    has_more = next_cursor is not None or actual_total > returned
+    if has_more is None:
+        has_more = next_cursor is not None or actual_total > returned
 
     resolved_currency = (
         _derive_display_currency(data_any)
@@ -533,30 +536,6 @@ def _count_declared_row_set(data: Any) -> int:
     """
     rows = _declared_rows(data)
     return 1 if rows is None else len(rows)
-
-
-def not_implemented_envelope(
-    *,
-    action: str,
-    spec: str,
-    actions: list[str] | None = None,
-) -> ResponseEnvelope[list[dict[str, Any]]]:
-    """Build a stub envelope for taxonomy tools whose body isn't implemented yet.
-
-    Used by tool surfaces (e.g., sync_*, transform_*) that exist for v2
-    discoverability but whose business logic is owned by a downstream spec.
-    Returns status="error" with code=error_codes.INFRA_NOT_IMPLEMENTED so agents can branch
-    on the top-level status field consistently.
-    """
-    return build_error_envelope(
-        error=UserError(
-            f"{action} is not yet implemented",
-            code=error_codes.INFRA_NOT_IMPLEMENTED,
-            hint=f"See {spec} for the design",
-            details={"spec": spec},
-        ),
-        actions=actions,
-    )
 
 
 def build_error_envelope(

@@ -167,21 +167,6 @@ class LinkStatusResponse(BaseModel):
         return self
 
 
-class SyncTriggerResponse(BaseModel):
-    """Response from POST /sync/trigger (synchronous)."""
-
-    job_id: str
-    status: Literal["pending", "running", "completed", "failed"]
-    transaction_count: int | None = None
-
-
-class SyncAckResponse(BaseModel):
-    """Response from POST /sync/ack."""
-
-    job_id: str
-    status: Literal["acked"]
-
-
 class PlaidSyncAccount(BaseModel):
     """One account entry in GET /sync/data response.
 

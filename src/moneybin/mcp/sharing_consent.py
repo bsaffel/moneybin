@@ -12,18 +12,20 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal, TypedDict
 
 from fastmcp.server.dependencies import get_context
 
 from moneybin import error_codes
 from moneybin.database import Database, get_database
 from moneybin.errors import RecoveryAction, UserError
-from moneybin.metrics.registry import MCP_SHARING_CONSENT_TOTAL
+from moneybin.mcp.remote.context import current_remote_context
+from moneybin.privacy.authorization import DisclosureDeniedError
 from moneybin.privacy.disclosure import AIHost, remote_host_for_recipient_name
+from moneybin.privacy.metadata import classified_value, public_literal, sequence_value
 from moneybin.privacy.sensitivity import Sensitivity, sensitivity_to_tier
-from moneybin.privacy.sql_query import query_read_tier
-from moneybin.privacy.taxonomy import Tier
+from moneybin.privacy.sql_query import query_read_classes, query_read_tier
+from moneybin.privacy.taxonomy import DataClass, Tier
 from moneybin.protocol.envelope import (
     ErrorDetail,
     ResponseEnvelope,
@@ -46,6 +48,25 @@ _CONTENT_FREE_CODES = frozenset({
 })
 
 
+class _SharingRefusal(TypedDict):
+    code: Literal["privacy_sharing_consent_required"]
+    message: str
+    hint: str
+
+
+class _ConsentRecovery(TypedDict):
+    tool: Literal["privacy"]
+    arguments: dict[str, Literal["status"]]
+    rationale: str
+    confidence: Literal["suggested"]
+    idempotent: Literal[True]
+
+
+class _WithheldReceipt(TypedDict):
+    operation_id: str
+    result_withheld: Literal[True]
+
+
 @dataclass(frozen=True)
 class VerifiedCaller:
     """The AI app the authentication layer verified, by its known-host id."""
@@ -53,15 +74,13 @@ class VerifiedCaller:
     app: str
 
 
-def _verified_caller(ctx: Context) -> VerifiedCaller | None:
-    """The authenticated caller; always None until authenticated transport ships.
-
-    An implementation returns a caller only when the signed-in person owns the
-    active profile, and names the app from the verified sign-in. The name in
-    ``clientInfo`` is self-reported and never belongs here.
-    """
+def _verified_caller(ctx: Context | None) -> VerifiedCaller | None:
+    """Only the authenticated callback binding identifies an app, never clientInfo."""
     del ctx
-    return None
+    remote = current_remote_context()
+    if remote is None or remote.verified_host is None:
+        return None
+    return VerifiedCaller(remote.verified_host)
 
 
 def _request_context() -> Context | None:
@@ -114,7 +133,34 @@ class SharingGate:
 
     def refusal(self) -> ResponseEnvelope[Any]:
         """The refusal envelope: no data, and nothing about what was withheld."""
-        return build_error_envelope(error=self.refusal_error(), sensitivity="low")
+        envelope = build_error_envelope(error=self.refusal_error(), sensitivity="low")
+        context = current_remote_context()
+        if context is None:
+            return envelope
+        canonical = (
+            remote_host_for_recipient_name(context.verified_host)
+            if context.verified_host
+            else None
+        )
+        if self.host != canonical:
+            return envelope
+        # Only this gate's own release-authored strings and recipient table
+        # are eligible. Never classify a tool's error by its code.
+        document = envelope.to_dict()
+        facts = {
+            "error": classified_value(
+                document["error"],
+                contract_type=Annotated[_SharingRefusal, DataClass.AGGREGATE],
+            ),
+            "data": sequence_value([]),
+        }
+        if "recovery_actions" in document:
+            facts["recovery_actions"] = classified_value(
+                document["recovery_actions"],
+                contract_type=Annotated[list[_ConsentRecovery], DataClass.AGGREGATE],
+            )
+        envelope.metadata_disclosures = facts
+        return envelope
 
     def refusal_error(self) -> UserError:
         """Why the call was refused and what the person can do."""
@@ -170,21 +216,41 @@ class SharingGate:
 
     def _withheld_write(self) -> ResponseEnvelope[Any]:
         """A committed write whose consent ended mid-call: say so, so nobody retries."""
-        return build_envelope(
+        action = (
+            "The operation finished; do not repeat it. Its result was withheld "
+            "because consent to share financial data ended during the call."
+        )
+        envelope = build_envelope(
             data={"operation_id": self.operation_id, "result_withheld": True},
             sensitivity="low",
             classes_returned=["record_id"],
-            actions=[
-                "The operation finished; do not repeat it. Its result was withheld "
-                "because consent to share financial data ended during the call."
-            ],
+            actions=[action],
         )
+        if self.operation_id is not None:
+            envelope.metadata_disclosures = {
+                "data": classified_value(
+                    envelope.data,
+                    contract_type=Annotated[_WithheldReceipt, DataClass.RECORD_ID],
+                ),
+                "actions": sequence_value([public_literal(action)]),
+            }
+        return envelope
 
     def release(self, envelope: ResponseEnvelope[Any]) -> ResponseEnvelope[Any]:
         """Decide one finished response; call immediately before it leaves."""
         error = envelope.error
         if error is not None and error.code in _CONTENT_FREE_CODES:
             self.decision = "refused"
+            # Query guards raise a UserError, so the decorator rebuilds the
+            # envelope without its evidence. Restore only the exact refusal.
+            if (
+                current_remote_context() is not None
+                and error.code == error_codes.PRIVACY_SHARING_CONSENT_REQUIRED
+                and envelope.metadata_disclosures is None
+            ):
+                refusal = self.refusal()
+                if envelope.to_json() == refusal.to_json():
+                    return refusal
             return envelope
         tier = max(
             sensitivity_to_tier(Sensitivity(envelope.summary.sensitivity)),
@@ -209,10 +275,6 @@ class SharingGate:
             "recipient_key": self.recipient_key,
         }
 
-    def count(self) -> None:
-        """Count the decision once per finished call."""
-        MCP_SHARING_CONSENT_TOTAL.labels(decision=self.decision or "refused").inc()
-
 
 _active_gate: ContextVar[SharingGate | None] = ContextVar(
     "mcp_sharing_gate", default=None
@@ -222,11 +284,11 @@ _active_gate: ContextVar[SharingGate | None] = ContextVar(
 def open_sharing_gate() -> SharingGate | None:
     """The gate for the current request, or None when it needs none.
 
-    No request context means an in-process call, not a client. Every transport
-    except ``stdio`` is gated, an unknown one included.
+    A remote scope follows worker threads even when FastMCP has no context.
+    Local in-process and stdio calls remain exempt.
     """
     ctx = _request_context()
-    if ctx is None or _transport(ctx) == "stdio":
+    if current_remote_context() is None and (ctx is None or _transport(ctx) == "stdio"):
         return None
     caller = _verified_caller(ctx)
     host = remote_host_for_recipient_name(caller.app) if caller is not None else None
@@ -250,9 +312,38 @@ def require_consent_for_query(db: Database, sql: str) -> None:
     question about the amount.
     """
     gate = _active_gate.get()
-    if gate is None:
+    remote = current_remote_context()
+    if remote is not None:
+        classes = query_read_classes(db, sql)
+        # PDF row consent can turn a masked statement field into readable text.
+        if DataClass.PDF_STATEMENT_TEXT in classes:
+            classes = classes | {DataClass.DESCRIPTION}
+        try:
+            remote.authorize_disclosure(classes or frozenset({DataClass.AGGREGATE}))
+            # Output permission assumes Critical values are already masked.
+            # Even a masked column can affect which rows a filter counts.
+            approved = remote.request.grant.approval.classes
+            if (
+                gate is None
+                or classes.intersection({DataClass.INTERNAL, DataClass.UNRESOLVED})
+                or any(
+                    item.tier == Tier.CRITICAL and item not in approved
+                    for item in classes
+                )
+            ):
+                raise DisclosureDeniedError("Query inputs are not approved.")
+        except DisclosureDeniedError:
+            raise UserError(
+                "This connection does not have approval for all query inputs.",
+                code=error_codes.PRIVACY_SHARING_CONSENT_REQUIRED,
+                hint="Review the connection permissions locally.",
+            ) from None
+        tier = max((item.tier for item in classes), default=Tier.LOW)
+    elif gate is not None:
+        tier = query_read_tier(db, sql)
+    else:
         return
-    gate.read_tier = max(gate.read_tier, query_read_tier(db, sql))
+    gate.read_tier = max(gate.read_tier, tier)
     if gate.read_tier >= Tier.MEDIUM and not gate.granted(db):
         raise gate.refusal_error()
 

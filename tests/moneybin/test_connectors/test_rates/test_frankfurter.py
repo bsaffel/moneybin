@@ -20,13 +20,13 @@ import pytest
 import respx
 
 from moneybin.connectors.feed_errors import FeedUnreachableError
-from moneybin.connectors.rates import RateAdapter
 from moneybin.connectors.rates.errors import RateFeedAPIError
 from moneybin.connectors.rates.frankfurter import (
     FRANKFURTER_BASE_URL,
     FRANKFURTER_SOURCE,
     FrankfurterRateAdapter,
 )
+from moneybin.connectors.rates.protocol import RateAdapter
 from moneybin.error_codes import RATE_FEED_ERROR
 
 _FRIDAY = date(2026, 3, 13)

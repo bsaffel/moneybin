@@ -40,7 +40,8 @@ from moneybin.reports._framework.contract import (
 )
 from moneybin.reports._framework.execute import (
     CatalogReportResult,
-    build_catalog_result,
+    build_catalog_execution,
+    redact_catalog_execution,
 )
 from moneybin.tables import TableRef
 
@@ -108,7 +109,6 @@ _SPEC = ReportSpec(
     ),
     columns=_COLUMNS,
     semantics=_SEMANTICS,
-    classes={column.name: column.data_class for column in _COLUMNS},
     examples=('reports(report_id="core:spending_trend")',),
 )
 _CATALOG_RESULT = CatalogReportResult(
@@ -139,7 +139,7 @@ def test_reports_payload_is_a_tagged_union() -> None:
 
 
 def test_catalog_entry_includes_complete_static_metadata() -> None:
-    payload = catalog_to_payload(ReportCatalog((_SPEC,)))
+    payload = catalog_to_payload(ReportCatalog((_SPEC,)), None)
 
     assert isinstance(payload, ReportCatalogPayload)
     entry = payload.reports[0]
@@ -189,7 +189,9 @@ def test_catalog_unannotated_parameter_accepts_any_json_value() -> None:
         ),
     )
 
-    schema = catalog_to_payload(ReportCatalog((spec,))).reports[0].parameter_schema
+    schema = (
+        catalog_to_payload(ReportCatalog((spec,)), None).reports[0].parameter_schema
+    )
     properties = cast(dict[str, dict[str, JsonValue]], schema["properties"])
 
     assert schema["additionalProperties"] is False
@@ -200,7 +202,7 @@ def test_catalog_unannotated_parameter_accepts_any_json_value() -> None:
 
 
 def test_catalog_entry_rejects_output_class_mismatch() -> None:
-    semantics = catalog_to_payload(ReportCatalog((_SPEC,))).reports[0].semantics
+    semantics = catalog_to_payload(ReportCatalog((_SPEC,)), None).reports[0].semantics
 
     with pytest.raises(ValidationError, match="columns and output_classes"):
         ReportCatalogEntry(
@@ -224,7 +226,7 @@ def test_catalog_entry_rejects_output_class_mismatch() -> None:
 
 
 def test_catalog_entry_rejects_duplicate_output_columns() -> None:
-    semantics = catalog_to_payload(ReportCatalog((_SPEC,))).reports[0].semantics
+    semantics = catalog_to_payload(ReportCatalog((_SPEC,)), None).reports[0].semantics
 
     with pytest.raises(ValidationError, match="duplicate output column"):
         ReportCatalogEntry(
@@ -422,10 +424,9 @@ def test_result_payload_never_recovers_raw_account_parameter_values() -> None:
         ),
         columns=(OutputColumn("value", "Aggregate value.", DataClass.AGGREGATE),),
         semantics=_SEMANTICS,
-        classes={"value": DataClass.AGGREGATE},
         examples=(),
     )
-    result = build_catalog_result(
+    execution = build_catalog_execution(
         spec,
         parameters=cast(
             Mapping[str, JsonValue],
@@ -436,8 +437,11 @@ def test_result_payload_never_recovers_raw_account_parameter_values() -> None:
         ),
         records=[{"value": 1}],
         columns=["value"],
+        sql=None,
+        column_types=[],
         max_rows=100,
     )
+    result = redact_catalog_execution(spec, execution)
 
     payload = result_to_payload(result)
     serialized = build_envelope(data=payload).to_json()

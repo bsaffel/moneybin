@@ -125,26 +125,9 @@ def test_third_source_undo_restores_prior_match_and_removed_standalone(
     )
     matching.run()
     replacement = matching.pending()[0]["proposal_id"]
-    from prometheus_client import REGISTRY
 
-    labels = {
-        "decision": "reversed",
-        "auto_eligible": str(
-            next(row for row in matching.history() if row["proposal_id"] == original)[
-                "auto_eligible"
-            ]
-        ).lower(),
-    }
-    reversals = (
-        REGISTRY.get_sample_value("moneybin_investment_match_decisions_total", labels)
-        or 0
-    )
     with operation() as accepted:
         matching.decide(replacement, decision="accept", actor="test")
-    assert (
-        REGISTRY.get_sample_value("moneybin_investment_match_decisions_total", labels)
-        or 0
-    ) == reversals + 1
     UndoService(comparison_db).undo(accepted, actor="test")
     rows = InvestmentEventMembersRepo(comparison_db).active_members()
     assert len(rows) == 3
@@ -259,27 +242,6 @@ def test_undo_write_failure_rolls_back_lifecycle_topology_curation_and_audit(
     assert comparison_db.execute(
         "SELECT status FROM app.investment_match_decisions WHERE accepted_at IS NOT NULL"
     ).fetchall() == [("accepted",)]
-
-
-def test_undo_emits_reversal_only_after_commit(comparison_db: Database) -> None:
-    from moneybin.metrics.registry import INVESTMENT_MATCH_DECISIONS_TOTAL
-
-    matching, proposal, _ = registered_proposal(comparison_db)
-    with operation() as accepted:
-        matching.decide(proposal, decision="accept", actor="test")
-    eligible = str(matching.history()[0]["auto_eligible"]).lower()
-    # Counter values are process-local test evidence, never an authorization input.
-    counter = INVESTMENT_MATCH_DECISIONS_TOTAL.labels(
-        decision="reversed", auto_eligible=eligible
-    )
-    original = counter._value.get()  # pyright: ignore[reportPrivateUsage]  # Prometheus test counter read
-    accepted_counter = INVESTMENT_MATCH_DECISIONS_TOTAL.labels(
-        decision="accepted", auto_eligible=eligible
-    )
-    first_decisions = accepted_counter._value.get()  # pyright: ignore[reportPrivateUsage]  # Prometheus test counter read
-    UndoService(comparison_db).undo(accepted, actor="test")
-    assert counter._value.get() == original + 1  # pyright: ignore[reportPrivateUsage]  # Prometheus test counter read
-    assert accepted_counter._value.get() == first_decisions  # pyright: ignore[reportPrivateUsage]  # Prometheus test counter read
 
 
 def test_third_source_undo_follows_ratified_equivalent_successors(

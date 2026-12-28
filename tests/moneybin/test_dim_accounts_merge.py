@@ -75,7 +75,7 @@ def _insert_ofx_account(
     db.execute(
         """
         INSERT INTO raw.ofx_accounts
-            (account_id, routing_number, account_type, institution_org,
+            (source_account_key, routing_number, account_type, institution_org,
              institution_fid, source_file, source_type, source_origin,
              extracted_at, loaded_at)
         VALUES (?, ?, ?, ?, ?, '/tmp/test.ofx', 'ofx', ?,
@@ -109,7 +109,7 @@ def _insert_tabular_account(
     db.execute(
         """
         INSERT INTO raw.tabular_accounts
-            (account_id, account_name, account_label, account_type,
+            (source_account_key, account_name, account_label, account_type,
              institution_name, account_number, source_file, source_type,
              source_origin, import_id, extracted_at, loaded_at)
         VALUES (?, ?, ?, ?, ?, ?, '/tmp/test.csv', 'csv', ?, 'imp-tab-001',
@@ -445,7 +445,7 @@ def test_an_unlinked_account_is_absent_not_keyed_by_its_source_key(
     """No link means no row: the source key may be an account number."""
     db = dim_accounts_cases
     raw = db.execute(
-        "SELECT COUNT(*) FROM raw.tabular_accounts WHERE account_id = ?",
+        "SELECT COUNT(*) FROM raw.tabular_accounts WHERE source_account_key = ?",
         [_UNLINKED_KEY],
     ).fetchone()
     assert raw == (1,)

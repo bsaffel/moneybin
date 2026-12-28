@@ -39,6 +39,19 @@ logger = logging.getLogger(__name__)
 _SERVICE_PREFIX = "moneybin"
 _ENV_PREFIX = "MONEYBIN_"
 
+REMOTE_MCP_SIGNING_KEY = "remote-mcp:signing"  # lookup name only
+REMOTE_MCP_STORAGE_KEY = "remote-mcp:storage"  # lookup name only
+REMOTE_MCP_OIDC_CLIENT_SECRET = "remote-mcp:oidc-client"  # noqa: S105  # lookup name only
+REMOTE_MCP_AUTHORITY_ANCHOR_KEY = "remote-mcp:authority-anchor"  # lookup name only
+REMOTE_MCP_ENROLLMENT = "remote-mcp:enrollment"  # lookup name only
+RemoteSecretName = Literal[
+    "remote-mcp:enrollment",
+    "remote-mcp:signing",
+    "remote-mcp:storage",
+    "remote-mcp:oidc-client",
+    "remote-mcp:authority-anchor",
+]
+
 # Google Sheets connector OAuth secret keys.
 GSHEET_REFRESH_TOKEN_KEY = "gsheet:refresh_token"  # noqa: S105  # keyring lookup name, not a secret value
 GSHEET_ACCESS_TOKEN_KEY = "gsheet:access_token"  # noqa: S105  # keyring lookup name, not a secret value
@@ -587,9 +600,6 @@ class SecretStore:
     - set_key(name, value): write to keychain
     - delete_key(name): clear from keychain
 
-    One operation for env-var-only secrets (API keys, server credentials):
-    - get_env(name): env var → SecretNotFoundError
-
     Each ``SecretStore`` is scoped to a single profile — its keychain entries
     live under ``service="moneybin-<profile>"``. Passing ``profile=None``
     falls back to the current profile (set via ``set_current_profile``).
@@ -608,6 +618,48 @@ class SecretStore:
     def profile(self) -> str | None:
         """The normalized profile captured when this store was constructed."""
         return self._profile
+
+    @classmethod
+    def for_remote(cls, profile: str | None) -> "SecretStore":
+        """Bind remote keys explicitly, without ambient-profile or env fallback."""
+        from moneybin.utils.user_config import normalize_profile_name
+
+        if not isinstance(profile, str) or normalize_profile_name(profile) != profile:
+            raise ValueError("Remote secrets require an explicit canonical profile")
+        store = cls(profile=profile)
+        store._allow_env_fallback = False
+        return store
+
+    def get_remote_key(self, name: RemoteSecretName, *, profile: str) -> str:
+        """Require the exact remote profile namespace before accessing a key."""
+        self._validate_remote_namespace(name, profile=profile)
+        return self.get_key(name)
+
+    def set_remote_key(
+        self, name: RemoteSecretName, value: str, *, profile: str
+    ) -> None:
+        """Require the exact remote namespace before a single secure-store write."""
+        self._validate_remote_namespace(name, profile=profile)
+        self.set_key(name, value)
+
+    def _validate_remote_namespace(
+        self, name: RemoteSecretName, *, profile: str
+    ) -> None:
+        if (
+            self.profile != profile
+            or self._service != f"{_SERVICE_PREFIX}-{profile}"
+            or self._allow_env_fallback
+            or self._username_prefix
+        ):
+            raise ValueError("Remote secret store profile or namespace does not match")
+        if name not in {
+            REMOTE_MCP_SIGNING_KEY,
+            REMOTE_MCP_STORAGE_KEY,
+            REMOTE_MCP_OIDC_CLIENT_SECRET,
+            REMOTE_MCP_AUTHORITY_ANCHOR_KEY,
+            REMOTE_MCP_ENROLLMENT,
+        }:
+            raise ValueError("Unknown remote secret reference")
 
     @classmethod
     def for_sync(cls, profile_id: str | None) -> "SecretStore":
@@ -678,18 +730,6 @@ class SecretStore:
             else " Run `moneybin sync login`."
         )
         raise SecretNotFoundError(f"Secret '{name}' not found.{guidance}")
-
-    def get_env(self, name: str) -> str:
-        """Retrieve a configuration secret from its global environment name."""
-        if _scheduled_backend is not None:
-            raise SecretNotFoundError(
-                "Scheduled sync requires OS keychain credentials."
-            )
-        env_var = f"{_ENV_PREFIX}{name}"
-        value = os.environ.get(env_var)
-        if value is not None:
-            return value
-        raise SecretNotFoundError(f"Secret '{name}' not found. Set env var {env_var}.")
 
     def has_keychain_entry(self, name: str) -> bool:
         """Check keychain presence without consulting environment fallback."""

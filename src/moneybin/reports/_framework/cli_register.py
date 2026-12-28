@@ -38,7 +38,6 @@ from moneybin.cli.render import (
     build_next_step,
     build_rows,
     compose_human_result,
-    count_wide_request,
 )
 from moneybin.cli.utils import (
     generated_cli_command,
@@ -178,6 +177,11 @@ def _empty_result_scope(result: CatalogReportResult) -> str:
     ]
     if result.period:
         scope.insert(0, result.period)
+    if getattr(result, "default_scope", False):
+        # The caller chose no filter, so there is none for the rows to miss.
+        if not scope:
+            return f"{report_label} has no rows."
+        return f"{report_label} has no rows with its defaults ({', '.join(scope)})."
     if not scope:
         return f"No rows matched {report_label}."
     return f"No rows matched {report_label} ({', '.join(scope)})."
@@ -214,7 +218,6 @@ def column_view(
     *,
     parameters: Mapping[str, Any],
     wide: bool,
-    output: OutputFormat,
     display_currency: str | None = None,
 ) -> ColumnView:
     """One report's whole text-branch column decision (requirements 6, 7).
@@ -224,28 +227,12 @@ def column_view(
     the fit flag separately in each is two copies of one decision. They were,
     and the tested copy was not the one `run` used.
 
-    ``output`` is here only for the counter below. Both callers resolve the
-    view before :func:`render_report_result` branches on the format, so this
-    function — unlike ``render.py``'s namesake, which its callers reach only
-    after their own JSON branch has returned — runs on the JSON path too.
-
     ``display_currency`` is the result's own, set only when every row shares one
     known currency. The narrow table then drops the currency column — it would
     repeat one value down every row — and names the currency once beneath it.
     Not while a ``currency_basis="home"`` column is shown: that column is in the
     home currency, which the one footer currency would mislabel.
     """
-    if wide and output != OutputFormat.JSON:
-        # Counted here rather than in the generated command body, for the same
-        # reason the narrowing itself is: `reports run` reaches this function
-        # and not that body, so counting there would report a rate for the
-        # built-ins alone and read as a rate for reports.
-        #
-        # Not counted for JSON, which returns the whole projection either way:
-        # `--wide` asks for nothing there, and no omission can be counted
-        # against it, so counting the request alone would inflate one half of
-        # the ratio requirement 7 reads and leave the other at zero.
-        count_wide_request()
     visible = visible_columns(spec, result_columns, parameters=parameters, wide=wide)
     currency = spec.semantics.currency
     implied = None
@@ -315,7 +302,7 @@ def visible_columns(
     # no declaration can name it and the intersection above would drop it. It
     # survives on its own terms: conversion relabels every amount into the
     # target currency, so without it the table states what a row is worth and
-    # loses what it was — and `echo_applied_rates`, the only other disclosure,
+    # loses what it was — and `applied_rates_note`, the only other disclosure,
     # goes to stderr, which `> report.txt` does not capture. Requirement 9's
     # 80-column bar is measured on declared projections; an explicit
     # `--display-currency` may exceed it rather than drop the provenance.
@@ -451,6 +438,7 @@ def render_report_result(
     quiet: bool = False,
     columns: Sequence[str] | None = None,
     implied_currency: str | None = None,
+    framing: Sequence[str] = (),
     placeholder: Placeholder | None = None,
     fit: bool = False,
     optional: Sequence[str] | None = None,
@@ -477,6 +465,9 @@ def render_report_result(
     ``implied_currency`` is :class:`ColumnView`'s: the currency every row is in
     after its column left the table, named once on the framing line instead.
 
+    ``framing`` adds the caller's own clauses to that line, such as the one
+    ``infer_columns`` returns for a saved report whose SQL selects no currency.
+
     ``placeholder`` is :class:`ColumnView`'s too: a column declaring
     ``uncategorized`` prints a NULL as ``Uncategorized``, the word
     ``transactions list`` uses; JSON keeps the NULL.
@@ -500,13 +491,13 @@ def render_report_result(
     """
     visible = list(result.columns if columns is None else columns)
 
+    render_or_json(
+        result.to_envelope(),
+        output,
+        cli_actor=cli_actor,
+        classes_returned=result.classes_returned,
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            result.to_envelope(),
-            output,
-            cli_actor=cli_actor,
-            classes_returned=result.classes_returned,
-        )
         return
     policy = get_terminal_policy(no_pager=no_pager)
     notes: list[object] = list(
@@ -539,7 +530,10 @@ def render_report_result(
             percent=percent,
             total_columns=len(result.columns),
             placeholder=placeholder,
-            framing=((f"amounts in {implied_currency}",) if implied_currency else ()),
+            framing=(
+                *((f"amounts in {implied_currency}",) if implied_currency else ()),
+                *framing,
+            ),
             fit=fit,
             optional=optional,
             terminal=policy,
@@ -619,7 +613,6 @@ def build_cli_command(spec: ReportSpec) -> Callable[..., None]:
                 result.columns,
                 parameters=kwargs,
                 wide=wide,
-                output=output,
                 display_currency=result.display_currency,
             )
             render_report_result(

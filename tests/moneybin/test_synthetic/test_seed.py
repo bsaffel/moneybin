@@ -12,15 +12,15 @@ class TestSeededRandomDeterminism:
     def test_same_seed_same_output(self) -> None:
         rng1 = SeededRandom(42)
         rng2 = SeededRandom(42)
-        values1 = [rng1.uniform(0, 100) for _ in range(50)]
-        values2 = [rng2.uniform(0, 100) for _ in range(50)]
+        values1 = [rng1.randint(0, 100) for _ in range(50)]
+        values2 = [rng2.randint(0, 100) for _ in range(50)]
         assert values1 == values2
 
     def test_different_seed_different_output(self) -> None:
         rng1 = SeededRandom(42)
         rng2 = SeededRandom(99)
-        values1 = [rng1.uniform(0, 100) for _ in range(20)]
-        values2 = [rng2.uniform(0, 100) for _ in range(20)]
+        values1 = [rng1.randint(0, 100) for _ in range(20)]
+        values2 = [rng2.randint(0, 100) for _ in range(20)]
         assert values1 != values2
 
 
@@ -38,21 +38,6 @@ class TestSeededRandomDistributions:
         rng = SeededRandom(42)
         samples = [rng.log_normal(50.0, 20.0) for _ in range(1000)]
         assert all(s > 0 for s in samples)
-
-    def test_poisson_mean_within_bounds(self) -> None:
-        rng = SeededRandom(42)
-        samples = [rng.poisson(10.0) for _ in range(5000)]
-        sample_mean = statistics.mean(samples)
-        assert 9.0 < sample_mean < 11.0
-
-    def test_poisson_non_negative(self) -> None:
-        rng = SeededRandom(42)
-        samples = [rng.poisson(3.0) for _ in range(1000)]
-        assert all(s >= 0 for s in samples)
-
-    def test_poisson_zero_lambda_returns_zero(self) -> None:
-        rng = SeededRandom(42)
-        assert rng.poisson(0.0) == 0
 
     def test_weighted_choice_respects_weights(self) -> None:
         rng = SeededRandom(42)

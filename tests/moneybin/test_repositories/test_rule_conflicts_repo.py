@@ -6,17 +6,14 @@ from datetime import datetime
 from typing import Any
 
 import pytest
-from prometheus_client import REGISTRY
 
 from moneybin.database import Database
 from moneybin.repositories.rule_conflicts_repo import RuleConflictsRepo
 from moneybin.tables import RULE_CONFLICTS
-from tests.moneybin.test_repositories.conftest import audit_rows_for, metric_for
+from tests.moneybin.test_repositories.conftest import audit_rows_for
 
 _UPDATED_AT = datetime(2026, 9, 1, 10, 0, 0)
 _LATER = datetime(2026, 9, 2, 10, 0, 0)
-
-metric = metric_for("rule_conflicts")
 
 
 def _set(
@@ -54,7 +51,6 @@ def _set(
 @pytest.mark.unit
 def test_set_writes_the_row_and_pairs_an_audit(db: Database) -> None:
     repo = RuleConflictsRepo(db)
-    before = metric("rule_conflict.set")
 
     event = _set(repo, "conf_aaaaaaaaaaaaaaaa")
 
@@ -63,7 +59,6 @@ def test_set_writes_the_row_and_pairs_an_audit(db: Database) -> None:
     assert [row[0] for row in rows] == ["rule_conflict.set"]
     assert rows[0][1:4] == (RULE_CONFLICTS.schema, RULE_CONFLICTS.name, event.target_id)
     assert rows[0][4] is None, "no prior row, so before_value is null"
-    assert metric("rule_conflict.set") == before + 1
 
 
 @pytest.mark.unit
@@ -90,7 +85,6 @@ def test_set_reopens_a_cancelled_conflict(db: Database) -> None:
 def test_resolve_records_the_decision_and_pairs_an_audit(db: Database) -> None:
     repo = RuleConflictsRepo(db)
     _set(repo, "conf_aaaaaaaaaaaaaaaa")
-    before = metric("rule_conflict.resolve")
 
     repo.resolve(
         "conf_aaaaaaaaaaaaaaaa",
@@ -107,7 +101,6 @@ def test_resolve_records_the_decision_and_pairs_an_audit(db: Database) -> None:
     # `occurred_at`, so the pair has no reliable ordering key.
     actions = sorted(r[0] for r in audit_rows_for(db, "conf_aaaaaaaaaaaaaaaa"))
     assert actions == ["rule_conflict.resolve", "rule_conflict.set"]
-    assert metric("rule_conflict.resolve") == before + 1
 
 
 @pytest.mark.unit
@@ -138,20 +131,3 @@ def test_prune_stale_removes_rows_bound_to_an_older_rule_version(
     }
     assert remaining == {"conf_bbbbbbbbbbbbbbbb", "conf_cccccccccccccccc"}
     assert [event.action for event in events] == ["rule_conflict.delete"]
-
-
-@pytest.mark.unit
-def test_refresh_pending_gauge_counts_pending_rows(db: Database) -> None:
-    repo = RuleConflictsRepo(db)
-    _set(repo, "conf_aaaaaaaaaaaaaaaa")
-    _set(repo, "conf_bbbbbbbbbbbbbbbb", updated_at=_LATER)
-    repo.resolve(
-        "conf_bbbbbbbbbbbbbbbb",
-        resolution="cancel",
-        resolved_rule_id=None,
-        actor="cli",
-    )
-
-    repo.refresh_pending_gauge()
-
-    assert REGISTRY.get_sample_value("moneybin_rule_conflicts_pending") == 1.0

@@ -23,7 +23,7 @@ from moneybin.privacy.payloads.system import RefreshRunPayload
 from moneybin.protocol.envelope import ResponseEnvelope
 
 
-@mcp_tool(read_only=False)
+@mcp_tool(read_only=False, timeout_seconds=180.0)
 def refresh_run(
     steps: list[RefreshStep] | None = None,
 ) -> ResponseEnvelope[RefreshRunPayload]:
@@ -52,7 +52,7 @@ def refresh_run(
 
     ``transfers_retired`` sits at the top level rather than in the match stage,
     because a merge can reverse a transfer the user accepted two ways — the
-    matcher collapsing its legs, or ``accounts_links_set`` collapsing its two
+    matcher collapsing its legs, or an accepted account link collapsing its two
     accounts, which no matcher sees. Report it and point at
     ``system_audit_undo``: it undoes a decision of the user's.
 

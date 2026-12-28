@@ -14,22 +14,20 @@ Tier derivation summary:
   - ``CategorizeRulesPayload``     → Tier.HIGH (via RuleRow)
   - ``RulesCreatePayload``         → Tier.MEDIUM (USER_NOTE via
                                     RuleConflictDetail.name)
-  - ``RulesDeletePayload``         → Tier.LOW  (RECORD_ID — rule_id only)
   - ``PendingTxnRow``              → Tier.HIGH (TXN_AMOUNT via amount;
                                     account_id = RECORD_ID per spec D6)
   - ``CatPendingPayload``          → Tier.HIGH (via PendingTxnRow)
   - ``AutoReviewProposalRow``      → Tier.MEDIUM (merchant_pattern = MERCHANT_NAME)
-  - ``AutoReviewPayload``          → Tier.MEDIUM (via AutoReviewProposalRow)
   - ``AutoAcceptPayload``          → Tier.LOW  (AGGREGATE only — counts + IDs)
   - ``AutoStatsPayload``           → Tier.LOW  (AGGREGATE only — counts)
   - ``AutoRuleRow``                → Tier.MEDIUM (merchant_pattern = MERCHANT_NAME)
   - ``AutoRulesPayload``           → Tier.MEDIUM (via AutoRuleRow)
-  - ``AssistRow``                  → Tier.MEDIUM (description_scrubbed = DESCRIPTION)
-  - ``CatAssistPayload``           → Tier.MEDIUM (via AssistRow)
+  - ``RedactedTransaction``        → Tier.MEDIUM (description_scrubbed = DESCRIPTION)
+  - ``CatAssistPayload``           → Tier.MEDIUM (via RedactedTransaction)
 
 ``transactions_categorize_assist`` deliberately redacts amounts and dates.
 ``account_id`` is RECORD_ID (spec D6) so it passes through without masking.
-``AssistRow`` mirrors that shape — no TXN_AMOUNT or TXN_DATE field. The
+``RedactedTransaction`` holds that line: no TXN_AMOUNT or TXN_DATE field. The
 middleware must not mask further.
 """
 
@@ -149,13 +147,13 @@ CategorizationRulesCoarsePayload = (
 
 
 # ---------------------------------------------------------------------------
-# transactions_categorize_stats
+# categorization coverage (system_status, `transactions categorize stats`)
 # ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
 class CategorizeStatsPayload:
-    """Payload for transactions_categorize_stats — aggregate counts only.
+    """Categorization coverage — aggregate counts only.
 
     The coverage counts — ``total_transactions``, ``categorized``,
     ``uncategorized``, ``percent_categorized``, ``by_source`` — cover the
@@ -185,7 +183,7 @@ class CategorizeStatsPayload:
 
 @dataclass(frozen=True, slots=True)
 class CategorizeStatsWithAutoPayload:
-    """Payload for transactions_categorize_stats(include_auto=True).
+    """Categorization coverage plus auto-rule health.
 
     Composite of the overall coverage stats plus auto-rule health metrics.
     A distinct type (not a bare dict) so the declared return annotation
@@ -297,19 +295,6 @@ class RulesCreatePayload:
 
 
 # ---------------------------------------------------------------------------
-# transactions_categorize_rules_delete
-# ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True, slots=True)
-class RulesDeletePayload:
-    """Payload for transactions_categorize_rules_delete."""
-
-    rule_id: Annotated[str, DataClass.RECORD_ID]
-    action: Annotated[str, DataClass.TXN_TYPE]
-
-
-# ---------------------------------------------------------------------------
 # transactions_categorize_auto_review
 # ---------------------------------------------------------------------------
 
@@ -320,7 +305,6 @@ class AutoReviewProposalRow:
     """One pending auto-rule proposal row."""
 
     proposed_rule_id: Annotated[str, DataClass.RECORD_ID]
-    # MERCHANT_NAME — drives AutoReviewPayload to Tier.MEDIUM
     merchant_pattern: Annotated[str | None, DataClass.MERCHANT_NAME]
     match_type: Annotated[str | None, DataClass.TXN_TYPE]
     category: Annotated[str | None, DataClass.CATEGORY]
@@ -329,14 +313,6 @@ class AutoReviewProposalRow:
     sample_txn_ids: Annotated[list[str], DataClass.RECORD_ID]
     estimated_match_count: Annotated[int, DataClass.AGGREGATE]
     is_broad: Annotated[bool, DataClass.AGGREGATE]
-
-
-@row_set("proposals")
-@dataclass(frozen=True, slots=True)
-class AutoReviewPayload:
-    """Payload for transactions_categorize_auto_review."""
-
-    proposals: list[AutoReviewProposalRow]
 
 
 # ---------------------------------------------------------------------------
@@ -435,14 +411,13 @@ class ImproveAiPayload:
 
 
 @dataclass(frozen=True, slots=True)
-class AssistRow:
-    """One LLM-safe redacted transaction row.
+class RedactedTransaction:
+    """LLM-safe view of an uncategorized transaction.
 
-    Deliberately mirrors ``RedactedTransaction``'s privacy contract:
-    no full amount (``amount_sign`` only), no date, no account_id.
-    The Phase 6 middleware must not mask further — this shape is already
-    the redacted projection.  Adding any ACCOUNT_IDENTIFIER, TXN_AMOUNT,
-    or TXN_DATE field here would regress that guarantee.
+    No full amount (``amount_sign`` only), no date, no account_id. "Redacted"
+    means PII-scrubbed, not withheld: merchant text is the categorization signal
+    and IS sent in the clear; ``redact_for_llm`` masks only embedded PII. Adding
+    an ACCOUNT_IDENTIFIER, TXN_AMOUNT, or TXN_DATE field would break that.
     """
 
     transaction_id: Annotated[str, DataClass.RECORD_ID]
@@ -453,6 +428,9 @@ class AssistRow:
     transaction_type: Annotated[str | None, DataClass.TXN_TYPE]
     check_number: Annotated[str | None, DataClass.DESCRIPTION]
     is_transfer: Annotated[bool, DataClass.TXN_TYPE]
+    # The source typed this row a transfer, but no matching leg is confirmed.
+    # Categorizing it as spending or income would count money that only moved.
+    possible_transfer: Annotated[bool, DataClass.TXN_TYPE]
     transfer_pair_id: Annotated[str | None, DataClass.RECORD_ID]
     payment_channel: Annotated[str | None, DataClass.TXN_TYPE]
     # Sign only — deliberately not TXN_AMOUNT; amount itself is never sent.
@@ -464,4 +442,4 @@ class AssistRow:
 class CatAssistPayload:
     """Payload for transactions_categorize_assist."""
 
-    transactions: list[AssistRow]
+    transactions: list[RedactedTransaction]

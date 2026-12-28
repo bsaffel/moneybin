@@ -195,7 +195,7 @@ def test_cancelled_request_cannot_promote_staged_sheets(db: Database) -> None:
             )
             if not self.cancelled:
                 self.cancelled = True
-                lifetime.cancel_and_wait()
+                lifetime.cancel()
             return values
 
     client = CancelBeforePromotion()

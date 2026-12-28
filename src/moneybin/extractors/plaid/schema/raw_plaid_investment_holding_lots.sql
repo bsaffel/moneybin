@@ -1,6 +1,6 @@
 /* Per-lot detail within a Plaid holdings snapshot (Holding.tax_lots[], HoldingTaxLot); basis/acquisition-date source for opening-lot bootstrap. One row per broker lot per snapshot. */
 CREATE TABLE IF NOT EXISTS raw.plaid_investment_holding_lots (
-    account_id VARCHAR NOT NULL,              -- Plaid account_id
+    source_account_key VARCHAR NOT NULL,              -- Plaid account_id
     security_id VARCHAR NOT NULL,             -- Plaid security_id
     lot_index INTEGER NOT NULL,               -- Loader-assigned position within Holding.tax_lots[]; PK disambiguator (institution_lot_id is nullable)
     institution_lot_id VARCHAR,               -- Broker's lot identifier; NULL where the institution does not provide one
@@ -15,5 +15,5 @@ CREATE TABLE IF NOT EXISTS raw.plaid_investment_holding_lots (
     source_origin VARCHAR NOT NULL,           -- Plaid item_id; part of the PK
     extracted_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     loaded_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (account_id, security_id, source_origin, lot_index, source_file)
+    PRIMARY KEY (source_account_key, security_id, source_origin, lot_index, source_file)
 );

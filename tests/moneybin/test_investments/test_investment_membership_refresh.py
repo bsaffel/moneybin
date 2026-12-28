@@ -44,7 +44,7 @@ def test_fresh_bootstrap_builds_inputs_without_golden_execution_or_membership(
 def _pipeline_spies(
     monkeypatch: pytest.MonkeyPatch, events: list[str], failure: str | None = None
 ) -> None:
-    def bootstrap(_self: object) -> None:
+    def bootstrap(_self: object, _session: object = None) -> None:
         events.append("bootstrap")
         if failure == "bootstrap":
             raise RuntimeError("injected bootstrap failure")
@@ -63,7 +63,7 @@ def _pipeline_spies(
             raise RuntimeError("injected membership failure")
         return MembershipReconciliationResult()
 
-    def apply(_self: object) -> ApplyResult:
+    def apply(_self: object, _session: object = None) -> ApplyResult:
         events.append("apply")
         return ApplyResult(applied=True, duration_seconds=0.1)
 
@@ -179,14 +179,14 @@ def test_full_transform_entries_preserve_prerequisite_failure_owner(
         )
         assert data.get("error") is None
     elif entry == "mcp":
-        from moneybin.mcp.server import check_schema_at_boot
+        from moneybin.orchestration.model_rebuild import rebuild_outdated_models
 
         def drift(_db: Database) -> set[str]:
             return {"core.dim_accounts"}
 
         monkeypatch.setattr("moneybin.database.check_core_schema_drift", drift)
         with pytest.raises(SchemaDriftError, match="investment_match"):
-            check_schema_at_boot()
+            rebuild_outdated_models()
     else:
         with pytest.raises(RuntimeError, match="investment_match"):
             ImportService(db).run_transforms()

@@ -47,7 +47,7 @@ def _seed_revertable_batch(database: Database, rows: int) -> str:
         database.execute(
             """
             INSERT INTO raw.tabular_transactions (
-                transaction_id, account_id, transaction_date, amount, description,
+                transaction_id, source_account_key, transaction_date, amount, description,
                 source_file, source_type, source_origin, import_id
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,

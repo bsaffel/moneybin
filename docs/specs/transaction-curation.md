@@ -62,7 +62,7 @@ This spec establishes two cross-cutting patterns that future specs reference. Bo
 - Consumers read one row per real-world entity with all curation context inline; **they never join `app.*` directly**.
 - Convenience views (`core.vw_*`) flatten via `UNNEST` when consumers want a per-child grain — but they read from `core.fct_*`, not from `app.*`. *If it's not resolved into the fact, it didn't happen.*
 
-This extends the existing "Core Dimensions Are the Single Source of Truth" rule (`.claude/rules/database.md`) from scalar overrides (`app.account_settings.display_name`) to nested-type aggregates (`app.transaction_tags` → `tags LIST(VARCHAR)` on `core.fct_transactions`).
+This extends the existing "Core Dimensions Are the Single Source of Truth" rule (`.claude/rules/database.md`) from scalar overrides (`app.account_settings.official_name`) to nested-type aggregates (`app.transaction_tags` → `tags LIST(VARCHAR)` on `core.fct_transactions`).
 
 When write volume is low (e.g., import labels — once per batch, rarely edited), the LIST column may live directly on the `app.*` row instead of a sibling M:N table — read-modify-write is acceptable at low volume, and consolidating user-state into one row per entity prevents `app.*` table sprawl.
 
@@ -88,7 +88,7 @@ An MCP-vocabulary audit pass on the existing surface (Out-of-Scope §Follow-ups)
 5. Manual transactions enter the standard pipeline: transform → match → categorize. They are reversible via the existing `import revert <import_id>` flow.
 6. Manual transactions are excluded from cross-source dedup (Tier 3) candidate selection. They are never proposed as matches against imported rows in either direction. Explicit user merge via `transactions matches confirm` is the only path that pairs them.
 7. Manual transactions are excluded from the auto-rule generator's training set. Auto-rules continue to learn from user category edits made *to imported* rows.
-8. Manual transactions written with `--category` get an `app.transaction_categories` row with `categorized_by='user'` (same priority tier as any user override).
+8. Manual transactions written with `--category` get an `app.transaction_categories` row with `categorized_by='user'` (same priority tier as any user override). The name must match one active category in `core.dim_categories`; an unknown, inactive or ambiguous one is refused before anything is written. Splits follow the same rule.
 
 ### Notes
 
@@ -593,7 +593,7 @@ Mutating service methods write the audit event in the same DuckDB transaction as
 | `tag.add`, `tag.remove`, `tag.rename` (parent), `tag.rename_row` (child) | `TransactionService.add_tags`, `remove_tags`, `rename_tag` |
 | `split.add`, `split.remove`, `split.clear` | `TransactionService.add_split`, `remove_split`, `clear_splits` |
 | `import.set` (full-row labels upsert) | `ImportService.{add,remove,set}_labels` → `ImportsRepo.set` (Invariant 10; supersedes the per-label `import_label.add`/`import_label.remove` events) |
-| `category.set`, `category.clear` | `CategorizationService` (extension; existing service emits) |
+| `category.set`, `category.clear` | `TransactionCategoriesRepo` (every category write goes through it) |
 | `merchant.create`, `merchant.set` | merchant service (extension) |
 | `rule.create`, `rule.update`, `rule.delete` | rule service (extension) |
 | `ai.external_call` | AI provider boundary (replaces direct write to retired `app.ai_audit_log` table) |

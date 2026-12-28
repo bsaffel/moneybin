@@ -1,10 +1,9 @@
 """Run a report: execute the runner's query, classify, redact, summarize.
 
-The steps every tier's rows pass through — built-in, extension, and user-created
-alike (R7 of ``docs/specs/reports-dynamic.md``). It mirrors ``execute_sql_query``
-— same ``redact_records`` / ``derive_query_tier`` bottleneck — but the SQL comes
-from a report runner and the per-column classes come from the report's declared
-map (see ``classify``) rather than live lineage on a user query.
+The steps every tier's rows pass through (R7 of ``docs/specs/reports-dynamic.md``).
+Account numbers are hidden in one of two ways. A packaged report's rows are masked
+by its declared column classes (see ``classify``). A saved report's SQL is the
+user's own, so it runs against masked views, exactly as ``sql_query`` does.
 
 Production reaches these steps through ``ReportCatalog.execute``, which owns
 reference resolution and parameter validation; the single ``reports`` MCP tool
@@ -16,21 +15,38 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import date
 from types import MappingProxyType
-from typing import Any, Protocol, cast
+from typing import Any, Protocol, cast, get_type_hints
 
 import duckdb
+import sqlglot
 from pydantic import JsonValue
 
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import NextStep, RecoveryAction, UserError, next_step_text
-from moneybin.privacy.payloads.sync_completeness import SyncCompleteness
+from moneybin.privacy.envelope_metadata import summary_disclosures
+from moneybin.privacy.metadata import (
+    ClassifiedValue,
+    classified_next_step,
+    classified_value,
+    encoded_value,
+    formatted_text,
+    public_literal,
+    sequence_value,
+)
+from moneybin.privacy.payloads.reports import ReportOutputColumn, ReportResultPayload
+from moneybin.privacy.payloads.sync_completeness import (
+    SyncCompleteness,
+    SyncCompletenessReason,
+)
 from moneybin.privacy.redaction import MaskStrength, mask_strength, redact_records
 from moneybin.privacy.sensitivity import tier_to_sensitivity
-from moneybin.privacy.sql_lineage import derive_query_tier
+from moneybin.privacy.sql_lineage import SqlSchemaError, derive_query_tier
+from moneybin.privacy.sql_query import STAND_IN_NOTE, MaskedQuery
 from moneybin.privacy.taxonomy import DataClass, Tier
 from moneybin.protocol.envelope import (
     ResponseEnvelope,
@@ -49,6 +65,7 @@ from moneybin.reports._framework.contract import (
     bound_value,
 )
 from moneybin.reports._framework.convert import convert_records, rates_pricing
+from moneybin.reports._framework.derive import column_classes, plan_saved_query
 from moneybin.services.currency_service import CurrencyService, ResolvedRate
 from moneybin.sql_digest import sql_digest
 
@@ -90,11 +107,11 @@ class ReportResult:
     # denomination, and a literal here would speak for every report that never
     # mentions currency at all (multi-currency.md Requirement 5).
     display_currency: str | None = None
-    #: R4's drift state, set by ``ReportCatalog.execute`` for a saved report whose
-    #: stored class map went stale. Never true for a packaged tier: a built-in is
-    #: a file in the repo and has no stored map to go stale.
     degraded: bool = False
     degraded_reason: str | None = None
+    #: The class of every column a saved report's SQL read, filters included.
+    #: ``None`` for a packaged report, whose ``output_classes`` say it.
+    classes_read: frozenset[DataClass] | None = None
     #: The rates behind these rows' converted amounts, empty when none were
     #: converted. Rides the response only — never the durable log, which is why
     #: ``degraded_reason`` still names no date (see ``convert._missing_reason``).
@@ -108,13 +125,25 @@ class ReportResult:
     #: prints — a caveat's remedy an agent can call without parsing a hint.
     recovery_actions: tuple[RecoveryAction, ...] = ()
     sync_completeness: SyncCompleteness | None = None
+    action_disclosures: tuple[ClassifiedValue | None, ...] = field(
+        default=(), repr=False, compare=False
+    )
+    degraded_disclosure: ClassifiedValue | None = field(
+        default=None, repr=False, compare=False
+    )
+    recovery_disclosures: tuple[ClassifiedValue | None, ...] = field(
+        default=(), repr=False, compare=False
+    )
 
     @property
     def classes_returned(self) -> list[str]:
         """Sorted data-class values for the envelope/audit."""
-        if not self.output_classes:
-            return ["aggregate"]
-        return sorted({c.value for c in self.output_classes.values()})
+        classes = (
+            set(self.output_classes.values())
+            if self.classes_read is None
+            else self.classes_read
+        )
+        return sorted(c.value for c in classes) or ["aggregate"]
 
     def to_envelope(self) -> ResponseEnvelope[Any]:
         """Build the standard response envelope from this result.
@@ -123,7 +152,7 @@ class ReportResult:
         what each does with the envelope differs), so it lives here next to the
         fields it reads.
         """
-        return build_envelope(
+        envelope = build_envelope(
             data=self.records,
             sensitivity=tier_to_sensitivity(self.tier).value,
             total_count=self.total_count,
@@ -139,6 +168,66 @@ class ReportResult:
             home_currency=self.home_currency,
             sync_completeness=self.sync_completeness,
         )
+        return attach_report_disclosures(self, envelope)
+
+
+def next_step_disclosures(
+    actions: Sequence[NextStep | str],
+) -> tuple[ClassifiedValue | None, ...]:
+    """Retain authored evidence; a raw string or unproven step stays unproven."""
+    return tuple(
+        action.mcp_disclosure if isinstance(action, NextStep) else None
+        for action in actions
+    )
+
+
+def merged_degraded_disclosure(
+    *parts: tuple[str | None, ClassifiedValue | None],
+) -> ClassifiedValue | None:
+    """Join only the exact proven reasons that the existing wire join emits."""
+    populated = [(text, fact) for text, fact in parts if text]
+    if not populated or any(
+        fact is None or not fact.matches(text) for text, fact in populated
+    ):
+        return None
+    facts = [fact for _, fact in populated if fact is not None]
+    rendered = "; ".join(text for text, _ in populated)
+    return encoded_value(
+        rendered,
+        sequence_value(facts),
+        lambda values: "; ".join(str(value) for value in cast(list[JsonValue], values)),
+    )
+
+
+def attach_report_disclosures(
+    result: ReportResult, envelope: ResponseEnvelope[Any]
+) -> ResponseEnvelope[Any]:
+    """Attach internal source evidence without changing either surface's wire."""
+    facts = summary_disclosures(envelope.summary)
+    if result.period is not None:
+        facts["summary.period"] = classified_value(
+            result.period,
+            contract_type=get_type_hints(ReportResultPayload, include_extras=True)[
+                "period"
+            ],
+        )
+    action_facts = result.action_disclosures or next_step_disclosures(result.actions)
+    for key, values, evidence in (
+        ("actions", envelope.actions, action_facts),
+        ("recovery_actions", envelope.recovery_actions, result.recovery_disclosures),
+    ):
+        if (
+            values
+            and len(values) == len(evidence)
+            and all(isinstance(fact, ClassifiedValue) for fact in evidence)
+        ):
+            facts[key] = sequence_value([
+                fact for fact in evidence if isinstance(fact, ClassifiedValue)
+            ])
+    if result.degraded_reason and result.degraded_disclosure is not None:
+        facts["summary.degraded_reason"] = result.degraded_disclosure
+    envelope.metadata_disclosures = facts
+    return envelope
 
 
 # A declaration is read off the class's own __dict__, never inherited, so a
@@ -152,6 +241,8 @@ class CatalogReportResult(ReportResult):
     parameters: Mapping[str, FrozenJsonValue]
     semantics: ReportSemantics
     provenance: tuple[str, ...]
+    #: True when every parameter holds its default: the caller filtered nothing.
+    default_scope: bool = False
 
 
 @row_set("records")
@@ -166,6 +257,8 @@ class CatalogReportExecution:
     columns: list[str]
     column_types: list[str]
     output_classes: dict[str, DataClass]
+    """Masks a packaged report's rows. For a saved report it only says how to
+    print and label a column, and ``UNRESOLVED`` means untraced, not hidden."""
     tier: Tier
     total_count: int
     truncated: bool
@@ -197,11 +290,26 @@ class CatalogReportExecution:
     #: See ``ReportResult.recovery_actions``.
     recovery_actions: tuple[RecoveryAction, ...] = ()
     sync_completeness: SyncCompleteness | None = None
+    action_disclosures: tuple[ClassifiedValue | None, ...] = field(
+        default=(), repr=False, compare=False
+    )
+    degraded_disclosure: ClassifiedValue | None = field(
+        default=None, repr=False, compare=False
+    )
+    recovery_disclosures: tuple[ClassifiedValue | None, ...] = field(
+        default=(), repr=False, compare=False
+    )
+    #: See ``CatalogReportResult.default_scope``.
+    default_scope: bool = False
     #: The row cap this execution still owes, or ``None`` once one has been
     #: applied. Set only on the converting path, where the cap has to wait for
     #: ``on_converted`` — see ``truncate_execution``.
     reporting_date: date | None = None
     pending_limit: int | None = None
+    #: See ``ReportResult.classes_read``.
+    classes_read: frozenset[DataClass] | None = None
+    #: Whether a column a saved report read holds stand-ins for real identifiers.
+    reads_stand_ins: bool = False
     on_converted: RecomputeDerived | None = None
     """The report's own repair for values *derived* from its money columns.
 
@@ -332,6 +440,10 @@ def convert_execution(
         total_count=max(execution.total_count - removed, len(outcome.records)),
         applied_rates=outcome.applied_rates,
         actions=[*execution.actions, *outcome.actions],
+        action_disclosures=(
+            *(execution.action_disclosures or next_step_disclosures(execution.actions)),
+            *next_step_disclosures(outcome.actions),
+        ),
         # A fallback leaves the rows in their own currencies, so the currency
         # already derived from those rows is still the true answer. Overwriting
         # it with the failed conversion's ``None`` would report a mixed result
@@ -339,6 +451,7 @@ def convert_execution(
         # asking. Only a conversion that happened replaces it.
         display_currency=outcome.display_currency or execution.display_currency,
         degraded_reason=outcome.degraded_reason,
+        degraded_disclosure=outcome.degraded_disclosure,
         home_currency=home_currency,
         reporting_date=today,
     )
@@ -384,9 +497,11 @@ def truncate_execution(execution: CatalogReportExecution) -> CatalogReportExecut
         )
         if truncated
         else execution.applied_rates,
-        # Same sentinel `build_catalog_execution` uses: one past the cap means
-        # "at least this many", which is all a bounded fetch can honestly claim.
-        total_count=max_rows + 1 if truncated else len(records),
+        # Floored at one past the cap, which the fetch proved exists: a callback
+        # that merges rows subtracts only the ones it was handed.
+        total_count=max(execution.total_count, max_rows + 1)
+        if truncated
+        else len(records),
         pending_limit=None,
     )
 
@@ -464,31 +579,6 @@ def redact_report_parameters(
     })
 
 
-def build_catalog_result(
-    spec: _CatalogSpec,
-    *,
-    parameters: Mapping[str, JsonValue],
-    records: list[dict[str, Any]],
-    columns: list[str],
-    max_rows: int,
-    actions: list[NextStep | str] | None = None,
-    period: str | None = None,
-) -> CatalogReportResult:
-    """Redact and truncate tabular rows using the shared report rules."""
-    execution = build_catalog_execution(
-        spec,
-        parameters=parameters,
-        sql=None,
-        records=records,
-        columns=columns,
-        column_types=[],
-        max_rows=max_rows,
-        actions=actions,
-        period=period,
-    )
-    return redact_catalog_execution(spec, execution)
-
-
 def build_catalog_execution(
     spec: _CatalogSpec,
     *,
@@ -501,8 +591,15 @@ def build_catalog_execution(
     actions: list[NextStep | str] | None = None,
     period: str | None = None,
     defer_truncation: bool = False,
+    total_count: int | None = None,
+    traced: tuple[MaskedQuery, dict[str, DataClass]] | None = None,
 ) -> CatalogReportExecution:
     """Build one raw, classified execution from already-fetched rows.
+
+    ``total_count`` is every row the query matches, for a caller that fetched
+    only part of them.
+
+    ``traced`` is what a saved report read and the class of each result column.
 
     ``defer_truncation`` keeps ``max_rows`` as the fetch bound while leaving the
     rows uncut, for a caller that must run ``on_converted`` over the whole
@@ -517,7 +614,12 @@ def build_catalog_execution(
     # nominal `ReportSpec`; the cast keeps `classify_columns`' existing public
     # signature (which takes `ReportSpec`) stable while this function's
     # fail-closed undeclared-column behavior stays reachable from either type.
-    col_classes = classify_columns(cast(ReportSpec, spec), columns)
+    col_classes = (
+        classify_columns(cast(ReportSpec, spec), columns)
+        if traced is None
+        else traced[1]
+    )
+    classes_read = None if traced is None else traced[0].classes_read
     # A report that declares one currency field is authoritative about its own
     # denomination, including when the answer is "no single one". A mixed-unit
     # report deliberately declares no single field, even when one of its amount
@@ -535,8 +637,8 @@ def build_catalog_execution(
     # and buy no safety, since the narrower claim was never wrong.
     declared_currency_columns = {
         name
-        for name, data_class in spec.classes.items()
-        if data_class is DataClass.CURRENCY and name in columns
+        for name, data_class in col_classes.items()
+        if data_class is DataClass.CURRENCY
     }
     currency_column = spec.semantics.currency
     if (
@@ -557,12 +659,22 @@ def build_catalog_execution(
         columns=columns,
         column_types=column_types,
         output_classes=col_classes,
-        tier=derive_query_tier(col_classes),
-        total_count=(max_rows + 1)
-        if truncated and max_rows is not None
-        else len(limited),
+        tier=(
+            derive_query_tier(col_classes)
+            if classes_read is None
+            else max((c.tier for c in classes_read), default=Tier.LOW)
+        ),
+        classes_read=classes_read,
+        reads_stand_ins=traced is not None and bool(traced[0].stand_ins),
+        total_count=len(records) if total_count is None else total_count,
+        default_scope=all(
+            not parameter.required
+            and parameters.get(parameter.name, parameter.default) == parameter.default
+            for parameter in spec.parameters
+        ),
         truncated=truncated,
         actions=actions or [],
+        action_disclosures=next_step_disclosures(actions or []),
         period=period,
         output_columns=spec.columns,
         semantics=spec.semantics,
@@ -600,13 +712,34 @@ def inspection_hint(report_id: str, columns: tuple[str, ...]) -> NextStep:
     agent at a tool that does not exist is worse than saying nothing — so
     ``mcp`` carries the same CLI command an MCP-side agent is told to run.
     """
-    return NextStep(
-        reason=(
-            f"the derived class of each column and why {', '.join(columns)} "
-            f"{'is' if len(columns) == 1 else 'are'} masked"
+    names = sequence_value([
+        classified_value(
+            name,
+            contract_type=get_type_hints(ReportOutputColumn, include_extras=True)[
+                "name"
+            ],
+        )
+        for name in columns
+    ])
+    joined = encoded_value(
+        ", ".join(columns),
+        names,
+        lambda values: ", ".join(str(value) for value in cast(list[JsonValue], values)),
+    )
+    identity = classified_value(
+        report_id,
+        contract_type=get_type_hints(ReportResultPayload, include_extras=True)[
+            "report_id"
+        ],
+    )
+    return classified_next_step(
+        reason=formatted_text(
+            "the derived class of each column and why {columns} {verb} masked",
+            columns=joined,
+            verb=public_literal("is" if len(columns) == 1 else "are"),
         ),
         cli=("reports", "explain", report_id),
-        mcp=f"moneybin reports explain {report_id}",
+        mcp=formatted_text("moneybin reports explain {report_id}", report_id=identity),
     )
 
 
@@ -616,10 +749,10 @@ def inspection_hint(report_id: str, columns: tuple[str, ...]) -> NextStep:
 #: "no usable" rather than "none set": `_conversion_target` falls back to None on
 #: a stored code that fails validation too, so a profile with a malformed setting
 #: reaches this hint with one set. Both states have the same remedy.
-HOME_CURRENCY_HINT = NextStep(
-    reason="converted totals; this profile has no usable home currency",
+HOME_CURRENCY_HINT = classified_next_step(
+    reason=public_literal("converted totals; this profile has no usable home currency"),
     cli=("profile", "set", "home_currency", "<CODE>"),
-    mcp="profile_set(home_currency='<CODE>')",
+    mcp=public_literal("profile_set(home_currency='<CODE>')"),
 )
 
 
@@ -656,19 +789,35 @@ def redact_catalog_execution(
     spec: _CatalogSpec,
     execution: CatalogReportExecution,
 ) -> CatalogReportResult:
-    """Apply the existing terminal report redaction to a raw execution."""
-    redacted = redact_records(
-        execution.records,
-        execution.output_classes,
-        consent=None,
+    """Mask a packaged report's rows; a saved report's arrive already masked."""
+    is_saved = execution.classes_read is not None
+    redacted = (
+        execution.records
+        if is_saved
+        else redact_records(execution.records, execution.output_classes, consent=None)
     )
 
     # R3: masked output self-explains. Appended rather than inserted — a runner
     # that positions its own hints did so deliberately.
-    masked = masked_columns(execution.output_classes)
-    actions = list(execution.actions)
+    masked = () if is_saved else masked_columns(execution.output_classes)
+    unwanted = "empty" if redacted else "rows"
+    disclosures = execution.action_disclosures or next_step_disclosures(
+        execution.actions
+    )
+    actions: list[NextStep | str] = []
+    action_facts: list[ClassifiedValue | None] = []
+    for action, fact in zip(execution.actions, disclosures, strict=True):
+        if isinstance(action, NextStep) and action.when == unwanted:
+            continue
+        actions.append(action)
+        action_facts.append(fact)
     if masked:
-        actions.append(inspection_hint(execution.report_id, masked))
+        hint = inspection_hint(execution.report_id, masked)
+        actions.append(hint)
+        action_facts.append(hint.mcp_disclosure)
+    if execution.reads_stand_ins:
+        actions.append(STAND_IN_NOTE)
+        action_facts.append(formatted_text(STAND_IN_NOTE))
 
     # The same shape for the other silently-empty result: a report that declares
     # a home-basis column on a profile that has chosen no home currency returns
@@ -683,12 +832,14 @@ def redact_catalog_execution(
         )
     ):
         actions.append(HOME_CURRENCY_HINT)
+        action_facts.append(HOME_CURRENCY_HINT.mcp_disclosure)
 
     return CatalogReportResult(
         report_id=execution.report_id,
         parameters=redact_report_parameters(spec, execution.parameters),
         semantics=execution.semantics,
         provenance=execution.provenance,
+        default_scope=execution.default_scope,
         records=redacted,
         columns=execution.columns,
         output_classes=execution.output_classes,
@@ -696,15 +847,60 @@ def redact_catalog_execution(
         total_count=execution.total_count,
         truncated=execution.truncated,
         actions=actions,
+        action_disclosures=tuple(action_facts),
         period=execution.period,
         display_currency=execution.display_currency,
         degraded=execution.degraded_reason is not None,
         degraded_reason=execution.degraded_reason,
+        degraded_disclosure=execution.degraded_disclosure,
         applied_rates=execution.applied_rates,
         home_currency=_priced_home_currency(execution),
         recovery_actions=execution.recovery_actions,
+        recovery_disclosures=execution.recovery_disclosures,
         sync_completeness=execution.sync_completeness,
+        classes_read=execution.classes_read,
     )
+
+
+def _as_subquery(sql: str) -> str:
+    """``sql`` without its terminator or anything after it.
+
+    Tokenized because a saved report may end ``; -- note``: a plain strip leaves
+    that semicolon in, and the comment would swallow the closing parenthesis.
+    """
+    tokens = sqlglot.tokenize(sql, read="duckdb")
+    while tokens and tokens[-1].token_type.name == "SEMICOLON":
+        tokens.pop()
+    return sql[: tokens[-1].end + 1] if tokens else sql
+
+
+def _fetch_rows(
+    db: Database,
+    sql: str,
+    bindings: dict[str, Any] | list[Any],
+    *,
+    max_rows: int | None,
+) -> tuple[list[str], list[str], list[dict[str, Any]], int]:
+    """Column names, column types, rows, and how many rows the query matches."""
+    cursor = db.execute(sql, bindings)
+    descriptions = cursor.description or []
+    columns = [str(description[0]) for description in descriptions]
+    column_types = [
+        str(description[1]) if len(description) > 1 else "UNKNOWN"
+        for description in descriptions
+    ]
+    rows = cursor.fetchall() if max_rows is None else cursor.fetchmany(max_rows + 1)
+    records = [dict(zip(columns, row, strict=False)) for row in rows]
+    # Counted only when the cap cut the result, so a complete read pays nothing.
+    total_count = len(records)
+    if max_rows is not None and total_count > max_rows:
+        counted = db.execute(
+            f"SELECT COUNT(*) FROM ({_as_subquery(sql)})",  # noqa: S608  # the report query that just ran, with the same bindings
+            bindings,
+        ).fetchone()
+        if counted is not None:
+            total_count = max(total_count, int(counted[0]))
+    return columns, column_types, records, total_count
 
 
 def execute_catalog_report(
@@ -714,15 +910,21 @@ def execute_catalog_report(
     max_rows: int | None,
     defer_truncation: bool = False,
     read_gate: Callable[[Database, str], None] | None = None,
-    **params: Any,
+    hide_account_numbers: bool = True,
+    parameters: Mapping[str, Any] | None = None,
 ) -> CatalogReportExecution:
     """Execute a catalog runner once; do not apply terminal redaction.
 
     ``read_gate`` raises to refuse the report's SQL before it runs, from what it
-    reads (remote-consent-gate.md).
+    reads (remote-consent-gate.md). ``hide_account_numbers=False`` runs a saved
+    report on the stored values, for an export the person asked to leave
+    unredacted; a packaged report's rows are masked later or not at all.
+    ``parameters`` is a mapping because a saved report's author picks the names,
+    and one may be spelled like an option here.
     """
     from moneybin.investments.freshness import require_current_query
 
+    params = dict(parameters or {})
     rq = spec.runner(db, **params)
     if read_gate is not None:
         read_gate(db, rq.sql)
@@ -736,9 +938,19 @@ def execute_catalog_report(
         if isinstance(rq.params, Mapping)
         else [bound_value(item) for item in rq.params]
     )
+    masked: MaskedQuery | None = None
     try:
-        cursor = db.execute(rq.sql, bindings)
-    except duckdb.Error as e:
+        if spec.is_saved:
+            masked = plan_saved_query(db, rq.sql)
+        with (
+            masked.applied(db)
+            if masked is not None and hide_account_numbers
+            else nullcontext()
+        ):
+            columns, column_types, records, total_count = _fetch_rows(
+                db, rq.sql, bindings, max_rows=max_rows
+            )
+    except (duckdb.Error, SqlSchemaError) as e:
         # A saved report's SQL is user-authored, and DuckDB's binder error echoes
         # the statement it failed to bind — inline literals included. The MCP
         # wrapper masks an unclassified failure, but `handle_cli_errors` re-raises
@@ -754,15 +966,10 @@ def execute_catalog_report(
             "upstream table or column it reads may have been renamed or removed; "
             "`moneybin reports explain` shows what it reads.",
             code=error_codes.REPORT_QUERY_EXECUTION_FAILED,
+            hint=masked.failure_hint
+            if masked is not None and hide_account_numbers
+            else None,
         ) from e
-    descriptions = cursor.description or []
-    columns = [str(description[0]) for description in descriptions]
-    column_types = [
-        str(description[1]) if len(description) > 1 else "UNKNOWN"
-        for description in descriptions
-    ]
-    rows = cursor.fetchall() if max_rows is None else cursor.fetchmany(max_rows + 1)
-    records = [dict(zip(columns, row, strict=False)) for row in rows]
     execution = build_catalog_execution(
         spec,
         parameters=cast(Mapping[str, JsonValue], params),
@@ -774,6 +981,10 @@ def execute_catalog_report(
         period=rq.period,
         max_rows=max_rows,
         defer_truncation=defer_truncation,
+        total_count=total_count,
+        traced=None
+        if masked is None
+        else (masked, column_classes(db, rq.sql, columns)),
     )
     scope = rq.sync_scope
     if scope is None:
@@ -799,6 +1010,13 @@ def execute_catalog_report(
     if scope.transaction_scope:
         if coverage.complete:
             return execution
+        reason = public_literal(
+            "Some transaction data may be incomplete. Run system doctor for details."
+        )
+        action = public_literal(
+            "Run system_status(sections=['doctor']) "
+            "(CLI: 'moneybin system doctor') for details and recovery"
+        )
         return replace(
             execution,
             degraded_reason="; ".join(
@@ -810,11 +1028,22 @@ def execute_catalog_report(
                     ),
                 )
             ),
+            degraded_disclosure=merged_degraded_disclosure(
+                (execution.degraded_reason, execution.degraded_disclosure),
+                (str(reason.value), reason),
+            ),
             actions=[
                 *execution.actions,
                 "Run system_status(sections=['doctor']) "
                 "(CLI: 'moneybin system doctor') for details and recovery",
             ],
+            action_disclosures=(
+                *(
+                    execution.action_disclosures
+                    or next_step_disclosures(execution.actions)
+                ),
+                action,
+            ),
         )
     if not coverage.applicable:
         return execution
@@ -823,16 +1052,46 @@ def execute_catalog_report(
     reason = "Local sync coverage is incomplete: " + ", ".join(
         reason.kind for reason in coverage.reasons
     )
+    kinds = sequence_value([
+        classified_value(
+            item.kind,
+            contract_type=get_type_hints(SyncCompletenessReason, include_extras=True)[
+                "kind"
+            ],
+        )
+        for item in coverage.reasons
+    ])
+    reason_fact = encoded_value(
+        reason,
+        kinds,
+        lambda values: (
+            "Local sync coverage is incomplete: "
+            + ", ".join(str(value) for value in cast(list[JsonValue], values))
+        ),
+    )
+    action = public_literal(
+        "Run system_status(sections=['doctor']) "
+        "(CLI: 'moneybin system doctor') and inspect sync_status "
+        "for source coverage and local account setup"
+    )
     return replace(
         execution,
         sync_completeness=coverage,
         degraded_reason="; ".join(filter(None, (execution.degraded_reason, reason))),
+        degraded_disclosure=merged_degraded_disclosure(
+            (execution.degraded_reason, execution.degraded_disclosure),
+            (reason, reason_fact),
+        ),
         actions=[
             *execution.actions,
             "Run system_status(sections=['doctor']) "
             "(CLI: 'moneybin system doctor') and inspect sync_status "
             "for source coverage and local account setup",
         ],
+        action_disclosures=(
+            *(execution.action_disclosures or next_step_disclosures(execution.actions)),
+            action,
+        ),
     )
 
 
@@ -841,8 +1100,7 @@ def run_report(
 ) -> CatalogReportResult:
     """Execute ``spec``'s runner with ``params`` and return redacted results.
 
-    Fetches one extra row to detect truncation, classifies each output column
-    via the report's view, and masks CRITICAL columns before returning.
+    Fetches one extra row to detect truncation.
     """
-    execution = execute_catalog_report(spec, db, max_rows=max_rows, **params)
+    execution = execute_catalog_report(spec, db, max_rows=max_rows, parameters=params)
     return redact_catalog_execution(spec, execution)

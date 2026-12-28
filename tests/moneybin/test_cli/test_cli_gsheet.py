@@ -19,8 +19,9 @@ from moneybin.connectors.gsheet.adapters.base import (
 from moneybin.connectors.gsheet.connection_service import ConnectResult
 from moneybin.connectors.gsheet.pull_service import PullResult
 from moneybin.database import Database
-from moneybin.privacy.classified_envelope import classify
+from moneybin.privacy.classification import classify
 from moneybin.privacy.payloads.gsheet import GsheetConnectionsPayload
+from moneybin.services.import_service import CreatedAccount
 
 runner = CliRunner()
 
@@ -140,6 +141,11 @@ def _make_load_result(*, rows_inserted: int = 5, rows_upserted: int = 0) -> Load
         rows_inserted=rows_inserted,
         rows_soft_deleted=0,
         rows_upserted=rows_upserted,
+        accounts_created=(
+            CreatedAccount(
+                account_id="acct00000001", account_name="Checking", currency_code="USD"
+            ),
+        ),
     )
 
 
@@ -236,6 +242,7 @@ def test_gsheet_connect_text_output(mock_build: MagicMock) -> None:
     assert result.exit_code == 0, result.output
     assert "Connected" in result.stdout
     assert "conn_abc123" in result.stdout
+    assert "Created account: Checking (acct00000001), USD" in result.stderr
 
 
 @pytest.mark.unit
@@ -506,6 +513,7 @@ def test_gsheet_pull_requested_drift_is_partial_and_nonzero_in_text_and_json(
             "rows_soft_deleted": 0,
             "drift_reason": "header changed",
             "error_message": None,
+            "accounts_created": [],
         }
     ]
 
@@ -1356,12 +1364,22 @@ def test_gsheet_disconnect_purge_requires_confirmation_or_yes(
 @pytest.mark.unit
 @patch("moneybin.cli.commands.gsheet._build_connection_service")
 def test_gsheet_disconnect_purge_with_yes_proceeds(mock_build: MagicMock) -> None:
+    from moneybin.connectors.gsheet.connection_service import GSheetPurgePlan
+
     service = MagicMock()
+    service.plan_purge.return_value = GSheetPurgePlan(
+        "conn_abc123",
+        {"adapter": "transactions"},
+        tuple({"row": n} for n in range(1200)),
+        tuple({"row": n} for n in range(34)),
+        {"connections": 1, "raw_rows": 1200, "raw_account_rows": 34, "views": 1},
+    )
     mock_build.return_value.__enter__.return_value = service
     result = runner.invoke(
         app, ["gsheet", "disconnect", "conn_abc123", "--purge", "--yes"]
     )
     assert result.exit_code == 0, result.output
+    assert "Purge conn_abc123: 1,234 raw row(s)" in result.stderr
     service.plan_purge.assert_called_once_with("conn_abc123")
     service.purge_confirmed.assert_called_once()
     assert service.purge_confirmed.call_args.args == ("conn_abc123",)
@@ -1412,7 +1430,16 @@ def test_gsheet_disconnect_purge_non_tty_requires_yes(
     mock_build: MagicMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """In non-TTY (script/agent), --purge without --yes must fail loudly, not auto-confirm."""
+    from moneybin.connectors.gsheet.connection_service import GSheetPurgePlan
+
     service = MagicMock()
+    service.plan_purge.return_value = GSheetPurgePlan(
+        "conn_abc123",
+        {"adapter": "transactions"},
+        (),
+        (),
+        {"connections": 1, "raw_rows": 1200, "raw_account_rows": 34, "views": 1},
+    )
     mock_build.return_value.__enter__.return_value = service
 
     def noninteractive_policy(*, no_pager: bool = False) -> object:

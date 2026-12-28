@@ -1,7 +1,7 @@
 """Pre-publish guard: the tag, pyproject version, and CHANGELOG must agree.
 
-PyPI never permits reuse of a version number, so a wrong tag burns it
-permanently. These checks run before anything is built or published.
+Homebrew pins a published version's files by checksum, so a wrong tag can't be
+corrected in place. These checks run before anything is built or published.
 """
 
 import argparse

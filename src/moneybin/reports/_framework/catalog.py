@@ -8,10 +8,19 @@ import typing
 from collections import defaultdict
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from types import MappingProxyType
-from typing import Any, Final, Literal, cast, get_args, get_origin
+from typing import (
+    Annotated,
+    Any,
+    Final,
+    Literal,
+    LiteralString,
+    cast,
+    get_args,
+    get_origin,
+)
 
 from pydantic import JsonValue, TypeAdapter
 
@@ -27,6 +36,15 @@ from moneybin.matching.persistence import (
     count_pending_matches,
 )
 from moneybin.metrics.registry import USER_REPORT_RUNS_TOTAL
+from moneybin.privacy.metadata import (
+    ClassifiedValue,
+    classified_value,
+    encoded_value,
+    formatted_text,
+    mapping_value,
+    public_literal,
+    sequence_value,
+)
 from moneybin.privacy.payloads.reports import (
     ReportCatalogEntry,
     ReportCatalogPayload,
@@ -37,18 +55,25 @@ from moneybin.privacy.payloads.reports import (
 from moneybin.privacy.sensitivity import tier_to_sensitivity
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.reports._framework.contract import (
-    USER_NAMESPACE,
+    OutputColumn,
     ParamSpec,
     ReportSemantics,
     ReportSpec,
 )
-from moneybin.reports._framework.derive import json_scalar, typed_value
+from moneybin.reports._framework.derive import (
+    json_scalar,
+    saved_columns,
+    type_sentinel,
+    typed_value,
+)
 from moneybin.reports._framework.dynamic import DEGRADED_PENDING_DEDUP
 from moneybin.reports._framework.execute import (
     CatalogReportExecution,
     CatalogReportResult,
     convert_execution,
     execute_catalog_report,
+    merged_degraded_disclosure,
+    next_step_disclosures,
     redact_catalog_execution,
     truncate_execution,
 )
@@ -112,30 +137,47 @@ def merged_degraded_reason(*reasons: str | None) -> str | None:
 
 #: The MCP half of the undecided-duplicate next step: the queue an agent can
 #: read and decide without parsing the CLI hint beside it.
-_PENDING_DEDUP_RECOVERY: Final = RecoveryAction(
+def _dedup_recovery(
+    *,
+    tool: LiteralString,
+    arguments: ClassifiedValue,
+    rationale: LiteralString,
+) -> tuple[RecoveryAction, ClassifiedValue]:
+    fact = mapping_value({
+        "tool": public_literal(tool),
+        "arguments": arguments,
+        "rationale": public_literal(rationale),
+        "confidence": public_literal("suggested"),
+        "idempotent": classified_value(
+            True, contract_type=Annotated[bool, DataClass.TXN_TYPE]
+        ),
+    })
+    return RecoveryAction.model_validate(fact.value), fact
+
+
+_PENDING_DEDUP_RECOVERY, _PENDING_DEDUP_RECOVERY_FACT = _dedup_recovery(
     tool="reviews",
-    arguments={"kind": "matches", "status": "pending"},
+    arguments=mapping_value({
+        "kind": public_literal("matches"),
+        "status": public_literal("pending"),
+    }),
     rationale=(
         "Undecided duplicate matches leave both rows of each pair in the ledger; "
         "decide them with reviews_decide and totals over them stop being "
         "provisional."
     ),
-    confidence="suggested",
-    idempotent=True,
 )
 
 #: The decided half. `reviews_decide` writes `app.match_decisions` and nothing
 #: else, so a `kind="FULL"` model between the decision and the report keeps
 #: serving the doubled rows until a refresh rebuilds it.
-_STALE_DEDUP_RECOVERY: Final = RecoveryAction(
+_STALE_DEDUP_RECOVERY, _STALE_DEDUP_RECOVERY_FACT = _dedup_recovery(
     tool="refresh_run",
-    arguments={},
+    arguments=mapping_value({}),
     rationale=(
         "Duplicate matches were decided after the tables this report reads were "
         "last built; refresh_run rebuilds them so the merge reaches the total."
     ),
-    confidence="suggested",
-    idempotent=True,
 )
 
 #: Printed beside the caveat when a rebuild, not a review, is what is owed.
@@ -154,6 +196,15 @@ class DedupCaveat:
     reason: str
     actions: tuple[str, ...]
     recovery_actions: tuple[RecoveryAction, ...]
+    reason_disclosure: ClassifiedValue | None = field(
+        default=None, repr=False, compare=False
+    )
+    action_disclosures: tuple[ClassifiedValue | None, ...] = field(
+        default=(), repr=False, compare=False
+    )
+    recovery_disclosures: tuple[ClassifiedValue | None, ...] = field(
+        default=(), repr=False, compare=False
+    )
 
 
 def _unrebuilt_models_read(provenance: Iterable[str]) -> frozenset[str]:
@@ -232,9 +283,23 @@ def pending_dedup_caveat(db: Database, provenance: Iterable[str]) -> DedupCaveat
     clauses: list[str] = []
     actions: list[str] = []
     recovery: list[RecoveryAction] = []
+    clause_facts: list[ClassifiedValue] = []
+    action_facts: list[ClassifiedValue] = []
+    recovery_facts: list[ClassifiedValue] = []
     if pending:
         verb = "match leaves its" if pending == 1 else "matches leave their"
         clauses.append(f"{pending} undecided duplicate {verb} transactions unmerged")
+        clause_facts.append(
+            formatted_text(
+                "{count} undecided duplicate {verb} transactions unmerged",
+                count=classified_value(
+                    pending, contract_type=Annotated[int, DataClass.AGGREGATE]
+                ),
+                verb=public_literal(
+                    "match leaves its" if pending == 1 else "matches leave their"
+                ),
+            )
+        )
         # The CLI half is `PENDING_MATCHES_HINT` verbatim, so it cannot drift
         # from the command a test executes; imported inside the function because
         # the service module drags the matching engine into every catalog import.
@@ -243,15 +308,39 @@ def pending_dedup_caveat(db: Database, provenance: Iterable[str]) -> DedupCaveat
         )
 
         actions.append(PENDING_MATCHES_HINT)
+        action_facts.append(public_literal(PENDING_MATCHES_HINT))
         recovery.append(_PENDING_DEDUP_RECOVERY)
+        recovery_facts.append(_PENDING_DEDUP_RECOVERY_FACT)
     if unreflected:
         verb = "match is" if unreflected == 1 else "matches are"
         clauses.append(
             f"{unreflected} decided duplicate {verb} not yet rebuilt into the "
             "tables this report reads"
         )
+        clause_facts.append(
+            formatted_text(
+                "{count} decided duplicate {verb} not yet rebuilt into the tables this report reads",
+                count=classified_value(
+                    unreflected, contract_type=Annotated[int, DataClass.AGGREGATE]
+                ),
+                verb=public_literal("match is" if unreflected == 1 else "matches are"),
+            )
+        )
         actions.append(STALE_DEDUP_HINT)
+        action_facts.append(public_literal(STALE_DEDUP_HINT))
         recovery.append(_STALE_DEDUP_RECOVERY)
+        recovery_facts.append(_STALE_DEDUP_RECOVERY_FACT)
+    reason_fact = formatted_text(
+        "{code}: {clauses}, so totals over them are provisional",
+        code=public_literal(DEGRADED_PENDING_DEDUP),
+        clauses=encoded_value(
+            ", and ".join(clauses),
+            sequence_value(clause_facts),
+            lambda values: ", and ".join(
+                str(value) for value in cast(list[JsonValue], values)
+            ),
+        ),
+    )
     return DedupCaveat(
         reason=(
             f"{DEGRADED_PENDING_DEDUP}: {', and '.join(clauses)}, so totals over "
@@ -259,6 +348,9 @@ def pending_dedup_caveat(db: Database, provenance: Iterable[str]) -> DedupCaveat
         ),
         actions=tuple(actions),
         recovery_actions=tuple(recovery),
+        reason_disclosure=reason_fact,
+        action_disclosures=tuple(action_facts),
+        recovery_disclosures=tuple(recovery_facts),
     )
 
 
@@ -270,18 +362,14 @@ class ReportStatus:
     """Stored-row state a ``ReportSpec`` cannot carry, keyed by ``report_id``.
 
     Only the user tier has any: a built-in is a file in the repo, so it can be
-    neither archived nor stale. Keeping it beside the catalog rather than on the
-    spec is what lets one catalog both *resolve* an archived report and *hide* it
-    from a listing — and what carries R4's drift reason to the run envelope,
-    which is the boundary a caller actually reads.
+    neither archived nor unreadable. Keeping it beside the catalog rather than on
+    the spec is what lets one catalog both *resolve* an archived report and *hide*
+    it from a listing.
     """
 
     archived: bool = False
     degraded: bool = False
     degraded_reason: str | None = None
-    #: ``degraded_reason`` without the user's own column names in it — see
-    #: :class:`~moneybin.reports._framework.dynamic.DynamicReport`.
-    degraded_code: str | None = None
 
 
 _NO_STATUS: Final = ReportStatus()
@@ -306,8 +394,7 @@ class ReportCatalog:
         if duplicate_ids:
             raise ValueError(f"duplicate report_id: {', '.join(duplicate_ids)}")
         self._reports = ordered
-        self._name_collisions = _name_collisions(ordered)
-        for report_ids in self._name_collisions.values():
+        for report_ids in _name_collisions(ordered).values():
             # The name itself is withheld: a saved report is named by its user,
             # and `amazon-spend` is both a plausible name and a merchant name
             # `.claude/rules/security.md` forbids in a log file. The IDs are
@@ -337,20 +424,6 @@ class ReportCatalog:
     def status(self, report_id: str) -> ReportStatus:
         """Stored-row state for one report; all-default for the packaged tiers."""
         return self._status.get(report_id, _NO_STATUS)
-
-    def name_collisions(self) -> Mapping[str, tuple[str, ...]]:
-        """Names claimed by more than one report, mapped to the claiming IDs.
-
-        R5's mutation-time checks cannot cover every collision: upgrading
-        MoneyBin can add a built-in whose name a user already took, and neither
-        path calls a lifecycle mutation. So the assembled registry is validated
-        here rather than trusted, and a collision is surfaced instead of
-        silently resolved — shadowing the user's report hides their work behind
-        an upgrade they did not ask for, and shadowing the built-in makes a
-        shipped report vanish with no visible cause. Both stay resolvable by
-        ``report_id``; only the contested *name* stops resolving.
-        """
-        return self._name_collisions
 
     def resolve(self, report_id: str) -> ReportSpec:
         """Resolve an exact full ID or an unambiguous short report name."""
@@ -427,6 +500,7 @@ class ReportCatalog:
             read_gate=read_gate,
         )
         disclosed = execution.degraded_reason
+        disclosed_fact = execution.degraded_disclosure
         if target is not None:
             # Between execution and redaction, the only window where the rows
             # are both final and still numeric.
@@ -446,23 +520,32 @@ class ReportCatalog:
                     disclosed,
                     execution.degraded_reason if display_currency is not None else None,
                 ),
+                degraded_disclosure=merged_degraded_disclosure(
+                    (disclosed, disclosed_fact),
+                    (
+                        execution.degraded_reason
+                        if display_currency is not None
+                        else None,
+                        execution.degraded_disclosure,
+                    ),
+                ),
             )
         execution = truncate_execution(execution)
         result = redact_catalog_execution(spec, execution)
         status = self.status(spec.report_id)
         if not status.degraded:
             return result
-        # R4's drift reason belongs on the response, not only on the intermediate
-        # object the catalog built the spec from: masked rows with no stated cause
-        # are the failure the whole degraded flag exists to prevent. A conversion
-        # that also degraded keeps its reason beside it rather than losing to it:
-        # they are independent, and a reader told only about drift would think
-        # the currency label was trustworthy.
+        # Beside a conversion's own reason, not in place of it: a reader told only
+        # one of the two would trust what the other covers.
         return replace(
             result,
             degraded=True,
             degraded_reason=merged_degraded_reason(
                 status.degraded_reason, result.degraded_reason
+            ),
+            degraded_disclosure=merged_degraded_disclosure(
+                (status.degraded_reason, None),
+                (result.degraded_reason, result.degraded_disclosure),
             ),
         )
 
@@ -475,12 +558,14 @@ class ReportCatalog:
         limit: int | None,
         defer_truncation: bool = False,
         read_gate: Callable[[Database, str], None] | None = None,
+        hide_account_numbers: bool = True,
     ) -> tuple[ReportSpec, CatalogReportExecution]:
         """Validate and execute one report without terminal redaction.
 
         ``defer_truncation`` returns the rows uncut and records the cap on the
         execution for ``truncate_execution`` to apply later. Callers that do not
         ask for it get an execution already capped, exactly as before.
+        ``hide_account_numbers`` is :func:`execute_catalog_report`'s.
         """
         spec, validated = self.resolve_request(
             report_id=report_id,
@@ -495,7 +580,8 @@ class ReportCatalog:
                 max_rows=limit,
                 defer_truncation=defer_truncation,
                 read_gate=read_gate,
-                **validated,
+                hide_account_numbers=hide_account_numbers,
+                parameters=validated,
             )
         except Exception:
             USER_REPORT_RUNS_TOTAL.labels(tier=tier, outcome="error").inc()
@@ -510,10 +596,28 @@ class ReportCatalog:
                 degraded_reason=merged_degraded_reason(
                     execution.degraded_reason, caveat.reason
                 ),
+                degraded_disclosure=merged_degraded_disclosure(
+                    (execution.degraded_reason, execution.degraded_disclosure),
+                    (caveat.reason, caveat.reason_disclosure),
+                ),
                 actions=[*execution.actions, *caveat.actions],
+                action_disclosures=(
+                    *(
+                        execution.action_disclosures
+                        or next_step_disclosures(execution.actions)
+                    ),
+                    *caveat.action_disclosures,
+                ),
                 recovery_actions=(
                     *execution.recovery_actions,
                     *caveat.recovery_actions,
+                ),
+                recovery_disclosures=(
+                    *(
+                        execution.recovery_disclosures
+                        or (None,) * len(execution.recovery_actions)
+                    ),
+                    *caveat.recovery_disclosures,
                 ),
             )
         if defer_truncation:
@@ -562,7 +666,7 @@ def report_tier(report: ReportSpec) -> ReportTier:
     """
     from moneybin.reports._framework.registry import extension_report_specs
 
-    if report.report_id.startswith(f"{USER_NAMESPACE}:"):
+    if report.is_saved:
         return "user"
     if any(
         extension.report_id == report.report_id
@@ -718,7 +822,6 @@ def get_report_catalog(db: Database | None = None) -> ReportCatalog:
                 archived=report.archived,
                 degraded=report.degraded,
                 degraded_reason=report.degraded_reason,
-                degraded_code=report.degraded_code,
             )
             for report in user
         },
@@ -753,9 +856,15 @@ def open_report_catalog() -> Generator[tuple[ReportCatalog, Database | None]]:
 
 
 def catalog_to_payload(
-    catalog: ReportCatalog, *, include_archived: bool = False
+    catalog: ReportCatalog,
+    db: Database | None,
+    *,
+    include_archived: bool = False,
 ) -> ReportCatalogPayload:
-    """Expose the catalog's static metadata for one listing view.
+    """Expose the catalog's metadata for one listing view.
+
+    ``db`` is the open database the catalog was built from; a saved report's
+    columns are read from its schema.
 
     ``include_archived`` widens the listing rather than replacing it, matching
     ``accounts list --include-archived``: one answer to "show me the hidden ones"
@@ -766,7 +875,7 @@ def catalog_to_payload(
     return ReportCatalogPayload(
         reports=[
             _catalog_entry_to_payload(
-                report, archived=catalog.status(report.report_id).archived
+                report, db, archived=catalog.status(report.report_id).archived
             )
             for report in catalog.list(archived=_listing_view(include_archived))
         ]
@@ -844,9 +953,40 @@ def result_to_payload(result: CatalogReportResult) -> ReportResultPayload:
     )
 
 
+def report_columns(
+    db: Database | None, report: ReportSpec
+) -> tuple[tuple[OutputColumn, ...], UserError | None]:
+    """A report's output columns, and why a saved one's could not be read.
+
+    A saved report stores no column list, so its columns come from the schema as
+    it stands: an upstream table that is gone leaves none to show.
+    """
+    if not report.is_saved or db is None:
+        return report.columns, None
+    query = report.runner(
+        db,
+        **{
+            parameter.name: type_sentinel(parameter.annotation)
+            for parameter in report.params
+        },
+    )
+    try:
+        classes = saved_columns(db, query_sql=query.sql, params=report.params)
+    except UserError as e:
+        return (), e
+    return (
+        tuple(
+            OutputColumn(name=name, description=name, data_class=data_class)
+            for name, data_class in classes.items()
+        ),
+        None,
+    )
+
+
 def _catalog_entry_to_payload(
-    report: ReportSpec, *, archived: bool = False
+    report: ReportSpec, db: Database | None, *, archived: bool = False
 ) -> ReportCatalogEntry:
+    columns, _ = report_columns(db, report)
     return ReportCatalogEntry(
         report_id=report.report_id,
         name=report.name,
@@ -865,11 +1005,9 @@ def _catalog_entry_to_payload(
                 description=column.description,
                 data_class=column.data_class.value,
             )
-            for column in report.columns
+            for column in columns
         ],
-        output_classes={
-            name: data_class.value for name, data_class in report.classes.items()
-        },
+        output_classes={column.name: column.data_class.value for column in columns},
         semantics=_semantics_to_payload(report.semantics),
     )
 

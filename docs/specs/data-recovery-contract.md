@@ -112,6 +112,9 @@ Surfaced during the 2026-05-19 brainstorm and prior agent-experience reports:
 
     **Implementation note (PR 2):** the taxonomy module (`src/moneybin/error_codes.py`) also declares `infra_*`, `sync_*`, `gsheet_*`, and `price_feed_*` prefixes to absorb existing non-recovery error codes (`infra_database_locked`, `infra_io_error`, `sync_error`, `gsheet_error`, `price_feed_error`, etc.) without leaving them unprefixed. `sync_*` (mediated providers) and `gsheet_*` (user-controlled storage) are distinct connector domains per the `_connect`/`_link` verb split in `surface-design.md`. `price_feed_*` (market-data providers, `investments-price-feeds.md`) is a third: it attaches by neither verb — there is no account to link and no document to connect — and it carries no account credential and no PII, only public market data. Keeping it out of `sync_*` matters for what an agent does next: a `sync_*` failure means a bank connection is broken and should be re-linked, while a price-feed failure means valuation continues from the last stored close with staleness rising. These prefixes are *not* part of the recovery contract — they exist purely for taxonomy completeness so `test_error_codes::test_every_code_uses_valid_prefix` can be enforced repo-wide. New recovery codes must use one of the six prefixes in the table above.
 
+    The `remote_*` prefix covers remote MCP transport denials outside recovery.
+    `remote_output_denied` withholds a result whose disclosure could not be authorized. It does not imply the operation rolled back.
+
     **Taxonomy-completeness prefixes (2026-07-24).** The audit above checked
     `vars(error_codes)`, which only sees codes that reached the module. Walking
     the *wire* surface instead — every `code=` literal and every comparison
@@ -565,12 +568,6 @@ Deviations from the design as written, with rationale:
   *leaves behind* (`BaseRepo._row_target_id` of the restored/affected row), not the
   reversed event's `target_id` — so a PK-changing undo (tag-rename restore lands on
   the old key) is cascade-scoped to the actually-present row, not the pre-undo key.
-- **Read-only audit reads degrade on a pre-V024 schema.** `get_database(read_only=True)`
-  skips migrations, so a V023 `audit_log` lacks `is_undo`/`undoes_operation_id`.
-  `AuditService` probes for the columns once and substitutes
-  `FALSE AS is_undo, NULL AS undoes_operation_id` when absent, so the existing
-  read tools (`system audit list/show`, `transactions audit`) keep working on an
-  upgraded-but-not-yet-write-opened profile instead of erroring on a missing column.
 - **Deterministic, reversible replay order + partial-capture guard.** Rows replay
   in the exact reverse of write order (`events_for_operation` tiebreaks on the
   monotonic `rowid`, never the random `audit_id`), so a future parent-then-child

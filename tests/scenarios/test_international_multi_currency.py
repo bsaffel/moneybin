@@ -20,6 +20,7 @@ currency capture, `core.fct_balances_daily`, and the
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal
@@ -252,7 +253,7 @@ def test_international_realized_fx_ground_truth() -> None:
         assert len(shown.records) == completed_months
         assert shown.tier is Tier.CRITICAL
         assert all(
-            str(row[column]).startswith("****") and len(row[column]) == 8
+            re.fullmatch(r"\*{4}.{4}~[0-9a-f]{8}", str(row[column]))
             for row in shown.records
             for column in source_ids
         )

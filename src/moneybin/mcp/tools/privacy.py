@@ -1,10 +1,8 @@
 """Privacy namespace tools — AI consent ledger.
 
 Tools:
-    - privacy_consent_grant  — record consent to share an AI feature category
-    - privacy_consent_revoke — revoke consent
-    - privacy_status         — active grants + configured backend
-    - privacy_log            — recent privacy log events
+    - privacy             — active grants + configured backend, or the privacy log
+    - privacy_consent_set — grant or revoke consent for AI feature categories
 
 These tools record and report consent. Enforcement lives in
 ``moneybin.mcp.sharing_consent`` (apps connected over a network) and
@@ -14,6 +12,8 @@ These tools record and report consent. Enforcement lives in
 from __future__ import annotations
 
 import asyncio
+import shlex
+from contextlib import nullcontext
 from typing import Annotated, Literal, cast
 
 from fastmcp import FastMCP
@@ -31,215 +31,78 @@ from moneybin.mcp.confirmation import (
 )
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.sharing_consent import refuse_grant_from_network_caller
-from moneybin.privacy.classified_envelope import build_classified_envelope
 from moneybin.privacy.consent import ConsentMode
+from moneybin.privacy.disclosure import known_host_names
 from moneybin.privacy.log import (
     MAX_LOG_ROWS,
-    read_privacy_events,
     read_privacy_events_page,
 )
 from moneybin.privacy.payloads.consent import (
     ConsentGrantRow,
-    ConsentMutationPayload,
     ConsentSetPayload,
     PrivacyCoarsePayload,
-    PrivacyLogPayload,
     PrivacyLogRow,
     PrivacyLogView,
-    PrivacyStatusPayload,
     PrivacyStatusView,
+)
+from moneybin.privacy.revocation import (
+    RemoteWithdrawalPartialError,
+    RemoteWithdrawalReceipt,
+    bind_remote_withdrawal,
 )
 from moneybin.privacy.sensitivity import Sensitivity
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
 from moneybin.protocol.pagination import (
     KeysetPosition,
-    decode_keyset_cursor,
     encode_keyset_cursor,
+    read_cursor,
 )
 from moneybin.services.consent_service import (
+    SHARING_CATEGORY,
     ConsentService,
     ConsentTargetPlan,
     ConsentTargetResult,
 )
 from moneybin.services.mutation_context import current_operation_id
-from moneybin.temporal import format_utc
+from moneybin.services.remote_access.withdrawal import withdraw_remote_access
 from moneybin.vocabulary import ConsentFeatureCategory
 
 
-def privacy_consent_grant(
-    category: str,
-    backend: str | None = None,
-    mode: Literal["persistent", "one-time"] = "persistent",
-) -> ResponseEnvelope[ConsentMutationPayload]:
-    """Record consent to share a category of data with your AI backend.
-
-    Granting this means MoneyBin may return real <category> data (e.g.
-    transaction descriptions, amounts, dates) to the configured AI
-    backend when you ask questions that need it. Account numbers, routing
-    numbers, and other CRITICAL fields ALWAYS remain masked — consent
-    never unmasks them. Consent is per (category, backend).
-
-    Args:
-        category: One of mcp-data-sharing, smart-import-parsing,
-            ml-categorization, matching-overview.
-        backend: AI backend; defaults to the configured default backend.
-        mode: persistent (default) or one-time. NOTE: one-time enforcement is
-            pending — a one-time grant currently persists until revoked.
-            Re-granting an existing active category+backend is a no-op and does
-            NOT change the mode; revoke then grant again to change it.
-    """
-    with get_database(read_only=False) as db:
-        result = ConsentService(db).grant_consent(
-            feature_category=category,
-            backend=backend,
-            consent_mode=ConsentMode(mode),
-            actor="mcp.privacy_consent_set",
-        )
-    grant = result.grant
-    return build_envelope(
-        data=ConsentMutationPayload(
-            feature_category=grant.feature_category,
-            backend=grant.backend,
-            consent_mode=grant.consent_mode.value,
-            action="granted" if result.created else "noop",
-        ),
-        actions=["Use privacy(view='status') to see all active grants"],
-    )
-
-
-def privacy_consent_revoke(
-    category: str, backend: str | None = None
-) -> ResponseEnvelope[ConsentMutationPayload]:
-    """Revoke consent for a category; takes effect immediately.
-
-    Args:
-        category: The feature category to revoke.
-        backend: AI backend; defaults to the configured default backend.
-    """
-    with get_database(read_only=False) as db:
-        result = ConsentService(db).revoke_consent(
-            feature_category=category,
-            backend=backend,
-            actor="mcp.privacy_consent_set",
-        )
-    return build_envelope(
-        data=ConsentMutationPayload(
-            feature_category=category,
-            backend=result.backend,
-            consent_mode=None,
-            action="revoked" if result.count else "noop",
-        ),
-        actions=["Use privacy(view='status') to confirm"],
-    )
-
-
-def privacy_status() -> ResponseEnvelope[PrivacyStatusPayload]:
-    """Show active AI consent grants, the configured backend, and consent policy."""
-    with get_database(read_only=True) as db:
-        status = ConsentService(db).status()
-    return build_envelope(
-        data=PrivacyStatusPayload(
-            default_backend=status.default_backend,
-            consent_policy=status.consent_policy,
-            active_grants=[
-                ConsentGrantRow(
-                    feature_category=g.feature_category,
-                    backend=g.backend,
-                    consent_mode=g.consent_mode.value,
-                    granted_at=format_utc(g.granted_at),
-                    recipient_kind=g.recipient_kind,
-                    approved_via=g.approved_via,
-                    terms_version=g.terms_version,
-                )
-                for g in status.active_grants
-            ],
-        ),
-        actions=["Use privacy_consent_set(state='granted') to add consent"],
-    )
-
-
-def privacy_log(
-    last: int = 50, actor: str | None = None
-) -> ResponseEnvelope[PrivacyLogPayload]:
-    """Return recent privacy log events (consent grants/revokes + tool calls).
-
-    Args:
-        last: Maximum number of events to return (matches the CLI --last flag;
-            capped at 1000 server-side).
-        actor: Optional exact-match actor filter.
-    """
-    filters: dict[str, object] = {}
-    if actor is not None:
-        filters["actor"] = actor
-    effective = min(last, MAX_LOG_ROWS)
-    events = read_privacy_events(filters, max_rows=effective)
-    # A full page means more may exist — whether the caller's `last` or the
-    # server cap (MAX_LOG_ROWS) was the limiter. Over-signalling "more" beats a
-    # silent truncation; total_count is a floor (len+1), not an exact count
-    # (an exact count would require a second full scan of the log).
-    has_more = effective > 0 and len(events) >= effective
-    return build_envelope(
-        data=PrivacyLogPayload(
-            events=[PrivacyLogRow.from_event(e) for e in events],
-        ),
-        total_count=len(events) + 1 if has_more else None,
-        returned_count=len(events),
-    )
+def _check_privacy_position(position: KeysetPosition) -> KeysetPosition:
+    """Reject a position that is not a pair of event ids over one log digest."""
+    if len(position.snapshot) != 2 or not all(
+        isinstance(value, str) for value in (*position.snapshot, *position.after)
+    ):
+        raise ValueError("invalid privacy keyset shape")
+    snapshot = cast(str, position.snapshot[0])
+    after = cast(str, position.after[0])
+    snapshot_digest = cast(str, position.snapshot[1])
+    after_digest = cast(str, position.after[1])
+    if (
+        len(snapshot) != 32
+        or len(after) != 32
+        or any(character not in "0123456789abcdef" for character in snapshot)
+        or any(character not in "0123456789abcdef" for character in after)
+        or after > snapshot
+        or len(snapshot_digest) != 64
+        or snapshot_digest != after_digest
+        or any(character not in "0123456789abcdef" for character in snapshot_digest)
+    ):
+        raise ValueError("invalid privacy event identity")
+    return position
 
 
 def _privacy_position(cursor: str | None) -> KeysetPosition | None:
     """Decode and type-check one log-view cursor before reading JSONL data."""
-    if cursor is None:
-        return None
-    try:
-        position = decode_keyset_cursor(
-            cursor,
-            namespace="privacy.log",
-            scope={"filters": {}, "view": "log"},
-        )
-        if len(position.snapshot) != 2 or not all(
-            isinstance(value, str) for value in (*position.snapshot, *position.after)
-        ):
-            raise ValueError("invalid privacy keyset shape")
-        snapshot = cast(str, position.snapshot[0])
-        after = cast(str, position.after[0])
-        snapshot_digest = cast(str, position.snapshot[1])
-        after_digest = cast(str, position.after[1])
-        if (
-            len(snapshot) != 32
-            or len(after) != 32
-            or any(character not in "0123456789abcdef" for character in snapshot)
-            or any(character not in "0123456789abcdef" for character in after)
-            or after > snapshot
-            or len(snapshot_digest) != 64
-            or snapshot_digest != after_digest
-            or any(character not in "0123456789abcdef" for character in snapshot_digest)
-        ):
-            raise ValueError("invalid privacy event identity")
-        return position
-    except ValueError as exc:
-        raise UserError(
+    return read_cursor(
+        cursor,
+        namespace="privacy.log",
+        scope={"filters": {}, "view": "log"},
+        invalid=UserError(
             "Invalid privacy pagination cursor.",
             code=error_codes.PRIVACY_CURSOR_INVALID,
-        ) from exc
-
-
-def _privacy_coarse_envelope(
-    data: PrivacyStatusView | PrivacyLogView,
-    *,
-    total_count: int,
-    returned_count: int,
-    next_cursor: str | None = None,
-    actions: list[str] | None = None,
-) -> ResponseEnvelope[PrivacyCoarsePayload]:
-    """Build and redact one dynamically classified privacy view."""
-    return build_classified_envelope(
-        data,
-        total_count=total_count,
-        returned_count=returned_count,
-        next_cursor=next_cursor,
-        actions=actions,
-        has_more=next_cursor is not None,
+        ),
+        check=_check_privacy_position,
     )
 
 
@@ -248,7 +111,7 @@ def _privacy_coarse_envelope(
     dynamic_classification=True,
     maximum_sensitivity=Sensitivity.LOW,
 )
-def privacy_coarse(
+def privacy(
     view: Literal["status", "log"] = "status",
     limit: Annotated[int, Field(strict=True, ge=1, le=MAX_LOG_ROWS)] = 100,
     cursor: str | None = None,
@@ -265,21 +128,10 @@ def privacy_coarse(
         data = PrivacyStatusView(
             default_backend=status.default_backend,
             consent_policy=status.consent_policy,
-            active_grants=[
-                ConsentGrantRow(
-                    feature_category=grant.feature_category,
-                    backend=grant.backend,
-                    consent_mode=grant.consent_mode.value,
-                    granted_at=format_utc(grant.granted_at),
-                    recipient_kind=grant.recipient_kind,
-                    approved_via=grant.approved_via,
-                    terms_version=grant.terms_version,
-                )
-                for grant in status.active_grants
-            ],
+            active_grants=[ConsentGrantRow.from_grant(g) for g in status.active_grants],
         )
-        return _privacy_coarse_envelope(
-            data,
+        return build_envelope(
+            data=data,
             total_count=len(data.active_grants),
             returned_count=len(data.active_grants),
             actions=["Use privacy_consent_set(state='granted') to add consent"],
@@ -326,24 +178,13 @@ def privacy_coarse(
         if next_cursor is not None
         else []
     )
-    return _privacy_coarse_envelope(
-        PrivacyLogView(events=rows),
+    return build_envelope(
+        data=PrivacyLogView(events=rows),
         total_count=page.total_count,
         returned_count=len(rows),
         next_cursor=next_cursor,
+        has_more=next_cursor is not None,
         actions=actions,
-    )
-
-
-def register_privacy_coarse_reads(mcp: FastMCP) -> None:
-    """Register the standard privacy read."""
-    register(
-        mcp,
-        privacy_coarse,
-        "privacy",
-        "Read active AI consent status or exact, cursor-paginated privacy log "
-        "events. Privacy status does not accept pagination arguments.",
-        privacy_actor="privacy",
     )
 
 
@@ -438,7 +279,7 @@ def _apply_consent_targets(
     destructive=True,
     idempotent=True,
 )
-async def privacy_consent_set_coarse(
+async def privacy_consent_set(
     categories: list[ConsentFeatureCategory],
     state: Literal["granted", "revoked"],
     backend: str | None = None,
@@ -453,6 +294,124 @@ async def privacy_consent_set_coarse(
             "mode is only valid when granting consent.",
             code=error_codes.MUTATION_INVALID_INPUT,
         )
+    if confirmation_token is not None and state != "revoked":
+        raise UserError(
+            "confirmation_token is only valid for consent revocation.",
+            code=error_codes.MUTATION_INVALID_INPUT,
+        )
+    receipt = (
+        await _withdraw_remote_consent(list(categories), backend)
+        if state == "revoked"
+        else None
+    )
+    try:
+        with bind_remote_withdrawal(receipt) if receipt is not None else nullcontext():
+            return await _set_consent_targets(
+                categories, state, backend, mode, confirmation_token
+            )
+    except asyncio.CancelledError as exc:
+        if receipt is None or not receipt.withdrawn:
+            raise
+        raise exc from RemoteWithdrawalPartialError()
+    except UserError as exc:
+        if receipt is None or not receipt.withdrawn:
+            raise
+        raise UserError(
+            "Remote access withdrawn; " + exc.message,
+            code=exc.code,
+            hint=exc.hint,
+            details=exc.details,
+            recovery_actions=exc.recovery_actions,
+        ) from None
+    except Exception:
+        if receipt is None or not receipt.withdrawn:
+            raise
+        raise UserError(
+            "Remote access withdrawn; consent ledger update could not be verified.",
+            code=error_codes.INFRA_UNCLASSIFIED_ERROR,
+            hint="Remote access remains withdrawn. Inspect the consent ledger locally.",
+        ) from None
+
+
+async def _withdraw_remote_consent(
+    categories: list[str], backend: str | None
+) -> RemoteWithdrawalReceipt | None:
+    """Obtain owner approval outside the DB before profile-wide withdrawal."""
+    settings = get_settings()
+    remote = settings.mcp.remote
+    normalized = sorted(category.strip() for category in categories)
+    if SHARING_CATEGORY not in normalized:
+        return None
+    if all(
+        value is None
+        for value in (
+            remote.resource_url,
+            remote.identity_issuer,
+            remote.owner_subject,
+            remote.state_dir,
+        )
+    ):
+        await withdraw_remote_access(settings.profile, remote)
+        return None
+    if len(set(normalized)) != len(normalized):
+        raise UserError(
+            "Each consent category may appear only once.",
+            code=error_codes.MUTATION_INVALID_INPUT,
+        )
+    for category in normalized:
+        ConsentService.validate_category(category)
+    resolved_backend, kind = ConsentService.resolve_revocation_target(backend)
+    target = ["--backend", resolved_backend]
+    if kind == "ai_host":
+        name = resolved_backend.removeprefix("remote:")
+        target = ["--recipient", name] if name in known_host_names() else []
+    binding = ConfirmationBinding(
+        arguments={
+            "categories": cast(JsonValue, normalized),
+            "backend": resolved_backend,
+            "withdraw_all_profile_remote_access": True,
+        },
+        resolved_ids=(),
+        actor="mcp",
+        profile=settings.profile,
+        authorization_context="local-profile",
+        operation_kind="privacy_remote_withdrawal",
+        blast_radius={"profile_remote_deployments": 1},
+    )
+    grant = await grant_confirmation_or_raise(
+        binding=binding,
+        message="Withdraw ALL remote MCP access for this MoneyBin profile before opening the consent ledger? Remote access stays withdrawn if the ledger is locked or you cancel its later update.",
+        confirmation_token=None,
+        elicitation_only=True,
+        cli_equivalent=shlex.join([
+            "moneybin",
+            "--profile",
+            settings.profile,
+            "privacy",
+            "revoke",
+            SHARING_CATEGORY,
+            *target,
+        ])
+        if target
+        else None,
+        cli_note=(
+            "That command withdraws all profile remote access and updates only mcp-data-sharing for this recipient. Review other requested categories separately."
+            if target
+            else None
+        ),
+    )
+    grant.verify(binding)
+    return await withdraw_remote_access(settings.profile, remote)
+
+
+async def _set_consent_targets(
+    categories: list[ConsentFeatureCategory],
+    state: Literal["granted", "revoked"],
+    backend: str | None,
+    mode: Literal["persistent", "one-time"],
+    confirmation_token: str | None,
+) -> ResponseEnvelope[ConsentSetPayload]:
+    """Retain the existing exact-ledger confirmation and transaction boundary."""
     operation_id = current_operation_id()
     plan = await asyncio.to_thread(
         _preview_consent_targets,
@@ -504,16 +463,22 @@ async def privacy_consent_set_coarse(
     )
 
 
-def register_privacy_coarse_writes(mcp: FastMCP) -> None:
-    """Register the standard declarative consent batch."""
+def register_privacy_tools(mcp: FastMCP) -> None:
+    """Register the standard privacy read and consent boundaries."""
     register(
         mcp,
-        privacy_consent_set_coarse,
+        privacy,
+        "privacy",
+        "Read active AI consent status or exact, cursor-paginated privacy log "
+        "events. Privacy status does not accept pagination arguments.",
+    )
+    register(
+        mcp,
+        privacy_consent_set,
         "privacy_consent_set",
         "Atomically grant or revoke consent for one or more feature categories. "
         "Grant is runtime non-destructive and idempotent; revoke confirms the "
         "exact normalized category set, backend, actor, profile, and live grants.",
-        privacy_actor="privacy_consent_set",
         input_schema_extra={
             "allOf": [
                 {
@@ -539,17 +504,3 @@ def register_privacy_coarse_writes(mcp: FastMCP) -> None:
             ]
         },
     )
-
-
-def register_privacy_tools(mcp: FastMCP) -> None:
-    """Register the standard privacy read and consent boundaries."""
-    register_privacy_coarse_reads(mcp)
-    register_privacy_coarse_writes(mcp)
-
-
-_LEGACY_INTERNAL_CALLBACKS = (
-    privacy_status,
-    privacy_log,
-    privacy_consent_grant,
-    privacy_consent_revoke,
-)

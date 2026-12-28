@@ -17,6 +17,8 @@ from pathlib import Path
 import polars as pl
 import polars.selectors as cs
 
+from moneybin import error_codes
+from moneybin.errors import UserError
 from moneybin.extractors.tabular.date_detection import (
     detect_date_format,
     parse_amount_str,
@@ -54,23 +56,13 @@ class ReadResult:
     """Whether a header row was consumed. False for a detected-headerless file
     and for schema-typed formats (parquet/feather) where column names are
     metadata, not a consumed row."""
-    header_row_looks_like_data: bool = False
-    """True when the row consumed as the header also parses as a transaction
-    record (date + amount) — a red flag that a real data row may have been
-    eaten as a header via an explicit skip_rows override (CSV or Excel).
-    Auto-detection is its own safety net for both formats (it never picks a
-    data-looking row as the header itself), so this stays False there — see
-    ``header_position_ambiguous`` for auto-detection's own red flag. UNLIKE
-    that flag, this one is NOT dismissible: the row is already gone, consumed
-    as column names, and no confirmation recovers it (see
-    ``header_row_consumed_recovery``'s docstring)."""
     header_position_ambiguous: bool = False
     """True when auto-detection (``_classify_header_rows``) picked a
     header-like row that has a data-like row somewhere before it. That
     earlier row might be a genuine one- or two-line balance summary (an
     intentionally skipped preamble — see ``_classify_header_rows``'s
     docstring) or real transaction data mistaken for one; detection cannot
-    tell those apart. UNLIKE ``header_row_looks_like_data``, nothing is lost
+    tell those apart. Nothing is lost
     yet at this point — the rows in question are merely classified as
     preamble, not consumed as a header — so this IS dismissible: a caller
     who confirms is ratifying the detected header position, not overriding
@@ -253,15 +245,11 @@ def _read_text(
     elif has_header is not None:
         resolved_has_header = has_header
 
-    # header_row_looks_like_data is defense-in-depth for the EXPLICIT skip_rows
-    # path only (has_header is unconditionally True there — no safety check of
-    # its own). Auto-detection (_detect_header) never selects a data-looking row
-    # AS THE HEADER ITSELF, so computing it there would always be False — skip
-    # the read. header_position_ambiguous (below) is auto-detection's own,
-    # separately-dismissible red flag for the shape this one does not cover.
-    header_row_looks_like_data = False
-    if explicit_skip:
-        header_row_looks_like_data = resolved_has_header and _row_looks_like_data_at(
+    # Only a saved format pins the header, and nothing checked that row yet.
+    if (
+        explicit_skip
+        and resolved_has_header
+        and _row_looks_like_data_at(
             path,
             encoding,
             delimiter,
@@ -269,6 +257,8 @@ def _read_text(
             source_bytes=source_bytes,
             declared_date_format=declared_date_format,
         )
+    ):
+        raise _pinned_header_is_a_transaction()
 
     df = pl.read_csv(
         path if source_bytes is None else BytesIO(source_bytes),
@@ -295,7 +285,6 @@ def _read_text(
         skip_rows=skip_rows,
         rows_skipped_trailing=rows_removed,
         has_header=resolved_has_header,
-        header_row_looks_like_data=header_row_looks_like_data,
         header_position_ambiguous=preamble_looks_like_data,
         header_position_ambiguous_rows=ambiguous_rows,
         header_position_ambiguous_header_cells=header_cells,
@@ -488,6 +477,18 @@ def _classify_header_rows(
             return i, False, False, (), ()
 
     return 0, True, False, (), ()
+
+
+def _pinned_header_is_a_transaction() -> UserError:
+    """A saved format's header row is a transaction here, so a read would lose it."""
+    return UserError(
+        "The saved format reads one of this file's transactions as its header row.",
+        code=error_codes.IMPORT_SAVED_FORMAT_MISMATCH,
+        hint=(
+            "Import the file again without naming a saved format, so MoneyBin "
+            "detects the layout."
+        ),
+    )
 
 
 def _row_looks_like_data_at(
@@ -857,7 +858,7 @@ def normalize_excel_date_columns_after_mapping(
     This is the ONLY function that ever mutates the frame that gets
     imported or shown as a post-render sample. Every one of the three
     ``read_file`` callers (``import_service.py``'s ``_import_tabular``, the
-    MCP ``import_preview_coarse`` tool, the CLI ``import preview`` command)
+    MCP ``import_preview`` tool, the CLI ``import preview`` command)
     calls this once column mapping and the effective date format are both
     fully resolved — never before. Because the real frame was never touched
     by ``normalize_excel_date_columns_for_detection`` (which only ever
@@ -955,6 +956,10 @@ def _fastexcel_sample_rows(
     rather than materializing the whole sheet and slicing afterward — the
     only difference between the two callers is what they pass for ``n``.
 
+    Blank rows are kept, leading ones included, because callers use a row's
+    position as the sheet's own row index: polars drops blank rows by default,
+    and calamine starts at the first used row unless ``skip_rows`` is explicit.
+
     Lets ``fastexcel.FastExcelError`` propagate uncaught: each caller wraps
     its own call in the same ``except``, so the real read further down
     still gets the chance to raise the actual, clean error rather than this
@@ -981,7 +986,9 @@ def _fastexcel_sample_rows(
         sheet_name=sheet_name,
         has_header=False,
         infer_schema_length=0,
-        read_options={"header_row": None, "n_rows": n},
+        drop_empty_rows=False,
+        drop_empty_cols=False,
+        read_options={"header_row": None, "skip_rows": 0, "n_rows": n},
     )
     return [
         [_fastexcel_probe_cell_text(v) if v is not None else "" for v in row]
@@ -1056,8 +1063,8 @@ def _excel_row_looks_like_data_at_bounded(
     attempt (rather than genuine unreadability) is exactly the regression
     this function exists to close: a stale saved ``skip_rows`` offset
     pointing at a real transaction row in a legacy ``.xls`` kept high
-    confidence and silently dropped that row instead of raising
-    ``header_row_consumed``.
+    confidence and silently dropped that row instead of refusing
+    the file.
 
     Args:
         path: File path.
@@ -1150,6 +1157,35 @@ def _classify_excel_headerless_via_fastexcel(
         return 0, True, False, (), ()
 
 
+def default_excel_sheet(path: Path, *, source_bytes: bytes | None = None) -> str | None:
+    """The sheet read when the caller names none: the one with the most rows.
+
+    None when openpyxl cannot open the container (legacy ``.xls``), which leaves
+    ``pl.read_excel`` to use its own default, sheet 1.
+    """
+    import openpyxl
+
+    try:
+        wb = openpyxl.load_workbook(
+            path if source_bytes is None else BytesIO(source_bytes),
+            read_only=True,
+            data_only=True,
+        )
+        try:
+            best_sheet = wb.sheetnames[0]
+            best_rows = 0
+            for name in wb.sheetnames:
+                row_count = wb[name].max_row or 0
+                if row_count > best_rows:
+                    best_rows = row_count
+                    best_sheet = name
+            return best_sheet
+        finally:
+            wb.close()
+    except _openpyxl_sheet_access_errors():
+        return None
+
+
 def _read_excel(
     path: Path,
     info: FormatInfo,
@@ -1179,38 +1215,7 @@ def _read_excel(
     Returns:
         ReadResult with the parsed DataFrame and sheet metadata.
     """
-    import openpyxl
-
-    sheet_used = sheet
-    if sheet_used is None:
-        try:
-            wb = openpyxl.load_workbook(
-                path if source_bytes is None else BytesIO(source_bytes),
-                read_only=True,
-                data_only=True,
-            )
-            try:
-                best_sheet = wb.sheetnames[0]
-                best_rows = 0
-                for name in wb.sheetnames:
-                    ws = wb[name]
-                    row_count = ws.max_row or 0
-                    if row_count > best_rows:
-                        best_rows = row_count
-                        best_sheet = name
-                sheet_used = best_sheet
-            finally:
-                wb.close()
-        except _openpyxl_sheet_access_errors():
-            # Same openpyxl-can't-open-this-container case the two sampler
-            # guards below handle (see their comments for why path vs. bytes
-            # raise different exceptions) — this call is the third and last
-            # unguarded openpyxl entry point in this reader. sheet_used stays
-            # None: pl.read_excel's own default (sheet_id/sheet_name both
-            # unset) is sheet 1, which is the same "let the component that
-            # can actually parse the file decide" fallback used everywhere
-            # else here, not a new policy invented for this call site.
-            sheet_used = None
+    sheet_used = sheet or default_excel_sheet(path, source_bytes=source_bytes)
 
     # Explicit skip_rows implies a header at that row; auto-detection both
     # locates the header and decides whether the sheet has one at all — same
@@ -1335,33 +1340,26 @@ def _read_excel(
     # _import_tabular) applies them after Stage 3, before/after map_columns
     # respectively.
 
-    # header_row_looks_like_data is defense-in-depth for the EXPLICIT
-    # skip_rows path only (mirrors _read_text). Auto-detection
-    # (_classify_header_rows) never selects a data-looking row as the header
-    # ITSELF, so this stays False there — header_position_ambiguous (below)
-    # is auto-detection's own, separately-dismissible red flag. This signal
-    # is computed for EVERY Excel container, including one openpyxl can't
-    # open at all or whose sheet_used it couldn't find — never defaulted to
-    # False just because that specific sampling attempt failed; see
-    # _excel_row_looks_like_data_at_bounded for why (a stale saved skip_rows
-    # offset pointing at a real transaction in a legacy .xls must still
-    # raise header_row_consumed, not silently drop the row).
-    header_row_looks_like_data = False
-    if explicit_skip and resolved_has_header:
-        header_row_looks_like_data = _excel_row_looks_like_data_at_bounded(
+    # Checked for every container, including one openpyxl can't open; see
+    # _excel_row_looks_like_data_at_bounded.
+    if (
+        explicit_skip
+        and resolved_has_header
+        and _excel_row_looks_like_data_at_bounded(
             path,
             sheet_used,
             skip_rows,
             source_bytes=source_bytes,
             declared_date_format=declared_date_format,
         )
+    ):
+        raise _pinned_header_is_a_transaction()
 
     return ReadResult(
         df=df,
         skip_rows=skip_rows,
         sheet_used=sheet_used,
         has_header=resolved_has_header,
-        header_row_looks_like_data=header_row_looks_like_data,
         header_position_ambiguous=preamble_looks_like_data,
         header_position_ambiguous_rows=ambiguous_rows,
         header_position_ambiguous_header_cells=header_cells,

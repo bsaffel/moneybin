@@ -48,7 +48,7 @@ def test_int_transactions_unioned_carries_source_account_key(
     db.execute(
         """
         INSERT INTO raw.ofx_transactions
-            (source_transaction_id, account_id, transaction_type, date_posted,
+            (source_transaction_id, source_account_key, transaction_type, date_posted,
              date_posted_source_date,
              amount, source_file, extracted_at, loaded_at, import_id,
              source_type, source_origin)
