@@ -732,6 +732,7 @@ The inbox lives at `~/Documents/MoneyBin/<profile>/inbox/`. A drain moves files 
 - **Failures** move to `failed/YYYY-MM/` with a YAML error sidecar describing what went wrong.
     - A statement that adds no transactions counts as a failure, including an OFX file that loads only accounts and balances.
 - **Files with a question** wait in `pending/YYYY-MM/` with a `.pending.yml` that says what to answer.
+    - `pending/` is a folder beside `inbox/`.
     - Any format can ask about its account: see [Answer an account question](#answer-an-account-question).
     - One answer can settle several PDFs: see [Import the other statements waiting on a PDF layout](#import-the-other-statements-waiting-on-a-pdf-layout).
 
@@ -739,7 +740,7 @@ Each JSON entry carries `outcome`, `row_count` and `row_kind`.
 
 The drain is one batch with one closing refresh. A folder of twelve monthly OFX downloads costs the refresh pipeline once rather than twelve times.
 
-After an inbox run creates an account from a PDF, later statements from that institution showing only its last four digits wait in `pending/` for confirmation.
+After an import creates an account from a PDF, later inbox statements from that institution showing only its last four digits wait in `pending/` for confirmation.
 
 A per-profile lockfile at `~/Documents/MoneyBin/<profile>/.inbox.lock` (advisory `flock`) prevents concurrent drains. A crashed drain releases the lock on process exit, so the next invocation proceeds normally.
 
@@ -1192,11 +1193,12 @@ Answer one waiting PDF, and MoneyBin also retries other inbox files that answer
 can settle:
 
 - files waiting on the same layout's sign question; and
-- files asking which account they belong to, when they are statements of the same
-  recognized card.
+- files asking which account they belong to, when they print the same recognized
+  institution and last four digits.
 
-Each file's `.pending.yml` in `pending/` says which question it has. Confirm any
-one file by its path there.
+Each file's `.pending.yml` in `pending/` gives its question as
+`reason: sign_convention` or `reason: account_confirmation`. Confirm any one file
+by its path there.
 
 **Sign question.** For a credit card statement:
 
@@ -1226,6 +1228,8 @@ The receipt lists each file retried and where it is now:
   MCP call ran out of time, or the retry hit an error. Import any one of them,
   with its answer if it asks a question, to retry the rest.
 
+Files waiting for an account are retried only when you answer one of them.
+
 Your answer also settles the account for other statements of the same card. A
 waiting statement joins the confirmed file's account when both print the same
 institution and last four digits. The receipt names that account beside the file.
@@ -1245,6 +1249,9 @@ MoneyBin still asks about the account in these cases:
   statement nor the confirmed account's name.
 - The statement could belong to another account you have, such as one with the
   account name it prints.
+- The statement is known to be another type of account, such as savings when the
+  confirmed one is a credit card. A printed type MoneyBin does not recognize also
+  counts as different.
 
 Only an answer settles accounts. If you import a waiting file and give no answer,
 the files waiting on its layout's sign question are retried, but each one's
@@ -1263,8 +1270,9 @@ separately.
 Your answer does not cover a statement with a different last four. The first one
 from another card can load as its own new account, listed in the result.
 
-This works for `import confirm`, for `import files` with one path, and for the
-same two tools over MCP. Files outside `pending/` are never retried.
+Retries happen for `import confirm`, and for `import files` with one path, on the
+CLI and over MCP. A multi-path call retries nothing. Files outside `pending/` are
+never retried.
 
 With `--no-save-format`, files waiting on the sign question are not retried,
 because the layout is not saved. Statements of the same card waiting on the

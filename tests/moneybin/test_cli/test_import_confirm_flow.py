@@ -58,6 +58,7 @@ from moneybin.services.inbox_service import (
 )
 from moneybin.services.ledger_overlap import LedgerOverlap
 from tests.import_helpers import sent_options
+from tests.moneybin.db_helpers import create_core_tables
 from tests.moneybin.import_stops import import_stop
 from tests.moneybin.pdf_disclosure_helpers import (
     ask_for_account_instead,
@@ -67,7 +68,10 @@ from tests.moneybin.pdf_disclosure_helpers import (
     name_card_institution,
     statement_account,
 )
-from tests.moneybin.pdf_statement_fixtures import credits_first_card_bridge_response
+from tests.moneybin.pdf_statement_fixtures import (
+    credits_first_card_bridge_response,
+    write_credits_first_card_statement_pdf,
+)
 
 runner = CliRunner()
 
@@ -5787,6 +5791,93 @@ class TestAnsweringOneFileRetriesTheRest:
             text = " ".join(envelope["actions"])
         assert ("1 other file in the inbox's pending folder" in text) is counted
         assert "c.pdf" not in text
+
+    @pytest.mark.integration
+    @pytest.mark.parametrize(
+        ("flags", "counted"), [((), True), (("--no-save-format",), False)]
+    )
+    def test_the_account_question_counts_sign_questions_from_outside_the_inbox(
+        self,
+        same_card: InboxService,
+        db: Database,
+        tmp_path: Path,
+        flags: tuple[str, ...],
+        counted: bool,
+    ) -> None:
+        folder = same_card.pending_dir / "2026-05"
+        waiting = leave_a_asking_its_account(db, folder, c_asks="sign")
+        # Leave c.pdf as the only file waiting in the inbox.
+        waiting.with_name("a.pdf.pending.yml").unlink()
+        waiting.unlink()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        asked_of = write_credits_first_card_statement_pdf(outside, month="05")
+
+        asked = runner.invoke(app, ["files", str(asked_of), *flags, "--output", "json"])
+
+        envelope = json.loads(asked.stdout)
+        assert envelope["data"]["reason"] == "account_confirmation"
+        text = " ".join(envelope["actions"])
+        assert ("1 other file in the inbox's pending folder" in text) is counted
+
+    @pytest.mark.integration
+    def test_the_interactive_account_prompt_counts_the_files_first(
+        self, same_card: InboxService, db: Database, mocker: Any
+    ) -> None:
+        folder = same_card.pending_dir / "2026-05"
+        asked_of = leave_a_asking_its_account(db, folder, c_asks="account")
+        module = "moneybin.cli.commands.import_cmd"
+        mocker.patch(
+            f"{module}.get_terminal_policy",
+            return_value=replace(get_terminal_policy(), interactive=True),
+        )
+
+        def choose(*_args: Any, **_kwargs: Any) -> str:
+            typer.echo("PROMPTED")
+            raise typer.Exit(1)
+
+        mocker.patch(f"{module}.choose_required", side_effect=choose)
+
+        asked = runner.invoke(app, ["confirm", str(asked_of), "--accept"])
+
+        before, prompted, _ = asked.stdout.partition("PROMPTED")
+        assert prompted, asked.output
+        assert "1 other file in the inbox's pending folder" in " ".join(before.split())
+
+    @pytest.mark.integration
+    def test_a_bridge_recipes_account_question_counts_the_waiting_files(
+        self, same_card: InboxService, db: Database, tmp_path: Path
+    ) -> None:
+        folder = same_card.pending_dir / "2026-05"
+        asked_of = leave_a_asking_its_account(db, folder, c_asks="account")
+        # A bridge recipe is compared only with accounts a refresh has built.
+        create_core_tables(db)
+        db.execute(
+            "INSERT INTO core.dim_accounts "
+            "(account_id, account_name, institution_slug, last_four) "
+            "VALUES (?, 'Fernhollow Card', 'fernhollow', '1234')",
+            [statement_account(db, "b.pdf")],
+        )
+        response = tmp_path / "response.json"
+        response.write_text(json.dumps(credits_first_card_bridge_response()))
+
+        asked = runner.invoke(
+            app,
+            [
+                "confirm",
+                str(asked_of),
+                "--bridge-response",
+                str(response),
+                "--confirm",
+                "--output",
+                "json",
+            ],
+        )
+
+        envelope = json.loads(asked.stdout)
+        assert envelope["data"]["reason"] == "account_confirmation"
+        text = " ".join(envelope["actions"])
+        assert "1 other file in the inbox's pending folder" in text
 
     @pytest.mark.integration
     def test_the_account_question_leaves_out_another_card(

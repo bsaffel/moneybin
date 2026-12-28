@@ -157,6 +157,8 @@ unexplained lines separately, and why the sign confirmation stays.
        another account with that ending, so it asks, whatever order the files
        run in;
      - its account type is not known to differ from the imported file's. A
+       printed type MoneyBin does not recognize counts as different from any
+       other type. A
        savings statement does not join a credit card with the same institution
        and last four; it keeps asking. A statement that prints no type still
        matches on institution and last four;

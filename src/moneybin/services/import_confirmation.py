@@ -262,6 +262,9 @@ class ConfirmationRequired:
     # A PDF account question's card, as `SignConventionProposal.card`: it finds
     # the card's other waiting files, and confirmation_payload_dict omits it.
     card: tuple[str, str] | None = field(default=None, repr=False)
+    # The layout this answer would save, so its waiting sign questions count even
+    # when the file is not in the inbox. Omitted from the payload, as `card` is.
+    layout_key: str | None = field(default=None, repr=False)
     # Keys are refs and values are MoneyBin's own account ids (or "new"), so
     # unlike a source-keyed map this is safe on an unredacted surface. It is
     # deliberately absent from confirmation_payload_dict: no transport consumer
@@ -466,7 +469,7 @@ def account_question_waiting_sentence(
     inbox = InboxService.for_active_profile_no_db()
     files, same_card = inbox.retried_by_sign_answer(
         path,
-        inbox.pending_layout_key(path) if save_format else None,
+        stop.layout_key if save_format else None,
         card=stop.card,
     )
     return also_waiting_sentence(len(files), same_card=same_card)

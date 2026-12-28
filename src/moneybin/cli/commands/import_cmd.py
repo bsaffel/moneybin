@@ -2675,6 +2675,14 @@ def _complete_import_confirmation(
                 or not policy.interactive
             ):
                 raise
+            from moneybin.services.import_confirmation import (
+                account_question_waiting_sentence,
+            )
+
+            if waiting := account_question_waiting_sentence(
+                initial_error.outcome, file_path, save_format=request.save_format
+            ):
+                typer.echo(f"\n   {waiting}")
             selected_bindings = _choose_account_bindings(
                 initial_error.outcome, request, policy=policy
             )

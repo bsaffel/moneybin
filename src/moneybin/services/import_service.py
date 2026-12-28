@@ -4140,6 +4140,7 @@ class ImportService:
         | None = None,
         observations: MetricObservations = RECORD_NOW,
         printed_card: PrintedCard | None = None,
+        pdf_layout_key: str | None = None,
     ) -> list[SourceAccount]:
         """Fold in the caller's answers, then stop on any identity still open.
 
@@ -4308,6 +4309,7 @@ class ImportService:
                 card=(printed_card.institution, printed_card.last_four)
                 if printed_card
                 else None,
+                layout_key=pdf_layout_key,
                 ratified_bindings=ratified,
             )
         )
@@ -6267,6 +6269,7 @@ class ImportService:
         metadata = _resolve_metadata_keys(
             [identity.source], request.account_metadata or {}
         )
+        fp = decision.fp
         gated = self._gate_account_proposals(
             pdf_resolver,
             [identity.source],
@@ -6277,6 +6280,10 @@ class ImportService:
                 identity.source.source_account_key: incoming_pdf_transactions(decision)
             },
             observations=observations,
+            printed_card=_printed_card(decision, doc),
+            pdf_layout_key=layout_key(fp)
+            if fp is not None and is_saveable_layout(doc, fp)
+            else None,
         )
         gated = self._with_given_names(pdf_resolver, gated, metadata)
 
@@ -7140,6 +7147,7 @@ class ImportService:
                         account_id=confirmed_card.account_id,
                         account_name=account_name,
                     )
+            fp = decision.fp
             gated = self._gate_account_proposals(
                 pdf_resolver,
                 [identity.source],
@@ -7153,6 +7161,9 @@ class ImportService:
                 },
                 observations=observations,
                 printed_card=_printed_card(decision, doc),
+                pdf_layout_key=layout_key(fp)
+                if fp is not None and is_saveable_layout(doc, fp)
+                else None,
             )
             pdf_bound = self._with_given_names(pdf_resolver, gated, metadata)[0]
             pdf_metadata = metadata.get(pdf_bound.source_account_key, {})
