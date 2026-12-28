@@ -5,7 +5,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from moneybin.config import clear_settings_cache, set_current_profile
+from moneybin.config import (
+    clear_settings_cache,
+    register_profile_resolver,
+    set_current_profile,
+)
+from moneybin.database import register_model_rebuild_hook
 
 TEST_ENCRYPTION_KEY = "integration-test-key-0123456789abcdef"
 
@@ -24,3 +29,8 @@ def _set_test_profile() -> Generator[None, None, None]:  # pyright: ignore[repor
     set_current_profile("test")
     yield
     clear_settings_cache()
+    # Running the root CLI registers both for the whole process. Left in place, a
+    # later test's first database open rebuilds models, and the exit-time metrics
+    # flush can stop at the first-run profile prompt.
+    register_profile_resolver(None)
+    register_model_rebuild_hook(None)
