@@ -206,8 +206,9 @@ Say why a file would fail to import. Writes nothing.
 
 Reads the file as 'import files' would and states the reason and the choices.
 A file that would import says so. Exits 1 when the outcome is needs_help or
-unsupported. A terminal also shows the lines that could not be read; JSON and
-a detected AI app never get them. No network request is made.
+unsupported. An interactive terminal also shows the lines that could not be
+read; JSON, a pipe and a detected AI app never get them. No network request
+is made.
 
 Examples:
 

@@ -3365,8 +3365,9 @@ def import_diagnose(
 
     Reads the file as 'import files' would and states the reason and the choices.
     A file that would import says so. Exits 1 when the outcome is needs_help or
-    unsupported. A terminal also shows the lines that could not be read; JSON and
-    a detected AI app never get them. No network request is made.
+    unsupported. An interactive terminal also shows the lines that could not be
+    read; JSON, a pipe and a detected AI app never get them. No network request
+    is made.
 
     Examples:
         moneybin import diagnose ~/Downloads/statement.pdf
@@ -3403,13 +3404,17 @@ def import_diagnose(
     if output == OutputFormat.TEXT:
         name = terminal_safe_line(row.path)
         if row.diagnosis is not None:
-            host = host_from_environment(os.environ)
+            # Both, to fail closed: an unrecognized AI app still reads a pipe.
+            own = (
+                get_terminal_policy().interactive
+                and not host_from_environment(os.environ).identified
+            )
             _echo_needs_help(
                 row.path,
                 row.diagnosis,
                 row.choices,
                 saved="Nothing was written: this only checks the file.",
-                own_lines=() if host.identified else checked.unplaced_text,
+                own_lines=checked.unplaced_text if own else (),
             )
             if row.diagnosis.reason == "import_refused" and row.error:
                 typer.echo(f"  Error: {terminal_safe_line(row.error)}")

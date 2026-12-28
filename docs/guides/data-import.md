@@ -1112,7 +1112,7 @@ OFX, QFX and QBO files have no preview step: the command is refused, and the ref
 
 **`import diagnose`** says why a file would fail, and writes nothing. It states the reason and the choices, or says the file would import. It exits `1` for `needs_help` and `unsupported`, and makes no network request.
 
-A terminal also shows up to five of the lines that could not be read. `--output json` never includes them, and neither does the text output when MoneyBin detects an AI app.
+An interactive terminal also shows up to five of the lines that could not be read. `--output json` and piped output never include them, and neither does the text output when MoneyBin detects an AI app.
 
 **`import confirm`** exits `0` when it imports. When it still needs an answer, it exits `1` with a text receipt and `0` with `--output json`, where the response is the next question.
 

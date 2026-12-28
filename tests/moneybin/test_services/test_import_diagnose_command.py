@@ -78,6 +78,12 @@ def _plain_terminal(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.delenv("CODEX_SANDBOX", raising=False)
 
 
+def _interactive(mocker: MockerFixture, interactive: bool) -> None:
+    mocker.patch(
+        "moneybin.cli.commands.import_cmd.get_terminal_policy"
+    ).return_value.interactive = interactive
+
+
 def _refuse_network(*_: Any, **__: Any) -> None:
     raise AssertionError("diagnose opened a network connection")
 
@@ -219,11 +225,15 @@ def test_a_file_already_imported_says_so(
 def test_only_a_plain_terminal_shows_the_unreadable_line(
     profile: Path,
     monkeypatch: MonkeyPatch,
+    mocker: MockerFixture,
     write: Writer,
     own_line: str,
 ) -> None:
     source = write(profile)
     _plain_terminal(monkeypatch)
+    _interactive(mocker, False)
+    piped = _diagnose(source)
+    _interactive(mocker, True)
 
     terminal = _diagnose(source)
     as_json = _diagnose(source, "-o", "json")
@@ -233,5 +243,7 @@ def test_only_a_plain_terminal_shows_the_unreadable_line(
     assert _data(as_json)["diagnosis"]["rows_not_placed"] >= 1
     assert own_line in terminal.stdout
     assert own_line not in as_json.output
+    # An unrecognized AI app reads a pipe, not a terminal.
+    assert own_line not in piped.output
     assert own_line not in agent.output
     assert "could not be placed" in agent.stdout
