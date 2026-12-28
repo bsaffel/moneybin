@@ -259,7 +259,7 @@ signals what gates merge vs what's worth doing vs what's polish:
 | Tier | Covers | What to do |
 |---|---|---|
 | 🔴 **MUST FIX** | Correctness bugs, security findings, breaking changes, missing tests for new code paths, violations of explicit project rules | Address before merge |
-| 🟡 **CONSIDER** | Substantive quality: design, refactoring, potential bugs, missing edge cases | Your call per finding |
+| 🟡 **CONSIDER** | Substantive quality within [the review limits](REVIEW.md): a design problem or a realistic, unconfirmed bug | Your call per finding |
 | 🔵 **NIT** | Small consistency issues: docstring formatting, naming drift, minor style | Worth fixing on early iterations to keep the codebase coherent |
 
 - **Deferring a MUST FIX.** If you genuinely need to defer one, file a followup

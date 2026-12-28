@@ -58,13 +58,13 @@ jobs:
             echo "Review opt-out keyword found in tip commit; skipping automated review."
           fi
 
-      # The review protocol (tiering, scale calibration, thread resolution,
-      # approval contract) lives in .github/ai-review-protocol.md so the
-      # pull_request reviewer and the @claude re-review handler share one source
-      # of truth. Each job prepends only its own intro, then concatenates the
-      # shared protocol into the prompt. INTRO is a trusted, static string and
-      # the protocol is a checked-in file — no untrusted event payload is
-      # interpolated into any run: block, per .claude/rules/security.md.
+      # REVIEW.md says what counts as a finding, for every AI reviewer.
+      # .github/ai-review-protocol.md adds tiers, thread resolution and the
+      # approval contract. The pull_request reviewer and the @claude re-review
+      # handler both concatenate the two files after their own intro. INTRO is a
+      # trusted, static string and both are checked-in files — no untrusted
+      # event payload is interpolated into any run: block, per
+      # .claude/rules/security.md.
       - name: Build review prompt
         id: review_prompt
         if: |
@@ -79,11 +79,13 @@ jobs:
             - Violations of project standards (type hints, docstrings, error handling, sign conventions)
             - Test coverage gaps for new business logic
 
-            Your complete, mandatory review protocol follows.
+            Your review limits (REVIEW.md) and your complete, mandatory review protocol follow.
         run: |
           {
             echo 'text<<PROMPT_EOF'
             printf '%s\n\n' "$INTRO"
+            cat REVIEW.md
+            echo
             cat .github/ai-review-protocol.md
             echo 'PROMPT_EOF'
           } >> "$GITHUB_OUTPUT"
@@ -109,11 +111,13 @@ jobs:
             new concerns, using project conventions in CLAUDE.md and
             .claude/rules/.
 
-            Apply the review protocol below to any new findings and to your verdict.
+            Apply the review limits (REVIEW.md) and protocol below to any new findings and to your verdict.
         run: |
           {
             echo 'text<<PROMPT_EOF'
             printf '%s\n\n' "$INTRO"
+            cat REVIEW.md
+            echo
             cat .github/ai-review-protocol.md
             echo 'PROMPT_EOF'
           } >> "$GITHUB_OUTPUT"

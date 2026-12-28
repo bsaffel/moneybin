@@ -169,6 +169,12 @@ Security-critical parameters (crypto cost factors, key lengths, salt sizes) defi
 - **Public text is stricter than logs.** Branch names, PR and issue titles and bodies, review comments, and commit messages are effectively permanent. The log list above does *not* transfer: it permits institution names and masked identifiers, which are exactly what must never identify a real holding in public. See `.claude/rules/branching.md` → "Branch names, PR and issue text, and comments are a public surface".
 - **Parameterized SQL** with `?` placeholders. See `.claude/rules/security.md` for full standards.
 
+## Review guidelines
+
+[`REVIEW.md`](REVIEW.md) sets the limits for every code or security review of
+this repository, by any AI reviewer. Read it before raising a finding, and apply
+it before acting on one: drop a finding it rules out instead of deferring it.
+
 ## Sandbox
 
 - **Bypassing it**: quote the exact denied path, propose the smallest allowlist fix (never a credential path, `.env*`, or Claude settings), then ask Brandon before running anything unsandboxed. This applies even where the harness allows retrying without asking.
