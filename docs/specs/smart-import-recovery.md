@@ -145,7 +145,9 @@ unexplained lines separately, and why the sign confirmation stays.
      into the imported file's account. A waiting statement joins it only when:
      - the import carried a person's answer: a confirmed or chosen sign, or an
        account. A plain import of a waiting file binds no other file, and neither
-       does an AI recipe that nobody confirmed;
+       does an AI recipe that nobody confirmed. A bare `--accept` counts only
+       when the statement had asked a question; accepting one that asked nothing
+       loads no other file;
      - both print the same last four and the same institution, and the PDF
        issuer detector recognizes that institution as a whole word (an unknown
        issuer never matches, and "Purchases" is not Chase);
@@ -154,6 +156,10 @@ unexplained lines separately, and why the sign confirmation stays.
        imported file did not print, such as `SAV-1234` after `1234`, could be
        another account with that ending, so it asks, whatever order the files
        run in;
+     - its account type is not known to differ from the imported file's. A
+       savings statement does not join a credit card with the same institution
+       and last four; it keeps asking. A statement that prints no type still
+       matches on institution and last four;
      - any account name it prints is one the imported file also prints, or the
        confirmed account's own name. Names
        are cleaned of account numbers and compared without case or punctuation.
@@ -168,9 +174,13 @@ unexplained lines separately, and why the sign confirmation stays.
      statement with an account question stays in `pending/` with it. A different
      last four is not covered: another card's first statement can load as its own
      new account, and the retry never adds it to the confirmed one.
+
+     The account question itself, in the CLI and over MCP, says how many other
+     files the answer may load.
    - **Not retried.** With `--no-save-format`, or for a layout requirement 11 will
      not save, no file is retried for its layout; files of the same card still
-     are. A sidecar with no `layout_key` is never retried for its layout. One that
+     are. Under `--no-save-format` (`save_format=false`), those retries save no
+     layout either. A sidecar with no `layout_key` is never retried for its layout. One that
      records no card, as those written before this rule do, is never retried for
      its card and is answered on its own.
    - **Result.** It lists every file retried and every file still waiting. A

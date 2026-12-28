@@ -1733,10 +1733,16 @@ def _confirmation_actions(
     bridge_response: Path | None = None,
 ) -> list[str]:
     """The ``actions[]`` of a confirmation envelope: what went wrong, then steps."""
+    from moneybin.services.import_confirmation import account_question_waiting_sentence
+
     problem = outcome.error_message
     if problem and outcome.reason != "sign_convention":
         problem = f"Validation failed: {problem}"
-    waiting = _also_waiting(file_path_str, request, outcome.proposed)
+    waiting = _also_waiting(
+        file_path_str, request, outcome.proposed
+    ) or account_question_waiting_sentence(
+        outcome, Path(file_path_str), save_format=request.save_format
+    )
     return [line for line in (problem, waiting) if line] + _next_step_lines(
         outcome, file_path_str, request, bridge_response=bridge_response
     )
@@ -1998,6 +2004,7 @@ def _render_confirmation_prompt(
     from moneybin.services.import_confirmation import (
         ProposedMapping,
         SignConventionProposal,
+        account_question_waiting_sentence,
     )
 
     # defer import to keep CLI cold-start light
@@ -2082,6 +2089,10 @@ def _render_confirmation_prompt(
     # this, an interactive user has no visible path to complete the binding).
     if outcome.reason == "account_confirmation":
         _echo_account_proposals(outcome, err=False)
+        if waiting := account_question_waiting_sentence(
+            outcome, Path(file_path_str), save_format=request.save_format
+        ):
+            typer.echo(f"\n   {waiting}")
 
     _echo_next_steps(steps)
 

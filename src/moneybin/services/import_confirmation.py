@@ -26,6 +26,8 @@ from moneybin.privacy.disclosure import AIHost
 from moneybin.services.account_resolution_types import AccountProposalDict
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from moneybin.services.import_diagnosis import ImportDiagnosis
     from moneybin.services.import_service import TabularRead
 
@@ -434,7 +436,7 @@ def also_waiting_sentence(
     files = "1 other file" if count == 1 else f"{count} other files"
     sentence = (
         f"Also waiting on an answer: {files} in the inbox's pending folder. "
-        "Answering here retries them too."
+        "Answering here retries them, and may load them too."
     )
     if names:
         sentence += f" Files: {', '.join(names)}."
@@ -447,6 +449,27 @@ def also_waiting_sentence(
             "answer or cannot be loaded."
         )
     return sentence
+
+
+def account_question_waiting_sentence(
+    stop: ConfirmationRequired, path: Path, *, save_format: bool
+) -> str:
+    """What answering an account question does to the inbox files it also retries.
+
+    Counts only: the other files' names are not part of this file's question.
+    """
+    if stop.reason != "account_confirmation" or not stop.card:
+        return ""
+    # Imported here because inbox_service imports this module.
+    from moneybin.services.inbox_service import InboxService
+
+    inbox = InboxService.for_active_profile_no_db()
+    files, same_card = inbox.retried_by_sign_answer(
+        path,
+        inbox.pending_layout_key(path) if save_format else None,
+        card=stop.card,
+    )
+    return also_waiting_sentence(len(files), same_card=same_card)
 
 
 def sign_question_card(proposed: object) -> tuple[str, str] | None:

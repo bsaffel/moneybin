@@ -12,6 +12,8 @@ import moneybin.extractors.pdf.fingerprint as fingerprint_module
 import moneybin.mcp.pdf_disclosure as disclosure_module
 from moneybin.config import ImportSettings, MoneyBinSettings
 from moneybin.database import Database
+from moneybin.services.import_request import ImportRequest
+from moneybin.services.import_service import ImportService
 from moneybin.services.inbox_service import InboxService
 from moneybin.tables import ACCOUNT_LINKS, TABULAR_TRANSACTIONS
 from tests.moneybin.pdf_statement_fixtures import write_credits_first_card_statement_pdf
@@ -96,6 +98,25 @@ def ask_for_account_instead(pending_file: Path) -> None:
     changed = asked.replace("reason: sign_convention", "reason: account_confirmation")
     assert changed != asked
     sidecar.write_text(changed)
+
+
+def leave_a_asking_its_account(
+    db: Database, folder: Path, *, c_asks: str, c_last_four: str = "1234"
+) -> Path:
+    """Make ``a.pdf`` stop on its account, with only ``c.pdf`` still waiting.
+
+    Loading ``b``, which prints ``a``'s card, saves the layout and gives ``a``
+    an account to choose. ``c`` asks its ``sign`` or ``account`` question.
+    """
+    loaded = folder / "b.pdf"
+    ImportService(db).import_file(loaded, ImportRequest(confirm=True), refresh=False)
+    loaded.with_name("b.pdf.pending.yml").unlink()
+    loaded.unlink()
+    sidecar = folder / "c.pdf.pending.yml"
+    sidecar.write_text(sidecar.read_text().replace("5678", c_last_four))
+    if c_asks == "account":
+        ask_for_account_instead(folder / "c.pdf")
+    return folder / "a.pdf"
 
 
 def name_card_institution(monkeypatch: MonkeyPatch) -> None:

@@ -19,6 +19,7 @@ from typing import NamedTuple
 from moneybin.extractors.account_identity import (
     AccountNameFacts,
     SourceAccount,
+    account_categories_conflict,
     account_category,
     account_handle,
     normalize_account_identifier,
@@ -84,6 +85,8 @@ class PrintedCard:
     """``printed_identifier``. Can be a whole account number, so never write it out."""
     label: str | None = field(default=None, repr=False)
     """``printed_label_key``, or None. A person's own text, so never write it out."""
+    category: str | None = field(default=None, repr=False)
+    """``account_category``, or None. An unregistered type is printed text."""
 
     def covers(self, waiting: PrintedCard, *, account_key: str | None = None) -> bool:
         """Whether an answer about this card also answers for a waiting statement's.
@@ -91,12 +94,14 @@ class PrintedCard:
         One-way on purpose. A longer identifier this statement did not print could
         be any account with its ending, and two of those can be two accounts. So
         can a statement printing a name that is neither this one's nor
-        ``account_key``, the confirmed account's own.
+        ``account_key``, the confirmed account's own, or another kind of account.
         """
         if (self.institution, self.last_four) != (
             waiting.institution,
             waiting.last_four,
         ):
+            return False
+        if account_categories_conflict(self.category, waiting.category):
             return False
         if waiting.label and waiting.label not in (self.label, account_key):
             return False

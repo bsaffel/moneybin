@@ -269,6 +269,8 @@ When you confirm a PDF, waiting statements of the same card can join its account
 
 Either way, the statements must print the same recognized institution and last four, and match no other account by number or name. A longer printed number, letters included, must be the one the confirmed statement prints. A printed account name that is neither on the confirmed statement nor the account's own also keeps the question.
 
+A statement whose account type is known to differ keeps asking too. For example, a savings statement does not join a credit card with the same institution and last four.
+
 See [Import the other statements waiting on a PDF layout](../guides/data-import.md#import-the-other-statements-waiting-on-a-pdf-layout).
 
 ## Cross-source twins found later: the review queue

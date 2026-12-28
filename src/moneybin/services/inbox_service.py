@@ -742,7 +742,7 @@ class InboxService:
             path: The confirmed file. Archived only if it is in pending/.
             result: What importing it returned.
             save_format: The caller's answer to that import; False retries no file
-                waiting on the sign question.
+                waiting on the sign question, and saves no layout from the rest.
             time_limit: Seconds for the retries, checked before each file. The
                 refresh runs afterwards and is not counted.
             refresh: Run the closing refresh when anything loaded needs it.
@@ -763,6 +763,7 @@ class InboxService:
                 key,
                 path,
                 confirmed_card=result.confirmed_card,
+                save_format=save_format,
                 deadline=deadline,
                 finished=finished,
             )
@@ -785,6 +786,7 @@ class InboxService:
         confirmed: Path,
         *,
         confirmed_card: ConfirmedCard | None,
+        save_format: bool,
         deadline: float | None,
         finished: FinishedImport,
     ) -> None:
@@ -831,6 +833,7 @@ class InboxService:
                                 importer,
                                 finished,
                                 confirmed_card=confirmed_card,
+                                save_format=save_format,
                             )
                         )
                         waiting.pop(0)
@@ -886,8 +889,13 @@ class InboxService:
         finished: FinishedImport,
         *,
         confirmed_card: ConfirmedCard | None,
+        save_format: bool,
     ) -> RetriedFile:
-        """Import one pending file with no new answers, and file it by its outcome."""
+        """Import one pending file with no new answers, and file it by its outcome.
+
+        ``save_format`` is the confirmed file's: a layout the person declined to
+        save there is not saved here either.
+        """
         from moneybin.services.import_confirmation import (
             ImportConfirmationRequiredError,
         )
@@ -900,7 +908,7 @@ class InboxService:
         try:
             loaded = importer.import_file(
                 src,
-                ImportRequest(),
+                ImportRequest(save_format=save_format),
                 refresh=False,
                 actor_kind="human",
                 unattended=True,

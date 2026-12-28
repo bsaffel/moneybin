@@ -61,6 +61,7 @@ from moneybin.extractors.account_identity import (
     AccountNameFacts,
     IncomingTransaction,
     SourceAccount,
+    account_category,
     account_handle,
     first_name_for,
     written_label,
@@ -3272,6 +3273,25 @@ def _refuse_contradicted_bindings(
         )
 
 
+def _asks_sign_question(decision: "RouteDecision") -> bool:
+    """Whether the statement's amount signs need a person's answer.
+
+    Read it before the sign gate, which returns an answered decision.
+    """
+    if decision.recipe is None or decision.outcome != "transactions":
+        return False
+    return decision.rederived_from_sign is not None or (
+        decision.recipe.sign_convention == "negative_is_income"
+        and decision.matched_format_name is None
+    )
+
+
+def _request_answers(request: ImportRequest, decision: "RouteDecision") -> bool:
+    """Whether the request answers this statement; a bare confirm needs a question."""
+    confirm = request.confirm and _asks_sign_question(decision)
+    return dataclasses.replace(request, confirm=confirm).carries_answer
+
+
 def _printed_card(decision: "RouteDecision", doc: "PdfDocument") -> PrintedCard | None:
     """The card a statement prints; None unless both its parts are known."""
     issuer = (decision.fp or {}).get("issuer")
@@ -3288,6 +3308,10 @@ def _printed_card(decision: "RouteDecision", doc: "PdfDocument") -> PrintedCard 
         last_four=last_four,
         identifier=printed_identifier(decision.metadata.account_id),
         label=printed_label_key(decision.metadata.account_label),
+        # The printed type first: an inverting recipe reads as "credit" even on
+        # a statement that prints another type.
+        category=account_category(decision.metadata.account_type)
+        or account_category(pdf_account_type(decision)),
     )
 
 
@@ -6195,6 +6219,7 @@ class ImportService:
         # The bridge response is agent-authored, not a human ratification. A
         # recipe that inverts every amount therefore follows the same gate as
         # deterministic PDFs before it can persist or load any rows.
+        answered = _request_answers(request, decision)
         decision = self._gate_pdf_sign_convention(
             decision,
             doc=doc,
@@ -6280,7 +6305,7 @@ class ImportService:
             bound_source=gated[0],
             account_metadata=metadata.get(gated[0].source_account_key, {}),
             rung="bridge",
-            answered=request.carries_answer,
+            answered=answered,
             in_outer_txn=in_outer_txn,
             observations=observations,
         )
@@ -6483,8 +6508,7 @@ class ImportService:
                 )
             )
 
-        is_auto_derived = decision.matched_format_name is None
-        if recipe.sign_convention != "negative_is_income" or not is_auto_derived:
+        if not _asks_sign_question(decision):
             return decision
 
         if confirm:
@@ -7040,6 +7064,7 @@ class ImportService:
         # it as one (PDF_IMPORT_TOTAL{outcome="failed"}) would misreport the
         # gate's whole purpose. Raises before begin_import: nothing loads, and no
         # import_log row is stranded in "importing".
+        answered = _request_answers(request, decision)
         decision = self._gate_pdf_sign_convention(
             decision,
             doc=doc,
@@ -7164,7 +7189,7 @@ class ImportService:
                 bound_source=pdf_bound,
                 account_metadata=pdf_metadata,
                 sign_override=request.sign,
-                answered=request.carries_answer,
+                answered=answered,
                 in_outer_txn=in_outer_txn,
                 observations=observations,
             )
@@ -7287,8 +7312,9 @@ class ImportService:
         recipe — see ``_persist_replayed_sign_override`` — and ``save_format``
         gates that write too, not just the first-contact save.
 
-        ``answered`` is ``ImportRequest.carries_answer``. Without it the result
-        carries no ``confirmed_card``, so nobody's silence covers another file.
+        ``answered`` is whether the request answered something this statement
+        asked (``_request_answers``). Without it the result carries no
+        ``confirmed_card``, so nobody's silence covers another file.
         """
         import polars as pl
 

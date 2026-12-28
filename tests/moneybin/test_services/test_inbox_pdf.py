@@ -41,6 +41,7 @@ from moneybin.tables import (
     ACCOUNT_LINKS,
     AUDIT_LOG,
     IMPORT_LOG,
+    PDF_FORMATS,
     PDF_SEEDS,
     TABULAR_TRANSACTIONS,
     TableRef,
@@ -547,6 +548,40 @@ def test_statements_printing_different_account_names_are_not_one_account(
 
 @pytest.mark.integration
 @pytest.mark.usefixtures("named_institution")
+@pytest.mark.parametrize(
+    ("printed", "binds"),
+    [
+        pytest.param("Savings", False, id="another-kind"),
+        pytest.param("Credit Card", True, id="same-kind"),
+    ],
+)
+def test_a_statement_printing_another_account_type_is_not_the_confirmed_card(
+    db: Database,
+    tmp_path: Path,
+    refresh_runs: MagicMock,
+    printed: str,
+    binds: bool,
+) -> None:
+    svc = _drain_cards(
+        db,
+        tmp_path,
+        {"a": ("1234", "01"), "b": ("1234", "03")},
+        extra_lines={"b": f"Account Type: {printed}"},
+    )
+    path, result = _confirm(db, svc, "a", account="new")
+
+    finished = svc.finish_confirmed_import(path, result)
+
+    assert [(f.status, f.reason) for f in finished.files] == [
+        ("imported", None)
+        if binds
+        else ("confirmation_required", "account_confirmation")
+    ]
+    assert len(_account_ids(db)) == 1
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("named_institution")
 def test_the_printed_account_name_stays_out_of_reprs_logs_and_payloads(
     db: Database,
     tmp_path: Path,
@@ -798,6 +833,26 @@ def test_importing_a_waiting_file_without_an_answer_binds_no_other(
     assert loaded.confirmed_card.account_id == account
 
 
+@pytest.mark.integration
+@pytest.mark.usefixtures("named_institution")
+def test_accepting_a_statement_that_asked_nothing_binds_no_other(
+    db: Database, tmp_path: Path
+) -> None:
+    """A bare ``--accept`` answers only a question the statement asked."""
+    svc = InboxService(db=db, settings=make_inbox_settings(tmp_path))
+    svc.ensure_layout()
+    path = write_credits_first_card_statement_pdf(
+        svc.inbox_dir, name="a", card_disclosures=False
+    )
+
+    loaded = ImportService(db).import_file(
+        path, ImportRequest(confirm=True), refresh=False
+    )
+
+    assert loaded.outcome == "imported"
+    assert loaded.confirmed_card is None
+
+
 # ── An account answer also covers the same card's other statements ───────────
 
 
@@ -813,6 +868,33 @@ def _answer_account(
     path = svc.root / str(entry["moved_to"])
     request = ImportRequest(account=account, save_format=save_format)
     return path, ImportService(db).import_file(path, request, refresh=False)
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("named_institution")
+def test_a_layout_the_person_declined_is_not_saved_by_a_retry(
+    db: Database, tmp_path: Path, refresh_runs: MagicMock
+) -> None:
+    create_core_tables(db)
+    db.execute(
+        "INSERT INTO core.dim_accounts "
+        "(account_id, account_name, institution_slug, last_four) "
+        "VALUES ('acct_card', 'acct_card', 'fernhollow', '1234')"
+    )
+    link_dim_accounts(db)
+    svc, synced = _sync_statements(
+        db, tmp_path, {"jan": ("1234", "01"), "mar": ("1234", "03")}
+    )
+    assert len(synced.pending) == 2
+    assert _count(db, PDF_FORMATS) == 0
+    path, result = _answer_account(
+        db, svc, synced.pending[0], "acct_card", save_format=False
+    )
+
+    finished = svc.finish_confirmed_import(path, result, save_format=False)
+
+    assert [f.status for f in finished.files] == ["imported"]
+    assert _count(db, PDF_FORMATS) == 0
 
 
 @pytest.mark.integration

@@ -1343,6 +1343,8 @@ must hold:
   whole word;
 - the last four match, and the waiting statement prints either only those or
   exactly the letters and digits the confirmed one prints, mask characters aside;
+- the two account types are not known to differ, such as savings and credit card;
+  a statement that prints no type still matches on institution and last four;
 - any account name the waiting statement prints is one the confirmed statement
   also prints, or the confirmed account's own name;
 - no account other than the confirmed one is proposed;

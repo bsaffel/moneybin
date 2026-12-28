@@ -1213,6 +1213,8 @@ amounts exactly as printed.
 moneybin import confirm <path>.pdf --accept --account-binding @0=<account|new>
 ```
 
+The question says how many other inbox files your answer may load.
+
 The receipt lists each file retried and where it is now:
 
 - **Imported** files move to `processed/`. One refresh covers them all.
@@ -1254,6 +1256,10 @@ others of its card:
 - **A new card:** `--account-binding @0=new`. `--new-account` does not apply to
   PDFs.
 
+If you answer `new` when an account with the same bank and last four already
+exists, the other statements normally keep asking. Answer each of them
+separately.
+
 Your answer does not cover a statement with a different last four. The first one
 from another card can load as its own new account, listed in the result.
 
@@ -1262,7 +1268,7 @@ same two tools over MCP. Files outside `pending/` are never retried.
 
 With `--no-save-format`, files waiting on the sign question are not retried,
 because the layout is not saved. Statements of the same card waiting on the
-account question still are.
+account question still are. Their layouts are not saved either.
 
 With `--output json`, read `data.retried_files` and `data.files_still_waiting`;
 both are absent when nothing was waiting. A file that joined the confirmed file's

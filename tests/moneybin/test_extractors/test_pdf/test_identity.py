@@ -241,7 +241,9 @@ def test_checksum_valid_reserved_routing_prefix_cannot_create_strong_scope() -> 
     assert identity.scoped_full_number is None
 
 
-def _card(identifier: str, label: str | None = None) -> PrintedCard:
+def _card(
+    identifier: str, label: str | None = None, category: str | None = None
+) -> PrintedCard:
     last_four = printed_last_four(identifier)
     assert last_four is not None
     return PrintedCard(
@@ -249,7 +251,31 @@ def _card(identifier: str, label: str | None = None) -> PrintedCard:
         last_four=last_four,
         identifier=printed_identifier(identifier),
         label=printed_label_key(label),
+        category=category,
     )
+
+
+@pytest.mark.parametrize(
+    ("confirmed", "waiting", "covered"),
+    [
+        ("credit", "savings", False),
+        ("checking", "savings", False),
+        ("credit card", "line of credit", False),
+        ("credit", "depository", False),
+        ("credit", "credit", True),
+        # A generic type and one of its own subtypes can be one account.
+        ("credit", "credit card", True),
+        ("savings", "depository", True),
+        ("credit", None, True),
+        (None, "savings", True),
+    ],
+)
+def test_a_card_does_not_cover_another_kind_of_account(
+    confirmed: str | None, waiting: str | None, covered: bool
+) -> None:
+    card = _card("1234", category=confirmed)
+
+    assert card.covers(_card("1234", category=waiting)) is covered
 
 
 @pytest.mark.parametrize(
