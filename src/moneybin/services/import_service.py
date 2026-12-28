@@ -2457,14 +2457,15 @@ def _check_without_database(path: Path, unopened: Exception) -> FileCheck:
     file_type = _detect_file_type(path)
     if file_type == "pdf":
         raise unopened
+    # Keep these stages in step with ImportService.check.
     if file_type == "ofx":
         canonical = path.resolve()
         raw = canonical.read_bytes()
         _, source_origin = _read_ofx(canonical, raw)
         checked = _check_ofx_rows(path, raw, source_origin)
     else:
-        _read_for_check(_open_tabular(None, path, ImportRequest(), source_bytes=None))
-        checked = _checked(path, "tabular", "imported")
+        source = _open_tabular(None, path, ImportRequest(), source_bytes=None)
+        checked = _check_tabular_rows(source, *_read_for_check(source))
     if checked.file.outcome != "imported":
         return checked
     if isinstance(unopened, DatabaseKeyError):
@@ -2498,7 +2499,7 @@ def _check_ofx_rows(path: Path, raw: bytes, source_origin: str) -> FileCheck:
     from moneybin.extractors.ofx import OFXExtractor
 
     try:
-        data = OFXExtractor().extract_from_file(
+        data = OFXExtractor(create_dirs=False).extract_from_file(
             path.resolve(),
             import_id="check",
             source_origin=source_origin,
@@ -2533,6 +2534,76 @@ def _read_for_check(source: TabularSource) -> tuple[TabularRead, TabularProposal
             raise
         raise error from exc
     return read, _propose_tabular(source, read)
+
+
+def _check_tabular_rows(
+    source: TabularSource, read: TabularRead, proposal: TabularProposal
+) -> FileCheck:
+    """Refuse the values an import would, without a database to plan it with."""
+    plan = proposal.plan
+    _validate_date_format_override(proposal.df, plan.field_mapping, plan.date_format)
+    path = source.file_path
+    matched = proposal.matched_format
+    # A detected layout or a doubtful header is asked about before rows are read.
+    if matched is not None and not read.result.header_position_ambiguous:
+        result = _transform_rows(
+            proposal.df,
+            plan,
+            source_file=path,
+            source_type=read.format_info.file_type,
+            source_origin=matched.name,
+        )
+        if not len(result.transactions):
+            return _checked_no_rows(path, result, proposal.df)
+    return _checked(path, "tabular", "imported")
+
+
+def _checked_no_rows(path: Path, result: "TransformResult", df: Any) -> FileCheck:
+    """A CSV or Excel file none of whose rows would load."""
+    diagnosis = _tabular_diagnosis(result, len(df))
+    return _checked(
+        path,
+        "tabular",
+        "needs_help",
+        diagnosis=diagnosis,
+        unplaced_text=tuple(
+            ", ".join("" if v is None else str(v) for v in df.row(row.line - 1))
+            for row in diagnosis.unplaced[:MAX_UNPLACED_TEXT]
+        ),
+    )
+
+
+def _transform_rows(
+    df: Any,
+    mapping: "ReviewedTabularPlan | ResolvedMapping",
+    *,
+    source_file: Path,
+    source_type: str,
+    source_origin: str,
+) -> "TransformResult":
+    """What the load would accept and reject; rejection ignores the account."""
+    from moneybin.extractors.tabular.transforms import transform_dataframe
+
+    if mapping.date_format is None:
+        raise RuntimeError("a settled layout has no date format")
+    try:
+        return transform_dataframe(
+            df=df,
+            field_mapping=mapping.field_mapping,
+            date_format=mapping.date_format,
+            sign_convention=mapping.sign_convention,
+            number_format=mapping.number_format,
+            account_id="preview",
+            source_file=str(source_file),
+            source_type=source_type,
+            source_origin=source_origin,
+            import_id="preview",
+        )
+    except Exception as e:  # classified like the load path's failure
+        # Type name only: Polars errors quote the offending cell.
+        error = ValueError(f"Transform failed: {type(e).__name__}")
+        attach_diagnosis(error, diagnose("transform_failed", rows_read=len(df)))
+        raise error from e
 
 
 def confirmation_file_result(
@@ -4415,30 +4486,14 @@ class ImportService:
         )
 
     def _transform_unsaved(self, plan: TabularLoadPlan) -> "TransformResult":
-        """What the load would accept and reject; rejection ignores the account."""
-        from moneybin.extractors.tabular.transforms import transform_dataframe
-
-        mapping = plan.layout.mapping
-        try:
-            return transform_dataframe(
-                df=plan.layout.df,
-                field_mapping=mapping.field_mapping,
-                date_format=mapping.date_format,
-                sign_convention=mapping.sign_convention,
-                number_format=mapping.number_format,
-                account_id="preview",
-                source_file=str(plan.source.file_path),
-                source_type=plan.accounts.source_type,
-                source_origin=plan.accounts.source_origin,
-                import_id="preview",
-            )
-        except Exception as e:  # classified like the load path's failure
-            # Type name only: Polars errors quote the offending cell.
-            error = ValueError(f"Transform failed: {type(e).__name__}")
-            attach_diagnosis(
-                error, diagnose("transform_failed", rows_read=len(plan.layout.df))
-            )
-            raise error from e
+        """``_transform_rows`` for a planned load."""
+        return _transform_rows(
+            plan.layout.df,
+            plan.layout.mapping,
+            source_file=plan.source.file_path,
+            source_type=plan.accounts.source_type,
+            source_origin=plan.accounts.source_origin,
+        )
 
     def _tabular_resolver(self, observations: MetricObservations) -> AccountResolver:
         return AccountResolver(
@@ -7863,18 +7918,7 @@ class ImportService:
         result = self._transform_unsaved(prepared.load)
         if len(result.transactions):
             return _checked(path, "tabular", "imported", len(result.transactions))
-        df = prepared.load.layout.df
-        diagnosis = _tabular_diagnosis(result, len(df))
-        return _checked(
-            path,
-            "tabular",
-            "needs_help",
-            diagnosis=diagnosis,
-            unplaced_text=tuple(
-                ", ".join("" if v is None else str(v) for v in df.row(row.line - 1))
-                for row in diagnosis.unplaced[:MAX_UNPLACED_TEXT]
-            ),
-        )
+        return _checked_no_rows(path, result, prepared.load.layout.df)
 
     def import_file(
         self,

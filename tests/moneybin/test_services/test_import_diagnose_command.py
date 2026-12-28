@@ -29,10 +29,15 @@ from tests.moneybin.pdf_statement_fixtures import (
 )
 from tests.moneybin.test_services.test_import_diagnosis import (
     _BAD_AMOUNT_CSV,  # pyright: ignore[reportPrivateUsage]  # synthetic files
+    _BAD_DATE_CSV,  # pyright: ignore[reportPrivateUsage]  # synthetic file
+    _BAD_DATE_XLSX,  # pyright: ignore[reportPrivateUsage]  # synthetic file
     _CASES,  # pyright: ignore[reportPrivateUsage]  # same files, same reasons
     _GOOD_CSV,  # pyright: ignore[reportPrivateUsage]  # synthetic file
     Writer,
     _text,  # pyright: ignore[reportPrivateUsage]  # synthetic files
+)
+from tests.moneybin.test_services.test_inbox_outcomes import (
+    _balances_only_ofx,  # pyright: ignore[reportPrivateUsage]  # synthetic statement
 )
 
 pytestmark = pytest.mark.integration
@@ -192,6 +197,41 @@ def test_without_a_database_a_bad_file_still_gets_its_reason(
     assert _data(result)["diagnosis"]["reason"] == "no_rows"
     # Accounts cannot be checked, so nothing is promised.
     assert _data(good)["outcome"] == "needs_decision"
+
+
+@pytest.mark.parametrize(
+    ("write", "reason"),
+    [
+        pytest.param(_BAD_DATE_CSV, "date_format_mismatch", id="csv-dates"),
+        pytest.param(_BAD_DATE_XLSX, "date_format_mismatch", id="xlsx-dates"),
+        pytest.param(_BAD_AMOUNT_CSV, "rows_rejected", id="csv-amounts"),
+    ],
+)
+def test_without_a_database_bad_values_still_get_their_reason(
+    tmp_path: Path, mocker: MockerFixture, write: Writer, reason: str
+) -> None:
+    mocker.patch(
+        "moneybin.services.import_service.get_database",
+        side_effect=DatabaseNotInitializedError("no database"),
+    )
+
+    result = _diagnose(write(tmp_path), "-o", "json")
+
+    assert result.exit_code == 1, result.output
+    assert _data(result)["diagnosis"]["reason"] == reason
+
+
+def test_diagnosing_an_ofx_file_creates_no_data_folder(
+    profile: Path, mocker: MockerFixture
+) -> None:
+    data_folder = profile.parent / "raw"
+    mocker.patch("moneybin.config.get_raw_data_path", return_value=data_folder)
+    source = _text("balances.ofx", _balances_only_ofx())(profile)
+
+    result = _diagnose(source, "-o", "json")
+
+    assert _data(result)["diagnosis"]["reason"] == "balances_only"
+    assert not data_folder.exists()
 
 
 def test_a_file_already_imported_says_so(
