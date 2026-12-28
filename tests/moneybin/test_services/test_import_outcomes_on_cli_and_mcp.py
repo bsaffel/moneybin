@@ -607,11 +607,10 @@ async def test_an_oversize_pdf_refusal_names_needs_help(
     env = await import_files(paths=[str(files / "plain-text.pdf")])
 
     assert env.error is not None
-    assert env.error.details == {
-        "outcome": "needs_help",
-        "row_count": 0,
-        "row_kind": "transactions",
-    }
+    assert env.error.details is not None
+    assert _outcome(env.error.details) == ("needs_help", 0, "transactions")
+    assert env.error.details["diagnosis"]["reason"] == "import_refused"
+    assert [c["kind"] for c in env.error.details["choices"]] == ["leave"]
 
 
 _MISSING = ("needs_help", 0, "transactions")

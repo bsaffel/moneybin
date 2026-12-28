@@ -49,6 +49,7 @@ from moneybin.services.import_confirmation import (
     ImportConfirmationRequiredError,
     ProposedMapping,
 )
+from moneybin.services.import_diagnosis import diagnose
 from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import (
     BridgeApplyResult,
@@ -3303,6 +3304,7 @@ async def test_import_confirm_bridge_token_without_reconstructed_proposal_is_mis
         actual_row_count=0,
         rows_diverged=True,
         reject_reason="reconciliation_failed",
+        diagnosis=diagnose("reconciliation_failed"),
     )
     apply = MagicMock(side_effect=[proposal, invalid])
     monkeypatch.setattr(
@@ -3510,6 +3512,7 @@ async def test_import_confirm_coarse_keeps_pdf_preview_live_when_bridge_is_inval
         actual_row_count=0,
         rows_diverged=True,
         reject_reason="reconciliation_failed",
+        diagnosis=diagnose("reconciliation_failed"),
     )
     monkeypatch.setattr(
         "moneybin.services.import_service.ImportService.apply_pdf_bridge_response",
@@ -3573,6 +3576,7 @@ async def test_import_confirm_invalid_bridge_flushes_observation_once_after_roll
             actual_row_count=0,
             rows_diverged=True,
             reject_reason="reconciliation_failed",
+            diagnosis=diagnose("reconciliation_failed"),
         )
 
     monkeypatch.setattr(

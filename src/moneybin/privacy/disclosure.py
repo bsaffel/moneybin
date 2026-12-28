@@ -102,8 +102,8 @@ def _normalize(name: str) -> str:
     return name.strip().lower()
 
 
-def _printable_capped(name: str) -> str:
-    """Self-reported names and versions reach consent text and audit: printable, capped."""
+def printable_capped(name: str) -> str:
+    """Names MoneyBin did not write reach consent text and audit: printable, capped."""
     return "".join(c for c in name if c.isprintable())[:_MAX_REPORTED_NAME]
 
 
@@ -122,14 +122,14 @@ def host_from_client_info(
 ) -> AIHost:
     """Identify the host from MCP initialize clientInfo; unknown names stay unidentified."""
     if version is not None:
-        version = _printable_capped(version)
+        version = printable_capped(version)
     if not name or not name.strip():
         return AIHost(None, version, False, "none", transport, None, None)
     normalized = _normalize(name)
     match = _entry_for_client_name(normalized)
     if match is None:
         return AIHost(
-            _printable_capped(normalized),
+            printable_capped(normalized),
             version,
             False,
             "reported_by_client",
