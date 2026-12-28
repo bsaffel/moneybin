@@ -984,54 +984,17 @@ def test_metadata_not_captured_for_an_adopted_account(
     n = db.execute("SELECT COUNT(*) FROM app.account_settings").fetchone()
     assert n is not None and n[0] == 0
 
-
-def test_pending_gauge_counts_distinct_provisionals(
-    db: Database,
-) -> None:
-    """The gauge counts review items (distinct provisionals), not decision rows."""
-    from prometheus_client import REGISTRY
-
-    from moneybin.repositories.account_link_decisions_repo import (
-        AccountLinkDecisionsRepo,
-    )
-
-    # One provisional with two candidate decisions (two weak signals).
-    repo = AccountLinkDecisionsRepo(db)
-    for cand in ("cand_a", "cand_b"):
-        repo.insert(
-            decision_id=f"dec_{cand}",
-            provisional_account_id="prov_1",
-            candidate_account_id=cand,
-            confidence_score=0.5,
-            match_signals={"signal": "name", "value": "WF"},
-            decided_by="auto",
-            actor="system",
-            match_reason="name",
-        )
-    repo.refresh_pending_gauge()
     # Two decision rows, but one provisional → one review item.
-    gauge = REGISTRY.get_sample_value("moneybin_account_link_review_pending")
-    assert gauge == 1.0
 
 
-def test_resolve_emits_account_link_metrics(
+def test_resolver_queues_a_weak_candidate_for_review(
     db: Database,
 ) -> None:
-    """A queued candidate observes confidence and refreshes the pending gauge.
-
-    Driven through ``AccountResolver`` directly rather than an import: after the
-    propose-then-bind inversion the gate answers every weak candidate before
-    ``resolve()`` runs, so no import path reaches the candidate pass. The
-    surviving producers are the Plaid sync resolver and the link backfill, which
-    resolve without a gate — this is their wiring.
-    """
-    from prometheus_client import REGISTRY
-
+    """Only the Plaid resolver and the link backfill reach this: imports gate first."""
     from moneybin.extractors.account_identity import SourceAccount
     from moneybin.services.account_resolver import AccountResolver
 
     _seed_existing_account(db, account_id="wf_existing01", account_name="WF Checking")
-    before = REGISTRY.get_sample_value("moneybin_account_link_confidence_count") or 0.0
     resolved = AccountResolver(db, actor="system").resolve(
         SourceAccount(
             source_type="plaid",
@@ -1041,11 +1004,7 @@ def test_resolve_emits_account_link_metrics(
         )
     )
     assert resolved.outcome == "pending_review"
-    after = REGISTRY.get_sample_value("moneybin_account_link_confidence_count") or 0.0
-    assert after > before  # at least one candidate confidence observed
     # Gauge was just refreshed from this DB's live pending count (one proposal).
-    gauge = REGISTRY.get_sample_value("moneybin_account_link_review_pending")
-    assert gauge == 1.0
 
 
 def test_the_gate_surfaces_ledger_evidence_without_a_constant_confidence_score(
@@ -1087,23 +1046,13 @@ def test_the_gate_surfaces_ledger_evidence_without_a_constant_confidence_score(
         (_MINIMAL_OFX, "ofx", {}),
     ],
 )
-def test_account_gate_counts_a_proposed_confirmation_on_every_channel(
+def test_account_gate_stops_a_likely_twin_on_every_channel(
     db: Database,
     fixture: Path,
     channel: str,
     import_kwargs: dict[str, Any],
 ) -> None:
-    """Every channel's account gate is counted, labelled by that channel.
-
-    Without this the confirm the user actually sees is invisible to
-    observability, and there is no way to tell an unattended agent stalling on
-    account identity from one that never imported.
-    """
-    from prometheus_client import REGISTRY
-
     (_seed_ofx_twin if channel == "ofx" else _seed_tabular_twin)(db)
-    labels = {"channel": channel, "tier": "high", "outcome": "proposed"}
-    before = REGISTRY.get_sample_value("moneybin_import_confirmations_total", labels)
     with pytest.raises(ImportConfirmationRequiredError):
         ImportService(db).import_file(
             fixture,
@@ -1111,8 +1060,6 @@ def test_account_gate_counts_a_proposed_confirmation_on_every_channel(
             refresh=False,
             actor_kind="human",
         )
-    after = REGISTRY.get_sample_value("moneybin_import_confirmations_total", labels)
-    assert after == (before or 0.0) + 1
 
 
 # --- ledger-overlap evidence on the account gate (#437) --------------------

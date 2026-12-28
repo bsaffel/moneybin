@@ -13,21 +13,11 @@ from typing import Any, Final
 from unittest.mock import MagicMock
 
 import pytest
-from prometheus_client import REGISTRY
 from pytest_mock import MockerFixture
 
 from moneybin.audits.runner import AuditDefinitionError, load_audit_queries
 from moneybin.config import get_settings
 from moneybin.database import SQLMESH_ROOT, Database
-from moneybin.metrics.registry import (
-    DUPLICATE_ACCOUNT_PAIRS,
-    FX_RATE_SPINE_ROWS,
-    NET_WORTH_STALE_BALANCE_ACCOUNTS,
-    NET_WORTH_UNANCHORED_ACCOUNTS,
-    NET_WORTH_UNPRICED_DATES,
-    PROFILE_CURRENCIES,
-    UNKNOWN_CURRENCY_ROWS,
-)
 from moneybin.orchestration.refresh import RefreshResult
 from moneybin.repositories import concrete_repo_classes
 from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisionsRepo
@@ -46,7 +36,6 @@ from moneybin.services.mutation_context import operation
 from moneybin.services.transform_service import TransformService
 from tests.moneybin.db_helpers import (
     CORE_DIM_ACCOUNTS_DDL,
-    CORE_FCT_EXCHANGE_RATES_DAILY_DDL,
     CORE_FCT_INVESTMENT_TRANSACTIONS_DDL,
     create_core_tables,
     derive_is_categorizable,
@@ -67,12 +56,6 @@ from tests.moneybin.test_investments.test_investment_match_acceptance import (
 
 _COVERAGE_PREFIX: Final = "app_audit_coverage_"
 """Name prefix `_run_app_audit_coverage` builds from a table's bare name."""
-
-_PAIR_GAUGE_SAMPLE: Final = "moneybin_duplicate_account_pairs"
-"""Sample name of `DUPLICATE_ACCOUNT_PAIRS` in the default registry."""
-
-_UNSET_PAIR_GAUGE: Final = -1.0
-"""Sentinel no run can produce, so "untouched" is distinguishable from zero."""
 
 
 @pytest.mark.unit
@@ -1674,27 +1657,6 @@ def test_source_overlap_detail_names_the_setting(
     assert "deletes nothing" in detail
     assert "Revert" not in detail
     assert "1 account has" in detail
-
-
-@pytest.mark.unit
-def test_source_choice_gauge_reports_each_choice(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    for account_id, choice in (("a1", "manual"), ("a2", "manual"), ("a3", "plaid")):
-        db.execute(
-            "INSERT INTO app.account_settings (account_id, investment_source_type) "
-            "VALUES (?, ?)",
-            [account_id, choice],
-        )
-    _investment_result(db, monkeypatch, "investment_source_overlap")
-    for source_type, expected in (("manual", 2.0), ("plaid", 1.0)):
-        assert (
-            REGISTRY.get_sample_value(
-                "moneybin_investment_source_choice_accounts",
-                {"investment_source_type": source_type},
-            )
-            == expected
-        )
 
 
 def test_source_overlap_detects_holdings_before_bootstrap_transform(
@@ -3363,37 +3325,11 @@ def test_net_worth_checks_list_account_ids_never_stale_balance_details(
 
 
 @pytest.mark.unit
-def test_net_worth_checks_set_their_gauges(
+def test_net_worth_checks_skip_before_the_first_transform(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Both counts are scrape-visible, including a return to zero."""
-    _net_worth_guard_ddl(db)
-    _unanchored_today(db, "u1")
-    _unanchored_today(db, "u2")
-    _observed_then_carried(db, "a", 45)
-    _investment_result(db, monkeypatch, "net_worth_unanchored_accounts")
-    _investment_result(db, monkeypatch, "net_worth_stale_balance")
-    assert NET_WORTH_UNANCHORED_ACCOUNTS._value.get() == 2  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals
-    assert NET_WORTH_STALE_BALANCE_ACCOUNTS._value.get() == 1  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals
-
-    db.execute("DELETE FROM core.fct_balances_daily")
-    _investment_result(db, monkeypatch, "net_worth_unanchored_accounts")
-    _investment_result(db, monkeypatch, "net_worth_stale_balance")
-    assert NET_WORTH_UNANCHORED_ACCOUNTS._value.get() == 0  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals
-    assert NET_WORTH_STALE_BALANCE_ACCOUNTS._value.get() == 0  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals
-
-
-@pytest.mark.unit
-def test_net_worth_checks_leave_their_gauges_when_skipped(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Spine absent before the first transform: a scrape reads stale, not zero."""
-    NET_WORTH_UNANCHORED_ACCOUNTS.set(4242)
-    NET_WORTH_STALE_BALANCE_ACCOUNTS.set(4242)
     for check in ("net_worth_unanchored_accounts", "net_worth_stale_balance"):
         assert _investment_result(db, monkeypatch, check).status == "skipped"
-    assert NET_WORTH_UNANCHORED_ACCOUNTS._value.get() == 4242  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals
-    assert NET_WORTH_STALE_BALANCE_ACCOUNTS._value.get() == 4242  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals
 
 
 @pytest.mark.unit
@@ -3406,14 +3342,12 @@ def test_stale_balance_discloses_an_outdated_balance_spine(
     db.execute(
         f"""ALTER TABLE core.fct_balances_daily DROP COLUMN {missing_column}"""  # fixed test column names, not user input
     )
-    NET_WORTH_STALE_BALANCE_ACCOUNTS.set(4242)
 
     result = _investment_result(db, monkeypatch, "net_worth_stale_balance")
 
     assert result.status == "skipped"
     assert result.affected_ids == []
     assert result.detail is not None and "refresh --step transform" in result.detail
-    assert NET_WORTH_STALE_BALANCE_ACCOUNTS._value.get() == 4242  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals
 
 
 @pytest.mark.unit
@@ -3797,96 +3731,8 @@ def test_currency_integrity_reports_unknown_currency_over_mere_mixing(
     assert result.status == "fail"
     assert "no currency" in (result.detail or "").lower()
 
-
-@pytest.mark.unit
-def test_currency_integrity_records_what_it_observed(
-    doctor_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The check publishes the two numbers a operator would page on."""
-    doctor_db.execute("""
-        UPDATE core.fct_transactions SET currency_code = 'EUR'
-        WHERE transaction_id = 'T1'
-    """)  # test input, not user data
-    doctor_db.execute("""
-        UPDATE core.fct_transactions SET currency_code = NULL
-        WHERE transaction_id = 'T2'
-    """)  # test input, not user data
-
-    _currency_result(doctor_db, monkeypatch)
-
     # EUR from T1 plus USD from the account row = 2 known currencies; T2 is the
     # one unknown-currency row.
-    assert PROFILE_CURRENCIES._value.get() == 2  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals
-    assert (
-        UNKNOWN_CURRENCY_ROWS.labels(grain="transactions")._value.get() == 1  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals
-    )
-    assert UNKNOWN_CURRENCY_ROWS.labels(grain="accounts")._value.get() == 0  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals
-
-
-@pytest.mark.unit
-def test_currency_integrity_sets_fx_spine_and_unpriced_gauges(
-    doctor_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Rate-spine row count and net-worth unpriced-date count ride the same read."""
-    doctor_db.execute(CORE_FCT_EXCHANGE_RATES_DAILY_DDL)
-    doctor_db.execute("""
-        INSERT INTO core.fct_exchange_rates_daily (
-            from_currency, to_currency, rate_source, rate_vendor, rate,
-            days_since_published, effective_date, published_date
-        ) VALUES
-            ('EUR', 'USD', 'ecb', 'ecb', 1.10, 0, DATE '2026-01-01', DATE '2026-01-01'),
-            ('EUR', 'USD', 'ecb', 'ecb', 1.11, 0, DATE '2026-01-02', DATE '2026-01-02'),
-            ('EUR', 'USD', 'ecb', 'ecb', 1.12, 0, DATE '2026-01-03', DATE '2026-01-03'),
-            ('EUR', 'USD', 'ecb', 'ecb', 1.13, 0, DATE '2026-01-04', DATE '2026-01-04'),
-            ('EUR', 'USD', 'ecb', 'ecb', 1.14, 0, DATE '2026-01-05', DATE '2026-01-05')
-    """)  # test input, not user data
-    doctor_db.execute("""
-        CREATE OR REPLACE VIEW reports.net_worth AS
-        SELECT * FROM (
-            VALUES
-                ('USD', DATE '2026-01-01', 1, 0, 1, 0, 0,
-                 100.00::DECIMAL(18, 2), 0.00::DECIMAL(18, 2), 100.00::DECIMAL(18, 2)),
-                ('USD', DATE '2026-01-02', 1, 0, 2, 1, 0,
-                 NULL::DECIMAL(18, 2), NULL::DECIMAL(18, 2), NULL::DECIMAL(18, 2))
-        ) AS t(home_currency_code, balance_date, account_count,
-               carried_forward_count, currency_count, unpriced_currency_count,
-               unanchored_account_count,
-               total_assets, total_liabilities, net_worth)
-    """)  # test input, not user data
-
-    _currency_result(doctor_db, monkeypatch)
-
-    assert FX_RATE_SPINE_ROWS._value.get() == 5  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals
-    assert NET_WORTH_UNPRICED_DATES._value.get() == 1  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals
-
-
-@pytest.mark.unit
-def test_currency_integrity_survives_a_core_layer_predating_the_net_worth_rung(
-    doctor_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """An install missing the two new tables/views still gets a real verdict.
-
-    core.fct_exchange_rates_daily is absent from doctor_db by default (only
-    create_core_dim_stub_views adds it, not create_core_tables); dropping
-    reports.net_worth here too reproduces an install that predates the
-    net-worth SQL rung entirely. Each gauge's own try/except must swallow
-    that independently of the outer currency_integrity try/except, so the
-    check itself still runs to a real pass/fail/warn -- never "skipped" --
-    and the gauges are left exactly where they were, per the guard comment
-    in doctor_service.py.
-    """
-    doctor_db.execute("DROP VIEW IF EXISTS reports.net_worth")
-
-    FX_RATE_SPINE_ROWS.set(4242)
-    NET_WORTH_UNPRICED_DATES.set(4242)
-
-    result = _currency_result(doctor_db, monkeypatch)
-
-    assert result.status != "skipped", (
-        f"currency_integrity must not skip over two gauges it never had, got {result}"
-    )
-    assert FX_RATE_SPINE_ROWS._value.get() == 4242  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals
-    assert NET_WORTH_UNPRICED_DATES._value.get() == 4242  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals
 
 
 @pytest.mark.unit
@@ -3922,7 +3768,6 @@ def test_currency_integrity_counts_past_the_reported_id_cap(
     assert "150 transaction(s)" in (result.detail or "")
     # The id list stays capped so the envelope does not carry 150 ids.
     assert len(result.affected_ids) == 100
-    assert UNKNOWN_CURRENCY_ROWS.labels(grain="transactions")._value.get() == 150  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals
 
 
 # ---------------------------------------------------------------------------
@@ -4995,45 +4840,14 @@ def test_transfers_between_sibling_accounts_are_not_overlap(
 
 
 @pytest.mark.unit
-def test_the_overlap_gauge_carries_the_pair_count(
+def test_the_overlap_check_skips_without_core_tables(
     doctor_db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The published gauge and the reported invariant agree on one number."""
-    settings = get_settings()
-    rows = settings.doctor.duplicate_account_min_distinct_amounts
-    _insert_overlap_account(doctor_db, "DUP_A", institution_slug="chase")
-    _insert_overlap_account(doctor_db, "DUP_B", institution_slug="chase")
-    _insert_amount_ladder(doctor_db, "DUP_A", rows=rows)
-    _insert_amount_ladder(
-        doctor_db, "DUP_B", rows=rows, day_offset=settings.matching.date_window_days
-    )
-    DUPLICATE_ACCOUNT_PAIRS.set(_UNSET_PAIR_GAUGE)
-
-    result = _overlap_result(doctor_db, monkeypatch)
-
-    assert len(result.affected_ids) == 1
-    assert REGISTRY.get_sample_value(_PAIR_GAUGE_SAMPLE) == 1.0
-
-
-@pytest.mark.unit
-def test_a_skipped_overlap_check_leaves_the_gauge_alone(
-    doctor_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A skip must not publish a zero that reads as "no duplicate accounts".
-
-    The check skips whenever the core views are missing — before the first
-    transform, most often. Setting the gauge outside the success path turns
-    that into a confident zero on a dashboard, and a duplicate-account alert
-    that silently reports "clear" while unverified is worse than one that
-    reports nothing.
-    """
     doctor_db.execute("DROP TABLE core.fct_transactions")
-    DUPLICATE_ACCOUNT_PAIRS.set(_UNSET_PAIR_GAUGE)
 
     result = _overlap_result(doctor_db, monkeypatch)
 
     assert result.status == "skipped"
-    assert REGISTRY.get_sample_value(_PAIR_GAUGE_SAMPLE) == _UNSET_PAIR_GAUGE
 
 
 @pytest.mark.unit
@@ -5795,7 +5609,7 @@ def test_unproposed_check_skips_without_echoing_the_raw_cause() -> None:
 
 
 @pytest.mark.integration
-def test_overlap_check_sets_reconciliation_gauge_and_marks_unreconciled(
+def test_overlap_check_marks_totals_unreconciled(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from tests.moneybin.test_investments._overlap_seed import seed_overlap
@@ -5803,12 +5617,6 @@ def test_overlap_check_sets_reconciliation_gauge_and_marks_unreconciled(
     seed_overlap(db)
     result = _investment_result(db, monkeypatch, "investment_source_overlap")
 
-    assert (
-        REGISTRY.get_sample_value(
-            "moneybin_reconciliation_unreconciled_accounts", {"ledger": "investment"}
-        )
-        == 1.0
-    )
     detail = result.detail or ""
     assert "holdings, lots and gains double-count and are marked unreconciled" in detail
     assert detail.count("double-count") == 1

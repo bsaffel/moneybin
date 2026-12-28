@@ -89,12 +89,6 @@ from moneybin.extractors.pdf.recipe import (
     group_anchors,
 )
 from moneybin.extractors.pdf.reconciliation import reconcile
-from moneybin.metrics.registry import (
-    PDF_EXTRACTION_CONFIDENCE,
-    PDF_RECIPE_HIT_TOTAL,
-    PDF_REPLAY_GUARD_FAILURE_TOTAL,
-    PDF_SELF_HEAL_TOTAL,
-)
 from moneybin.repositories.pdf_formats_repo import PdfFormat, PdfFormatsRepo
 
 logger = logging.getLogger(__name__)
@@ -189,7 +183,7 @@ _Reason = Literal[
 # auto-derive outcome via the appropriate reason above.
 
 # Where the recipe the pipeline executes came from. Drives metadata-anchor use
-# and replay-metric/reason semantics in _run_recipe_pipeline (see its docstring).
+# and replay-reason semantics in _run_recipe_pipeline (see its docstring).
 RecipeSource = Literal["replay", "auto_derive", "bridge"]
 
 
@@ -811,7 +805,6 @@ def _attempt_self_heal(
             f"source is {saved_format.source!r}, not 'detected' — declining to "
             f"overwrite a human-authored recipe; {declined}"
         )
-        PDF_SELF_HEAL_TOTAL.labels(outcome="refused_not_detected").inc()
         return None
 
     fresh = derive_recipe(doc, _EMPTY_METADATA)
@@ -821,7 +814,6 @@ def _attempt_self_heal(
             f"document could not be re-derived ({derivation_failure_reason(doc)})"
             f" — {declined}"
         )
-        PDF_SELF_HEAL_TOTAL.labels(outcome="underivable").inc()
         return None
 
     sign_changed = (
@@ -839,8 +831,7 @@ def _attempt_self_heal(
         fresh.sign_ratified = saved_recipe.sign_ratified
 
     # recipe_source="auto_derive": the recipe is freshly derived, so it carries no
-    # metadata_anchors of its own and must fall back to DEFAULT_ANCHORS — and the
-    # replay-guard metrics already fired for the failed attempt above.
+    # metadata_anchors of its own and must fall back to DEFAULT_ANCHORS.
     # matched_format_name is kept so the repair updates the EXISTING format row
     # instead of colliding with it via save_new (which raises on a duplicate name).
     retry = _run_recipe_pipeline(
@@ -859,7 +850,6 @@ def _attempt_self_heal(
             f"re-derived recipe did not pass either (reason={retry.reason})"
             f" — {declined}"
         )
-        PDF_SELF_HEAL_TOTAL.labels(outcome="still_unreconciled").inc()
         return None
 
     # A retry can reconcile with no gap of its own by ending the table above the row.
@@ -868,7 +858,6 @@ def _attempt_self_heal(
             f"Saved format {saved_format.name!r} {trigger.log_phrase} and the "
             f"re-derived recipe left out the same rows — {declined}"
         )
-        PDF_SELF_HEAL_TOTAL.labels(outcome="still_unreconciled").inc()
         return None
 
     if trigger is _DIGITLESS_ACCOUNT_ID and not _has_digits(retry.metadata.account_id):
@@ -884,7 +873,6 @@ def _attempt_self_heal(
             f"re-derived recipe reads the same digit-free id — this statement "
             f"discloses no account digits; leaving the saved recipe alone"
         )
-        PDF_SELF_HEAL_TOTAL.labels(outcome="no_identity_gain").inc()
         return None
 
     if sign_changed:
@@ -900,7 +888,6 @@ def _attempt_self_heal(
             f"but the sign convention changed ({saved_recipe.sign_convention} → "
             f"{fresh.sign_convention}) — holding for human ratification"
         )
-        PDF_SELF_HEAL_TOTAL.labels(outcome="repaired_pending_sign").inc()
         return replace(
             retry,
             rederived=True,
@@ -912,7 +899,6 @@ def _attempt_self_heal(
         f"Saved format {saved_format.name!r} {trigger.log_phrase} but a "
         f"re-derived recipe reconciles — repairing the saved recipe in place"
     )
-    PDF_SELF_HEAL_TOTAL.labels(outcome="repaired").inc()
     return replace(retry, rederived=True, rederived_reason=trigger.audit_reason)
 
 
@@ -927,9 +913,8 @@ def route_forced_recipe(doc: PdfDocument, recipe: Recipe) -> RouteDecision:
     the recipe is given, not selected.
 
     ``matched_format_name`` stays None: a bridge apply is first contact, so the
-    service persists the recipe via ``save_new``. The replay metrics never
-    fire (this is not a replay of a *saved* recipe); a reconciliation failure
-    reports ``reconciliation_failed`` (an invalid proposal), not
+    service persists the recipe via ``save_new``. This is not a replay of a
+    *saved* recipe, so a reconciliation failure reports ``reconciliation_failed`` (an invalid proposal), not
     ``replay_reconciliation_failed`` (a drifted saved recipe).
     """
     document_text = "\n".join(doc.text_lines)
@@ -972,9 +957,8 @@ def _run_recipe_pipeline(
     - **metadata anchors** — ``replay`` and ``bridge`` recipes carry their own
       ``metadata_anchors`` (non-default balance/account labels); ``auto_derive``
       has none and falls back to ``DEFAULT_ANCHORS``.
-    - **replay metrics + reason** — only a true ``replay`` of a *saved* recipe
-      trips the replay guard (``PDF_REPLAY_GUARD_FAILURE_TOTAL``,
-      ``replay_reconciliation_failed``). A ``bridge`` proposal that doesn't tie
+    - **replay reason** — only a true ``replay`` of a *saved* recipe
+      reports ``replay_reconciliation_failed``. A ``bridge`` proposal that doesn't tie
       out is just an invalid proposal (``reconciliation_failed``), not a drift
       signal.
 
@@ -1029,9 +1013,6 @@ def _run_recipe_pipeline(
         # Stop before reconciling: a missing row whose amount nets to zero would
         # still pass. Both reasons are bridge-eligible, so an agent can propose a
         # layout that fits; a replay also counts as a guard failure.
-        if is_saved_replay:
-            PDF_RECIPE_HIT_TOTAL.labels(outcome="replay_failed").inc()
-            PDF_REPLAY_GUARD_FAILURE_TOTAL.inc()
         return RouteDecision(
             outcome="seed",
             recipe=recipe,
@@ -1080,9 +1061,6 @@ def _run_recipe_pipeline(
     # 3. Confidence score
     # ------------------------------------------------------------------
     conf = _compute_confidence(recipe, rows)
-    # Observe every routing call — histogram reveals confidence distribution
-    # across all PDFs and helps tune the is_high_confidence threshold.
-    PDF_EXTRACTION_CONFIDENCE.observe(conf)
     if not is_high_confidence(conf):
         return RouteDecision(
             outcome="seed",
@@ -1145,8 +1123,6 @@ def _run_recipe_pipeline(
     recon = reconcile(rows, metadata, recipe.sign_convention)
 
     if recon.passed:
-        if is_saved_replay:
-            PDF_RECIPE_HIT_TOTAL.labels(outcome="replay_success").inc()
         return RouteDecision(
             outcome="transactions",
             recipe=recipe,
@@ -1163,8 +1139,6 @@ def _run_recipe_pipeline(
 
     # Reconciliation failed.
     if is_saved_replay:
-        PDF_RECIPE_HIT_TOTAL.labels(outcome="replay_failed").inc()
-        PDF_REPLAY_GUARD_FAILURE_TOTAL.inc()
         # Balance values intentionally omitted — `.claude/rules/security.md`
         # forbids logging financial values; the reason code suffices.
         _format_name = matched_format_name or "unknown"

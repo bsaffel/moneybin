@@ -333,14 +333,14 @@ def sync_login(
         if client is not None:
             client.login(open_browser=not no_browser)
         elif server is not None:
-            plan = sync_server_address.plan_server_address(server, surface="cli")
+            plan = sync_server_address.plan_server_address(server)
             if plan.unencrypted and plan.change != "unchanged":
                 render_note(
                     f"The connection to {plan.url} is not encrypted. "
                     "Use https unless the server is on a network you trust.",
                     warn=True,
                 )
-            start = sync_server_address.start_login(plan, surface="cli")
+            start = sync_server_address.start_login(plan)
             start.client.login(open_browser=not no_browser, challenge=start.challenge)
             if start.outcome != "unchanged":
                 pairs.append(("Server", f"{plan.url} ({start.outcome})"))

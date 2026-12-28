@@ -23,7 +23,6 @@ from moneybin.database import (
     get_database,
     register_model_rebuild_hook,
 )
-from moneybin.metrics.registry import IMPORT_NEEDS_HELP_TOTAL
 from moneybin.migrations import record_version
 from tests.moneybin.pdf_statement_fixtures import (
     write_credits_first_card_statement_pdf,
@@ -119,8 +118,6 @@ def test_diagnose_gives_the_reason_an_import_would_and_writes_nothing(
     source = write(profile)
     monkeypatch.setattr(socket.socket, "connect", _refuse_network)
     rows_before, files_before = _row_counts(), _listing(profile)
-    count = IMPORT_NEEDS_HELP_TOTAL.labels(file_type=file_type, reason=reason)
-    before = count._value.get()  # pyright: ignore[reportPrivateUsage]  # no public read
 
     result = _diagnose(source, "-o", "json")
 
@@ -132,7 +129,6 @@ def test_diagnose_gives_the_reason_an_import_would_and_writes_nothing(
     assert _row_counts() == rows_before
     assert _listing(profile) == files_before
     # A diagnosis is not an import result.
-    assert count._value.get() == before  # pyright: ignore[reportPrivateUsage]  # no public read
 
 
 def test_text_output_states_the_reason_and_the_choices(

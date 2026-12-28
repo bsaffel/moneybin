@@ -358,7 +358,6 @@ def synthetic_reset(
         set_current_profile,
     )
     from moneybin.database import get_database
-    from moneybin.metrics.registry import SYNTHETIC_RESET_TOTAL
     from moneybin.synthetic.reset import reset_synthetic_rows
 
     terminal = _text_policy()
@@ -393,7 +392,6 @@ def synthetic_reset(
 
             with get_database(read_only=False) as db:
                 _reset_safety_check(db, target_profile)
-                SYNTHETIC_RESET_TOTAL.labels(persona=persona).inc()
                 reset_started = True
                 reset_synthetic_rows(db)
 

@@ -9,9 +9,7 @@ rather than per-method discipline:
   caller's transaction (``in_outer_txn=True``). DuckDB has no nested
   transactions, so cascading writes within one user action must share one.
 - ``_emit_audit`` — the **single** audit-emission point. It pairs the mutation
-  with an ``app.audit_log`` row (via ``AuditService``) and is the only place
-  ``app_mutation_audit_emitted_total`` increments, so the metric counts every
-  repository mutation exactly once (Req 11).
+  with an ``app.audit_log`` row (via ``AuditService``).
 - ``_serialize_for_audit`` — JSON-friendly view of a row for ``before_value`` /
   ``after_value``. Captures the **full** row (Req 4), not a diff.
 """
@@ -27,13 +25,11 @@ from decimal import Decimal
 from typing import Any, ClassVar, cast
 
 import duckdb
-from prometheus_client import Gauge
 from sqlglot import exp
 
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import RecoveryAction, UserError
-from moneybin.metrics.registry import app_mutation_audit_emitted_total
 from moneybin.services._validators import validate_category_text
 from moneybin.services.audit_service import AuditEvent, AuditService
 from moneybin.tables import TableRef
@@ -60,8 +56,7 @@ type RowKey = str | tuple[object, ...]
 class BaseRepo:
     """Base class for repositories that own protected ``app.*`` mutation SQL.
 
-    Subclasses set :attr:`repository` (the metric label) and implement
-    table-specific mutation methods that:
+    Subclasses implement table-specific mutation methods that:
 
     1. open (or join) a transaction via :meth:`_transaction`,
     2. read the full pre-mutation row,
@@ -74,9 +69,6 @@ class BaseRepo:
     Methods that change several rows per statement, or whose audit image is not
     one row of ``table_ref``, write by hand and call :meth:`_emit_audit`.
     """
-
-    #: Stable repository label for the ``app_mutation_audit_emitted_total`` metric.
-    repository: ClassVar[str]
 
     #: The protected ``app.*`` table this repo owns. Drives undo targeting and
     #: the dispatch registry (REC-PR3).
@@ -149,7 +141,7 @@ class BaseRepo:
     def __init_subclass__(cls, **kwargs: object) -> None:
         """Fail at class-definition time if a repo omits required metadata.
 
-        Each repo must declare ``repository`` (metric label), ``table_ref`` (the
+        Each repo must declare ``table_ref`` (the
         owned table), and ``pk_columns`` (its primary key). Without this, a
         missing attr only surfaces as an ``AttributeError`` deep in a runtime
         path — fail fast at import instead.
@@ -162,7 +154,6 @@ class BaseRepo:
         if cls.__dict__.get("abstract", False):
             return
         for attr, why in (
-            ("repository", "the app_mutation_audit_emitted_total metric label"),
             ("table_ref", "the owned app.* table (undo targeting + dispatch)"),
             ("pk_columns", "the table's primary-key columns (undo WHERE clause)"),
         ):
@@ -331,20 +322,7 @@ class BaseRepo:
         is_undo: bool = False,
         undoes_operation_id: str | None = None,
     ) -> AuditEvent:
-        """Emit one paired ``app.audit_log`` row and bump the repo mutation metric.
-
-        The single audit-emission point for every repository. A repo that mutates
-        without routing through here shows up as a gap between
-        ``app_mutation_audit_emitted_total`` and ``audit_events_emitted_total`` —
-        the contract-violation signal Invariant 10 exists to catch.
-
-        Both counters increment here, inside the caller's transaction and before
-        its commit (matching the pre-existing ``audit_events_emitted_total``
-        behavior). A subsequent commit failure therefore over-counts both by one
-        relative to durable rows — an accepted trade-off: the two counters stay in
-        lockstep (so the contract-violation gap *between* them is unaffected), and
-        a rollback after a successful audit insert is rare. Prometheus counters are
-        best-effort telemetry, not a durable ledger.
+        """Emit one paired ``app.audit_log`` row: every repository's only way to.
 
         ``is_undo`` / ``undoes_operation_id`` mark rows written by :meth:`undo_event`
         so the undo is itself queryable and undoable (REC-PR3).
@@ -363,9 +341,6 @@ class BaseRepo:
         from moneybin.investments.dependency_publication import record_dependency_change
 
         record_dependency_change(self._db, event)
-        app_mutation_audit_emitted_total.labels(
-            repository=self.repository, action=action
-        ).inc()
         return event
 
     def _emit_audits(
@@ -383,17 +358,12 @@ class BaseRepo:
         parent_audit_id: str | None = None,
     ) -> list[AuditEvent]:
         """Emit row-grain audits for a batch mutation with one database write."""
-        events = self._audit.record_audit_events(
+        return self._audit.record_audit_events(
             action=action,
             changes=changes,
             actor=actor,
             parent_audit_id=parent_audit_id,
         )
-        if events:
-            app_mutation_audit_emitted_total.labels(
-                repository=self.repository, action=action
-            ).inc(len(events))
-        return events
 
     def _fetch_one(
         self,
@@ -448,18 +418,6 @@ class BaseRepo:
             else:
                 out[key] = value
         return out
-
-    def refresh_pending_gauge(self) -> None:
-        """Re-read any review-queue gauge this table feeds. No-op by default.
-
-        Undo reverses through repos rather than the services that own a queue, so
-        the refreshers those services run on every accept and reject do not fire
-        on the way back. A repo whose table backs a pending gauge overrides this;
-        ``UndoService`` calls it once per touched repo after the undo commits.
-        Declaring it here rather than mapping tables to refreshers in the undo
-        consumer keeps the knowledge in the repo that owns the table, the way
-        ``undo_dispatch`` already resolves repos by their own metadata.
-        """
 
     def undo_event(
         self,
@@ -721,8 +679,8 @@ class BaseRepo:
 class LinkDecisionsRepoBase(BaseRepo):
     """Shared audited mechanics for link-decision review queues.
 
-    Concrete queues provide their table shape, action prefix, review ordering,
-    review unit, and pending gauge. Domain-specific decision input and
+    Concrete queues provide their table shape, action prefix, review ordering
+    and review unit. Domain-specific decision input and
     transition validation remain on the concrete repositories.
     """
 
@@ -731,27 +689,11 @@ class LinkDecisionsRepoBase(BaseRepo):
     pending_order_by: ClassVar[tuple[str, ...]]
     #: Columns naming what one review item is about; its candidates may be tied.
     review_unit: ClassVar[tuple[str, ...]]
-    pending_gauge: ClassVar[Gauge]
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         """Treat concrete decision queues as concrete while keeping this base abstract."""
         cls.abstract = False
         super().__init_subclass__(**kwargs)
-
-    def refresh_pending_gauge(self) -> None:
-        """Set this queue's gauge to :meth:`count_pending`; log a failure, never raise.
-
-        Callers refresh after their decision commits, so raising would report a
-        saved decision as an error, and skip any work the caller still has to do.
-        """
-        try:
-            self.pending_gauge.set(self.count_pending())
-        except Exception as exc:  # telemetry must not fail a committed decision
-            # Type, not message: a DuckDB error can carry the database path.
-            logger.warning(
-                f"Could not refresh the {self.table_ref.name} pending gauge: "
-                f"{type(exc).__name__}"
-            )
 
     def _columns_sql(self) -> str:
         """Quoted projection for this queue's full-row reads."""

@@ -23,7 +23,6 @@ from moneybin.database import Database
 from moneybin.extractors.pdf.ir import PdfDocument, PdfTable
 from moneybin.extractors.pdf.metadata import StatementMetadata
 from moneybin.extractors.pdf.routing import RouteDecision
-from moneybin.metrics.registry import PDF_BRIDGE_EGRESS_TOTAL
 from moneybin.privacy.disclosure import host_for_recipient_name
 from moneybin.services.import_confirmation import (
     AIAssistanceRequired,
@@ -47,10 +46,6 @@ def _consent(path: Path) -> DisclosureConsent:
         remembered=False,
         file_sha256s=frozenset({hashlib.sha256(path.read_bytes()).hexdigest()}),
     )
-
-
-def _released() -> float:
-    return PDF_BRIDGE_EGRESS_TOTAL.labels(outcome="released")._value.get()  # type: ignore[reportPrivateUsage]  # prometheus internals
 
 
 def _doc() -> PdfDocument:
@@ -205,34 +200,30 @@ def test_agent_escalation_logs_one_failed_attempt(
     assert _seed_count(db) == 0
 
 
-def test_agent_escalation_without_consent_neither_audits_nor_counts(
+def test_agent_escalation_without_consent_writes_no_audit(
     db: Database, tmp_path: Path, stub_pipeline: list[RouteDecision]
 ) -> None:
     stub_pipeline.append(_decision(reason="low_confidence"))
     path = _pdf_path(tmp_path)
 
-    before = _released()
     with pytest.raises(ImportConfirmationRequiredError):
         ImportService(db).import_file(path, refresh=False, actor_kind="agent")
 
     assert _audit_count(db) == 0
-    assert _released() == before
 
 
-def test_agent_release_audits_and_bumps_metric(
+def test_agent_release_is_audited(
     db: Database, tmp_path: Path, stub_pipeline: list[RouteDecision]
 ) -> None:
     stub_pipeline.append(_decision(reason="low_confidence"))
     path = _pdf_path(tmp_path)
 
-    before = _released()
     with pytest.raises(ImportConfirmationRequiredError):
         ImportService(db).import_file(
             path, refresh=False, actor_kind="agent", disclosure_consent=_consent(path)
         )
 
     assert _audit_count(db) == 1
-    assert _released() == before + 1
 
 
 def test_import_files_reports_content_free_payload_per_bridge_file(

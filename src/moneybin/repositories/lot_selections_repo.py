@@ -61,8 +61,6 @@ def _selections_payload(
 class LotSelectionsRepo(BaseRepo):
     """Audited declarative set/clear over ``app.lot_selections``."""
 
-    repository = "lot_selections"
-
     table_ref = LOT_SELECTIONS
     pk_columns = ("investment_transaction_id", "lot_id")
     # One audit row covers the disposal's whole selection set.

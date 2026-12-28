@@ -34,7 +34,6 @@ from moneybin.investments.source_overlap import (
     source_adjective,
     trade_count_phrase,
 )
-from moneybin.metrics.registry import ACCOUNT_REFERENCES_TOTAL
 from moneybin.privacy.payloads.accounts import (
     AccountDetail,
     AccountListPayload,
@@ -48,7 +47,6 @@ from moneybin.services.account_resolution_types import (
     is_a_name,
 )
 from moneybin.services.audit_service import AuditService
-from moneybin.services.mutation_context import current_surface
 from moneybin.services.profile_settings_service import ProfileSettingsService
 from moneybin.sqlmesh_freshness import restating_columns
 from moneybin.tables import (
@@ -1022,8 +1020,6 @@ class AccountService:
         # No account id: a legacy one can be the bank's own account number.
         fields = sorted([*diff, *(["account_name"] if naming else [])])
         logger.info(f"Updated account settings: fields={fields}")
-        if naming:
-            self._name_reviews.refresh_pending_gauge()
         # A display-only edit (a last four) is read by the
         # core.dim_accounts view alone and needs no rebuild.
         if restating_columns(ACCOUNT_SETTINGS, diff):
@@ -1198,16 +1194,11 @@ class AccountService:
         """
         from moneybin.services.account_resolver import AccountResolver
 
-        outcome = "missing"
         account_id: str | None = None
         if AccountResolver(self._db).knows_account_id(reference):
-            account_id, outcome = reference, "id"
+            account_id = reference
         elif found := self._names.find(account_handle(reference)):
             account_id = found.account_id
-            outcome = "current_name" if found.is_current else "former_name"
-        ACCOUNT_REFERENCES_TOTAL.labels(
-            outcome=outcome, surface=current_surface()
-        ).inc()
         if account_id is None:
             raise AccountNotFoundError(
                 reference, self._names.current_handles(limit=_LISTED_HANDLES_CAP + 1)

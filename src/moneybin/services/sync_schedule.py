@@ -304,7 +304,6 @@ class SyncScheduleService:
         else:
             with self._locked():
                 result = self._result(self._read())
-        self._operation("show", result.state)
         return result
 
     def set(self, time: str) -> ScheduleResult:
@@ -352,7 +351,6 @@ class SyncScheduleService:
                     and status.active
                     and not status.partial
                 ):
-                    self._operation("set", "unchanged")
                     return self._result(previous)
             definition = ScheduleDefinition(
                 home=str(self.home),
@@ -397,18 +395,15 @@ class SyncScheduleService:
                     logger.warning(
                         "Schedule restoration incomplete; inspect schedule state"
                     )
-                self._operation("set", "failed")
                 raise schedule_error(
                     "Schedule activation failed; inspect the retained "
                     "metadata and native state before retrying."
                 ) from exc
-            self._operation("set", "installed")
             return self._result(state)
 
     def remove(self) -> ScheduleResult:
         """Stop and unregister only the owned definition before deleting state."""
         if not self.state_path.exists() and not self.state_path.is_symlink():
-            self._operation("remove", "absent")
             return self._result(None)
         with self._locked():
             state = self._read()
@@ -416,13 +411,11 @@ class SyncScheduleService:
                 try:
                     self.adapter.remove(state.definition)
                 except (OSError, RuntimeError, UserError) as exc:
-                    self._operation("remove", "failed")
                     raise schedule_error(
                         "The owned job could not be stopped or removed; "
                         "metadata was retained for a retry."
                     ) from exc
                 self.state_path.unlink()
-            self._operation("remove", "absent")
             return self._result(None)
 
     def validate_pull_binding(
@@ -527,10 +520,8 @@ class SyncScheduleService:
                             }
                         )
                     )
-                    self._attempt("failed")
                     return 1
         except (OSError, ValueError, UserError):
-            self._attempt("refused")
             logger.warning(
                 "Scheduled sync refused; inspect schedule metadata and native state"
             )
@@ -572,23 +563,5 @@ class SyncScheduleService:
                 "Scheduled sync receipt could not be saved; "
                 "'sync schedule show' will report this attempt as interrupted-or-unknown"
             )
-        self._attempt(outcome)
         logger.info(f"Scheduled sync attempt {outcome}; exit status {exit_status}")
         return exit_status
-
-    def _operation(self, operation: str, outcome: str) -> None:
-        from moneybin.metrics.registry import SYNC_SCHEDULE_OPERATIONS_TOTAL
-
-        SYNC_SCHEDULE_OPERATIONS_TOTAL.labels(
-            operation=operation,
-            mechanism=self.adapter.mechanism,
-            outcome=outcome,
-        ).inc()
-
-    def _attempt(self, outcome: str) -> None:
-        from moneybin.metrics.registry import SYNC_SCHEDULE_ATTEMPTS_TOTAL
-
-        SYNC_SCHEDULE_ATTEMPTS_TOTAL.labels(
-            mechanism=self.adapter.mechanism,
-            outcome=outcome,
-        ).inc()

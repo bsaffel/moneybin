@@ -26,10 +26,6 @@ from moneybin.extractors.account_identity import (
 from moneybin.extractors.institution_resolution import slug_for_institution_name
 from moneybin.extractors.pdf.identity import printed_identifier
 from moneybin.extractors.tabular.account_matching import AccountMatch, match_account
-from moneybin.metrics.observations import RECORD_NOW, MetricObservations
-from moneybin.metrics.registry import (
-    ACCOUNT_LINK_CONFIDENCE,
-)
 from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisionsRepo
 from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.repositories.account_name_reviews_repo import AccountNameReviewsRepo
@@ -232,16 +228,14 @@ class AccountResolver:
         *,
         actor: str = "system",
         include_unmaterialized_candidates: bool = False,
-        observations: MetricObservations = RECORD_NOW,
     ) -> None:
         """Bind the resolver to a database + audit actor for its link writes."""
         self._db = db
         self._actor = actor
         self._include_unmaterialized_candidates = include_unmaterialized_candidates
-        self._observations = observations
         self._links = AccountLinksRepo(db)
         self._decisions = AccountLinkDecisionsRepo(db)
-        self._names = AccountNamesRepo(db, observations=observations)
+        self._names = AccountNamesRepo(db)
         self._name_reviews = AccountNameReviewsRepo(db)
 
     def resolve(
@@ -272,7 +266,6 @@ class AccountResolver:
         )
         if ask:
             self._name_reviews.open(account_id, actor=self._actor, in_outer_txn=True)
-            self._observations.callback(self._name_reviews.refresh_pending_gauge)
         return name
 
     def _run_ladder(self, src: SourceAccount) -> ResolvedAccount:
@@ -361,13 +354,7 @@ class AccountResolver:
                 match_reason=cand.signal,
                 in_outer_txn=True,  # joins resolve()'s per-account transaction
             )
-            self._observations.observe(
-                ACCOUNT_LINK_CONFIDENCE,
-                cand.confidence,
-                labels={},
-            )
             pending_ids.append(decision_id)
-        self._observations.callback(self._decisions.refresh_pending_gauge)
         return ResolvedAccount(
             account_id=account_id,
             is_new=True,

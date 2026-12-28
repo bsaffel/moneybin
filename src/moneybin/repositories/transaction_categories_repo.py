@@ -30,8 +30,6 @@ from moneybin.tables import TRANSACTION_CATEGORIES
 class TransactionCategoriesRepo(BaseRepo):
     """Audited CRUD over ``app.transaction_categories``."""
 
-    repository = "transaction_categories"
-
     table_ref = TRANSACTION_CATEGORIES
     pk_columns = ("transaction_id",)
     columns = (

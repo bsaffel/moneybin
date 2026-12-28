@@ -698,7 +698,6 @@ def _import_batch(
         ImportAttempt,
         ImportService,
         confirmation_file_result,
-        count_needs_help,
         failed_file_result,
         imported_file_result,
         outcome_error,
@@ -899,7 +898,6 @@ def _import_batch(
                 transfers_retired=transfers_retired,
                 refresh_steps=refresh_steps,
             )
-        count_needs_help(file_path, batch.per_file[0].diagnosis)
     else:
         with get_database(read_only=False) as db:
             batch = ImportService(db).import_files(
@@ -2316,7 +2314,6 @@ def _run_import_confirm_attempt(
         ImportAttempt,
         ImportService,
         confirm_outcome_errors,
-        count_needs_help,
         outcome_fields,
     )
 
@@ -2494,7 +2491,6 @@ def _run_import_confirm_attempt(
             observations.flush("rollback")
             rejected = invalid.result
             diagnosis = rejected.diagnosis or diagnose("unrecognized")
-            count_needs_help(str(path), diagnosis)
             # Consent already covers this file, so AI help is another try here.
             retry = (
                 f"import_confirm(preview_id={preview_id!r}, bridge_response={{...}})"

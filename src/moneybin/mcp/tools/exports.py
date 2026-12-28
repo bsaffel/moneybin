@@ -43,7 +43,6 @@ from moneybin.mcp.elicitation import (
     FORM_CONFIG,
     PromptFailure,
     elicit_form,
-    record_unavailable,
     supports_elicitation,
 )
 from moneybin.privacy.payloads.exports import (
@@ -223,17 +222,14 @@ async def _select_redaction_mode(
     try:
         ctx = get_context()
     except RuntimeError as exc:
-        record_unavailable(None, site="export_redaction")
         raise _redaction_refusal("no_session") from exc
     if not supports_elicitation(ctx) and not supports_direct_input(ctx):
-        record_unavailable(ctx, site="export_redaction")
         raise _redaction_refusal("client_unsupported")
     result = await elicit_form(
         ctx,
         "Choose the redaction policy for this export run.",
         response_type=_RedactionAnswer,
         binding=binding,
-        site="export_redaction",
     )
     if result is None:
         # Refuse rather than assume "redacted": the choice is the user's, and a

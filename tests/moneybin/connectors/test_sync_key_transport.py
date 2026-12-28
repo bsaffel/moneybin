@@ -8,7 +8,6 @@ import pytest
 
 from moneybin.connectors.sync_client import SyncClient
 from moneybin.connectors.sync_errors import SyncAPIError, SyncAuthError
-from moneybin.metrics.registry import SYNC_AUTH_REFRESH_OUTCOMES
 from tests.moneybin.test_services.test_sync_key_service import MemoryStore
 
 pytestmark = pytest.mark.unit
@@ -65,8 +64,6 @@ def test_rejected_key_refresh_clears_only_stale_credentials(
     store = MemoryStore()
     store.values["key_lifecycle:v1"] = "retained-operation"
     requests: list[str] = []
-    failed = SYNC_AUTH_REFRESH_OUTCOMES.labels(outcome="failed")
-    before = failed._value.get()  # type: ignore[reportPrivateUsage]
 
     def handle(request: httpx.Request) -> httpx.Response:
         requests.append(request.url.path)
@@ -81,7 +78,6 @@ def test_rejected_key_refresh_clears_only_stale_credentials(
     client._client = httpx.Client(transport=httpx.MockTransport(handle))  # type: ignore[reportPrivateUsage]
     with pytest.raises(SyncAuthError) as raised:
         client.key_readiness()
-    assert failed._value.get() == before + 1  # type: ignore[reportPrivateUsage]
     assert "moneybin sync login" in str(raised.value)
     assert raised.value.__cause__ is None
     for marker in ("opaque-access", "opaque-refresh", "private-response"):
@@ -134,8 +130,6 @@ def test_transient_key_refresh_failure_keeps_credentials_for_retry(
     monkeypatch.setenv("HOME", str(tmp_path))
     store, broker = MemoryStore(), Broker()
     original = dict(store.values)
-    failed = SYNC_AUTH_REFRESH_OUTCOMES.labels(outcome="failed")
-    before = failed._value.get()  # type: ignore[reportPrivateUsage]
     refresh_calls = 0
 
     def handle(request: httpx.Request) -> httpx.Response:
@@ -156,7 +150,6 @@ def test_transient_key_refresh_failure_keeps_credentials_for_retry(
         client.key_readiness()
     assert "private-response" not in str(raised.value)
     assert store.values == original
-    assert failed._value.get() == before  # type: ignore[reportPrivateUsage]
     assert client.key_readiness().subject.subject == "synthetic-owner"
     assert refresh_calls == 2
 

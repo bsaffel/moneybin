@@ -10,17 +10,12 @@ end-to-end workflow.
 from __future__ import annotations
 
 import logging
-import time
 from typing import Literal
 
 import duckdb
 
 from moneybin.config import get_settings
 from moneybin.database import Database
-from moneybin.metrics.registry import (
-    CATEGORIZE_ASSIST_DURATION_SECONDS,
-    CATEGORIZE_ASSIST_TXNS_RETURNED_TOTAL,
-)
 from moneybin.privacy.payloads.categorize import RedactedTransaction
 from moneybin.services._text import redact_for_llm
 from moneybin.tables import FCT_TRANSACTIONS, TRANSACTION_CATEGORIES
@@ -84,53 +79,46 @@ class AssistBridge:
             params.extend(date_range)
         where_sql = " AND ".join(where_clauses)
 
-        start = time.monotonic()
-        result: list[RedactedTransaction] = []
         try:
-            try:
-                rows = self._db.execute(
-                    f"""
-                    SELECT t.transaction_id,
-                           t.description,
-                           t.memo,
-                           t.source_type,
-                           t.transaction_type,
-                           t.check_number,
-                           t.is_transfer,
-                           t.transfer_pair_id,
-                           t.payment_channel,
-                           t.amount
-                    FROM {FCT_TRANSACTIONS.full_name} t
-                    LEFT JOIN {TRANSACTION_CATEGORIES.full_name} tc USING (transaction_id)
-                    WHERE {where_sql}
-                    LIMIT ?
-                    """,  # where_sql composed from constants and parameter placeholders
-                    params + [effective_limit],
-                ).fetchall()
-            except duckdb.CatalogException:
-                # core.fct_transactions does not exist yet (no data imported / no
-                # transform applied). Return empty result instead of crashing —
-                # matches the pattern in queries.list_uncategorized_transactions.
-                return []
+            rows = self._db.execute(
+                f"""
+                SELECT t.transaction_id,
+                       t.description,
+                       t.memo,
+                       t.source_type,
+                       t.transaction_type,
+                       t.check_number,
+                       t.is_transfer,
+                       t.transfer_pair_id,
+                       t.payment_channel,
+                       t.amount
+                FROM {FCT_TRANSACTIONS.full_name} t
+                LEFT JOIN {TRANSACTION_CATEGORIES.full_name} tc USING (transaction_id)
+                WHERE {where_sql}
+                LIMIT ?
+                """,  # where_sql composed from constants and parameter placeholders
+                params + [effective_limit],
+            ).fetchall()
+        except duckdb.CatalogException:
+            # core.fct_transactions does not exist yet (no data imported / no
+            # transform applied). Return empty result instead of crashing —
+            # matches the pattern in queries.list_uncategorized_transactions.
+            return []
 
-            result = [
-                RedactedTransaction(
-                    transaction_id=row[0],
-                    description_scrubbed=redact_for_llm(row[1] or ""),
-                    memo_scrubbed=redact_for_llm(row[2] or ""),
-                    source_type=row[3] or "",
-                    transaction_type=row[4],
-                    check_number=row[5],
-                    is_transfer=bool(row[6]),
-                    possible_transfer=not row[6]
-                    and (row[4] or "").strip().upper() in _TRANSFER_TYPES,
-                    transfer_pair_id=row[7],
-                    payment_channel=row[8],
-                    amount_sign=_amount_sign_label(row[9]),
-                )
-                for row in rows
-            ]
-            return result
-        finally:
-            CATEGORIZE_ASSIST_DURATION_SECONDS.observe(time.monotonic() - start)
-            CATEGORIZE_ASSIST_TXNS_RETURNED_TOTAL.inc(len(result))
+        return [
+            RedactedTransaction(
+                transaction_id=row[0],
+                description_scrubbed=redact_for_llm(row[1] or ""),
+                memo_scrubbed=redact_for_llm(row[2] or ""),
+                source_type=row[3] or "",
+                transaction_type=row[4],
+                check_number=row[5],
+                is_transfer=bool(row[6]),
+                possible_transfer=not row[6]
+                and (row[4] or "").strip().upper() in _TRANSFER_TYPES,
+                transfer_pair_id=row[7],
+                payment_channel=row[8],
+                amount_sign=_amount_sign_label(row[9]),
+            )
+            for row in rows
+        ]

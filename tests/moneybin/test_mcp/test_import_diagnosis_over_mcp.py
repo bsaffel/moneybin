@@ -28,7 +28,6 @@ from moneybin.mcp.tools.import_tools import (
     import_files,
     import_preview,
 )
-from moneybin.metrics.registry import IMPORT_NEEDS_HELP_TOTAL
 from moneybin.services.import_diagnosis import ImportChoice, choices_for, diagnose
 from moneybin.services.import_next_steps import ImportStep
 from moneybin.services.inbox_service import FinishedImport, RetriedFile
@@ -430,10 +429,6 @@ async def test_a_rejected_ai_layout_is_explained_again_and_loads_nothing(
         for a in CANARY_RECIPE["metadata_anchors"]
     ]
     recipe = {**CANARY_RECIPE, "metadata_anchors": anchors}
-    count = IMPORT_NEEDS_HELP_TOTAL.labels(
-        file_type="pdf", reason="reconciliation_failed"
-    )
-    before = count._value.get()  # pyright: ignore[reportPrivateUsage]  # no public read
 
     body = _wire(
         await import_confirm(
@@ -455,7 +450,6 @@ async def test_a_rejected_ai_layout_is_explained_again_and_loads_nothing(
     assert revise.startswith("Only if they pick ai_help")
     assert retry in revise
     assert _transactions() == 0
-    assert count._value.get() == before + 1  # pyright: ignore[reportPrivateUsage]  # no public read
 
 
 async def test_a_rejected_ai_layout_can_be_revised_whatever_stopped_it(

@@ -1,7 +1,7 @@
 """Tests for ``BaseRepo`` — the shared contract for audited app.* repositories.
 
 Verifies the three pieces of shared mechanics every ``*Repo`` inherits:
-``_emit_audit`` (single audit-emission point + metric increment),
+``_emit_audit`` (single audit-emission point),
 ``_transaction`` (begin/commit/rollback, no-op when joining a caller's txn),
 and ``_serialize_for_audit`` (JSON-friendly before/after row capture).
 """
@@ -24,7 +24,6 @@ from moneybin.repositories.security_link_decisions_repo import SecurityLinkDecis
 from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import TableRef
 from tests.moneybin.db_helpers import mock_database
-from tests.moneybin.test_repositories.conftest import metric_for
 
 
 class _FakeRepo(BaseRepo):
@@ -51,11 +50,8 @@ def test_link_decision_repos_share_the_parametrized_base(
     assert issubclass(repo_class, LinkDecisionsRepoBase)
 
 
-_metric_value = metric_for("fake")
-
-
 @pytest.mark.unit
-def test_emit_audit_returns_event_and_increments_metric() -> None:
+def test_emit_audit_returns_the_event() -> None:
     audit = MagicMock()
     sentinel = AuditEvent(
         audit_id="aid1",
@@ -73,7 +69,6 @@ def test_emit_audit_returns_event_and_increments_metric() -> None:
     audit.record_audit_event.return_value = sentinel
     repo = _FakeRepo(MagicMock(), audit=audit)
 
-    before = _metric_value("fake.do")
     event = repo._emit_audit(
         action="fake.do",
         target=("app", "fake", "t1"),
@@ -81,7 +76,6 @@ def test_emit_audit_returns_event_and_increments_metric() -> None:
         after={"k": "v"},
         actor="user",
     )
-    after = _metric_value("fake.do")
 
     assert event is sentinel
     audit.record_audit_event.assert_called_once_with(
@@ -95,7 +89,6 @@ def test_emit_audit_returns_event_and_increments_metric() -> None:
         is_undo=False,
         undoes_operation_id=None,
     )
-    assert after - before == 1.0
 
 
 @pytest.mark.unit

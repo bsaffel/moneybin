@@ -20,6 +20,7 @@ from moneybin.services.remote_access.state import (
     RemoteStateStore,
 )
 from moneybin.services.request_lifetime import PublicationCancelledError
+from tests.moneybin.test_mcp.remote.test_observability import capture_denials
 
 
 @dataclass
@@ -512,15 +513,7 @@ async def test_connection_tombstone_overflow_denies_all_and_drains_before_ack(
     grant: RemoteGrant,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from prometheus_client import REGISTRY
-
-    before = (
-        REGISTRY.get_sample_value(
-            "moneybin_remote_denials_total",
-            {"reason": "capacity", "operation": "unknown"},
-        )
-        or 0
-    )
+    denials = capture_denials(monkeypatch)
     monkeypatch.setattr("moneybin.mcp.remote.authority._MAX_DENIED_CONNECTIONS", 2)
     for index in range(2):
         await authority.revoke_connection(
@@ -559,13 +552,7 @@ async def test_connection_tombstone_overflow_denies_all_and_drains_before_ack(
             connection.model_copy(update={"connection_id": f"synthetic-later-{index}"})
         )
     assert len(authority._denied_connections) == 2  # pyright: ignore[reportPrivateUsage]  # a full tombstone cache cannot grow or evict old identities
-    assert (
-        REGISTRY.get_sample_value(
-            "moneybin_remote_denials_total",
-            {"reason": "capacity", "operation": "unknown"},
-        )
-        == before + 1
-    )
+    assert denials == [("capacity", "unknown")]
     with pytest.raises(RemoteAccessDeniedError):
         activate(authority)
     state.put_grant = AsyncMock(return_value=grant)
@@ -716,50 +703,13 @@ async def test_connection_revocation_drains_expired_grant_send(
         authority.check(request)
 
 
-@pytest.mark.parametrize("scope", ["all", "grant", "connection"])
-async def test_owner_revocation_records_one_completed_event(
-    authority: RemoteAuthority, connection: VerifiedConnection, scope: str
-) -> None:
-    from prometheus_client import REGISTRY
-
-    before = (
-        REGISTRY.get_sample_value(
-            "moneybin_remote_revocations_total", {"reason": "owner"}
-        )
-        or 0
-    )
-    if scope == "connection":
-        await authority.revoke_connection(connection)
-    else:
-        await authority.revoke(None if scope == "all" else "synthetic-grant")
-    assert (
-        REGISTRY.get_sample_value(
-            "moneybin_remote_revocations_total", {"reason": "owner"}
-        )
-        == before + 1
-    )
-
-
 async def test_failed_durable_revocation_is_not_recorded_as_completed(
     authority: RemoteAuthority, state: RemoteStateStore
 ) -> None:
-    from prometheus_client import REGISTRY
 
-    before = (
-        REGISTRY.get_sample_value(
-            "moneybin_remote_revocations_total", {"reason": "owner"}
-        )
-        or 0
-    )
     state.revoke = AsyncMock(side_effect=OSError("synthetic storage error"))
     with pytest.raises(OSError):
         await authority.revoke(None)
-    assert (
-        REGISTRY.get_sample_value(
-            "moneybin_remote_revocations_total", {"reason": "owner"}
-        )
-        or 0
-    ) == before
 
 
 @pytest.mark.parametrize(

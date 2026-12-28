@@ -55,7 +55,6 @@ def categorization_decision_id(
 class CategorizationDecisionsRepo(BaseRepo):
     """Audited append-only categorization proposal attempts."""
 
-    repository = "categorization_decisions"
     table_ref = CATEGORIZATION_DECISIONS
     pk_columns = ("decision_id",)
     columns = (

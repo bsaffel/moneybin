@@ -821,32 +821,8 @@ class TestResolveSourceTerm:
         assert mapping.source_origin == "chase_credit"
 
     @pytest.mark.unit
-    def test_outcome_counter_tells_added_from_updated(self, db: Database) -> None:
+    def test_an_unknown_category_id_is_refused(self, db: Database) -> None:
         refresh_views(db)
-        _carry_term(db, "chase_credit", "Counted Term")
-        service = CategorizationService(db)
-        first = service.applier.create_category("Counter First", actor="test")
-        second = service.applier.create_category("Counter Second", actor="test")
-        added_before = _mapping_outcomes("added")
-        updated_before = _mapping_outcomes("updated")
-
-        for category_id in (first, second):
-            service.resolve_source_term(
-                source_origin="chase_credit",
-                category="Counted Term",
-                subcategory=None,
-                category_id=category_id,
-                actor="test",
-            )
-
-        assert _mapping_outcomes("added") == added_before + 1
-        assert _mapping_outcomes("updated") == updated_before + 1
-
-    @pytest.mark.unit
-    def test_outcome_counter_records_a_refusal(self, db: Database) -> None:
-        refresh_views(db)
-        refused_before = _mapping_outcomes("refused")
-        added_before = _mapping_outcomes("added")
 
         with pytest.raises(UserError):
             CategorizationService(db).resolve_source_term(
@@ -856,16 +832,6 @@ class TestResolveSourceTerm:
                 category_id="does-not-exist",
                 actor="test",
             )
-
-        assert _mapping_outcomes("refused") == refused_before + 1
-        assert _mapping_outcomes("added") == added_before
-
-
-def _mapping_outcomes(outcome: str) -> float:
-    """Current value of the mapping-outcome counter for one outcome label."""
-    from moneybin.metrics.registry import CATEGORY_SOURCE_MAPPING_OUTCOMES_TOTAL
-
-    return CATEGORY_SOURCE_MAPPING_OUTCOMES_TOTAL.labels(outcome=outcome)._value.get()  # type: ignore[reportPrivateUsage]  # prometheus internals
 
 
 # ---------------------------------------------------------------------------
@@ -1745,7 +1711,6 @@ class TestRemoveSourceTerm:
         _import_rows(db, "t1", "t2")
         service = CategorizationService(db)
         service.resolve_source_term(**_TERM, category_id="cat-a", actor="test")
-        removed_before = _mapping_outcomes("removed")
 
         mapping = service.remove_source_term(**_TERM, actor="test")
 
@@ -1759,7 +1724,6 @@ class TestRemoveSourceTerm:
             "Coffee Shops"
         ]
         assert _audit_count(db, "category_source_map.delete") == 1
-        assert _mapping_outcomes("removed") == removed_before + 1
 
     @pytest.mark.unit
     def test_removing_an_ignored_term_withdraws_nothing(self, db: Database) -> None:

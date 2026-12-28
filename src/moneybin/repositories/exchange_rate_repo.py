@@ -30,8 +30,6 @@ from moneybin.tables import EXCHANGE_RATE_OVERRIDES
 class ExchangeRateOverridesRepo(BaseRepo):
     """Audited CRUD over ``app.exchange_rate_overrides`` (one rate per pair+date)."""
 
-    repository = "exchange_rate_overrides"
-
     table_ref = EXCHANGE_RATE_OVERRIDES
     pk_columns = ("from_currency", "to_currency", "rate_date")
     columns = (

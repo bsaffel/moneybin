@@ -23,8 +23,6 @@ from moneybin.tables import BALANCE_ASSERTIONS
 class BalanceAssertionsRepo(BaseRepo):
     """Audited CRUD over ``app.balance_assertions`` (one row per account+date)."""
 
-    repository = "balance_assertions"
-
     table_ref = BALANCE_ASSERTIONS
     pk_columns = ("account_id", "assertion_date")
     columns = (

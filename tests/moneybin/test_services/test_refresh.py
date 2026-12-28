@@ -93,6 +93,7 @@ def patched_services() -> Iterator[dict[str, MagicMock]]:
             "source_category_map": 0,
         }
     )
+    coverage = MagicMock(return_value={"total": 0, "categorized": 0})
     auto_stats = MagicMock(return_value=MagicMock(pending_proposals=0))
     identity = MagicMock(
         return_value=(StageOutcome(step="identity", ran=True), ()),
@@ -124,7 +125,8 @@ def patched_services() -> Iterator[dict[str, MagicMock]]:
         patch(
             "moneybin.services.categorization.CategorizationService",
             return_value=MagicMock(
-                orchestrator=MagicMock(categorize_pending=categorize_pending)
+                orchestrator=MagicMock(categorize_pending=categorize_pending),
+                queries=MagicMock(categorization_stats=coverage),
             ),
         ),
         patch(
@@ -143,6 +145,7 @@ def patched_services() -> Iterator[dict[str, MagicMock]]:
             "transform_apply": transform_apply,
             "restate_models": restate_models,
             "categorize_pending": categorize_pending,
+            "coverage": coverage,
             "auto_stats": auto_stats,
             "identity": identity,
         }
@@ -389,6 +392,33 @@ def test_refresh_categorizer_crash_populates_the_categorize_stage_error(
     assert stage.error is not None
     assert "cat boom" not in stage.error
     assert result.applied is True
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("stats", "expected"),
+    [
+        ({"total": 8, "categorized": 6, "by_user": 2}, 0.5),
+        ({"total": 4, "categorized": 4}, 1.0),
+        ({"total": 0, "categorized": 0}, None),
+    ],
+)
+def test_refresh_records_how_much_was_categorized_without_the_user(
+    patched_services: dict[str, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+    stats: dict[str, int],
+    expected: float | None,
+) -> None:
+    from moneybin.metrics import registry
+
+    gauge = MagicMock()
+    monkeypatch.setattr(registry, "CATEGORIZATION_AUTO_RATE", gauge)
+    patched_services["coverage"].return_value = stats
+
+    refresh(MagicMock())
+
+    recorded = [call.args[0] for call in gauge.set.call_args_list]
+    assert recorded == ([] if expected is None else [expected])
 
 
 @pytest.mark.unit

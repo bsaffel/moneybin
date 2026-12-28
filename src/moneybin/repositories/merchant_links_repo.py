@@ -16,7 +16,6 @@ from moneybin.tables import MERCHANT_LINKS, TableRef
 class MerchantLinksRepo(LinksRepoBase):
     """Audited CRUD over ``app.merchant_links``."""
 
-    repository: ClassVar[str] = "merchant_links"
     table_ref: ClassVar[TableRef] = MERCHANT_LINKS
     columns: ClassVar[tuple[str, ...]] = (
         "link_id",

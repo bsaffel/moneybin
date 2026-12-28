@@ -1257,21 +1257,9 @@ class TestTabularConfirmationFlow:
     def test_reviewed_plan_header_position_ambiguous_ratifies_without_confirm(
         self, db: Database, tmp_path: Path, caplog: LogCaptureFixture
     ) -> None:
-        """Replaying the plan IS the ratification -- confirm=True is not required.
-
-        Per ConfirmationRequired's docstring: a reviewed_plan replay already
-        showed header_position_ambiguous in its own preview before the
-        caller chose to call import_confirm, so calling confirm on THAT
-        plan ratifies it regardless of the confirm= argument's value.
-        Also verifies the two coverage gaps beside it: the declined counter
-        must stay flat on this ratified path (mirrors
-        test_an_ambiguous_header_refusal_does_not_also_record_overridden's
-        snapshot pattern), and the ratified-path warning must fire with no
-        row content in it (a disputed row can carry an account number).
-        """
+        """Replaying a plan whose preview showed the ambiguity ratifies it without confirm=True."""
         import logging
 
-        from moneybin.metrics.registry import IMPORT_CONFIRMATIONS_TOTAL
         from moneybin.services.import_service import ImportService, ReviewedTabularPlan
 
         csv_file = tmp_path / "ambiguous_replay.csv"
@@ -1303,10 +1291,6 @@ class TestTabularConfirmationFlow:
             header_position_ambiguous=True,
         )
 
-        before_declined = IMPORT_CONFIRMATIONS_TOTAL.labels(
-            channel="tabular", tier="high", outcome="declined"
-        )._value.get()  # type: ignore[reportPrivateUsage]
-
         with caplog.at_level(logging.WARNING):
             result = ImportService(db).import_file(
                 csv_file,
@@ -1316,11 +1300,6 @@ class TestTabularConfirmationFlow:
             )
 
         assert result.rows_loaded == 1
-
-        after_declined = IMPORT_CONFIRMATIONS_TOTAL.labels(
-            channel="tabular", tier="high", outcome="declined"
-        )._value.get()  # type: ignore[reportPrivateUsage]
-        assert after_declined == before_declined
 
         warnings = [r.message for r in caplog.records if r.levelno == logging.WARNING]
         assert any("also reads as a" in msg for msg in warnings)
@@ -2499,18 +2478,10 @@ class TestTabularConfirmationFlow:
 
         assert result.import_id is not None
 
-    def test_a_refused_date_override_records_no_success_metrics(
+    def test_a_date_override_that_does_not_fit_is_refused(
         self, db: Database, tmp_path: Path
     ) -> None:
-        """A refusal must not leave a confirmation on the dashboards.
-
-        The gate sat below the success counters, and on the CLI path
-        `observations` is None — so those mutations apply immediately and no
-        rollback undoes them. A refused import reported an accepted or
-        overridden confirmation that never loaded anything.
-        """
         from moneybin.errors import UserError
-        from moneybin.metrics.registry import IMPORT_CONFIRMATIONS_TOTAL
         from moneybin.services.import_service import ImportService
 
         csv = tmp_path / "compact.csv"
@@ -2521,12 +2492,6 @@ class TestTabularConfirmationFlow:
         undated = _make_mapping_result(
             score=0.75, confidence="medium", date_format=None
         )
-        before = {
-            outcome: IMPORT_CONFIRMATIONS_TOTAL.labels(
-                channel="tabular", tier="medium", outcome=outcome
-            )._value.get()  # type: ignore[reportPrivateUsage]
-            for outcome in ("accepted", "overridden")
-        }
 
         with (
             patch(
@@ -2535,39 +2500,16 @@ class TestTabularConfirmationFlow:
             ),
             pytest.raises(UserError),
         ):
-            # CLI shape: no observations buffer, so counters apply immediately.
             ImportService(db).import_file(
                 csv,
                 ImportRequest(new_account="test", confirm=True, date_format="%d/%m/%Y"),
                 refresh=False,
             )
 
-        for outcome, prior in before.items():
-            assert (
-                IMPORT_CONFIRMATIONS_TOTAL.labels(
-                    channel="tabular", tier="medium", outcome=outcome
-                )._value.get()  # type: ignore[reportPrivateUsage]
-                == prior
-            ), outcome
-
-    def test_an_ambiguous_header_refusal_does_not_also_record_overridden(
+    def test_a_mapping_override_does_not_settle_an_ambiguous_header(
         self, db: Database, tmp_path: Path
     ) -> None:
-        """A header-position refusal must not double-count as "overridden".
-
-        Codex finding, the same class as
-        test_a_refused_date_override_records_no_success_metrics above: for a
-        first-contact ambiguous file submitted with an unrelated --mapping
-        override but no --confirm, resolve_or_confirm's own gate accepted
-        the override (recording "overridden") before the later
-        header_position_ambiguous gate declined the same call — one refused
-        import counted as both "overridden" and "declined", poisoning the
-        confirmation counters used to calibrate self-accept policy. Fixed by
-        running the header-position gate before resolve_or_confirm's
-        resolution-outcome counters, not just before the header gate's own
-        counter.
-        """
-        from moneybin.metrics.registry import IMPORT_CONFIRMATIONS_TOTAL
+        """An unrelated override must not carry an ambiguous header past its own gate."""
         from moneybin.services.import_confirmation import (
             ImportConfirmationRequiredError,
         )
@@ -2582,25 +2524,7 @@ class TestTabularConfirmationFlow:
             encoding="utf-8",
         )
 
-        # This fixture's mapping (Date/Amount/Description, all required
-        # fields present) detects at "high" confidence — the header
-        # ambiguity is an independent axis from mapping quality, and the
-        # "declined" counter this gate records is labeled with that same
-        # mapping-confidence tier (matching the pre-fix code this replaces,
-        # which also labeled its "declined" counter from the mapping tier,
-        # not a hardcoded "low" — the gate's own *proposed* confidence in
-        # its raised ConfirmationRequired is hardcoded low, but that is a
-        # different field from this counter's tier label).
-        before = {
-            outcome: IMPORT_CONFIRMATIONS_TOTAL.labels(
-                channel="tabular", tier="high", outcome=outcome
-            )._value.get()  # type: ignore[reportPrivateUsage]
-            for outcome in ("overridden", "accepted", "declined")
-        }
-
         with pytest.raises(ImportConfirmationRequiredError):
-            # CLI shape: no observations buffer, so counters apply
-            # immediately and a rollback cannot undo a premature increment.
             ImportService(db).import_file(
                 csv,
                 ImportRequest(
@@ -2611,20 +2535,6 @@ class TestTabularConfirmationFlow:
                 ),
                 refresh=False,
             )
-
-        for outcome in ("overridden", "accepted"):
-            assert (
-                IMPORT_CONFIRMATIONS_TOTAL.labels(
-                    channel="tabular", tier="high", outcome=outcome
-                )._value.get()  # type: ignore[reportPrivateUsage]
-                == before[outcome]
-            ), outcome
-        assert (
-            IMPORT_CONFIRMATIONS_TOTAL.labels(
-                channel="tabular", tier="high", outcome="declined"
-            )._value.get()  # type: ignore[reportPrivateUsage]
-            == before["declined"] + 1
-        )
 
     def test_a_date_format_override_that_cannot_read_the_column_is_refused(
         self, db: Database, tmp_path: Path
@@ -2685,94 +2595,6 @@ class TestTabularConfirmationFlow:
                 refresh=False,
             )
         assert exc_info.value.code == error_codes.IMPORT_INVALID_DATE_FORMAT
-
-    def test_a_buffered_successful_detection_reaches_the_histogram(
-        self, db: Database, tmp_path: Path
-    ) -> None:
-        """The other half of "all detections" — successes, not just refusals.
-
-        Tagging the observation `rollback` fixed the refusal path and broke
-        this one: a buffered caller flushes "commit" on success, and flush()
-        discards every item whose disposition does not match. That moved the
-        bias from "successes only" to "failures only" rather than removing it.
-        """
-        from moneybin.metrics.observations import MetricObservations
-        from moneybin.metrics.registry import IMPORT_DETECTION_SCORE
-        from moneybin.services.import_service import ImportService
-
-        csv = tmp_path / "clean.csv"
-        csv.write_text(
-            "Date,Description,Amount\n"
-            "2026-01-05,Coffee,-4.50\n"
-            "2026-01-06,Payroll,100.00\n",
-            encoding="utf-8",
-        )
-        observations = MetricObservations()
-        before = IMPORT_DETECTION_SCORE._sum.get()  # type: ignore[reportPrivateUsage]
-
-        result = ImportService(db).import_file(
-            csv,
-            ImportRequest(
-                new_account="test",
-                account_bindings=_BIND_TEST_ACCOUNT,
-                confirm=True,
-                save_format=False,
-            ),
-            refresh=False,
-            observations=observations,
-        )
-        observations.flush("commit")
-
-        assert result.import_id is not None
-        after = IMPORT_DETECTION_SCORE._sum.get()  # type: ignore[reportPrivateUsage]
-        assert after > before, "a successful detection never reached the histogram"
-
-    def test_an_unreadable_date_still_reaches_the_calibration_histogram(
-        self, db: Database
-    ) -> None:
-        """The refusal must not drop its score from IMPORT_DETECTION_SCORE.
-
-        The histogram is the primary calibration signal for the confidence
-        bands. An early exit that records the declined confirmation but skips
-        the observation biases every future threshold toward layouts that
-        happened to succeed.
-        """
-        from moneybin.metrics.observations import MetricObservations
-        from moneybin.metrics.registry import IMPORT_DETECTION_SCORE
-        from moneybin.services.import_confirmation import (
-            ImportConfirmationRequiredError,
-        )
-        from moneybin.services.import_service import ImportService
-
-        undated = _make_mapping_result(
-            score=0.75, confidence="medium", date_format=None
-        )
-        observations = MetricObservations()
-        before = IMPORT_DETECTION_SCORE._sum.get()  # type: ignore[reportPrivateUsage]
-        with (
-            patch(
-                "moneybin.extractors.tabular.column_mapper.map_columns",
-                return_value=undated,
-            ),
-            pytest.raises(ImportConfirmationRequiredError),
-        ):
-            ImportService(db).import_file(
-                _STANDARD_CSV,
-                ImportRequest(new_account="test", confirm=True),
-                refresh=False,
-                observations=observations,
-            )
-
-        # The disposition the real MCP caller uses on this path: it wraps the
-        # channel call in `except BaseException: db.rollback();
-        # observations.flush("rollback")`. Flushing "commit" here asserted
-        # against a disposition no caller ever reaches on a refusal, so the
-        # test stayed green while the metrics were being discarded.
-        observations.flush("rollback")
-        assert (
-            IMPORT_DETECTION_SCORE._sum.get()  # type: ignore[reportPrivateUsage]
-            == before + 0.75
-        )
 
     def test_partial_mapping_override_loads(self, db: Database) -> None:
         """overrides= acts as Override signal; partial-merge resolves -> data loads."""
@@ -3023,49 +2845,8 @@ class TestTabularConfirmationFlow:
 
         assert result.import_id is not None
 
-    def test_inferred_sign_proposal_metric_is_buffered(
-        self,
-        db: Database,
-    ) -> None:
-        from moneybin.metrics.observations import MetricObservations
-        from moneybin.metrics.registry import TABULAR_SIGN_GATE_TOTAL
-        from moneybin.services.import_confirmation import (
-            ImportConfirmationRequiredError,
-        )
-        from moneybin.services.import_service import ImportService
-
-        inverted = _make_mapping_result(
-            score=0.95,
-            confidence="high",
-            sign_convention="negative_is_income",
-            sign_needs_confirmation=True,
-        )
-        observations = MetricObservations()
-        metric = TABULAR_SIGN_GATE_TOTAL.labels(outcome="proposed")
-        before = metric._value.get()  # type: ignore[reportPrivateUsage]
-        with (
-            patch(
-                "moneybin.extractors.tabular.column_mapper.map_columns",
-                return_value=inverted,
-            ),
-            pytest.raises(ImportConfirmationRequiredError),
-        ):
-            ImportService(db).import_file(
-                _STANDARD_CSV,
-                ImportRequest(new_account="test", confirm=True),
-                refresh=False,
-                observations=observations,
-            )
-
-        assert metric._value.get() == before  # type: ignore[reportPrivateUsage]
-        observations.flush("rollback")
-        assert metric._value.get() == before + 1  # type: ignore[reportPrivateUsage]
-
-    def test_explicit_sign_override_loads_and_records_gate_metric(
-        self, db: Database
-    ) -> None:
+    def test_explicit_sign_override_loads(self, db: Database) -> None:
         """A CLI-level explicit sign choice bypasses the inferred-sign proposal."""
-        from moneybin.metrics.registry import TABULAR_SIGN_GATE_TOTAL
         from moneybin.services.import_service import ImportService
 
         inverted = _make_mapping_result(
@@ -3074,7 +2855,6 @@ class TestTabularConfirmationFlow:
             sign_convention="negative_is_income",
             sign_needs_confirmation=True,
         )
-        before = TABULAR_SIGN_GATE_TOTAL.labels(outcome="overridden")._value.get()  # type: ignore[reportPrivateUsage]
         with patch(
             "moneybin.extractors.tabular.column_mapper.map_columns",
             return_value=inverted,
@@ -3091,10 +2871,6 @@ class TestTabularConfirmationFlow:
             )
 
         assert result.import_id is not None
-        assert (
-            TABULAR_SIGN_GATE_TOTAL.labels(outcome="overridden")._value.get()  # type: ignore[reportPrivateUsage]  # testing prometheus internals
-            == before + 1
-        )
 
     def test_single_amount_mapping_rejects_split_sign_before_batch(
         self, db: Database, tmp_path: Path

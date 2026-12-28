@@ -597,7 +597,6 @@ def mcp_tool(
                     from moneybin.mcp.remote.egress import pin_sharing_grant
 
                     pin_sharing_grant(gate)
-                gate.count()
             await _emit_privacy_event(env, gate)
             return env
 
@@ -669,7 +668,7 @@ def mcp_tool(
                 holder_token = _call_conn_holder.set(_conn_for_this_call)
                 try:
                     with (
-                        operation(surface="mcp") as operation_id,
+                        operation() as operation_id,
                         request_lifetime_scope(request_lifetime),
                         sharing_gate_scope(gate),
                     ):

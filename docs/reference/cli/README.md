@@ -41,7 +41,7 @@ Usage: `moneybin [OPTIONS] [COMMAND] [ARGS]...`
 | [`moneybin db`](db.md) | Inspect and manage the database |
 | [`moneybin logs`](logs.md) | View and manage application logs |
 | [`moneybin sql`](sql.md) | Run privacy-safe SQL queries |
-| [`moneybin stats`](stats.md) | View lifetime operational metrics |
+| [`moneybin stats`](stats.md) | See what ran, what failed and how long it took |
 | [`moneybin synthetic`](synthetic.md) | Generate and manage test data |
 | [`moneybin system`](system.md) | Check system and data status |
 | [`moneybin transform`](transform.md) | Run data transformations |

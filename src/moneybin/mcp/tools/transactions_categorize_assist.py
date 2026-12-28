@@ -10,7 +10,6 @@ from moneybin.config import get_settings
 from moneybin.database import get_database
 from moneybin.mcp._registration import register
 from moneybin.mcp.decorator import mcp_tool
-from moneybin.metrics.registry import CATEGORIZE_ASSIST_CALLS_TOTAL
 from moneybin.privacy.payloads.categorize import CatAssistPayload
 from moneybin.privacy.sensitivity import audit_log
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
@@ -64,8 +63,6 @@ def transactions_categorize_assist(
         redacted = svc.assist.categorize_assist(
             limit=effective_limit, account_filter=account_ids, date_range=date_tuple
         )
-
-    CATEGORIZE_ASSIST_CALLS_TOTAL.labels(surface="mcp").inc()
 
     audit_log(
         tool="transactions_categorize_assist",

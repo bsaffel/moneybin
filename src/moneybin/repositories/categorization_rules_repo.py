@@ -25,8 +25,6 @@ from moneybin.tables import CATEGORIZATION_RULES
 class CategorizationRulesRepo(BaseRepo):
     """Audited CRUD over ``app.categorization_rules``."""
 
-    repository = "categorization_rules"
-
     table_ref = CATEGORIZATION_RULES
     pk_columns = ("rule_id",)
     columns = (

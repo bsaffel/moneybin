@@ -37,12 +37,6 @@ from moneybin.database import Database
 from moneybin.extractors._types import ExtractionResult, ProviderSource, SyncResponse
 from moneybin.extractors.plaid.config import PlaidProviderConfig
 from moneybin.investments.observation_versions import observation_version
-from moneybin.metrics.observations import RECORD_NOW, MetricObservations
-from moneybin.metrics.registry import (
-    INVESTMENT_AMOUNT_DRIFT_ROWS_TOTAL,
-    PRICE_ROWS_WRITTEN_TOTAL,
-    SYNC_INVESTMENTS_RECORDS_LOADED,
-)
 from moneybin.tables import (
     PLAID_ACCOUNTS,
     PLAID_BALANCES,
@@ -328,19 +322,15 @@ class PlaidExtractor:
         self,
         db: Database,
         config: PlaidProviderConfig | None = None,
-        *,
-        observations: MetricObservations = RECORD_NOW,
     ) -> None:
         """Initialize with an active Database connection.
 
         Args:
             db: An active Database connection (caller-managed per ADR-010).
             config: Provider configuration; defaults to empty PlaidProviderConfig.
-            observations: Where this extractor records its metrics.
         """
         self.db = db
         self.config = config or PlaidProviderConfig()
-        self.observations = observations
 
     def extract(self, source: ProviderSource) -> ExtractionResult:
         """Provider Protocol entry point.
@@ -481,8 +471,7 @@ class PlaidExtractor:
         """Raise before any table is ingested if a holdings item lacks its window.
 
         Called at the top of load(), before the first ingest, so a bad
-        payload fails all-or-nothing — no partial raw write and no inflated
-        records-loaded counter from tables ingested ahead of holdings.
+        payload fails all-or-nothing, with no partial raw write.
         """
         # Only the null-window case is reachable: build_account_to_item_map runs
         # first and rejects any holding whose item disagrees with its account's,
@@ -707,11 +696,6 @@ class PlaidExtractor:
         )
         changed = self._count_changed(PLAID_SECURITIES, df)
         self.db.ingest_dataframe(PLAID_SECURITIES.full_name, df, on_conflict="upsert")
-        self.observations.counter(
-            SYNC_INVESTMENTS_RECORDS_LOADED,
-            labels={"table": "plaid_securities"},
-            amount=len(df),
-        )
         logger.debug(f"Prepared {len(df)} Plaid securities")
         return changed
 
@@ -787,16 +771,6 @@ class PlaidExtractor:
         written = self.db.ingest_dataframe(
             SECURITY_PRICES.full_name, priced, on_conflict="ignore"
         )
-        # Rows WRITTEN, never rows offered: Plaid re-reports the same
-        # (security_id, close_price_as_of) on every pull until the close date
-        # advances, so counting the batch would make this counter climb
-        # steadily through a fully stalled upstream feed — the one condition it
-        # exists to expose.
-        self.observations.counter(
-            PRICE_ROWS_WRITTEN_TOTAL,
-            labels={"source_type": "plaid"},
-            amount=written,
-        )
         logger.debug(f"Prepared {written} security price observations")
         return written
 
@@ -864,11 +838,6 @@ class PlaidExtractor:
                 receipts,
                 on_conflict="ignore",
             )
-        self.observations.counter(
-            SYNC_INVESTMENTS_RECORDS_LOADED,
-            labels={"table": "plaid_investment_transactions"},
-            amount=written,
-        )
         logger.debug(f"Prepared {written} Plaid investment transaction receipts")
         return changed, written
 
@@ -967,19 +936,9 @@ class PlaidExtractor:
             self.db.ingest_dataframe(
                 PLAID_INVESTMENT_HOLDINGS.full_name, df_holdings, on_conflict="upsert"
             )
-            self.observations.counter(
-                SYNC_INVESTMENTS_RECORDS_LOADED,
-                labels={"table": "plaid_investment_holdings"},
-                amount=len(df_holdings),
-            )
         if lot_rows:
             self.db.ingest_dataframe(
                 PLAID_INVESTMENT_HOLDING_LOTS.full_name, df_lots, on_conflict="upsert"
-            )
-            self.observations.counter(
-                SYNC_INVESTMENTS_RECORDS_LOADED,
-                labels={"table": "plaid_investment_holding_lots"},
-                amount=len(df_lots),
             )
         logger.debug(
             f"Prepared {len(df_holdings)} Plaid holdings rows ({changed} positions "
@@ -1118,11 +1077,6 @@ class PlaidExtractor:
         written = self.db.ingest_dataframe(
             PLAID_INVESTMENT_HOLDINGS_SNAPSHOTS.full_name, df, on_conflict="ignore"
         )
-        self.observations.counter(
-            SYNC_INVESTMENTS_RECORDS_LOADED,
-            labels={"table": "plaid_investment_holdings_snapshots"},
-            amount=written,
-        )
         logger.debug(f"Prepared {written} Plaid holdings-snapshot receipt(s)")
         return written
 
@@ -1131,7 +1085,7 @@ class PlaidExtractor:
 
         GOLDEN-GATED: Sandbox goldens settle whether Plaid amount is
         fee-inclusive; until then the staging flip assumes inclusive and this
-        guard makes violations visible (log + metric, never a load failure).
+        guard makes violations visible (a log line, never a load failure).
 
         Per-row tolerance is a cent plus half the unit-in-last-place of
         Plaid's reported `price`, scaled by `quantity` — the largest
@@ -1142,10 +1096,6 @@ class PlaidExtractor:
         the fee-convention question from Sandbox goldens should read this
         as "reconciles within reported-price rounding," not "reconciles
         exactly."
-
-        `INVESTMENT_AMOUNT_DRIFT_ROWS_TOTAL` counts drift OCCURRENCES per
-        load() call, not distinct drifted rows — replaying the same job
-        re-counts the same row every time.
         """
         drifted = 0
         for txn in transactions:
@@ -1169,7 +1119,6 @@ class PlaidExtractor:
             if all(abs(amount - c) > tolerance for c in candidates):
                 drifted += 1
         if drifted:
-            INVESTMENT_AMOUNT_DRIFT_ROWS_TOTAL.inc(drifted)
             logger.warning(
                 f"{drifted} Plaid investment transaction(s) failed amount "
                 "reconciliation under both fee conventions"

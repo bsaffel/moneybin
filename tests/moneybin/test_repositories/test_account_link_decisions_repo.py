@@ -19,7 +19,6 @@ from moneybin.repositories.account_link_decisions_repo import (
     AccountLinkDecisionsRepo,
 )
 from tests.moneybin.test_repositories.conftest import audit_rows_for as _audit_rows_for
-from tests.moneybin.test_repositories.conftest import metric
 
 
 def _insert(repo: AccountLinkDecisionsRepo, **overrides: Any) -> Any:
@@ -39,7 +38,6 @@ def _insert(repo: AccountLinkDecisionsRepo, **overrides: Any) -> Any:
 
 def test_insert_writes_row_and_audit_row(db: Database) -> None:
     repo = AccountLinkDecisionsRepo(db)
-    before_metric = metric("account_link_decisions", "account_link_decision.insert")
 
     event = _insert(repo)
     assert event.target_id == "dec00000001"
@@ -66,11 +64,6 @@ def test_insert_writes_row_and_audit_row(db: Database) -> None:
     # match_signals decodes to a nested object in the audit payload.
     assert after_json["match_signals"]["signal"] == "institution_last4"
     assert actor == "system"
-
-    assert (
-        metric("account_link_decisions", "account_link_decision.insert") - before_metric
-        == 1.0
-    )
 
 
 @pytest.mark.parametrize("bad_value", ["bogus", "system"])

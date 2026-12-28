@@ -154,26 +154,6 @@ def test_explicit_date_choice_persists_exact_provenance_and_keeps_representative
     assert resolutions[0]["observation_version"] == choice["observation_version"]
 
 
-def test_accepted_metric_is_published_only_after_commit(
-    comparison_db: Database,
-) -> None:
-    from prometheus_client import REGISTRY
-
-    matching, proposal_id, _oldest = registered_proposal(comparison_db)
-    eligible = str(matching.pending()[0]["auto_eligible"]).lower()
-    labels = {"decision": "accepted", "auto_eligible": eligible}
-    before = (
-        REGISTRY.get_sample_value("moneybin_investment_match_decisions_total", labels)
-        or 0
-    )
-    with operation():
-        matching.decide(proposal_id, decision="accept", actor="test")
-    assert (
-        REGISTRY.get_sample_value("moneybin_investment_match_decisions_total", labels)
-        or 0
-    ) == before + 1
-
-
 def test_review_batch_accept_plan_reports_acceptance(comparison_db: Database) -> None:
     from moneybin.protocol.write_contracts import (
         InvestmentMatchDecisionRequest,

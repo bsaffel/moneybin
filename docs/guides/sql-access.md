@@ -356,7 +356,7 @@ The safe paths:
 
 - **External clients:** attach with `READ_ONLY` as shown above. DuckDB then rejects writes at the engine level.
 - **AI agents:** use the MCP `sql_query` tool or the CLI `moneybin sql query` command. The read-only parser rejects anything that isn't `SELECT`/`WITH`/`DESCRIBE`/`SHOW`.
-- **Your own writes to `app.*`:** go through the CLI (`moneybin transactions notes add`, `moneybin transactions tags add`, etc.) or the MCP write tools. They emit `app.audit_log` rows and the right metric counters.
+- **Your own writes to `app.*`:** go through the CLI (`moneybin transactions notes add`, `moneybin transactions tags add`, etc.) or the MCP write tools. They emit `app.audit_log` rows.
 
 ## `sql_query` rules (MCP tool and `moneybin sql query` CLI)
 

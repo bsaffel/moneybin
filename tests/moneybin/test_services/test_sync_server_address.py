@@ -215,7 +215,7 @@ class TestStartLogin:
         plan = address.plan_server_address(_A)
         assert plan.change == "first"
 
-        start = address.start_login(plan, surface="cli")
+        start = address.start_login(plan)
 
         assert start.outcome == "saved"
         assert start.challenge is not None
@@ -230,7 +230,7 @@ class TestStartLogin:
     ) -> None:
         """A profile name can be a person's name, which logs must never carry."""
         with caplog.at_level(logging.DEBUG, logger=address.__name__):
-            address.start_login(address.plan_server_address(_A), surface="cli")
+            address.start_login(address.plan_server_address(_A))
 
         assert caplog.records
         assert not any("alice" in r.getMessage() for r in caplog.records)
@@ -241,7 +241,7 @@ class TestStartLogin:
         monkeypatch.setattr(address, "_new_client", _unreachable_client)
 
         with pytest.raises(SyncAPIError):
-            address.start_login(address.plan_server_address(_A), surface="cli")
+            address.start_login(address.plan_server_address(_A))
 
         assert _saved(tmp_path) is None
         assert events == []
@@ -253,7 +253,7 @@ class TestStartLogin:
         monkeypatch.setattr(address, "_new_client", _other_web_server)
 
         with pytest.raises(UserError) as excinfo:
-            address.start_login(address.plan_server_address(_A), surface="cli")
+            address.start_login(address.plan_server_address(_A))
 
         assert excinfo.value.code == error_codes.MUTATION_INVALID_INPUT
         assert _A not in excinfo.value.message
@@ -267,7 +267,7 @@ class TestStartLogin:
         monkeypatch.setattr(address, "_new_client", _failing_sync_server)
 
         with pytest.raises(SyncAPIError):
-            address.start_login(address.plan_server_address(_A), surface="cli")
+            address.start_login(address.plan_server_address(_A))
 
         assert _saved(tmp_path) is None
         assert events == []
@@ -276,7 +276,7 @@ class TestStartLogin:
         self, events: list[str], tmp_path: Path
     ) -> None:
         """A long-running MCP server must not plan against the address it cached."""
-        address.start_login(address.plan_server_address(_A), surface="cli")
+        address.start_login(address.plan_server_address(_A))
         get_settings()  # Cached at A, as a server started before the change would be.
         ProfileService().set("alice", "sync.server_url", _B)  # Another process's save.
 
@@ -286,7 +286,7 @@ class TestStartLogin:
     def test_replacing_clears_credentials_before_the_new_address_is_saved(
         self, events: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        address.start_login(address.plan_server_address(_A), surface="cli")
+        address.start_login(address.plan_server_address(_A))
         events.clear()
         saved_when_cleared: list[object] = []
 
@@ -297,7 +297,7 @@ class TestStartLogin:
 
         plan = address.plan_server_address(_B)
         assert plan.change == "replace"
-        start = address.start_login(plan, surface="cli")
+        start = address.start_login(plan)
 
         assert start.outcome == "replaced"
         assert saved_when_cleared == [_A]
@@ -306,12 +306,12 @@ class TestStartLogin:
     def test_replacing_with_an_unreachable_server_keeps_credentials(
         self, events: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        address.start_login(address.plan_server_address(_A), surface="cli")
+        address.start_login(address.plan_server_address(_A))
         events.clear()
         monkeypatch.setattr(address, "_new_client", _unreachable_client)
 
         with pytest.raises(SyncAPIError):
-            address.start_login(address.plan_server_address(_B), surface="cli")
+            address.start_login(address.plan_server_address(_B))
 
         assert "clear credentials" not in events
         assert _saved(tmp_path) == _A
@@ -319,11 +319,11 @@ class TestStartLogin:
     def test_same_address_changes_nothing(
         self, events: list[str], tmp_path: Path
     ) -> None:
-        address.start_login(address.plan_server_address(_A), surface="cli")
+        address.start_login(address.plan_server_address(_A))
         events.clear()
 
         plan = address.plan_server_address(_A + "/")
-        start = address.start_login(plan, surface="cli")
+        start = address.start_login(plan)
 
         assert plan.change == "unchanged"
         assert start.outcome == "unchanged"
@@ -334,11 +334,11 @@ class TestStartLogin:
         self, events: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """An address already in force gets the clean failure, not a raw HTTP error."""
-        address.start_login(address.plan_server_address(_A), surface="cli")
+        address.start_login(address.plan_server_address(_A))
         monkeypatch.setattr(address, "_new_client", _failing_sync_server)
 
         with pytest.raises(SyncAPIError):
-            address.start_login(address.plan_server_address(_A), surface="cli")
+            address.start_login(address.plan_server_address(_A))
 
         assert _saved(tmp_path) == _A
 
@@ -415,11 +415,11 @@ class TestOverrideConflict:
 def test_transport_rewrite_is_refused_before_consent_or_side_effects(
     raw: str, events: list[str], tmp_path: Path
 ) -> None:
-    address.start_login(address.plan_server_address(_A), surface="cli")
+    address.start_login(address.plan_server_address(_A))
     events.clear()
 
     with pytest.raises(UserError) as excinfo:
-        address.plan_server_address(raw, surface="mcp")
+        address.plan_server_address(raw)
 
     assert excinfo.value.code == error_codes.MUTATION_INVALID_INPUT
     assert raw not in str(excinfo.value)
@@ -501,8 +501,8 @@ def test_stored_transport_rewrite_is_refused_without_migration(
 def test_normalized_address_is_the_consented_and_saved_address(
     raw: str, expected: str, events: list[str], tmp_path: Path
 ) -> None:
-    plan = address.plan_server_address(raw, surface="mcp")
+    plan = address.plan_server_address(raw)
     assert plan.url == expected
-    start = address.start_login(plan, surface="mcp")
+    start = address.start_login(plan)
     assert start.client.server_url == expected
     assert _saved(tmp_path) == expected

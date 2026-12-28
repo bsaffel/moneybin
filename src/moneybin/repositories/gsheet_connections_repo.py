@@ -6,7 +6,7 @@ the write with an ``app.audit_log`` row inside the same DuckDB transaction.
 External callers must NOT issue raw ``INSERT``/``UPDATE``/``DELETE`` against
 the table — the lint rule rejects that and the doctor verifies coverage.
 
-Mutation mechanics (transaction handling, audit emission + metric, full-row
+Mutation mechanics (transaction handling, audit emission, full-row
 serialization) come from :class:`~moneybin.repositories.base.BaseRepo`. This
 module owns only the table-specific SQL and column handling.
 """
@@ -71,8 +71,6 @@ class GSheetConnectionsRepo(BaseRepo):
     return shape is preserved for its callers. New repositories return the
     ``AuditEvent`` per the spec contract.
     """
-
-    repository = "gsheet_connections"
 
     table_ref = GSHEET_CONNECTIONS
     pk_columns = ("connection_id",)

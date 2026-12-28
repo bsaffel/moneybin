@@ -108,3 +108,20 @@ class TestSetupObservability:
             setup_observability(stream="sqlmesh")
             setup_observability(stream="cli")
             mock_register.assert_called_once_with(flush_metrics)
+
+
+@pytest.mark.unit
+def test_a_process_saves_its_counters_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`stats` adds the saved rows up, and `mcp serve` reaches both flush paths."""
+    import moneybin.observability as obs_mod
+
+    monkeypatch.setattr(obs_mod, "_flushed", False)
+    with (
+        patch("moneybin.database.database_was_written", return_value=True),
+        patch("moneybin.database.get_database"),
+        patch("moneybin.metrics.persistence.flush_to_duckdb") as flush,
+    ):
+        obs_mod.flush_metrics()
+        obs_mod.flush_metrics()
+
+    flush.assert_called_once()

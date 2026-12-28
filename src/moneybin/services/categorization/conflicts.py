@@ -26,11 +26,6 @@ from typing import Any
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
-from moneybin.metrics.registry import (
-    RULE_CONFLICT_RESOLVED_TOTAL,
-    RULE_CONFLICTS_PENDING,
-    RULE_CREATE_CONFLICT_BLOCKED_TOTAL,
-)
 from moneybin.repositories.categorization_rules_repo import CategorizationRulesRepo
 from moneybin.repositories.rule_conflicts_repo import (
     ConflictResolution,
@@ -274,19 +269,11 @@ def record_conflicts(
     conflicts: Sequence[RuleConflict],
     *,
     actor: str,
-    surface: str,
     in_outer_txn: bool = False,
 ) -> None:
-    """Persist refused proposals so the review surface can offer a decision.
-
-    The refusal metric increments here rather than at each detection site:
-    ``plan_rule_targets`` runs twice per write (preview, then re-plan inside
-    the transaction), so counting detections would double every conflict the
-    declarative path finds. This runs once per conflict that actually lands.
-    """
+    """Persist refused proposals so the review surface can offer a decision."""
     if not conflicts:
         return
-    RULE_CREATE_CONFLICT_BLOCKED_TOTAL.labels(surface=surface).inc(len(conflicts))
     repo = RuleConflictsRepo(db)
     for conflict in conflicts:
         repo.prune_stale(
@@ -436,7 +423,6 @@ class RuleConflictsService:
     def count_pending(self) -> int:
         """Return the exact number of live pending conflicts."""
         count = len(self.list_pending())
-        RULE_CONFLICTS_PENDING.set(count)
         return count
 
     def count_history(self) -> int:
@@ -494,9 +480,6 @@ class RuleConflictsService:
 
         with self._db.transaction():
             results = [self._apply_one(decision, actor=actor) for decision in decisions]
-        for result in results:
-            RULE_CONFLICT_RESOLVED_TOTAL.labels(resolution=result.resolution).inc()
-        RuleConflictsRepo(self._db).refresh_pending_gauge()
         return results
 
     def _apply_one(

@@ -46,7 +46,6 @@ from moneybin.mcp.confirmation import (
 )
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.direct_input import pending_input_since, require_no_pending_input
-from moneybin.metrics.registry import SYNC_SERVER_ADDRESS_OUTCOMES
 from moneybin.privacy.payloads.sync import (
     SyncDisconnectCoarsePayload,
     SyncGlobalStatusView,
@@ -283,9 +282,7 @@ async def _begin_login_at(
     server_url: str, *, suggested: bool = False
 ) -> SyncAuthResult:
     """Begin login at an address, saving it only with consent."""
-    plan = await asyncio.to_thread(
-        sync_server_address.plan_server_address, server_url, surface="mcp"
-    )
+    plan = await asyncio.to_thread(sync_server_address.plan_server_address, server_url)
     if plan.change != "unchanged":
         try:
             # elicitation_only: a fallback token would go back to the calling
@@ -308,14 +305,6 @@ async def _begin_login_at(
             declined = (
                 e.code == error_codes.MUTATION_CONFIRMATION_DECLINED and not timed_out
             )
-            outcome = (
-                "timed_out"
-                if timed_out
-                else "declined"
-                if declined
-                else "prompt_unavailable"
-            )
-            SYNC_SERVER_ADDRESS_OUTCOMES.labels(surface="mcp", outcome=outcome).inc()
             if declined and suggested:
                 # Declining the default means the server is elsewhere.
                 raise UserError(
@@ -325,13 +314,11 @@ async def _begin_login_at(
         # The prompt can sit open while the CLI saves another address; what
         # the person approved must still be what saving does now.
         plan = await asyncio.to_thread(
-            sync_server_address.plan_server_address, server_url, surface="mcp"
+            sync_server_address.plan_server_address, server_url
         )
         grant.verify(_server_address_binding(plan))
     require_no_pending_input()
-    start = await asyncio.to_thread(
-        sync_server_address.start_login, plan, surface="mcp"
-    )
+    start = await asyncio.to_thread(sync_server_address.start_login, plan)
     return await asyncio.to_thread(
         SyncAuthService(client=start.client).begin, challenge=start.challenge
     )

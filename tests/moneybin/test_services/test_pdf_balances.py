@@ -17,7 +17,6 @@ import pytest
 
 from moneybin.database import Database
 from moneybin.extractors.pdf.ir import PdfDocument, PdfTable
-from moneybin.metrics.registry import PDF_BALANCES_TOTAL
 from moneybin.orchestration.refresh import refresh
 from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisionsRepo
 from moneybin.repositories.account_links_repo import AccountLinksRepo
@@ -112,15 +111,10 @@ def _balances(db: Database) -> list[tuple[date, Decimal, str]]:
     ).fetchall()
 
 
-def _metric(outcome: str) -> float:
-    return PDF_BALANCES_TOTAL.labels(outcome=outcome)._value.get()  # pyright: ignore[reportPrivateUsage]  # prometheus exposes no public read
-
-
 def test_checking_statement_stores_opening_and_closing(
     db: Database, tmp_path: Path
 ) -> None:
     assert _balances(db) == []
-    recorded = _metric("recorded")
 
     result = _import(db, tmp_path, _checking())
 
@@ -129,7 +123,6 @@ def test_checking_statement_stores_opening_and_closing(
         (date(2024, 12, 31), Decimal("1000.00"), "opening"),
         (date(2025, 1, 31), Decimal("1250.00"), "closing"),
     ]
-    assert _metric("recorded") == recorded + 2
     # Same identity triple as the account row, so the two join.
     matched = db.execute(
         "SELECT COUNT(*) FROM raw.pdf_balances AS b "
@@ -172,13 +165,11 @@ def test_sign_override_that_changes_what_cr_means_stores_nothing(
         opening="Previous Balance: $500.00 CR",
         closing="New Balance: $900.00 CR",
     )
-    skipped = _metric("unreadable_sign")
 
     result = _import(db, tmp_path, doc, ImportRequest(sign="negative_is_expense"))
 
     assert result.transactions == 2
     assert _balances(db) == []
-    assert _metric("unreadable_sign") == skipped + 2
 
 
 @pytest.mark.parametrize(

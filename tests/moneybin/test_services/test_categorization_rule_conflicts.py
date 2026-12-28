@@ -13,7 +13,6 @@ from datetime import datetime
 from decimal import Decimal
 
 import pytest
-from prometheus_client import REGISTRY
 
 from moneybin import error_codes
 from moneybin.database import Database
@@ -35,7 +34,6 @@ from moneybin.services.categorization.conflicts import (
     conflict_identity,
     detect_conflict,
     load_active_rules,
-    record_conflicts,
 )
 from tests.moneybin.db_helpers import create_core_tables
 
@@ -690,54 +688,6 @@ class TestSpecificityFloorPrecedesConflicts:
 
         assert result.skipped == 0
         assert result.conflicts == 1
-
-
-class TestRefusalMetric:
-    """Both creation paths count their refusals, and neither double-counts."""
-
-    @staticmethod
-    def _blocked(surface: str) -> float:
-        return (
-            REGISTRY.get_sample_value(
-                "moneybin_rule_create_conflict_blocked_total",
-                {"surface": surface},
-            )
-            or 0.0
-        )
-
-    @pytest.mark.unit
-    def test_create_rules_counts_one_refusal(self, db: Database) -> None:
-        service = CategorizationService(db)
-        service.create_rules([_rule("Coffee")], created_by="user")
-        before = self._blocked("create_rules")
-
-        service.create_rules(
-            [_rule("Coffee travel", category="Travel")], created_by="user"
-        )
-
-        assert self._blocked("create_rules") == before + 1
-
-    @pytest.mark.unit
-    def test_rule_targets_count_once_despite_planning_twice(self, db: Database) -> None:
-        """`plan_rule_targets` runs on preview and again inside the write."""
-        service = CategorizationService(db)
-        service.create_rules([_rule("Coffee")], created_by="user")
-        before = self._blocked("rule_targets")
-
-        plan = service.applier.plan_rule_targets([
-            RuleStateTarget(
-                rule_id=None,
-                state="present",
-                merchant_pattern="STARBUCKS",
-                match_type="contains",
-                category="Travel",
-                priority=100,
-            )
-        ])
-        service.applier.plan_rule_targets([item.target for item in plan.items])
-        record_conflicts(db, plan.conflicts, actor="mcp", surface="rule_targets")
-
-        assert self._blocked("rule_targets") == before + 1
 
 
 class TestTieBreakMatchesTheRuntimeMatcher:

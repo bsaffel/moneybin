@@ -21,7 +21,7 @@ from moneybin.mcp.remote.authority import RemoteAccessDeniedError, RemoteAuthori
 from moneybin.mcp.remote.context import remote_request_scope
 from moneybin.mcp.remote.egress import GuardedSend, RequestHolder
 from moneybin.mcp.remote.limits import RemoteLimitError, RemoteLimits
-from moneybin.mcp.remote.observability import RemoteObservation, RemoteOutcome
+from moneybin.mcp.remote.observability import RemoteObservation
 from moneybin.mcp.remote.pairing import PAIR_PATH
 from moneybin.mcp.remote.policy import authorize_operation, resolve_operation
 from moneybin.mcp.remote.protocol_guard import ExactResourceGuard
@@ -258,22 +258,14 @@ class RemoteApp:
         self._active_http += 1
         observation = RemoteObservation()
         scope[_OBSERVATION_SCOPE_KEY] = observation
-        outcome: RemoteOutcome | None = None
 
         async def observed_send(message: Message) -> None:
             await observation.send(send, message)
 
         try:
             await self._serve_http(scope, receive, observed_send, observation)
-        except asyncio.CancelledError:
-            outcome = "cancelled"
-            raise
-        except BaseException:
-            outcome = "error"
-            raise
         finally:
             self._active_http -= 1
-            observation.finish(outcome)
 
     async def _serve_http(
         self,
