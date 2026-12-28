@@ -2449,8 +2449,11 @@ def check_file(path: Path) -> FileCheck:
 def _check_without_database(path: Path, unopened: Exception) -> FileCheck:
     """The reading stages alone; accounts cannot be checked without a database.
 
-    A PDF's saved layouts live in the database, so it raises ``unopened``.
+    Raises ``unopened`` for a PDF, whose saved layouts live in the database, and
+    for a readable file in a locked database, where an import would fail on it.
     """
+    from moneybin.services.import_request import ImportRequest
+
     file_type = _detect_file_type(path)
     if file_type == "pdf":
         raise unopened
@@ -2460,10 +2463,12 @@ def _check_without_database(path: Path, unopened: Exception) -> FileCheck:
         _, source_origin = _read_ofx(canonical, raw)
         checked = _check_ofx_rows(path, raw, source_origin)
     else:
-        _read_for_check(None, path)
+        _read_for_check(_open_tabular(None, path, ImportRequest(), source_bytes=None))
         checked = _checked(path, "tabular", "imported")
     if checked.file.outcome != "imported":
         return checked
+    if isinstance(unopened, DatabaseKeyError):
+        raise unopened
     return _checked(path, file_type, "needs_decision")
 
 
@@ -2513,14 +2518,10 @@ def _check_ofx_rows(path: Path, raw: bytes, source_origin: str) -> FileCheck:
     return _checked(path, "ofx", "needs_help", diagnosis=_no_rows_diagnosis(empty))
 
 
-def _read_for_check(
-    db: Database | None, path: Path
-) -> tuple[TabularSource, TabularRead, TabularProposal]:
+def _read_for_check(source: TabularSource) -> tuple[TabularRead, TabularProposal]:
     """Read and lay out a CSV or Excel file, as ``_import_tabular`` does."""
     from moneybin.extractors.tabular.format_detector import TabularLimitError
-    from moneybin.services.import_request import ImportRequest
 
-    source = _open_tabular(db, path, ImportRequest(), source_bytes=None)
     try:
         read = _read_tabular(source)
         _require_rows(source, read)
@@ -2531,7 +2532,7 @@ def _read_for_check(
         if error is exc:
             raise
         raise error from exc
-    return source, read, _propose_tabular(source, read)
+    return read, _propose_tabular(source, read)
 
 
 def confirmation_file_result(
@@ -7838,9 +7839,13 @@ class ImportService:
         return _check_ofx_rows(path, raw, source_origin)
 
     def _check_tabular(self, path: Path) -> FileCheck:
-        source, read, proposal = _read_for_check(self._db, path)
+        from moneybin.services.import_request import ImportRequest
+
+        source = _open_tabular(self._db, path, ImportRequest(), source_bytes=None)
+        # Ahead of the read, as the import does.
         if self._tabular_repeat(source):
             return _checked(path, "tabular", "already_imported")
+        read, proposal = _read_for_check(source)
         unsaved = MetricObservations()
         prepared = self._plan_tabular(
             source,

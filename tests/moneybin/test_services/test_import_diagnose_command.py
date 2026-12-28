@@ -16,7 +16,11 @@ from pytest_mock import MockerFixture
 from typer.testing import CliRunner, Result
 
 from moneybin.cli.commands.import_cmd import app
-from moneybin.database import DatabaseNotInitializedError, get_database
+from moneybin.database import (
+    DatabaseKeyError,
+    DatabaseNotInitializedError,
+    get_database,
+)
 from moneybin.metrics.registry import IMPORT_NEEDS_HELP_TOTAL
 from tests.moneybin.pdf_statement_fixtures import (
     write_credits_first_card_statement_pdf,
@@ -247,3 +251,58 @@ def test_only_a_plain_terminal_shows_the_unreadable_line(
     assert own_line not in piped.output
     assert own_line not in agent.output
     assert "could not be placed" in agent.stdout
+
+
+def test_an_imported_file_is_not_read_again(
+    profile: Path, mocker: MockerFixture
+) -> None:
+    source = _GOOD_CSV(profile)
+    imported = CliRunner().invoke(
+        app,
+        [
+            "confirm",
+            str(source),
+            "--accept",
+            "--new-account",
+            "Jam Jar",
+            "--no-refresh",
+        ],
+    )
+    assert imported.exit_code == 0, imported.output
+    # As for a file that only imports with read options such as --delimiter.
+    mocker.patch(
+        "moneybin.services.import_service._read_tabular",
+        side_effect=ValueError("unreadable by detection alone"),
+    )
+
+    result = _diagnose(source, "-o", "json")
+
+    assert result.exit_code == 0, result.output
+    assert _data(result)["outcome"] == "already_imported"
+
+
+def test_text_output_says_why_a_file_was_not_opened(profile: Path) -> None:
+    missing = profile / "nowhere.csv"
+
+    result = _diagnose(missing)
+    data = _data(_diagnose(missing, "-o", "json"))
+
+    assert data["diagnosis"]["reason"] == "file_not_opened"
+    assert f"Error: {data['error']}" in result.stdout
+
+
+def test_a_locked_database_promises_no_question(
+    tmp_path: Path, mocker: MockerFixture
+) -> None:
+    mocker.patch(
+        "moneybin.services.import_service.get_database",
+        side_effect=DatabaseKeyError("locked"),
+    )
+
+    good = _diagnose(_GOOD_CSV(tmp_path))
+    bad = _diagnose(_text("header.csv", "Date,Amount,Description\n")(tmp_path))
+
+    assert good.exit_code != 0
+    assert "needs_decision" not in good.stdout
+    # A file that cannot be read still gets its reason.
+    assert "No transaction rows were found." in bad.stdout

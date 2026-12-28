@@ -10,6 +10,7 @@ The CLI, the MCP server, and any DuckDB client can query the result there. The d
 - **Leaving another finance tool?** Start with [From your previous tool](#from-your-previous-tool).
 - **Holding a bank export?** Go to [By file format](#by-file-format).
 - **Connecting a live source?** See [Plaid](#live-banking-sync-plaid), [SimpleFIN](#simplefin-sync), or [Google Sheets](#live-tabular-sync-google-sheets).
+- **A file that would not import?** See [Find out why a file would fail](#find-out-why-a-file-would-fail).
 - **Checking or undoing an import?** See [Re-importing and dedup](#re-importing-and-dedup) and [Reverting an import](#reverting-an-import).
 - **Automating imports?** See [For scripts and agents](#for-scripts-and-agents).
 
@@ -1085,6 +1086,18 @@ Next: Use 'moneybin import formats show <name>' to inspect one format.
 - **Remove a user-saved format:** `import_revert(operation="delete_saved_format", format_name="...")`. The destructive tool rejects built-ins and records the deletion in the audit log.
 - **Set a batch's full label state:** `import_labels_set(import_id=..., labels=[...])`.
 
+## Find out why a file would fail
+
+Check a file before or after a failed import. Nothing is imported or saved, and MoneyBin makes no network request.
+
+```bash
+moneybin import diagnose ~/Downloads/statement.pdf
+```
+
+A file that needs help gets the reason and what to do next. Any other file gets the [outcome](#what-each-import-outcome-means) an import would report. The command exits `1` for `needs_help` and `unsupported`.
+
+An interactive terminal also shows up to five of the lines that could not be read. `--output json` and piped output never include them, and neither does the text output when MoneyBin detects an AI app.
+
 ## What each import outcome means
 
 The table lists each outcome, what it means, and the exit code. Every result from `import files`, `import preview` and `import confirm` carries an outcome, a `row_count` and a `row_kind`, on the CLI and over MCP. A file has one of five outcomes. A repeat of a file the import log already holds is reported as `already_imported`.
@@ -1109,10 +1122,6 @@ A batch continues past a file that fails, and ends with a count per outcome (`da
 **`import preview`** saves nothing and words its answer as a prediction ("Would import: imported, 12 transactions"). It exits `1` for `needs_help` and `unsupported`. It does not check whether the file was imported before.
 
 OFX, QFX and QBO files have no preview step: the command is refused, and the refusal carries the prediction.
-
-**`import diagnose`** says why a file would fail, and writes nothing. It states the reason and the choices, or says the file would import. It exits `1` for `needs_help` and `unsupported`, and makes no network request.
-
-An interactive terminal also shows up to five of the lines that could not be read. `--output json` and piped output never include them, and neither does the text output when MoneyBin detects an AI app.
 
 **`import confirm`** exits `0` when it imports. When it still needs an answer, it exits `1` with a text receipt and `0` with `--output json`, where the response is the next question.
 

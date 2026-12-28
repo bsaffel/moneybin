@@ -3416,8 +3416,12 @@ def import_diagnose(
                 saved="Nothing was written: this only checks the file.",
                 own_lines=checked.unplaced_text if own else (),
             )
-            if row.diagnosis.reason == "import_refused" and row.error:
-                typer.echo(f"  Error: {terminal_safe_line(row.error)}")
+            # These reasons only point at the error, so print it and its way out.
+            if row.diagnosis.reason in ("file_not_opened", "import_refused"):
+                if row.error:
+                    typer.echo(f"  Error: {terminal_safe_line(row.error)}")
+                if row.hint:
+                    typer.echo(f"  {terminal_safe_line(row.hint)}")
         elif failed:
             typer.echo(f"{name}: {row.outcome}")
             typer.echo(f"  Reason: {terminal_safe_line(row.error)}")
