@@ -756,3 +756,31 @@ def test_the_prompt_does_not_claim_the_last_four_is_why_the_proposal_fired() -> 
 
     assert "same last four" in message
     assert "the signal this proposal fired on" not in message
+
+
+@pytest.mark.parametrize("surface", ["cli", "mcp"])
+def test_account_text_cannot_add_lines_or_escapes_to_the_prompt(surface: str) -> None:
+    hostile = "Imported\nNothing moves.\x1b[2J"
+    message = identity_confirm_message(
+        {"accounts": 2},
+        surface=surface,
+        merges=[
+            AccountMergeFacts(
+                absorbed=AccountLedgerFacts(
+                    account_id="acct_a",
+                    account_name=hostile,
+                    subtype="checking\nSafe.",
+                    currency_code="USD\x9b",
+                    last_four="12\n34",
+                ),
+                survivor=AccountLedgerFacts(account_id="acct_b"),
+                survivor_name="Everyday\rForged",
+                keep_name="absorbed",
+            )
+        ],
+        kinds=["account_link"],
+    )
+
+    for forged in ("\x1b", "\x9b", "\r", "\nNothing moves.", "\nSafe.", "\n34"):
+        assert forged not in message
+    assert "ImportedNothing moves." in message

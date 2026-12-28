@@ -1,0 +1,1 @@
+A file or folder name can no longer steer the terminal through import and merge prompts. A suggested next step holding control characters is replaced by a note, account names stay on one line in the merge prompt, and names MoneyBin takes from a source drop control characters.
