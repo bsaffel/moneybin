@@ -56,6 +56,17 @@ def terminal_safe_line(value: object) -> str:
     return "".join(c for c in terminal_safe_text(value) if c.isprintable())
 
 
+def terminal_safe_step(line: str) -> str:
+    """One next-step line to echo, or a note in place of what cannot be shown.
+
+    A step holds a command to paste, so it is withheld, never edited.
+    """
+    if line.isprintable():
+        return line
+    label = terminal_safe_line(line.partition(": `")[0])
+    return f"{label}: (not shown, because it holds terminal control characters)"
+
+
 def format_cli_failure(message: object, *, policy: TerminalPolicy | None = None) -> str:
     """Prefix a terminal-safe error with the active policy's failure marker."""
     terminal = policy or get_terminal_policy()

@@ -156,3 +156,15 @@ def test_the_category_comes_from_the_shared_type_map(
 ) -> None:
     """``seeds/account_type_map.csv`` is read directly, so no second copy can drift."""
     assert account_category(source_spelling) == expected
+
+
+@pytest.mark.parametrize(
+    ("label", "written"),
+    [
+        ("Vacation\x1b[2JFund", "Vacation [2JFund"),
+        ("Vacation\x07 Fund", "Vacation Fund"),
+        ("Vacation\x9bFund", "Vacation Fund"),
+    ],
+)
+def test_written_label_drops_control_characters(label: str, written: str) -> None:
+    assert written_label(label) == written
