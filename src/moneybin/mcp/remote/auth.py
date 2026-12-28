@@ -42,6 +42,12 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from moneybin.config import RemoteMCPConfig
 from moneybin.mcp.remote.authority import RemoteAuthority
+from moneybin.mcp.remote.chatgpt import (
+    ChatGPTClient,
+    ChatGPTManager,
+    chatgpt_callback,
+    is_chatgpt_redirect,
+)
 from moneybin.mcp.remote.metadata import BoundedMetadataClient
 from moneybin.mcp.remote.pairing import BrowserPairing
 from moneybin.mcp.remote.pairing import fingerprint as _fingerprint
@@ -109,7 +115,7 @@ class _Binding(BaseModel):
     connection: VerifiedConnection
     access_hash: str
     refresh_hash: str | None
-    verified_host: Literal["claude-ai"] | None = None
+    verified_host: Literal["claude-ai", "chatgpt"] | None = None
     revoked: bool = False
 
 
@@ -171,6 +177,7 @@ class RemoteOIDCProxy(OIDCProxy):
         signing_key: str,
         client_secret: str,
         approved_redirect_uris: tuple[str, ...],
+        signed_chatgpt: bool = False,
         upstream_transport_factory: Callable[[], httpx2.AsyncBaseTransport]
         | None = None,
     ) -> None:
@@ -214,6 +221,8 @@ class RemoteOIDCProxy(OIDCProxy):
             fallback_refresh_token_expiry_seconds=config.grant_seconds,
             fastmcp_access_token_expiry_seconds=config.access_token_seconds,
         )
+        if signed_chatgpt:
+            self._cimd_manager = ChatGPTManager(config)
         self.set_mcp_path("/mcp")
 
     def get_oidc_configuration(
@@ -272,14 +281,29 @@ class RemoteOIDCProxy(OIDCProxy):
             async with asyncio.timeout_at(deadline):
                 await client.aclose()
 
+    def _validate_client_redirect_uri(self, redirect_uri: str) -> bool:
+        return redirect_uri in self._redirects or (
+            self._cimd_manager is not None and is_chatgpt_redirect(redirect_uri)
+        )
+
     def _approved_client(self, client: OAuthClientInformationFull) -> bool:
+        if isinstance(client, ChatGPTClient):
+            callback = chatgpt_callback(client.client_id)
+            return bool(
+                callback
+                and self._cimd_manager
+                and client.token_endpoint_auth_method == "private_key_jwt"  # noqa: S105  # OAuth method
+                and tuple(map(str, client.redirect_uris or ())) == (callback,)
+            )
         return bool(client.client_id and client.redirect_uris) and all(
             str(uri) in self._redirects for uri in client.redirect_uris or ()
         )
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
         """Register only clients whose complete callback set is approved."""
-        if not self._approved_client(client_info):
+        if chatgpt_callback(client_info.client_id) or not self._approved_client(
+            client_info
+        ):
             raise RegistrationError(
                 "invalid_redirect_uri", "Client callback is not approved."
             )
@@ -287,6 +311,12 @@ class RemoteOIDCProxy(OIDCProxy):
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         """Reject unregistered-client synthesis and unapproved stored callbacks."""
+        if chatgpt_callback(client_id):
+            return (
+                await self._cimd_manager.get_client(client_id)
+                if self._cimd_manager
+                else None
+            )
         client = await super().get_client(client_id)
         if client is None or not self._approved_client(client):
             return None
@@ -300,7 +330,8 @@ class RemoteOIDCProxy(OIDCProxy):
         """Bound a new browser transaction to the exact protected resource."""
         if (
             not self._approved_client(client)
-            or str(params.redirect_uri) not in self._redirects
+            or str(params.redirect_uri)
+            not in tuple(map(str, client.redirect_uris or ()))
             or params.resource != self._deployment.resource_url
         ):
             raise _unavailable()
@@ -313,7 +344,7 @@ class RemoteOIDCProxy(OIDCProxy):
         ):
             return await super().authorize(client, params)
         if pairing.claimed or tuple(map(str, client.redirect_uris or ())) != (
-            CLAUDE_CALLBACK,
+            chatgpt_callback(client.client_id) or CLAUDE_CALLBACK,
         ):
             self._clear_pairing()
             return await super().authorize(client, params)
@@ -403,7 +434,8 @@ class RemoteOIDCProxy(OIDCProxy):
             or txn.get("txn_id") != txn_id
             or not client_id
             or txn.get("client_id") != client_id
-            or txn.get("client_redirect_uri") != CLAUDE_CALLBACK
+            or txn.get("client_redirect_uri")
+            != (chatgpt_callback(client_id) or CLAUDE_CALLBACK)
             or txn.get("resource") != self._deployment.resource_url
             or (self._review is not None and self._review.current())
         ):
@@ -494,7 +526,10 @@ class RemoteOIDCProxy(OIDCProxy):
                     if (
                         isinstance(response, RedirectResponse)
                         and response.status_code == 302
-                        and target.startswith(CLAUDE_CALLBACK + "?")
+                        and target.startswith(
+                            (chatgpt_callback(review.client_id) or CLAUDE_CALLBACK)
+                            + "?"
+                        )
                         and "error" not in request.query_params
                     ):
                         codes = parse_qs(
@@ -654,7 +689,13 @@ class RemoteOIDCProxy(OIDCProxy):
 
     async def _verified_host(
         self, client: OAuthClientInformationFull, code: AuthorizationCode
-    ) -> Literal["claude-ai"] | None:
+    ) -> Literal["claude-ai", "chatgpt"] | None:
+        if isinstance(client, ChatGPTClient):
+            if code.client_id != client.client_id or str(
+                code.redirect_uri
+            ) != chatgpt_callback(client.client_id):
+                raise _unavailable()
+            return "chatgpt"
         # A DCR name is self-reported. Only a completed exchange through the
         # app's exclusive callback proves receipt, even for an approved client.
         if (
@@ -678,7 +719,7 @@ class RemoteOIDCProxy(OIDCProxy):
         client: OAuthClientInformationFull,
         tokens: OAuthToken,
         *,
-        verified_host: Literal["claude-ai"] | None = None,
+        verified_host: Literal["claude-ai", "chatgpt"] | None = None,
         previous: _Binding | None = None,
     ) -> _Binding:
         self._downstream_claims(tokens.access_token, client.client_id)
@@ -728,7 +769,13 @@ class RemoteOIDCProxy(OIDCProxy):
                 asyncio.timeout(self._config.authorization_seconds),
                 self._lock(_fingerprint(authorization_code.code)),
             ):
-                if not self._approved_client(client):
+                if not self._approved_client(client) or (
+                    chatgpt_callback(client.client_id)
+                    and (
+                        not isinstance(client, ChatGPTClient)
+                        or not client.consume_proof()
+                    )
+                ):
                     raise _unavailable()
                 tokens = await super().exchange_authorization_code(
                     client, authorization_code
@@ -744,7 +791,7 @@ class RemoteOIDCProxy(OIDCProxy):
                     and review.current()
                     and review.receipt is None
                     and review.client_id == binding.connection.client_id
-                    and binding.verified_host == "claude-ai"
+                    and binding.verified_host is not None
                     and review.code_hash == _fingerprint(authorization_code.code)
                 ):
                     review.receipt = binding.connection
@@ -822,6 +869,10 @@ class RemoteOIDCProxy(OIDCProxy):
     ) -> OAuthToken:
         """Serialize explicit refresh and persist replacement binding before release."""
         try:
+            if chatgpt_callback(client.client_id) and (
+                not isinstance(client, ChatGPTClient) or not client.consume_proof()
+            ):
+                raise _unavailable()
             binding = await self._lookup(refresh_token.token, refresh=True)
             if binding is None:
                 raise _unavailable()
@@ -878,6 +929,7 @@ async def create_remote_auth(
     *,
     approved_redirect_uris: tuple[str, ...],
     metadata_client: BoundedMetadataClient,
+    signed_chatgpt: bool = False,
     upstream_transport_factory: Callable[[], httpx2.AsyncBaseTransport] | None = None,
 ) -> RemoteOIDCProxy:
     """Construct an unserved profile proxy from explicit secrets and bounded metadata."""
@@ -968,5 +1020,6 @@ async def create_remote_auth(
         signing_key=signing_key,
         client_secret=client_secret,
         approved_redirect_uris=approved_redirect_uris,
+        signed_chatgpt=signed_chatgpt,
         upstream_transport_factory=upstream_transport_factory,
     )

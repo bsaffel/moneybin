@@ -164,6 +164,8 @@ class _Flow:
     @asynccontextmanager
     async def browser(
         self,
+        *,
+        signed_chatgpt: bool = False,
     ) -> AsyncGenerator[tuple[RemoteOIDCProxy, httpx2.AsyncClient]]:
         proxy = await create_remote_auth(
             self.deployment,
@@ -172,6 +174,7 @@ class _Flow:
             self.state,
             self.authority,
             approved_redirect_uris=(_CALLBACK,),
+            signed_chatgpt=signed_chatgpt,
             metadata_client=self.metadata,
         )
 
@@ -996,7 +999,7 @@ async def _pair_browser(
         "moneybin.mcp.remote.app.get_current_profile",
         Mock(return_value=flow.deployment.profile_id),
     )
-    async with flow.browser() as (proxy, _):
+    async with flow.browser(signed_chatgpt=True) as (proxy, _):
         app = create_remote_app(flow.deployment, flow.config, flow.authority, proxy)
         async with (
             app.http_app.router.lifespan_context(app.http_app),
@@ -1007,6 +1010,165 @@ async def _pair_browser(
             ) as browser,
         ):
             yield proxy, browser
+
+
+async def test_signed_client_discovery_requires_explicit_registration_policy(
+    flow: _Flow,
+) -> None:
+    async with flow.browser() as (_, browser):
+        meta = (await browser.get("/.well-known/oauth-authorization-server")).json()
+        assert not meta.get("client_id_metadata_document_supported")
+    async with _pair_browser(flow) as (_, browser):
+        meta = (await browser.get("/.well-known/oauth-authorization-server")).json()
+        assert meta["client_id_metadata_document_supported"]
+        assert "private_key_jwt" in meta["token_endpoint_auth_methods_supported"]
+        assert set(meta["grant_types_supported"]) == {
+            "authorization_code",
+            "refresh_token",
+        }
+        response = await browser.post(
+            "/register",
+            json={
+                "client_name": "ChatGPT",
+                "redirect_uris": ["https://chatgpt.com/connector/oauth/test_123"],
+                "token_endpoint_auth_method": "none",
+            },
+        )
+        assert response.status_code == 400
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "valid",
+        "refresh-replay",
+        "refresh-unsigned",
+        "missing",
+        "wrong-key",
+        "bad-audience",
+        "expired",
+        "bad-kid",
+        "callback",
+        "keys",
+        "unsigned",
+    ],
+)
+async def test_chatgpt_proof_before_receipt(flow: _Flow, case: str) -> None:
+    client_id = "https://chatgpt.com/oauth/test_123/client.json"
+    callback = "https://chatgpt.com/connector/oauth/test_123"
+    jwks = "https://chatgpt.com/oauth/jwks.json"
+    key = RSAKey.generate_key(2048, parameters={"kid": "synthetic"})
+
+    original_get = BoundedMetadataClient.get
+
+    async def fetch(self: BoundedMetadataClient, url: str) -> httpx2.Response:
+        if self is flow.metadata:
+            return await original_get(self, url)
+        assert url in {client_id, jwks}
+        if url == jwks:
+            return httpx2.Response(200, json={"keys": [key.as_dict(private=False)]})
+        return httpx2.Response(
+            200,
+            json={
+                "client_id": client_id,
+                "redirect_uris": [callback + ("x" if case == "callback" else "")],
+                "token_endpoint_auth_method": "none"
+                if case == "unsigned"
+                else "private_key_jwt",
+                "jwks_uri": "https://other.example.test/keys"
+                if case == "keys"
+                else jwks,
+            },
+        )
+
+    async with _pair_browser(flow) as (proxy, browser):
+        flow.monkeypatch.setattr(BoundedMetadataClient, "get", fetch)
+        flow.monkeypatch.setitem(globals(), "_CALLBACK", callback)
+        assert await proxy.get_client(client_id + "?other") is None
+        if case in {"callback", "keys", "unsigned"}:
+            assert await proxy.get_client(client_id) is None
+            return
+        attempt = secrets.token_urlsafe(32)
+        proof = proxy.begin_pairing(attempt=attempt, origin=_WIZARD)
+        assert (
+            await browser.post(
+                _PAIR, headers={"origin": _WIZARD}, data={"proof": proof}
+            )
+        ).status_code == 204
+        location, fields = await _consent(flow, browser, client_id)
+        code = await _complete_callback(
+            flow, browser, location, fields, check_replay=False
+        )
+        assert proxy.take_review_connection(attempt) is None
+
+        def signed() -> dict[str, str]:
+            now = int(time.time()) - (600 if case == "expired" else 0)
+            token = jwt.encode(
+                {
+                    "alg": "RS256",
+                    "kid": "unknown" if case == "bad-kid" else "synthetic",
+                },
+                {
+                    "iss": client_id,
+                    "sub": client_id,
+                    "jti": secrets.token_urlsafe(16),
+                    "iat": now,
+                    "exp": now + 60,
+                    "aud": "https://other.example.test/token"
+                    if case == "bad-audience"
+                    else str(browser.base_url).rstrip("/") + "/token",
+                },
+                RSAKey.generate_key(2048) if case == "wrong-key" else key,
+            )
+            return {
+                "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+                "client_assertion": token,
+            }
+
+        assertion = {} if case == "missing" else signed()
+        common = {"client_id": client_id, "resource": flow.deployment.resource_url}
+        response = await browser.post(
+            "/token",
+            data={
+                **common,
+                **assertion,
+                "grant_type": "authorization_code",
+                "redirect_uri": callback,
+                "code": code,
+                "code_verifier": _VERIFIER,
+            },
+        )
+        if case != "valid" and not case.startswith("refresh-"):
+            assert response.status_code in {400, 401}
+            assert proxy.take_review_connection(attempt) is None
+            return
+        assert response.status_code == 200, response.text
+        access = response.json()["access_token"]
+        identity = await proxy.load_access_token(access)
+        assert identity and identity.claims
+        assert identity.claims["moneybin_verified_host"] == "chatgpt"
+        connection = await _connection(proxy, access)
+        assert proxy.take_review_connection(attempt) == connection
+        assert await flow.state.get_grant(connection) is None
+        await _approve(flow, connection)
+        refresh = {
+            **common,
+            "grant_type": "refresh_token",
+            "refresh_token": response.json()["refresh_token"],
+        }
+        if case == "refresh-replay":
+            assert (
+                await browser.post("/token", data={**refresh, **assertion})
+            ).status_code in {400, 401}
+        elif case == "refresh-unsigned":
+            assert (await browser.post("/token", data=refresh)).status_code in {
+                400,
+                401,
+            }
+        else:
+            assert (
+                await browser.post("/token", data={**refresh, **signed()})
+            ).status_code == 200
 
 
 async def _registered_pairing_client(flow: _Flow) -> str:

@@ -187,8 +187,8 @@ class RemoteAdmission(Middleware):
             request,
             profile_id=self._deployment.profile_id,
             verified_host=(
-                "claude-ai"
-                if claims.get("moneybin_verified_host") == "claude-ai"
+                claims["moneybin_verified_host"]
+                if claims.get("moneybin_verified_host") in ("claude-ai", "chatgpt")
                 else None
             ),
         ):
