@@ -32,8 +32,6 @@ from moneybin.tables import AUDIT_LOG, SECURITIES
 class SecuritiesRepo(BaseRepo):
     """Audited mint/refresh/delete over ``app.securities`` (security catalog)."""
 
-    repository = "securities"
-
     table_ref = SECURITIES
     pk_columns = ("security_id",)
     columns = (

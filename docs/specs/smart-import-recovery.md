@@ -473,14 +473,10 @@ Requirement 24 applies to each step as it lands.
 
 ## Observability
 
-- Count files that need help by file type and reason code
-  (`moneybin_import_needs_help_total`).
-- Count AI help offered, accepted and successful.
-- Count files loaded by each layout answer, the answered file included
-  (`moneybin_import_files_per_answer`).
-
-These are local metrics. They answer which reasons are common enough to deserve
-a new strategy.
+This feature has no counters of its own. The counters that recorded help
+reasons, AI help and files loaded per answer were removed because nobody read
+them. A new one must name the question it answers; see
+[`observability.md`](observability.md).
 
 ## Dependencies
 

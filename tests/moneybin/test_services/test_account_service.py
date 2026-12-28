@@ -10,7 +10,7 @@ import json
 from collections.abc import Generator
 from datetime import date
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -21,7 +21,6 @@ from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.extractors.account_identity import UNNAMED_ACCOUNT_LABEL
 from moneybin.investments.source_overlap import SourceEvidence
-from moneybin.metrics.registry import ACCOUNT_REFERENCES_TOTAL
 from moneybin.privacy.payloads.accounts import AccountListPayload
 from moneybin.protocol.envelope import build_envelope
 from moneybin.repositories.account_name_reviews_repo import AccountNameReviewsRepo
@@ -1749,27 +1748,6 @@ class TestResolveAccount:
         assert AccountService(db).resolve_account("fresh-account") == "acct_new"
 
     @pytest.mark.unit
-    @pytest.mark.parametrize("surface", ["cli", "mcp"])
-    def test_each_outcome_is_counted_by_surface(
-        self, named_db: Database, surface: Literal["cli", "mcp"]
-    ) -> None:
-        AccountNamesRepo(named_db).rename("acct_a", "Household", actor="test")
-        svc = AccountService(named_db)
-
-        def count(outcome: str) -> float:
-            return ACCOUNT_REFERENCES_TOTAL.labels(
-                outcome=outcome, surface=surface
-            )._value.get()  # pyright: ignore[reportPrivateUsage]  # prometheus test seam
-
-        before = {o: count(o) for o in ("id", "current_name", "former_name", "missing")}
-        with operation(surface=surface):
-            for reference in ("acct_a", "Household", "joint-checking"):
-                svc.resolve_account(reference)
-            with pytest.raises(AccountNotFoundError):
-                svc.resolve_account("nope")
-        assert {o: count(o) - before[o] for o in before} == dict.fromkeys(before, 1)
-
-    @pytest.mark.unit
     @pytest.mark.parametrize("name", ["acct_a", "joint checking", "Household"])
     def test_a_new_account_cannot_reuse_an_id_or_any_name(
         self, named_db: Database, name: str
@@ -2042,7 +2020,6 @@ class TestCanonicalTypeOverride:
 def test_type_undo_refresh_failure_reports_committed_restore(
     test_db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from moneybin.services.mutation_context import operation
     from moneybin.services.undo_service import UndoService
 
     monkeypatch.setattr(
@@ -2221,7 +2198,6 @@ def test_classification_stamp_edit_noop_clear_and_undo(
     """Classification changes advance eligibility freshness; renames do not."""
     from datetime import UTC, datetime
 
-    from moneybin.services.mutation_context import operation
     from moneybin.services.undo_service import UndoService
 
     svc = AccountService(test_db)

@@ -81,7 +81,7 @@ def write_pdf_seed(
     rows produced by extraction (drives the zero-row gate so re-imports of
     valid content don't raise "no tables extracted") and ``inserted`` is the
     number of new rows actually persisted (≤ extracted; the difference is
-    rows already present from a prior import). Audit log + metrics should
+    rows already present from a prior import). The audit log should
     report ``inserted`` so re-imports don't inflate counts.
     """
     rows: list[dict[str, object]] = []

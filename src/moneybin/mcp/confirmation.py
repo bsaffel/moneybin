@@ -29,7 +29,6 @@ from moneybin.mcp.elicitation import (
     PromptFailure,
     elicit_form,
     explicitly_confirmed,
-    record_unavailable,
     supports_elicitation,
 )
 from moneybin.mcp.remote.context import current_remote_context
@@ -329,8 +328,6 @@ async def grant_confirmation_or_raise(
         # Refuse before consuming: burning the token would also let a caller
         # destroy a confirmation somebody else was about to redeem.
         raise _token_not_accepted()
-    if not can_prompt:
-        record_unavailable(ctx, site="confirmation_grant")
     if confirmation_token is not None:
         return broker.consume(confirmation_token, now=_utcnow())
     if binding is None:
@@ -343,7 +340,6 @@ async def grant_confirmation_or_raise(
             message,
             response_type=_ConfirmationAnswer,
             binding=expected_digest,
-            site="confirmation_grant",
         )
         # result is None only when nobody answered in time. Refuse rather than
         # minting a token: the token is returned to the *caller*, so degrading

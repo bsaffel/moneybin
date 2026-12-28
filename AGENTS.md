@@ -132,7 +132,7 @@ Feature specs live in `docs/specs/`. The **[Spec Index](docs/specs/INDEX.md)** i
   update it to `implemented`. An implemented spec records the shipped decision
   boundary; supersede it only for a material replacement, not ordinary
   follow-up work. See `.claude/rules/shipping.md` for README updates.
-- **Observability wiring**: Specs touching app code must include metrics. See `docs/specs/observability.md` and `src/moneybin/metrics/registry.py`.
+- **Counters**: Add one only when you can name the question it answers and what someone would do differently; otherwise write a log line. Existing ones: `src/moneybin/metrics/registry.py`.
 - Statuses: `draft` → `ready` → `in-progress` → `implemented`.
 
 ## Plans vs Specs

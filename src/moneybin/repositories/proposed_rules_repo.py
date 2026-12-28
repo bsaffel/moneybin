@@ -44,8 +44,6 @@ def _decided_by(actor: str) -> str:
 class ProposedRulesRepo(BaseRepo):
     """Audited CRUD over ``app.proposed_rules``."""
 
-    repository = "proposed_rules"
-
     table_ref = PROPOSED_RULES
     pk_columns = ("proposed_rule_id",)
     columns = (

@@ -22,7 +22,6 @@ from moneybin.temporal_contract import decode_audit_row, read_audit_temporal_pol
 class ManualInvestmentTransactionsRepo(BaseRepo):
     """Route manual identities without modifying their frozen observations."""
 
-    repository: ClassVar[str] = "manual_investment_transactions"
     table_ref: ClassVar[TableRef] = MANUAL_INVESTMENT_TRANSACTIONS
     pk_columns: ClassVar[tuple[str, ...]] = ("source_transaction_id",)
     columns = (

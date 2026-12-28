@@ -31,8 +31,6 @@ from moneybin.tables import SECURITY_PRICE_OVERRIDES
 class SecurityPriceRepo(BaseRepo):
     """Audited CRUD over ``app.security_price_overrides`` (one mark per security+date+currency)."""
 
-    repository = "security_price_overrides"
-
     table_ref = SECURITY_PRICE_OVERRIDES
     pk_columns = ("security_id", "price_date", "quote_currency")
     columns = (

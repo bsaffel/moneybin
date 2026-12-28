@@ -22,8 +22,6 @@ from moneybin.tables import IMPORTS
 class ImportsRepo(BaseRepo):
     """Audited upsert over ``app.imports`` (label overlay)."""
 
-    repository = "imports"
-
     table_ref = IMPORTS
     pk_columns = ("import_id",)
     columns = (

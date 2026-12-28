@@ -481,17 +481,13 @@ def test_malformed_secure_record_is_not_absence(tmp_path: Path) -> None:
     assert not broker.paths
 
 
-@pytest.mark.parametrize(
-    ("command", "operation"), [("setup", "enroll"), ("recover", "recover")]
-)
-def test_expired_session_counts_one_key_refusal(
+@pytest.mark.parametrize("command", ["setup", "recover"])
+def test_expired_session_asks_for_a_new_login(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     command: str,
-    operation: str,
 ) -> None:
-    from moneybin.metrics.registry import SYNC_KEY_OUTCOMES
 
     monkeypatch.setenv("HOME", str(tmp_path))
     service, _, _ = context(tmp_path)
@@ -502,32 +498,12 @@ def test_expired_session_counts_one_key_refusal(
         return httpx.Response(401, text="private-response")
 
     service._client._client = httpx.Client(transport=httpx.MockTransport(expired))
-    counter = SYNC_KEY_OUTCOMES.labels(operation=operation, outcome="refused")
-    before = counter._value.get()  # type: ignore[reportPrivateUsage]
     with pytest.raises(SyncAuthError, match="moneybin sync login") as raised:
         getattr(service, command)(terminal())
     assert paths == ["/api/sync/keys/readiness", "/api/auth/refresh"]
-    assert counter._value.get() == before + 1  # type: ignore[reportPrivateUsage]
     for marker in ("opaque-access", "opaque-refresh", "private-response"):
         assert marker not in str(raised.value)
         assert marker not in caplog.text
-        assert marker not in str(SYNC_KEY_OUTCOMES.collect())
-
-
-def test_wrong_secret_records_only_bounded_refusal_metric(tmp_path: Path) -> None:
-    from moneybin.metrics.registry import SYNC_KEY_OUTCOMES
-
-    service, _, _ = context(tmp_path)
-    counter = SYNC_KEY_OUTCOMES.labels(operation="enroll", outcome="refused")
-    before = counter._value.get()  # type: ignore[reportPrivateUsage]
-    with pytest.raises(ValueError):
-        service.setup(terminal(wrong=True))
-    assert counter._value.get() == before + 1  # type: ignore[reportPrivateUsage]
-    assert all(
-        set(sample.labels) <= {"operation", "outcome"}
-        for metric in SYNC_KEY_OUTCOMES.collect()
-        for sample in metric.samples
-    )
 
 
 def test_explicit_unfinished_reset_retains_generation_key(tmp_path: Path) -> None:

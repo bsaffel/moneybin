@@ -40,13 +40,7 @@ from moneybin.matching.transfer import (
     get_candidates_transfers,
 )
 from moneybin.metrics.registry import (
-    DEDUP_MATCH_CONFIDENCE,
     DEDUP_MATCHES_TOTAL,
-    DEDUP_PAIRS_SCORED,
-    DEDUP_REVIEW_PENDING,
-    TRANSFER_MATCH_CONFIDENCE,
-    TRANSFER_MATCHES_PROPOSED,
-    TRANSFER_PAIRS_SCORED,
 )
 from moneybin.tables import MATCH_DECISIONS
 
@@ -359,7 +353,6 @@ class TransactionMatcher:
         Returns the newly-added component edges as (node_a, node_b) NodeKey pairs.
         """
         candidates: list[CandidatePair] = candidates_fn()
-        DEDUP_PAIRS_SCORED.inc(len(candidates))
 
         # Classify before assignment, so an edge that cannot be persisted never
         # consumes one. assign_components orders by score alone and the
@@ -403,7 +396,6 @@ class TransactionMatcher:
         tier_pending = 0
 
         for pair in assigned:
-            DEDUP_MATCH_CONFIDENCE.observe(pair.confidence_score)
             status, decided_by = mergeable[pair]
 
             # Persist first, count second — the order Tier 4 already uses.
@@ -420,7 +412,6 @@ class TransactionMatcher:
             else:
                 result.pending_review += 1
                 tier_pending += 1
-                DEDUP_REVIEW_PENDING.inc()
 
             newly_added.append((
                 (pair.source_type_a, pair.source_transaction_id_a, pair.account_id),
@@ -513,7 +504,6 @@ class TransactionMatcher:
             rejected_pairs=rejected_pairs,
             signal_weights=self._settings.transfer_signal_weights,
         )
-        TRANSFER_PAIRS_SCORED.inc(len(candidates))
 
         if not candidates:
             return
@@ -524,8 +514,6 @@ class TransactionMatcher:
         transfer_status: MatchStatus = "accepted" if auto_accept else "pending"
 
         for pair in assigned:
-            TRANSFER_MATCH_CONFIDENCE.observe(pair.confidence_score)
-
             if pair.confidence_score < self._settings.transfer_review_threshold:
                 logger.debug(
                     f"Transfer below threshold ({pair.confidence_score:.2f}): "
@@ -566,7 +554,6 @@ class TransactionMatcher:
             else:
                 result.pending_transfers += 1
             tier_pending += 1
-            TRANSFER_MATCHES_PROPOSED.inc()
 
         if tier_pending:
             verb = "auto-accepted" if auto_accept else "potential"

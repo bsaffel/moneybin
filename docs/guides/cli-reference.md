@@ -682,8 +682,8 @@ tool names are intentionally not required to map 1:1.
 filters the active profile's logs, where the stream is `cli`, `mcp`, or
 `sqlmesh`; the `stream` argument is required unless `--print-path` or `--prune`
 is used (exit code 2 on misuse — the convention of `docker logs` and `kubectl
-logs`). `stats` prints lifetime metric aggregates from `app.metrics`, narrowed
-by `--since <duration>` and `--metric <family>`. Commands:
+logs`). `stats` prints usage totals from `app.metrics`, narrowed by
+`--since <duration>` and `--metric <family>`. Commands:
 [`reference/cli/logs.md`](../reference/cli/logs.md),
 [`reference/cli/stats.md`](../reference/cli/stats.md).
 

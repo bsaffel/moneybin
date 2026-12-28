@@ -671,6 +671,7 @@ def _run_categorize_step(db: Database) -> StageOutcome:
     """
     # Deferred: the categorization stack costs +77 modules on this module's
     # import, and this module is on the CLI cold-start path.
+    from moneybin.metrics.registry import CATEGORIZATION_AUTO_RATE
     from moneybin.services.auto_rule_service import AutoRuleService
     from moneybin.services.categorization import CategorizationService
 
@@ -679,7 +680,8 @@ def _run_categorize_step(db: Database) -> StageOutcome:
     # post-step auto-rule proposal read below is informational — a crash there
     # must NOT be reported as a categorization failure (categorize succeeded).
     try:
-        stats = CategorizationService(db).orchestrator.categorize_pending()
+        categorization = CategorizationService(db)
+        stats = categorization.orchestrator.categorize_pending()
     except (duckdb.CatalogException, duckdb.BinderException) as e:
         # Tables/views not built yet (first load precedes SQLMesh apply) —
         # an expected precondition, not a crash. No error surfaced.
@@ -710,6 +712,10 @@ def _run_categorize_step(db: Database) -> StageOutcome:
         )
     # Informational only — never surfaces as the categorize stage's error.
     try:
+        coverage = categorization.queries.categorization_stats()
+        if coverage["total"]:
+            automatic = coverage["categorized"] - coverage.get("by_user", 0)
+            CATEGORIZATION_AUTO_RATE.set(automatic / coverage["total"])
         pending = AutoRuleService(db).stats().pending_proposals
         if pending:
             logger.info(f"  {pending} new auto-rule proposals")

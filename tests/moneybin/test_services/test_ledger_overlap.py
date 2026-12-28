@@ -12,7 +12,6 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
-from prometheus_client import REGISTRY
 
 from moneybin.database import Database
 from moneybin.extractors.account_identity import IncomingTransaction
@@ -28,16 +27,6 @@ from tests.moneybin.db_helpers import create_core_tables
 
 _TWIN = "twin_acct0001"
 _SURVIVOR = "surv_acct0001"
-
-
-def _probes(result: str) -> float:
-    """Public read of the probe counter — no private attribute access."""
-    return (
-        REGISTRY.get_sample_value(
-            "moneybin_account_link_overlap_probes_total", {"result": result}
-        )
-        or 0.0
-    )
 
 
 def _insert_txn(
@@ -592,40 +581,6 @@ def test_a_wider_survivor_span_pulls_more_rows_into_comparable(
 
     assert (displayed.matched, displayed.comparable) == (1, 1)
     assert (at_commit.matched, at_commit.comparable) == (1, 4)
-
-
-def test_a_measurable_probe_is_counted_as_measurable(core_db: Database) -> None:
-    """Without this counter, evidence that died in a deployment looks like silence.
-
-    A schema or source drift that makes every probe return "no comparable period"
-    degrades the merge prompt to prose with no number in it, and every surface
-    keeps rendering normally. The two label values are what tell a dead probe
-    from a quiet one.
-    """
-    before = _probes("measurable")
-    _insert_txn(core_db, account_id=_TWIN, txn_date=date(2026, 5, 3), amount="-12.00")
-    _insert_txn(
-        core_db, account_id=_SURVIVOR, txn_date=date(2026, 5, 3), amount="-12.00"
-    )
-
-    probe_ledger_overlap(core_db, account_id=_TWIN, against_account_id=_SURVIVOR)
-
-    assert _probes("measurable") == before + 1
-
-
-def test_a_probe_with_no_comparable_period_is_counted_as_unmeasurable(
-    core_db: Database,
-) -> None:
-    """The failure mode worth alarming on is this label climbing alone."""
-    before = _probes("unmeasurable")
-    _insert_txn(core_db, account_id=_TWIN, txn_date=date(2019, 5, 3), amount="-12.00")
-    _insert_txn(
-        core_db, account_id=_SURVIVOR, txn_date=date(2026, 5, 3), amount="-12.00"
-    )
-
-    probe_ledger_overlap(core_db, account_id=_TWIN, against_account_id=_SURVIVOR)
-
-    assert _probes("unmeasurable") == before + 1
 
 
 def test_an_empty_other_ledger_reports_no_comparable_period(core_db: Database) -> None:

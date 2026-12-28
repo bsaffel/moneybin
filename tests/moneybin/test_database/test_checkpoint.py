@@ -10,7 +10,6 @@ from unittest.mock import MagicMock
 import pytest
 
 from moneybin.database import Database
-from moneybin.metrics.registry import DB_CHECKPOINT_TOTAL
 
 
 @pytest.fixture
@@ -32,15 +31,6 @@ def test_checkpoint_executes_sql_command(db: Database) -> None:
     db.execute("INSERT INTO t VALUES (1)")
     db.checkpoint("post_migration")
     # If CHECKPOINT didn't run, we'd see the SQL error here. Pass = no error.
-
-
-def test_checkpoint_increments_metric_counter_with_reason_label(
-    db: Database,
-) -> None:
-    before = DB_CHECKPOINT_TOTAL.labels(reason="post_transform")._value.get()  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals
-    db.checkpoint("post_transform")
-    after = DB_CHECKPOINT_TOTAL.labels(reason="post_transform")._value.get()  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals
-    assert after == before + 1
 
 
 def test_checkpoint_logs_at_debug_level(

@@ -22,12 +22,6 @@ from moneybin.config import get_settings
 from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.matching.aliasing import resolve_curation_transaction_ids
-from moneybin.metrics.registry import (
-    AUTO_RULE_BROAD_ACCEPT_BLOCKED_TOTAL,
-    AUTO_RULE_BROAD_PENDING,
-    AUTO_RULE_PATTERN_DOWNGRADED_TOTAL,
-    AUTO_RULE_UNSELECTIVE_ACCEPT_BLOCKED_TOTAL,
-)
 from moneybin.privacy.payloads.categorize import AutoStatsPayload
 from moneybin.repositories.categorization_rules_repo import CategorizationRulesRepo
 from moneybin.repositories.proposed_rules_repo import ProposedRulesRepo
@@ -486,35 +480,23 @@ class AutoRuleService:
         the rule would actually hit) and ``is_broad``. A broad proposal cannot be
         accepted without an explicit ``allow_broad`` override — see
         :meth:`approve`.
-
-        The broad-count gauge (``AUTO_RULE_BROAD_PENDING``) and ``total_count``
-        must both be queue-wide, not scoped to the returned page — so this
-        fetches the full pending set once (a read against the small
-        ``app.proposed_rules`` table, not the expensive scan) and estimates over
-        all of it, then slices to ``limit`` for the returned page. Do NOT split
-        this into a page-scoped estimate plus a separate full-queue estimate:
-        ``_estimate_match_counts`` must run exactly ONCE per call — it scans
-        ``core.fct_transactions``, and a second scan is what caused the >73s
-        ``system_doctor`` hang (F14).
         """
         effective_limit = self._resolve_list_limit(limit)
         # Re-annotated Any: list_pending_proposals declares dict[str, object],
-        # but this loop reads trigger_count back out with int(); Any lets the
+        # but the loop below reads trigger_count back out with int(); Any lets the
         # per-field int()/str() coercions below type-check like they already
         # do for the same dicts once they cross into AutoReviewResult.
         all_proposals: list[dict[str, Any]] = self.list_pending_proposals(limit=None)
-        counts = self._estimate_match_counts(all_proposals)
-        broad_count = 0
-        for p in all_proposals:
+        proposals = all_proposals[:effective_limit]
+        # One scan of core.fct_transactions for the page, never one per proposal.
+        counts = self._estimate_match_counts(proposals)
+        for p in proposals:
             pid = str(p["proposed_rule_id"])
             estimated = counts.get(pid, 0)
-            broad = self._is_broad(estimated, int(p.get("trigger_count", 0) or 0))
             p["estimated_match_count"] = estimated
-            p["is_broad"] = broad
-            if broad:
-                broad_count += 1
-        AUTO_RULE_BROAD_PENDING.set(broad_count)
-        proposals = all_proposals[:effective_limit]
+            p["is_broad"] = self._is_broad(
+                estimated, int(p.get("trigger_count", 0) or 0)
+            )
         return AutoReviewResult(proposals=proposals, total_count=len(all_proposals))
 
     @staticmethod
@@ -682,11 +664,9 @@ class AutoRuleService:
                 # its own surface's words; a console WARNING here named the MCP
                 # parameter to a CLI user, so the log keeps a record only.
                 if pid in broad_ids:
-                    AUTO_RULE_BROAD_ACCEPT_BLOCKED_TOTAL.inc()
                     result.refused_broad.append(pid)
                     logger.info(f"Refused broad auto-rule proposal {pid}")
                 else:
-                    AUTO_RULE_UNSELECTIVE_ACCEPT_BLOCKED_TOTAL.inc()
                     result.refused_unselective.append(pid)
                     logger.info(f"Refused short-pattern auto-rule proposal {pid}")
                 result.skipped += 1
@@ -1194,7 +1174,6 @@ class AutoRuleService:
         definition of "too short to be a contains rule".
         """
         if is_unselective_contains(pattern, "contains"):
-            AUTO_RULE_PATTERN_DOWNGRADED_TOTAL.inc()
             return "exact"
         return "contains"
 

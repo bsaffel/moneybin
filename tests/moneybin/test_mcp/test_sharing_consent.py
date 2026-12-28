@@ -24,7 +24,6 @@ from moneybin.mcp.sharing_consent import VerifiedCaller
 from moneybin.mcp.tools.privacy import privacy, privacy_consent_set
 from moneybin.mcp.tools.reports import reports
 from moneybin.mcp.tools.sql import sql_query, sql_schema
-from moneybin.metrics.registry import MCP_SHARING_CONSENT_TOTAL
 from moneybin.privacy.consent import ConsentMode
 from moneybin.privacy.disclosure import (
     host_for_recipient_name,
@@ -451,7 +450,6 @@ def test_status_stays_readable_so_the_person_can_be_told() -> None:
 
 
 def test_the_privacy_log_records_each_decision(tmp_path: Path) -> None:
-    before = MCP_SHARING_CONSENT_TOTAL.labels(decision="refused")._value.get()  # pyright: ignore[reportPrivateUsage]
     _call(_read_amounts)
     _grant()
     _call(_read_amounts)
@@ -467,8 +465,6 @@ def test_the_privacy_log_records_each_decision(tmp_path: Path) -> None:
     assert {c["recipient_key"] for c in calls} == {"remote:claude-ai"}
     assert calls[0]["sharing_grant_id"] is None
     assert calls[1]["sharing_grant_id"]
-    after = MCP_SHARING_CONSENT_TOTAL.labels(decision="refused")._value.get()  # pyright: ignore[reportPrivateUsage]
-    assert after == before + 1
 
 
 def test_an_ungated_call_logs_no_decision(

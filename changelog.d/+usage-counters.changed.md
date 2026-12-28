@@ -1,0 +1,1 @@
+`moneybin stats` now shows 16 usage counters instead of 155, each one tied to a question worth asking, and adds up every session instead of showing only the last one. MCP tool calls are counted as success or failure, and PDF imports are counted like other imports.

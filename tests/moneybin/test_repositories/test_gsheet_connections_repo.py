@@ -22,7 +22,7 @@ from moneybin.repositories.gsheet_connections_repo import (
 )
 from moneybin.services.mutation_context import operation
 from moneybin.services.undo_service import UndoService
-from tests.moneybin.test_repositories.conftest import audit_rows_for, metric
+from tests.moneybin.test_repositories.conftest import audit_rows_for
 
 _audit_rows_for = partial(audit_rows_for, include_parent_audit_id=False)
 
@@ -64,7 +64,6 @@ def _insert_default(
 
 def test_insert_writes_connection_and_audit_row(db: Database) -> None:
     repo = GSheetConnectionsRepo(db)
-    before_metric = metric("gsheet_connections", "gsheet_connection.insert")
     cid = repo.insert(
         spreadsheet_id="ss1",
         sheet_gid=0,
@@ -104,11 +103,6 @@ def test_insert_writes_connection_and_audit_row(db: Database) -> None:
     assert after_decoded["spreadsheet_id"] == "ss1"
     assert after_decoded["column_mapping"] == {"Date": "transaction_date"}
     assert actor == "cli"
-
-    # BaseRepo._emit_audit increments the repo-boundary mutation metric.
-    assert (
-        metric("gsheet_connections", "gsheet_connection.insert") - before_metric == 1.0
-    )
 
 
 def test_insert_rejects_workbook_already_configured_for_exports(db: Database) -> None:

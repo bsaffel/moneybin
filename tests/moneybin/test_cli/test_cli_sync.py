@@ -2460,8 +2460,8 @@ def test_sync_login_server_flag_saves_and_reuses_the_challenge(
     result = runner.invoke(app, ["sync", "login", "--server", _SERVER, "--no-browser"])
 
     assert result.exit_code == 0, result.output
-    mock_plan.assert_called_once_with(_SERVER, surface="cli")
-    mock_start.assert_called_once_with(plan, surface="cli")
+    mock_plan.assert_called_once_with(_SERVER)
+    mock_start.assert_called_once_with(plan)
     start.client.login.assert_called_once_with(  # type: ignore[attr-defined]  # MagicMock client
         open_browser=False, challenge=start.challenge
     )
@@ -2537,7 +2537,7 @@ def test_sync_login_unconfigured_on_a_terminal_asks_for_the_address(
         result = runner.invoke(app, ["sync", "login"], input=f"{_SERVER}\n")
 
     assert result.exit_code == 0, result.output
-    mock_plan.assert_called_once_with(_SERVER, surface="cli")
+    mock_plan.assert_called_once_with(_SERVER)
     start.client.login.assert_called_once_with(  # type: ignore[attr-defined]  # MagicMock client
         open_browser=True, challenge=start.challenge
     )
@@ -2561,7 +2561,7 @@ def test_sync_login_prompt_offers_the_local_server_as_its_default(
 
     assert result.exit_code == 0, result.output
     assert "http://127.0.0.1:8000" in result.stderr
-    mock_plan.assert_called_once_with("http://127.0.0.1:8000", surface="cli")
+    mock_plan.assert_called_once_with("http://127.0.0.1:8000")
 
 
 @pytest.mark.unit

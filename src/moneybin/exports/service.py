@@ -8,7 +8,6 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
-from time import perf_counter
 from typing import TYPE_CHECKING, Final, Protocol, cast
 
 from pydantic import JsonValue
@@ -39,8 +38,6 @@ from moneybin.exports.snapshot import (
     prepared_table_checksum,
 )
 from moneybin.metrics.registry import (
-    EXPORT_DURATION_SECONDS,
-    EXPORT_RECEIPT_FAILURES_TOTAL,
     EXPORT_RUNS_TOTAL,
 )
 from moneybin.reports._framework.catalog import (
@@ -158,7 +155,6 @@ class ExportService:
             ),
             "redaction_mode": _bounded_label(command.redaction_mode, _REDACTION_MODES),
         }
-        started_at = perf_counter()
         try:
             from moneybin.config import get_settings
             from moneybin.database import get_database
@@ -248,10 +244,6 @@ class ExportService:
             EXPORT_RUNS_TOTAL.labels(**labels, outcome="success").inc()
             cls._record_receipt(receipt, actor=actor, lifetime=lifetime)
             return receipt
-        finally:
-            EXPORT_DURATION_SECONDS.labels(**labels).observe(
-                perf_counter() - started_at
-            )
 
     @classmethod
     def _record_receipt(
@@ -279,8 +271,7 @@ class ExportService:
         an error and discard the caller's only copy of the receipt — prompting
         a re-run that publishes a *second* artifact. The receipt is lost from
         the audit log either way; this keeps the loss to the thing that
-        actually failed, logs it, and counts it in
-        ``EXPORT_RECEIPT_FAILURES_TOTAL``.
+        actually failed, and logs it.
         """
         from moneybin.database import get_database
         from moneybin.errors import exception_origin
@@ -371,13 +362,6 @@ class ExportService:
                     },
                 )
         except Exception as exc:  # never fail a published export
-            # A swallowed failure still has to be countable: the run itself
-            # reports outcome="success" (correctly — the artifact is
-            # published), so without this the only signal is a log line.
-            EXPORT_RECEIPT_FAILURES_TOTAL.labels(
-                destination_kind=destination.kind,
-                reason=type(exc).__name__,
-            ).inc()
             # Type and origin, never the message or traceback: a lock or
             # attach failure carries the database path. Same boundary rule as mcp/decorator.py.
             logger.error(

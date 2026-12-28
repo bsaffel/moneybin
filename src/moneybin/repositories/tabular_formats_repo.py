@@ -26,8 +26,6 @@ from moneybin.tables import TABULAR_FORMATS
 class TabularFormatsRepo(BaseRepo):
     """Audited upsert/delete over ``app.tabular_formats``."""
 
-    repository = "tabular_formats"
-
     table_ref = TABULAR_FORMATS
     pk_columns = ("name",)
     columns = (

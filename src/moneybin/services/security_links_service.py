@@ -42,7 +42,6 @@ from moneybin.errors import UserError
 from moneybin.investments.cost_basis import compute_lot_id
 from moneybin.investments.identity import manual_identity_sql
 from moneybin.investments.identity_preflight import validate_selection_quantities
-from moneybin.metrics.registry import SECURITY_LINK_DECISION_OUTCOMES_TOTAL
 from moneybin.price_sources import FEED_KEY_REF_KINDS
 from moneybin.privacy.payloads.investments import (
     SecurityLinkCandidateRow,
@@ -501,14 +500,11 @@ class SecurityLinksService:
         if in_outer_txn:
             return
 
-        SECURITY_LINK_DECISION_OUTCOMES_TOTAL.labels(outcome="accepted").inc()
         logger.info(
             f"feed key bound: decision={decision_id} security={into} "
             f"ref_kind={decision['ref_kind']}"
         )
         restate_after_accept(self._db)
-
-        self._decisions.refresh_pending_gauge()
 
     def reject_merge(
         self,
@@ -543,17 +539,7 @@ class SecurityLinksService:
             )
         if in_outer_txn:
             return
-        SECURITY_LINK_DECISION_OUTCOMES_TOTAL.labels(outcome="rejected").inc()
         logger.info(f"security merge rejected: decision={decision_id}")
-
-        # Rejecting changed the pending count — refresh the gauge.
-        self._decisions.refresh_pending_gauge()
-
-    def record_committed_outer_outcomes(self, outcomes: tuple[str, ...]) -> None:
-        """Record metrics after an enclosing transaction commits."""
-        for outcome in outcomes:
-            SECURITY_LINK_DECISION_OUTCOMES_TOTAL.labels(outcome=outcome).inc()
-        self._decisions.refresh_pending_gauge()
 
     def accept_merge(
         self,
@@ -737,7 +723,6 @@ class SecurityLinksService:
         if in_outer_txn:
             return
 
-        SECURITY_LINK_DECISION_OUTCOMES_TOTAL.labels(outcome="accepted").inc()
         logger.info(
             f"security merge accepted: decision={decision_id} "
             f"provisional={provisional} survivor={survivor} "
@@ -746,10 +731,6 @@ class SecurityLinksService:
             f"price_marks_repointed={marks_repointed}"
         )
         restate_after_accept(self._db)
-
-        # Accepting changed the pending count (the named decision plus its
-        # auto-rejected siblings) — refresh the gauge.
-        self._decisions.refresh_pending_gauge()
 
     # ------------------------------------------------------------------
     # Internal helpers

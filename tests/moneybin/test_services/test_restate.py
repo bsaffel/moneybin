@@ -11,7 +11,6 @@ from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.matching.application import MatchApplicationEffects, MatchStatusChange
 from moneybin.matching.engine import MatchResult
-from moneybin.metrics.registry import MATERIALIZED_RESTATE_TOTAL
 from moneybin.services.restate import (
     CommittedChange,
     restate_after_match_effects,
@@ -198,21 +197,6 @@ def test_a_catalog_failure_keeps_the_committed_change(
         restate_after_write(db, [MATCH_DECISIONS], committed_change="undo")
 
     assert "undo was committed" in str(caught.value).lower()
-
-
-def test_outcomes_are_counted_per_input(
-    db: Database, restate_models: MagicMock
-) -> None:
-    before = MATERIALIZED_RESTATE_TOTAL.labels(
-        input="app.match_decisions", outcome="applied"
-    )._value.get()  # type: ignore[reportPrivateUsage]  # reading prometheus internals
-
-    restate_after_write(db, [MATCH_DECISIONS], committed_change="match decision")
-
-    after = MATERIALIZED_RESTATE_TOTAL.labels(
-        input="app.match_decisions", outcome="applied"
-    )._value.get()  # type: ignore[reportPrivateUsage]  # reading prometheus internals
-    assert after == before + 1
 
 
 @pytest.mark.parametrize(

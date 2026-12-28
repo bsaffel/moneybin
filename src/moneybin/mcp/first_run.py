@@ -142,9 +142,7 @@ async def _elicit_profile_name(ctx: Context) -> str | None:
         )
         # None covers both a declined answer and one that never arrived; the
         # caller returns the setup-required envelope either way.
-        result = await elicit_bounded(
-            ctx.elicit(message, response_type=str), site="first_run_profile"
-        )
+        result = await elicit_bounded(ctx.elicit(message, response_type=str))
         if not isinstance(result, AcceptedElicitation):
             return None
         if _is_usable(result.data):

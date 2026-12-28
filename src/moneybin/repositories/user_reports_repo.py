@@ -60,7 +60,6 @@ def mint_user_report_id() -> str:
 class UserReportsRepo(BaseRepo):
     """Audited storage for user-created reports."""
 
-    repository = "user_reports"
     table_ref = USER_REPORTS
     pk_columns = ("report_id",)
     columns = (

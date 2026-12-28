@@ -22,7 +22,6 @@ import duckdb
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
-from moneybin.metrics.registry import MERCHANT_LINK_OUTCOMES_TOTAL
 from moneybin.privacy.payloads.merchants import (
     MerchantLinkCandidateRow,
     MerchantLinkPendingGroup,
@@ -283,18 +282,11 @@ class MerchantLinksService:
         )
 
         result = MerchantResolver(self._db, actor=self._actor).harvest()
-        self._decisions.refresh_pending_gauge()
         logger.info(
             f"Merchant linking complete: {result.bound} linked automatically, "
             f"{result.conflicts} sent for review."
         )
         return result
-
-    def record_committed_outer_outcomes(self, outcomes: tuple[str, ...]) -> None:
-        """Record metrics after an enclosing transaction commits."""
-        for outcome in outcomes:
-            MERCHANT_LINK_OUTCOMES_TOTAL.labels(outcome=outcome).inc()
-        self._decisions.refresh_pending_gauge()
 
     def set(  # mirrors the existing set_status verb shape; "set" is the surface verb
         self,
@@ -349,7 +341,6 @@ class MerchantLinksService:
         - The provider entity id is already bound to a different merchant
           (MUTATION_CONSTRAINT_VIOLATION).
         """
-        outcome = "accepted" if target_merchant_id is not None else "rejected"
         with self._db.transaction(join=in_outer_txn):
             decision = self._fetch_decision(decision_id)
             if decision is None:
@@ -443,10 +434,3 @@ class MerchantLinksService:
                     exclude=decision_id,
                     decided_by=decided_by,
                 )
-
-        if in_outer_txn:
-            return
-
-        # Accept/reject changed the pending count — refresh the gauge.
-        MERCHANT_LINK_OUTCOMES_TOTAL.labels(outcome=outcome).inc()
-        self._decisions.refresh_pending_gauge()

@@ -24,9 +24,6 @@ from moneybin.repositories.account_settings_repo import AccountSettingsRepo
 from moneybin.services.audit_service import AuditEvent
 from moneybin.services.profile_settings_service import ProfileSettingsService
 from tests.moneybin.test_repositories.conftest import audit_rows_for as _audit_rows_for
-from tests.moneybin.test_repositories.conftest import metric_for
-
-_metric = metric_for("account_settings")
 
 
 @pytest.fixture(autouse=True)
@@ -82,7 +79,6 @@ def _set(repo: AccountSettingsRepo, **overrides: Any) -> Any:
 
 def test_set_inserts_row_and_audit(db: Database) -> None:
     repo = AccountSettingsRepo(db)
-    before_metric = _metric("account_settings.set")
 
     event = _set(repo)
     assert event.target_id == "acct_a"
@@ -102,8 +98,6 @@ def test_set_inserts_row_and_audit(db: Database) -> None:
     assert before is None
     assert json.loads(after)["official_name"] == "Checking"
     assert actor == "cli"
-
-    assert _metric("account_settings.set") - before_metric == 1.0
 
 
 def test_set_update_captures_full_prior_row(db: Database) -> None:

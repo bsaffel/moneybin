@@ -9,8 +9,7 @@ service-layer behavior independently.
 from __future__ import annotations
 
 import logging
-from typing import Any, cast
-from unittest.mock import MagicMock
+from typing import Any
 
 import pytest
 
@@ -2072,7 +2071,7 @@ class TestBatchCategorizationWrites:
         assert written == {"batch-cache-1", "batch-cache-2"}
         assert resolved == [("Dining", None)]
 
-    def test_batches_precedence_skip_diagnostics(
+    def test_a_skipped_batch_runs_a_fixed_number_of_queries(
         self, applier: MatchApplier, db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         for transaction_id in ("batch-skip-1", "batch-skip-2"):
@@ -2118,12 +2117,8 @@ class TestBatchCategorizationWrites:
         ])
 
         assert written == set()
-        # 6, not 4: the shared curation-id liveness resolver (issue #538) now
-        # runs two extra bulk queries ahead of the precedence-guarded writes —
-        # a catalog probe confirming the liveness oracle exists (issue #593) plus
-        # the liveness query itself — still O(1) for the whole batch, not one
-        # per row.
-        assert database_calls == 6
+        # Two of these resolve live ids; none runs once per row.
+        assert database_calls == 5
 
 
 def test_taxonomy_target_batch_rolls_back_late_failure(
@@ -2329,27 +2324,3 @@ def test_taxonomy_target_plan_rejects_ambiguous_merchant_natural_key(
 
     assert exc_info.value.code == error_codes.MUTATION_AMBIGUOUS
     assert exc_info.value.details == {"candidate_ids": sorted(merchant_ids)}
-
-
-@pytest.mark.unit
-def test_committed_review_merchants_log_once_for_the_batch(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """A batch of created merchants emits one record, not one per merchant.
-
-    A sync that creates nine merchants used to write nine near-identical
-    lines whose only payload was an opaque id. The count is the part a
-    reader can act on; the ids stay available at debug. Merchant names are
-    never logged (`.claude/rules/security.md`).
-    """
-    applier = MatchApplier(cast("Database", MagicMock()), audit=MagicMock())
-
-    with caplog.at_level(logging.INFO, logger="moneybin.services.categorization"):
-        applier.record_committed_review_merchants(
-            created_merchant_ids=("a1b2c3d4e5f6", "b2c3d4e5f6a1", "c3d4e5f6a1b2"),
-            touched_merchant_ids=(),
-        )
-
-    info_records = [r for r in caplog.records if r.levelno == logging.INFO]
-    assert len(info_records) == 1
-    assert "3" in info_records[0].getMessage()

@@ -21,7 +21,6 @@ from moneybin.mcp.tools.exports import (
     RedactionChoice,
     _select_redaction_mode,  # pyright: ignore[reportPrivateUsage]  # exercise the form before any export
 )
-from moneybin.metrics.registry import MCP_ELICITATIONS_TOTAL
 from tests.moneybin.test_mcp.test_confirmation import (
     BINDING,
     _RecordingBroker,  # pyright: ignore[reportPrivateUsage]  # same token issuance guard
@@ -87,11 +86,9 @@ async def test_form_route(
         "content": {"value": True},
     }
     broker = _RecordingBroker()
-    before = _count("requested" if supported else "unsupported")
     if supported:
         grant = await _confirm(broker)
         grant.verify(BINDING)
-        assert _count("requested") == before + 1
         assert not broker.issued
         method, params, _ = wire.send_raw_request.await_args.args
         assert method == "elicitation/create"
@@ -104,7 +101,6 @@ async def test_form_route(
         with pytest.raises(UserError) as required:
             await _confirm(broker)
         assert required.value.code == error_codes.MUTATION_CONFIRMATION_REQUIRED
-        assert _count("unsupported") == before + 1
         [token] = broker.issued
         (await _confirm(broker, token)).verify(BINDING)
         with pytest.raises(UserError) as replay:
@@ -163,11 +159,9 @@ async def test_no_request_context_is_distinct_from_unsupported(
 ) -> None:
     ctx = Context(FastMCP("synthetic"))
     monkeypatch.setattr(confirmation, "_active_context", lambda: ctx)
-    before = _count("no_session")
     with pytest.raises(UserError) as required:
         await _confirm(_RecordingBroker())
     assert required.value.code == error_codes.MUTATION_CONFIRMATION_REQUIRED
-    assert _count("no_session") == before + 1
 
 
 async def test_capable_route_refuses_live_token_without_consuming(
@@ -210,17 +204,10 @@ async def test_transport_failure_never_issues_or_reports_payload(
 ) -> None:
     wire.send_raw_request.side_effect = RuntimeError("synthetic-private-payload")
     broker = _RecordingBroker()
-    before = _count("error")
     with pytest.raises(UserError) as refused:
         await _confirm(broker)
     assert not broker.issued
     assert "synthetic-private-payload" not in str(refused.value)
-    assert _count("error") == before + 1
-
-
-def _count(outcome: str) -> float:
-    count = MCP_ELICITATIONS_TOTAL.labels(site="confirmation_grant", outcome=outcome)
-    return count._value.get()  # pyright: ignore[reportPrivateUsage]  # prometheus internals
 
 
 @pytest.mark.parametrize("mode", ["redacted", "unredacted"])

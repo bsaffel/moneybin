@@ -2,14 +2,12 @@
 
 import json
 import re
-import time
 from dataclasses import asdict
 from typing import get_args
 
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 
-from moneybin.metrics.registry import SETUP_PHASE_SECONDS, SETUP_SESSIONS_TOTAL
 from moneybin.services.assistant_setup.models import LaunchContext
 from moneybin.services.assistant_setup.session import SetupSession
 from moneybin.setup_http.errors import error
@@ -90,19 +88,8 @@ class Sessions:
         self.receipts: dict[
             str, tuple[tuple[str, str | None, CreateSession | None], Response]
         ] = {}
-        self.phase_start = 0.0
-
-    def _observe(self) -> None:
-        now = time.monotonic()
-        if self.session:
-            SETUP_PHASE_SECONDS.labels(phase=self.session.phase).observe(
-                now - self.phase_start
-            )
-        self.phase_start = now
 
     def _close(self, outcome: LaunchOutcome) -> None:
-        self._observe()
-        SETUP_SESSIONS_TOTAL.labels(outcome=outcome).inc()
         self.receipts.clear()
 
     async def handle(self, request: Request) -> Response:
@@ -165,11 +152,9 @@ class Sessions:
                 return error("session_exists")
             self.owner = launch
             launch.on_close = self._close
-            self._observe()
             self.session = SetupSession(
                 self.profile, self.context, selection.assistant, selection.mode
             )
-            SETUP_SESSIONS_TOTAL.labels(outcome="started").inc()
             return _status(self.session, created=True)
 
         session = self.session
@@ -193,9 +178,5 @@ class Sessions:
             return error("unavailable")
         if launch.outcome is not None:
             return error("expired")
-        if checked.phase != session.phase:
-            self._observe()
-            if checked.phase == "blocked":
-                SETUP_SESSIONS_TOTAL.labels(outcome="blocked").inc()
         self.session = checked
         return _status(checked)

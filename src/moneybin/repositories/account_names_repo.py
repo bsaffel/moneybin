@@ -21,14 +21,11 @@ from moneybin.extractors.account_identity import (
     handle_refusal,
     numbered_name,
 )
-from moneybin.metrics.observations import RECORD_NOW, MetricObservations
-from moneybin.metrics.registry import ACCOUNT_NAMES_WRITTEN_TOTAL
 from moneybin.repositories.base import BaseRepo, quote_ident
 from moneybin.tables import ACCOUNT_LINKS, ACCOUNT_NAMES, TableRef
 
 if TYPE_CHECKING:
-    from moneybin.database import Database
-    from moneybin.services.audit_service import AuditService
+    pass
 
 
 def check_account_name(name: str) -> str:
@@ -57,7 +54,6 @@ class NamedAccount(NamedTuple):
 class AccountNamesRepo(BaseRepo):
     """Audited CRUD over ``app.account_names``."""
 
-    repository: ClassVar[str] = "account_names"
     table_ref: ClassVar[TableRef] = ACCOUNT_NAMES
     pk_columns: ClassVar[tuple[str, ...]] = ("handle",)
     columns = (
@@ -70,23 +66,6 @@ class AccountNamesRepo(BaseRepo):
         "updated_at",
     )
     renamed_columns: ClassVar[Mapping[str, str]] = {"display_name": "account_name"}
-
-    def __init__(
-        self,
-        db: Database,
-        *,
-        audit: AuditService | None = None,
-        observations: MetricObservations = RECORD_NOW,
-    ) -> None:
-        """Bind to ``db``; ``observations`` receives its metrics."""
-        super().__init__(db, audit=audit)
-        self._observations = observations
-
-    def _count(self, origin: str) -> None:
-        self._observations.counter(
-            ACCOUNT_NAMES_WRITTEN_TOTAL,
-            labels={"origin": origin},
-        )
 
     def _insert_row(self, row: dict[str, Any]) -> None:
         """Put back a name an undo removed, unless another account took it since."""
@@ -222,7 +201,6 @@ class AccountNamesRepo(BaseRepo):
             else:
                 name = self._free_name(first.name, account_id)
             self._make_current(account_id, name, actor=actor)
-        self._count(first.origin)
         return name, first.ask or (first.origin != "confirmed" and name != first.name)
 
     def rename(
@@ -240,9 +218,7 @@ class AccountNamesRepo(BaseRepo):
         """
         with self._transaction(in_outer_txn=in_outer_txn):
             name = self.validate(name, account_id=account_id)
-            changed = self._make_current(account_id, name, actor=actor)
-        if changed:
-            self._count("renamed")
+            self._make_current(account_id, name, actor=actor)
         return name
 
     def merge(

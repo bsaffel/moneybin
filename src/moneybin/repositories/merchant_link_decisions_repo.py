@@ -14,9 +14,6 @@ from __future__ import annotations
 
 from typing import Any, ClassVar
 
-from prometheus_client import Gauge
-
-from moneybin.metrics.registry import MERCHANT_LINK_REVIEW_PENDING
 from moneybin.repositories.base import LinkDecisionsRepoBase
 from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import MERCHANT_LINK_DECISIONS, TableRef
@@ -42,7 +39,6 @@ _MERCHANT_LINK_DECISIONS_COLUMNS = (
 class MerchantLinkDecisionsRepo(LinkDecisionsRepoBase):
     """Audited CRUD over ``app.merchant_link_decisions``."""
 
-    repository: ClassVar[str] = "merchant_link_decisions"
     table_ref: ClassVar[TableRef] = MERCHANT_LINK_DECISIONS
     pk_columns: ClassVar[tuple[str, ...]] = ("decision_id",)
     watermark_columns: ClassVar[tuple[str, ...]] = ("decided_at", "reversed_at")
@@ -51,7 +47,6 @@ class MerchantLinkDecisionsRepo(LinkDecisionsRepoBase):
     action_prefix: ClassVar[str] = "merchant_link_decision"
     pending_order_by: ClassVar[tuple[str, ...]] = ("decided_at", "decision_id")
     review_unit: ClassVar[tuple[str, ...]] = ("source_type", "ref_value")
-    pending_gauge: ClassVar[Gauge] = MERCHANT_LINK_REVIEW_PENDING
 
     def insert(
         self,

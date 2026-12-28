@@ -19,10 +19,6 @@ from moneybin.repositories.transaction_categories_repo import (
     TransactionCategoriesRepo,
 )
 from tests.moneybin.test_repositories.conftest import audit_rows_for as _audit_rows_for
-from tests.moneybin.test_repositories.conftest import metric_for
-
-_metric = metric_for("transaction_categories")
-
 
 # ---------------------------------------------------------------------------
 # set — user upsert (partial column set)
@@ -31,7 +27,6 @@ _metric = metric_for("transaction_categories")
 
 def test_set_upserts_and_audits(db: Database) -> None:
     repo = TransactionCategoriesRepo(db)
-    before_metric = _metric("category.set")
 
     event = repo.set(
         "txn1",
@@ -58,7 +53,6 @@ def test_set_upserts_and_audits(db: Database) -> None:
     assert after["category"] == "Dining"
     assert after["categorized_by"] == "user"
     assert audit[0][6] == "cli"
-    assert _metric("category.set") - before_metric == 1.0
 
 
 def test_set_overwrite_captures_full_before_row(db: Database) -> None:

@@ -20,7 +20,6 @@ from decimal import Decimal
 from typing import Any, Literal
 
 from moneybin.limits import to_amount_grain
-from moneybin.metrics.registry import RULE_CONFLICTS_PENDING
 from moneybin.repositories.base import BaseRepo
 from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import RULE_CONFLICTS
@@ -33,8 +32,6 @@ ConflictResolution = Literal["replace", "reprioritize", "cancel"]
 
 class RuleConflictsRepo(BaseRepo):
     """Audited CRUD over ``app.rule_conflicts``."""
-
-    repository = "rule_conflicts"
 
     table_ref = RULE_CONFLICTS
     pk_columns = ("conflict_id",)
@@ -245,11 +242,3 @@ class RuleConflictsRepo(BaseRepo):
                     )
                 )
             return events
-
-    def refresh_pending_gauge(self) -> None:
-        """Re-read the pending-conflict count after an undo reverses a row."""
-        row = self._db.execute(
-            f"SELECT COUNT(*) FROM {RULE_CONFLICTS.full_name} "  # noqa: S608  # TableRef constant
-            "WHERE status = 'pending'"
-        ).fetchone()
-        RULE_CONFLICTS_PENDING.set(int(row[0]) if row else 0)

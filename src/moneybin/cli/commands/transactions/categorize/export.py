@@ -49,7 +49,6 @@ def categorize_export_uncategorized(
     are stripped at the commit boundary).
     """
     from moneybin.config import get_settings
-    from moneybin.metrics.registry import CATEGORIZE_ASSIST_CALLS_TOTAL
     from moneybin.privacy.sensitivity import audit_log
     from moneybin.services.account_service import AccountService
     from moneybin.services.categorization import CategorizationService
@@ -68,8 +67,6 @@ def categorize_export_uncategorized(
                 limit=effective_limit,
                 account_filter=account_ids,
             )
-
-    CATEGORIZE_ASSIST_CALLS_TOTAL.labels(surface="cli").inc()
 
     audit_log(
         tool="categorize_export_uncategorized_cli",

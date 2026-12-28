@@ -105,16 +105,12 @@ from moneybin.extractors.tabular.formats import (
 from moneybin.metrics.observations import (
     RECORD_NOW,
     MetricObservations,
-    ObservationDisposition,
 )
 from moneybin.metrics.registry import (
     ACCOUNT_LINK_OUTCOMES_TOTAL,
     IMPORT_DURATION_SECONDS,
     IMPORT_ERRORS_TOTAL,
     IMPORT_RECORDS_TOTAL,
-    TABULAR_DETECTION_CONFIDENCE,
-    TABULAR_FORMAT_MATCHES,
-    TABULAR_IMPORT_BATCHES,
 )
 from moneybin.orchestration.refresh import refresh as _refresh
 from moneybin.orchestration.refresh import step_outcome as _step_outcome
@@ -995,24 +991,10 @@ def needs_help_choices(
     )
 
 
-def count_needs_help(path: str, diagnosis: ImportDiagnosis | None) -> None:
-    """Count one file's final result; a result without a diagnosis is not counted.
-
-    Call it once per file, where its result is settled: a surface can build more
-    than one ``PerFileResult`` on the way there.
-    """
-    from moneybin.metrics.registry import IMPORT_NEEDS_HELP_TOTAL
-
-    if diagnosis is not None:
-        IMPORT_NEEDS_HELP_TOTAL.labels(
-            file_type=_file_type_label(Path(path)), reason=diagnosis.reason
-        ).inc()
-
-
 def _pdf_statement_balances(
     decision: "RouteDecision",
-) -> tuple[list[tuple[str, date, Decimal]], Counter[str]]:
-    """The statement's balances as ``(kind, date, amount)``, and what was skipped.
+) -> list[tuple[str, date, Decimal]]:
+    """The statement's dated balances as ``(kind, date, amount)``.
 
     Amounts owed are negative: the statement's sign convention, which its rows
     already reconciled under, decides the direction.
@@ -1030,16 +1012,11 @@ def _pdf_statement_balances(
         ),
         ("closing", metadata.period_end, metadata.closing_balance),
     )
-    balances: list[tuple[str, date, Decimal]] = []
-    skipped: Counter[str] = Counter()
-    for kind, balance_date, amount in printed:
-        if amount is None:
-            skipped["unreadable_sign"] += 1
-        elif balance_date is None:
-            skipped["no_period_date"] += 1
-        else:
-            balances.append((kind, balance_date, factor * amount))
-    return balances, skipped
+    return [
+        (kind, balance_date, factor * amount)
+        for kind, balance_date, amount in printed
+        if amount is not None and balance_date is not None
+    ]
 
 
 def _pdf_account_identifiers(
@@ -1153,6 +1130,16 @@ class PDFNoTablesError(UserError):
                 "institution and import that instead."
             ),
         )
+
+
+def _count_pdf_error(
+    observations: MetricObservations, error_type: Literal["read", "load"]
+) -> None:
+    observations.counter(
+        IMPORT_ERRORS_TOTAL,
+        labels={"source_type": "pdf", "error_type": error_type},
+        disposition="rollback",
+    )
 
 
 def _no_text_layer_error() -> UserError:
@@ -1954,11 +1941,7 @@ def _validate_date_format_override(
 
     An unreadable strptime string is not a slow failure: the transform drops
     every row it cannot parse and the import reports success with
-    rows_loaded=0. Called from two points because it must run *before* any
-    success metric on whichever branch reaches it — the first-contact branch
-    records an accepted/overridden confirmation before the branches converge,
-    and on the CLI path `observations` is live, so that counter applies
-    immediately and no rollback undoes it.
+    rows_loaded=0.
 
     Reads the WHOLE column, not collect_samples' 20-row head: a sample answers
     "what does this look like", this answers "does this format read the
@@ -2064,7 +2047,6 @@ def _gate_header_position_ambiguous(
     *,
     tier: str,
     confirm: bool,
-    observations: MetricObservations,
 ) -> None:
     """Ask whether the row above the detected header is a transaction.
 
@@ -2079,13 +2061,7 @@ def _gate_header_position_ambiguous(
     if confirm:
         _warn_header_confirmed()
         return
-    from moneybin.metrics.registry import IMPORT_CONFIRMATIONS_TOTAL
 
-    observations.counter(
-        IMPORT_CONFIRMATIONS_TOTAL,
-        labels={"channel": "tabular", "tier": tier, "outcome": "declined"},
-        disposition="rollback",
-    )
     raise ImportConfirmationRequiredError(question)
 
 
@@ -3704,7 +3680,6 @@ class ImportService:
                 None,
                 channel="ofx",
                 incoming_transactions=incoming_ofx_transactions(parsed),
-                observations=MetricObservations(),
             )
         except ImportConfirmationRequiredError:
             return "needs_decision"
@@ -3748,7 +3723,6 @@ class ImportService:
             ofx_source_accounts,
             parse_ofx_content,
         )
-        from moneybin.metrics.registry import OFX_IMPORT_BATCHES
 
         _validate_account_metadata(request.account_metadata)
         # Canonicalize the path so relative + absolute + symlink-resolved
@@ -3904,7 +3878,6 @@ class ImportService:
                 rows_imported=partial_transactions,
                 outcome="needs_help",
             )
-            OFX_IMPORT_BATCHES.labels(status="failed").inc()
             IMPORT_ERRORS_TOTAL.labels(
                 source_type="ofx",
                 error_type="load" if write_failed else "extract",
@@ -3954,7 +3927,6 @@ class ImportService:
                 rows_imported=rows_loaded["transactions"],
                 outcome="needs_help",
             )
-            OFX_IMPORT_BATCHES.labels(status="failed").inc()
             IMPORT_ERRORS_TOTAL.labels(source_type="ofx", error_type="resolve").inc()
             raise
 
@@ -3986,7 +3958,6 @@ class ImportService:
         result.outcome = outcome
         result.row_kind = "transactions"
         result.row_count = transactions_imported
-        OFX_IMPORT_BATCHES.labels(status=finalize_status).inc()
         IMPORT_RECORDS_TOTAL.labels(source_type="ofx").inc(transactions_imported)
         IMPORT_DURATION_SECONDS.labels(source_type="ofx").observe(
             time.monotonic() - _t0
@@ -4114,7 +4085,6 @@ class ImportService:
         fallback_keys: Collection[str] = (),
         incoming_transactions: Mapping[str, Sequence[IncomingTransaction]]
         | None = None,
-        observations: MetricObservations = RECORD_NOW,
     ) -> list[SourceAccount]:
         """Fold in the caller's answers, then stop on any identity still open.
 
@@ -4158,12 +4128,6 @@ class ImportService:
         empty pick-list would force the user to type a raw account id. Every
         other source leaves it off, because a named account that matches nothing
         should mint, not be offered an unrelated list.
-
-        Metrics are emitted here rather than left to ``resolve()``. The gate
-        answers every weak candidate before resolution runs, so no import
-        reaches ``resolve()``'s candidate pass any more — the confidence
-        histogram it used to feed would read zero for the interactive path.
-        ``disposition="rollback"`` because raising is this call's success case.
 
         ``incoming_transactions`` is keyed by ``source_account_key``, not one
         flat sequence, so a multi-account file (a tabular export with several
@@ -4231,38 +4195,6 @@ class ImportService:
         if not proposals:
             return source_accounts
         from moneybin.extractors.confidence import Confidence
-        from moneybin.metrics.registry import (
-            ACCOUNT_LINK_OVERLAP_RATIO,
-            IMPORT_CONFIRMATIONS_TOTAL,
-        )
-
-        # Observe the measured overlap, not the resolver's per-signal constant:
-        # the constant is the same for every candidate on a rung, so a histogram
-        # of it reported which rungs fired and never whether a proposal was any
-        # good. A candidate with no comparable period is skipped rather than
-        # recorded as 0.0 — no shared period is absence of evidence, and folding
-        # it in as a zero would read as evidence against every such pair.
-        for surfaced in proposals:
-            for candidate in surfaced["candidates"]:
-                comparable = candidate.get("overlap_comparable")
-                matched = candidate.get("overlap_matched")
-                if type(comparable) is not int or type(matched) is not int:
-                    continue
-                if comparable == 0:
-                    continue
-                observations.observe(
-                    ACCOUNT_LINK_OVERLAP_RATIO,
-                    matched / comparable,
-                    labels={},
-                    disposition="rollback",
-                )
-        observations.counter(
-            IMPORT_CONFIRMATIONS_TOTAL,
-            # tier mirrors the Confidence below: the layout is settled, only the
-            # account identity is open.
-            labels={"channel": channel, "tier": "high", "outcome": "proposed"},
-            disposition="rollback",
-        )
 
         raise ImportConfirmationRequiredError(
             ConfirmationRequired(
@@ -4415,10 +4347,8 @@ class ImportService:
         date_format: str | None = None,
         sign_convention: str | None = None,
         balance_validated: bool | None = None,
-        observations: MetricObservations = RECORD_NOW,
-        metric_disposition: ObservationDisposition = "commit",
     ) -> ImportOutcome:
-        """Finalize a tabular import batch and record the TABULAR_IMPORT_BATCHES metric.
+        """Finalize a tabular import batch.
 
         Returns the outcome written to the log row (needs_help when nothing landed).
 
@@ -4437,11 +4367,6 @@ class ImportService:
             status = "complete"
         else:
             status = "partial"
-        observations.counter(
-            TABULAR_IMPORT_BATCHES,
-            labels={"status": status},
-            disposition=metric_disposition,
-        )
         outcome: ImportOutcome = "imported" if rows_imported > 0 else "needs_help"
         self._import_log.finalize_import(
             import_id,
@@ -4516,17 +4441,15 @@ class ImportService:
         account_id, account_name = self._select_account(
             source.request.account, source.request.new_account
         )
-        unsaved = MetricObservations()
         prepared = self._plan_tabular(
             source,
             read,
             proposal,
-            self._tabular_resolver(unsaved),
+            AccountResolver(self._db, actor="system"),
             account_id=account_id,
             account_name=account_name,
             name_given=account_name is not None,
             actor_kind=actor_kind,
-            observations=unsaved,
         )
         if prepared.load is None:
             return prepared
@@ -4544,13 +4467,6 @@ class ImportService:
             source_file=plan.source.file_path,
             source_type=plan.accounts.source_type,
             source_origin=plan.accounts.source_origin,
-        )
-
-    def _tabular_resolver(self, observations: MetricObservations) -> AccountResolver:
-        return AccountResolver(
-            self._db,
-            actor="system",
-            observations=observations,
         )
 
     def _import_tabular(
@@ -4631,7 +4547,7 @@ class ImportService:
                 raise
             raise error from exc
 
-        resolver = self._tabular_resolver(observations)
+        resolver = AccountResolver(self._db, actor="system")
         prepared = self._plan_tabular(
             source,
             read,
@@ -4641,7 +4557,6 @@ class ImportService:
             account_name=account_name,
             name_given=name_given,
             actor_kind=actor_kind,
-            observations=observations,
         )
         if prepared.confirmation is not None:
             raise ImportConfirmationRequiredError(
@@ -4695,7 +4610,6 @@ class ImportService:
         account_name: str | None,
         name_given: bool,
         actor_kind: ActorKind,
-        observations: MetricObservations,
     ) -> PreparedTabularImport:
         """Settle columns, signs and accounts, or stop at the first open question."""
         from moneybin.extractors.tabular.transforms import (
@@ -4709,7 +4623,6 @@ class ImportService:
                 read,
                 proposal,
                 actor_kind=actor_kind,
-                observations=observations,
             )
             mapping = layout.mapping
             self._gate_tabular_sign_convention(
@@ -4719,7 +4632,6 @@ class ImportService:
                 is_first_contact=layout.matched_format is None,
                 evidence=layout.sign_evidence_header
                 or mapping.field_mapping.get("amount", ""),
-                observations=observations,
             )
             accounts = self._tabular_accounts(
                 source,
@@ -4754,7 +4666,6 @@ class ImportService:
                     number_format=mapping.number_format,
                     account_ids=accounts.row_keys,
                 ),
-                observations=observations,
             )
         except ImportConfirmationRequiredError as exc:
             return PreparedTabularImport(
@@ -4779,7 +4690,6 @@ class ImportService:
         proposal: TabularProposal,
         *,
         actor_kind: ActorKind,
-        observations: MetricObservations,
     ) -> TabularLayout:
         """Settle the proposed layout, or stop at the question it leaves open."""
         from moneybin.extractors.tabular.sign_convention import (
@@ -4790,9 +4700,7 @@ class ImportService:
         plan = proposal.plan
         matched_format = proposal.matched_format
         if source.reviewed_plan is not None:
-            self._gate_replayed_plan(
-                source.reviewed_plan, proposal, observations=observations
-            )
+            self._gate_replayed_plan(source.reviewed_plan, proposal)
             # Its preview showed the row, and replaying the plan confirmed it.
             if source.reviewed_plan.header_position_ambiguous:
                 _warn_header_confirmed()
@@ -4808,7 +4716,6 @@ class ImportService:
                 proposal,
                 proposal.detected,
                 actor_kind=actor_kind,
-                observations=observations,
             )
         elif source.reviewed_plan is None:
             _gate_header_position_ambiguous(
@@ -4816,33 +4723,12 @@ class ImportService:
                 proposal,
                 tier=plan.confidence,
                 confirm=request.confirm,
-                observations=observations,
             )
         if plan.date_format is None:
             raise RuntimeError("a settled layout has no date format")
         # The tier detection gave, which a caller's corrections do not raise.
         confidence = (
             proposal.detected.confidence if proposal.detected else plan.confidence
-        )
-
-        # Record format match and detection confidence metrics
-        if matched_format:
-            from moneybin.metrics.registry import IMPORT_KNOWN_FORMAT_REUSE_TOTAL
-
-            observations.counter(
-                IMPORT_KNOWN_FORMAT_REUSE_TOTAL,
-                labels={"channel": "tabular"},
-            )
-            observations.counter(
-                TABULAR_FORMAT_MATCHES,
-                labels={
-                    "format_name": matched_format.name,
-                    "format_source": proposal.format_source,
-                },
-            )
-        observations.counter(
-            TABULAR_DETECTION_CONFIDENCE,
-            labels={"confidence": confidence},
         )
 
         # typing.cast has no runtime effect, so an invalid value would otherwise
@@ -4905,24 +4791,12 @@ class ImportService:
         self,
         reviewed_plan: ReviewedTabularPlan,
         proposal: TabularProposal,
-        *,
-        observations: MetricObservations,
     ) -> None:
         """Refuse a reviewed plan that no confirmation can make loadable."""
         question = unloadable_plan_question(reviewed_plan, proposal)
         if question is None:
             return
-        from moneybin.metrics.registry import IMPORT_CONFIRMATIONS_TOTAL
 
-        observations.counter(
-            IMPORT_CONFIRMATIONS_TOTAL,
-            labels={
-                "channel": "tabular",
-                "tier": question.confidence.tier,
-                "outcome": "declined",
-            },
-            disposition="rollback",
-        )
         raise ImportConfirmationRequiredError(question)
 
     def _gate_detected_plan(
@@ -4933,17 +4807,10 @@ class ImportService:
         detected: "MappingResult",
         *,
         actor_kind: ActorKind,
-        observations: MetricObservations,
     ) -> None:
         """Ask about a detected layout until the caller or its confidence settles it."""
         from moneybin.config import get_settings
         from moneybin.extractors.tabular.field_aliases import FIELD_ALIASES
-        from moneybin.metrics.registry import (
-            IMPORT_CONFIRMATIONS_TOTAL,
-            IMPORT_DETECTION_SCORE,
-            IMPORT_OVERRIDE_TOTAL,
-            IMPORT_SELF_ACCEPT_TOTAL,
-        )
         from moneybin.services.import_confirmation import (
             Accept,
             ConfirmationRequired,
@@ -4970,30 +4837,9 @@ class ImportService:
         elif request.confirm:
             signal = Accept()
 
-        def count(outcome: str, disposition: ObservationDisposition = "commit") -> None:
-            observations.counter(
-                IMPORT_CONFIRMATIONS_TOTAL,
-                labels={
-                    "channel": "tabular",
-                    "tier": confidence.tier,
-                    "outcome": outcome,
-                },
-                disposition=disposition,
-            )
-
-        # Every detection belongs here, the refused ones too: the confidence
-        # bands are tuned from this distribution, so dropping either end biases it.
-        observations.observe(
-            IMPORT_DETECTION_SCORE,
-            confidence.score,
-            labels={},
-            disposition="either",
-        )
-
         if plan.date_format is None:
             # Unloadable at any tier, and ahead of resolve_or_confirm because an
             # Override settles there even at low.
-            count("declined", "rollback")
             outcome = ConfirmationRequired(
                 channel="tabular",
                 confidence=confidence,
@@ -5016,8 +4862,6 @@ class ImportService:
                 self_accept_enabled=settings.import_.self_accept_high,
                 actor_kind=actor_kind,
             )
-            if isinstance(outcome, ConfirmationRequired):
-                count("declined")
 
         if isinstance(outcome, ConfirmationRequired):
             if outcome.reason != "unknown_layout":
@@ -5048,24 +4892,12 @@ class ImportService:
                 )
             )
 
-        # Any gate that can still refuse belongs above the counters below, or one
-        # refused import counts as both resolved and declined.
         _gate_header_position_ambiguous(
             read,
             proposal,
             tier=confidence.tier,
             confirm=request.confirm,
-            observations=observations,
         )
-        if outcome.self_accepted:
-            observations.counter(
-                IMPORT_SELF_ACCEPT_TOTAL, labels={"channel": "tabular"}
-            )
-        if isinstance(signal, Override):
-            observations.counter(IMPORT_OVERRIDE_TOTAL, labels={"channel": "tabular"})
-            count("overridden")
-        else:
-            count("accepted")
 
     def _tabular_accounts(
         self,
@@ -5460,8 +5292,6 @@ class ImportService:
                 rows_total=len(df),
                 rows_imported=0,
                 rows_rejected=len(df),
-                observations=observations,
-                metric_disposition="rollback",
             )
             observations.counter(
                 IMPORT_ERRORS_TOTAL,
@@ -5524,8 +5354,6 @@ class ImportService:
                     import_id,
                     rows_total=len(df),
                     rows_imported=0,
-                    observations=observations,
-                    metric_disposition="rollback",
                 )
             observations.counter(
                 IMPORT_ERRORS_TOTAL,
@@ -5550,7 +5378,6 @@ class ImportService:
             date_format=resolved.date_format,
             sign_convention=resolved.sign_convention,
             balance_validated=transform_result.balance_validated,
-            observations=observations,
         )
 
         # A caller that owns the transaction counts the rows once it commits.
@@ -5663,17 +5490,15 @@ class ImportService:
         *,
         file_sha256: str,
         disclosure_consent: DisclosureConsent | None,
-        observations: MetricObservations = RECORD_NOW,
     ) -> NoReturn:
         """Stop on a bridge-eligible PDF. Always raises.
 
         Without ``disclosure_consent`` the proposal is a content-free
         ``AIAssistanceRequired``: no bridge request is built, nothing is audited
-        or counted (pdf-disclosure-consent.md section 1). With it, Critical
+        (pdf-disclosure-consent.md section 1). With it, Critical
         fields are redacted, the bridge request is built (the release point),
-        the ``smart_import_parse`` row records the consent reference, and
-        ``PDF_BRIDGE_EGRESS_TOTAL{outcome="released"}`` is bumped. Shared by
-        ``pdf_preview`` and ``_import_pdf`` so both stop identically.
+        and the ``smart_import_parse`` row records the consent reference. Shared
+        by ``pdf_preview`` and ``_import_pdf`` so both stop identically.
         """
         from moneybin.config import get_settings
         from moneybin.extractors.confidence import Confidence, tier_for
@@ -5726,7 +5551,6 @@ class ImportService:
             request_kind=request_kind,
             file_sha256=file_sha256,
             consent=disclosure_consent,
-            observations=observations,
         )
         raise ImportConfirmationRequiredError(
             ConfirmationRequired(
@@ -5750,14 +5574,12 @@ class ImportService:
         request_kind: Literal["propose_recipe", "replay_failed_re_derive"],
         file_sha256: str,
         consent: DisclosureConsent,
-        observations: MetricObservations,
     ) -> BridgePayload:
-        """Redact, build, audit and count one consented bridge release."""
+        """Redact, build and audit one consented bridge release."""
         import functools
 
         from moneybin.extractors.pdf import bridge
         from moneybin.extractors.pdf.redaction import redact_critical
-        from moneybin.metrics.registry import PDF_BRIDGE_EGRESS_TOTAL
         from moneybin.privacy.disclosure import (
             REDACTION_POLICY_VERSION,
             terms_version_for,
@@ -5815,11 +5637,6 @@ class ImportService:
                 "redaction_policy_version": REDACTION_POLICY_VERSION,
             },
         )
-        observations.counter(
-            PDF_BRIDGE_EGRESS_TOTAL,
-            labels={"outcome": "released"},
-            disposition="rollback",
-        )
         return BridgePayload(payload=dataclasses.asdict(bridge_request))
 
     def record_disclosure_decision(
@@ -5841,7 +5658,6 @@ class ImportService:
         ``binding_id`` joins a one-time decision to its ``smart_import_parse`` row;
         ``released`` says whether any content actually left after an approval.
         """
-        from moneybin.metrics.registry import PDF_DISCLOSURE_CONSENT_TOTAL
         from moneybin.privacy.disclosure import (
             REDACTION_POLICY_VERSION,
             terms_version_for,
@@ -5871,9 +5687,6 @@ class ImportService:
             },
             actor="system",
         )
-        PDF_DISCLOSURE_CONSENT_TOTAL.labels(
-            outcome=outcome, approved_via=approved_via
-        ).inc()
 
     def pdf_preview(
         self,
@@ -5897,9 +5710,8 @@ class ImportService:
           ``BRIDGE_ELIGIBLE_REASONS`` reason) raises
           ``ImportConfirmationRequiredError``. Without ``disclosure_consent``
           it carries a content-free ``AIAssistanceRequired`` and writes
-          nothing. With it, the redacted ``BridgePayload`` is released, the
-          ``smart_import_parse`` audit row is written and
-          ``PDF_BRIDGE_EGRESS_TOTAL{outcome="released"}`` is bumped.
+          nothing. With it, the redacted ``BridgePayload`` is released and the
+          ``smart_import_parse`` audit row is written.
         - Scanned / image-only PDF: raises the ``import_pdf_no_text_layer``
           ``UserError``, as ``_import_pdf`` does. Nothing leaves.
         - Any other statement it could not read: raises
@@ -5912,8 +5724,8 @@ class ImportService:
           preview and import agree on what the statement will do to the ledger.
           ``confirm=True`` (or an explicit ``sign=``) previews past it.
 
-        This is a read-mostly path: the only side effects are the audit row
-        and metric bump of a consented release. No ``raw.*`` rows land.
+        This is a read-mostly path: the only side effect is the audit row
+        of a consented release. No ``raw.*`` rows land.
 
         Args:
             file_path: Path to the PDF to preview.
@@ -6022,7 +5834,6 @@ class ImportService:
                         decision
                     )
                 },
-                observations=MetricObservations(),
             )
         except ImportConfirmationRequiredError:
             return True
@@ -6053,7 +5864,7 @@ class ImportService:
           re-executed rows. Any non-``transactions`` outcome (reconciliation
           failure, low confidence, missing balances, …) is an invalid proposal:
           nothing loads, ``outcome="invalid"``, ``reject_reason`` carries the
-          routing reason, and the egress metric records ``invalid``.
+          routing reason.
         - **Persist the recipe, load the re-executed rows.** On pass, save the
           recipe to ``app.pdf_formats`` (first contact → ``save_new``; audited,
           Invariant 10) unless ``save_format=False`` or the layout is not
@@ -6081,49 +5892,24 @@ class ImportService:
         """
         _validate_account_metadata(request.account_metadata)
         account_id, _ = self._select_account(request.account, None)
-        from moneybin.extractors.pdf.bridge import (
-            BridgeResponseError,
-            parse_bridge_response,
-        )
+        from moneybin.extractors.pdf.bridge import parse_bridge_response
         from moneybin.extractors.pdf.extractor import PDFExtractor
         from moneybin.extractors.pdf.routing import route_forced_recipe
-        from moneybin.metrics.registry import (
-            PDF_BRIDGE_EGRESS_TOTAL,
-            PDF_IMPORT_TOTAL,
-        )
 
         # 1. Validate the agent's response. Raises BridgeResponseError on a bad
         #    shape or a recipe that fails the security bounds (Req 9b) — the
-        #    caller (CLI / MCP) maps it to a user-facing error. A parse failure
-        #    is an "invalid" egress per the metric's documented semantics, so
-        #    bump it here (it raises before the reconciliation gate's own bump).
-        try:
-            response = parse_bridge_response(bridge_response)
-        except BridgeResponseError:
-            observations.counter(
-                PDF_BRIDGE_EGRESS_TOTAL,
-                labels={"outcome": "invalid"},
-                disposition="rollback",
-            )
-            raise
+        #    caller (CLI / MCP) maps it to a user-facing error.
+        response = parse_bridge_response(bridge_response)
         expected_row_count = len(response.rows)
 
         # 2. Re-extract + re-execute the recipe ourselves. The agent's rows are
         #    the expectation; these re-executed rows are what we reconcile and
         #    load — so the persisted recipe is proven to reproduce them.
         canonical = file_path.resolve()
-        try:
-            immutable_source_bytes = (
-                source_bytes if source_bytes is not None else canonical.read_bytes()
-            )
-            file_sha256 = source_sha256(canonical, immutable_source_bytes)
-        except Exception:
-            observations.counter(
-                PDF_IMPORT_TOTAL,
-                labels={"outcome": "failed", "rung": "bridge"},
-                disposition="rollback",
-            )
-            raise
+        immutable_source_bytes = (
+            source_bytes if source_bytes is not None else canonical.read_bytes()
+        )
+        file_sha256 = source_sha256(canonical, immutable_source_bytes)
         if repeat := self._already_imported(
             canonical, "pdf", digest=file_sha256, force=request.force
         ):
@@ -6141,23 +5927,15 @@ class ImportService:
             doc = PDFExtractor().extract(canonical, source_bytes=immutable_source_bytes)
             decision = route_forced_recipe(doc, response.recipe)
         except Exception:
-            # Mirror _import_pdf: a failed extraction/route is a failed PDF
-            # import. Bump the metric (rung="bridge") before propagating so the
-            # bridge path doesn't silently diverge from the deterministic one.
-            observations.counter(
-                PDF_IMPORT_TOTAL,
-                labels={"outcome": "failed", "rung": "bridge"},
-                disposition="rollback",
-            )
-            self._log_unreadable_file(
-                canonical, source_type="pdf", file_sha256=file_sha256
+            self._log_unreadable_pdf(
+                canonical, file_sha256=file_sha256, observations=observations
             )
             raise
         if not doc.text_lines and not doc.tables:  # no recipe can read a scan
-            self._log_unreadable_file(
+            self._log_unreadable_pdf(
                 canonical,
-                source_type="pdf",
                 file_sha256=file_sha256,
+                observations=observations,
                 outcome="unsupported",
             )
         actual_row_count = len(decision.rows)
@@ -6166,11 +5944,6 @@ class ImportService:
         # 3. Reconciliation gate decides (Req 9). Anything other than a clean
         #    transactions route is an invalid proposal — nothing loads.
         if decision.outcome != "transactions":
-            observations.counter(
-                PDF_BRIDGE_EGRESS_TOTAL,
-                labels={"outcome": "invalid"},
-                disposition="rollback",
-            )
             logger.info(
                 f"PDF bridge apply rejected: reason={decision.reason_detail} "
                 f"expected_rows={expected_row_count} "
@@ -6196,7 +5969,6 @@ class ImportService:
             doc=doc,
             sign=None,
             confirm=request.confirm,
-            observations=observations,
         )
         if (
             request.confirm
@@ -6247,7 +6019,6 @@ class ImportService:
             incoming_transactions={
                 identity.source.source_account_key: incoming_pdf_transactions(decision)
             },
-            observations=observations,
         )
         gated = self._with_given_names(pdf_resolver, gated, metadata)
 
@@ -6281,10 +6052,6 @@ class ImportService:
             observations=observations,
         )
 
-        observations.counter(
-            PDF_BRIDGE_EGRESS_TOTAL,
-            labels={"outcome": "applied"},
-        )
         if rows_diverged:
             logger.warning(
                 f"PDF bridge apply divergence: agent returned "
@@ -6322,7 +6089,6 @@ class ImportService:
         doc: "PdfDocument",
         sign: str | None,
         confirm: bool,
-        observations: MetricObservations = RECORD_NOW,
     ) -> "RouteDecision":
         """Ratify, override, or gate an auto-derived sign inversion.
 
@@ -6343,15 +6109,10 @@ class ImportService:
         The gate deliberately does NOT route through ``resolve_or_confirm``: that
         seam lets an agent self-accept at ``high``, and a silently agent-accepted
         ledger inversion is the exact outcome this gate exists to prevent.
-
-        Bumps ``PDF_SIGN_GATE_TOTAL`` at each of its three exits: ``overridden``
-        (explicit ``sign=`` accepted), ``confirmed`` (``confirm=True`` ratified
-        an auto-derived inversion), ``proposed`` (raised for confirmation).
         """
         from typing import get_args
 
         from moneybin.extractors.pdf.routing import amount_shape_matches_sign_convention
-        from moneybin.metrics.registry import PDF_SIGN_GATE_TOTAL
 
         recipe = decision.recipe
         if recipe is None or decision.outcome != "transactions":
@@ -6391,10 +6152,6 @@ class ImportService:
                     f"convention does not read.",
                     code=error_codes.IMPORT_INVALID_SIGN_CONVENTION,
                 )
-            observations.counter(
-                PDF_SIGN_GATE_TOTAL,
-                labels={"outcome": "overridden"},
-            )
             # Ratify only a DISAGREEING override. sign_ratified marks the
             # convention as a human assertion the replay guard must defer to on
             # every future statement of this format
@@ -6435,16 +6192,7 @@ class ImportService:
             # ratified. The confirm here is per-change, not per-format: the
             # earlier ratification was about the OLD convention.
             if confirm:
-                observations.counter(
-                    PDF_SIGN_GATE_TOTAL,
-                    labels={"outcome": "confirmed"},
-                )
                 return decision
-            observations.counter(
-                PDF_SIGN_GATE_TOTAL,
-                labels={"outcome": "proposed"},
-                disposition="rollback",
-            )
             positive_rows, negative_rows = sign_row_counts(decision.rows)
             raise ImportConfirmationRequiredError(
                 ConfirmationRequired(
@@ -6484,10 +6232,6 @@ class ImportService:
             return decision
 
         if confirm:
-            observations.counter(
-                PDF_SIGN_GATE_TOTAL,
-                labels={"outcome": "confirmed"},
-            )
             # Deliberately NOT sign_ratified. `confirm` ratifies "this IS a card",
             # and the resulting negative_is_income recipe already replays cleanly —
             # the marker check re-confirms it on every real card statement. Setting
@@ -6496,11 +6240,6 @@ class ImportService:
             # format's fingerprint would import every paycheck as an expense.
             return decision
 
-        observations.counter(
-            PDF_SIGN_GATE_TOTAL,
-            labels={"outcome": "proposed"},
-            disposition="rollback",
-        )
         positive_rows, negative_rows = sign_row_counts(decision.rows)
         raise ImportConfirmationRequiredError(
             ConfirmationRequired(
@@ -6538,31 +6277,15 @@ class ImportService:
         human_sign_confirmation: bool,
         is_first_contact: bool,
         evidence: str,
-        observations: MetricObservations = RECORD_NOW,
     ) -> None:
         """Require a human to ratify an inferred tabular ledger inversion."""
-        from moneybin.metrics.registry import TABULAR_SIGN_GATE_TOTAL
-
         if detected_sign != "negative_is_income" or not is_first_contact:
             return
         if sign is not None:
-            observations.counter(
-                TABULAR_SIGN_GATE_TOTAL,
-                labels={"outcome": "overridden"},
-            )
             return
         if human_sign_confirmation:
-            observations.counter(
-                TABULAR_SIGN_GATE_TOTAL,
-                labels={"outcome": "confirmed"},
-            )
             return
 
-        observations.counter(
-            TABULAR_SIGN_GATE_TOTAL,
-            labels={"outcome": "proposed"},
-            disposition="rollback",
-        )
         raise ImportConfirmationRequiredError(
             ConfirmationRequired(
                 channel="tabular",
@@ -6803,34 +6526,26 @@ class ImportService:
     def _log_unreadable_pdf(
         self,
         canonical: Path,
-        reason: str,
         *,
         file_sha256: str,
         observations: MetricObservations,
+        outcome: ImportOutcome = "needs_help",
     ) -> None:
-        """Record a statement whose text could not be read into rows."""
-        from moneybin.metrics.registry import PDF_IMPORT_TOTAL
-
-        # A text layer exists but no table could be read: help can still resolve it.
-        self._log_unreadable_file(canonical, source_type="pdf", file_sha256=file_sha256)
-        observations.counter(
-            PDF_IMPORT_TOTAL,
-            labels={"outcome": "needs_extraction", "rung": "deterministic"},
-            disposition="rollback",
+        """Log and count a PDF that could not be read into rows."""
+        self._log_unreadable_file(
+            canonical, source_type="pdf", file_sha256=file_sha256, outcome=outcome
         )
-        logger.info(f"PDF statement not read: reason={reason}")
+        _count_pdf_error(observations, "read")
 
     def _fail_pdf_import(
         self,
         import_id: str,
         *,
         outcome: ImportOutcome,
-        rung: Literal["deterministic", "bridge"],
         observations: MetricObservations,
     ) -> None:
         """Log and count a PDF import as failed; the caller re-raises its error."""
-        from moneybin.metrics.registry import PDF_IMPORT_TOTAL
-
+        _count_pdf_error(observations, "load")
         try:
             self._import_log.finalize_import(
                 import_id,
@@ -6844,11 +6559,6 @@ class ImportService:
                 f"PDF finalize_import(failed) raised for import_id={import_id[:8]}...: "
                 f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
             )
-        observations.counter(
-            PDF_IMPORT_TOTAL,
-            labels={"outcome": "failed", "rung": rung},
-            disposition="rollback",
-        )
 
     def _import_pdf(
         self,
@@ -6920,7 +6630,6 @@ class ImportService:
         from moneybin.extractors.pdf.extractor import PDFExtractor
         from moneybin.extractors.pdf.routing import route_pdf_import
         from moneybin.extractors.pdf.seed_store import write_pdf_seed
-        from moneybin.metrics.registry import PDF_IMPORT_TOTAL, PDF_SEED_ROWS_TOTAL
         from moneybin.tables import PDF_SEEDS
 
         _validate_account_metadata(request.account_metadata)
@@ -6931,20 +6640,10 @@ class ImportService:
         # Extract + route BEFORE opening an import_log row, so none is left
         # dangling. begin_import below marks the commitment to a write; a file
         # that cannot be read logs its own finished `failed` row.
-        try:
-            immutable_source_bytes = (
-                source_bytes if source_bytes is not None else canonical.read_bytes()
-            )
-            file_sha256 = source_sha256(canonical, immutable_source_bytes)
-        except Exception:
-            observations.counter(
-                PDF_IMPORT_TOTAL,
-                labels={"outcome": "failed", "rung": "deterministic"},
-                disposition="rollback",
-            )
-            raise
-        # Outside both try blocks: an unfinished earlier import is not a failed
-        # read of the file.
+        immutable_source_bytes = (
+            source_bytes if source_bytes is not None else canonical.read_bytes()
+        )
+        file_sha256 = source_sha256(canonical, immutable_source_bytes)
         if repeat := self._already_imported(
             canonical, "pdf", digest=file_sha256, force=request.force
         ):
@@ -6952,13 +6651,8 @@ class ImportService:
         try:
             doc = PDFExtractor().extract(canonical, source_bytes=immutable_source_bytes)
         except Exception as exc:
-            observations.counter(
-                PDF_IMPORT_TOTAL,
-                labels={"outcome": "failed", "rung": "deterministic"},
-                disposition="rollback",
-            )
-            self._log_unreadable_file(
-                canonical, source_type="pdf", file_sha256=file_sha256
+            self._log_unreadable_pdf(
+                canonical, file_sha256=file_sha256, observations=observations
             )
             error = _unreadable_pdf_error(exc)
             if error is exc:
@@ -6968,15 +6662,10 @@ class ImportService:
         try:
             decision = route_pdf_import(doc, self._db)
         except Exception as exc:
-            observations.counter(
-                PDF_IMPORT_TOTAL,
-                labels={"outcome": "failed", "rung": "deterministic"},
-                disposition="rollback",
-            )
             if isinstance(exc, _DATABASE_ERRORS):
                 raise
-            self._log_unreadable_file(
-                canonical, source_type="pdf", file_sha256=file_sha256
+            self._log_unreadable_pdf(
+                canonical, file_sha256=file_sha256, observations=observations
             )
             unfinished = _unfinished_pdf_error(exc)
             if unfinished is exc:
@@ -6991,26 +6680,20 @@ class ImportService:
         # hence before the bridge-escalation gate below — instead of a generic
         # no-tables failure or a silent empty seed.
         if not doc.text_lines and not doc.tables:
-            observations.counter(
-                PDF_IMPORT_TOTAL,
-                labels={"outcome": "unsupported", "rung": "deterministic"},
-                disposition="rollback",
-            )
-            self._log_unreadable_file(
+            self._log_unreadable_pdf(
                 canonical,
-                source_type="pdf",
                 file_sha256=file_sha256,
+                observations=observations,
                 outcome="unsupported",
             )
             raise _no_text_layer_error()
 
         if _is_unreadable_statement(doc, decision):
+            # A text layer exists but no table could be read: help can still resolve it.
             self._log_unreadable_pdf(
-                canonical,
-                decision.reason_detail,
-                file_sha256=file_sha256,
-                observations=observations,
+                canonical, file_sha256=file_sha256, observations=observations
             )
+            logger.info(f"PDF statement not read: reason={decision.reason_detail}")
             # Bridge escalation (Option B): only for an agent someone is driving,
             # so no unattended call can build a bridge request.
             if (
@@ -7024,7 +6707,6 @@ class ImportService:
                     decision,
                     file_sha256=file_sha256,
                     disclosure_consent=disclosure_consent,
-                    observations=observations,
                 )
             unread = PDFNeedsExtractionError(decision.reason, decision.unplaced_summary)
             attach_diagnosis(unread, _pdf_diagnosis(doc, decision))
@@ -7032,16 +6714,13 @@ class ImportService:
 
         # Sign gate: an auto-derived inversion needs ratification, an explicit
         # `sign=` overrules the detector. Sits OUTSIDE the extract/route
-        # try/except above — a confirmation is not a failed import, and counting
-        # it as one (PDF_IMPORT_TOTAL{outcome="failed"}) would misreport the
-        # gate's whole purpose. Raises before begin_import: nothing loads, and no
+        # try/except above: a confirmation is not a failed import. Raises before begin_import: nothing loads, and no
         # import_log row is stranded in "importing".
         decision = self._gate_pdf_sign_convention(
             decision,
             doc=doc,
             sign=request.sign,
             confirm=request.confirm,
-            observations=observations,
         )
 
         # A saved `sign=` override just replayed: the polarity guard stood down for
@@ -7122,7 +6801,6 @@ class ImportService:
                         decision
                     )
                 },
-                observations=observations,
             )
             pdf_bound = self._with_given_names(pdf_resolver, gated, metadata)[0]
             pdf_metadata = metadata.get(pdf_bound.source_account_key, {})
@@ -7202,7 +6880,6 @@ class ImportService:
             self._fail_pdf_import(
                 import_id,
                 outcome=seed_outcome,
-                rung="deterministic",
                 observations=observations,
             )
             raise
@@ -7217,15 +6894,6 @@ class ImportService:
         result.outcome = "kept_as_tables"
         result.row_kind = "table_rows"
         result.row_count = inserted
-        observations.counter(
-            PDF_IMPORT_TOTAL,
-            labels={"outcome": "seed", "rung": "deterministic"},
-        )
-        observations.counter(
-            PDF_SEED_ROWS_TOTAL,
-            labels={"alias": resolved_alias},
-            amount=inserted,
-        )
         result.details = {
             "seed_rows": inserted,
             "seed_rows_extracted": extracted,
@@ -7262,7 +6930,7 @@ class ImportService:
         Called by _import_pdf when the routing decision is 'transactions'
         (rung="deterministic") and by apply_pdf_bridge_response after a
         bridge-authored recipe reconciles (rung="bridge"). ``rung`` only
-        labels the PDF_IMPORT_TOTAL metric — the load path is identical.
+        names the saved recipe's source; the load path is identical.
         Saves a new format recipe on first contact (decision.matched_format_name is None),
         unless ``save_format`` is False — mirrors the tabular ``--no-save-format``
         semantics so a user/agent importing a one-off or sensitive statement can
@@ -7287,7 +6955,6 @@ class ImportService:
         """
         import polars as pl
 
-        from moneybin.metrics.registry import PDF_BALANCES_TOTAL, PDF_IMPORT_TOTAL
         from moneybin.tables import (
             ACCOUNT_LINKS,
             PDF_BALANCES,
@@ -7324,12 +6991,11 @@ class ImportService:
         # Guarded like the OFX resolver loop: this runs after begin_import() but
         # outside the ingestion try below, so an unhandled raise here (e.g.
         # _write_native_mapping's conflict guard) would strand import_log at
-        # status="importing" forever and never emit the failure metric.
+        # status="importing" forever.
         try:
             resolved_account = AccountResolver(
                 self._db,
                 actor="system",
-                observations=observations,
             ).resolve(source_account, in_outer_txn=in_outer_txn)
             self._capture_new_account_metadata(
                 resolved_account, account_metadata, in_outer_txn=in_outer_txn
@@ -7338,7 +7004,6 @@ class ImportService:
             self._fail_pdf_import(
                 import_id,
                 outcome="needs_help",
-                rung=rung,
                 observations=observations,
             )
             raise
@@ -7618,8 +7283,7 @@ class ImportService:
                 TABULAR_ACCOUNTS.full_name, account_df, on_conflict="ignore"
             )
 
-            balances, skipped_balances = _pdf_statement_balances(decision)
-            balances_recorded = 0
+            balances = _pdf_statement_balances(decision)
             # A forced re-run of a loaded file owns no row. Balances under its
             # id would outlive a revert of the import that owns the statement.
             owns_rows = self._db.execute(
@@ -7647,12 +7311,6 @@ class ImportService:
                     ]),
                     on_conflict="ignore",
                 )
-                recorded_row = self._db.execute(
-                    f"SELECT COUNT(*) FROM {PDF_BALANCES.full_name} "  # TableRef constant, value parameterized
-                    "WHERE import_id = ?",
-                    [import_id],
-                ).fetchone()
-                balances_recorded = int(recorded_row[0]) if recorded_row else 0
 
         except Exception:
             for table_ref in (TABULAR_TRANSACTIONS, TABULAR_ACCOUNTS, PDF_BALANCES):
@@ -7670,7 +7328,6 @@ class ImportService:
             self._fail_pdf_import(
                 import_id,
                 outcome="needs_help",
-                rung=rung,
                 observations=observations,
             )
             raise
@@ -7862,18 +7519,6 @@ class ImportService:
             rows_imported=rows_inserted,
             outcome=pdf_outcome,
         )
-        observations.counter(
-            PDF_IMPORT_TOTAL,
-            labels={"outcome": "transactions", "rung": rung},
-        )
-        for outcome, count in Counter({
-            "recorded": balances_recorded,
-            **skipped_balances,
-        }).items():
-            if count:
-                observations.counter(
-                    PDF_BALANCES_TOTAL, labels={"outcome": outcome}, amount=count
-                )
 
         result.outcome = pdf_outcome
         result.row_kind = "transactions"
@@ -7947,7 +7592,6 @@ class ImportService:
             doc=doc,
             sign=None,
             confirm=False,
-            observations=MetricObservations(),
         )
         if self._pdf_account_unconfirmed(canonical, decision, digest):
             return _checked(path, "pdf", "needs_decision")
@@ -7972,17 +7616,15 @@ class ImportService:
         if self._tabular_repeat(source):
             return _checked(path, "tabular", "already_imported")
         read, proposal = _read_for_check(source)
-        unsaved = MetricObservations()
         prepared = self._plan_tabular(
             source,
             read,
             proposal,
-            self._tabular_resolver(unsaved),
+            AccountResolver(self._db, actor="system"),
             account_id=None,
             account_name=None,
             name_given=False,
             actor_kind="human",
-            observations=unsaved,
         )
         if prepared.load is None:
             return _checked(path, "tabular", "needs_decision")
@@ -8172,7 +7814,8 @@ class ImportService:
             )
 
         if file_type == "pdf":
-            return self._import_pdf(
+            started = time.monotonic()
+            result = self._import_pdf(
                 path,
                 request,
                 source_bytes=source_bytes,
@@ -8187,6 +7830,19 @@ class ImportService:
                 observations=observations,
                 disclosure_consent=disclosure_consent,
             )
+            # A caller that owns the transaction counts the rows once it commits.
+            if not in_outer_txn and result.outcome != "already_imported":
+                observations.counter(
+                    IMPORT_RECORDS_TOTAL,
+                    labels={"source_type": "pdf"},
+                    amount=result.transactions,
+                )
+                observations.observe(
+                    IMPORT_DURATION_SECONDS,
+                    time.monotonic() - started,
+                    labels={"source_type": "pdf"},
+                )
+            return result
         raise ValueError(f"Unsupported file type: {file_type}")
 
     def import_files(
@@ -8216,9 +7872,6 @@ class ImportService:
         without it each reports a content-free ``ai_assistance_required``
         confirmation.
         """
-        from moneybin.metrics.registry import IMPORT_BATCH_SIZE
-
-        IMPORT_BATCH_SIZE.observe(len(paths))
         shared = request or ImportRequest()
         bindings = account_bindings_by_path or {}
         per_file: list[PerFileResult] = []
@@ -8258,8 +7911,6 @@ class ImportService:
                 logger.warning(f"Import failed for {path}: {type(e).__name__}")
                 per_file.append(failed_file_result(str(path), e, attempt.logged()))
 
-        for r in per_file:
-            count_needs_help(r.path, r.diagnosis)
         stamp_files_waiting([r.confirmation_payload for r in per_file])
         applied = False
         duration_seconds: float | None = None
@@ -8502,13 +8153,10 @@ class ImportService:
         # Deferred: `matching.aliasing` reaches back into the repositories,
         # whose base -> audit chain re-enters this package.
         from moneybin.matching.aliasing import (
-            AliasForwardResult,
             forward_rekeyed_transaction_ids,
-            record_committed_alias_forwarding,
         )
         from moneybin.tables import IMPORT_LOG
 
-        forwarding = AliasForwardResult()
         with self._db.transaction():
             live = self.plan_revert(import_id)
             verify(live)
@@ -8546,15 +8194,13 @@ class ImportService:
                         )
                     self._import_log.mark_reverted(import_id)
                     # After the deletes: the re-key it causes is what the pass reads.
-                    forwarding = forward_rekeyed_transaction_ids(
+                    forward_rekeyed_transaction_ids(
                         self._db, actor=actor, in_outer_txn=True
                     )
                     membership.reconcile_after_removal(baseline, actor=actor)
 
         if not live.revertable:
             return live.as_result()
-
-        record_committed_alias_forwarding(forwarding)
 
         # Drop the auto-generated seed view after row deletion
         # succeeds. DDL is autocommit in DuckDB (cannot be inside the transaction),

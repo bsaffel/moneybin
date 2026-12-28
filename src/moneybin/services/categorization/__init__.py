@@ -23,30 +23,6 @@ from moneybin import error_codes
 from moneybin.config import get_settings as get_settings
 from moneybin.database import Database
 from moneybin.errors import UserError as UserError
-from moneybin.metrics.registry import (
-    CATEGORIZE_APPLY_POST_COMMIT_DURATION_SECONDS as CATEGORIZE_APPLY_POST_COMMIT_DURATION_SECONDS,
-)
-from moneybin.metrics.registry import (
-    CATEGORIZE_APPLY_POST_COMMIT_ROWS_AFFECTED as CATEGORIZE_APPLY_POST_COMMIT_ROWS_AFFECTED,
-)
-from moneybin.metrics.registry import (
-    CATEGORIZE_DURATION_SECONDS as CATEGORIZE_DURATION_SECONDS,
-)
-from moneybin.metrics.registry import (
-    CATEGORIZE_ERRORS_TOTAL as CATEGORIZE_ERRORS_TOTAL,
-)
-from moneybin.metrics.registry import (
-    CATEGORIZE_ITEMS_TOTAL as CATEGORIZE_ITEMS_TOTAL,
-)
-from moneybin.metrics.registry import (
-    CATEGORIZE_MATCH_OUTCOME_TOTAL as CATEGORIZE_MATCH_OUTCOME_TOTAL,
-)
-from moneybin.metrics.registry import (
-    CATEGORIZE_WRITE_SKIPPED_PRECEDENCE_TOTAL as CATEGORIZE_WRITE_SKIPPED_PRECEDENCE_TOTAL,
-)
-from moneybin.metrics.registry import (
-    MERCHANT_EXEMPLAR_COUNT as MERCHANT_EXEMPLAR_COUNT,
-)
 from moneybin.privacy.payloads.categories import (
     CategoriesPayload as CategoriesPayload,
 )

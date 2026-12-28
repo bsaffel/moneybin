@@ -26,8 +26,6 @@ from moneybin.tables import BUDGETS
 class BudgetsRepo(BaseRepo):
     """Audited CRUD over ``app.budgets`` (budget targets)."""
 
-    repository = "budgets"
-
     table_ref = BUDGETS
     pk_columns = ("budget_id",)
     columns = (

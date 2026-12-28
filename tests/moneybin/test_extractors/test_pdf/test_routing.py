@@ -41,11 +41,6 @@ from moneybin.extractors.pdf.routing import (
     route_forced_recipe,
     route_pdf_import,
 )
-from moneybin.metrics.registry import (
-    PDF_RECIPE_HIT_TOTAL,
-    PDF_REPLAY_GUARD_FAILURE_TOTAL,
-    PDF_SELF_HEAL_TOTAL,
-)
 from moneybin.repositories.pdf_formats_repo import PdfFormatsRepo
 
 # ---------------------------------------------------------------------------
@@ -672,39 +667,17 @@ def test_forced_recipe_keeps_complete_account_id_review_only(db: Database) -> No
     assert decision.metadata.account_id_complete is False
 
 
-def test_forced_recipe_does_not_emit_replay_metrics(db: Database) -> None:
-    """A successful bridge apply is not a replay — replay KPIs must not move."""
-    recipe = Recipe.model_validate(_valid_recipe_dict())
-    doc = _standard_doc()
-
-    hit_before = PDF_RECIPE_HIT_TOTAL.labels(outcome="replay_success")._value.get()  # type: ignore[reportPrivateUsage]
-    route_forced_recipe(doc, recipe)
-    hit_after = PDF_RECIPE_HIT_TOTAL.labels(outcome="replay_success")._value.get()  # type: ignore[reportPrivateUsage]
-
-    assert hit_after == hit_before
-
-
 def test_forced_recipe_reconcile_fail_is_not_replay_guard(db: Database) -> None:
-    """A bridge recipe that fails reconciliation reports the non-replay reason.
-
-    A replay failure (saved recipe drifted) is a different signal than a
-    bridge proposal that doesn't tie out: the former trips the replay guard
-    and its metric, the latter is just an invalid proposal. route_forced_recipe
-    must report ``reconciliation_failed`` (not ``replay_reconciliation_failed``)
-    and leave the replay-guard counter untouched.
-    """
+    """A bridge proposal that doesn't tie out is not a saved recipe that drifted."""
     recipe = Recipe.model_validate(_valid_recipe_dict())
     # opening=1000, closing=9999 → expected_delta 8999, rows net 100 → mismatch.
     doc = _standard_doc(opening="1000.00", closing="9999.00")
 
-    guard_before = PDF_REPLAY_GUARD_FAILURE_TOTAL._value.get()  # type: ignore[reportPrivateUsage]
     decision = route_forced_recipe(doc, recipe)
-    guard_after = PDF_REPLAY_GUARD_FAILURE_TOTAL._value.get()  # type: ignore[reportPrivateUsage]
 
     assert decision.outcome == "seed"
     assert decision.reason == "reconciliation_failed"
     assert decision.replay_guard_failed is False
-    assert guard_after == guard_before
 
 
 # ---------------------------------------------------------------------------
@@ -1496,12 +1469,9 @@ def test_replay_capturing_a_digitless_account_id_re_derives(db: Database) -> Non
     and the broken recipe would otherwise survive every future statement.
     """
     _save_chase_format(db, recipe=_frozen_anchor_recipe_dict())
-    before = PDF_SELF_HEAL_TOTAL.labels(outcome="repaired")._value.get()  # type: ignore[reportPrivateUsage]
 
     decision = route_pdf_import(_masked_account_doc(), db)
 
-    after = PDF_SELF_HEAL_TOTAL.labels(outcome="repaired")._value.get()  # type: ignore[reportPrivateUsage]
-    assert after == before + 1
     assert decision.outcome == "transactions"
     assert decision.rederived is True
     # The same saved format, repaired — not a first-contact save under a new name.
@@ -1524,13 +1494,10 @@ def test_replay_capturing_a_digitful_account_id_does_not_re_derive(
     positive test above would still pass.
     """
     _save_chase_format(db, recipe=_frozen_anchor_recipe_dict())
-    before = PDF_SELF_HEAL_TOTAL.labels(outcome="repaired")._value.get()  # type: ignore[reportPrivateUsage]
 
     decision = route_pdf_import(_standard_doc(), db)
 
     # Self-heal was never entered at all, so no outcome was recorded.
-    after = PDF_SELF_HEAL_TOTAL.labels(outcome="repaired")._value.get()  # type: ignore[reportPrivateUsage]
-    assert after == before
     assert decision.outcome == "transactions"
     assert decision.rederived is False
     assert decision.metadata.account_id == "1234"
@@ -1554,12 +1521,9 @@ def test_replay_is_not_re_derived_when_the_account_id_cannot_gain_a_digit(
     identity never improves. The same reasoning excludes a *missing* id.
     """
     _save_chase_format(db, recipe=_frozen_anchor_recipe_dict())
-    before = PDF_SELF_HEAL_TOTAL.labels(outcome="no_identity_gain")._value.get()  # type: ignore[reportPrivateUsage]
 
     decision = route_pdf_import(_fully_masked_account_doc(), db)
 
-    after = PDF_SELF_HEAL_TOTAL.labels(outcome="no_identity_gain")._value.get()  # type: ignore[reportPrivateUsage]
-    assert after == before + 1
     assert decision.outcome == "transactions"
     assert decision.rederived is False
     assert decision.rederived_reason is None
@@ -1637,14 +1601,11 @@ def test_self_heal_falls_back_to_seed_when_the_document_is_underivable(
             )
         ],
     )
-    before = PDF_SELF_HEAL_TOTAL.labels(outcome="underivable")._value.get()  # type: ignore[reportPrivateUsage]
 
     decision = route_pdf_import(doc, db)
 
     assert decision.outcome == "seed"
     assert decision.rederived is False
-    after = PDF_SELF_HEAL_TOTAL.labels(outcome="underivable")._value.get()  # type: ignore[reportPrivateUsage]
-    assert after == before + 1
 
 
 @pytest.mark.parametrize("source", ["manual", "bridge"])
@@ -1747,43 +1708,6 @@ def test_first_contact_reconciliation_failure_is_not_a_heal(db: Database) -> Non
     assert decision.outcome == "seed"
     assert decision.reason == "reconciliation_failed"
     assert decision.rederived is False
-
-
-def test_a_repaired_replay_is_distinguishable_from_a_seeded_one_in_metrics(
-    db: Database,
-) -> None:
-    """The guard counter fires before the repair, so it counts triggers, not outcomes.
-
-    Without a separate self-heal counter a fleet where every replay failure heals
-    looks identical to one where every failure seeds — which is the only number
-    that says whether this rung works.
-    """
-    _save_chase_format(db, recipe=_stale_recipe_dict())
-    before = PDF_SELF_HEAL_TOTAL.labels(outcome="repaired")._value.get()  # type: ignore[reportPrivateUsage]
-
-    route_pdf_import(_subdollar_doc(), db)
-
-    after = PDF_SELF_HEAL_TOTAL.labels(outcome="repaired")._value.get()  # type: ignore[reportPrivateUsage]
-    assert after == before + 1
-
-
-def test_a_sign_changing_repair_is_counted_separately_from_a_clean_one(
-    db: Database,
-) -> None:
-    """A repair awaiting ratification must not read as a completed repair.
-
-    Both land rows in the same shape; only the label says one is still waiting
-    on a human. Collapsing them would hide every pending polarity flip.
-    """
-    _save_chase_format(
-        db, recipe=_stale_recipe_dict("negative_is_income", sign_ratified=True)
-    )
-    label = PDF_SELF_HEAL_TOTAL.labels(outcome="repaired_pending_sign")
-    before = label._value.get()  # type: ignore[reportPrivateUsage]
-
-    route_pdf_import(_subdollar_doc(), db)
-
-    assert label._value.get() == before + 1  # type: ignore[reportPrivateUsage]
 
 
 def test_a_sign_changing_repair_is_surfaced_rather_than_refused(

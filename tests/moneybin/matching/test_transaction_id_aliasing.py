@@ -34,7 +34,6 @@ from moneybin.matching.aliasing import (
     resolve_curation_transaction_ids,
 )
 from moneybin.matching.persistence import get_match_decision
-from moneybin.metrics.registry import TRANSACTION_CURATION_FORWARDED_TOTAL
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
 from moneybin.repositories.transaction_categories_repo import TransactionCategoriesRepo
 from moneybin.repositories.transaction_notes_repo import TransactionNotesRepo
@@ -237,11 +236,6 @@ def _aliases(db: Database) -> dict[str, str]:
             "FROM app.transaction_id_aliases"
         ).fetchall()
     }
-
-
-def _forwarded_count() -> float:
-    """Read the committed curation-forwarding counter."""
-    return TRANSACTION_CURATION_FORWARDED_TOTAL._value.get()  # pyright: ignore[reportPrivateUsage]  # no public counter getter
 
 
 def _canonical_ids(db: Database) -> set[str]:
@@ -833,40 +827,6 @@ class TestPendingPostedRekeyForwardsCuration:
             "transaction_tags": [posted_id],
             "transaction_splits": [posted_id],
         }
-
-    @pytest.mark.unit
-    def test_the_forwarded_counter_counts_curation_rows_not_audit_events(
-        self, matched_db: Database
-    ) -> None:
-        """``_curate`` writes four rows, so one re-key forwards exactly four.
-
-        A repoint emits an event per row *identity* it changes, and a
-        primary-key move changes two — the counter answers "how much of the
-        user's curation rode along", so it must not follow the event count.
-        """
-        _insert_source_row(
-            matched_db,
-            source_transaction_id="plaid_pend_1234",
-            source_type="plaid",
-            source_file="plaid_sync",
-        )
-        _curate(matched_db, _canonical_id("plaid", "plaid_pend_1234"))
-        matched_db.execute(
-            "DELETE FROM prep.int_transactions__unioned "
-            "WHERE source_transaction_id = 'plaid_pend_1234'"
-        )
-        _insert_source_row(
-            matched_db,
-            source_transaction_id="plaid_post_5678",
-            source_type="plaid",
-            source_file="plaid_sync",
-            pending_transaction_id="plaid_pend_1234",
-        )
-        before = _forwarded_count()
-
-        MatchingService(matched_db).run(actor="system")
-
-        assert _forwarded_count() - before == 4.0
 
     @pytest.mark.unit
     def test_a_still_live_pending_row_is_not_aliased_away(

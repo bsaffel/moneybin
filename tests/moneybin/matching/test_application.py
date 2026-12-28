@@ -6,12 +6,10 @@ import pytest
 
 from moneybin.database import Database
 from moneybin.matching.application import (
-    MatchApplicationEffects,
     MatchDecisionApplication,
     MatchDecisionNotFoundError,
     MatchDecisionStateError,
     MatchStatusChange,
-    record_committed_match_effects,
 )
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
 
@@ -168,22 +166,3 @@ def test_application_cannot_be_used_after_finalization(db: Database) -> None:
     with pytest.raises(RuntimeError, match="finalized"):
         app.finalize()
     db.rollback()
-
-
-def test_metric_failure_does_not_escape(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Committed metrics are best-effort and never expose backend messages."""
-    effects = MatchApplicationEffects(changes=(), reconciliation_reversals=1)
-
-    def _fail(_: int) -> None:
-        raise RuntimeError("metric backend unavailable")
-
-    monkeypatch.setattr(
-        "moneybin.matching.application.record_dedup_retirements",
-        _fail,
-    )
-    record_committed_match_effects(effects)
-
-    assert "committed matching metric" in caplog.text
-    assert "metric backend unavailable" not in caplog.text

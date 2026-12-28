@@ -40,7 +40,7 @@ HELP_SECTIONS: dict[str, dict[str, str]] = {
         "db": "Inspect and manage the database",
         "logs": "View and manage application logs",
         "sql": "Run privacy-safe SQL queries",
-        "stats": "View lifetime operational metrics",
+        "stats": "See what ran, what failed and how long it took",
         "synthetic": "Generate and manage test data",
         "system": "Check system and data status",
         "transform": "Run data transformations",

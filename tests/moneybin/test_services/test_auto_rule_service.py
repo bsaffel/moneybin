@@ -16,11 +16,6 @@ from moneybin import config as config_module
 from moneybin import error_codes
 from moneybin.config import clear_settings_cache, set_current_profile
 from moneybin.database import Database
-from moneybin.metrics.registry import (
-    AUTO_RULE_BROAD_ACCEPT_BLOCKED_TOTAL,
-    AUTO_RULE_BROAD_PENDING,
-    AUTO_RULE_PATTERN_DOWNGRADED_TOTAL,
-)
 from moneybin.services.audit_service import AuditService
 from moneybin.services.auto_rule_service import AutoRuleService
 from moneybin.services.categorization import CategorizationService
@@ -150,13 +145,8 @@ def test_extract_pattern_downgrades_short_invented_pattern_to_exact() -> None:
         (None,),  # no merchant_id on the categorization row
         ("TO", None),  # (raw description, memo)
     ]
-    downgraded_before = AUTO_RULE_PATTERN_DOWNGRADED_TOTAL._value.get()  # type: ignore[reportPrivateUsage] — prometheus internals
     extracted = AutoRuleService(db)._extract_pattern("t_to")
     assert extracted == ("TO", "exact")
-    assert (
-        AUTO_RULE_PATTERN_DOWNGRADED_TOTAL._value.get()  # type: ignore[reportPrivateUsage]
-        == downgraded_before + 1
-    )
 
 
 def test_extract_pattern_keeps_contains_for_long_invented_pattern() -> None:
@@ -678,18 +668,8 @@ def test_review_uses_configured_default_when_limit_omitted(real_db: Database) ->
     assert result.total_count == 3
 
 
-def test_review_broad_gauge_is_queue_wide_not_page_scoped(real_db: Database) -> None:
-    """AUTO_RULE_BROAD_PENDING must reflect the whole pending queue, not just the page.
-
-    Two pending proposals. "A1MERCHANT" has trigger_count=2 (two categorized
-    txns) so it sorts first (``trigger_count DESC``) and is the only one on a
-    ``limit=1`` page; its estimated match count (2) stays under the broad
-    floor. "BROADCO" has trigger_count=1 but a true blast radius of 25 rows —
-    comfortably past the floor(20)/10x-evidence ratio — so it IS broad, yet it
-    is excluded from the returned page. A page-scoped gauge (the pre-fix
-    behavior) would see only A1MERCHANT and report 0 broad proposals; the
-    gauge must report 1.
-    """
+def test_review_pages_by_trigger_count_and_totals_the_queue(real_db: Database) -> None:
+    """The most-evidenced proposal pages first; the total covers the whole queue."""
     svc = AutoRuleService(real_db)
     _seed_transaction(real_db, "t_a1a", description="A1MERCHANT")
     _seed_transaction(real_db, "t_a1b", description="A1MERCHANT")
@@ -713,7 +693,6 @@ def test_review_broad_gauge_is_queue_wide_not_page_scoped(real_db: Database) -> 
     assert len(result.proposals) == 1
     assert result.proposals[0]["merchant_pattern"] == "A1MERCHANT"
     assert result.total_count == 2
-    assert AUTO_RULE_BROAD_PENDING._value.get() == 1  # type: ignore[reportPrivateUsage] — prometheus internals
 
 
 @pytest.mark.parametrize(
@@ -1188,8 +1167,6 @@ def test_approve_refuses_broad_proposal_without_allow_broad(real_db: Database) -
     ).target_id
     assert pid is not None
 
-    blocked_before = AUTO_RULE_BROAD_ACCEPT_BLOCKED_TOTAL._value.get()  # type: ignore[reportPrivateUsage] — prometheus internals
-
     # The agent's accept-all path: pass every pending id.
     blocked = service.approve([pid], actor="test")
     assert blocked.approved == 0
@@ -1198,10 +1175,6 @@ def test_approve_refuses_broad_proposal_without_allow_broad(real_db: Database) -
     # The refusal reason rides on the result for the surface to present.
     assert blocked.refused_broad == [pid]
     assert blocked.refused_unselective == []
-    assert (
-        AUTO_RULE_BROAD_ACCEPT_BLOCKED_TOTAL._value.get()  # type: ignore[reportPrivateUsage]
-        == blocked_before + 1
-    )
 
     # The human's informed override, after seeing estimated_match_count.
     allowed = service.approve([pid], actor="test", allow_broad_ids={pid})

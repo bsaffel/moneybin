@@ -26,7 +26,6 @@ from moneybin.database import Database, get_database
 from moneybin.errors import UserError
 from moneybin.extractors.pdf.ir import PdfDocument
 from moneybin.mcp.tools.import_tools import import_files
-from moneybin.metrics.registry import PDF_IMPORT_TOTAL
 from moneybin.services.import_confirmation import (
     AIAssistanceRequired,
     ImportConfirmationRequiredError,
@@ -225,8 +224,6 @@ def test_error_offers_ai_help_only_where_it_can_help(
     db: Database, tmp_path: Path, monkeypatch: MonkeyPatch, reason: str
 ) -> None:
     _force_decision(monkeypatch, reason=reason, card_markers=("minimum payment",))
-    counter = PDF_IMPORT_TOTAL.labels(outcome="needs_extraction", rung="deterministic")
-    before = counter._value.get()  # type: ignore[reportPrivateUsage]  # prometheus internals
 
     with pytest.raises(PDFNeedsExtractionError) as excinfo:
         ImportService(db).import_file(write_holdings_pdf(tmp_path), refresh=False)
@@ -239,7 +236,6 @@ def test_error_offers_ai_help_only_where_it_can_help(
     assert ("moneybin import preview" in error.hint) == (
         reason in BRIDGE_ELIGIBLE_REASONS
     )
-    assert counter._value.get() == before + 1  # type: ignore[reportPrivateUsage]  # prometheus internals
 
 
 def test_a_future_routing_reason_fails_closed(

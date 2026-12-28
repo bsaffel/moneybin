@@ -23,7 +23,7 @@ MoneyBin's observability system provides unified logging, metrics collection, an
 | `src/moneybin/logging/config.py` | `setup_logging()` implementation |
 | `src/moneybin/logging/formatters.py` | `HumanFormatter`, `JSONFormatter` |
 | `src/moneybin/metrics/registry.py` | Metric definitions (Counter, Histogram, Gauge) and their manual record sites |
-| `src/moneybin/metrics/persistence.py` | `flush_to_duckdb()`, `load_from_duckdb()` |
+| `src/moneybin/metrics/persistence.py` | `flush_to_duckdb()` |
 | `src/moneybin/cli/commands/logs.py` | `moneybin logs` subcommands |
 | `src/moneybin/cli/commands/stats.py` | `moneybin stats` |
 | `src/moneybin/config.py` | `LoggingConfig` (Pydantic, on `MoneyBinSettings`) |
@@ -147,46 +147,20 @@ One JSON object per line. Includes `timestamp`, `logger`, `level`, `message`, pl
 
 `prometheus_client` for in-process metric types (Counter, Histogram, Gauge). No HTTP exposition — DuckDB is the only sink.
 
-### Initial Metrics
+### Which metrics exist
 
-Metric definitions live in `src/moneybin/metrics/registry.py` (single source of truth). The matrix below names the original M1 metric set; subsequent surfaces (sync, inbox, audit, synthetic, transfer detection, categorize/assist) have grown the registry — consult the registry file for the live list. New specs MUST add their metrics there per the observability wiring rule in `AGENTS.md`.
+`src/moneybin/metrics/registry.py` is the only list. Each metric there answers a
+question that would change what someone does next, and its comment names that
+question. [The guide](../guides/observability.md#whats-tracked) shows them as a
+table.
 
-| Metric | Type | Labels |
-|--------|------|--------|
-| `moneybin_import_records_total` | Counter | `source_type` |
-| `moneybin_import_duration_seconds` | Histogram | `source_type` |
-| `moneybin_import_errors_total` | Counter | `source_type`, `error_type` |
-| `moneybin_sqlmesh_run_duration_seconds` | Histogram | `model` |
-| `moneybin_materialized_restate_total` | Counter | `input`, `outcome` |
-| `moneybin_dedup_matches_total` | Counter | `match_tier`, `decided_by` |
-| `moneybin_transfer_retirements_total` | Counter | `cause` |
-| `moneybin_pending_matches_retired_total` | Counter | — |
-| `moneybin_categorization_auto_rate` | Gauge | — |
-| `moneybin_categorization_rules_fired_total` | Counter | `rule_id` |
-| `moneybin_profile_currencies` | Gauge | — |
-| `moneybin_unknown_currency_rows` | Gauge | `grain` |
-| `moneybin_investment_source_choice_accounts` | Gauge | `investment_source_type` |
-| `moneybin_reconciliation_unreconciled_accounts` | Gauge | `ledger` |
-| `moneybin_mcp_tool_calls_total` | Counter | `tool_name` |
-| `moneybin_mcp_tool_duration_seconds` | Histogram | `tool_name` |
-| `moneybin_db_query_duration_seconds` | Histogram | `operation` |
-
-`moneybin_investment_source_choice_accounts` counts the accounts that have each investment source chosen (`manual`, `plaid`, zeros included). It is set when the `investment_source_overlap` doctor check runs, on the read path and without a write lock, as the `moneybin_net_worth_*` gauges are. Changes to the setting itself are already in `app.audit_log` through `account_settings.set`, so no counter accompanies it. See [`investment-source-choice.md`](investment-source-choice.md).
-
-`moneybin_reconciliation_unreconciled_accounts` counts accounts whose derived figures carry `reconciliation_status = 'unreconciled'`, by `ledger` (`investment`; `cash` is reserved for MB-89 and not emitted). It is set when the `investment_source_overlap` doctor check runs. See [`reconciliation-status.md`](reconciliation-status.md).
+**A new metric must name its question.** Without one, write a log line. The
+registry once held 155 metrics, because every spec had to add some and nothing
+asked who would read them. On 2026-12-28 it was cut to 16 (MB-434). Other
+implemented specs still name metrics from before the cut; they record what
+shipped then, not what exists now.
 
 ### Instrumentation API
-
-Sync phase counters retain the existing end-to-end pull metrics and distinguish
-`moneybin_sync_ingestion_outcomes_total` (committed/failed),
-`moneybin_sync_refresh_outcomes_total` (complete/failed), and
-`moneybin_sync_partial_scopes_total` (partial/failed/deferred). Labels are only
-the bounded provider and status. A committed job is counted after its database
-commit, independently of acknowledgement or refresh success. Replay and local
-recovery do not count ingestion again; each actual refresh attempt counts.
-Process metrics can miss the commit-to-publication crash window and do not
-replace immutable receipts as durable evidence. See `sync-simplefin.md` for
-source-completeness and broker/client responsibilities.
 
 Every metric is recorded manually — a `Counter`/`Histogram`/`Gauge` constant
 imported from `moneybin.metrics.registry` and called directly at the call
@@ -223,8 +197,8 @@ finally:
 
 ### Behavior
 
-- Adding a new metric: define it in `registry.py` (one line), then record it manually at the call site that matters.
-- Manual recording keeps what gets counted, timed, and labeled a call-site decision, rather than a generic wrapper guessing at it. A touchpoint decides its own labels — the MCP tool-call touchpoint records `tool_name` only (call volume and latency, no outcome breakdown); a touchpoint that needs an error or outcome label adds one explicitly, the way `CATEGORIZE_ERRORS_TOTAL` and `IMPORT_ERRORS_TOTAL` do.
+- Adding a new metric: define it in `registry.py` with the question it answers, give it a heading in `METRIC_DOMAINS`, then record it at the call site that matters.
+- Manual recording keeps what gets counted, timed, and labeled a call-site decision, rather than a generic wrapper guessing at it. A touchpoint decides its own labels: MCP tool calls carry `tool_name` and `outcome`, import errors carry `source_type` and `error_type`.
 
 ## 5. Metrics Persistence
 
@@ -232,7 +206,7 @@ finally:
 
 ```sql
 CREATE TABLE app.metrics (
-    metric_name VARCHAR NOT NULL,     -- e.g. 'moneybin_import_records_total'
+    metric_name VARCHAR NOT NULL,     -- e.g. 'moneybin_import_records'
     metric_type VARCHAR NOT NULL,     -- 'counter', 'histogram', 'gauge'
     labels JSON,                      -- {"source_type": "csv"}
     value DOUBLE NOT NULL,            -- counter/gauge value, or histogram sum
@@ -244,15 +218,18 @@ CREATE TABLE app.metrics (
 
 ### Flush Strategy
 
-- **On shutdown** — `atexit` handler serializes the full prometheus registry to `app.metrics`. Primary persistence path.
-- **Periodic** — every 5 minutes (configurable) for long-running processes (MCP server). Protects against unclean shutdown.
-- **Additive** — each flush appends a new snapshot row per metric.
+- **Once per session, at the end** — an `atexit` handler on the CLI, and the
+  database close on the MCP server. A second flush in one process does nothing,
+  because `moneybin stats` adds the rows up.
+- **Only after a write** — a session that opened no write connection saves
+  nothing, so a read never takes the write lock to persist counters. Totals are
+  therefore a lower bound.
+- **Additive** — each flush appends one row per metric and label set, holding
+  what that session recorded.
 
-### Load on Startup
-
-- **Counters** — cumulative. Restored from last snapshot so lifetime totals persist across restarts.
-- **Gauges** — point-in-time. Not restored (reflect current state).
-- **Histograms** — bucket counts restored for meaningful percentile calculations across sessions.
+Nothing is loaded at startup. `moneybin stats` sums counters and durations
+across sessions and shows a gauge's latest value. A gauge nothing has set is
+`NaN` and is not saved.
 
 ## 6. MCP Server Strategy
 
@@ -260,20 +237,19 @@ The MCP server calls `setup_observability(stream="mcp")` at startup.
 
 ### Specifics
 
-- Metrics flush uses the periodic strategy (every 5 min) since MCP sessions can be long.
+- Metrics flush when the server closes its database.
 - Tool call instrumentation has one touchpoint and no per-tool opt-in:
   `ValidationErrorMiddleware.on_call_tool` (`src/moneybin/mcp/middleware.py`)
   wraps every `tools/call` request and records
   `moneybin_mcp_tool_calls_total` and `moneybin_mcp_tool_duration_seconds` in
-  a `finally` block, so a call is counted whether it succeeds, is translated
-  to a validation-error envelope, or raises something else that propagates.
+  a `finally` block. A call counts as `failure` when it raises, is translated to
+  a validation-error envelope, or returns an envelope whose `status` is
+  `error`; otherwise as `success`.
   The `tool_name` label is the raw request name, except when it names no
   registered tool — that case is coalesced to a fixed `unknown` sentinel so a
   client cannot mint unbounded label cardinality by spraying garbage names.
-- Privacy instrumentation records the classified tier and masking outcome.
-  A call from an AI app connected over a network also records its consent
-  decision in the privacy log and in
-  `moneybin_mcp_sharing_consent_total{decision}`.
+- A call from an AI app connected over a network records its consent decision
+  in the privacy log.
 
 ### What the AI Host Sees on stderr
 
@@ -300,7 +276,7 @@ moneybin logs cli -f                              # Follow mode
 ### `moneybin stats`
 
 ```bash
-moneybin stats                    # Lifetime aggregates, all metrics
+moneybin stats                    # Totals over all sessions, all metrics
 moneybin stats --since 7d        # Time-windowed view
 moneybin stats --metric import   # Filter to a specific metric family
 moneybin stats --output json     # Machine-readable for AI agents
@@ -310,11 +286,14 @@ moneybin stats --output json     # Machine-readable for AI agents
 
 ```
 $ moneybin stats
-Import Records:     12,847 total (247 today)
-Import Duration:    p50=0.8s  p95=2.1s
-Auto-categorized:   78% of transactions
-MCP Tool Calls:     1,203 total (top: reports, transactions)
-Dedup Matches:      1,891 records merged
+Metrics
+Scope:    All recorded metrics
+Recorded: 3 across 2 domains
+Import pipeline
+Import Records (source type: csv):          2 total
+Import Duration Seconds (source type: csv): 0.29 s over 1 session
+Categorization
+Categorization Auto Rate: 0.86
 ```
 
 Both commands respect active profile (`--profile` flag or `MONEYBIN_PROFILE`). Both support `--output json` for AI agent consumption. No interactive prompts.
@@ -340,9 +319,7 @@ setup_observability(stream="sqlmesh", profile=profile)
 
 1. Reads `get_settings().logging` for configuration
 2. Calls `setup_logging()` — configures handlers and formatters for the given stream
-3. Calls `init_metrics()` — initializes prometheus registry, loads prior state from DuckDB
-4. Registers `atexit` handler for metrics flush on shutdown
-5. For MCP stream: starts periodic flush timer (every 5 min)
+3. For the CLI stream, registers the `atexit` metrics flush
 
 ## 9. Migration Path
 

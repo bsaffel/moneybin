@@ -39,9 +39,6 @@ from typing import Any
 import duckdb
 
 from moneybin.database import Database
-from moneybin.metrics.registry import (
-    SECURITY_LINK_OUTCOMES_TOTAL,
-)
 from moneybin.repositories.securities_repo import SecuritiesRepo
 from moneybin.repositories.security_link_decisions_repo import (
     SecurityLinkDecisionsRepo,
@@ -205,9 +202,7 @@ class SecurityResolver:
         for raw in rows:
             outcome = self._resolve_one(raw, catalog, pending, rejected, minted)
             counts[outcome] = counts.get(outcome, 0) + 1
-            SECURITY_LINK_OUTCOMES_TOTAL.labels(result=outcome).inc()
         logger.info(f"Security resolution outcomes: {counts}")
-        self._decisions.refresh_pending_gauge()
         return counts
 
     # ------------------------------- ladder -------------------------------

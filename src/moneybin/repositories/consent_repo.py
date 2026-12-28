@@ -45,8 +45,6 @@ def _row_to_grant(row: dict[str, Any]) -> GrantInfo:
 class ConsentRepo(BaseRepo):
     """Audited CRUD over ``app.ai_consent_grants``."""
 
-    repository = "ai_consent_grants"
-
     table_ref = AI_CONSENT_GRANTS
     pk_columns = ("grant_id",)
     columns = (
