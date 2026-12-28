@@ -55,6 +55,27 @@ def test_precedence_wins_over_freshness() -> None:
     assert winners.loc[0, "balance"] == Decimal("1000.00")
 
 
+@pytest.mark.parametrize(
+    ("winner", "loser"),
+    [
+        ("assertion", "pdf"),
+        ("ofx", "pdf"),
+        ("plaid", "pdf"),
+        ("simplefin", "pdf"),
+        ("pdf", "tabular"),
+    ],
+)
+def test_pdf_statement_precedence(winner: str, loser: str) -> None:
+    """A statement balance ranks below bank feeds and above a running balance."""
+    d = date(2026, 4, 8)
+    group = pd.DataFrame([
+        _obs(d, "1.00", winner, "2026-04-08T00:00:00"),
+        _obs(d, "2.00", loser, "2026-04-08T12:00:00"),  # fresher
+    ])
+    winners = _select_winning_observations(group)
+    assert winners["source_type"].tolist() == [winner]
+
+
 def test_ofx_plaid_tie_broken_by_freshness() -> None:
     """Same date, same precedence tier (ofx vs plaid): the freshest wins."""
     d = date(2026, 4, 8)

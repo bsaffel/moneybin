@@ -413,6 +413,19 @@
     source_origin: TEXT
     extracted_at: TIMESTAMPTZ
     loaded_at: TIMESTAMPTZ
+- name: '"moneybin"."raw"."pdf_balances"'
+  columns:
+    source_account_key: TEXT
+    source_type: TEXT
+    source_origin: TEXT
+    balance_date: DATE
+    balance: DECIMAL(18, 2)
+    balance_kind: TEXT
+    currency_code: TEXT
+    source_file: TEXT
+    import_id: TEXT
+    extracted_at: TIMESTAMPTZ
+    loaded_at: TIMESTAMPTZ
 - name: '"moneybin"."raw"."plaid_balances"'
   columns:
     source_account_key: TEXT

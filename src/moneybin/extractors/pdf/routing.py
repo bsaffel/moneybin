@@ -128,13 +128,25 @@ _HISTORICAL_DEFAULT_ACCOUNT_ID_ANCHORS = [
     r"Account\s+Number[:\s]+([\dXx*]{3,}(?:[ -][\dXx*]{3,})*)(?![-\w*])",
     *DEFAULT_ANCHORS["account_id"][1:],
 ]
+# Its first pattern took any line ending in a date as the period end.
+_HISTORICAL_DEFAULT_PERIOD_END_ANCHORS = [
+    r"(?:through|to|–|-)\s+(\d{2}/\d{2}/\d{4})\s*$",
+    DEFAULT_ANCHORS["period_end"][3],  # "To:"
+    DEFAULT_ANCHORS["period_end"][1],  # "Opening/Closing Date"
+]
 
 
 def _replay_metadata_anchors(
     recipe: Recipe, recipe_origin: str | None
 ) -> dict[str, list[str]] | None:
-    """Add new defaults only to recipes frozen from the prior default set."""
+    """Upgrade anchors only on recipes frozen from a prior default set."""
     grouped = group_anchors(recipe.metadata_anchors)
+    if (
+        recipe_origin == "detected"
+        and grouped
+        and grouped.get("period_end") == _HISTORICAL_DEFAULT_PERIOD_END_ANCHORS
+    ):
+        grouped["period_end"] = list(DEFAULT_ANCHORS["period_end"])
     if (
         recipe_origin != "detected"
         or not grouped
