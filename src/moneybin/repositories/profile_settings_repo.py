@@ -32,8 +32,6 @@ _SCOPE = "profile"
 class ProfileSettingsRepo(BaseRepo):
     """Audited access to the single ``app.profile_settings`` row."""
 
-    repository = "profile_settings"
-
     table_ref = PROFILE_SETTINGS
     pk_columns = ("scope",)
     columns = (

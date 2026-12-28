@@ -343,7 +343,7 @@ Guide: [Observability](guides/observability.md).
 - **Structured logs** — `moneybin logs cli|mcp|sqlmesh` tails one stream, filtered by `--level`, `--since`, `--until`, and `--grep`.
     - `moneybin logs --print-path` locates the log directory, and `moneybin logs --prune --older-than 30d` deletes old files.
     - Log statements are written to leave out amounts, descriptions, merchant names, and account and routing numbers. MoneyBin does not scan log output, and file paths are logged. -> [PII in logs](guides/threat-model.md#pii-in-logs)
-- **Prometheus-style metrics** — Per-operation counters and durations, persisted to DuckDB. Read them with `moneybin stats`.
+- **Usage metrics** — How often imports, bank sync, refreshes, exports, and MCP tools ran, failed, and took, kept in your profile's database. Read them with `moneybin stats`.
 - **`moneybin system doctor`** — Read-only [pipeline integrity check](guides/observability.md#moneybin-system-doctor) across transactions, transfers, dedup, categorization, currency, app state, and 13 investment checks.
     - Exits 0 on pass / warn, 1 on fail. `--verbose` lists affected IDs, `--full` scans whole tables, and `--output json` serves agents.
     - MCP exposes the same outcome through `system_status(sections=["doctor"])`.

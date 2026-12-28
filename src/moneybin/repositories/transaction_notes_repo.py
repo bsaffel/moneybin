@@ -22,8 +22,6 @@ from moneybin.tables import TRANSACTION_NOTES
 class TransactionNotesRepo(BaseRepo):
     """Audited add/edit/delete over ``app.transaction_notes`` (keyed by ``note_id``)."""
 
-    repository = "transaction_notes"
-
     table_ref = TRANSACTION_NOTES
     pk_columns = ("note_id",)
     columns = (

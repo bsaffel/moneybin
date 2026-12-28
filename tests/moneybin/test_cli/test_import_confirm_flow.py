@@ -26,7 +26,6 @@ from moneybin.cli.commands.import_cmd import app
 from moneybin.cli.utils import get_terminal_policy
 from moneybin.database import Database
 from moneybin.extractors.confidence import Confidence
-from moneybin.metrics.registry import IMPORT_NEEDS_HELP_TOTAL
 from moneybin.orchestration.refresh import RefreshResult
 from moneybin.services.account_resolution_types import (
     AccountCandidate,
@@ -5580,10 +5579,6 @@ class TestAnsweringOneFileRetriesTheRest:
         output: str,
     ) -> None:
         Path(self._file(pending, "b")).write_bytes(b"%PDF-1.4\nnot a pdf body\n")
-        count = IMPORT_NEEDS_HELP_TOTAL.labels(
-            file_type="pdf", reason="file_unreadable"
-        )
-        before = count._value.get()  # pyright: ignore[reportPrivateUsage]  # no public read
         command, *flags = answer
 
         result = runner.invoke(
@@ -5592,7 +5587,6 @@ class TestAnsweringOneFileRetriesTheRest:
 
         moved = pending.root / "failed" / "2026-05" / "b.pdf"
         assert moved.exists()
-        assert count._value.get() == before + 1  # pyright: ignore[reportPrivateUsage]  # no public read
         if output == "text":
             assert f"{moved}: needs help" in result.stdout.splitlines()
             return

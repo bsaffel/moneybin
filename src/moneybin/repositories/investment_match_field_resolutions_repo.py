@@ -14,7 +14,6 @@ from moneybin.tables import INVESTMENT_MATCH_FIELD_RESOLUTIONS
 class InvestmentMatchFieldResolutionsRepo(BaseRepo):
     """Publish each explicit choice with the exact selected observation revision."""
 
-    repository = "investment_match_field_resolutions"
     table_ref = INVESTMENT_MATCH_FIELD_RESOLUTIONS
     pk_columns = ("resolution_id",)
     columns = (

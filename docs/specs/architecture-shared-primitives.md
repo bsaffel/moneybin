@@ -262,10 +262,10 @@ Per `.claude/rules/mcp.md` design philosophy point 5: agents (Claude Code, Codex
 
 Every service that follows the contract gets these for free:
 
-- **Stream-aware logging.** `setup_observability(stream="cli" | "mcp" | "sqlmesh")` configures handlers and formatters. The MCP stream additionally starts a periodic metrics flush (every `MoneyBinSettings.metrics.flush_interval_seconds`, default 300).
-- **`flush_metrics()`** is registered as an `atexit` handler. Best-effort: never blocks shutdown, never raises. Only flushes if a database was actually opened during the session — won't recreate a deleted profile's directory tree.
+- **Stream-aware logging.** `setup_observability(stream="cli" | "mcp" | "sqlmesh")` configures handlers and formatters.
+- **`flush_metrics()`** runs once per session: from an `atexit` handler on the CLI, and when the MCP server closes its database. Best-effort: never blocks shutdown, never raises. Only flushes if a write connection was opened during the session — won't recreate a deleted profile's directory tree.
 
-Metrics (e.g., `IMPORT_RECORDS_TOTAL`) live in `src/moneybin/metrics/registry.py` and are recorded manually — `COUNTER.labels(...).inc()` / `HISTOGRAM.observe(...)` — at the relevant call site. There is no generic instrumentation decorator; every metric family, including the MCP server's per-tool call count and duration, is wired at its own touchpoint. Per [`observability.md`](observability.md): specs touching app code must include metrics.
+Metrics (e.g., `IMPORT_RECORDS_TOTAL`) live in `src/moneybin/metrics/registry.py` and are recorded manually — `COUNTER.labels(...).inc()` / `HISTOGRAM.observe(...)` — at the relevant call site. There is no generic instrumentation decorator; every metric family, including the MCP server's per-tool call count and duration, is wired at its own touchpoint. A new metric must name the question it answers ([`observability.md`](observability.md)).
 
 ## Configuration Model
 
@@ -286,7 +286,7 @@ Every tunable lives in a Settings field with a description and (where appropriat
 
 - All paths (database, logs, raw data, inbox).
 - All thresholds (matching confidence, balance tolerances, row limits).
-- All timeouts and intervals (MCP tool timeout, metrics flush).
+- All timeouts and intervals (MCP tool timeout, write-lock wait).
 - All security parameters (Argon2 cost factors, salt sizes, hash lengths).
 
 Security-critical defaults and secret lookup names are defined once in `moneybin.crypto_constants`; Settings and key derivation import them. Never duplicated across call sites — duplication introduces drift, and drift in a crypto cost factor locks users out.

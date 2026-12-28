@@ -21,8 +21,6 @@ from moneybin.tables import TRANSACTION_ID_ALIASES
 class TransactionIdAliasesRepo(BaseRepo):
     """Audited, append-only writes to ``app.transaction_id_aliases``."""
 
-    repository = "transaction_id_aliases"
-
     table_ref = TRANSACTION_ID_ALIASES
     pk_columns = ("old_transaction_id",)
     columns = (

@@ -22,9 +22,6 @@ from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.services.mutation_context import operation
 from moneybin.services.undo_service import UndoService
 from tests.moneybin.test_repositories.conftest import audit_rows_for as _audit_rows_for
-from tests.moneybin.test_repositories.conftest import metric_for
-
-_metric = metric_for("account_links")
 
 
 def _accepted_account_id(db: Database) -> str | None:
@@ -55,7 +52,6 @@ def _insert(repo: AccountLinksRepo, **overrides: Any) -> Any:
 
 def test_insert_writes_row_and_audit_row(db: Database) -> None:
     repo = AccountLinksRepo(db)
-    before_metric = _metric("account_link.insert")
 
     event = _insert(repo)
     assert event.target_id == "lnk00000001"
@@ -75,8 +71,6 @@ def test_insert_writes_row_and_audit_row(db: Database) -> None:
     assert before is None
     assert json.loads(after)["status"] == "accepted"
     assert actor == "system"
-
-    assert _metric("account_link.insert") - before_metric == 1.0
 
 
 def test_insert_rolls_back_when_audit_raises(db: Database) -> None:
@@ -321,7 +315,6 @@ def test_reverse_frees_ref_and_audits_the_reversal(db: Database) -> None:
     """A reversed link frees its native ref, records who reversed it, and audits."""
     repo = AccountLinksRepo(db)
     _insert(repo, link_id="l1")
-    before_metric = _metric("account_link.reverse")
 
     event = repo.reverse(link_id="l1", reversed_by="user", actor="cli")
 
@@ -336,7 +329,6 @@ def test_reverse_frees_ref_and_audits_the_reversal(db: Database) -> None:
     assert event.action == "account_link.reverse"
     audits = _audit_rows_for(db, "l1")
     assert any(r[0] == "account_link.reverse" for r in audits)
-    assert _metric("account_link.reverse") == before_metric + 1
     _insert(repo, link_id="l2")  # same ref coordinates -> free again
     assert _accepted_account_id(db) == "acct_canonical_1"
 

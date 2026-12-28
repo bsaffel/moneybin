@@ -34,11 +34,6 @@ from moneybin.database import Database
 from moneybin.errors import UserError, permission_advice
 from moneybin.extractors.account_identity import account_handle
 from moneybin.extractors.pdf.fingerprint import layout_key
-from moneybin.metrics.registry import (
-    IMPORT_FILES_PER_ANSWER,
-    INBOX_SYNC_DURATION_SECONDS,
-    INBOX_SYNC_TOTAL,
-)
 from moneybin.privacy.payloads.imports import ImportInboxPendingPayload
 from moneybin.repositories.account_names_repo import AccountNamesRepo
 from moneybin.repositories.import_log_repo import ImportOutcome
@@ -60,7 +55,6 @@ from moneybin.services.import_service import (
     PDFNoTablesError,
     ResultOutcome,
     channel_honors_new_account,
-    count_needs_help,
     failed_file_result,
     failed_outcome,
     honors_new_account,
@@ -767,9 +761,6 @@ class InboxService:
                 deadline=deadline,
                 finished=finished,
             )
-        if own_key is not None or finished.files:
-            loaded = sum(f.status == "imported" for f in finished.files)
-            IMPORT_FILES_PER_ANSWER.observe(1 + loaded)
         if refresh and finished.needs_refresh:
             try:
                 ImportService(self._db).refresh_import(result)
@@ -929,7 +920,6 @@ class InboxService:
             outcome: ResultOutcome = loaded.outcome or "needs_help"
             if outcome in SUCCESS_OUTCOMES:
                 moved = self.archive_confirmed_file(src) or src
-                INBOX_SYNC_TOTAL.labels(outcome="processed").inc()
                 return RetriedFile(
                     filename=src.name,
                     status=loaded.file_status,
@@ -947,7 +937,6 @@ class InboxService:
         entry = (filed.pending or filed.failed)[0]
         moved_to = str(entry.get("moved_to", src.relative_to(self.root)))
         now_at = str(self.root / moved_to)
-        count_needs_help(now_at, diagnosis)
         return RetriedFile(
             filename=src.name,
             status="confirmation_required" if filed.pending else "failed",
@@ -1054,10 +1043,7 @@ class InboxService:
                 self.recover_staging()
                 listing = self.enumerate()
                 result = InboxSyncResult(ignored=list(listing.ignored))
-                if listing.ignored:
-                    INBOX_SYNC_TOTAL.labels(outcome="ignored").inc(len(listing.ignored))
                 importer = ImportService(self._db)
-                t0 = time.monotonic()
                 any_transformable = False
                 for item in listing.would_process:
                     if self._sync_one(
@@ -1074,10 +1060,8 @@ class InboxService:
                     result.transforms_error = refresh_result.error
                     result.transfers_retired = refresh_result.transfers_retired
                     result.refresh_steps = step_outcome(refresh_result)
-                INBOX_SYNC_DURATION_SECONDS.observe(time.monotonic() - t0)
                 return result
         except InboxBusyError:
-            INBOX_SYNC_TOTAL.labels(outcome="skipped").inc()
             return InboxSyncResult(skipped=[{"reason": "inbox_busy"}])
 
     def _record_files_waiting(self, pending: list[dict[str, object]]) -> None:
@@ -1257,7 +1241,6 @@ class InboxService:
             # empty so the common row stays the shape it has always been.
             **_created_accounts_field(import_result),
         })
-        INBOX_SYNC_TOTAL.labels(outcome="processed").inc()
         return transformable
 
     def _handle_no_rows(
@@ -1356,7 +1339,6 @@ class InboxService:
             # File vanished between enumerate() and import — nothing to move.
             # Record the failure but continue draining remaining files.
             result.failed.append(_base_entry())
-            INBOX_SYNC_TOTAL.labels(outcome="failed").inc()
             logger.warning(log_line)
             return
         try:
@@ -1366,7 +1348,6 @@ class InboxService:
             # move-to-failed/ abort the whole drain — record what we know and
             # continue to the next file.
             result.failed.append(_base_entry())
-            INBOX_SYNC_TOTAL.labels(outcome="failed").inc()
             logger.warning(
                 f"{log_line} (could not move to failed/: {move_err.__class__.__name__})"
             )
@@ -1383,7 +1364,6 @@ class InboxService:
         entry["moved_to"] = str(moved.relative_to(self.root))
         entry["sidecar"] = str(sidecar.relative_to(self.root))
         result.failed.append(entry)
-        INBOX_SYNC_TOTAL.labels(outcome="failed").inc()
         logger.warning(log_line)
 
     def _handle_pending(
@@ -1437,7 +1417,6 @@ class InboxService:
 
         if not src.exists():
             result.pending.append(_base_entry())
-            INBOX_SYNC_TOTAL.labels(outcome="pending").inc()
             logger.info(log_line)
             return
         try:
@@ -1448,7 +1427,6 @@ class InboxService:
             result.stops[rel_filename] = InboxStop(
                 src, outcome_obj, self._confirm_request(outcome_obj, account_hint)
             )
-            INBOX_SYNC_TOTAL.labels(outcome="pending").inc()
             logger.warning(
                 f"{log_line} (could not move to pending/: "
                 f"{move_err.__class__.__name__})"
@@ -1513,7 +1491,6 @@ class InboxService:
             entry["header_position_ambiguous_rows"] = disputed_fields
         result.pending.append(entry)
         result.stops[rel_filename] = stop
-        INBOX_SYNC_TOTAL.labels(outcome="pending").inc()
         logger.info(log_line)
 
     @staticmethod

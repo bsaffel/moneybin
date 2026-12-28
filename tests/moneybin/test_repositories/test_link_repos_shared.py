@@ -7,16 +7,10 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest
-from prometheus_client import Gauge
 
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
-from moneybin.metrics.registry import (
-    ACCOUNT_LINK_REVIEW_PENDING,
-    MERCHANT_LINK_REVIEW_PENDING,
-    SECURITY_LINK_REVIEW_PENDING,
-)
 from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisionsRepo
 from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.repositories.merchant_link_decisions_repo import (
@@ -195,10 +189,9 @@ def test_a_move_audited_insert_first_can_still_be_undone(
 
 @dataclass(frozen=True)
 class QueueKind:
-    """How one review queue takes a proposal, and the gauge it reports through."""
+    """How one review queue takes a proposal."""
 
     repo: Callable[[Database], Any]
-    gauge: Gauge
     candidate: str
     subject: dict[str, str]
 
@@ -213,15 +206,11 @@ class QueueKind:
             **self.subject,
         )
 
-    def reading(self) -> float:
-        return self.gauge._value.get()  # type: ignore[reportPrivateUsage]  # testing prometheus internals
-
 
 _QUEUE_KINDS = [
     pytest.param(
         QueueKind(
             repo=AccountLinkDecisionsRepo,
-            gauge=ACCOUNT_LINK_REVIEW_PENDING,
             candidate="candidate_account_id",
             subject={"provisional_account_id": "provisional_1"},
         ),
@@ -230,7 +219,6 @@ _QUEUE_KINDS = [
     pytest.param(
         QueueKind(
             repo=MerchantLinkDecisionsRepo,
-            gauge=MERCHANT_LINK_REVIEW_PENDING,
             candidate="candidate_merchant_id",
             subject={
                 "ref_kind": "merchant_entity_id",
@@ -243,7 +231,6 @@ _QUEUE_KINDS = [
     pytest.param(
         QueueKind(
             repo=SecurityLinkDecisionsRepo,
-            gauge=SECURITY_LINK_REVIEW_PENDING,
             candidate="candidate_security_id",
             subject={
                 "ref_kind": "plaid_security_id",
@@ -260,34 +247,7 @@ _QUEUE_KINDS = [
 def test_tied_candidates_count_as_one_waiting_item(
     db: Database, queue: QueueKind
 ) -> None:
-    """The gauge and the review list count the same thing."""
     queue.propose(db, "decision_1", "candidate_a")
     queue.propose(db, "decision_2", "candidate_b")
-    queue.gauge.set(0)
-
-    queue.repo(db).refresh_pending_gauge()
 
     assert queue.repo(db).count_pending() == 1
-    assert queue.reading() == 1
-
-
-@pytest.mark.parametrize("queue", _QUEUE_KINDS)
-def test_a_failing_gauge_is_logged_not_raised(
-    db: Database,
-    queue: QueueKind,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """The decision is already saved, so its caller must not see an error."""
-
-    def _fail(_value: float) -> None:
-        raise RuntimeError("/var/lib/some-profile/moneybin.duckdb unavailable")
-
-    monkeypatch.setattr(queue.gauge, "set", _fail)
-
-    with caplog.at_level("WARNING"):
-        queue.repo(db).refresh_pending_gauge()
-
-    assert "RuntimeError" in caplog.text
-    # The message can carry a database path, so only its type is logged.
-    assert "moneybin.duckdb" not in caplog.text

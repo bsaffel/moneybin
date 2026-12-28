@@ -22,8 +22,6 @@ from moneybin.tables import CATEGORY_OVERRIDES, USER_CATEGORIES
 class UserCategoriesRepo(BaseRepo):
     """Audited CRUD over ``app.user_categories`` (user-created categories)."""
 
-    repository = "user_categories"
-
     table_ref = USER_CATEGORIES
     pk_columns = ("category_id",)
     columns = (
@@ -116,8 +114,6 @@ class CategoryOverridesRepo(BaseRepo):
     its visibility, recorded here as an INSERT…ON CONFLICT upsert keyed by
     ``category_id``.
     """
-
-    repository = "category_overrides"
 
     table_ref = CATEGORY_OVERRIDES
     pk_columns = ("category_id",)

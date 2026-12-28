@@ -14,10 +14,6 @@ from typing import TYPE_CHECKING
 from moneybin.database import Database
 from moneybin.matching.assignment import connected_components
 from moneybin.matching.persistence import get_active_dedup_edges
-from moneybin.metrics.registry import (
-    PENDING_MATCHES_RETIRED_TOTAL,
-    TRANSFER_RETIREMENTS_TOTAL,
-)
 from moneybin.services.mutation_context import operation
 from moneybin.tables import MATCH_DECISIONS, PLAID_TRANSACTIONS
 
@@ -162,14 +158,6 @@ def retire_transfers_invalidated_by_dedup(
                 raise
             raise ReconciliationError(exc, transfers_retired=retired) from exc
         retired += 1
-        if not in_outer_txn:
-            # Per reversal, and only when each one is its own committed
-            # transaction: the counter has to survive the exception above,
-            # which returns through ReconciliationError rather than reaching
-            # the summary below. Under `in_outer_txn` nothing here is durable
-            # until the caller commits, so the caller emits instead — see
-            # `record_dedup_retirements`.
-            _count_retirements(1, cause="dedup_component")
     if retired:
         logger.info(f"Retired {retired} transfer decision(s) invalidated by dedup")
     return retired
@@ -224,69 +212,7 @@ def retire_pending_matches_removed_by_plaid(
 
 
 def record_pending_retirements(count: int) -> None:
-    """Log and count retirements once the transaction that wrote them commits."""
+    """Log retirements once the transaction that wrote them commits."""
     if not count:
         return
     logger.info(f"Retired {count} pending match(es) whose Plaid transaction is gone")
-    try:
-        PENDING_MATCHES_RETIRED_TOTAL.inc(count)
-    except Exception as exc:  # telemetry must not fail committed work
-        logger.warning(
-            f"Could not count {count} retired pending match(es): {type(exc).__name__}"
-        )
-
-
-def _count_retirements(count: int, *, cause: str) -> None:
-    """Emit the retirement counter without letting it abort its caller.
-
-    Best-effort by construction. Every emission of this counter stands *after*
-    the reversal it counts is durable — per reversal when the pass owns its own
-    transaction, and after the caller's commit otherwise. That ordering is
-    deliberate (a counter cannot be rolled back with the row), and it is exactly
-    what makes a raise here expensive: the surface reports failure for work that
-    committed, and the retry finds terminal decisions rather than replaying the
-    request. Worse on the account-merge path, where the caller's next statement
-    is the rematch that keeps the merge's duplicates from going unproposed.
-
-    A missing count is the cheaper loss, so the count is what gives way.
-    """
-    if not count:
-        return
-    try:
-        TRANSFER_RETIREMENTS_TOTAL.labels(cause=cause).inc(count)
-    except Exception as exc:  # telemetry must not abort a committed reversal
-        # Type, not message: a metrics-client or DuckDB failure can name the
-        # profile database. The type is what a reader acts on anyway.
-        logger.warning(
-            f"Could not count {count} transfer retirement(s) ({cause}): "
-            f"{type(exc).__name__}"
-        )
-
-
-def record_dedup_retirements(count: int) -> None:
-    """Count reversals an ``in_outer_txn`` reconciliation committed.
-
-    Every caller that passes ``in_outer_txn=True`` owes this once its own
-    transaction lands, because the pass itself cannot know whether that
-    happened — an increment taken as each reversal is written outlives the
-    rollback that takes the reversal back, leaving a permanent claim that a
-    transfer the user accepted is gone while the row still stands.
-
-    Pass the **raw** return of the reconciliation, not the number the surface
-    discloses. The two differ by design: ``transfers_retired`` discounts a row
-    the same call flipped moments earlier, because that was never a *standing*
-    decision to undo, while this counter measures reversals — and one of those
-    did commit.
-    """
-    _count_retirements(count, cause="dedup_component")
-
-
-def record_account_merge_retirements(count: int) -> None:
-    """Count reversals an accepted account merge committed.
-
-    The merge's own cause: two *accounts* turning out to be one, which the
-    reconciliation never sees because it runs on components. Its caller emits
-    at the one seam both accept paths reach only after their own commit, for
-    the same durability reason as ``record_dedup_retirements``.
-    """
-    _count_retirements(count, cause="account_merge")

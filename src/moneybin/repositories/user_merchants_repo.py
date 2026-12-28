@@ -23,8 +23,6 @@ from moneybin.tables import USER_MERCHANTS
 class UserMerchantsRepo(BaseRepo):
     """Audited CRUD over ``app.user_merchants`` (merchant mappings)."""
 
-    repository = "user_merchants"
-
     table_ref = USER_MERCHANTS
     pk_columns = ("merchant_id",)
     columns = (

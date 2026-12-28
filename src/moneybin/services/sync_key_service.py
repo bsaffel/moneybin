@@ -26,9 +26,8 @@ from moneybin.connectors.sync_encryption_models import (
     RegistrationRequest,
     Subject,
 )
-from moneybin.connectors.sync_errors import SyncAPIError, SyncAuthError
+from moneybin.connectors.sync_errors import SyncAPIError
 from moneybin.connectors.sync_key_models import KeyActionStart, KeyModel, parse_key_json
-from moneybin.metrics.registry import SYNC_KEY_OUTCOMES
 from moneybin.privacy.sync_crypto import (
     SyncKeyBinding,
     decrypt_fragment,
@@ -217,24 +216,6 @@ class SyncKeyService:
         )
 
     @staticmethod
-    @contextmanager
-    def _outcome(
-        operation: Literal["recover", "enroll"],
-    ) -> Generator[None, None, None]:
-        try:
-            yield
-        except (
-            SyncAPIError,
-            SyncAuthError,
-            ValueError,
-            SecretNotFoundError,
-            SecretStorageUnavailableError,
-            OSError,
-        ):
-            SYNC_KEY_OUTCOMES.labels(operation=operation, outcome="refused").inc()
-            raise
-
-    @staticmethod
     def _interactive(interaction: KeyInteraction) -> None:
         if not interaction.interactive:
             raise SyncAPIError(
@@ -292,8 +273,7 @@ class SyncKeyService:
 
     def recover(self, interaction: KeyInteraction) -> LocalKeyReadiness:
         """Recover only the independently authenticated active owner tuple."""
-        with self._outcome("recover"):
-            return self._recover(interaction)
+        return self._recover(interaction)
 
     def _recover(self, interaction: KeyInteraction) -> LocalKeyReadiness:
         self._interactive(interaction)
@@ -322,15 +302,13 @@ class SyncKeyService:
             store_identity(
                 self._secrets, self._binding(record, active.generation), identity
             )
-        SYNC_KEY_OUTCOMES.labels(operation="recover", outcome="ready").inc()
         return self._local(record, fresh)
 
     def setup(
         self, interaction: KeyInteraction, *, restart: bool = False
     ) -> LocalKeyReadiness:
         """Enroll or resume the exact retained initial recipient."""
-        with self._outcome("enroll"):
-            return self._setup(interaction, restart=restart)
+        return self._setup(interaction, restart=restart)
 
     def _setup(
         self, interaction: KeyInteraction, *, restart: bool
@@ -463,7 +441,6 @@ class SyncKeyService:
                 "Sync key authorization changed; activation was refused."
             )
         if status.state != "confirmed":
-            SYNC_KEY_OUTCOMES.labels(operation="enroll", outcome="pending").inc()
             return self._local(
                 record,
                 readiness,
@@ -528,9 +505,6 @@ class SyncKeyService:
             record,
             record.model_copy(update={"pending": None, "last_action": pending.action}),
         )
-        SYNC_KEY_OUTCOMES.labels(
-            operation=registration.operation, outcome="ready"
-        ).inc()
         result = self.status()
         return LocalKeyReadiness(
             result.ready,
@@ -572,7 +546,4 @@ class SyncKeyService:
             record,
             record.model_copy(update={"pending": None, "last_action": pending.action}),
         )
-        SYNC_KEY_OUTCOMES.labels(
-            operation=registration.operation, outcome="activated"
-        ).inc()
         return self.status()

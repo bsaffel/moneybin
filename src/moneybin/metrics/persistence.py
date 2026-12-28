@@ -1,24 +1,17 @@
-"""Metrics persistence: flush prometheus metrics to DuckDB, load on startup.
+"""Save the usage counters to ``app.metrics``.
 
-Flush strategy:
-- Explicit call (e.g. MCP serve finally block) — only path today.
-- Future: write-piggybacked flush from inside write transactions.
-- Each flush appends a new snapshot row per metric.
-
-Load strategy:
-- Counters — cumulative, restored from last snapshot.
-- Gauges — point-in-time, NOT restored.
-- Histograms — bucket counts restored for cross-session percentiles.
+Each flush appends one row per metric and label combination, holding what this
+process recorded. ``moneybin stats`` adds the rows up.
 """
 
 import json
 import logging
+import math
 from contextlib import AbstractContextManager
 from datetime import UTC, datetime
-from typing import Any, Protocol, cast
+from typing import Any, Protocol
 
 from prometheus_client import CollectorRegistry
-from prometheus_client.metrics import MetricWrapperBase
 
 from moneybin.tables import METRICS
 
@@ -62,6 +55,8 @@ def flush_to_duckdb(
             continue
 
         for sample in metric.samples:
+            if math.isnan(sample.value):  # a gauge nothing has set
+                continue
             name = sample.name
             labels = sample.labels
 
@@ -133,78 +128,3 @@ def flush_to_duckdb(
         return
 
     logger.debug(f"Flushed {len(rows)} metric rows to app.metrics")
-
-
-def load_from_duckdb(
-    db: _DBExecutor,
-    *,
-    registry: CollectorRegistry | None = None,
-) -> None:
-    """Restore counter values from the most recent snapshot in app.metrics.
-
-    Gauges are NOT restored (they reflect current state).
-    Histograms: bucket restoration is deferred to a future task.
-
-    Args:
-        db: Database instance with an ``execute()`` method.
-        registry: Prometheus registry to restore into. Defaults to the
-            global REGISTRY.
-    """
-    from prometheus_client import REGISTRY
-
-    reg = registry or REGISTRY
-
-    try:
-        raw_rows = cast(
-            list[tuple[Any, ...]],
-            db.execute(
-                f"""
-                SELECT metric_name, metric_type, labels, value
-                FROM {METRICS.full_name}
-                WHERE (metric_name, labels, recorded_at) IN (
-                    SELECT metric_name, labels, MAX(recorded_at)
-                    FROM {METRICS.full_name}
-                    GROUP BY metric_name, labels
-                )
-                """  # noqa: S608  # METRICS is a TableRef constant, no user input
-            ).fetchall(),
-        )
-    except Exception:  # table may not exist yet; silently skip
-        logger.debug("No metrics table found or empty — skipping restore")
-        return
-
-    if not raw_rows:
-        return
-
-    # Build a lookup of registered metrics by name
-    metric_lookup: dict[str, MetricWrapperBase] = {}
-    for collector in list(reg._names_to_collectors.values()):  # type: ignore[attr-defined]  # prometheus_client internal API
-        if isinstance(collector, MetricWrapperBase):
-            metric_lookup[collector._name] = collector  # type: ignore[attr-defined]  # prometheus_client internal API
-
-    restored = 0
-    for row in raw_rows:
-        metric_name = str(row[0])
-        metric_type = str(row[1])
-        labels_json = str(row[2]) if row[2] else ""
-        value = float(row[3])
-        if metric_type != "counter":
-            continue
-
-        # DB stores base names (without _total suffix), but Counter collectors
-        # are registered with the _total suffix. Try both forms.
-        collector = metric_lookup.get(metric_name) or metric_lookup.get(
-            f"{metric_name}_total"
-        )
-        if collector is None:
-            logger.debug(f"No registered metric for {metric_name}, skipping")
-            continue
-
-        labels = json.loads(labels_json) if labels_json else {}
-        try:
-            collector.labels(**labels).inc(value)  # type: ignore[attr-defined]  # prometheus_client Counter API
-            restored += 1
-        except Exception:  # best-effort restore; log and continue
-            logger.debug(f"Failed to restore {metric_name}", exc_info=True)
-
-    logger.debug(f"Restored {restored} counter(s) from app.metrics")

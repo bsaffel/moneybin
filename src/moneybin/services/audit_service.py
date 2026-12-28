@@ -22,7 +22,6 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from moneybin.database import Database
-from moneybin.metrics.registry import audit_events_emitted_total
 from moneybin.privacy.redaction import mask_audit_identifier, redact_audit_image
 from moneybin.services.mutation_context import current_operation_id
 from moneybin.tables import AUDIT_LOG
@@ -148,7 +147,6 @@ class AuditService:
                 undoes_operation_id,
             ],
         )
-        audit_events_emitted_total.labels(action=action, actor=actor).inc()
         logger.debug(f"audit_event audit_id={audit_id} action={action} actor={actor}")
         return AuditEvent(
             audit_id=audit_id,
@@ -239,7 +237,6 @@ class AuditService:
             """,  # Placeholder count derives only from batch length
             params,
         )
-        audit_events_emitted_total.labels(action=action, actor=actor).inc(len(events))
         logger.debug(f"audit_events count={len(events)} action={action} actor={actor}")
         return events
 

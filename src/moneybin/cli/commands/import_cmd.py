@@ -1484,12 +1484,10 @@ def _single_file_success(
     """
     from moneybin.services.import_service import (
         BatchImportResult,
-        count_needs_help,
         imported_file_result,
     )
 
     returned = imported_file_result(str(file_path), result)
-    count_needs_help(returned.path, returned.diagnosis)
     return BatchImportResult(
         per_file=[returned],
         transforms_applied=refresh and result.core_tables_rebuilt,
@@ -1519,7 +1517,6 @@ def _single_file_failure(
     """
     from moneybin.services.import_service import (
         BatchImportResult,
-        count_needs_help,
         failed_file_result,
     )
 
@@ -1527,7 +1524,6 @@ def _single_file_failure(
     # still names the path, and logs stay PII-free.
     logger.warning(f"Import failed for one file: {type(exc).__name__}")
     failed = failed_file_result(str(file_path), exc, logged)
-    count_needs_help(failed.path, failed.diagnosis)
     return BatchImportResult(
         per_file=[failed],
         transforms_applied=False,
@@ -2354,7 +2350,6 @@ def _complete_import_confirmation(
     from moneybin.services.import_diagnosis import diagnose
     from moneybin.services.import_service import (
         ImportService,
-        count_needs_help,
         needs_help_choices,
         outcome_fields,
         require_rows_imported,
@@ -2736,7 +2731,6 @@ def _complete_import_confirmation(
         if bridge_result.outcome == "invalid":
             unread = outcome_fields("needs_help")
             diagnosis = bridge_result.diagnosis or diagnose("unrecognized")
-            count_needs_help(str(file_path), diagnosis)
             choices = needs_help_choices(
                 str(file_path), diagnosis, ai_layout_rejected=True
             )

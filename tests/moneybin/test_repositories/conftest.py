@@ -1,11 +1,8 @@
-"""Shared helpers for repository tests that assert audit and metric effects."""
+"""Shared helpers for repository tests that assert audit rows."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import Any
-
-from prometheus_client import REGISTRY
 
 from moneybin.database import Database
 
@@ -33,19 +30,3 @@ def audit_rows_for(
         _AUDIT_ROWS_WITH_PARENT_QUERY if include_parent_audit_id else _AUDIT_ROWS_QUERY
     )
     return db.conn.execute(query, [target_id]).fetchall()
-
-
-def metric(repository: str, action: str) -> float:
-    """Return one repository mutation metric value."""
-    return (
-        REGISTRY.get_sample_value(
-            "moneybin_app_mutation_audit_emitted_total",
-            {"repository": repository, "action": action},
-        )
-        or 0.0
-    )
-
-
-def metric_for(repository: str) -> Callable[[str], float]:
-    """Bind the shared metric reader to one repository label."""
-    return lambda action: metric(repository, action)

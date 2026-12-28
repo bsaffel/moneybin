@@ -39,11 +39,6 @@ from moneybin.connectors.prices.protocol import (
     SecurityRef,
 )
 from moneybin.errors import UserError
-from moneybin.metrics.registry import (
-    PRICE_REFRESH_DURATION_SECONDS,
-    PRICE_REFRESH_SECURITIES_TOTAL,
-    PRICE_ROWS_WRITTEN_TOTAL,
-)
 from moneybin.price_sources import price_source, source_for_security_type
 from moneybin.privacy.payloads.investments import (
     InvestmentFailedSourceEntry,
@@ -380,9 +375,6 @@ class PriceService:
                 unpriced.append(
                     InvestmentUnpricedEntry(security.security_id, "no_price_source")
                 )
-                PRICE_REFRESH_SECURITIES_TOTAL.labels(
-                    source_type=source_type, outcome="skipped"
-                ).inc()
                 continue
             if source_type in derivation_failures:
                 # Already answered for this source. Asking again buys the same
@@ -391,9 +383,6 @@ class PriceService:
                 unpriced.append(
                     InvestmentUnpricedEntry(security.security_id, "price_feed_error")
                 )
-                PRICE_REFRESH_SECURITIES_TOTAL.labels(
-                    source_type=source_type, outcome="failed"
-                ).inc()
                 continue
             try:
                 derivation = self._feed_key(security, source_type, adapter)
@@ -414,14 +403,8 @@ class PriceService:
                 unpriced.append(
                     InvestmentUnpricedEntry(security.security_id, "price_feed_error")
                 )
-                PRICE_REFRESH_SECURITIES_TOTAL.labels(
-                    source_type=source_type, outcome="failed"
-                ).inc()
                 continue
             if derivation.ref_value is None:
-                PRICE_REFRESH_SECURITIES_TOTAL.labels(
-                    source_type=source_type, outcome="skipped"
-                ).inc()
                 if derivation.review_reason is not None:
                     if self._queue_review(security, source_type, derivation):
                         queued += 1
@@ -457,10 +440,7 @@ class PriceService:
                 for sec, key in entries
             ]
             try:
-                with PRICE_REFRESH_DURATION_SECONDS.labels(
-                    source_type=source_type
-                ).time():
-                    result = adapter.fetch(refs, start, end)
+                result = adapter.fetch(refs, start, end)
             except PriceFeedError as exc:
                 # A whole-batch condition — an absent credential, a rate limit, an
                 # unreachable host. By construction it says nothing about any
@@ -480,9 +460,6 @@ class PriceService:
                     unpriced.append(
                         InvestmentUnpricedEntry(sec.security_id, "price_feed_error")
                     )
-                    PRICE_REFRESH_SECURITIES_TOTAL.labels(
-                        source_type=source_type, outcome="failed"
-                    ).inc()
                 continue
             # Both halves of what DECIMAL(28,10) cannot hold, checked here so one
             # unrepresentable quote costs one security instead of the batch.
@@ -520,19 +497,6 @@ class PriceService:
                     unpriced.append(
                         InvestmentUnpricedEntry(sec.security_id, unstorable[key])
                     )
-                # Exhaustive and disjoint over the fetched set: a security the
-                # adapter answered for neither way returned no data without
-                # calling it an error, which is a skip, not a failure.
-                outcome = (
-                    "failed"
-                    if key in failed or (key in unstorable and not priced)
-                    else "written"
-                    if priced
-                    else "skipped"
-                )
-                PRICE_REFRESH_SECURITIES_TOTAL.labels(
-                    source_type=source_type, outcome=outcome
-                ).inc()
 
         # A source can fail at derivation, at fetch, or both. Report it once,
         # preferring the fetch message already collected: contained failures are
@@ -841,9 +805,7 @@ class PriceService:
     def _route(self, security: HeldSecurity) -> tuple[str, _PriceAdapter | None]:
         """Which provider prices this security type, per the registry.
 
-        The returned ``source_type`` labels the outcome even when no adapter
-        answers, so a skip is counted under a real source rather than a
-        synthetic bucket the metric's other rows never use.
+        The ``source_type`` comes back even when no adapter answers.
         """
         source = source_for_security_type(security.security_type)
         if source is None:
@@ -1173,39 +1135,26 @@ class PriceService:
         """
         if not observations:
             return 0
-        by_source: dict[str, list[PriceObservation]] = {}
-        for obs in observations:
-            by_source.setdefault(obs.source_type, []).append(obs)
-        # Written one source at a time so PRICE_ROWS_WRITTEN_TOTAL can carry a
-        # truthful per-source count. ingest_dataframe returns one total for the
-        # whole frame, so a mixed batch could only attribute it by guessing — and
-        # on a re-pull, where most rows are duplicates, that guess is wrong in the
-        # exact case the counter exists to expose.
-        total = 0
-        for source_type, rows in by_source.items():
-            frame = pl.DataFrame(
-                [
-                    {
-                        "provider_security_key": obs.provider_security_key,
-                        "price_date": obs.price_date,
-                        "quote_currency": obs.quote_currency.upper(),
-                        "source_type": obs.source_type,
-                        # Single-tenant feeds have no connection that produced
-                        # them; '' is what raw.security_prices expects (NOT NULL).
-                        "source_origin": "",
-                        "close": obs.close,
-                        "price_basis": obs.price_basis,
-                    }
-                    for obs in rows
-                ],
-                schema=_RAW_PRICE_SCHEMA,
-            )
-            written = self._db.ingest_dataframe(
-                SECURITY_PRICES.full_name, frame, on_conflict="ignore"
-            )
-            PRICE_ROWS_WRITTEN_TOTAL.labels(source_type=source_type).inc(written)
-            total += written
-        return total
+        frame = pl.DataFrame(
+            [
+                {
+                    "provider_security_key": obs.provider_security_key,
+                    "price_date": obs.price_date,
+                    "quote_currency": obs.quote_currency.upper(),
+                    "source_type": obs.source_type,
+                    # Single-tenant feeds have no connection that produced
+                    # them; '' is what raw.security_prices expects (NOT NULL).
+                    "source_origin": "",
+                    "close": obs.close,
+                    "price_basis": obs.price_basis,
+                }
+                for obs in observations
+            ],
+            schema=_RAW_PRICE_SCHEMA,
+        )
+        return self._db.ingest_dataframe(
+            SECURITY_PRICES.full_name, frame, on_conflict="ignore"
+        )
 
 
 def _clean(value: object) -> str | None:

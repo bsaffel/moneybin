@@ -19,7 +19,6 @@ import duckdb
 from moneybin.connectors.feed_errors import FeedError
 from moneybin.connectors.rates.protocol import RateAdapter, RateObservation
 from moneybin.database import Database
-from moneybin.metrics.registry import FX_RATE_BACKFILL_PAIRS_TOTAL
 from moneybin.services._validators import validate_currency_code
 from moneybin.services.currency_service import (
     MAX_BACKWARD_RESOLUTION_DAYS,
@@ -153,7 +152,6 @@ def run_rate_backfill(
             raise
         raise RateBackfillNotReadyError from exc
     service = CurrencyService(db, adapter=adapter)
-    FX_RATE_BACKFILL_PAIRS_TOTAL.labels(outcome="planned").inc(len(windows))
     if windows:
         # Read once per refresh, whatever the pairs answer, so the list a
         # report read judges "unsupported" by stays as current as the last
@@ -189,7 +187,6 @@ def run_rate_backfill(
             # classified TXN_DATE. A currency pair discloses no amount.
             logger.warning(f"Exchange rate backfill failed for {pair}")
             failed.append(pair)
-            FX_RATE_BACKFILL_PAIRS_TOTAL.labels(outcome="failed").inc()
             continue
         if not observations:
             never_published = service.unsupported(
@@ -206,12 +203,10 @@ def run_rate_backfill(
                 # is a later run, which is the only one that can still resolve.
                 logger.warning(f"Exchange rate support is unknown for {pair}")
                 failed.append(pair)
-                FX_RATE_BACKFILL_PAIRS_TOTAL.labels(outcome="failed").inc()
                 continue
             if never_published:
                 logger.warning(f"No exchange rate series is published for {pair}")
                 unsupported.append(pair)
-                FX_RATE_BACKFILL_PAIRS_TOTAL.labels(outcome="unsupported").inc()
                 continue
         answered = _within_window(observations, window)
         if len(answered) != len(observations):
@@ -242,7 +237,6 @@ def run_rate_backfill(
             logger.warning(f"Exchange rates for {pair} stop before the window does")
         if short_at_the_start or short_at_the_end or len(storable) != len(observations):
             discarded.append(pair)
-            FX_RATE_BACKFILL_PAIRS_TOTAL.labels(outcome="discarded").inc()
         written += service.store_observations(storable)
         if storable and len(storable) == len(answered):
             # The answer listed every publication between its first and last
@@ -430,7 +424,6 @@ def plan_rate_backfill(
         )
     if unusable:
         logger.warning(f"Rate backfill skipped {unusable} unusable currency code(s)")
-        FX_RATE_BACKFILL_PAIRS_TOTAL.labels(outcome="unusable").inc(unusable)
     if future_dated:
         # Counted for the same reason as the skip above: both drop a currency
         # before it becomes a pair, so a profile whose only foreign rows sit
@@ -441,7 +434,6 @@ def plan_rate_backfill(
             f"Rate backfill skipped {future_dated} currency code(s) "
             "dated after the window"
         )
-        FX_RATE_BACKFILL_PAIRS_TOTAL.labels(outcome="future_dated").inc(future_dated)
     return tuple(windows)
 
 

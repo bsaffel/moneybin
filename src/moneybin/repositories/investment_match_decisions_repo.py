@@ -16,7 +16,6 @@ from moneybin.tables import INVESTMENT_MATCH_DECISIONS
 class InvestmentMatchDecisionsRepo(BaseRepo):
     """Keep planner evidence and human decisions in one audited lifecycle."""
 
-    repository = "investment_match_decisions"
     table_ref = INVESTMENT_MATCH_DECISIONS
     pk_columns = ("proposal_id",)
     columns = (

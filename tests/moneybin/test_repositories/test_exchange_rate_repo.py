@@ -25,10 +25,6 @@ from moneybin.errors import UserError
 from moneybin.repositories.exchange_rate_repo import ExchangeRateOverridesRepo
 from moneybin.services.undo_service import UndoService
 from tests.moneybin.test_repositories.conftest import audit_rows_for as _audit_rows_for
-from tests.moneybin.test_repositories.conftest import metric_for
-
-_metric = metric_for("exchange_rate_overrides")
-
 
 _DAY = date(2026, 3, 16)
 _TARGET = "USD|EUR|2026-03-16"
@@ -36,7 +32,6 @@ _TARGET = "USD|EUR|2026-03-16"
 
 def test_set_inserts_and_emits_paired_audit(db: Database) -> None:
     repo = ExchangeRateOverridesRepo(db)
-    before_metric = _metric("exchange_rate_override.set")
 
     event = repo.set(
         "USD",
@@ -65,7 +60,6 @@ def test_set_inserts_and_emits_paired_audit(db: Database) -> None:
     assert Decimal(json.loads(after)["rate"]) == Decimal("0.93")
     assert (actor, parent) == ("cli", None)
     assert event.audit_id
-    assert _metric("exchange_rate_override.set") == before_metric + 1
 
 
 def test_set_twice_updates_and_captures_full_prior_row(db: Database) -> None:
@@ -152,12 +146,10 @@ def test_delete_removes_the_override_and_emits_audit(db: Database) -> None:
 
 def test_delete_of_a_missing_override_is_a_silent_no_op(db: Database) -> None:
     repo = ExchangeRateOverridesRepo(db)
-    before_metric = _metric("exchange_rate_override.delete")
 
     assert repo.delete("USD", "EUR", _DAY, actor="cli") is None
 
     assert _audit_rows_for(db, _TARGET) == []
-    assert _metric("exchange_rate_override.delete") == before_metric
 
 
 def test_parent_audit_id_threads_through(db: Database) -> None:

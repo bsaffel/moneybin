@@ -8,6 +8,7 @@ import pytest
 
 from moneybin.mcp.remote.app import create_remote_app
 from tests.moneybin.test_mcp.remote.test_auth import harness as _auth_harness
+from tests.moneybin.test_mcp.remote.test_observability import capture_denials
 
 remote_harness = _auth_harness
 
@@ -288,17 +289,11 @@ async def test_registration_uses_profile_rate_budget_despite_forwarded_headers(
 
 async def test_invalid_bearer_uses_anonymous_budget_but_verified_rpc_bypasses_it(
     remote_harness: tuple[Any, ...],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     proxy, _, issue, _, _, authority, _, deployment, config, *_ = remote_harness
-    from prometheus_client import REGISTRY
-
     tokens = await issue()
-    before = (
-        REGISTRY.get_sample_value(
-            "moneybin_remote_denials_total", {"reason": "rate", "operation": "unknown"}
-        )
-        or 0
-    )
+    denials = capture_denials(monkeypatch)
     with patch(
         "moneybin.mcp.remote.app.get_current_profile",
         return_value=deployment.profile_id,
@@ -325,13 +320,7 @@ async def test_invalid_bearer_uses_anonymous_budget_but_verified_rpc_bypasses_it
                 headers={"authorization": "Bearer INVALID-SYNTHETIC"},
             )
             assert response.status_code == 429
-            assert (
-                REGISTRY.get_sample_value(
-                    "moneybin_remote_denials_total",
-                    {"reason": "rate", "operation": "unknown"},
-                )
-                == before + 1
-            )
+            assert denials.count(("rate", "unknown")) == 1
             verified = await client.post(
                 "/mcp",
                 json={

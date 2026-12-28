@@ -5,8 +5,6 @@ from typing import Literal
 from pydantic import BaseModel
 from starlette.responses import JSONResponse
 
-from moneybin.metrics.registry import SETUP_ERRORS_TOTAL
-
 ErrorCode = Literal[
     "invalid_request",
     "authentication_required",
@@ -51,5 +49,4 @@ def error(code: ErrorCode) -> JSONResponse:
     """Return the same safe response for every occurrence of a code."""
     status, action = ERRORS[code]
     failure = SetupError.model_validate({"code": code, "next_action": action})
-    SETUP_ERRORS_TOTAL.labels(code=failure.code).inc()
     return JSONResponse(failure.model_dump(), status_code=status)

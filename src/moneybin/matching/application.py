@@ -7,15 +7,12 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from moneybin.database import Database
-from moneybin.errors import exception_origin
 from moneybin.matching.aliasing import (
     AliasForwardResult,
     forward_rekeyed_transaction_ids,
-    record_committed_alias_forwarding,
 )
 from moneybin.matching.persistence import get_match_decision, get_match_statuses
 from moneybin.matching.reconciliation import (
-    record_dedup_retirements,
     retire_transfers_invalidated_by_dedup,
 )
 
@@ -212,14 +209,3 @@ class MatchDecisionApplication:
     def _ensure_open(self) -> None:
         if self._closed:
             raise RuntimeError("match decision application is already finalized")
-
-
-def record_committed_match_effects(effects: MatchApplicationEffects) -> None:
-    """Record committed reconciliation metrics without risking committed work."""
-    try:
-        record_dedup_retirements(effects.reconciliation_reversals or 0)
-        record_committed_alias_forwarding(effects.alias_forwarding)
-    except Exception as exc:  # metrics must not escape post-commit
-        logger.warning(
-            f"Could not record committed matching metric at {exception_origin(exc)}"
-        )

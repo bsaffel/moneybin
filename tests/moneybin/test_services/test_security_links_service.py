@@ -23,7 +23,6 @@ from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.investments.cost_basis import compute_lot_id
 from moneybin.investments.identity import manual_identity_sql
-from moneybin.metrics.registry import SECURITY_LINK_REVIEW_PENDING
 from moneybin.repositories.lot_selections_repo import LotSelectionsRepo
 from moneybin.repositories.securities_repo import SecuritiesRepo
 from moneybin.repositories.security_link_decisions_repo import SecurityLinkDecisionsRepo
@@ -888,62 +887,6 @@ def test_accept_raises_when_ref_is_already_bound_to_the_candidate(
 
 
 # ---------------------------------------------------------------- gauge
-
-
-def test_accept_refreshes_the_review_pending_gauge(
-    db: Database, merge_setup: dict[str, str]
-) -> None:
-    """Regression guard: a stale gauge is worse than no gauge (Task 10 review finding).
-
-    Before accept, the gauge reflects the one pending decision seeded by
-    ``merge_setup``; after accept it must drop to 0 — not stay pinned at
-    whatever value the last refresh (or no refresh at all) left behind.
-    """
-    SECURITY_LINK_REVIEW_PENDING.set(0)  # isolate from other tests' last value
-
-    SecurityLinksService(db).accept_merge(
-        merge_setup["decision_id"], into=merge_setup["survivor"]
-    )
-
-    assert SecurityLinkDecisionsRepo(db).count_pending() == 0
-    assert SECURITY_LINK_REVIEW_PENDING._value.get() == 0  # type: ignore[reportPrivateUsage] — testing prometheus internals
-
-
-def test_reject_refreshes_the_review_pending_gauge(
-    db: Database, merge_setup: dict[str, str]
-) -> None:
-    """Reject must also refresh the gauge — a sibling stays pending, so the count is 1, not 0."""
-    other = _mint(db, name="Vanguard Total Market Index", created_by="user")
-    sibling = SecurityLinkDecisionsRepo(db).insert(
-        ref_kind=_REF_KIND,
-        ref_value=_REF_VALUE,
-        source_type="plaid",
-        candidate_security_id=other,
-        actor="system",
-    )
-    assert sibling.target_id is not None
-    SECURITY_LINK_REVIEW_PENDING.set(0)  # isolate from other tests' last value
-
-    SecurityLinksService(db).reject_merge(merge_setup["decision_id"])
-
-    assert SecurityLinkDecisionsRepo(db).count_pending() == 1
-    assert SECURITY_LINK_REVIEW_PENDING._value.get() == 1  # type: ignore[reportPrivateUsage] — testing prometheus internals
-
-
-def test_a_failing_gauge_does_not_fail_a_saved_rejection(
-    db: Database, merge_setup: dict[str, str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The rejection commits first, so reporting an error would invite a bad retry."""
-
-    def _fail(_value: float) -> None:
-        raise RuntimeError("gauge unavailable")
-
-    monkeypatch.setattr(SECURITY_LINK_REVIEW_PENDING, "set", _fail)
-
-    SecurityLinksService(db).reject_merge(merge_setup["decision_id"])
-
-    decision = SecurityLinkDecisionsRepo(db).fetch_by_id(merge_setup["decision_id"])
-    assert decision is not None and decision["status"] == "rejected"
 
 
 # ---------------------------------------------------------------- reject

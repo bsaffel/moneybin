@@ -38,7 +38,6 @@ from moneybin.cli.render import (
     build_next_step,
     build_rows,
     compose_human_result,
-    count_wide_request,
 )
 from moneybin.cli.utils import (
     generated_cli_command,
@@ -219,7 +218,6 @@ def column_view(
     *,
     parameters: Mapping[str, Any],
     wide: bool,
-    output: OutputFormat,
     display_currency: str | None = None,
 ) -> ColumnView:
     """One report's whole text-branch column decision (requirements 6, 7).
@@ -229,28 +227,12 @@ def column_view(
     the fit flag separately in each is two copies of one decision. They were,
     and the tested copy was not the one `run` used.
 
-    ``output`` is here only for the counter below. Both callers resolve the
-    view before :func:`render_report_result` branches on the format, so this
-    function — unlike ``render.py``'s namesake, which its callers reach only
-    after their own JSON branch has returned — runs on the JSON path too.
-
     ``display_currency`` is the result's own, set only when every row shares one
     known currency. The narrow table then drops the currency column — it would
     repeat one value down every row — and names the currency once beneath it.
     Not while a ``currency_basis="home"`` column is shown: that column is in the
     home currency, which the one footer currency would mislabel.
     """
-    if wide and output != OutputFormat.JSON:
-        # Counted here rather than in the generated command body, for the same
-        # reason the narrowing itself is: `reports run` reaches this function
-        # and not that body, so counting there would report a rate for the
-        # built-ins alone and read as a rate for reports.
-        #
-        # Not counted for JSON, which returns the whole projection either way:
-        # `--wide` asks for nothing there, and no omission can be counted
-        # against it, so counting the request alone would inflate one half of
-        # the ratio requirement 7 reads and leave the other at zero.
-        count_wide_request()
     visible = visible_columns(spec, result_columns, parameters=parameters, wide=wide)
     currency = spec.semantics.currency
     implied = None
@@ -631,7 +613,6 @@ def build_cli_command(spec: ReportSpec) -> Callable[..., None]:
                 result.columns,
                 parameters=kwargs,
                 wide=wide,
-                output=output,
                 display_currency=result.display_currency,
             )
             render_report_result(

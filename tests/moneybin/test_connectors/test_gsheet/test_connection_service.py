@@ -26,7 +26,6 @@ from moneybin.connectors.gsheet.testing.fake_sheets_client import (
     TestSheetsClient,
 )
 from moneybin.database import Database
-from moneybin.metrics.registry import IMPORT_CONFIRMATIONS_TOTAL
 from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.repositories.export_destinations_repo import ExportDestinationsRepo
 from moneybin.repositories.gsheet_connections_repo import (
@@ -59,18 +58,6 @@ def test_connect_rejects_an_unknown_account_id_before_the_sheets_api(
 
     assert "999900001111" not in str(refused.value)
     assert oauth.authorize_called == 0
-
-
-def _confirmation_count(outcome: str) -> float:
-    """Return the aggregate GSheet confirmation count across confidence tiers."""
-    return sum(
-        IMPORT_CONFIRMATIONS_TOTAL.labels(
-            channel="gsheet",
-            tier=tier,
-            outcome=outcome,
-        )._value.get()  # type: ignore[reportPrivateUsage]  # test metric
-        for tier in ("low", "medium", "high")
-    )
 
 
 def _make_service(
@@ -397,11 +384,9 @@ def test_internal_human_sign_confirmation_succeeds_without_persisting_signal(
     )
 
     assert result.connection.sign_convention == "negative_is_income"
-    before = _confirmation_count("accepted")
 
     with pytest.raises(gsheet_errors.GSheetSignConfirmationRequiredError):
         svc.reconnect(result.connection.connection_id, yes=True)
-    assert _confirmation_count("accepted") == before
 
     reconnected = svc.reconnect(
         result.connection.connection_id,
@@ -409,7 +394,6 @@ def test_internal_human_sign_confirmation_succeeds_without_persisting_signal(
         human_sign_confirmation=True,
     )
     assert reconnected.connection.sign_convention == "negative_is_income"
-    assert _confirmation_count("accepted") == before + 1
 
 
 def test_split_debit_override_requires_human_then_loads_negative_expense(
@@ -426,8 +410,6 @@ def test_split_debit_override_requires_human_then_loads_negative_expense(
         yes=True,
     )
 
-    before = _confirmation_count("overridden")
-
     with (
         patch(
             "moneybin.connectors.gsheet.pull_service.GSheetPullService.pull_connection"
@@ -440,7 +422,6 @@ def test_split_debit_override_requires_human_then_loads_negative_expense(
     assert exc_info.value.evidence_header == "Debit"
     assert svc.list_connections() == []
     pull.assert_not_called()
-    assert _confirmation_count("overridden") == before
 
     approved = svc.connect(replace(request, human_sign_confirmation=True))
 
@@ -453,7 +434,6 @@ def test_split_debit_override_requires_human_then_loads_negative_expense(
         [approved.connection.connection_id],
     ).fetchall()
     assert amounts == [(Decimal("-87.42"),)]
-    assert _confirmation_count("overridden") == before + 1
 
 
 def test_split_credit_override_retains_positive_income_polarity(
@@ -1279,14 +1259,12 @@ def test_reconnect_refuses_to_strand_an_unbound_connection(
     cid = result.connection.connection_id
 
     sheets.register_workbook("ssU", _renamed_account_column_workbook())
-    before = _confirmation_count("accepted")
 
     with pytest.raises(GSheetError, match="account column"):
         svc.reconnect(cid, yes=True)
 
     # A refusal that still books an accepted confirmation overstates the
     # metric for a mapping that was never persisted.
-    assert _confirmation_count("accepted") == before
 
 
 def _connect_multi_account(

@@ -16,9 +16,6 @@ from dataclasses import dataclass
 import duckdb
 
 from moneybin.database import Database
-from moneybin.metrics.registry import (
-    MERCHANT_LINK_CONFIDENCE,
-)
 from moneybin.privacy.payloads.merchants import MerchantLinksRunPayload
 from moneybin.repositories.merchant_link_decisions_repo import MerchantLinkDecisionsRepo
 from moneybin.repositories.merchant_links_repo import MerchantLinksRepo
@@ -278,11 +275,6 @@ class MerchantResolver:
             actor=self._actor,
             match_reason=match_reason,
         )
-        MERCHANT_LINK_CONFIDENCE.observe(confidence_score)
-        # Gauge refresh moved to the caller's batch tail (harvest()'s own tail
-        # call below, and apply_merchant_categories()'s tail in orchestrator.py)
-        # — recomputing once per batch instead of once per proposal keeps the
-        # gauge value identical while dropping the recompute frequency.
         return True
 
     def harvest(self) -> MerchantLinksRunPayload:
@@ -375,6 +367,4 @@ class MerchantResolver:
                     match_reason=_UNDONE_REASON if undone else "fuzzy_name",
                 ):
                     conflicts += 1
-        if conflicts:
-            self._decisions.refresh_pending_gauge()
         return MerchantLinksRunPayload(bound=bound, conflicts=conflicts)

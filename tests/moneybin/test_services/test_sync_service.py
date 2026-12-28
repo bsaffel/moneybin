@@ -30,7 +30,6 @@ from moneybin.connectors.sync_models import (
 from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.extractors.plaid import PlaidExtractor
-from moneybin.metrics.registry import SYNC_DISCONNECT_OUTCOMES
 from moneybin.orchestration.refresh import RefreshResult
 from moneybin.secrets import SecretStore
 from moneybin.services import sync_service
@@ -1045,9 +1044,7 @@ def test_disconnect_resolves_institution_and_calls_client(
         remote_revocation="revoked",
     )
     service = SyncService(client=mock_client, db=db, loader=loader)
-    remote_before = _remote_disconnects()
     service.disconnect(institution="Chase")
-    assert _remote_disconnects() == remote_before + 1
     mock_client.disconnect.assert_called_once_with(
         DISCONNECT_A_ID, credential_generation=2, accounts=[account]
     )
@@ -1072,10 +1069,8 @@ def test_disconnect_confirmed_verifies_live_connection_before_client_delete(
         mock_client.disconnect.assert_not_called()
         verified.append(live)
 
-    remote_before = _remote_disconnects()
     result = service.disconnect_confirmed(institution="Chase", verify=verify)
 
-    assert _remote_disconnects() == remote_before + 1
     assert result.id == connection.id
     assert result.provider_item_id == connection.provider_item_id
     assert result.remote_revocation == "revoked"
@@ -2113,10 +2108,6 @@ def _propose_merge(db: Database, provisional: str, candidate: str) -> str:
     return decision_id
 
 
-def _remote_disconnects() -> float:
-    return SYNC_DISCONNECT_OUTCOMES.labels(scope="remote")._value.get()  # pyright: ignore[reportPrivateUsage]  # no public counter getter
-
-
 def _decision_status(db: Database, decision_id: str) -> tuple[str, str]:
     row = db.execute(
         "SELECT status, decided_by FROM app.account_link_decisions "
@@ -2367,7 +2358,6 @@ def test_purge_confirmed_names_the_orphan_when_the_local_half_fails(
     service = _pull_both_items(mock_client, db, loader)
     mock_client.list_institutions.return_value = [_chase_connection()]
     before_links = _accepted_link_rows(db, _CHASE_ITEM)
-    remote_before = _remote_disconnects()
 
     with (
         patch.object(sync_service, "AccountLinksRepo") as links_repo,
@@ -2387,7 +2377,6 @@ def test_purge_confirmed_names_the_orphan_when_the_local_half_fails(
     assert _raw_counts(db, _CHASE_ITEM)["plaid_transactions"] == 3
     assert _accepted_link_rows(db, _CHASE_ITEM) == before_links
     # The server half did happen, so the metric records it under its own scope.
-    assert _remote_disconnects() == remote_before + 1
 
 
 def test_purge_confirmed_logs_the_orphan_when_interrupted_after_the_server_half(

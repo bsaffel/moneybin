@@ -225,12 +225,6 @@ def test_unsaved_receipt_keeps_the_sync_outcome(
     exit_status: int,
     outcome: str,
 ) -> None:
-    from moneybin.metrics.registry import SYNC_SCHEDULE_ATTEMPTS_TOTAL
-
-    def count(label: str) -> float:
-        return SYNC_SCHEDULE_ATTEMPTS_TOTAL.labels(
-            mechanism="launchd", outcome=label
-        )._value.get()  # pyright: ignore[reportPrivateUsage]  # prometheus has no reader
 
     service, _, clock = schedule
     service.set("09:00")
@@ -252,10 +246,7 @@ def test_unsaved_receipt_keeps_the_sync_outcome(
         "moneybin.services.sync_schedule.subprocess.Popen",
         Mock(return_value=Mock(wait=finish)),
     )
-    before, refused = count(outcome), count("refused")
     assert service.run() == exit_status
-    assert count(outcome) == before + 1
-    assert count("refused") == refused
     assert "receipt could not be saved" in caplog.text
     service.state_path.write_bytes(claimed[0])
     assert _latest(service).state == "interrupted-or-unknown"
@@ -1288,31 +1279,3 @@ def test_delayed_pull_refuses_replaced_profile_or_revision(
     with pytest.raises(UserError):
         service.validate_pull_binding(profile_id="0123456789ab", revision=revision)
     assert identity.exists() == (change != "missing")
-
-
-def test_idempotent_operations_count_without_profile_or_path_labels(
-    schedule: ScheduleFixture,
-) -> None:
-    from moneybin.metrics.registry import SYNC_SCHEDULE_OPERATIONS_TOTAL
-
-    def total(operation: str) -> float:
-        return sum(
-            sample.value
-            for metric in SYNC_SCHEDULE_OPERATIONS_TOTAL.collect()
-            for sample in metric.samples
-            if sample.name == "moneybin_sync_schedule_operations_total"
-            and sample.labels.get("operation") == operation
-            and sample.labels.get("mechanism") == "launchd"
-        )
-
-    service, _, _ = schedule
-    before_set, before_remove = total("set"), total("remove")
-    service.set("09:00")
-    service.set("09:00")
-    service.remove()
-    service.remove()
-    assert total("set") == before_set + 2
-    assert total("remove") == before_remove + 2
-    for metric in SYNC_SCHEDULE_OPERATIONS_TOTAL.collect():
-        for sample in metric.samples:
-            assert set(sample.labels) == {"operation", "mechanism", "outcome"}

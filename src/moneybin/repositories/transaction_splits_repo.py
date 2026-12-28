@@ -25,8 +25,6 @@ logger = logging.getLogger(__name__)
 class TransactionSplitsRepo(BaseRepo):
     """Audited insert/delete/clear over ``app.transaction_splits``."""
 
-    repository = "transaction_splits"
-
     table_ref = TRANSACTION_SPLITS
     pk_columns = ("split_id",)
     columns = (

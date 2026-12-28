@@ -72,7 +72,6 @@ from moneybin.connectors.sync_models import (
     SyncTriggerV2Response,
 )
 from moneybin.errors import UserError
-from moneybin.metrics.registry import SYNC_AUTH_REFRESH_OUTCOMES
 from moneybin.secrets import (
     SecretNotFoundError,
     SecretStorageUnavailableError,
@@ -405,7 +404,6 @@ class SyncClient:
                     # token the resource server rejects. Treat as auth (run
                     # sync login), not generic API.
                     self._clear_tokens()
-                    SYNC_AUTH_REFRESH_OUTCOMES.labels(outcome="second_401").inc()
                     raise SyncAuthError(
                         "session expired after refresh — run `moneybin sync login`"
                     )
@@ -441,7 +439,6 @@ class SyncClient:
                     maximum=16384,
                 )
             except SyncAuthError:
-                SYNC_AUTH_REFRESH_OUTCOMES.labels(outcome="failed").inc()
                 # A login may have replaced the rejected pair during the request.
                 if self._read_pair() == pair:
                     self._clear_tokens()
@@ -454,7 +451,6 @@ class SyncClient:
             self._store_tokens(
                 access_token=token.access_token, refresh_token=token.refresh_token
             )
-            SYNC_AUTH_REFRESH_OUTCOMES.labels(outcome="success").inc()
             return
         try:
             resp = self._client.post("/auth/refresh", json={"refresh_token": refresh})
@@ -464,14 +460,12 @@ class SyncClient:
             ) from e
         if resp.status_code != 200:
             self._clear_tokens()
-            SYNC_AUTH_REFRESH_OUTCOMES.labels(outcome="failed").inc()
             raise SyncAuthError("session expired — run `moneybin sync login`")
         token = AuthToken.model_validate(resp.json())
         self._store_tokens(
             access_token=token.access_token,
             refresh_token=token.refresh_token,
         )
-        SYNC_AUTH_REFRESH_OUTCOMES.labels(outcome="success").inc()
 
     def key_origin(self) -> str:
         """Require encrypted transport and explicitly derive the bare AAD origin."""
@@ -628,7 +622,6 @@ class SyncClient:
                     ) from None
                 if attempt == 1:
                     self._clear_tokens()
-                    SYNC_AUTH_REFRESH_OUTCOMES.labels(outcome="second_401").inc()
                     raise SyncAuthError(
                         "Sync key session expired after refresh."
                     ) from None

@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import logging
 import shlex
-import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -29,11 +28,6 @@ from moneybin.connectors.rates.protocol import RateAdapter, RateObservation
 from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.limits import DISPLAY_CURRENCY_TARGETS_MAX_COUNT
-from moneybin.metrics.registry import (
-    FX_RATE_FETCH_DURATION_SECONDS,
-    FX_RATE_RESOLUTION_TOTAL,
-    FX_RATE_ROWS_WRITTEN_TOTAL,
-)
 from moneybin.repositories.exchange_rate_repo import ExchangeRateOverridesRepo
 from moneybin.repositories.profile_settings_repo import ProfileSettingsRepo
 from moneybin.services._validators import validate_currency_code, validate_note_text
@@ -200,16 +194,11 @@ class CurrencyService:
         quote = require_currency(to_currency)
 
         if base == quote:
-            # No layer is consulted, so no outcome is counted: an identity pair
-            # is the common case once a display currency is set, and counting it
-            # would swamp the override/cached/fetched ratio this counter exists
-            # to expose.
             return ResolvedRate(base, quote, on, on, Decimal(1), IDENTITY_SOURCE)
 
         stored = self._stored_rate(base, quote, on)
         if stored is not None:
             rate, source = stored
-            FX_RATE_RESOLUTION_TOTAL.labels(outcome=_outcome_for(source)).inc()
             return ResolvedRate(base, quote, on, on, rate, source)
 
         published = last_publication_day(on)
@@ -217,7 +206,6 @@ class CurrencyService:
             stored = self._stored_rate(base, quote, published)
             if stored is not None:
                 rate, source = stored
-                FX_RATE_RESOLUTION_TOTAL.labels(outcome=_outcome_for(source)).inc()
                 return ResolvedRate(base, quote, on, published, rate, source)
 
         if self._adapter is None:
@@ -235,7 +223,6 @@ class CurrencyService:
                 )
                 if stored is not None:
                     rate, source = stored
-                    FX_RATE_RESOLUTION_TOTAL.labels(outcome=_outcome_for(source)).inc()
                     return ResolvedRate(base, quote, on, closed_since, rate, source)
 
         observation = self._fetch(base, quote, on)
@@ -254,12 +241,10 @@ class CurrencyService:
         # the day it actually priced.
         override = self._override_rate(base, quote, observation.rate_date)
         if override is not None:
-            FX_RATE_RESOLUTION_TOTAL.labels(outcome="override").inc()
             return ResolvedRate(
                 base, quote, on, observation.rate_date, override, OVERRIDE_SOURCE
             )
 
-        FX_RATE_RESOLUTION_TOTAL.labels(outcome="fetched").inc()
         return ResolvedRate(
             base,
             quote,
@@ -466,7 +451,7 @@ class CurrencyService:
 
         Public because the backfill arrives with a span rather than a single
         rate, and a second write path into an append-only table would be a
-        second place for the quantization and the counter to drift.
+        second place for the quantization to drift.
         """
         if not observations:
             return 0
@@ -494,12 +479,6 @@ class CurrencyService:
         written = self._db.ingest_dataframe(
             EXCHANGE_RATES.full_name, frame, on_conflict="ignore"
         )
-        # Attributed to the source the rows came from. A mixed batch is not a
-        # shape any caller produces — one call fetches one pair from one
-        # provider — so the first observation's source names the whole frame.
-        FX_RATE_ROWS_WRITTEN_TOTAL.labels(source_type=observations[0].source_type).inc(
-            written
-        )
         return written
 
     # --------------------------------- fetch ---------------------------------
@@ -526,7 +505,6 @@ class CurrencyService:
             "<rate>",
         ])
         if self._adapter is None:
-            FX_RATE_RESOLUTION_TOTAL.labels(outcome="unavailable").inc()
             raise RateUnavailableError(
                 f"No stored {base}/{quote} rate for the requested date, and no "
                 "rate provider is configured.",
@@ -535,11 +513,9 @@ class CurrencyService:
                 "replace <rate> with the known rate.",
             )
 
-        started = time.monotonic()
         try:
             observation = self._adapter.fetch(base, quote, on)
         except FeedUnreachableError as exc:
-            FX_RATE_RESOLUTION_TOTAL.labels(outcome="unavailable").inc()
             raise RateUnavailableError(
                 f"No stored {base}/{quote} rate for the requested date, and the "
                 "rate provider could not be reached.",
@@ -553,7 +529,6 @@ class CurrencyService:
             # adapter could not read — so telling the user to wait for the
             # network would have them retrying a connection that is already
             # working, for as long as the provider stays broken.
-            FX_RATE_RESOLUTION_TOTAL.labels(outcome="unavailable").inc()
             raise RateUnavailableError(
                 f"No stored {base}/{quote} rate for the requested date, and the "
                 "rate provider did not return one.",
@@ -562,10 +537,6 @@ class CurrencyService:
                 f"Try again later, or record the rate yourself with `{manual_command}`; "
                 "replace <rate> with the known rate.",
             ) from exc
-        finally:
-            FX_RATE_FETCH_DURATION_SECONDS.labels(
-                source_type=self._adapter.source_type
-            ).observe(time.monotonic() - started)
 
         if observation is None:
             raise self._absence(base, quote, on)
@@ -578,7 +549,6 @@ class CurrencyService:
             # recognises, so a corrupt response would surface as a traceback
             # rather than the typed failure every other unusable answer gets.
             # `PriceService.pull` guards the same class for the same reason.
-            FX_RATE_RESOLUTION_TOTAL.labels(outcome="unavailable").inc()
             raise RateUnavailableError(
                 f"No stored {base}/{quote} rate for the requested date, and the "
                 "rate provider did not return a usable one.",
@@ -600,7 +570,6 @@ class CurrencyService:
             # Protocol's, not one provider's response shape: `on` and the write
             # that gets corrupted both live at this layer, so one guard covers
             # every adapter instead of each having to remember its own.
-            FX_RATE_RESOLUTION_TOTAL.labels(outcome="unavailable").inc()
             raise RateUnavailableError(
                 f"No stored {base}/{quote} rate for the requested date, and the "
                 "rate provider answered for a later day.",
@@ -616,7 +585,6 @@ class CurrencyService:
             # stale or misdirected answer prices `on` from another era, and
             # `_store` files it under its own old date, where it then answers
             # that date from cache on every later call.
-            FX_RATE_RESOLUTION_TOTAL.labels(outcome="unavailable").inc()
             raise RateUnavailableError(
                 f"No stored {base}/{quote} rate for the requested date, and the "
                 "rate provider answered for a much earlier day.",
@@ -637,7 +605,6 @@ class CurrencyService:
 
         The date stays in the recovery hint, out of the logged message.
         """
-        FX_RATE_RESOLUTION_TOTAL.labels(outcome="unavailable").inc()
         manual_command = shlex.join([
             "moneybin",
             "fx",
@@ -982,11 +949,6 @@ def _as_stored(rate: Decimal) -> Decimal:
     read contradicts, for the same pair and the same day.
     """
     return rate.quantize(RATE_QUANTUM, rounding=ROUND_HALF_UP)
-
-
-def _outcome_for(source: str) -> str:
-    """Which layer a stored rate came from, for the resolution counter."""
-    return "override" if source == OVERRIDE_SOURCE else "cached"
 
 
 def last_publication_day(day: date) -> date:

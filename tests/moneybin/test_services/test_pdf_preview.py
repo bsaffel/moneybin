@@ -29,10 +29,6 @@ from moneybin.errors import UserError
 from moneybin.extractors.pdf.ir import PdfDocument, PdfTable
 from moneybin.extractors.pdf.recipe import Recipe
 from moneybin.extractors.pdf.routing import RouteDecision
-from moneybin.metrics.registry import (
-    PDF_BRIDGE_EGRESS_TOTAL,
-    PDF_DISCLOSURE_CONSENT_TOTAL,
-)
 from moneybin.privacy.disclosure import host_for_recipient_name
 from moneybin.services.import_confirmation import (
     AIAssistanceRequired,
@@ -82,10 +78,6 @@ def _consent(
         if remembered
         else frozenset({hashlib.sha256(content).hexdigest()}),
     )
-
-
-def _released() -> float:
-    return PDF_BRIDGE_EGRESS_TOTAL.labels(outcome="released")._value.get()  # type: ignore[reportPrivateUsage]  # prometheus internals
 
 
 def _parse_audit_count(db: Database) -> int:
@@ -389,23 +381,6 @@ def test_pdf_preview_release_writes_smart_import_parse_audit_row(
     assert context_json["recipient"] == "local:claude-code"
 
 
-def test_pdf_preview_release_increments_egress_metric(
-    db: Database,
-    tmp_path: Path,
-    stub_pdf_pipeline: tuple[list[RouteDecision], list[PdfDocument]],
-) -> None:
-    decisions, docs = stub_pdf_pipeline
-    docs.append(_doc())
-    decisions.append(_decision(reason="low_confidence", confidence=0.4))
-
-    before = _released()
-    with pytest.raises(ImportConfirmationRequiredError):
-        ImportService(db).pdf_preview(
-            _make_pdf_path(tmp_path), disclosure_consent=_consent()
-        )
-    assert _released() == before + 1
-
-
 def _holdings_doc() -> PdfDocument:
     """Not a statement: no transaction header anywhere."""
     return PdfDocument(
@@ -548,15 +523,13 @@ def test_preview_without_consent_is_content_free(
     assert "fingerprint" not in dumped
 
 
-def test_preview_without_consent_writes_no_parse_audit_and_no_release_metric(
+def test_preview_without_consent_writes_no_parse_audit(
     db: Database, canary_pdf: Path
 ) -> None:
-    before = _released()
     with pytest.raises(ImportConfirmationRequiredError):
         ImportService(db).pdf_preview(canary_pdf)
 
     assert _parse_audit_count(db) == 0
-    assert _released() == before
     audit_dump = json.dumps(
         db.conn.execute("SELECT * FROM app.audit_log").fetchall(), default=str
     )
@@ -623,10 +596,6 @@ def test_release_writes_parse_audit_with_consent_reference(
 def test_record_disclosure_decision_declined(db: Database) -> None:
     host = host_for_recipient_name("claude-code")
     assert host is not None
-    counter = PDF_DISCLOSURE_CONSENT_TOTAL.labels(
-        outcome="declined", approved_via="cli_prompt"
-    )
-    before = counter._value.get()  # type: ignore[reportPrivateUsage]  # prometheus internals
 
     ImportService(db).record_disclosure_decision(
         host=host,
@@ -668,7 +637,6 @@ def test_record_disclosure_decision_declined(db: Database) -> None:
     assert after_json["file_sha256s"] == ["a" * 64, "b" * 64]
     assert after_json["decision_reason"] == "metadata_incomplete"
     assert "fingerprint" not in after_json
-    assert counter._value.get() == before + 1  # type: ignore[reportPrivateUsage]
 
 
 def test_recipe_from_redacted_text_replays_against_original(
@@ -877,13 +845,11 @@ def test_one_time_consent_not_covering_live_bytes_releases_nothing(
     consent = dataclasses.replace(
         _consent(approved_via="prompt", path=canary_pdf), file_sha256s=file_sha256s
     )
-    before = _released()
 
     with pytest.raises(ImportConfirmationRequiredError) as exc:
         ImportService(db).pdf_preview(canary_pdf, disclosure_consent=consent)
 
     assert isinstance(exc.value.outcome.proposed, AIAssistanceRequired)
-    assert _released() == before
 
 
 def test_remembered_consent_is_not_file_bound(db: Database, canary_pdf: Path) -> None:

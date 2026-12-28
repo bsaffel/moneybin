@@ -16,9 +16,6 @@ import pytest
 from moneybin.database import Database
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
 from tests.moneybin.test_repositories.conftest import audit_rows_for as _audit_rows_for
-from tests.moneybin.test_repositories.conftest import metric_for
-
-_metric = metric_for("match_decisions")
 
 
 def _insert(repo: MatchDecisionsRepo, **overrides: Any) -> Any:
@@ -44,7 +41,6 @@ def _insert(repo: MatchDecisionsRepo, **overrides: Any) -> Any:
 
 def test_insert_writes_row_and_audit_row(db: Database) -> None:
     repo = MatchDecisionsRepo(db)
-    before_metric = _metric("match_decision.insert")
 
     event = _insert(repo)
     assert event.target_id == "m0000000001"
@@ -68,8 +64,6 @@ def test_insert_writes_row_and_audit_row(db: Database) -> None:
     # doubly-encoded string).
     assert after_json["match_signals"]["date_distance"] == 0
     assert actor == "system"
-
-    assert _metric("match_decision.insert") - before_metric == 1.0
 
 
 def test_insert_records_parent_audit_id(db: Database) -> None:

@@ -18,21 +18,8 @@ from moneybin.database import Database, has_column
 from moneybin.errors import RecoveryAction, exception_origin
 from moneybin.extractors.pdf.fingerprint import PAGE_BUCKETS, serialize_fingerprint
 from moneybin.investments.source_overlap import (
-    investment_source_choice_counts,
     investment_source_overlap,
     stale_source_choice_accounts,
-    unreconciled_investment_accounts,
-)
-from moneybin.metrics.registry import (
-    DUPLICATE_ACCOUNT_PAIRS,
-    FX_RATE_SPINE_ROWS,
-    INVESTMENT_SOURCE_CHOICE_ACCOUNTS,
-    NET_WORTH_STALE_BALANCE_ACCOUNTS,
-    NET_WORTH_UNANCHORED_ACCOUNTS,
-    NET_WORTH_UNPRICED_DATES,
-    PROFILE_CURRENCIES,
-    RECONCILIATION_UNRECONCILED_ACCOUNTS,
-    UNKNOWN_CURRENCY_ROWS,
 )
 from moneybin.repositories.base import BaseRepo, quote_ident
 from moneybin.services.categorization import CategorizationService
@@ -61,7 +48,6 @@ from moneybin.tables import (
     DIM_SECURITIES,
     FCT_BALANCES,
     FCT_BALANCES_DAILY,
-    FCT_EXCHANGE_RATES_DAILY,
     FCT_TRANSACTIONS,
     INT_TRANSACTIONS_MATCHED,
     INT_TRANSACTIONS_UNIONED,
@@ -70,7 +56,6 @@ from moneybin.tables import (
     MANUAL_TRANSACTIONS,
     MATCH_DECISIONS,
     PDF_FORMATS,
-    REPORTS_NET_WORTH,
     SECURITIES,
     SECURITY_PRICE_OVERRIDES,
     STG_PLAID_INVESTMENT_TRANSACTIONS,
@@ -543,7 +528,6 @@ class DoctorService:
                 detail="Balance observation age is unknown; local evidence could not be read.",
                 affected_ids=[],
             )
-        NET_WORTH_STALE_BALANCE_ACCOUNTS.set(len(rows))
         if rows:
             return InvariantResult(
                 name=name,
@@ -1069,7 +1053,6 @@ class DoctorService:
         chosen accounts. Accounts whose built ledger does not reflect their saved
         choice (a restate that failed after it was saved or cleared) fail too:
         the ledger can double-count or drop rows like an unresolved overlap.
-        Also refreshes the per-choice account gauge.
         """
         name = "investment_source_overlap"
         try:
@@ -1081,19 +1064,6 @@ class DoctorService:
             stale = stale_source_choice_accounts(self._db)
         except Exception as e:  # ledger unreadable; a found overlap still fails
             stale, stale_error = [], e
-        try:
-            for source_type, count in investment_source_choice_counts(self._db).items():
-                INVESTMENT_SOURCE_CHOICE_ACCOUNTS.labels(
-                    investment_source_type=source_type
-                ).set(count)
-        except Exception:  # telemetry never fails a check
-            logger.warning("! Could not refresh the investment source choice gauge")
-        try:
-            RECONCILIATION_UNRECONCILED_ACCOUNTS.labels(ledger="investment").set(
-                unreconciled_investment_accounts(self._db)
-            )
-        except Exception:  # telemetry never fails a check
-            logger.warning("! Could not refresh the reconciliation gauge")
         if accounts or stale:
             parts: list[str] = []
             if accounts:
@@ -1368,7 +1338,6 @@ class DoctorService:
         except Exception as e:  # spine absent before first transform
             return _query_failed(name, "balance spine", e)
         unanchored = [str(r[0]) for r in rows]
-        NET_WORTH_UNANCHORED_ACCOUNTS.set(len(unanchored))
         if unanchored:
             return InvariantResult(
                 name=name,
@@ -1866,9 +1835,6 @@ class DoctorService:
             rows = self._query_duplicate_account_pairs()
         except Exception as e:  # core views absent before first transform
             return _query_failed(name, "accounts/ledger", e)
-        # Only after the query succeeded: a skipped check leaves the gauge alone
-        # rather than publishing a zero that reads as "no duplicate accounts".
-        DUPLICATE_ACCOUNT_PAIRS.set(len(rows))
         if rows:
             return InvariantResult(
                 name=name,
@@ -2421,48 +2387,6 @@ class DoctorService:
                 detail="core layer not available; run transform first",
                 affected_ids=[],
             )
-
-        PROFILE_CURRENCIES.set(len(currencies))
-        UNKNOWN_CURRENCY_ROWS.labels(grain="accounts").set(unknown_account_count)
-        UNKNOWN_CURRENCY_ROWS.labels(grain="transactions").set(
-            unknown_transaction_count
-        )
-        UNKNOWN_CURRENCY_ROWS.labels(grain="balances").set(unknown_balances)
-
-        # Guarded independently from the block above: an install whose core
-        # layer predates the rate spine or the net-worth rung must not turn
-        # this whole check "skipped" over two gauges it never had. A tripped
-        # guard leaves the gauge's last reading in place rather than zeroing
-        # it — the same behavior PROFILE_CURRENCIES gets from the outer
-        # try/except above, so a scrape during a transient failure reads as
-        # stale, not as a false "currently zero".
-        try:
-            spine_rows = self._scalar_int(
-                f"SELECT COUNT(*) FROM {FCT_EXCHANGE_RATES_DAILY.full_name}"
-            )  # TableRef constant, not user input
-        except Exception as e:  # degrade gracefully; see comment above
-            logger.debug(
-                f"fx_rate_spine_rows skipped: {type(e).__name__} at "
-                f"{exception_origin(e.__cause__ or e)}"
-            )
-        else:
-            FX_RATE_SPINE_ROWS.set(spine_rows)
-
-        try:
-            unpriced_dates = self._scalar_int(
-                f"""
-                SELECT COUNT(DISTINCT balance_date)
-                FROM {REPORTS_NET_WORTH.full_name}
-                WHERE unpriced_currency_count > 0
-                """  # TableRef constant, not user input
-            )
-        except Exception as e:  # degrade gracefully; see comment above
-            logger.debug(
-                f"net_worth_unpriced_dates skipped: {type(e).__name__} at "
-                f"{exception_origin(e.__cause__ or e)}"
-            )
-        else:
-            NET_WORTH_UNPRICED_DATES.set(unpriced_dates)
 
         unknown_total = (
             unknown_transaction_count + unknown_account_count + unknown_balances

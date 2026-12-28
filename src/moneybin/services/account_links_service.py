@@ -23,7 +23,6 @@ from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.investments.identity import manual_identity_sql
-from moneybin.matching.reconciliation import record_account_merge_retirements
 from moneybin.progress import ProgressEvent
 from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisionsRepo
 from moneybin.repositories.account_links_repo import AccountLinksRepo
@@ -714,7 +713,6 @@ class AccountLinksService:
                     )
                     new_count += 1
 
-        self._decisions.refresh_pending_gauge()
         logger.info(f"Account-link backfill wrote {new_count} new pending decisions")
         return new_count
 
@@ -831,13 +829,8 @@ class AccountLinksService:
             actor=self._actor,
             status="pending",
         )
-        self._decisions.refresh_pending_gauge()
         logger.info(f"Queued manual account-link proposal {decision_id} for review")
         return decision_id
-
-    def record_committed_outer_decisions(self) -> None:
-        """Refresh metrics after an enclosing transaction commits."""
-        self._decisions.refresh_pending_gauge()
 
     def set(  # mirrors the existing set_status verb shape; "set" is the surface verb
         self,
@@ -1113,12 +1106,8 @@ class AccountLinksService:
         self._transfers_retired_by_collapse += collapsed
         if in_outer_txn:
             return None
-        # Accept/reject changed the pending count — refresh the gauge (only
-        # reached on a successful commit; the except above re-raises).
-        self._decisions.refresh_pending_gauge()
         if target_account_id is None:
             return None
-        self._name_reviews.refresh_pending_gauge()
         return self.rematch_after_merge()
 
     def _reconcile_settings(
@@ -1214,14 +1203,6 @@ class AccountLinksService:
 
         collapsed = self._transfers_retired_by_collapse
         self._transfers_retired_by_collapse = 0
-        # Emitted here rather than where the repo reverses, because this is the
-        # one seam both paths reach only after their own commit — `set` calls it
-        # at the end of its post-commit tail, and the batched caller calls it
-        # itself once `apply_identity` commits. Nothing the repo writes is
-        # durable until one of those lands, and a counter cannot be rolled back
-        # with it. Best-effort by construction, so it cannot abort the rematch
-        # on the next line.
-        record_account_merge_retirements(collapsed)
         try:
             # The transform rebuilds every materialized model, settings moved
             # by the merge included.

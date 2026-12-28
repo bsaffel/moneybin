@@ -1,4 +1,4 @@
-"""Tests for metrics persistence (flush to / load from DuckDB)."""
+"""Tests for metrics persistence (flush to DuckDB)."""
 
 import json
 from unittest.mock import MagicMock
@@ -83,15 +83,7 @@ class TestFlushToDuckDB:
     def test_a_counter_declared_with_total_persists_without_it(
         self, fresh_registry: CollectorRegistry, mock_db: MagicMock
     ) -> None:
-        """The suffix a MoneyBin counter declaration spells is not stored.
-
-        Every counter in `metrics/registry.py` is declared with an explicit
-        `_total`, and two tables key off the stored name — `METRIC_DOMAINS` and
-        `HISTOGRAM_UNITS`, both read by `moneybin stats`. Which spelling lands
-        in `app.metrics` is therefore a fact those tables depend on, and it was
-        assumed rather than checked once already: the domain table was written
-        with the declaration's suffix, so every counter rendered under `Other`.
-        """
+        """`METRIC_DOMAINS` is keyed by the stored name, which drops the suffix."""
         from moneybin.metrics.persistence import flush_to_duckdb
 
         Counter(
@@ -160,70 +152,16 @@ class TestFlushToDuckDB:
         assert rows[0][2] is not None  # bucket_bounds
         assert rows[0][3] is not None  # bucket_counts
 
-
-class TestLoadFromDuckDB:
-    """Tests for load_from_duckdb."""
-
     @pytest.mark.unit
-    def test_load_restores_counter(
+    def test_an_unset_gauge_is_not_saved(
         self, fresh_registry: CollectorRegistry, mock_db: MagicMock
     ) -> None:
-        """Counter should be restored from last snapshot."""
-        from moneybin.metrics.persistence import flush_to_duckdb, load_from_duckdb
+        """NaN means nothing set it, and a stored 0 would read as a real rate."""
+        from moneybin.metrics.persistence import flush_to_duckdb
 
-        counter = Counter(
-            "test_restore_counter",
-            "Restorable counter",
-            ["op"],
-            registry=fresh_registry,
-        )
-        counter.labels(op="write").inc(10)
+        gauge = Gauge("test_unset", "Never set", registry=fresh_registry)
+        gauge.set(float("nan"))
 
         flush_to_duckdb(mock_db, registry=fresh_registry)
 
-        # Create a new registry to simulate restart
-        new_registry = CollectorRegistry()
-        Counter(
-            "test_restore_counter",
-            "Restorable counter",
-            ["op"],
-            registry=new_registry,
-        )
-
-        load_from_duckdb(mock_db, registry=new_registry)
-
-        # Counter should be restored
-        value = new_registry.get_sample_value(
-            "test_restore_counter_total", {"op": "write"}
-        )
-        assert value == 10.0
-
-    @pytest.mark.unit
-    def test_load_does_not_restore_gauge(
-        self, fresh_registry: CollectorRegistry, mock_db: MagicMock
-    ) -> None:
-        """Gauges are point-in-time; should NOT be restored."""
-        from moneybin.metrics.persistence import flush_to_duckdb, load_from_duckdb
-
-        gauge = Gauge("test_restore_gauge", "Restorable gauge", registry=fresh_registry)
-        gauge.set(42.0)
-
-        flush_to_duckdb(mock_db, registry=fresh_registry)
-
-        new_registry = CollectorRegistry()
-        Gauge("test_restore_gauge", "Restorable gauge", registry=new_registry)
-
-        load_from_duckdb(mock_db, registry=new_registry)
-
-        value = new_registry.get_sample_value("test_restore_gauge", {})
-        assert value == 0.0  # Not restored — gauge starts at 0
-
-    @pytest.mark.unit
-    def test_load_empty_table_is_noop(
-        self, fresh_registry: CollectorRegistry, mock_db: MagicMock
-    ) -> None:
-        """Loading from empty metrics table should not raise."""
-        from moneybin.metrics.persistence import load_from_duckdb
-
-        load_from_duckdb(mock_db, registry=fresh_registry)
-        # No error raised
+        assert mock_db.execute("SELECT COUNT(*) FROM app.metrics").fetchone() == (0,)

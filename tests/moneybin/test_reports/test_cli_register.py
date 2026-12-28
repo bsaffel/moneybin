@@ -1284,7 +1284,6 @@ def test_a_home_basis_column_keeps_the_currency_column() -> None:
         _WIDE_COLUMN_NAMES,
         parameters={},
         wide=False,
-        output=OutputFormat.TEXT,
         display_currency="USD",
     )
 
@@ -1298,7 +1297,6 @@ def test_the_declared_uncategorized_column_gets_the_placeholder() -> None:
         _WIDE_COLUMN_NAMES,
         parameters={},
         wide=False,
-        output=OutputFormat.TEXT,
     )
 
     assert view.placeholder == Placeholder(
@@ -1313,7 +1311,6 @@ def test_an_undeclared_category_column_gets_no_placeholder() -> None:
         _WIDE_COLUMN_NAMES,
         parameters={},
         wide=False,
-        output=OutputFormat.TEXT,
     )
 
     assert view.placeholder is None
@@ -1326,7 +1323,6 @@ def test_a_single_currency_column_leaves_the_narrow_table() -> None:
         _WIDE_COLUMN_NAMES,
         parameters={},
         wide=False,
-        output=OutputFormat.TEXT,
         display_currency="USD",
     )
 
@@ -1341,7 +1337,6 @@ def test_a_mixed_currency_result_keeps_its_currency_column() -> None:
         _WIDE_COLUMN_NAMES,
         parameters={},
         wide=False,
-        output=OutputFormat.TEXT,
         display_currency=None,
     )
 
@@ -1356,7 +1351,6 @@ def test_wide_keeps_a_single_currency_column() -> None:
         _WIDE_COLUMN_NAMES,
         parameters={},
         wide=True,
-        output=OutputFormat.TEXT,
         display_currency="USD",
     )
 

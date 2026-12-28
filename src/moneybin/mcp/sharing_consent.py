@@ -20,7 +20,6 @@ from moneybin import error_codes
 from moneybin.database import Database, get_database
 from moneybin.errors import RecoveryAction, UserError
 from moneybin.mcp.remote.context import current_remote_context
-from moneybin.metrics.registry import MCP_SHARING_CONSENT_TOTAL
 from moneybin.privacy.authorization import DisclosureDeniedError
 from moneybin.privacy.disclosure import AIHost, remote_host_for_recipient_name
 from moneybin.privacy.metadata import classified_value, public_literal, sequence_value
@@ -275,10 +274,6 @@ class SharingGate:
             "sharing_grant_id": self.grant_id if self.decision == "allowed" else None,
             "recipient_key": self.recipient_key,
         }
-
-    def count(self) -> None:
-        """Count the decision once per finished call."""
-        MCP_SHARING_CONSENT_TOTAL.labels(decision=self.decision or "refused").inc()
 
 
 _active_gate: ContextVar[SharingGate | None] = ContextVar(

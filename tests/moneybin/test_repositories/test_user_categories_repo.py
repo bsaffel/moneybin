@@ -19,7 +19,6 @@ from moneybin.repositories.user_categories_repo import (
     UserCategoriesRepo,
 )
 from tests.moneybin.test_repositories.conftest import audit_rows_for as _audit_rows_for
-from tests.moneybin.test_repositories.conftest import metric as _metric
 
 # ---------------------------------------------------------------------------
 # UserCategoriesRepo.insert
@@ -28,7 +27,6 @@ from tests.moneybin.test_repositories.conftest import metric as _metric
 
 def test_insert_writes_category_and_audit_row(db: Database) -> None:
     repo = UserCategoriesRepo(db)
-    before_metric = _metric("user_categories", "user_category.insert")
 
     event = repo.insert(
         category="Dining",
@@ -59,8 +57,6 @@ def test_insert_writes_category_and_audit_row(db: Database) -> None:
     assert after_decoded["is_active"] is True
     assert actor == "user"
     assert parent is None
-
-    assert _metric("user_categories", "user_category.insert") - before_metric == 1.0
 
 
 def test_insert_records_parent_audit_id_when_supplied(db: Database) -> None:
@@ -196,7 +192,6 @@ def test_insert_rolls_back_when_audit_raises(db: Database) -> None:
 
 def test_override_set_active_insert_then_update(db: Database) -> None:
     repo = CategoryOverridesRepo(db)
-    before_metric = _metric("category_overrides", "category_override.set_active")
 
     # First call: INSERT path — before is None.
     event1 = repo.set_active("seed-cat-1", is_active=False, actor="user")
@@ -219,11 +214,6 @@ def test_override_set_active_insert_then_update(db: Database) -> None:
     update_before = json.loads(audit2[1][4])
     assert update_before["is_active"] is False
     assert json.loads(audit2[1][5])["is_active"] is True
-
-    assert (
-        _metric("category_overrides", "category_override.set_active") - before_metric
-        == 2.0
-    )
 
 
 def test_override_unique_category_id(db: Database) -> None:
