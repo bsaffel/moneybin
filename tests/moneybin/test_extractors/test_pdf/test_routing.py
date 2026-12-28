@@ -35,8 +35,12 @@ from moneybin.database import Database
 from moneybin.extractors.pdf.auto_derive import derive_recipe, recipe_polarity_fits
 from moneybin.extractors.pdf.ir import PdfDocument, PdfTable
 from moneybin.extractors.pdf.metadata import DEFAULT_ANCHORS, StatementMetadata
-from moneybin.extractors.pdf.recipe import Recipe
-from moneybin.extractors.pdf.routing import route_forced_recipe, route_pdf_import
+from moneybin.extractors.pdf.recipe import FieldExtraction, Recipe, RegionAnchors
+from moneybin.extractors.pdf.routing import (
+    _replay_metadata_anchors,  # pyright: ignore[reportPrivateUsage]  # the upgrade rule is the unit
+    route_forced_recipe,
+    route_pdf_import,
+)
 from moneybin.metrics.registry import (
     PDF_RECIPE_HIT_TOTAL,
     PDF_REPLAY_GUARD_FAILURE_TOTAL,
@@ -2028,3 +2032,40 @@ def test_customised_balance_anchors_are_kept_and_read_the_sign(db: Database) -> 
     assert [a.pattern for a in decision.recipe.metadata_anchors] == [
         a["pattern"] for a in anchors
     ]
+
+
+def test_a_detected_recipe_frozen_before_the_period_end_fix_takes_the_new_anchor() -> (
+    None
+):
+    """Its frozen patterns still count as the defaults, and period_end is replaced."""
+    frozen = dict(DEFAULT_ANCHORS)
+    frozen["period_end"] = [
+        r"(?:through|to|–|-)\s+(\d{2}/\d{2}/\d{4})\s*$",
+        r"To:\s+(\d{2}/\d{2}/\d{4})",
+        r"Opening/Closing\s+Date\s+\d{2}/\d{2}/\d{2}\s*-\s*(\d{2}/\d{2}/\d{2})\b",
+    ]
+    legacy_fields = (
+        "account_id",
+        "period_start",
+        "period_end",
+        "opening_balance",
+        "closing_balance",
+    )
+    recipe = Recipe(
+        metadata_anchors=[
+            FieldExtraction(name=name, pattern=pattern, cast="str")
+            for name in legacy_fields
+            for pattern in frozen[name]
+        ],
+        row_region=RegionAnchors(start_anchor="Date", end_anchor="Total:"),
+        row_split=r"\s{2,}",
+        fields=[FieldExtraction(name="date", pattern=r"(.*)", cast="date")],
+        sign_convention="negative_is_expense",
+        routing="transactions",
+    )
+
+    anchors = _replay_metadata_anchors(recipe, "detected")
+
+    assert anchors is not None
+    assert anchors["period_end"] == DEFAULT_ANCHORS["period_end"]
+    assert anchors["routing_number"] == DEFAULT_ANCHORS["routing_number"]

@@ -46,7 +46,7 @@ Related specs and docs:
 
 ## Requirements
 
-1. **Balance observations from three v1 sources:** OFX statement balances (`raw.ofx_balances` → `prep.stg_ofx__balances`), tabular running balances (`raw.tabular_transactions.balance` → `prep.stg_tabular__transactions.balance`; CSV/TSV/Excel/Parquet all flow through the unified tabular pipeline), and user manual assertions (`app.balance_assertions`). Plaid balance snapshots are a future extension (gated on `sync-plaid.md`).
+1. **Balance observations from these sources:** OFX statement balances (`raw.ofx_balances` → `prep.stg_ofx__balances`), PDF statement opening and closing balances (`raw.pdf_balances` → `prep.stg_pdf__balances`), tabular running balances (`raw.tabular_transactions.balance` → `prep.stg_tabular__transactions.balance`; CSV/TSV/Excel/Parquet all flow through the unified tabular pipeline), and user manual assertions (`app.balance_assertions`). Plaid balance snapshots are a future extension (gated on `sync-plaid.md`).
 2. **Union all sources into `core.fct_balances`** — a SQLMesh VIEW that normalizes every balance observation to a common shape: `(account_id, balance_date, balance, source_type, source_ref)`.
 3. **Materialize `core.fct_balances_daily`** — a SQLMesh TABLE with one row per account per day. For days with an authoritative observation, use it. For days between observations, carry forward the last known balance adjusted by intervening transactions from `core.fct_transactions`.
 4. **Intra-day updates:** When multiple syncs or imports occur on the same day, the latest observation wins. `fct_balances_daily` reflects the most recent data after each `sqlmesh run`.
@@ -138,7 +138,7 @@ SELECT account_id, balance_date, balance, source_type, source_ref FROM user_asse
 
 **Future extensions:** Add a `plaid_balances` CTE when [`sync-plaid.md`](sync-plaid.md) ships balance snapshots.
 
-**Source precedence within a day:** When multiple observations exist for the same account on the same date, `fct_balances_daily` uses the most authoritative source. Precedence (highest first): user assertion > institution snapshot (OFX/Plaid) > tabular running balance.
+**Source precedence within a day:** When multiple observations exist for the same account on the same date, `fct_balances_daily` uses the most authoritative source. Precedence (highest first): user assertion > institution snapshot (OFX/Plaid/SimpleFIN) > PDF statement balance > tabular running balance. Ties go to the latest load.
 
 **Several running balances on one day:** A file with a running balance states one per transaction, so a busy day has several, and the day's close is one of them. `fct_balances_daily` works out for each account and imported file whether a day's rows run oldest first or newest first: from the direction in which each balance follows from the one before it and the amount, then from the direction of the dates. When neither decides, it assumes newest first.
 
@@ -157,7 +157,7 @@ Columns:
   balance_date      DATE        -- Calendar date
   balance           DECIMAL(18,2) -- Balance as of end of this day
   is_observed       BOOLEAN     -- TRUE if an authoritative observation exists for this date
-  observation_source VARCHAR    -- source_type of the observation (ofx, tabular, assertion, plaid); NULL if interpolated
+  observation_source VARCHAR    -- source_type of the observation (ofx, pdf, tabular, assertion, plaid, simplefin); NULL if interpolated
   reconciliation_delta DECIMAL(18,2) -- Difference between observed and transaction-derived balance; NULL on interpolated days
 ```
 
@@ -482,7 +482,7 @@ Tests:
 1. **Accurate or absent.** No balance is computed without an authoritative observation anchor. This is the foundational invariant.
 2. **Reconciliation deltas are computed, not stored.** They self-heal as data quality improves. No manual cleanup needed.
 3. **`fct_balances_daily` is FULL materialized.** Recomputed on every `sqlmesh run`. Ensures consistency after any data change.
-4. **Source precedence:** user assertion > institution snapshot > tabular running balance. Most authoritative source wins within a day.
+4. **Source precedence:** user assertion > institution snapshot > PDF statement balance > tabular running balance. Most authoritative source wins within a day.
 5. **Balance-spine v1.** Investment and multi-currency extensions are designed to slot in without breaking changes.
 6. **CLI taxonomy follows `moneybin-cli.md` v2.** Per-account workflows live under `accounts balance *`; cross-domain aggregation lives under `reports networth *`. The `track` group is dissolved by the v2 restructure — net-worth ships against the v2 surface, not v1.
 7. **Bundled landing with `account-management.md`.** Shared `accounts` namespace and `app.account_settings` cross-reference make a single PR cycle the only sane shape. See §Coordination.
