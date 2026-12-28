@@ -130,6 +130,7 @@ class GsheetDetection:
     detection_notes: Annotated[list[str] | None, DataClass.DESCRIPTION] = None
 
 
+@row_set(NO_ROW_SET)
 @dataclass(frozen=True, slots=True)
 class GsheetInitialPull:
     """Initial-pull outcome sub-object inside a connect/reconnect result.
@@ -199,6 +200,7 @@ GsheetConnectCoarsePayload = Annotated[
 # ---------------------------------------------------------------------------
 
 
+@row_set(NO_ROW_SET)
 @dataclass(frozen=True, slots=True)
 class GsheetPullRow:
     """One per-connection pull outcome inside ``GsheetPullPayload.pulls``."""
