@@ -134,6 +134,8 @@ async def test_local_login_directs_user_to_broker_console(
     )
     result = await sync_module.sync_link(mode="login")
     assert "moneybin-sync approve-device" in result.actions[0]
+    assert "profile_id" in result.actions[0]
+    assert "moneybin profile show <name>" in result.actions[0]
     assert "sync_status" in result.actions[1]
 
 

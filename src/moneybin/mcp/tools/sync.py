@@ -169,7 +169,10 @@ def _login_instruction(result: SyncAuthResult) -> str:
         return "Present verification_url and user_code to the user."
     return (
         "Ask the user to run moneybin-sync approve-device on their broker "
-        "and enter the temporary user_code. Pairing lasts until revoked."
+        "and enter the temporary user_code. Before approving, compare the "
+        "broker's profile ID with the profile_id file in the directory shown "
+        "by moneybin profile show <name> on the client. Use the profile name "
+        "configured for this MCP connection. Pairing lasts until revoked."
     )
 
 

@@ -235,8 +235,9 @@ to the active profile only after the server answers. Switching servers signs
 the profile out of the old one; stored credentials are bound to their issuer.
 
 On a single-owner broker with local pairing enabled, `sync login` shows a
-temporary code. Run `moneybin-sync approve-device` on the broker and check the
-profile before approving. The pairing survives restarts until revoked.
+temporary code and a profile ID. Run `moneybin-sync approve-device` on the
+broker and enter the code. Approve only if both profile IDs match.
+The pairing survives restarts until revoked.
 
 For `sync key setup`, run the displayed approval command on the broker.
 Check the device, profile and recipient fingerprint before approving.

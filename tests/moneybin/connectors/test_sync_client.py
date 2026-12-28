@@ -324,6 +324,7 @@ def test_local_login_binds_before_showing_code(
             assert not shown
             return httpx.Response(202, json={"status": "pending"})
         assert "moneybin-sync approve-device" in shown and code in shown
+        assert "test-consumer" in shown
         return httpx.Response(200, json=_TOKENS)
 
     respx.post("https://test.api/auth/device/token").mock(side_effect=poll)

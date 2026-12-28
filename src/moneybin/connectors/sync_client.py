@@ -416,7 +416,8 @@ class SyncClient:
         if uri is None:
             print(  # noqa: T201  # temporary login instructions belong on stderr
                 "On your broker, run moneybin-sync approve-device and enter this "
-                "temporary code. Approve only your profile. Pairing lasts until revoked.",
+                "temporary code. Approve only if the broker shows profile ID "
+                f"{self.consumer_id!r}. Pairing lasts until revoked.",
                 file=sys.stderr,
             )
         else:
