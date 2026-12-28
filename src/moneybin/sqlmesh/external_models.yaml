@@ -580,6 +580,7 @@
     account_type: TEXT
     institution_name: TEXT
     currency: TEXT
+    default_currency: TEXT
     source_file: TEXT
     source_type: TEXT
     source_origin: TEXT
