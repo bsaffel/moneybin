@@ -15,6 +15,10 @@ from moneybin.cli.commands.mcp import app
 from moneybin.cli.terminal import TerminalPolicy, TerminalSymbols
 from moneybin.config import MCPConfig, MoneyBinSettings, RemoteMCPConfig
 from moneybin.services.remote_access.control import ControlReply, LocalControlError
+from moneybin.services.remote_access.disable import (
+    RemoteDisableError,
+    RemoteDisableReceipt,
+)
 from moneybin.services.remote_access.models import ProfileDeployment
 from tests.moneybin.test_mcp.remote import SOCKET_ROOT
 
@@ -459,11 +463,6 @@ def test_unavailable_text_error_never_calls_profile_resolver(
 def test_disable_text_error_shows_hint_without_resolving_profile(
     operator: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from moneybin.services.remote_access.disable import (
-        RemoteDisableError,
-        RemoteDisableReceipt,
-    )
-
     async def fail(profile: str) -> None:
         raise RemoteDisableError(
             stage="preflight", receipt=RemoteDisableReceipt(profile=profile)
