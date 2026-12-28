@@ -241,6 +241,8 @@ class ResponseEnvelope[T]:
     # NOT part of the wire contract — `to_dict()` omits it, and `to_dict()` is
     # what `_wire_result_adapter` sends, so it never reaches the MCP wire.
     classes_returned: list[str] | None = field(default=None, repr=False)
+    # Non-wire provenance for exact metadata values; interpreted by privacy egress.
+    metadata_disclosures: Mapping[str, object] | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         """Derive `status` from `error` so the two can never disagree.

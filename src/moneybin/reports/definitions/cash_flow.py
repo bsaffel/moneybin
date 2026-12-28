@@ -7,6 +7,7 @@ from datetime import date
 
 from moneybin.database import Database
 from moneybin.errors import NextStep
+from moneybin.privacy.metadata import classified_next_step, public_literal
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.reports._framework.contract import (
     Binding,
@@ -207,19 +208,21 @@ def cash_flow(
     """  # noqa: S608  # select_cols allowlist
 
     actions: list[NextStep] = [
-        NextStep(
-            reason="outflow-only MoM and YoY trends",
+        classified_next_step(
+            reason=public_literal("outflow-only MoM and YoY trends"),
             cli=("reports", "spending-trend"),
-            mcp="reports(report_id='core:spending_trend')",
+            mcp=public_literal("reports(report_id='core:spending_trend')"),
         ),
     ]
     if by != "category":
         actions.insert(
             0,
-            NextStep(
-                reason="regrouping by category",
+            classified_next_step(
+                reason=public_literal("regrouping by category"),
                 cli=("reports", "cash-flow", "--by", "category"),
-                mcp="reports(report_id='core:cash_flow', parameters={'by': 'category'})",
+                mcp=public_literal(
+                    "reports(report_id='core:cash_flow', parameters={'by': 'category'})"
+                ),
                 verb="Rerun",
             ),
         )
