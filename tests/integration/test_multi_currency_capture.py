@@ -20,6 +20,7 @@ from moneybin.services.import_service import ImportRequest, ImportResult, Import
 from tests.import_helpers import import_answering_gate
 from tests.integration.conftest import make_secret_store
 from tests.moneybin.db_helpers import link_raw_accounts
+from tests.moneybin.pdf_statement_fixtures import write_card_statement_pdf
 
 pytestmark = pytest.mark.integration
 
@@ -249,6 +250,32 @@ def test_a_plain_csv_counts_in_the_home_currency_and_keeps_it(
             refresh=name == "bank2.csv",
         )
 
+    assert _account_currencies(db) == {created.account_id: "USD"}
+
+
+@pytest.mark.slow
+def test_a_pdf_account_keeps_its_first_home_currency(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Loading the same statement again must not relabel its account."""
+    db = _build_db(tmp_path, monkeypatch)
+    settings = ProfileSettingsRepo(db)
+    settings.set_home_currency("USD", actor="test")
+    statement = write_card_statement_pdf(tmp_path)
+
+    [created] = import_answering_gate(
+        ImportService(db), statement, ImportRequest(confirm=True), refresh=False
+    ).accounts_created
+    settings.set_home_currency("EUR", actor="test")
+    again = import_answering_gate(
+        ImportService(db),
+        statement,
+        ImportRequest(confirm=True, force=True),
+        refresh=True,
+    )
+
+    assert created.currency_code == "USD"
+    assert not again.accounts_created
     assert _account_currencies(db) == {created.account_id: "USD"}
 
 

@@ -361,6 +361,30 @@ def test_a_new_sheet_account_is_reported_with_its_currency(
     assert {a.currency_code for a in result.accounts_created} == {"USD"}
 
 
+def test_a_sheet_account_waiting_for_review_is_reported(
+    in_memory_db: Database, sample_connection: GSheetConnection
+) -> None:
+    """A possible duplicate is still a new account that counts in totals."""
+    adapter = TransactionsAdapter()
+    conn = _unbound(sample_connection)
+    df = _multi_account_df()
+    name_account(in_memory_db, "existing0001", "Everyday Checking")
+    transformed = adapter.transform(df, conn, in_memory_db)
+
+    result = adapter.load(
+        transformed, conn, in_memory_db, import_id="imp1", source_df=df
+    )
+
+    waiting = in_memory_db.execute(
+        "SELECT DISTINCT provisional_account_id FROM app.account_link_decisions "
+        "WHERE status = 'pending'"
+    ).fetchall()
+    assert waiting
+    assert {row[0] for row in waiting} <= {
+        a.account_id for a in result.accounts_created
+    }
+
+
 def test_a_sheet_account_keeps_its_first_home_currency(
     in_memory_db: Database, sample_connection: GSheetConnection
 ) -> None:
