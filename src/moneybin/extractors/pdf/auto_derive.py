@@ -67,10 +67,7 @@ from moneybin.extractors.pdf.recipe import (
     execute_recipe,
     extract_rejoined_row,
     extract_row,
-    is_balance_label,
     is_balance_line,
-    is_lone_amount,
-    is_running_balance_name,
     is_yearless_date_format,
     rejoin_split_description,
     transaction_line_date,
@@ -569,17 +566,7 @@ def _synthesize_tables_from_text(doc: PdfDocument) -> list[PdfTable]:
         # Any date pattern serves: only the field order decides the index.
         desc_idx = description_index(_build_fields(cells, _DATE_FORMATS[0][1], "us"))
         rows: list[list[str]] = []
-        ends_in_balance = is_running_balance_name(cells[-1])
         for row in cells_per_line[idx + 1 :]:
-            if ends_in_balance and len(row) == width - 1:
-                # A row that prints no balance, as the executor will read it.
-                if len(row) > 1 and is_balance_label(row[1]):
-                    continue
-                if _is_transaction_row(row) and not any(
-                    is_lone_amount(cell) for cell in row[1:-1]
-                ):
-                    rows.append([*row, ""])
-                    continue
             if len(row) > width and desc_idx is not None:
                 rejoined = rejoin_split_description(row, width, desc_idx)
                 if rejoined is not None and _is_transaction_row(rejoined):

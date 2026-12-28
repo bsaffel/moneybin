@@ -674,7 +674,7 @@ Each transaction's `transaction_id` is a content hash over the statement period,
 
 A statement that loads also records its opening and closing balances, which feed daily balances and net worth. A balance MoneyBin cannot date or sign is skipped. A typed-in, OFX, Plaid or SimpleFIN balance for the same date wins.
 
-A transaction column headed `Balance` or `Running Balance` also records the balance after each row. Days inside the statement period then get their own balance. A blank or unreadable cell records none, and the row still loads. On the same date, the statement's opening or closing balance wins over a row's balance.
+A transaction column headed `Balance` or `Running Balance` also records the balance after each row. Days inside the statement period then get their own balance. An unreadable cell records none, and the row still loads. A row with an empty balance cell stops the import, which names its page and line. On the same date, the statement's opening or closing balance wins over a row's balance.
 
 A statement imported before MoneyBin recorded either kind of balance lacks it. To add it:
 

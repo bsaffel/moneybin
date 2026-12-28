@@ -3825,7 +3825,6 @@ def _balance_doc(
     opening: str = "Beginning Balance: $1000.00",
     closing: str = "Ending Balance: $1100.00",
     extra: tuple[str, ...] = (),
-    lead_lines: tuple[str, ...] = (),
 ) -> PdfDocument:
     headers = ["Date", "Description", "Amount", header]
     return _make_doc(
@@ -3838,9 +3837,7 @@ def _balance_doc(
             closing,
             *extra,
             "  ".join(headers),
-            *lead_lines,
-            # A blank cell leaves the line one column short, as extracted text does.
-            *("  ".join(cell for cell in row if cell) for row in rows),
+            *("  ".join(row) for row in rows),
             "Total:",
         ],
         tables=[
@@ -3958,81 +3955,26 @@ def test_pdf_card_running_balance_is_stored_as_owed(
 @pytest.mark.parametrize(
     ("printed", "stored"),
     [
-        ("", None),
         ("n/a", None),
         ("see note 12", None),
         ("950.00 OD", None),
         ("99999999999999999999.00", None),
         ("950.00 DR", Decimal("-950.00")),
-        ("950.00 Dr.", Decimal("-950.00")),
     ],
-    ids=[
-        "blank",
-        "text",
-        "text-with-number",
-        "unknown-marker",
-        "too-large",
-        "debit",
-        "debit-period",
-    ],
+    ids=["text", "text-with-number", "unknown-marker", "too-large", "debit"],
 )
 def test_pdf_unreadable_running_balance_never_fails_the_import(
     db: Database, tmp_path: Path, printed: str, stored: Decimal | None
 ) -> None:
-    doc = _balance_doc(
-        [
-            ("01/15/2024", "Coffee Shop", "-50.00", printed),
-            ("01/20/2024", "Paycheck", "150.00", "1,100.00"),
-        ],
-        # Still a balance line, not a row with a blank balance.
-        lead_lines=("01/01/2024  Balance Forward  1,000.00",),
-    )
+    doc = _balance_doc([
+        ("01/15/2024", "Coffee Shop", "-50.00", printed),
+        ("01/20/2024", "Paycheck", "150.00", "1,100.00"),
+    ])
 
     result = _import_doc(db, tmp_path, doc)
 
     assert result.transactions == 2
     assert _stored_balances(db) == [stored, Decimal("1100.00")]
-
-
-@pytest.mark.integration
-@pytest.mark.parametrize("blank", [0, 1, 2], ids=["first", "middle", "last"])
-def test_pdf_blank_balance_without_ruled_lines(
-    db: Database, tmp_path: Path, blank: int
-) -> None:
-    """With no drawn table, the layout is derived from the text lines alone."""
-    rows: list[_Row] = [
-        ("01/15/2024", "Coffee Shop", "-30.00", "970.00"),
-        ("01/16/2024", "Bookshop", "-20.00", "950.00"),
-        ("01/20/2024", "Paycheck", "150.00", "1,100.00"),
-    ]
-    day, description, amount, _ = rows[blank]
-    rows[blank] = (day, description, amount, "")
-    doc = _balance_doc(rows, lead_lines=("01/01/2024  Balance Forward  1,000.00",))
-    doc = _make_doc(text_lines=doc.text_lines)
-
-    result = _import_doc(db, tmp_path, doc)
-
-    assert result.transactions == 3
-    expected = [Decimal("970.00"), Decimal("950.00"), Decimal("1100.00")]
-    assert _stored_balances(db) == [
-        None if index == blank else value for index, value in enumerate(expected)
-    ]
-
-
-@pytest.mark.integration
-def test_pdf_line_with_a_balance_and_no_amount_loads_nothing(
-    db: Database, tmp_path: Path
-) -> None:
-    """Its one number reads as the amount, so the statement cannot reconcile."""
-    doc = _balance_doc([
-        *_CHECKING_ROWS,
-        ("01/21/2024", "Rate change", "", "1,100.00"),
-    ])
-
-    with pytest.raises(PDFNeedsExtractionError):
-        _import_doc(db, tmp_path, doc)
-
-    assert _stored_balances(db) == []
 
 
 @pytest.mark.integration

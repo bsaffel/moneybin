@@ -5,7 +5,6 @@ These modules use these patterns:
 * ``auto_derive`` matches them against original PDF table column headers
   ("Transaction Amount", "Withdrawals", "Deposits") to infer the sign
   convention and identify the amount columns.
-* ``recipe`` finds the running-balance column, which it reads leniently.
 * ``routing`` matches them against the recipe ``FieldExtraction.name``
   (which preserves the original column header) to canonicalise row-dict
   keys ("Withdrawals" → ``"debit"``, "Deposit Amount" → ``"credit"``).

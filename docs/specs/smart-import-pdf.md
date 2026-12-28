@@ -174,7 +174,7 @@ A column headed `Balance` or `Running Balance` fills `raw.tabular_transactions.b
 
 - **Parsed at write.** The recipe keeps the cell as printed, whatever cast it declares, so saved formats work unchanged.
 - **Sign.** The rule for statement balances applies, including `CR` and `DR`. A cell that is not one signed amount, or whose sign cannot be determined, stores NULL.
-- **Blank cells.** A line one column short of a layout ending in the balance column is a row with no balance, unless it is a balance line. Its last number is read as the amount. Reconciliation is what rejects a line that printed only a balance.
+- **Empty cells.** Not supported. A row that prints no balance is one column short, so it is unplaced and the import stops, naming its page and line.
 - **Identity.** The balance is not part of `transaction_id`.
 - **Already imported.** Revert the statement and import it again.
 

@@ -32,7 +32,6 @@ from typing import Any, Literal
 import regex as _re
 from pydantic import BaseModel, Field, model_validator
 
-from moneybin.extractors.pdf.column_names import RUNNING_BALANCE_NAME_RE
 from moneybin.extractors.pdf.metadata import capture_metadata
 
 logger = logging.getLogger(__name__)
@@ -554,26 +553,6 @@ def rejoin_split_description(
 # ---------------------------------------------------------------------------
 
 
-def _is_running_balance(field: FieldExtraction) -> bool:
-    return field.cast != "date" and is_running_balance_name(field.name)
-
-
-def is_running_balance_name(header: str) -> bool:
-    """True when a column header names the running balance."""
-    return bool(RUNNING_BALANCE_NAME_RE.fullmatch(header))
-
-
-def is_lone_amount(cell: str) -> bool:
-    """True when a cell is one money amount and nothing else."""
-    text = _re.sub(r"\p{Sc}", "", cell).strip()
-    return bool(_MONEY_TOKEN_RE.search(text) and _BARE_NUMBER_RE.fullmatch(text))
-
-
-def is_balance_label(text: str) -> bool:
-    """True when *text* is only a balance label, such as "Balance Forward"."""
-    return _BALANCE_LABEL_RE.fullmatch(text.strip(" :")) is not None
-
-
 def extract_row(
     fields: list[FieldExtraction], cells: list[str], period: tuple[date, date] | None
 ) -> dict[str, Any] | None:
@@ -593,10 +572,6 @@ def _read_row(
     """``extract_row``, but a pattern that runs too long raises ``TimeoutError``."""
     row: dict[str, Any] = {}
     for fld, raw in zip(fields, cells, strict=True):
-        if _is_running_balance(fld):
-            # Kept as printed: an unreadable balance must not cost the row.
-            row[fld.name] = raw.strip()
-            continue
         m = _re.fullmatch(fld.pattern, raw.strip(), timeout=_PATTERN_TIMEOUT_SEC)
         if m is None:
             return None
@@ -666,17 +641,6 @@ def _place_line(
     if cells is None:
         return "the line took too long to read"
     width = len(recipe.fields)
-    if (
-        len(cells) == width - 1
-        and _is_running_balance(recipe.fields[-1])
-        and not is_balance_line(recipe, line)
-        # An amount in a text column means a different cell is the missing one.
-        and not any(
-            fld.cast == "str" and is_lone_amount(cell)
-            for fld, cell in zip(recipe.fields, cells, strict=False)
-        )
-    ):
-        cells = [*cells, ""]  # a row that prints no balance
     if len(cells) < width:
         return "fewer columns than the layout has"
     wide = len(cells) > width
@@ -773,10 +737,7 @@ def is_balance_line(recipe: Recipe, line: str) -> bool:
         return False
     label = " ".join(rest.split())
     if not label:  # a layout with no text column prints its real rows this way
-        # The running balance is no description, though it is read as text.
-        return any(
-            f.cast == "str" and not _is_running_balance(f) for f in recipe.fields
-        )
+        return any(f.cast == "str" for f in recipe.fields)
     anchor = recipe.row_region.end_anchor.strip(" :")
     return _BALANCE_LABEL_RE.fullmatch(label) is not None or (
         "balance" in anchor.lower() and label == anchor

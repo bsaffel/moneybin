@@ -687,52 +687,10 @@ def test_a_balance_line_one_amount_short_of_the_layout_is_skipped() -> None:
 
     result = execute_recipe(recipe, "\n".join(text), [(1, n) for n in range(1, 5)])
 
-    from decimal import Decimal
-
-    # SHOP is read as a row that prints no balance, never skipped.
-    assert [(r["desc"], r["amount"], r["balance"]) for r in result.rows] == [
-        ("CAFE", Decimal("-1.00"), "999.00"),
-        ("SHOP", Decimal("998.00"), ""),
+    assert len(result.rows) == 1
+    assert [(r.line, r.cause) for r in result.unplaced] == [
+        (4, "fewer columns than the layout has")
     ]
-    assert result.unplaced == ()
-
-
-def _balance_recipe(*middle: tuple[str, str]) -> Recipe:
-    money = r"-?[\d,]+\.\d{2}"
-    return Recipe.model_validate(
-        _make_recipe(
-            fields=[
-                _make_field("date", r"\d{2}/\d{2}/\d{4}", "date", "%m/%d/%Y"),
-                *(
-                    _make_field(name, money if cast == "decimal" else r".+", cast)
-                    for name, cast in middle
-                ),
-                _make_field("Balance", r".+", "str"),
-            ]
-        )
-    )
-
-
-def test_a_blank_balance_without_a_text_column_keeps_its_row() -> None:
-    recipe = _balance_recipe(("amount", "decimal"))
-    text = "TRANSACTIONS\n01/04/2025  -1.00  999.00\n01/05/2025  -2.00"
-
-    result = execute_recipe(recipe, text, [(1, n) for n in range(1, 4)])
-
-    assert [r["Balance"] for r in result.rows] == ["999.00", ""]
-
-
-def test_an_amount_in_a_text_column_is_not_read_as_a_blank_balance() -> None:
-    """The missing cell is the reference, so the balance would become the amount."""
-    recipe = _balance_recipe(
-        ("desc", "str"), ("reference", "str"), ("amount", "decimal")
-    )
-    text = "TRANSACTIONS\n01/04/2025  CAFE  -1.00  999.00"
-
-    result = execute_recipe(recipe, text, [(1, 1), (1, 2)])
-
-    assert result.rows == []
-    assert [u.cause for u in result.unplaced] == ["fewer columns than the layout has"]
 
 
 def test_a_placed_balance_line_still_loads() -> None:
