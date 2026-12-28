@@ -44,20 +44,31 @@ async def test_remote_scope_never_inherits_local_exemption(
 @pytest.mark.parametrize(
     "claim", ["claude-ai", None, "unknown", "cursor", "chatgpt", "codex", ["claude-ai"]]
 )
+@pytest.mark.parametrize("signed_client", [False, True])
 async def test_admission_uses_only_verified_callback_host_for_consent(
     authorized_request: tuple[RemoteAuthority, RemoteRequest],
     monkeypatch: pytest.MonkeyPatch,
     mcp_db: object,
     claim: object,
+    signed_client: bool,
 ) -> None:
     authority, request = authorized_request
     deployment = authority.deployment
     approval = request.grant.approval
     connection = approval.connection
+    recipient = "chatgpt" if signed_client else "claude-ai"
+    if signed_client:
+        connection = connection.model_copy(
+            update={
+                "client_id": "https://chatgpt.com/oauth/client.json",
+                "connection_id": "signed-connection",
+            }
+        )
+        approval = approval.model_copy(update={"connection": connection})
     await authority.approve(
         approval.model_copy(update={"operations": frozenset({"reports.read"})})
     )
-    host = remote_host_for_recipient_name("claude-ai")
+    host = remote_host_for_recipient_name(recipient)
     assert host is not None
     with get_database(read_only=False) as db:
         ConsentService(db).grant_host_consent(
@@ -95,8 +106,8 @@ async def test_admission_uses_only_verified_callback_host_for_consent(
         assert remote is not None
         gate = await asyncio.to_thread(open_sharing_gate)
         assert gate is not None
-        expected = claim == "claude-ai"
-        assert gate.recipient_key == ("remote:claude-ai" if expected else None)
+        expected = claim == recipient
+        assert gate.recipient_key == (f"remote:{recipient}" if expected else None)
         assert gate.granted(ledger) is expected
 
     # The minimal MCP fixture lacks production readiness stamps.

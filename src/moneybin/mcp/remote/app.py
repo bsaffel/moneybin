@@ -18,6 +18,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from moneybin.config import RemoteMCPConfig, get_current_profile
 from moneybin.mcp.remote.auth import RemoteOIDCProxy
 from moneybin.mcp.remote.authority import RemoteAccessDeniedError, RemoteAuthority
+from moneybin.mcp.remote.chatgpt import chatgpt_callback
 from moneybin.mcp.remote.context import remote_request_scope
 from moneybin.mcp.remote.egress import GuardedSend, RequestHolder
 from moneybin.mcp.remote.limits import RemoteLimitError, RemoteLimits
@@ -182,13 +183,17 @@ class RemoteAdmission(Middleware):
             raise RemoteAccessDeniedError(
                 "Remote operation is not permitted."
             ) from None
+        # The client ID can veto a mismatched binding, never establish proof.
+        expected_host = (
+            "chatgpt" if chatgpt_callback(connection.client_id) else "claude-ai"
+        )
         with remote_request_scope(
             self._authority,
             request,
             profile_id=self._deployment.profile_id,
             verified_host=(
-                claims["moneybin_verified_host"]
-                if claims.get("moneybin_verified_host") in ("claude-ai", "chatgpt")
+                expected_host
+                if claims.get("moneybin_verified_host") == expected_host
                 else None
             ),
         ):
