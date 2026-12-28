@@ -400,14 +400,19 @@ def _explanation(
 
 
 def _unsaved(
-    path: str, diagnosis: ImportDiagnosis | None
+    path: str,
+    diagnosis: ImportDiagnosis | None,
+    *,
+    ai_layout_rejected: bool = False,
 ) -> tuple[ImportDiagnosis | None, tuple[ImportChoice, ...]]:
     """The diagnosis and choices of a call that saved nothing from the file."""
     from moneybin.services.import_service import needs_help_choices
 
     if diagnosis is not None:
         diagnosis = replace(diagnosis, nothing_saved=True)
-    return diagnosis, needs_help_choices(path, diagnosis)
+    return diagnosis, needs_help_choices(
+        path, diagnosis, ai_layout_rejected=ai_layout_rejected
+    )
 
 
 def _ai_help_calls(
@@ -2494,7 +2499,9 @@ def _run_import_confirm_attempt(
             retry = (
                 f"import_confirm(preview_id={preview_id!r}, bridge_response={{...}})"
             )
-            explained = _explanation(*_unsaved(str(path), diagnosis))
+            explained = _explanation(
+                *_unsaved(str(path), diagnosis, ai_layout_rejected=True)
+            )
             explained["choices"] = _ai_help_calls(explained["choices"], retry)
             return cast(
                 ResponseEnvelope[ImportConfirmCoarsePayload],

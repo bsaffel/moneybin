@@ -223,10 +223,12 @@ def choices_for(
     file_type: str,
     *,
     attempted: bool = True,
+    ai_layout_rejected: bool = False,
 ) -> tuple[ImportChoice, ...]:
     """The choices that apply to this file, in the order to offer them.
 
     ``attempted`` is False for a diagnosis alone, which saved nothing.
+    ``ai_layout_rejected`` keeps AI help on offer: a revised layout can fix it.
     """
     choices: list[ImportChoice] = []
     if diagnosis.reason == "password_protected":
@@ -259,7 +261,9 @@ def choices_for(
                 "download", ImportStep(text, ("import", "files", "DOWNLOADED_FILE"))
             )
         )
-    if file_type == "pdf" and diagnosis.reason in BRIDGE_ELIGIBLE_REASONS:
+    if file_type == "pdf" and (
+        ai_layout_rejected or diagnosis.reason in BRIDGE_ELIGIBLE_REASONS
+    ):
         choices.append(
             ImportChoice(
                 "ai_help",

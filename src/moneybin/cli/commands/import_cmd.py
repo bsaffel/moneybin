@@ -2720,7 +2720,9 @@ def _complete_import_confirmation(
             unread = outcome_fields("needs_help")
             diagnosis = bridge_result.diagnosis or diagnose("unrecognized")
             count_needs_help(str(file_path), diagnosis)
-            choices = needs_help_choices(str(file_path), diagnosis)
+            choices = needs_help_choices(
+                str(file_path), diagnosis, ai_layout_rejected=True
+            )
             data = {
                 **unread,
                 **_diagnosis_fields(diagnosis, choices),

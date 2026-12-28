@@ -458,6 +458,26 @@ async def test_a_rejected_ai_layout_is_explained_again_and_loads_nothing(
     assert count._value.get() == before + 1  # pyright: ignore[reportPrivateUsage]  # no public read
 
 
+async def test_a_rejected_ai_layout_can_be_revised_whatever_stopped_it(
+    folder: Path,
+) -> None:
+    source = write_canary_statement_pdf(folder)
+    preview_id = await _consented_preview(source)
+    # Not a reason that starts AI help, but a revised layout can still fix it.
+    recipe = {**CANARY_RECIPE, "number_format": "european"}
+
+    body = _wire(
+        await import_confirm(
+            preview_id, bridge_response={"recipe": recipe, "rows": CANARY_ROWS}
+        )
+    )
+
+    data = body["data"]
+    assert data["diagnosis"]["reason"] == "unsupported_number_format"
+    assert [c["kind"] for c in data["choices"]] == ["download", "ai_help", "leave"]
+    assert _transactions() == 0
+
+
 async def test_a_rejected_ai_layout_names_the_row_it_could_not_place(
     folder: Path,
 ) -> None:

@@ -977,13 +977,21 @@ def _file_type_label(path: Path) -> str:
 
 
 def needs_help_choices(
-    path: str, diagnosis: ImportDiagnosis | None, *, attempted: bool = True
+    path: str,
+    diagnosis: ImportDiagnosis | None,
+    *,
+    attempted: bool = True,
+    ai_layout_rejected: bool = False,
 ) -> tuple[ImportChoice, ...]:
     """The choices for the file at ``path``; none without a diagnosis."""
     if diagnosis is None:
         return ()
     return choices_for(
-        diagnosis, path, _file_type_label(Path(path)), attempted=attempted
+        diagnosis,
+        path,
+        _file_type_label(Path(path)),
+        attempted=attempted,
+        ai_layout_rejected=ai_layout_rejected,
     )
 
 
