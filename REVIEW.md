@@ -18,6 +18,8 @@ and approval rules for the GitHub reviewer live in
 
 - A fix stays inside the pull request's goal. Suggest the smallest change that
   removes the problem.
+- Code that handles a case with no evidence is itself a finding: ask for its
+  removal, citing `AGENTS.md` → "Evidence Before Code".
 - Extra hardening needs the maintainer's own approval. Do not ask for it in a
   review, and do not add it while answering one.
 
@@ -44,7 +46,10 @@ So never raise, at any severity:
 - Breakage after some future refactor that nobody has planned.
 - Checks for input that no current caller can produce. The one exception is a
   failure that would silently corrupt data: raise it, and say that no caller
-  reaches it today.
+  reaches it today. That exception does not cover file layouts or provider data.
+- A file layout, notation, or provider response nobody has seen, even if it would
+  import wrong data. Raise it only with the evidence `AGENTS.md` → "Evidence
+  Before Code" asks for.
 
 **Remote access is the exception.** It is optional and off by default, but once
 on, strangers on the network can send it requests. Review its sign-in,

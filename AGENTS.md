@@ -48,6 +48,29 @@ abstractions for single-use code. No "flexibility" or "configurability" that
 wasn't requested. No error handling for impossible scenarios. If you write 200
 lines and it could be 50, rewrite it.
 
+## Evidence Before Code
+
+Handle a case only after someone has seen it. This binds issues, specs, plans,
+code, and review fixes alike: before adding a branch, guard, fallback, accepted
+format, or acceptance criterion, name its evidence in the issue or pull request.
+
+- **Evidence is** a real file or response, a bug someone hit, the provider's or
+  library's documentation, or a caller in this repository that reaches the path.
+  "A bank could print this", a reviewer's or agent's example, and a fixture we
+  invented are guesses.
+- **File formats and provider data need the first three.** Check the samples we
+  have before planning the work. Describe a private sample by shape and count,
+  never by its content.
+- **Without evidence, cut the case.** Leave it out of the issue, the code, and
+  the follow-up list. Input we do not recognize takes the existing generic path:
+  stop with a clear message, or record nothing. The real file that hits it is
+  the evidence to start from.
+- **Evidence covers only what it shows.** One sample with a trailing `CR`
+  justifies `CR`, not every other sign notation.
+
+Protecting Critical identifiers, encryption, and untrusted input from the
+network needs no prior incident.
+
 ## Design Philosophy
 
 - **Sync server is opaque.** The client communicates only with moneybin-sync's API surface. External aggregators are implementation details hidden behind the server.
