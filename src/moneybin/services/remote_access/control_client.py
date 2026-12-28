@@ -269,9 +269,22 @@ class RemoteOperatorClient:
         """Deny the lease and drain admitted publication."""
         return await self.request(LockRequest())
 
-    async def unlock(self, duration_seconds: float) -> dict[str, JsonValue]:
+    async def unlock(
+        self, duration_seconds: float, *, expected_generation: str | None = None
+    ) -> dict[str, JsonValue]:
         """Ask the worker to verify a key and issue a finite lease."""
-        return await self.request(UnlockRequest(duration_seconds=duration_seconds))
+        result = await self.request(
+            UnlockRequest(
+                duration_seconds=duration_seconds,
+                expected_generation=expected_generation,
+            )
+        )
+        if (
+            expected_generation is not None
+            and result.get("generation") != expected_generation
+        ):
+            raise LocalControlError("Local unlock acknowledgement is unavailable.")
+        return result
 
     async def revoke(self, grant_id: str | None = None) -> dict[str, JsonValue]:
         """Withdraw one grant or all grants."""

@@ -229,16 +229,17 @@ def test_open_after_v089_rebuilds_views_built_on_the_old_column(
 
     staged = "SELECT account_id, source_account_key FROM prep.stg_plaid__balances"
     core_balances = "SELECT account_id FROM core.fct_balances"
+    # A previous CLI invocation can repair the views before we see them broken.
+    # Registration clears the checked paths, so isolate both pieces of state.
+    monkeypatch.setattr(db_module, "_model_rebuild_hook", None)
+    monkeypatch.setattr(db_module, "_model_check_done", set[Path]())
     with db_module.get_database(read_only=True) as db:
         for query in (staged, core_balances):
             with pytest.raises(duckdb.BinderException):
                 db.execute(query)
 
     db_module.register_model_rebuild_hook(rebuild_outdated_models)
-    try:
-        with db_module.get_database(read_only=True) as db:
-            rows = db.execute(staged).fetchall()
-            db.execute(core_balances)
-    finally:
-        db_module.register_model_rebuild_hook(None)
+    with db_module.get_database(read_only=True) as db:
+        rows = db.execute(staged).fetchall()
+        db.execute(core_balances)
     assert rows == [("acct00000001", "tok_9fK2")]

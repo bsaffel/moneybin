@@ -78,6 +78,30 @@ def wizard(
     )
 
 
+@pytest.mark.parametrize("invalid", ["attempt", "expired", "unknown", "failed"])
+async def test_invalid_handoff_cannot_create_a_review(
+    tmp_path: Path,
+    wizard: tuple[review.ConnectionReview, AsyncMock, Mock],
+    invalid: str,
+) -> None:
+    _, operator, ledger = wizard
+    _, deployment, _, _ = saved_profile(tmp_path / "other", tmp_path / "other-state")
+    operator.take_review_connection.side_effect = review.LocalControlError("private")
+    with pytest.raises(review.ReviewUnavailableError) as failure:
+        await review.ConnectionReview.from_pairing(
+            deployment=deployment,
+            attempt="bad" if invalid == "attempt" else "a" * 43,
+            generation="a" * 32,
+            expected_host="unknown" if invalid == "unknown" else "claude-ai",
+            expires_at=datetime.now(UTC)
+            + timedelta(seconds=-1 if invalid == "expired" else 30),
+        )
+    assert "private" not in str(failure.value)
+    assert operator.take_review_connection.await_count == int(invalid == "failed")
+    operator.approve.assert_not_awaited()
+    ledger.grant_host_consent.assert_not_called()
+
+
 async def test_one_browser_decision_no_automatic_unlock(
     wizard: tuple[review.ConnectionReview, AsyncMock, Mock],
 ) -> None:
@@ -206,6 +230,39 @@ async def test_partial_write_is_not_replayed(
         )
     operator.approve.assert_awaited_once()
     assert ledger.grant_host_consent.call_count == int(failure == "ledger")
+    operator.unlock.assert_not_awaited()
+    snapshot = await session.inspect_decision()
+    assert snapshot.connection_approved is (failure == "ledger")
+    assert not snapshot.standing_consent
+    operator.approve.assert_awaited_once()
+    assert ledger.grant_host_consent.call_count == int(failure == "ledger")
+    operator.unlock.assert_not_awaited()
+
+
+async def test_inspection_after_lost_ack_reads_both_stores_without_replay(
+    wizard: tuple[review.ConnectionReview, AsyncMock, Mock],
+) -> None:
+    session, operator, ledger = wizard
+    terms = await session.review()
+    with pytest.raises(review.ReviewUnavailableError):
+        await session.inspect_decision()
+
+    def save_then_fail(**kwargs: Any) -> None:
+        ledger.active_host_grant.return_value = Mock(grant_id="saved")
+        raise TimeoutError
+
+    ledger.grant_host_consent.side_effect = save_then_fail
+    with pytest.raises(review.DecisionUnconfirmedError):
+        await session.decide(
+            attempt="trusted-attempt", revision=terms.revision, choice="allow"
+        )
+    snapshot = await session.inspect_decision()
+    assert snapshot.connection_approved and snapshot.standing_consent
+    operator.status.return_value["generation"] = "b" * 32
+    with pytest.raises(review.ReviewUnavailableError):
+        await session.inspect_decision()
+    operator.approve.assert_awaited_once()
+    ledger.grant_host_consent.assert_called_once()
     operator.unlock.assert_not_awaited()
 
 

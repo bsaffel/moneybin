@@ -135,6 +135,7 @@ class UnlockRequest(_Request):
     """Request a finite lease after the handler verifies local key access."""
 
     command: Literal["unlock"] = "unlock"
+    expected_generation: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     duration_seconds: float = Field(
         gt=0, le=MAX_REMOTE_UNLOCK_LEASE_SECONDS, allow_inf_nan=False
     )

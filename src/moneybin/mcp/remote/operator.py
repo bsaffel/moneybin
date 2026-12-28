@@ -214,6 +214,11 @@ class LocalOperator:
                     "deployment_digest": self._deployment.identity_digest,
                 }
             if isinstance(request, UnlockRequest):
+                if (
+                    request.expected_generation is not None
+                    and request.expected_generation != self._generation
+                ):
+                    raise LocalControlError("Local session changed.")
                 if not self._session_healthy():
                     raise LocalControlError("Local session is unavailable.")
                 intent = self._authority.begin_unlock()
@@ -232,7 +237,10 @@ class LocalOperator:
                     raise LocalControlError(
                         "Local unlock could not be verified."
                     ) from None
-                return self._status()
+                status = self._status()
+                if request.expected_generation is not None:
+                    status["generation"] = self._generation
+                return status
             else:
                 if (
                     request.require_unapproved

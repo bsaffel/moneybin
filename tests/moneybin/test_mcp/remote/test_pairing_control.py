@@ -24,6 +24,63 @@ _ORIGIN = "http://127.0.0.1:12345"
 _REQUEST = TypeAdapter[ControlRequest](ControlRequest)
 
 
+async def test_wizard_unlock_is_bound_to_the_reviewed_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deployment = make_deployment(tmp_path)
+    authority = Mock(spec=RemoteAuthority, deployment=deployment)
+    authority.status.return_value = (False, None, True)
+    verify = Mock()
+    owner = LocalOperator(
+        deployment,
+        authority,
+        database_path=tmp_path / "unused.duckdb",
+        session_healthy=lambda: True,
+        verified_connection=AsyncMock(),
+        generation=_GENERATION,
+        verify_key=verify,
+    )
+    monkeypatch.setattr("moneybin.mcp.remote.operator.SecretStore", Mock())
+
+    async def exchange(state_dir: Path, payload: bytes) -> ControlReply:
+        request = _REQUEST.validate_json(payload, strict=True)
+        return ControlReply(ok=True, result=await owner.handle(request))
+
+    monkeypatch.setattr(
+        "moneybin.services.remote_access.control_client._exchange", exchange
+    )
+    client = RemoteOperatorClient(deployment)
+    with pytest.raises(LocalControlError):
+        await client.unlock(60, expected_generation="b" * 32)
+    verify.assert_not_called()
+    authority.begin_unlock.assert_not_called()
+    authority.unlock.assert_not_called()
+    result = await client.unlock(60, expected_generation=_GENERATION)
+    assert result["generation"] == _GENERATION
+    verify.assert_called_once()
+    authority.unlock.assert_called_once()
+    assert authority.unlock.call_args.args[0].total_seconds() == 60
+
+
+@pytest.mark.parametrize("received", [None, "b" * 32])
+async def test_unlock_rejects_unbound_ack_without_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, received: str | None
+) -> None:
+    deployment = make_deployment(tmp_path)
+    response: dict[str, JsonValue] = {"deployment_digest": deployment.identity_digest}
+    if received:
+        response["generation"] = received
+    exchange = AsyncMock(return_value=ControlReply(ok=True, result=response))
+    monkeypatch.setattr(
+        "moneybin.services.remote_access.control_client._exchange", exchange
+    )
+    with pytest.raises(LocalControlError):
+        await RemoteOperatorClient(deployment).unlock(
+            60, expected_generation=_GENERATION
+        )
+    exchange.assert_awaited_once()
+
+
 def operator(
     tmp_path: Path, begin: Mock | None, cancel: Mock | None, *, healthy: bool = True
 ) -> LocalOperator:
