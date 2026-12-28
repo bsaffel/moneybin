@@ -156,9 +156,7 @@ class PreparedIdentitySetup:
         self, *, bootstrap: ProfileBootstrap, ownership: ProfileOwnership
     ) -> None:
         """Open the durable journal before retaining its exact ownership generation."""
-        journal = SetupJournal.open(
-            bootstrap=pocket_bootstrap(bootstrap), ownership=ownership
-        )
+        journal = SetupJournal.open(bootstrap=bootstrap, ownership=ownership)
         object.__setattr__(self, "_enrollment_write", threading.Semaphore(0))
         object.__setattr__(self, "journal", journal)
         object.__setattr__(self, "_ownership", ownership)
