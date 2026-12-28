@@ -366,6 +366,7 @@ Post-launch candidates (AI-assisted parsing of non-PDF file types, ML-powered ca
 
 **In flight**
 
+- **Local sync approval** — A single-owner broker can pair a device with a profile and approve key setup without a browser. [Local pairing instructions](guides/cli-reference.md#sync)
 - **SimpleFIN cash/credit sync** — The client and moneybin-sync broker implementations have merged. Synthetic tests cover ingestion, corrections, replay, and partial coverage. -> [Setup and recovery](guides/data-import.md#simplefin-sync)
     - Early Access still requires deployment verification and live acceptance by a non-author.
 - **Import confirmation & confidence** — One trust step across every import channel (tabular, Sheets, PDF). Nothing lands unconfirmed on first contact, and a confirmed layout replays silently.

@@ -114,10 +114,12 @@ sequenceDiagram
 ### Phase 1: Authenticate
 
 - Login needs a server address first. It comes from configuration (see [Server address](#server-address)) or is supplied at login and saved to the active profile.
-- Client calls `POST /auth/device/code`, displays verification URL and user code.
+- Client calls `POST /auth/device/code`. Cloud login displays the verification URL and user code.
+- For local pairing, the broker advertises `/auth/device/pending`. The client sends the secret device code and profile ID to the configured broker in the first token poll. Only HTTP 202 with `{"status":"pending"}` permits showing the temporary user code. This step cannot accept tokens.
+- Run `moneybin-sync approve-device` on the broker, enter that user code and verify the profile. Approval survives restarts until revocation. The CLI continues polling. In MCP, call `sync_status` with the returned `auth_session_id` after approval. Neither path requires a browser.
 - Client polls `POST /auth/device/token` until authorized, respecting `slow_down` backoff per RFC 8628 §3.5.
 - JWT and refresh token are stored in the OS keychain through `SecretStore`. Login and refresh require writable keychain storage.
-- Automatic refresh via Auth0 refresh token when JWT expires.
+- The broker exchanges a refresh token when the JWT expires.
 - One-time setup; subsequent commands use the stored token silently.
 
 ### Phase 2: Link
@@ -184,7 +186,9 @@ explicit, including how a client prevents an unintended plaintext downgrade.
 - Headless sync requires a working OS keychain (for example Linux Secret Service); an unavailable or locked backend produces an actionable error. Database environment-key injection does not provide storage for rotating sync tokens.
 - `Authorization: Bearer {token}` header on all authenticated requests.
 - Automatic refresh via refresh token when JWT expires (transparent to callers).
-- Logout and failed-refresh cleanup remove only the selected sync identity's credentials. A named profile never deletes unscoped legacy credentials or another profile's token file.
+- A timeout or temporary broker failure retains both tokens for retry. A 401 from refresh or the retried request clears only the rejected pair. A concurrent login takes precedence over a delayed response.
+- One refresh exchange runs at a time per profile in a MoneyBin home. Both key and ordinary requests recheck the stored pair before refreshing. Login and logout can proceed during the exchange.
+- Logout removes only the selected sync identity's credentials. A named profile never deletes unscoped legacy credentials or another profile's token file.
 - Same storage pattern as the DB encryption key (`privacy-data-protection.md`).
 
 **Configuration:**
@@ -946,7 +950,7 @@ Sync errors fall into three categories with distinct recovery paths.
 
 | Error | Cause | Client behavior |
 |---|---|---|
-| `401 Unauthorized` | JWT expired or invalid | Attempt automatic refresh via refresh token. If refresh fails, prompt user to run `moneybin sync login`. |
+| `401 Unauthorized` | JWT expired or invalid | Refresh once. If the broker rejects the current pair, run `moneybin sync login`. Retry temporary failures with the stored credentials. |
 | `403 Forbidden` | User denied authorization during device flow | Log error, exit cleanly with guidance. |
 | Token not found | No stored credential | Direct user to `moneybin sync login`. |
 | `sync_server_not_configured` | No server address from any source | Direct user to `moneybin sync login --server <url>`; over MCP, to `sync_link(mode="login", server_url=...)` with an address the user supplies. |

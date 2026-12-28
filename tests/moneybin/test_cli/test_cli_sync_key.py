@@ -3,14 +3,75 @@
 from __future__ import annotations
 
 import getpass
+import hashlib
 import warnings
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from typer.testing import CliRunner
 
 from moneybin.cli.commands.sync import app as sync_app
+
+
+@pytest.mark.unit
+def test_local_setup_and_recovery_need_no_browser(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from pydantic import SecretStr
+
+    from moneybin.cli.commands import sync
+    from moneybin.services.sync_key_service import SyncKeyService
+    from tests.moneybin.test_services.test_sync_key_service import MemoryStore, context
+
+    service, store, broker = context(tmp_path)
+    broker.local_admin = True
+    broker.action_state = "pending"
+    policy = replace(sync.get_terminal_policy(), interactive=True)
+    monkeypatch.setattr(sync, "get_terminal_policy", lambda: policy)
+    monkeypatch.setattr(
+        sync.webbrowser, "open", Mock(side_effect=AssertionError("browser"))
+    )
+    monkeypatch.setattr(sync.typer, "confirm", Mock(return_value=True))
+    saved: list[SecretStr] = []
+    interaction = replace(
+        sync._key_interaction(sync.OutputFormat.TEXT),  # type: ignore[reportPrivateUsage]
+        show_secret=saved.append,
+        read_secret=lambda: saved[-1],
+        restart_unfinished=lambda: False,
+    )
+    assert not service.setup(interaction).ready
+    shown = capsys.readouterr().err
+    assert (
+        f"moneybin-sync approve-key-action {broker.action_id} {broker.action_digest}"
+        in shown
+    )
+    assert broker.registration is not None
+    fingerprint = hashlib.sha256(broker.registration["recipient"].encode()).hexdigest()
+    assert fingerprint in shown and broker.registration["recipient"] not in shown
+    first = broker.action_id
+    broker.action_state = "expired"
+    assert not service.setup(interaction, restart=True).ready
+    shown = capsys.readouterr().err
+    assert first not in shown and broker.action_id != first
+    assert fingerprint in shown
+    assert (
+        f"moneybin-sync approve-key-action {broker.action_id} {broker.action_digest}"
+        in shown
+    )
+    assert not broker.activation_bodies
+    broker.action_state = "confirmed"
+    resumed = SyncKeyService(
+        service._client, secrets=store, lock_path=tmp_path / "keys.lock"
+    )
+    assert resumed.setup(interaction).ready
+    assert "approve-key-action" not in capsys.readouterr().err
+    recovered = SyncKeyService(
+        service._client, secrets=MemoryStore(), lock_path=tmp_path / "other.lock"
+    )
+    assert recovered.recover(interaction).ready
+    assert len(saved) == len(broker.stage_bodies) == len(broker.activation_bodies) == 1
 
 
 class TestSyncKeySubgroup:

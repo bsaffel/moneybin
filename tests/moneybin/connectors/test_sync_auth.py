@@ -9,12 +9,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import httpx
 import keyring.errors
 import pytest
 from pydantic import SecretStr
 
 from moneybin import error_codes
 from moneybin.connectors.sync_auth import SyncAuthService
+from moneybin.connectors.sync_client import SyncClient
 from moneybin.connectors.sync_models import (
     DeviceAuthorizationChallenge,
     LoginPollResult,
@@ -135,6 +137,53 @@ def test_begin_persists_one_atomic_collection_and_returns_only_safe_fields(
     collection = json.loads(next(iter(patched_keyring.values.values())))
     assert list(collection) == [result.auth_session_id]
     assert collection[result.auth_session_id]["device_code"] == "secret-device-code"
+
+
+def test_local_pairing_binds_before_returning_code_and_resumes(
+    patched_keyring: _PatchedKeyring, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    polls: list[dict[str, str]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        polls.append(json.loads(request.content))
+        if len(polls) == 1:
+            return httpx.Response(202, json={"status": "pending"})
+        return httpx.Response(
+            200,
+            json={
+                "access_token": "paired",
+                "refresh_token": "remember",
+                "expires_in": 300,
+            },
+        )
+
+    def service() -> SyncAuthService:
+        client = SyncClient("https://broker.example", profile_id="testconsumer")
+        client._client = httpx.Client(  # type: ignore[reportPrivateUsage]
+            base_url=client.server_url, transport=httpx.MockTransport(handle)
+        )
+        return SyncAuthService(
+            client=client,
+            secrets=SecretStore(profile="alice"),
+            lock_path=tmp_path / "auth.lock",
+        )
+
+    result = service().begin(
+        challenge=_challenge().model_copy(
+            update={
+                "verification_uri_complete": "http://localhost:9000/auth/device/pending",
+                "user_code": "a" * 32,
+            }
+        )
+    )
+    assert polls == [
+        {"device_code": "secret-device-code", "profile_id": "testconsumer"}
+    ]
+    assert result.verification_url is None and result.user_code == "a" * 32
+    assert service().status(result.auth_session_id).status == "authenticated"
+    assert service().status(result.auth_session_id).replayed
+    assert len(polls) == 2 and polls[0] == polls[1]
 
 
 def test_begin_expires_abandoned_sessions_and_scrubs_terminal_device_codes(
