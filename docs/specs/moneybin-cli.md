@@ -155,6 +155,9 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   |                                 content after the content-free run issued ID
 |   |   Exit 1 when the predicted outcome is needs_help or unsupported, and for
 |   |   OFX/QFX/QBO, which have no preview step.
+|   +-- diagnose <file>            -- Say why a file would fail to import; writes nothing
+|   |     [--output text|json]       JSON carries `diagnosis` and `choices` as `import files` does
+|   |   Exit 1 when the predicted outcome is needs_help or unsupported.
 |   +-- revert                     -- Undo a recent import batch by import_id
 |   +-- status                     -- End-to-end import health and diagnostics
 |   +-- formats                    -- Manage saved import format definitions (tabular + PDF)

@@ -15,6 +15,7 @@ Usage: `moneybin import [OPTIONS] COMMAND [ARGS]...`
 | [`moneybin import confirm`](#moneybin-import-confirm) | Accept or override the proposed mapping for a file awaiting confirmation. |
 | [`moneybin import history`](#moneybin-import-history) | List recent imports with batch details. |
 | [`moneybin import revert`](#moneybin-import-revert) | Revert an import — deletes all rows from that batch. |
+| [`moneybin import diagnose`](#moneybin-import-diagnose) | Say why a file would fail to import. |
 | [`moneybin import preview`](#moneybin-import-preview) | Preview file structure without importing. |
 | [`moneybin import status`](#moneybin-import-status) | Show a summary of all imported data: row counts, date ranges, and sources. |
 | [`moneybin import formats`](#moneybin-import-formats) | Manage tabular import format definitions |
@@ -198,6 +199,36 @@ Usage: `moneybin import revert [OPTIONS] {import_id}`
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `--yes, -y` | flag |  | Skip confirmation |
+
+## moneybin import diagnose
+
+Say why a file would fail to import. Writes nothing.
+
+Reads the file as 'import files' would and states the reason and the choices.
+A file that would import says so. Exits 1 when the outcome is needs_help or
+unsupported. A terminal also shows the lines that could not be read; JSON and
+a detected AI app never get them. No network request is made.
+
+Examples:
+
+```console
+moneybin import diagnose ~/Downloads/statement.pdf
+moneybin import diagnose activity.csv -o json
+```
+
+Usage: `moneybin import diagnose [OPTIONS] {file_path}`
+
+**Arguments**
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `file_path` | text | yes | File to diagnose |
+
+**Options**
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 
 ## moneybin import preview
 

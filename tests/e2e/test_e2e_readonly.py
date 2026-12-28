@@ -84,6 +84,11 @@ class TestNoDBCommands:
         result = run_cli("import", "preview", str(fixture))
         result.assert_success()
 
+    def test_import_diagnose(self) -> None:
+        fixture = FIXTURES_DIR / "tabular" / "standard.csv"
+        result = run_cli("import", "diagnose", str(fixture))
+        result.assert_success()
+
     def test_logs_path(self, e2e_env: dict[str, str]) -> None:
         result = run_cli("logs", "--print-path", env=e2e_env)
         result.assert_success()
