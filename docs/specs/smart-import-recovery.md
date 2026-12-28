@@ -198,7 +198,8 @@ unexplained lines separately, and why the sign confirmation stays.
 13. **The diagnosis has two views.** The terminal may show the person the
     unreadable line from their own file. MCP results, logs, sidecars and reports
     carry only the content-free fields in requirement 12, because an MCP result
-    reaches an AI host.
+    reaches an AI host. A report adds the fields of requirement 17, which are
+    also content-free.
 
 ### Choices
 
@@ -226,12 +227,39 @@ unexplained lines separately, and why the sign confirmation stays.
     - MoneyBin version, operating system and file type;
     - reason code, stage and, if chosen, the suspected cause;
     - page count, row counts, and the page and line number of unplaced rows;
-    - the cell types of unplaced rows, such as `date, text, text, amount`;
+    - the masked shape of the first five unplaced rows (below);
     - column headings, only where they match MoneyBin's built-in vocabulary,
       otherwise `other`; and
     - which card disclosures and balance labels were recognized.
+
+    A **masked shape** shows how a line is laid out, not what it says. Cell types
+    alone cannot show that a bank prints `CR` after a credit, or that a wide gap
+    split a description, so they are not enough to fix the layout from.
+
+    ```text
+    Printed:  03/14  JOES COFFEE   SHOP     1,204.50 CR
+    Report:   MM/DD | WORD WORD | WORD | AMOUNT CR
+    ```
+
+    Each part of the line becomes one of these, in the order printed:
+
+    | Printed | In the report |
+    |---|---|
+    | A date | Its pattern, from the date formats MoneyBin knows, such as `MM/DD` |
+    | An amount | `AMOUNT`, whatever its size |
+    | A sign mark on or beside an amount | The mark, from a fixed list, such as `-`, `( )` or `CR` |
+    | Any other text containing a digit | `NUMBER` |
+    | Any other word | `WORD` |
+    | A gap wide enough to separate columns, or a CSV or Excel cell boundary | `\|` |
+
+    A word MoneyBin recognizes elsewhere, such as a balance label, is still
+    `WORD`, because a merchant can be named "New Balance". A failure with no
+    unplaced rows has no shape to show.
 18. **What a report never contains:** amounts, dates, descriptions, names, file
-    names or paths, account digits, file or layout hashes, or text from the file.
+    names or paths, account digits, file or layout hashes, or text from the file
+    other than the sign marks in requirement 17. The person may replace a `WORD`
+    with what was printed before submitting, after a warning that the issue is
+    public. MoneyBin and an agent never do.
 19. **An agent may suggest the cause.** After consent, the agent can select a
     `suspected_cause` from a closed list, such as `split_description`,
     `multi_line_row`, `unfamiliar_balance_label` or `non_us_numbers`. Its
@@ -260,6 +288,35 @@ unexplained lines separately, and why the sign confirmation stays.
     the other supported formats.** Their existing confirmation steps map to
     `needs_decision`. AI help stays PDF-only until failures in other formats show
     it is needed.
+
+### Files that load but look wrong
+
+25. **A loaded file can be reported too.** `import diagnose <path> --report`
+    also works on a file that would load, or that is `already_imported`. It reads
+    the file again and loads nothing. The report adds two things:
+    - what looks wrong, from a closed list: `missing_row`, `extra_row`,
+      `wrong_value`, `wrong_sign` or `balance`; and
+    - the masked shape of up to five lines it concerns, and whether MoneyBin read
+      each one as a transaction.
+
+    **The assistant prepares it.** The person says what is wrong in their own
+    words, such as "that payment shows as an expense". The agent picks the value
+    from the list and points to the lines, by transaction id, or by date and
+    amount for a missing row. MoneyBin finds those lines in the file itself. It
+    uses the date and amount only to search, and never puts them in the report.
+    The agent gets masked shapes, not the printed lines. An agent that notices a
+    problem first may suggest a report.
+
+    **The person decides.** They approve the exact text and submit it, as in
+    requirement 21. Without an assistant, the terminal takes the same two answers
+    as options and lists the file's own lines with their numbers. Requirements 17
+    to 21 apply unchanged.
+26. **A skipped balance says so.** When a PDF statement loads but its opening or
+    closing balance is not recorded, the result names which one and why:
+    `unreadable_sign` or `no_period_date`. It then offers the report, which
+    includes the masked shape of that balance's line when it was found. The
+    outcome stays `imported` and the exit status does not change. Today only a
+    metric records the skip.
 
 ## Flow
 
@@ -348,7 +405,7 @@ a later attempt on the same file a duplicate. These write no row:
 
 A PDF statement MoneyBin offers to an AI app logs its `needs_help` row before it
 asks, one per attempt. The saved diagnosis lets someone build a report later
-without re-reading the file. `rows_imported` counts transactions for `imported`
+without re-reading the file, but without masked shapes, which are not saved. `rows_imported` counts transactions for `imported`
 and table rows for `kept_as_tables`; the result's `row_kind` (`transactions` or
 `table_rows`) says which.
 
@@ -381,6 +438,9 @@ One new command:
 ```bash
 moneybin import diagnose <path>            # reason and row details; writes nothing
 moneybin import diagnose <path> --report   # report text and a pre-filled issue link
+
+# Without an assistant: what looks wrong, and where (page:line, or a data row)
+moneybin import diagnose <path> --report --looks-wrong wrong_sign --line 3:12
 ```
 
 `needs_help` and `unsupported` exit non-zero. A batch continues past them and
@@ -412,7 +472,10 @@ person and not to pick. The request for consent to AI help states each file's
 reason, and the diagnosis stays on the result after consent.
 
 `import_preview` returns the report text for a file that needs help, and accepts
-`suspected_cause` for it. Multi-file responses group files by question and state
+`suspected_cause` for it. For a file that loads or is already imported, it
+returns the report when given `looks_wrong`, with optional transaction ids, or a
+date and amount for a missing row. The agent fills these in from what the person
+said. Multi-file responses group files by question and state
 how many files are waiting on it.
 
 `import_confirm` and single-path `import_files` return `retried_files` and
@@ -438,7 +501,9 @@ limit. The rest are returned as `waiting`.
 
 ## Delivery
 
-Each step ships on its own, in this order:
+Each step ships on its own. Steps 1, 2, 3 and 5 are for Public Beta, because
+beta testers bring the files MoneyBin has not seen. Steps 4 and 6 follow in Early
+Access.
 
 1. **No junk.** Requirements 1 to 3. Statements stop being seeded everywhere.
    Delivered on `import files`, `preview`, `confirm` and `inbox`.
@@ -447,7 +512,7 @@ Each step ships on its own, in this order:
    layout, and on MCP `import_files`, `import_preview` and `import_confirm`.
 3. **One question per layout.** Requirements 8 to 11.
 4. **More local strategies.** Requirements 4 to 6.
-5. **Problem reports.** Requirements 17 to 21.
+5. **Problem reports.** Requirements 17 to 21, 25 and 26.
 6. **Statements without balances.** Requirements 22 and 23.
 
 Requirement 24 applies to each step as it lands.
@@ -467,7 +532,12 @@ Requirement 24 applies to each step as it lands.
   one that could belong to a second account.
 - **Report canaries.** Plant a distinctive name, amount, date, file name and
   account number in each file type, then assert that none appears in a report,
-  MCP result, log or sidecar.
+  MCP result, log or sidecar. Include a merchant named "New Balance", and two
+  amounts of different sizes that must mask to the same shape.
+- **Loaded but wrong.** A report on an imported file loads nothing and changes no
+  row. Naming a transaction id, or a missing row's date and amount, finds the
+  right line, and neither value appears in the report. A statement whose balance sign cannot be read imports, names the skipped
+  balance and offers the report on every surface.
 - **Agent limits.** An agent cannot accept an unchecked statement, start AI help
   from a drain, or add free text to a report.
 
