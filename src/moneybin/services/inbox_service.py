@@ -907,7 +907,9 @@ class InboxService:
                 confirmed_card=confirmed_card,
             )
         except ImportConfirmationRequiredError as e:
-            self._handle_pending(src, src.name, e, year_month, filed)
+            self._handle_pending(
+                src, src.name, e, year_month, filed, save_format=save_format
+            )
         except Exception as e:  # surfaced as a structured failure entry
             if _stops_the_run(e, src):
                 raise  # not this file's fault: leave it waiting
@@ -1375,6 +1377,7 @@ class InboxService:
         result: InboxSyncResult,
         *,
         account_hint: str | None = None,
+        save_format: bool = True,
     ) -> None:
         """Move surfaced file to pending/ and write a proposal sidecar.
 
@@ -1442,7 +1445,11 @@ class InboxService:
         stop = InboxStop(
             moved,
             replace(outcome_obj, account_proposals=pending_proposals),
-            self._confirm_request(outcome_obj, account_hint),
+            # A layout the person declined stays declined in the printed commands.
+            replace(
+                self._confirm_request(outcome_obj, account_hint),
+                save_format=save_format,
+            ),
         )
 
         # Computed once, used for BOTH the persisted sidecar and the transient

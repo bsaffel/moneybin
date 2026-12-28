@@ -295,7 +295,10 @@ def test_an_institution_moneybin_cannot_name_still_asks_about_each_statement(
 
 
 def _sync_statements(
-    db: Database, tmp_path: Path, statements: dict[str, tuple[str, str]]
+    db: Database,
+    tmp_path: Path,
+    statements: dict[str, tuple[str, str]],
+    extra_lines: dict[str, str] | None = None,
 ) -> tuple[InboxService, InboxSyncResult]:
     """Sync one card statement per ``name: (last four, month)``, no sign question."""
     svc = InboxService(db=db, settings=make_inbox_settings(tmp_path))
@@ -306,6 +309,7 @@ def _sync_statements(
             name=name,
             account_number=account_number,
             month=month,
+            extra_line=(extra_lines or {}).get(name),
             card_disclosures=False,
         )
     return svc, svc.sync(year_month="2026-05", refresh=False)
@@ -891,6 +895,32 @@ def test_a_layout_the_person_declined_is_not_saved_by_a_retry(
 
     assert [f.status for f in finished.files] == ["imported"]
     assert _count(db, PDF_FORMATS) == 0
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("named_institution")
+@pytest.mark.parametrize("save_format", [True, False])
+def test_a_retry_that_asks_again_keeps_the_choice_not_to_save(
+    db: Database, tmp_path: Path, refresh_runs: MagicMock, save_format: bool
+) -> None:
+    """Its printed commands must not save a layout the person declined."""
+    svc, synced = _sync_statements(
+        db,
+        tmp_path,
+        {"jan": ("1234", "01"), "mar": ("1234", "03"), "may": ("1234", "05")},
+        extra_lines={"may": "Account Name: Vacation Fund"},
+    )
+    (account,) = _account_ids(db)
+    (entry,) = [e for e in synced.pending if e["filename"] == "mar.pdf"]
+    path, result = _answer_account(db, svc, entry, account, save_format=save_format)
+
+    finished = svc.finish_confirmed_import(path, result, save_format=save_format)
+
+    assert [f.status for f in finished.files] == ["confirmation_required"]
+    actions = cast("list[str]", _sidecar(svc, "may")["actions"])
+    commands = [a for a in actions if "import confirm" in a]
+    assert commands
+    assert all(("--no-save-format" in a) is not save_format for a in commands)
 
 
 @pytest.mark.integration
