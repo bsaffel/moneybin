@@ -3376,11 +3376,16 @@ def import_diagnose(
     import os
 
     from moneybin.cli.output import render_or_json
+    from moneybin.cli.utils import resolve_profile
+    from moneybin.config import register_profile_resolver
     from moneybin.privacy.disclosure import host_from_environment
     from moneybin.protocol.envelope import build_envelope
     from moneybin.services.import_service import check_file, outcome_phrase
 
     with handle_cli_errors(cli_actor="import_diagnose"):
+        # The lazy resolver runs first-run setup, which creates a profile.
+        register_profile_resolver(None)
+        resolve_profile(read_only=True)
         checked = check_file(Path(file_path))
     row = checked.file
     failed = row.outcome in ("needs_help", "unsupported")

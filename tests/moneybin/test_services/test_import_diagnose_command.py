@@ -16,6 +16,7 @@ from pytest_mock import MockerFixture
 from typer.testing import CliRunner, Result
 
 from moneybin.cli.commands.import_cmd import app
+from moneybin.cli.main import app as root_app
 from moneybin.database import (
     DatabaseKeyError,
     DatabaseNotInitializedError,
@@ -43,6 +44,12 @@ from tests.moneybin.test_services.test_inbox_outcomes import (
 )
 
 pytestmark = pytest.mark.integration
+
+
+@pytest.fixture(autouse=True)
+def resolved_profile(mocker: MockerFixture) -> Any:
+    """Stand in for profile resolution, which the sub-app tests do not set up."""
+    return mocker.patch("moneybin.cli.utils.resolve_profile")
 
 
 @pytest.fixture
@@ -370,3 +377,28 @@ def test_diagnose_refuses_an_outdated_profile_instead_of_upgrading_it(
     assert "db migrate apply" in result.stdout
     rebuild.assert_not_called()
     upgrade.assert_not_called()
+
+
+def test_diagnose_without_a_profile_starts_no_setup(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+    mocker: MockerFixture,
+    resolved_profile: Any,
+) -> None:
+    mocker.stop(resolved_profile)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("MONEYBIN_HOME", str(home))
+    monkeypatch.delenv("MONEYBIN_PROFILE", raising=False)
+    mocker.patch("moneybin.config._current_profile", None)
+    mocker.patch("moneybin.config._current_settings", None)
+    setup = mocker.patch("moneybin.cli.utils.ensure_default_profile")
+
+    result = CliRunner().invoke(
+        root_app, ["import", "diagnose", str(_GOOD_CSV(tmp_path)), "-o", "json"]
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "No profile selected" in result.stdout
+    setup.assert_not_called()
+    assert not (home / "profiles").exists()
