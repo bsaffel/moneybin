@@ -144,7 +144,7 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
         )
     # Leaving the file alone is not worth asking about.
     if any(len(choices) > 1 for _, choices in sync_result.explanations.values()):
-        actions.insert(0, choose_action("failed[]"))
+        actions.insert(0, choose_action("data.failed[]"))
     failed = [
         {
             **entry,

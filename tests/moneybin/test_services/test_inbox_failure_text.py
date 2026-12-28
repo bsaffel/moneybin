@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -14,10 +15,14 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
+from moneybin import error_codes
 from moneybin.cli.main import app
+from moneybin.config import get_settings
 from moneybin.database import Database
+from moneybin.errors import UserError
 from moneybin.extractors.ofx.extractor import OFXExtractor
 from moneybin.mcp.tools.import_inbox import import_inbox_sync
+from moneybin.repositories.import_log_repo import ImportLogRepo
 from moneybin.services.import_service import ImportResult, ImportService
 from moneybin.services.inbox_service import InboxService, InboxSyncResult
 from tests.moneybin.pdf_disclosure_helpers import make_inbox_settings
@@ -119,7 +124,7 @@ async def test_an_unread_statement_lists_its_choices_in_order_and_starts_none(
     envelope = await import_inbox_sync()
     [over_mcp] = json.loads(envelope.to_json())["data"]["failed"]
     assert over_mcp["choices"][1]["call"] == f"import_preview(file_path={moved!r})"
-    assert any("failed[].choices" in action for action in envelope.actions)
+    assert any("data.failed[].choices" in action for action in envelope.actions)
 
 
 def test_a_failed_move_does_not_repeat_the_error(
@@ -162,3 +167,94 @@ def test_a_crashed_refresh_after_a_confirm_reports_only_its_class(
     svc.finish_confirmed_import(tmp_path / "x.pdf", imported, save_format=False)
 
     assert imported.transforms_error == "ValueError"
+
+
+def _limit_tabular(monkeypatch: pytest.MonkeyPatch, **limits: int) -> None:
+    settings = get_settings()
+    tabular = settings.providers.tabular.model_copy(update=limits)
+    providers = settings.providers.model_copy(update={"tabular": tabular})
+    lowered = settings.model_copy(update={"providers": providers})
+    monkeypatch.setattr("moneybin.config.get_settings", lambda: lowered)
+
+
+def _over_the_row_limit(
+    svc: InboxService, db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _limit_tabular(monkeypatch, row_refuse_threshold=1)
+    (svc.inbox_dir / "rows.csv").write_text(
+        "Date,Amount,Description\n2026-01-02,-1.00,one\n2026-01-03,-2.00,two\n"
+    )
+
+
+def _over_the_size_limit(
+    svc: InboxService, db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _limit_tabular(monkeypatch, text_size_limit_mb=0)
+    (svc.inbox_dir / "big.csv").write_text("Date,Amount,Description\n")
+
+
+def _names_no_institution(
+    svc: InboxService, db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text = re.sub(r"<FI>.*?</FI>\n?", "", _SAMPLE_OFX.read_text(), flags=re.DOTALL)
+    assert "<FI>" not in text
+    (svc.inbox_dir / "statement.qfx").write_text(text)
+
+
+def _interrupted_earlier(
+    svc: InboxService, db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = svc.inbox_dir / "statement.qfx"
+    shutil.copy(_SAMPLE_OFX, source)
+    ImportLogRepo(db).begin_import(
+        source_file=str(source.resolve()),
+        source_type="ofx",
+        source_origin="test_bank",
+        account_names=[],
+    )
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("arrange", "flag"),
+    [
+        (_over_the_row_limit, "--no-row-limit"),
+        (_over_the_size_limit, "--no-size-limit"),
+        (_names_no_institution, "--institution <name>"),
+        (_interrupted_earlier, "--force"),
+    ],
+)
+def test_a_refusal_names_its_recovery(
+    arrange: Callable[[InboxService, Database, pytest.MonkeyPatch], None],
+    flag: str,
+    db: Database,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    svc = InboxService(db=db, settings=make_inbox_settings(tmp_path))
+    svc.ensure_layout()
+    arrange(svc, db, monkeypatch)
+
+    result = svc.sync(year_month="2026-05", refresh=False)
+
+    [entry] = result.failed
+    sidecar = yaml.safe_load((svc.root / str(entry["sidecar"])).read_text())
+    assert f"moneybin import files <file> {flag}" in str(entry["suggestion"])
+    assert sidecar["suggestion"] == entry["suggestion"]
+
+
+def test_a_saved_date_format_refusal_names_its_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _import_file(*_: object, **__: object) -> ImportResult:
+        raise UserError(_CANARY, code=error_codes.IMPORT_INVALID_DATE_FORMAT)
+
+    monkeypatch.setattr(ImportService, "import_file", _import_file)
+    svc = InboxService(db=MagicMock(), settings=make_inbox_settings(tmp_path))
+    svc.ensure_layout()
+    (svc.inbox_dir / "x.csv").write_text("a\n1\n")
+
+    [entry] = svc.sync(year_month="2026-05", refresh=False).failed
+
+    assert "moneybin import files <file> --date-format" in str(entry["suggestion"])
+    assert _CANARY not in str(entry)

@@ -176,6 +176,14 @@ class TabularLimitError(ValueError):
     """The file is over a size or row limit: refused, not unreadable."""
 
 
+class TabularRowLimitError(TabularLimitError):
+    """Over the row limit, which ``--no-row-limit`` lifts."""
+
+
+class TabularSizeLimitError(TabularLimitError):
+    """Over the size limit, which ``--no-size-limit`` lifts."""
+
+
 def _check_size_limit(path: Path, file_type: str, file_size: int) -> None:
     from moneybin.config import get_settings
 
@@ -190,7 +198,7 @@ def _check_size_limit(path: Path, file_type: str, file_size: int) -> None:
 
     if file_size > limit:
         size_mb = file_size / (1024 * 1024)
-        raise TabularLimitError(
+        raise TabularSizeLimitError(
             f"File {path.name} is {size_mb:.1f} MB, exceeding the "
             f"{limit_mb} MB limit for {'binary' if is_binary else 'text'} "
             f"formats. Use --no-size-limit to override."

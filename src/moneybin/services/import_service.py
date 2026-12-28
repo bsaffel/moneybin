@@ -223,6 +223,11 @@ RowKind = Literal["transactions", "table_rows"]
 # ``already_imported`` for a repeat file, which writes no row.
 ResultOutcome = ImportOutcome | Literal["already_imported"]
 
+
+class EarlierImportError(ValueError):
+    """An earlier batch may or may not hold this file; only ``--force`` settles it."""
+
+
 # Outcomes that leave the file's rows where the user wants them.
 SUCCESS_OUTCOMES: frozenset[ResultOutcome] = frozenset({
     "imported",
@@ -3653,7 +3658,7 @@ class ImportService:
             return None
         existing_id, existing_status = existing
         if existing_status == "importing":
-            raise ValueError(
+            raise EarlierImportError(
                 f"A prior import of this file is in-progress or was "
                 f"interrupted (import_id {existing_id[:8]}..., "
                 f"status=importing). If the previous run crashed, pass "
@@ -3661,7 +3666,7 @@ class ImportService:
             )
         # An empty path matches no row, so this asks about the content alone.
         if self._import_log.find_existing_import("", file_sha256=digest) is None:
-            raise ValueError(
+            raise EarlierImportError(
                 f"An earlier import from this path (import_id "
                 f"{existing_id[:8]}...) recorded no fingerprint, so MoneyBin "
                 f"cannot tell whether this is the same file. Pass --force to "

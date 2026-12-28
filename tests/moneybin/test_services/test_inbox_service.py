@@ -1610,15 +1610,15 @@ class TestSyncMoveRace:
 
 
 class TestSidecarPIIBudget:
-    """Exception message in sidecar is capped to limit PII surface area."""
+    """The sidecar never repeats an exception's text."""
 
-    def test_long_error_message_truncated(
+    def test_exception_text_is_absent(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
 
         from moneybin.services import inbox_service as mod
 
-        long_msg = "X" * 5000
+        text = "CANARY-SIDECAR-TEXT"
 
         class FakeImportService:
             def __init__(self, db: object) -> None:
@@ -1627,7 +1627,7 @@ class TestSidecarPIIBudget:
             def import_file(
                 self, path: str, request: ImportRequest, **kwargs: object
             ) -> object:
-                raise RuntimeError(long_msg)
+                raise RuntimeError(text)
 
         monkeypatch.setattr(mod, "ImportService", FakeImportService)
 
@@ -1640,8 +1640,7 @@ class TestSidecarPIIBudget:
 
         sidecar_rel = result.failed[0]["sidecar"]
         sidecar = svc.root / str(sidecar_rel)
-        loaded = yaml.safe_load(sidecar.read_text())
-        assert len(loaded["message"]) <= 200
+        assert "CANARY" not in sidecar.read_text()
 
 
 class TestPendingSidecar:

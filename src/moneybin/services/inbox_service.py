@@ -34,7 +34,12 @@ from moneybin.config import MoneyBinSettings
 from moneybin.database import Database
 from moneybin.errors import UserError, permission_advice
 from moneybin.extractors.account_identity import account_handle
+from moneybin.extractors.institution_resolution import InstitutionResolutionError
 from moneybin.extractors.pdf.fingerprint import layout_key
+from moneybin.extractors.tabular.format_detector import (
+    TabularRowLimitError,
+    TabularSizeLimitError,
+)
 from moneybin.metrics.registry import (
     IMPORT_FILES_PER_ANSWER,
     INBOX_SYNC_DURATION_SECONDS,
@@ -53,6 +58,7 @@ from moneybin.services.import_service import (
     BoundAccount,
     ConfirmedCard,
     CreatedAccount,
+    EarlierImportError,
     ImportAttempt,
     ImportRefreshError,
     ImportResult,
@@ -117,6 +123,38 @@ _FAILURE_MESSAGES: dict[str, str] = {
 # Defensive cap on filename collision suffixes (-1, -2, ...). Practical
 # imports never reach this; the bound just makes the loop terminate.
 _MAX_FILENAME_COLLISIONS = 9999
+
+
+def _refusal_recovery(error: Exception) -> str | None:
+    """The way past a refusal whose message, never repeated here, named it.
+
+    Chosen by class or code alone; the message can quote the file.
+    """
+    again = "moneybin import files <file>"
+    if isinstance(error, TabularRowLimitError):
+        return f"The file is over the row limit. Run '{again} --no-row-limit'."
+    if isinstance(error, TabularSizeLimitError):
+        return f"The file is over the size limit. Run '{again} --no-size-limit'."
+    if isinstance(error, EarlierImportError):
+        return (
+            "An earlier import of this file may be incomplete. Run "
+            f"'{again} --force' to import it again."
+        )
+    # The OFX path raises ValueError from it.
+    if isinstance(error.__cause__, InstitutionResolutionError):
+        return (
+            "The file does not name its institution. Run "
+            f"'{again} --institution <name>'."
+        )
+    if (
+        isinstance(error, UserError)
+        and error.code == error_codes.IMPORT_INVALID_DATE_FORMAT
+    ):
+        return (
+            "The date format could not read the dates. Run "
+            f"'{again} --date-format <format>'."
+        )
+    return None
 
 
 def _row_fields(outcome: ResultOutcome, row_count: int) -> dict[str, object]:
@@ -1514,6 +1552,8 @@ class InboxService:
             return error.hint
         if isinstance(error, UserError) and error.hint:
             return error.hint
+        if recovery := _refusal_recovery(error):
+            return recovery
         if error_code == "permission_error" and isinstance(error, PermissionError):
             # None, not cwd: cwd is not the path that failed, and guessing from
             # it could aim Full-Disk-Access advice at an unrelated EPERM.
