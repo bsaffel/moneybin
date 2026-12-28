@@ -10,12 +10,13 @@ CREATE TABLE IF NOT EXISTS raw.tabular_accounts (
     account_number_masked VARCHAR,              -- Last 4 digits for display (e.g. "...4521"); derived from account_number or extracted directly if source only provides masked
     account_type VARCHAR,                       -- Account type if known (e.g. checking, savings, credit, brokerage, investment)
     institution_name VARCHAR,                   -- Financial institution name from format metadata, source file content, or user input
-    currency VARCHAR,                           -- Default currency for this account if known (ISO 4217 code)
+    currency VARCHAR,                           -- Currency the source states for this account (ISO 4217 code); NULL when it states none or several
     source_file VARCHAR NOT NULL,               -- Source path or locator supplied to the extractor; not necessarily absolute
     source_type VARCHAR NOT NULL,               -- Import pathway that produced this record: csv, tsv, excel, parquet, feather, pipe, pdf
     source_origin VARCHAR NOT NULL,             -- Institution/connection/format that produced this data; matches the format name for tabular imports
     import_id VARCHAR NOT NULL,                 -- UUID linking this row to its import batch in app.import_log; enables import reverting and history
     extracted_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, -- Timestamp when the extraction pipeline processed this record
     loaded_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,    -- Timestamp when this record was written to the raw table
+    default_currency VARCHAR,                   -- The profile's home currency when this row was first written; the account takes it only while no source states a currency
     PRIMARY KEY (source_account_key, source_file)
 );

@@ -18,6 +18,7 @@ from moneybin.connectors.gsheet.adapters.transactions import TransactionsAdapter
 from moneybin.database import Database
 from moneybin.extractors.tabular.transforms import TransformResult
 from moneybin.repositories.account_links_repo import AccountLinksRepo
+from moneybin.repositories.profile_settings_repo import ProfileSettingsRepo
 from tests.moneybin.db_helpers import create_core_tables, name_account
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -340,6 +341,72 @@ def test_load_registers_one_account_row_per_distinct_sheet_account(
         ("everyday-checking", "Everyday Checking"),
         ("rewards-card", "Rewards Card"),
     ]
+
+
+def test_a_new_sheet_account_is_reported_with_its_currency(
+    in_memory_db: Database, sample_connection: GSheetConnection
+) -> None:
+    """Nobody is asked on a pull, so the result has to say what was created."""
+    adapter = TransactionsAdapter()
+    conn = _unbound(sample_connection)
+    df = _multi_account_df()
+    ProfileSettingsRepo(in_memory_db).set_home_currency("USD", actor="test")
+    transformed = adapter.transform(df, conn, in_memory_db)
+
+    result = adapter.load(
+        transformed, conn, in_memory_db, import_id="imp1", source_df=df
+    )
+
+    assert len(result.accounts_created) == transformed["source_account_key"].n_unique()
+    assert {a.currency_code for a in result.accounts_created} == {"USD"}
+
+
+def test_a_sheet_account_waiting_for_review_is_reported(
+    in_memory_db: Database, sample_connection: GSheetConnection
+) -> None:
+    """A possible duplicate is still a new account that counts in totals."""
+    adapter = TransactionsAdapter()
+    conn = _unbound(sample_connection)
+    df = _multi_account_df()
+    name_account(in_memory_db, "existing0001", "Everyday Checking")
+    transformed = adapter.transform(df, conn, in_memory_db)
+
+    result = adapter.load(
+        transformed, conn, in_memory_db, import_id="imp1", source_df=df
+    )
+
+    waiting = in_memory_db.execute(
+        "SELECT DISTINCT provisional_account_id FROM app.account_link_decisions "
+        "WHERE status = 'pending'"
+    ).fetchall()
+    assert waiting
+    assert {row[0] for row in waiting} <= {
+        a.account_id for a in result.accounts_created
+    }
+
+
+def test_a_sheet_account_keeps_its_first_home_currency(
+    in_memory_db: Database, sample_connection: GSheetConnection
+) -> None:
+    """Every pull rewrites the account row, and must not relabel the account."""
+    adapter = TransactionsAdapter()
+    conn = _unbound(sample_connection)
+    df = _multi_account_df()
+
+    for import_id, home in (("imp1", None), ("imp2", "USD"), ("imp3", "EUR")):
+        if home:
+            ProfileSettingsRepo(in_memory_db).set_home_currency(home, actor="test")
+        transformed = adapter.transform(df, conn, in_memory_db)
+        result = adapter.load(
+            transformed, conn, in_memory_db, import_id=import_id, source_df=df
+        )
+        assert bool(result.accounts_created) == (import_id == "imp1")
+
+    assert in_memory_db.execute(
+        "SELECT DISTINCT default_currency FROM raw.tabular_accounts "
+        "WHERE source_origin = ?",
+        [conn.connection_id],
+    ).fetchall() == [("USD",)]
 
 
 def test_load_does_not_register_accounts_for_a_bound_connection(

@@ -20,7 +20,7 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from functools import partial
@@ -130,6 +130,7 @@ from moneybin.repositories.import_log_repo import (
 )
 from moneybin.repositories.imports_repo import ImportsRepo
 from moneybin.repositories.pdf_formats_repo import PdfFormatsRepo
+from moneybin.repositories.profile_settings_repo import ProfileSettingsRepo
 from moneybin.services._validators import validate_slug
 from moneybin.services.account_resolution_types import (
     AccountProposalDict,
@@ -409,6 +410,12 @@ class CreatedAccount:
 
     account_id: str
     account_name: str
+    currency_code: str | None
+    """What the account's amounts count in; ``None`` leaves them out of totals."""
+
+    def as_row(self) -> dict[str, str | None]:
+        """The row every surface reports for this account."""
+        return asdict(self)
 
 
 def authored_label_parts(label: str) -> tuple[str, str, str | None]:
@@ -453,16 +460,23 @@ class CallerKeyRefusalError(UserError, ValueError):
         )
 
 
-def _created_account(resolved: ResolvedAccount) -> CreatedAccount | None:
+def created_account(
+    resolved: ResolvedAccount, *currencies: str | None
+) -> CreatedAccount | None:
     """The account this resolve minted, or None when it adopted an existing one.
 
-    One definition of "created" for all three channels, so a new channel cannot
-    report a different set than the one it bound.
+    ``currencies`` are in the order ``prep.int_accounts__merged`` prefers them.
+
+    One definition of "created" for every channel, so a new channel cannot
+    report a different set than the one it bound. An account whose possible
+    duplicate waits for review counts: a sheet pull creates one unasked.
     """
-    if resolved.outcome != "minted_new" or resolved.account_name is None:
+    if resolved.account_name is None:
         return None
     return CreatedAccount(
-        account_id=resolved.account_id, account_name=resolved.account_name
+        account_id=resolved.account_id,
+        account_name=resolved.account_name,
+        currency_code=next((c for c in currencies if c), None),
     )
 
 
@@ -3599,16 +3613,22 @@ class ImportService:
         # identity confirmed above is exactly the one bound here.
         try:
             created: list[CreatedAccount] = []
+            stated = {
+                a.account_id: getattr(a, "curdef", None) for a in parsed_ofx.accounts
+            }
             for src in source_accounts:
                 resolved_account = resolver.resolve(src)
+                given = metadata.get(src.source_account_key, {})
                 ACCOUNT_LINK_OUTCOMES_TOTAL.labels(
                     result=resolved_account.outcome
                 ).inc()
-                if minted := _created_account(resolved_account):
+                if minted := created_account(
+                    resolved_account,
+                    given.get("currency_code"),
+                    stated.get(src.source_account_key),
+                ):
                     created.append(minted)
-                self._capture_new_account_metadata(
-                    resolved_account, metadata.get(src.source_account_key, {})
-                )
+                self._capture_new_account_metadata(resolved_account, given)
             result.accounts_created = tuple(created)
         except Exception:
             self._import_log.finalize_import(
@@ -5041,7 +5061,11 @@ class ImportService:
     ) -> ImportResult:
         """Write one complete plan: its accounts, import batch, rows and format."""
         from moneybin.extractors.tabular import TabularExtractor
-        from moneybin.extractors.tabular.extractor import build_account_dataframe
+        from moneybin.extractors.tabular.extractor import (
+            account_default_currencies,
+            build_account_dataframe,
+            stated_currencies,
+        )
         from moneybin.extractors.tabular.formats import save_format_to_db
         from moneybin.extractors.tabular.transforms import transform_dataframe
 
@@ -5065,21 +5089,19 @@ class ImportService:
         source_accounts = self._with_given_names(
             resolver, accounts.sources, plan.metadata
         )
-        created: list[CreatedAccount] = []
+        resolved_accounts: list[tuple[str, ResolvedAccount]] = []
         for src in source_accounts:
             resolved_account = resolver.resolve(src, in_outer_txn=in_outer_txn)
+            resolved_accounts.append((src.source_account_key, resolved_account))
             observations.counter(
                 ACCOUNT_LINK_OUTCOMES_TOTAL,
                 labels={"result": resolved_account.outcome},
             )
-            if minted := _created_account(resolved_account):
-                created.append(minted)
             self._capture_new_account_metadata(
                 resolved_account,
                 plan.metadata.get(src.source_account_key, {}),
                 in_outer_txn=in_outer_txn,
             )
-        result.accounts_created = tuple(created)
 
         # Create import batch
         extractor = TabularExtractor(self._db)
@@ -5146,6 +5168,26 @@ class ImportService:
 
         # Stage 5: Load — one account record per unique account.
         try:
+            stated = stated_currencies(transform_result.transactions)
+            defaults = account_default_currencies(
+                self._db,
+                accounts.names,
+                source_type=accounts.source_type,
+                source_origin=accounts.source_origin,
+                home_currency=ProfileSettingsRepo(self._db).get_home_currency(),
+            )
+            result.accounts_created = tuple(
+                minted
+                for key, resolved_account in resolved_accounts
+                if (
+                    minted := created_account(
+                        resolved_account,
+                        plan.metadata.get(key, {}).get("currency_code"),
+                        stated.get(key),
+                        defaults[key],
+                    )
+                )
+            )
             account_df = build_account_dataframe(
                 acct_id_to_name=accounts.names,
                 source_label_by_key=accounts.labels,
@@ -5156,6 +5198,8 @@ class ImportService:
                 source_type=accounts.source_type,
                 source_origin=accounts.source_origin,
                 import_id=import_id,
+                currency_by_key=stated,
+                default_currency_by_key=defaults,
             )
             rows_imported = self._write_tabular_rows(
                 extractor,
@@ -6980,7 +7024,14 @@ class ImportService:
             ACCOUNT_LINK_OUTCOMES_TOTAL,
             labels={"result": resolved_account.outcome},
         )
-        if minted := _created_account(resolved_account):
+        stated_currency = decision.metadata.currency_code
+        home_currency = ProfileSettingsRepo(self._db).get_home_currency()
+        if minted := created_account(
+            resolved_account,
+            account_metadata.get("currency_code"),
+            stated_currency,
+            home_currency,
+        ):
             result.accounts_created = (minted,)
         if answered and (card := _printed_card(decision, doc)):
             result.confirmed_card = ConfirmedCard(card, resolved_account.account_id)
@@ -7219,7 +7270,9 @@ class ImportService:
                 "account_number_masked": [to_account_number_mask(raw_account_id)],
                 "account_type": [account_type],
                 "institution_name": [str(institution) if institution else None],
-                "currency": [decision.metadata.currency_code],
+                "currency": [stated_currency],
+                # Importing the statement again keeps its first row ("ignore" below).
+                "default_currency": [home_currency],
                 "source_file": [str(canonical)],
                 "source_type": ["pdf"],
                 # Matches the transactions rows and the account_links row —

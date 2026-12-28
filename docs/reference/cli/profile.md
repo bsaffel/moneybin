@@ -43,6 +43,7 @@ Usage: `moneybin profile create [OPTIONS] {name}`
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `--reporting-timezone` | text |  | IANA reporting timezone; fresh headless profiles use UTC. |
+| `--home-currency` | text |  | ISO 4217 home currency, such as USD. New accounts use it when their file states none. If unset, prompts when interactive and stays unset when not. |
 | `--init-inbox / --no-init-inbox` | flag |  | Create the import-inbox layout (\<inbox_root>/\<profile>/{inbox,processed,failed,pending}/; inbox_root defaults to ~/Documents/MoneyBin). If unset, prompts when interactive and skips when not. |
 
 ## moneybin profile list

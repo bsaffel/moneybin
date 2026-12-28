@@ -72,6 +72,7 @@ The command does the following:
 - Writes a default `config.yaml` into the profile directory.
 - Generates a fresh AES-256 encryption key and stores it under the keychain service `moneybin-<name>`.
 - Initializes the encrypted DuckDB file at `<base>/profiles/<name>/moneybin.duckdb` and runs the baseline schema.
+- Asks for your home currency, such as `USD`; Enter takes the suggestion from your computer's region. `--home-currency <CODE>` answers ahead, and a script that omits it leaves the currency unset. [New accounts can take it](multi-currency.md#where-a-currency-comes-from).
 - Optionally creates the [import inbox](#import-inbox).
 - Makes the new profile the active one, so the next command runs against it. When another profile was active, the receipt ends with a `›` line naming the `profile switch` command back to it.
 
@@ -151,7 +152,7 @@ moneybin profile set logging.level DEBUG
 moneybin profile set logging.log_to_file false --profile business
 ```
 
-Keys are two-level dotted (`logging.level`, `logging.log_to_file`, `database.encryption_key_mode`) and must name a setting in the [configuration reference](../reference/configuration.md), which lists every variable with its type and default. `profile set` refuses:
+Three settings live in the database instead and take a bare name: `home_currency`, `reporting_timezone` and `display_currency_targets`. Every other key is two-level dotted (`logging.level`, `logging.log_to_file`, `database.encryption_key_mode`) and must name a setting in the [configuration reference](../reference/configuration.md), which lists every variable with its type and default. `profile set` refuses:
 
 - **An unknown key.** The refusal lists the valid fields in that section.
 - **A value the setting rejects.** It is refused before the file changes.

@@ -40,7 +40,6 @@ if TYPE_CHECKING:
     )
     from moneybin.services.import_service import (
         BridgeApplyResult,
-        CreatedAccount,
         ImportResult,
         ImportRevertPlan,
         ReviewedTabularPlan,
@@ -49,6 +48,7 @@ if TYPE_CHECKING:
     from moneybin.services.inbox_service import FinishedImport
 
 from moneybin.adapters.imports_adapters import (
+    created_account_rows,
     pdf_format_row,
     tabular_format_row,
 )
@@ -276,16 +276,6 @@ class _PdfAIAssistancePendingError(Exception):
         self.proposal = proposal
 
 
-def _created_account_rows(
-    accounts: Sequence[CreatedAccount],
-) -> list[ImportCreatedAccount]:
-    """Project the accounts an import minted into the typed envelope rows."""
-    return [
-        ImportCreatedAccount(account_id=a.account_id, account_name=a.account_name)
-        for a in accounts
-    ]
-
-
 def sign_assumed_action(sign_assumed: str | None, import_id: str | None) -> str:
     """The action for an import that guessed its sign convention.
 
@@ -338,8 +328,9 @@ def accounts_created_action(count: int) -> str | None:
     return (
         f"This import created {count} new account(s) — see accounts_created in "
         "the result, and report them to the user: a first-contact account is "
-        "bound without asking. Rename one with accounts_set(account=..., "
-        "account_name=...). If one duplicates an account they already have, "
+        "bound without asking. Say which currency each one got; a null currency_code "
+        "keeps its amounts out of totals. Correct either with "
+        "accounts_set(account=..., account_name=..., currency_code=...). If one duplicates an account they already have, "
         "refresh_run(steps=['identity']) proposes the merge, "
         "reviews(kind='account_links') shows it, and identity_links_decide "
         "accepts it. If that sweep proposes nothing, the pair shares no signal "
@@ -763,7 +754,7 @@ def _import_batch(
             sign_correction_suggested=r.sign_correction_suggested,
             sign_assumed=r.sign_assumed,
             sign_override_replayed=r.sign_override_replayed,
-            accounts_created=_created_account_rows(r.accounts_created),
+            accounts_created=created_account_rows(r.accounts_created),
             confirmation_payload=cast(
                 ImportConfirmationPayload | None, r.confirmation_payload
             ),
@@ -2706,7 +2697,7 @@ async def import_confirm(
             **refresh_fields,
         )
     elif bridge_result is not None:
-        created = _created_account_rows(bridge_result.accounts_created)
+        created = created_account_rows(bridge_result.accounts_created)
         payload = ImportPdfBridgeAppliedPayload(
             preview_id=preview_id,
             **saved,
@@ -2721,7 +2712,7 @@ async def import_confirm(
     elif channel == "pdf":
         if result is None:
             raise RuntimeError("PDF sign import produced no result")
-        created = _created_account_rows(result.accounts_created)
+        created = created_account_rows(result.accounts_created)
         payload = ImportPdfSignAppliedPayload(
             preview_id=preview_id,
             **saved,
@@ -2733,7 +2724,7 @@ async def import_confirm(
             **refresh_fields,
         )
     else:
-        created = _created_account_rows(result.accounts_created) if result else []
+        created = created_account_rows(result.accounts_created) if result else []
         payload = ImportTabularConfirmCoarsePayload(
             preview_id=preview_id,
             **saved,

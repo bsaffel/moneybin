@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from moneybin.adapters.imports_adapters import created_account_rows
 from moneybin.privacy.payloads.gsheet import (
     GsheetConnectionRow,
     GsheetConnectPayload,
@@ -63,6 +64,7 @@ def gsheet_initial_pull(result: ConnectResult) -> GsheetInitialPull | None:
             rows_inserted=result.initial_pull.rows_inserted,
             rows_upserted=result.initial_pull.rows_upserted,
             rows_soft_deleted=result.initial_pull.rows_soft_deleted,
+            accounts_created=created_account_rows(result.initial_pull.accounts_created),
         )
     if result.initial_pull_status is not None:
         return GsheetInitialPull(
@@ -101,6 +103,9 @@ def gsheet_pull_rows(results: Sequence[PullResult]) -> list[GsheetPullRow]:
             rows_soft_deleted=r.load_result.rows_soft_deleted if r.load_result else 0,
             drift_reason=r.drift_reason,
             error_message=r.error_message,
+            accounts_created=created_account_rows(
+                r.load_result.accounts_created if r.load_result else ()
+            ),
         )
         for r in results
     ]

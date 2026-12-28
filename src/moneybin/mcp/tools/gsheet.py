@@ -53,6 +53,7 @@ from moneybin.mcp.confirmation import (
     grant_confirmation_or_raise,
 )
 from moneybin.mcp.decorator import mcp_tool
+from moneybin.mcp.tools.import_tools import accounts_created_action
 from moneybin.privacy.payloads.gsheet import (
     GsheetCoarsePayload,
     GsheetConnectAuthView,
@@ -358,7 +359,12 @@ async def gsheet_connect(
                 f"Initial pull returned status={result.initial_pull_status!r}; "
                 "run gsheet(view='status') before assuming data is loaded.",
             )
-        return build_envelope(data=_binding_view("new", result), actions=actions)
+        view = _binding_view("new", result)
+        if view.initial_pull and (
+            minted := accounts_created_action(len(view.initial_pull.accounts_created))
+        ):
+            actions.append(minted)
+        return build_envelope(data=view, actions=actions)
     unsupported = {
         "adapter": adapter,
         "alias": alias,
@@ -535,9 +541,10 @@ def gsheet_pull(
             actions.append(_reconnect_hint(result.connection_id))
         elif result.status == "auth_expired":
             actions.append("Use gsheet_connect(force_reauth=True) to authenticate.")
-    return build_envelope(
-        data=GsheetPullPayload(pulls=gsheet_pull_rows(results)), actions=actions
-    )
+    pulls = gsheet_pull_rows(results)
+    if minted := accounts_created_action(sum(len(p.accounts_created) for p in pulls)):
+        actions.append(minted)
+    return build_envelope(data=GsheetPullPayload(pulls=pulls), actions=actions)
 
 
 def register_gsheet_tools(mcp: FastMCP) -> None:

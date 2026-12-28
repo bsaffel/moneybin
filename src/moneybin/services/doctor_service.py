@@ -54,7 +54,6 @@ from moneybin.staleness import (
 )
 from moneybin.tables import (
     ACCOUNT_LINK_DECISIONS,
-    ACCOUNT_LINKS,
     ACCOUNT_SETTINGS,
     AUDIT_LOG,
     DIM_ACCOUNTS,
@@ -83,7 +82,6 @@ from moneybin.tables import (
     USER_CATEGORIES,
     USER_MERCHANTS,
 )
-from moneybin.vocabulary import MEDIATED_SYNC_SOURCE_TYPES
 
 logger = logging.getLogger(__name__)
 
@@ -174,224 +172,6 @@ def _command_account_id(account_id: str, placeholder: str) -> str:
     """
     published = _publishable_account_id(account_id)
     return published if published == account_id else placeholder
-
-
-def _altered_id_note(
-    account_ids: Iterable[str], *, commands_use_placeholders: bool
-) -> str:
-    """Explain a published id that differs from the one in the database.
-
-    Empty unless some id was actually altered.
-
-    ``commands_use_placeholders`` is False on the branch whose only published
-    command is ``moneybin transform apply``, which carries no ids — pointing
-    that reader at a ``<...>`` they cannot see would be its own confusion.
-    """
-    if not any(
-        _publishable_account_id(account_id) != account_id for account_id in account_ids
-    ):
-        return ""
-    placeholder_clause = (
-        " Such an id names a different account, so any command above shows "
-        "`<...>` in its place."
-        if commands_use_placeholders
-        else ""
-    )
-    return (
-        " An id shown here can differ from the one in your database: a "
-        "character that would break a command is replaced with "
-        f"`_`.{placeholder_clause} Run `moneybin "
-        "accounts list --wide` to read the real id from your own database."
-    )
-
-
-def _orient_overlap_pair(
-    a: str, b: str, unknown_currency_ids: Collection[str]
-) -> tuple[str, str]:
-    """Return ``(absorbed, survivor)`` — the unknown-currency id named first.
-
-    ``AccountLinksService.propose_pair(account_id, candidate_account_id)``
-    absorbs whichever of the two holds an accepted ``source_native`` link,
-    checking ``account_id`` (the first CLI positional) before
-    ``candidate_account_id``. Naming the unknown-currency id first therefore
-    absorbs the likely duplicate into the established, correctly-configured
-    account in the common case — the reverse of what ``_query_duplicate_
-    account_pairs``' alphabetical ``(LEAST, GREATEST)`` ordering would name.
-
-    Does NOT guarantee the direction: if the unknown-currency account holds no
-    accepted ``source_native`` link, ``propose_pair`` falls through to absorb
-    the OTHER id instead, regardless of the order named here. This orientation
-    only improves the common case; the CLI merge preview is still where the
-    user confirms which account actually gets absorbed.
-
-    When both ids are unknown-currency, either order absorbs an account with
-    no currency to protect either way, so the incoming ``(a, b)`` order is
-    kept as-is for determinism rather than for correctness.
-
-    A third outcome is not an orientation question at all: if NEITHER id
-    holds an accepted ``source_native`` link, ``propose_pair`` does not fall
-    through to the other side — it raises ``UserError`` outright, and no
-    order named here changes that. This is reachable, not merely
-    hypothetical: ``SyncService.pull`` calls ``_resolve_accounts`` inside a
-    bare ``except Exception`` that only logs a warning, so a resolver
-    failure partway through leaves that account's raw/staged rows durable
-    with zero ``app.account_links`` rows at all — not "merged away"
-    (``_query_merged_away_accounts`` only catches an account whose links
-    were once accepted and then reversed) but never linked in the first
-    place. A pair reaching this function is nonetheless guaranteed to have
-    at least one mergeable side, because ``_run_currency_integrity`` queries
-    mergeability the same way ``AccountLinksService.run()``'s backfill sweep
-    does (see ``_query_mergeable_accounts``) and routes a pair failing it
-    out of ``review_pairs`` before this function ever runs — the same
-    precedent ``run()`` set: never publish a proposal that would dead-end at
-    the merge step.
-    """
-    if b in unknown_currency_ids and a not in unknown_currency_ids:
-        return b, a
-    return a, b
-
-
-def _capped_pair_descriptions(
-    pairs: list[tuple[str, str, float]], *, cap: int = 5
-) -> tuple[list[tuple[str, str, float]], str, str]:
-    """Cap a pair list at ``cap``, describe it, and count what got dropped.
-
-    Shared by every ``_run_currency_integrity`` branch that shows a
-    duplicate-pair list — an unbounded pair count must not make the message
-    unbounded (mirrors ``transform_model_presence``'s ``missing[:5]`` above),
-    and the spec commits to counting the remainder rather than silently
-    dropping it, so both branches must move together if either changes.
-    Takes an already-ordered list — orientation (``_orient_overlap_pair``),
-    when a branch needs it, happens before calling this.
-
-    Returns ``(shown, pair_descriptions, overflow_note)``. Callers build any
-    per-pair command text themselves from ``shown``, since branches differ
-    in what command (if any) each pair's ids go into.
-    """
-    shown = pairs[:cap]
-    pair_descriptions = ", ".join(
-        f"{_publishable_account_id(a)}:{_publishable_account_id(b)} "
-        f"({round(ratio * 100)}% overlap)"
-        for a, b, ratio in shown
-    )
-    overflow = len(pairs) - len(shown)
-    overflow_note = (
-        f", plus {overflow} more pair(s) not shown — resolve these first "
-        "and re-run to see the rest"
-        if overflow
-        else ""
-    )
-    return shown, pair_descriptions, overflow_note
-
-
-_ASSIGN_ONCE_CLEAR = (
-    " Then re-run `moneybin system doctor`; once its advice for the "
-    "account is the ordinary unknown-currency remediation — no overlap, "
-    "no no-link pair, and no pending merge named alongside it — assign a "
-    "currency with `moneybin accounts set <account> --currency <ISO "
-    "4217>` and re-run `moneybin transform apply`."
-)
-
-#: The routing clause shared by both places a pending decision is reported —
-#: `_currency_assignment_closing` (mixed with another bucket) and the
-#: pending-only branch (its sole subject). Each site keeps its own count and
-#: pair-description placement; only this fixed tail is common.
-_PENDING_DECISION_ROUTING = (
-    " — `accounts links run` would refuse to re-propose it. Decide it "
-    "first: `moneybin review list --type account-links` to see the decision, "
-    "then `moneybin review decide <decision_id> accept --into <account> "
-    "--type account-links` (or `reject`) to resolve it."
-)
-
-
-def _no_link_recovery_instruction(source_types: Collection[str]) -> str:
-    """Which retry command actually re-attempts resolution, routed by source.
-
-    See ``DoctorService._query_account_source_types`` for why sync and file
-    imports need different retries: a resolver failure after the raw rows
-    already loaded leaves the same "no link" state either way, but only one
-    of the two retry commands does anything for a given account.
-    ``moneybin sync pull`` re-attempts a sync account's resolution; it does
-    nothing for a file-imported one, which needs a re-import instead.
-    """
-    is_sync = bool(set(source_types) & MEDIATED_SYNC_SOURCE_TYPES)
-    is_file = bool(set(source_types) - MEDIATED_SYNC_SOURCE_TYPES)
-    if is_sync and is_file:
-        return (
-            "Re-run `moneybin sync pull` for the sync-sourced account(s), "
-            "and re-import the source file for the rest (see `moneybin "
-            "import history` to find it)."
-        )
-    if is_sync:
-        return "Re-run `moneybin sync pull` to retry it."
-    return (
-        "Re-import the source file for the account (see `moneybin import "
-        "history` to find it)."
-    )
-
-
-def _currency_assignment_closing(
-    *,
-    no_link_pairs: list[tuple[str, str, float]],
-    no_link_source_types: Collection[str] = (),
-    pending_pairs: Collection[tuple[str, str, float]] = (),
-) -> str:
-    """The message's final step, converged onto the one sound clearance signal.
-
-    Every branch that offers currency assignment calls this ONE function for
-    its closing sentence, rather than inventing its own per-branch proxy for
-    "safe to assign." The only sound clearance signal is doctor's own next
-    run showing the plain unknown-currency remediation — no overlap, no
-    no-link pair, no pending merge named alongside it. "This check no longer
-    names the account" is not that signal: the account stays in
-    ``affected_ids`` for as long as its currency is NULL, independent of any
-    overlap decision, so that condition is unreachable by anything except
-    the currency assignment itself.
-
-    ``no_link_source_types`` routes the no-link recovery command (see
-    ``_no_link_recovery_instruction``) by each stuck account's own source,
-    since a sync retry does nothing for a file-imported account and a
-    re-import does nothing for a sync one.
-
-    Names the stuck pairs themselves via ``_capped_pair_descriptions`` for
-    both buckets, rather than a bare count: a caller mixing this in with an
-    actionable bucket still needs to know which pair or file the retry
-    refers to. The pending-only branch passes nothing here, since its own
-    body already names its pairs; ``pending_pairs`` exists for the
-    review/transform-ready branches, where a pending pair can otherwise go
-    unmentioned entirely.
-    """
-    notes = ""
-    if pending_pairs:
-        shown, pair_descriptions, overflow_note = _capped_pair_descriptions(
-            list(pending_pairs)
-        )
-        masked_note = _altered_id_note(
-            (account_id for a, b, _ in shown for account_id in (a, b)),
-            commands_use_placeholders=False,
-        )
-        notes += (
-            f" {len(pending_pairs)} pair(s) ({pair_descriptions}{overflow_note}) "
-            f"already have a pending account-link decision"
-            f"{_PENDING_DECISION_ROUTING}{masked_note}"
-        )
-    if no_link_pairs:
-        shown, pair_descriptions, overflow_note = _capped_pair_descriptions(
-            no_link_pairs
-        )
-        masked_note = _altered_id_note(
-            (account_id for a, b, _ in shown for account_id in (a, b)),
-            commands_use_placeholders=False,
-        )
-        notes += (
-            f" {len(no_link_pairs)} pair(s) ({pair_descriptions}{overflow_note}) "
-            "still have neither account holding a completed identity link, "
-            "so `accounts links run` would refuse either order — a resolver "
-            "failure after the raw rows already loaded is the current "
-            f"cause. {_no_link_recovery_instruction(no_link_source_types)}"
-            f"{masked_note}"
-        )
-    return notes + _ASSIGN_ONCE_CLEAR
 
 
 @dataclass(frozen=True)
@@ -2044,142 +1824,6 @@ class DoctorService:
         ).fetchall()
         return {(str(a), str(b)) for a, b in rows}
 
-    def _query_pending_decision_pairs(
-        self, account_ids: Collection[str]
-    ) -> set[tuple[str, str]]:
-        """Oriented ``(LEAST, GREATEST)`` pairs already covered by a pending, non-reversed decision.
-
-        Pending blocks only the exact pair named, unlike merged-away's
-        per-account broadcast, so this follows
-        :meth:`_query_distinctness_decided_pairs`'s oriented-pair shape
-        rather than :meth:`_query_merged_away_accounts`'s. A pair landing
-        here would dead-end both `accounts links run <a> <b>` and the
-        no-arg sweep, since both refuse a pair a decision already covers.
-
-        One query for every candidate pair, not one per pair.
-        """
-        if not account_ids:
-            return set()
-        ids = list(account_ids)
-        placeholders = ", ".join("?" for _ in ids)
-        rows = self._db.execute(
-            f"""
-            SELECT LEAST(provisional_account_id, candidate_account_id) AS account_a,
-                   GREATEST(provisional_account_id, candidate_account_id) AS account_b
-            FROM {ACCOUNT_LINK_DECISIONS.full_name}
-            WHERE status = 'pending'
-              AND reversed_at IS NULL
-              AND provisional_account_id IN ({placeholders})
-              AND candidate_account_id IN ({placeholders})
-            """,  # TableRef constant, parameterized values
-            [*ids, *ids],
-        ).fetchall()
-        return {(str(a), str(b)) for a, b in rows}
-
-    def _query_merged_away_accounts(self, account_ids: Collection[str]) -> set[str]:
-        """Which of ``account_ids`` are the provisional side of an accepted, non-reversed decision.
-
-        Per-account, not per-pair: ``AccountResolver.knows_account_id`` treats
-        an account as merged-away the moment its ``app.account_links`` rows are
-        all non-``accepted`` — which ``AccountLinksService.set``'s merge branch
-        produces the instant it repoints them, *before* ``rematch_after_merge``
-        (its own post-commit tail) runs. A refresh/transform failure in that
-        window leaves ``core.fct_transactions`` still showing the merged-away
-        account mirroring EVERY account it overlaps, not only the one named in
-        the accepted decision — the same real account imported a third time
-        mirrors both its merge target and an unrelated duplicate. Matching only
-        the exact decided pair therefore under-detects: ``propose_pair``
-        rejects *either* argument that fails ``knows_account_id`` (raising
-        ``UserError`` before it even looks at the pairing), so a merged-away
-        account breaks every ``accounts links run`` command it appears in, not
-        just the one for its own accepted decision. The caller uses this set to
-        route every pair touching a merged-away account to ``moneybin
-        transform apply`` instead.
-
-        Same "merged away" predicate as the ``merged_away`` CTE in
-        :meth:`_query_distinctness_decided_pairs` — kept as a second
-        self-contained query rather than sharing one round trip, because that
-        CTE needs the result inline as a same-query subquery filter, while this
-        one needs it as a standalone python set to partition pairs in Python.
-
-        One query for every candidate account, not one per account.
-        """
-        if not account_ids:
-            return set()
-        ids = list(account_ids)
-        placeholders = ", ".join("?" for _ in ids)
-        rows = self._db.execute(
-            f"""
-            SELECT DISTINCT provisional_account_id AS account_id
-            FROM {ACCOUNT_LINK_DECISIONS.full_name}
-            WHERE status = 'accepted'
-              AND reversed_at IS NULL
-              AND provisional_account_id IN ({placeholders})
-            """,  # TableRef constant, parameterized values
-            ids,
-        ).fetchall()
-        return {str(row[0]) for row in rows}
-
-    def _query_mergeable_accounts(self, account_ids: Collection[str]) -> set[str]:
-        """Which of ``account_ids`` hold an accepted ``source_native`` link.
-
-        Same predicate ``AccountLinksService.propose_pair`` checks before
-        picking which side of a pair to absorb, and the same one
-        ``AccountLinksService.run()``'s backfill sweep checks before writing
-        a proposal at all — see the "Only a provisional with an accepted
-        source_native link can be merged" comment there. This check follows
-        that precedent rather than inventing a second one: a pair where
-        neither side passes this test is routed away from the
-        ``accounts links run`` fallback before it is ever built, the same way
-        ``run()`` never writes a doomed proposal for it in the first place.
-
-        One query for every candidate account, not one per account.
-        """
-        if not account_ids:
-            return set()
-        ids = list(account_ids)
-        placeholders = ", ".join("?" for _ in ids)
-        rows = self._db.execute(
-            f"""
-            SELECT DISTINCT account_id
-            FROM {ACCOUNT_LINKS.full_name}
-            WHERE ref_kind = 'source_native'
-              AND status = 'accepted'
-              AND account_id IN ({placeholders})
-            """,  # TableRef constant, parameterized values
-            ids,
-        ).fetchall()
-        return {str(row[0]) for row in rows}
-
-    def _query_account_source_types(self, account_ids: Collection[str]) -> set[str]:
-        """Distinct ``source_type`` values among ``account_ids`` — for routing advice, not identity.
-
-        A no-link account's resolver failure reaches this state through two
-        distinct doors, each needing a different retry: ``SyncService.pull``
-        swallows a resolver exception in a bare ``except Exception`` after
-        its own raw rows already landed, so a later sync pull re-resolves it.
-        ``ImportService._import_ofx``'s account-resolve step instead runs in
-        its own ``try/except`` AFTER the raw rows are already committed; it
-        marks the import failed rather than rolling those rows back, so only
-        a re-import retries it. ``moneybin sync pull`` does nothing for that
-        case, since there is no sync connection to retry.
-
-        One query for every candidate account, not one per account.
-        """
-        if not account_ids:
-            return set()
-        ids = list(account_ids)
-        placeholders = ", ".join("?" for _ in ids)
-        rows = self._db.execute(
-            f"""
-            SELECT DISTINCT source_type
-            FROM {DIM_ACCOUNTS.full_name}
-            WHERE account_id IN ({placeholders})
-            """,  # TableRef constant, parameterized values
-            ids,
-        ).fetchall()
-        return {str(row[0]) for row in rows}
-
     def _run_duplicate_account_overlap(self) -> InvariantResult:
         """One real account imported under two canonical identities.
 
@@ -2246,7 +1890,10 @@ class DoctorService:
                     "same binding failure that produced the split. For that "
                     "residue, name the pair yourself with `moneybin accounts "
                     "links run <account> <candidate_account>`, which "
-                    "queues the same reviewable proposal from the ids above"
+                    "queues the same reviewable proposal from the ids above. "
+                    "If that merge is already accepted, run `moneybin transform "
+                    "apply`; if neither account finished linking, run `moneybin "
+                    "sync pull` or import its file again"
                 ),
                 affected_ids=[
                     f"{round(float(ratio) * 100)}% overlap" for *_, ratio in rows
@@ -2632,6 +2279,50 @@ class DoctorService:
             )
         return _passed(name)
 
+    def _query_unsettled_unknown_currency_pairs(
+        self,
+    ) -> list[tuple[str, str, str | None]]:
+        """Possible duplicates that involve an account with no currency.
+
+        The account with no currency comes first, because ``accounts links run``
+        absorbs its first argument when both can be absorbed. Pairs the user
+        already declared distinct are left out. The third value is the pair's
+        ``pending`` or ``accepted`` decision, which ``links run`` would refuse to
+        propose again.
+        """
+        pairs = [(a, b) for a, b, _ in self._query_duplicate_account_pairs()]
+        ids = sorted({account_id for pair in pairs for account_id in pair})
+        if not ids:
+            return []
+        placeholders = ", ".join("?" for _ in ids)
+        unknown = {
+            str(row[0])
+            for row in self._db.execute(
+                f"""
+                SELECT account_id FROM {DIM_ACCOUNTS.full_name}
+                WHERE currency_code IS NULL
+                  AND account_id IN ({placeholders})
+                """,  # TableRef constant, parameterized values
+                ids,
+            ).fetchall()
+        }
+        distinct = self._query_distinctness_decided_pairs(ids)
+        decided = {
+            frozenset((str(a), str(b))): str(status)
+            for a, b, status in self._db.execute(
+                f"""
+                SELECT provisional_account_id, candidate_account_id, status
+                FROM {ACCOUNT_LINK_DECISIONS.full_name}
+                WHERE status IN ('pending', 'accepted')
+                """  # TableRef constant
+            ).fetchall()
+        }
+        return [
+            (*((a, b) if a in unknown else (b, a)), decided.get(frozenset((a, b))))
+            for a, b in pairs
+            if (a in unknown or b in unknown) and (a, b) not in distinct
+        ]
+
     def _run_currency_integrity(self) -> InvariantResult:
         """Report unknown-currency rows, then merely-mixed currency.
 
@@ -2641,27 +2332,9 @@ class DoctorService:
         them is fixable:
 
         - **fail** — a row or account whose currency is ``NULL``. Its amount has
-          no unit, so it can never join a total. Ordinarily the user assigns one
-          with ``accounts set --currency``, but an unknown-currency account is
-          checked against ``duplicate_account_overlap`` first — assigning a
-          currency to a duplicate would admit its rows into every total
-          (GH #410), so an overlapping or unconfirmed pair sequences account
-          identity resolution ahead of the currency fix instead. A pair the
-          user already declared genuinely distinct via rejecting its account link is excluded from that gate — see
-          ``_query_distinctness_decided_pairs``, which also excludes a
-          rejection that is merely a merge's stale-sibling auto-reject rather
-          than an actual distinctness declaration, and a rejection a later
-          ``pending``/``accepted`` decision on the same pair has superseded —
-          so the currency advice is not withheld forever for accounts that
-          really are two different ones. A pair where either account is
-          merged-away — the provisional side of an accepted, non-reversed
-          decision that has not yet reached ``core.*`` (a refresh/transform
-          that failed between accept and apply — see
-          ``_query_merged_away_accounts``) — is named separately and pointed
-          at ``moneybin transform apply`` rather than ``accounts links run``, which
-          ``AccountResolver.knows_account_id`` would refuse for either
-          argument named in the pair, not only the account's own accepted
-          decision.
+          no unit, so it can never join a total. The user assigns one, unless the
+          account may duplicate another: a currency would admit those duplicate
+          rows into every total (GH #410), so the pair is settled first.
         - **warn** — two or more known currencies and nothing unknown. Legal,
           but every cross-currency total is withheld until conversion ships
           (M1K.2), which is worth saying out loud rather than leaving the user
@@ -2802,459 +2475,63 @@ class DoctorService:
                 parts.append(f"{unknown_transaction_count} transaction(s)")
             if unknown_balances:
                 parts.append(f"{unknown_balances} balance observation(s)")
-            # An unknown-currency account can be a duplicate of one already in
-            # core — its unknown currency is the only reason its rows are
-            # excluded from every total today, so telling the user to just
-            # assign it a currency (below) would admit them. Reuse
-            # duplicate_account_overlap's own detection rather than a second
-            # notion of "duplicate" (GH #410).
-            overlapping_unknown_accounts: list[str] = []
-            overlap_pairs: list[tuple[str, str, float]] = []
-            # A pair already covered by an accepted, non-reversed decision
-            # cannot be sent through `accounts links run` — `propose_pair`
-            # refuses to re-propose a pair a decision already covers — so it
-            # is split from `review_pairs` and answered with `moneybin
-            # transform` instead of the identity-resolution advice.
-            transform_ready_pairs: list[tuple[str, str, float]] = []
-            # A third dead end, distinct from both — see _query_pending_decision_pairs.
-            pending_pairs: list[tuple[str, str, float]] = []
-            review_pairs: list[tuple[str, str, float]] = []
-            # A pair where NEITHER side holds an accepted `source_native` link
-            # is a second dead end for `accounts links run`, distinct from
-            # merged-away: `propose_pair` refuses outright ("neither account
-            # holds an accepted source_native link"). Reachable via two
-            # distinct doors that leave the same "raw rows, no link" state: (1)
-            # `SyncService.pull`'s swallowed exception around
-            # `_resolve_accounts`, and (2) `ImportService._import_ofx`'s own
-            # account-resolve step, which runs in a separate try/except AFTER
-            # the raw rows already committed via `ingest_dataframe` — a
-            # mid-loop resolver failure there marks the import failed but
-            # does not roll back what already loaded. Split
-            # out and given different advice, following `AccountLinksService.
-            # run()`'s own backfill sweep, which already skips proposing a
-            # pair unless at least one side is mergeable rather than writing a
-            # proposal that would dead-end at merge.
-            no_link_pairs: list[tuple[str, str, float]] = []
-            no_link_source_types: set[str] = set()
-            overlap_probe_failed = False
-            if unknown_account_count:
-                try:
-                    pairs = self._query_duplicate_account_pairs()
-                    pair_account_ids = sorted(
-                        {a for a, _, _ in pairs} | {b for _, b, _ in pairs}
+            unknown = (
+                f"{', '.join(parts)} have no currency, so their amounts stay out "
+                "of every total. "
+            )
+            assign = (
+                "`moneybin accounts set <account> --currency <ISO 4217>` and "
+                "run `moneybin refresh --step transform`."
+            )
+            try:
+                pairs = self._query_unsettled_unknown_currency_pairs()
+            except Exception as e:
+                # Fail closed: an unchecked overlap must not read as a clean one.
+                logger.debug(
+                    "currency_integrity overlap probe failed: "
+                    f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
+                )
+                advice = (
+                    "MoneyBin could not check whether they duplicate other "
+                    "accounts. Run `moneybin accounts links run` and settle any "
+                    "pair in `moneybin review` before you set a currency with "
+                    f"{assign}"
+                )
+            else:
+                if pairs:
+                    unproposed = [(a, b) for a, b, status in pairs if status is None]
+                    steps: list[str] = []
+                    if any(status == "accepted" for *_, status in pairs):
+                        steps.append(
+                            "run `moneybin refresh --step transform` to finish the "
+                            "merges you accepted"
+                        )
+                    if unproposed:
+                        commands = "; ".join(
+                            "`moneybin accounts links run "
+                            f"{_command_account_id(a, '<account>')} "
+                            f"{_command_account_id(b, '<other-account>')}`"
+                            for a, b in unproposed[:5]
+                        )
+                        rest = len(unproposed) - 5
+                        more = f" ({rest} more after these)" if rest > 0 else ""
+                        steps.append(f"run {commands}{more}")
+                    if any(status != "accepted" for *_, status in pairs):
+                        steps.append("settle each pair in `moneybin review`")
+                    advice = (
+                        f"{len(pairs)} pair(s) of accounts may be one account "
+                        f"imported twice. First {', '.join(steps)}. Then set the "
+                        f"currency of any account still without one with {assign}"
                     )
-                    if pair_account_ids:
-                        placeholders = ", ".join("?" for _ in pair_account_ids)
-                        overlapping_unknown_accounts = [
-                            str(row[0])
-                            for row in self._db.execute(
-                                f"""
-                                SELECT account_id FROM {DIM_ACCOUNTS.full_name}
-                                WHERE currency_code IS NULL
-                                  AND account_id IN ({placeholders})
-                                ORDER BY account_id
-                                """,  # TableRef constant, parameterized values
-                                pair_account_ids,
-                            ).fetchall()
-                        ]
-                        overlap_pairs = [
-                            (a, b, ratio)
-                            for a, b, ratio in pairs
-                            if a in overlapping_unknown_accounts
-                            or b in overlapping_unknown_accounts
-                        ]
-                        # A user who followed this check's own guidance and ran
-                        # rejected the account link declared the pair
-                        # genuinely distinct — admitting those rows into every
-                        # total is then the CORRECT outcome, not a convenience
-                        # override, so honor it here rather than re-detecting
-                        # the same "overlap" on every later run.
-                        if overlap_pairs:
-                            distinctness_pairs = self._query_distinctness_decided_pairs(
-                                {a for a, _, _ in overlap_pairs}
-                                | {b for _, b, _ in overlap_pairs}
-                            )
-                            if distinctness_pairs:
-                                overlap_pairs = [
-                                    (a, b, ratio)
-                                    for a, b, ratio in overlap_pairs
-                                    if (a, b) not in distinctness_pairs
-                                ]
-                                overlapping_unknown_accounts = sorted({
-                                    account_id
-                                    for a, b, _ in overlap_pairs
-                                    for account_id in (a, b)
-                                    if account_id in overlapping_unknown_accounts
-                                })
-                        if overlap_pairs:
-                            merged_away_accounts = self._query_merged_away_accounts(
-                                {a for a, _, _ in overlap_pairs}
-                                | {b for _, b, _ in overlap_pairs}
-                            )
-                            # Per account, not per pair: a merged-away account
-                            # breaks `accounts links run` for EVERY pair it is
-                            # in, not only the one naming its own accepted
-                            # decision (see _query_merged_away_accounts).
-                            transform_ready_pairs = [
-                                pair
-                                for pair in overlap_pairs
-                                if pair[0] in merged_away_accounts
-                                or pair[1] in merged_away_accounts
-                            ]
-                            not_merged_away = [
-                                pair
-                                for pair in overlap_pairs
-                                if pair[0] not in merged_away_accounts
-                                and pair[1] not in merged_away_accounts
-                            ]
-                            # Per pair, not per account (see _query_pending_decision_pairs).
-                            pending_decision_pairs = self._query_pending_decision_pairs(
-                                {a for a, _, _ in not_merged_away}
-                                | {b for _, b, _ in not_merged_away}
-                            )
-                            pending_pairs: list[tuple[str, str, float]] = []
-                            not_pending: list[tuple[str, str, float]] = []
-                            for pair in not_merged_away:
-                                oriented = (
-                                    min(pair[0], pair[1]),
-                                    max(pair[0], pair[1]),
-                                )
-                                target: list[tuple[str, str, float]] = (
-                                    pending_pairs
-                                    if oriented in pending_decision_pairs
-                                    else not_pending
-                                )
-                                target.append(pair)
-                            mergeable_accounts = self._query_mergeable_accounts(
-                                {a for a, _, _ in not_pending}
-                                | {b for _, b, _ in not_pending}
-                            )
-                            review_pairs = [
-                                pair
-                                for pair in not_pending
-                                if pair[0] in mergeable_accounts
-                                or pair[1] in mergeable_accounts
-                            ]
-                            no_link_pairs = [
-                                pair
-                                for pair in not_pending
-                                if pair[0] not in mergeable_accounts
-                                and pair[1] not in mergeable_accounts
-                            ]
-                            no_link_source_types = self._query_account_source_types(
-                                {a for a, _, _ in no_link_pairs}
-                                | {b for _, b, _ in no_link_pairs}
-                            )
-                except Exception as e:
-                    # DIM_ACCOUNTS and FCT_TRANSACTIONS were already queried
-                    # successfully above, so this is NOT the core-views-absent
-                    # case the outer try guards — it is a failure inside the
-                    # shared overlap query, the follow-up unknown-currency
-                    # lookup, the distinctness-relief query, or the
-                    # awaiting-transform query. Fail closed
-                    # rather than falling through to the unqualified "just
-                    # assign a currency" advice below: an unresolved overlap
-                    # check must never read as a clean one (that silent
-                    # fallthrough is the GH #410 regression). Every query in
-                    # this block must share one isolation boundary — splitting
-                    # it after the fact is how the distinctness query shipped
-                    # unwrapped in the first place.
-                    #
-                    # Broad on purpose, matching _run_duplicate_account_overlap's
-                    # catch on the identical call: two callers of one method must
-                    # not disagree about what its failure means. Breadth is also
-                    # what keeps the blast radius here local — run_all invokes
-                    # every invariant bare, so anything escaping this frame costs
-                    # the user the whole doctor report rather than this one row,
-                    # and the queries above reach get_settings(), whose failure
-                    # is not a duckdb.Error. Catching narrowly would buy no
-                    # safety the fail-closed branch below does not already
-                    # provide, and would spend the report to do it.
-                    logger.debug(
-                        "currency_integrity overlap probe failed: "
-                        f"{type(e).__name__} at "
-                        f"{exception_origin(e.__cause__ or e)}"
-                    )
-                    overlap_probe_failed = True
-                    overlapping_unknown_accounts = []
-                    overlap_pairs = []
-                    transform_ready_pairs = []
-                    pending_pairs = []
-                    review_pairs = []
-                    no_link_pairs = []
-                    no_link_source_types = set()
-            if overlap_probe_failed:
-                # No _currency_assignment_closing(no_link_pairs=...) call: the
-                # probe itself crashed, so there is no pair population to
-                # partition into buckets — only its converged clearance
-                # sentence applies (_ASSIGN_ONCE_CLEAR).
-                return InvariantResult(
-                    name=name,
-                    status="fail",
-                    detail=(
-                        f"{', '.join(parts)} have an unknown currency, and "
-                        "the duplicate-account overlap check that would "
-                        "confirm whether any of them mirror an existing "
-                        "account could not run. Do not assign a currency "
-                        "yet — an account with an unchecked duplicate risk "
-                        "is exactly the case whose rows a currency "
-                        "assignment would admit into every total. Run "
-                        "`moneybin accounts links run` to check for a "
-                        "duplicate manually — its no-argument sweep matches "
-                        "institution/last-four/name, not the transaction "
-                        "overlap this check measures, so a clean sweep does "
-                        "not by itself clear this."
-                        f"{_ASSIGN_ONCE_CLEAR}"
-                    ),
-                    affected_ids=[
-                        *(
-                            f"transaction:{transaction_id}"
-                            for transaction_id in unknown_transactions
-                        ),
-                    ],
-                    account_ids=_publishable_account_ids(unknown_accounts),
-                )
-            if overlapping_unknown_accounts and review_pairs:
-                # Capped like transform_model_presence's missing[:5] above: an
-                # unbounded pair count must not make this message unbounded.
-                # Oriented unknown-currency-first (see _orient_overlap_pair)
-                # so the fallback command below absorbs the likely duplicate
-                # into the established account in the common case, rather
-                # than the query's alphabetical (LEAST, GREATEST) order,
-                # which has no relationship to which side is trustworthy.
-                oriented_review_pairs = [
-                    (*_orient_overlap_pair(a, b, overlapping_unknown_accounts), ratio)
-                    for a, b, ratio in review_pairs
-                ]
-                shown_pairs, pair_descriptions, overflow_note = (
-                    _capped_pair_descriptions(oriented_review_pairs)
-                )
-                # The placeholders keep the positions meaningful when both
-                # ids are altered; they reuse the label vocabulary the opening
-                # clause already establishes for this pair.
-                #
-                # Every pair here has at least one mergeable side — not
-                # because that is inherent, but because the review_pairs
-                # partition above already filtered out the pairs where it
-                # isn't (see _query_mergeable_accounts and
-                # _orient_overlap_pair's docstring for why a filter is needed
-                # at all).
-                fallback_commands = "; ".join(
-                    "`moneybin accounts links run "
-                    f"{_command_account_id(absorbed, '<unknown-currency-account>')} "
-                    f"{_command_account_id(survivor, '<other-account>')}`"
-                    for absorbed, survivor, _ in shown_pairs
-                )
-                masked_note = _altered_id_note(
-                    (
-                        account_id
-                        for absorbed, survivor, _ in shown_pairs
-                        for account_id in (absorbed, survivor)
-                    ),
-                    commands_use_placeholders=True,
-                )
-                # transform_ready_pairs can be non-empty here too (a mix of
-                # decided and undecided pairs) — named separately rather than
-                # folded into fallback_commands, which only ever names pairs
-                # `accounts links run` can still act on.
-                transform_note = (
-                    f" Separately, {len(transform_ready_pairs)} pair(s) "
-                    "already have an accepted decision awaiting `moneybin "
-                    "transform apply` — that may resolve those without "
-                    "further review."
-                    if transform_ready_pairs
-                    else ""
-                )
-                closing = _currency_assignment_closing(
-                    no_link_pairs=no_link_pairs,
-                    no_link_source_types=no_link_source_types,
-                    pending_pairs=pending_pairs,
-                )
-                return InvariantResult(
-                    name=name,
-                    status="fail",
-                    detail=(
-                        f"{', '.join(parts)} have an unknown currency, and "
-                        f"{len(overlapping_unknown_accounts)} of those "
-                        "account(s) mirror an existing account's transactions "
-                        "at the same institution, each pair shown as "
-                        # Not "unknown:known" — when both sides of a pair lack
-                        # a currency (a realistic profile: two never-assigned
-                        # duplicate imports), the second id is unknown-currency
-                        # too, and _orient_overlap_pair's own docstring keeps
-                        # the incoming order as-is for that case since there is
-                        # no correct side to name first. "other-account" is
-                        # true in every case; only the first id is guaranteed
-                        # unknown-currency (see _orient_overlap_pair).
-                        f"unknown-currency-account:other-account "
-                        f"({pair_descriptions}{overflow_note}) — most likely "
-                        "one account imported twice. The unknown currency is "
-                        "the only thing holding those duplicate rows out of "
-                        "every total, so resolve account identity FIRST: run "
-                        "`moneybin accounts links run`, then decide with "
-                        "`moneybin review decide <decision_id> accept --into "
-                        "<account> --type account-links` (or `reject` if they are "
-                        "genuinely distinct). Identity resolution matches on "
-                        "institution+last-four and name similarity, not the "
-                        "transaction overlap this check measures, so any "
-                        "pair may raise no proposal at all — if so, name it "
-                        "yourself, unknown-currency id first. That absorbs the "
-                        "duplicate rather than the account already carrying a "
-                        "currency whenever both hold an accepted source-native "
-                        "link, and reverses when only the established one does, "
-                        f"so read the preview either way: {fallback_commands}, "
-                        "each queuing the same reviewable proposal from its "
-                        "own ids. The order named here is a best-effort hint, "
-                        "not a guarantee — the merge preview shown by "
-                        "`moneybin review decide` names the actual absorbed and "
-                        "surviving accounts, and that is what to check before "
-                        f"confirming.{transform_note}{masked_note}{closing}"
-                    ),
-                    affected_ids=[
-                        *(
-                            f"transaction:{transaction_id}"
-                            for transaction_id in unknown_transactions
-                        ),
-                    ],
-                    account_ids=_publishable_account_ids(unknown_accounts),
-                )
-            if overlapping_unknown_accounts and transform_ready_pairs:
-                # Every remaining pair touches a merged-away account — see
-                # _query_merged_away_accounts for why `accounts links run`
-                # would be a dead end for it.
-                shown, pair_descriptions, overflow_note = _capped_pair_descriptions(
-                    transform_ready_pairs
-                )
-                # pair_descriptions above can show an altered id here too,
-                # and this branch used to leave it unexplained — the sibling
-                # review-pairs branch carried the note alone.
-                masked_note = _altered_id_note(
-                    (account_id for a, b, _ in shown for account_id in (a, b)),
-                    commands_use_placeholders=False,
-                )
-                closing = _currency_assignment_closing(
-                    no_link_pairs=no_link_pairs,
-                    no_link_source_types=no_link_source_types,
-                    pending_pairs=pending_pairs,
-                )
-                return InvariantResult(
-                    name=name,
-                    status="fail",
-                    detail=(
-                        f"{', '.join(parts)} have an unknown currency, and "
-                        f"{len(transform_ready_pairs)} pair(s) already have "
-                        "an accepted account-link "
-                        f"decision ({pair_descriptions}{overflow_note}) "
-                        "that has not reached `core.*` yet — the merge is "
-                        "recorded, but a refresh/transform did not "
-                        "complete after it, so the transactions still "
-                        "show as two accounts. Run `moneybin transform apply` "
-                        "to apply it (`moneybin accounts links run` would "
-                        f"refuse — a decision already covers this pair).{masked_note}"
-                        f"{closing}"
-                    ),
-                    affected_ids=[
-                        *(
-                            f"transaction:{transaction_id}"
-                            for transaction_id in unknown_transactions
-                        ),
-                    ],
-                    account_ids=_publishable_account_ids(unknown_accounts),
-                )
-            if overlapping_unknown_accounts and pending_pairs:
-                # review_pairs and transform_ready_pairs are empty here (see _query_pending_decision_pairs).
-                shown, pair_descriptions, overflow_note = _capped_pair_descriptions(
-                    pending_pairs
-                )
-                masked_note = _altered_id_note(
-                    (account_id for a, b, _ in shown for account_id in (a, b)),
-                    commands_use_placeholders=False,
-                )
-                closing = _currency_assignment_closing(
-                    no_link_pairs=no_link_pairs,
-                    no_link_source_types=no_link_source_types,
-                )
-                return InvariantResult(
-                    name=name,
-                    status="fail",
-                    detail=(
-                        f"{', '.join(parts)} have an unknown currency, and "
-                        f"{len(pending_pairs)} pair(s) already have a "
-                        "pending account-link decision "
-                        f"({pair_descriptions}{overflow_note})"
-                        f"{_PENDING_DECISION_ROUTING}{masked_note}"
-                        f"{closing}"
-                    ),
-                    affected_ids=[
-                        *(
-                            f"transaction:{transaction_id}"
-                            for transaction_id in unknown_transactions
-                        ),
-                    ],
-                    account_ids=_publishable_account_ids(unknown_accounts),
-                )
-            if overlapping_unknown_accounts and no_link_pairs:
-                # review_pairs, transform_ready_pairs, and pending_pairs are
-                # all empty here — every overlap this account has is with an
-                # account that never completed identity resolution at all
-                # (see _query_mergeable_accounts). No `accounts links run`
-                # command is publishable for any of them.
-                shown, pair_descriptions, overflow_note = _capped_pair_descriptions(
-                    no_link_pairs
-                )
-                masked_note = _altered_id_note(
-                    (account_id for a, b, _ in shown for account_id in (a, b)),
-                    commands_use_placeholders=False,
-                )
-                return InvariantResult(
-                    name=name,
-                    status="fail",
-                    detail=(
-                        f"{', '.join(parts)} have an unknown currency, and "
-                        f"{len(overlapping_unknown_accounts)} of those "
-                        "account(s) mirror an existing account's transactions "
-                        "at the same institution, but neither account in "
-                        f"({pair_descriptions}{overflow_note}) holds a "
-                        "completed identity link, so `accounts links run` "
-                        "would refuse either order. Do not assign a currency "
-                        "yet, for the same reason as always: an unchecked "
-                        "duplicate risk is exactly the case a currency "
-                        "assignment would admit into every total. A resolver "
-                        "failure after the raw rows already loaded is the "
-                        f"current cause. {_no_link_recovery_instruction(no_link_source_types)} "
-                        f"Then re-run `moneybin system doctor`.{masked_note}"
-                    ),
-                    affected_ids=[
-                        *(
-                            f"transaction:{transaction_id}"
-                            for transaction_id in unknown_transactions
-                        ),
-                    ],
-                    account_ids=_publishable_account_ids(unknown_accounts),
-                )
+                else:
+                    advice = f"Set one with {assign}"
             return InvariantResult(
                 name=name,
                 status="fail",
-                detail=(
-                    f"{', '.join(parts)} have an unknown currency. Their amounts "
-                    "are segmented out of every total until you assign one — "
-                    "run `moneybin accounts set <account> --currency <ISO 4217>`, "
-                    "then the rebuild it names, `moneybin refresh --step "
-                    "transform`: the setting is app state, and core.* only picks "
-                    "it up on the next transform, so this check keeps failing "
-                    "until you re-run one. "
-                    "MoneyBin never guesses a currency, because a wrong guess "
-                    "would silently blend into a figure nothing could flag."
-                ),
-                # Prefixed by grain, matching orphan_app_state's note:/tag:
-                # convention: the two id kinds need different fixes, and a
-                # recipe reading a bare mixed list cannot tell which is which
-                # without re-querying.
+                detail=unknown + advice,
                 affected_ids=[
-                    *(
-                        f"transaction:{transaction_id}"
-                        for transaction_id in unknown_transactions
-                    ),
+                    f"transaction:{transaction_id}"
+                    for transaction_id in unknown_transactions
                 ],
                 account_ids=_publishable_account_ids(unknown_accounts),
             )

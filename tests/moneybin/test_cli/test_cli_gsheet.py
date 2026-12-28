@@ -21,6 +21,7 @@ from moneybin.connectors.gsheet.pull_service import PullResult
 from moneybin.database import Database
 from moneybin.privacy.classification import classify
 from moneybin.privacy.payloads.gsheet import GsheetConnectionsPayload
+from moneybin.services.import_service import CreatedAccount
 
 runner = CliRunner()
 
@@ -140,6 +141,11 @@ def _make_load_result(*, rows_inserted: int = 5, rows_upserted: int = 0) -> Load
         rows_inserted=rows_inserted,
         rows_soft_deleted=0,
         rows_upserted=rows_upserted,
+        accounts_created=(
+            CreatedAccount(
+                account_id="acct00000001", account_name="Checking", currency_code="USD"
+            ),
+        ),
     )
 
 
@@ -236,6 +242,7 @@ def test_gsheet_connect_text_output(mock_build: MagicMock) -> None:
     assert result.exit_code == 0, result.output
     assert "Connected" in result.stdout
     assert "conn_abc123" in result.stdout
+    assert "Created account: Checking (acct00000001), USD" in result.stderr
 
 
 @pytest.mark.unit
@@ -506,6 +513,7 @@ def test_gsheet_pull_requested_drift_is_partial_and_nonzero_in_text_and_json(
             "rows_soft_deleted": 0,
             "drift_reason": "header changed",
             "error_message": None,
+            "accounts_created": [],
         }
     ]
 

@@ -1201,7 +1201,7 @@
   ]
  },
  "extractors/tabular/schema/raw_tabular_accounts.sql": {
-  "sha256": "7918977e045e0858b87b5a77ea77a1fc5cdb47d84a32233a2819cc46a07efff9",
+  "sha256": "9852d77058378d382f3570e2075561f65ea9b44f96047a8c05f13e0a242eaad6",
   "plan": [
    {
     "schema_name": "raw",
@@ -1239,7 +1239,7 @@
      ],
      [
       "currency",
-      "Default currency for this account if known (ISO 4217 code)"
+      "Currency the source states for this account (ISO 4217 code); NULL when it states none or several"
      ],
      [
       "source_file",
@@ -1264,6 +1264,10 @@
      [
       "loaded_at",
       "Timestamp when this record was written to the raw table"
+     ],
+     [
+      "default_currency",
+      "The profile's home currency when this row was first written; the account takes it only while no source states a currency"
      ]
     ]
    }

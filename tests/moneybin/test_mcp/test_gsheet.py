@@ -36,6 +36,7 @@ from moneybin.mcp.tools.gsheet import (
     gsheet_pull,
     register_gsheet_tools,
 )
+from moneybin.services.import_service import CreatedAccount
 
 
 def _make_connection(
@@ -85,8 +86,24 @@ def _make_detection() -> DetectionResult:
     )
 
 
+_CREATED = {
+    "account_id": "acct00000001",
+    "account_name": "Checking",
+    "currency_code": "USD",
+}
+
+
 def _make_load_result() -> LoadResult:
-    return LoadResult(rows_inserted=10, rows_upserted=2, rows_soft_deleted=1)
+    return LoadResult(
+        rows_inserted=10,
+        rows_upserted=2,
+        rows_soft_deleted=1,
+        accounts_created=(
+            CreatedAccount(
+                account_id="acct00000001", account_name="Checking", currency_code="USD"
+            ),
+        ),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -441,6 +458,8 @@ async def test_gsheet_connect_returns_envelope_with_connection(
     assert envelope.data.connection.connection_id == "conn_abc"
     assert envelope.data.initial_pull is not None
     assert envelope.data.initial_pull.rows_inserted == 10
+    assert envelope.data.initial_pull.accounts_created == [_CREATED]
+    assert any("accounts_set" in a for a in envelope.actions)
     # Agent should see how to pull again and check status next
     assert any("gsheet_pull" in a for a in envelope.actions)
 
@@ -663,6 +682,8 @@ async def test_gsheet_pull_returns_status_per_connection(
     by_id = {p.connection_id: p for p in pulls}
     assert by_id["conn_a"].status == "complete"
     assert by_id["conn_a"].rows_inserted == 10
+    assert by_id["conn_a"].accounts_created == [_CREATED]
+    assert any("accounts_set" in a for a in envelope.actions)
     assert by_id["conn_b"].status == "drift_detected"
     # Drift on conn_b must surface a reconnect hint to the agent.
     assert any("gsheet_connect" in a and "conn_b" in a for a in envelope.actions)

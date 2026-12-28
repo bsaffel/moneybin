@@ -66,12 +66,80 @@ class TestProfileCreate:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         mock_svc.create.return_value = Path("/fake/profiles/alice")
         result = runner.invoke(app, ["create", "alice"])
         assert result.exit_code == 0
         mock_svc.create.assert_called_once_with(
-            "alice", init_inbox=False, reporting_timezone="UTC"
+            "alice", init_inbox=False, reporting_timezone="UTC", home_currency=None
         )
+
+    @patch("moneybin.cli.commands.profile.ProfileService")
+    def test_create_passes_the_home_currency_option(self, mock_cls: MagicMock) -> None:
+        mock_svc = mock_cls.return_value
+        mock_svc.exists.return_value = False
+        mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = "EUR"
+        mock_svc.create.return_value = Path("/fake/profiles/alice")
+
+        result = runner.invoke(app, ["create", "alice", "--home-currency", "EUR"])
+
+        assert result.exit_code == 0, result.output
+        assert mock_svc.create.call_args.kwargs["home_currency"] == "EUR"
+        assert "EUR" in result.stdout
+        assert "profile set home_currency" not in result.output
+
+    @patch("moneybin.cli.commands.profile.ProfileService")
+    def test_create_without_a_home_currency_says_how_to_set_it(
+        self, mock_cls: MagicMock
+    ) -> None:
+        mock_svc = mock_cls.return_value
+        mock_svc.exists.return_value = False
+        mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
+        mock_svc.create.return_value = Path("/fake/profiles/alice")
+
+        result = runner.invoke(app, ["create", "alice"])
+
+        assert "not set" in result.stdout
+        assert "moneybin profile set home_currency" in result.output
+
+    @pytest.mark.parametrize(
+        ("suggested", "answers", "expected"),
+        [
+            ("GBP", "\n", "GBP"),
+            ("GBP", "eur\n", "EUR"),
+            ("GBP", "euro\nEUR\n", "EUR"),
+            (None, "\n", None),
+        ],
+        ids=["accept", "change", "retry", "skip"],
+    )
+    @patch("moneybin.cli.commands.profile.ProfileService")
+    def test_create_asks_for_a_home_currency(
+        self,
+        mock_cls: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+        suggested: str | None,
+        answers: str,
+        expected: str | None,
+    ) -> None:
+        monkeypatch.setattr(
+            "moneybin.cli.utils.get_terminal_policy", lambda: _interactive_policy()
+        )
+        monkeypatch.setattr(
+            "moneybin.services.profile_settings_service.suggest_home_currency",
+            lambda: suggested,
+        )
+        mock_svc = mock_cls.return_value
+        mock_svc.exists.return_value = False
+        mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = expected
+        mock_svc.create.return_value = Path("/fake/profiles/alice")
+
+        result = runner.invoke(app, ["create", "alice"], input=answers)
+
+        assert result.exit_code == 0, result.output
+        assert mock_svc.create.call_args.kwargs["home_currency"] == expected
 
     @patch("moneybin.cli.commands.profile.ProfileService")
     def test_create_with_init_inbox_flag(self, mock_cls: MagicMock) -> None:
@@ -80,11 +148,12 @@ class TestProfileCreate:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         mock_svc.create.return_value = Path("/fake/profiles/alice")
         result = runner.invoke(app, ["create", "alice", "--init-inbox"])
         assert result.exit_code == 0
         mock_svc.create.assert_called_once_with(
-            "alice", init_inbox=True, reporting_timezone="UTC"
+            "alice", init_inbox=True, reporting_timezone="UTC", home_currency=None
         )
 
     @patch("moneybin.cli.commands.profile.ProfileService")
@@ -94,11 +163,12 @@ class TestProfileCreate:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         mock_svc.create.return_value = Path("/fake/profiles/alice")
         result = runner.invoke(app, ["create", "alice", "--no-init-inbox"])
         assert result.exit_code == 0
         mock_svc.create.assert_called_once_with(
-            "alice", init_inbox=False, reporting_timezone="UTC"
+            "alice", init_inbox=False, reporting_timezone="UTC", home_currency=None
         )
 
     @patch("moneybin.cli.commands.profile.ProfileService")
@@ -109,6 +179,7 @@ class TestProfileCreate:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         mock_svc.create.side_effect = ProfileExistsError("exists")
         result = runner.invoke(app, ["create", "alice"])
         assert result.exit_code == 1
@@ -128,6 +199,7 @@ class TestProfileCreate:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         mock_svc.exists.return_value = True  # bare, unregistered directory
         mock_svc.create.return_value = Path("/fake/profiles/alice")
 
@@ -146,6 +218,7 @@ class TestProfileCreate:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         mock_svc.exists.return_value = False
         mock_svc.create.return_value = Path("/fake/profiles/alice")
 
@@ -169,6 +242,7 @@ class TestProfileCreate:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         mock_svc.exists.return_value = True  # bare directory...
         mock_svc.has_database.return_value = False  # ...with nothing in it
         mock_svc.create.return_value = Path("/fake/profiles/alice")
@@ -188,6 +262,7 @@ class TestProfileCreate:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         mock_svc.exists.return_value = True
         mock_svc.has_database.return_value = True
         mock_svc.create.return_value = Path("/fake/profiles/alice")
@@ -205,6 +280,7 @@ class TestProfileCreate:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         mock_svc.exists.return_value = False
         mock_svc.list.return_value = []
         mock_svc.create.return_value = Path("/fake/profiles/alice")
@@ -224,6 +300,7 @@ class TestProfileCreate:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         mock_svc.exists.return_value = False
         mock_svc.list.return_value = [{"name": "demo", "active": True, "path": "/f"}]
         mock_svc.create.return_value = Path("/fake/profiles/alice")
@@ -242,6 +319,7 @@ class TestProfileCreate:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         mock_svc.exists.return_value = False
         mock_svc.list.return_value = [{"name": "demo", "active": True, "path": "/f"}]
         mock_svc.create.return_value = Path("/fake/profiles/alice")
@@ -266,6 +344,7 @@ class TestProfileCreate:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         mock_svc.create.side_effect = ProfileExistsError("exists")
 
         result = runner.invoke(app, ["create", "alice"])
@@ -282,6 +361,7 @@ class TestProfileCreate:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         mock_svc.exists.return_value = False
         mock_svc.list.return_value = []
         mock_svc.create.return_value = Path("/fake/profiles/alice")
@@ -315,6 +395,7 @@ class TestProfileList:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         mock_svc.list.return_value = [
             {"name": "alice", "active": True, "path": "/fake"},
             {"name": "bob", "active": False, "path": "/fake"},
@@ -332,6 +413,7 @@ class TestProfileList:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         mock_svc.list.return_value = []
         with caplog.at_level(logging.INFO, logger="moneybin.cli.commands.profile"):
             result = runner.invoke(app, ["list"])
@@ -346,6 +428,7 @@ class TestProfileList:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         mock_svc.list.return_value = [
             {"name": "alice", "active": True, "path": "/fake"},
             {"name": "bob", "active": False, "path": "/fake"},
@@ -365,6 +448,7 @@ class TestProfileSwitch:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         result = runner.invoke(app, ["switch", "bob"])
         assert result.exit_code == 0
         mock_svc.switch.assert_called_once_with("bob")
@@ -377,6 +461,7 @@ class TestProfileSwitch:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         mock_svc.switch.side_effect = ProfileNotFoundError("not found")
         result = runner.invoke(app, ["switch", "ghost"])
         assert result.exit_code == 1
@@ -393,6 +478,7 @@ class TestProfileDelete:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         monkeypatch.setattr(
             "moneybin.cli.commands.profile.get_terminal_policy", _interactive_policy
         )
@@ -406,6 +492,7 @@ class TestProfileDelete:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         result = runner.invoke(app, ["delete", "alice", "--yes"])
         assert result.exit_code == 0
         mock_svc.delete.assert_called_once_with("alice")
@@ -418,6 +505,7 @@ class TestProfileDelete:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         monkeypatch.setattr(
             "moneybin.cli.commands.profile.get_terminal_policy", _interactive_policy
         )
@@ -433,6 +521,7 @@ class TestProfileDelete:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         mock_svc.delete.side_effect = ProfileNotFoundError("not found")
         result = runner.invoke(app, ["delete", "ghost", "--yes"])
         assert result.exit_code == 1
@@ -465,6 +554,7 @@ class TestProfileShow:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         mock_svc.show.return_value = {
             "name": "alice",
             "active": True,
@@ -486,6 +576,7 @@ class TestProfileShow:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         mock_svc.show.return_value = {
             "name": "bob",
             "active": False,
@@ -512,6 +603,7 @@ class TestProfileShow:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         mock_svc.show.side_effect = ProfileNotFoundError("not found")
         result = runner.invoke(app, ["show", "ghost"])
         assert result.exit_code == 1
@@ -526,6 +618,7 @@ class TestProfileShow:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         mock_svc.show.return_value = {
             "name": "alice",
             "active": True,
@@ -549,6 +642,7 @@ class TestProfileSet:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         mock_svc.list.return_value = [{"name": "alice", "active": True, "path": "/f"}]
         result = runner.invoke(app, ["set", "logging.level", "DEBUG"])
         assert result.exit_code == 0
@@ -562,6 +656,7 @@ class TestProfileSet:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         result = runner.invoke(
             app, ["set", "logging.level", "DEBUG", "--profile", "bob"]
         )
@@ -574,6 +669,7 @@ class TestProfileSet:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         mock_svc.list.return_value = [{"name": "alice", "active": True, "path": "/f"}]
         mock_svc.set.side_effect = ValueError("Key must be section.field")
         result = runner.invoke(app, ["set", "badkey", "value"])
@@ -587,6 +683,7 @@ class TestProfileSet:
         mock_svc.exists.return_value = False
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
+        mock_svc.home_currency.return_value = None
         mock_svc.list.return_value = []
         mock_svc.set.side_effect = ProfileNotFoundError("not found")
         result = runner.invoke(
@@ -612,7 +709,10 @@ def test_interactive_creation_suggests_machine_iana_timezone(
     result = runner.invoke(app, ["create", "alice", "--no-init-inbox"], input="\n")
     assert result.exit_code == 0, result.output
     service.create.assert_called_once_with(
-        "alice", init_inbox=False, reporting_timezone="America/New_York"
+        "alice",
+        init_inbox=False,
+        reporting_timezone="America/New_York",
+        home_currency=None,
     )
     assert "Reporting timezone" in result.stdout and "America/New_York" in result.stdout
 

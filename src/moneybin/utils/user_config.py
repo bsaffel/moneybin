@@ -321,12 +321,12 @@ def ensure_default_profile() -> str:
 
     svc = ProfileService()
     try:
-        from moneybin.cli.utils import get_terminal_policy
+        from moneybin.cli.utils import get_terminal_policy, prompt_home_currency
         from moneybin.services.profile_settings_service import (
             suggest_reporting_timezone,
         )
 
-        zone = None
+        zone = currency = None
         if not svc.has_database(profile_name):
             zone = (
                 typer.prompt(
@@ -335,7 +335,10 @@ def ensure_default_profile() -> str:
                 if get_terminal_policy().interactive
                 else "UTC"
             )
-        profile_dir = svc.create(profile_name, reporting_timezone=zone)
+            currency = prompt_home_currency()
+        profile_dir = svc.create(
+            profile_name, reporting_timezone=zone, home_currency=currency
+        )
     except ProfileExistsError:
         from moneybin.config import get_base_dir
 
@@ -358,6 +361,13 @@ def ensure_default_profile() -> str:
     typer.echo(f"\n🎉 Your default profile '{profile_name}' has been created!")
     typer.echo(f"    Data will be stored in: {profile_dir}")
     typer.echo(f"    Reporting timezone: {svc.reporting_timezone(profile_name)}")
+    typer.echo(
+        "    Home currency: "
+        + (
+            svc.home_currency(profile_name)
+            or "not set (moneybin profile set home_currency <CODE>)"
+        )
+    )
 
     # ProfileService.create() already initializes the encrypted database,
     # so no separate init step is needed here.

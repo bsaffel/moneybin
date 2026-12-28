@@ -402,7 +402,11 @@ def test_inbox_drain_json_minted_account_is_medium_sensitivity(
                 "filename": "march.ofx",
                 "transactions": 47,
                 "accounts_created": [
-                    {"account_id": "9f8e7d6c5b4a", "account_name": "Chase Checking"}
+                    {
+                        "account_id": "9f8e7d6c5b4a",
+                        "account_name": "Chase Checking",
+                        "currency_code": "USD",
+                    }
                 ],
             }
         ],
@@ -433,7 +437,11 @@ def test_inbox_drain_names_accounts_it_minted(
                 "filename": "chase-checking/march.ofx",
                 "transactions": 47,
                 "accounts_created": [
-                    {"account_id": "9f8e7d6c5b4a", "account_name": "Chase Checking"}
+                    {
+                        "account_id": "9f8e7d6c5b4a",
+                        "account_name": "Chase Checking",
+                        "currency_code": "USD",
+                    }
                 ],
             }
         ],
@@ -768,7 +776,11 @@ def _outcome_drain() -> InboxSyncResult:
                 "row_count": 0,
                 "row_kind": "transactions",
                 "accounts_created": [
-                    {"account_id": "9f8e7d6c5b4a", "account_name": "Checking"}
+                    {
+                        "account_id": "9f8e7d6c5b4a",
+                        "account_name": "Checking",
+                        "currency_code": "USD",
+                    }
                 ],
             }
         ],

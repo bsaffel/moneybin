@@ -1170,8 +1170,8 @@ nothing is not a question: on a fresh book there is no second answer available,
 and gating it made a first import of N files cost N confirms that each had one
 legal answer — confirm volume scaling with items instead of with uncertainty.
 Those imports proceed, and every surface names the accounts they created
-(`accounts_created`: the opaque id plus the label `core.dim_accounts` stores for
-that account, on the CLI, in the `import_files` per-file rows, and in the
+(`accounts_created`: the opaque id, the label `core.dim_accounts` stores for
+that account and its currency, on the CLI, in the `import_files` per-file rows, and in the
 `import_confirm` result). This is
 what keeps "magic stays visible" true: the two recoveries — rename with
 `accounts set`, merge with `accounts links run` — are named alongside it. Both
@@ -1229,7 +1229,7 @@ never disambiguates a masked `****1212` — it names the account positionally in
 
 An import that minted returns `accounts_created` on the result — per file in
 `import_files`, top-level in `import_confirm` — plus one `actions[]` entry naming
-the recoveries. The rows carry `{account_id, account_name}` and never the
+the recoveries. The rows carry `{account_id, account_name, currency_code}` and never the
 `source_account_key`, so nothing there is masked; the action names no account,
 because `actions[]` is prose the redaction pass does not classify. The agent's
 obligation is to tell the user an account came into existence.
