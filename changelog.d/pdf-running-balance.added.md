@@ -1,0 +1,1 @@
+A `Balance` or `Running Balance` column on a PDF statement now records the balance after each transaction, so days inside the statement period show observed balances, and a blank balance cell no longer stops the import. For a statement already imported, revert it and import it again.

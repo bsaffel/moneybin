@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,7 +28,7 @@ from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.extractors.pdf.ir import PdfDocument, PdfTable
 from moneybin.metrics.observations import MetricObservations
-from moneybin.orchestration.refresh import RefreshResult
+from moneybin.orchestration.refresh import RefreshResult, refresh
 from moneybin.repositories.pdf_formats_repo import PdfFormatsRepo
 from moneybin.services.import_confirmation import (
     ImportConfirmationRequiredError,
@@ -3803,3 +3804,225 @@ def test_batch_of_one_card_layout_is_one_counted_question(
     assert len(keys) == 1
     assert (None in keys) is not saveable
     assert [p["files_waiting"] for p in payloads] == [3 if saveable else 1] * 3
+
+
+# ---------------------------------------------------------------------------
+# Running-balance column → raw.tabular_transactions.balance
+# ---------------------------------------------------------------------------
+
+_Row = tuple[str, str, str, str]  # date, description, amount, printed balance
+
+_CHECKING_ROWS: list[_Row] = [
+    ("01/15/2024", "Coffee Shop", "-50.00", "950.00"),
+    ("01/20/2024", "Paycheck", "150.00", "1,100.00"),
+]
+
+
+def _balance_doc(
+    rows: list[_Row],
+    *,
+    header: str = "Balance",
+    opening: str = "Beginning Balance: $1000.00",
+    closing: str = "Ending Balance: $1100.00",
+    extra: tuple[str, ...] = (),
+    lead_lines: tuple[str, ...] = (),
+) -> PdfDocument:
+    headers = ["Date", "Description", "Amount", header]
+    return _make_doc(
+        text_lines=[
+            "Chase Bank Statement",
+            "Account Number: 1234",
+            "Statement Period: 01/01/2024",
+            "To: 01/31/2024",
+            opening,
+            closing,
+            *extra,
+            "  ".join(headers),
+            *lead_lines,
+            # A blank cell leaves the line one column short, as extracted text does.
+            *("  ".join(cell for cell in row if cell) for row in rows),
+            "Total:",
+        ],
+        tables=[
+            PdfTable(page=1, header=headers, rows=[list(row) for row in rows]),
+        ],
+    )
+
+
+def _save_balance_format(db: Database, doc: PdfDocument, header: str) -> None:
+    """A saved format whose balance column is frozen as text, as derivation left it."""
+    from moneybin.extractors.pdf.fingerprint import compute_fingerprint
+
+    recipe = _valid_recipe_dict()
+    recipe["row_region"]["start_anchor"] = f"Date  Description  Amount  {header}"
+    recipe["fields"].append({"name": header, "pattern": r".+", "cast": "str"})
+    PdfFormatsRepo(db).save_new(
+        "chase_balance_pdf",
+        recipe,
+        fingerprint=compute_fingerprint(doc),
+        institution_name="Chase",
+        document_kind="checking_statement",
+        front_end="text",
+        routing="transactions",
+        actor="test",
+    )
+
+
+def _import_doc(
+    db: Database,
+    tmp_path: Path,
+    doc: PdfDocument,
+    request: ImportRequest | None = None,
+) -> ImportResult:
+    svc, fake_pdf = _service_with_fake_pdf(db, doc, tmp_path)
+    with patch(
+        "moneybin.extractors.pdf.extractor.PDFExtractor.extract", return_value=doc
+    ):
+        return import_answering_gate(svc, fake_pdf, request, refresh=False)
+
+
+def _stored_balances(db: Database) -> list[Decimal | None]:
+    rows = db.execute(
+        "SELECT balance FROM raw.tabular_transactions "
+        "WHERE source_type = 'pdf' ORDER BY row_number"
+    ).fetchall()
+    return [row[0] for row in rows]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("header", "saved"),
+    [("Balance", False), ("Running Balance", False), ("Balance", True)],
+    ids=["derived", "derived-running", "saved-format"],
+)
+def test_pdf_running_balance_column_fills_balance(
+    db: Database, tmp_path: Path, header: str, saved: bool
+) -> None:
+    doc = _balance_doc(_CHECKING_ROWS, header=header)
+    if saved:
+        _save_balance_format(db, doc, header)
+
+    _import_doc(db, tmp_path, doc)
+
+    assert _stored_balances(db) == [Decimal("950.00"), Decimal("1100.00")]
+    assert db.execute("SELECT COUNT(*) FROM app.pdf_formats").fetchone() == (1,)
+
+    # The balance is no part of a transaction's identity.
+    stored = db.execute(
+        "SELECT transaction_id, source_account_key, amount "
+        "FROM raw.tabular_transactions WHERE source_type = 'pdf' ORDER BY row_number"
+    ).fetchall()
+    owner = db.execute(
+        "SELECT account_id FROM app.account_links "
+        "WHERE ref_value = ? AND ref_kind = 'source_native' AND status = 'accepted'",
+        [stored[0][1]],
+    ).fetchone()
+    assert owner is not None
+    expected = [
+        "pdf_"
+        + hashlib.sha256(
+            f"2024-01-01-2024-01-31|{day}|{amount}|0|0|{description}|{owner[0]}".encode()
+        ).hexdigest()[:16]
+        for day, description, amount in [
+            ("2024-01-15", "Coffee Shop", "-50.00"),
+            ("2024-01-20", "Paycheck", "150.00"),
+        ]
+    ]
+    assert [row[0] for row in stored] == expected
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("printed", "stored"),
+    [("600.00", "-600.00"), ("25.00 CR", "25.00"), ("-$25.00", "25.00")],
+)
+def test_pdf_card_running_balance_is_stored_as_owed(
+    db: Database, tmp_path: Path, printed: str, stored: str
+) -> None:
+    doc = _balance_doc(
+        [
+            ("01/15/2024", "Coffee Shop", "100.00", printed),
+            ("01/20/2024", "Payment", "-500.00", "100.00"),
+        ],
+        opening="Previous Balance: $500.00",
+        closing="New Balance: $100.00",
+        extra=("Minimum Payment Due: $25.00", "Credit Limit: $10,000"),
+    )
+
+    _import_doc(db, tmp_path, doc, ImportRequest(confirm=True))
+
+    assert _stored_balances(db) == [Decimal(stored), Decimal("-100.00")]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("printed", "stored"),
+    [
+        ("", None),
+        ("n/a", None),
+        ("see note 12", None),
+        ("950.00 OD", None),
+        ("99999999999999999999.00", None),
+        ("950.00 DR", Decimal("-950.00")),
+    ],
+    ids=["blank", "text", "text-with-number", "unknown-marker", "too-large", "debit"],
+)
+def test_pdf_unreadable_running_balance_never_fails_the_import(
+    db: Database, tmp_path: Path, printed: str, stored: Decimal | None
+) -> None:
+    doc = _balance_doc(
+        [
+            ("01/15/2024", "Coffee Shop", "-50.00", printed),
+            ("01/20/2024", "Paycheck", "150.00", "1,100.00"),
+        ],
+        # Still a balance line, not a row with a blank balance.
+        lead_lines=("01/01/2024  Balance Forward  1,000.00",),
+    )
+
+    result = _import_doc(db, tmp_path, doc)
+
+    assert result.transactions == 2
+    assert _stored_balances(db) == [stored, Decimal("1100.00")]
+
+
+@pytest.mark.integration
+def test_pdf_line_with_a_balance_and_no_amount_loads_nothing(
+    db: Database, tmp_path: Path
+) -> None:
+    """Its one number reads as the amount, so the statement cannot reconcile."""
+    doc = _balance_doc([
+        *_CHECKING_ROWS,
+        ("01/21/2024", "Rate change", "", "1,100.00"),
+    ])
+
+    with pytest.raises(PDFNeedsExtractionError):
+        _import_doc(db, tmp_path, doc)
+
+    assert _stored_balances(db) == []
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("newest_first", [False, True], ids=["oldest", "newest"])
+def test_pdf_running_balances_reach_daily_balances(
+    db: Database, tmp_path: Path, newest_first: bool
+) -> None:
+    rows: list[_Row] = [
+        ("01/15/2024", "Coffee Shop", "-50.00", "950.00"),
+        ("01/15/2024", "Bookshop", "-20.00", "930.00"),
+        # Disagrees with the statement's closing balance on the closing date.
+        ("01/31/2024", "Paycheck", "170.00", "1,099.00"),
+    ]
+    _import_doc(db, tmp_path, _balance_doc(rows[::-1] if newest_first else rows))
+
+    refresh(db, steps=["transform"])
+
+    daily = db.execute(
+        "SELECT balance_date, balance, observation_source "
+        "FROM core.fct_balances_daily WHERE balance_date IN (?, ?) "
+        "ORDER BY balance_date",
+        [date(2024, 1, 15), date(2024, 1, 31)],
+    ).fetchall()
+    assert daily == [
+        (date(2024, 1, 15), Decimal("930.00"), "tabular"),
+        (date(2024, 1, 31), Decimal("1100.00"), "pdf"),
+    ]

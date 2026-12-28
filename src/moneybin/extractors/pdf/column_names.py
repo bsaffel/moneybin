@@ -1,10 +1,11 @@
 """Shared column-name classification regexes for PDF transaction tables.
 
-Two modules use these patterns:
+These modules use these patterns:
 
 * ``auto_derive`` matches them against original PDF table column headers
   ("Transaction Amount", "Withdrawals", "Deposits") to infer the sign
   convention and identify the amount columns.
+* ``recipe`` finds the running-balance column, which it reads leniently.
 * ``routing`` matches them against the recipe ``FieldExtraction.name``
   (which preserves the original column header) to canonicalise row-dict
   keys ("Withdrawals" → ``"debit"``, "Deposit Amount" → ``"credit"``).
@@ -29,3 +30,5 @@ AMOUNT_NAME_RE = re.compile(r"amount", re.IGNORECASE)
 DATE_HEADER_RE = re.compile(r"^(date|trans.*date|posting.*date)$", re.IGNORECASE)
 POST_DATE_NAME_RE = re.compile(r"post(?:ing)?\s*date", re.IGNORECASE)
 DESC_NAME_RE = re.compile(r"description|memo|payee", re.IGNORECASE)
+# The whole header, so "Balance Transfer" is not a running balance.
+RUNNING_BALANCE_NAME_RE = re.compile(r"\s*(?:running\s+)?balance\s*", re.IGNORECASE)

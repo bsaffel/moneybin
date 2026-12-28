@@ -687,10 +687,14 @@ def test_a_balance_line_one_amount_short_of_the_layout_is_skipped() -> None:
 
     result = execute_recipe(recipe, "\n".join(text), [(1, n) for n in range(1, 5)])
 
-    assert len(result.rows) == 1
-    assert [(r.line, r.cause) for r in result.unplaced] == [
-        (4, "fewer columns than the layout has")
+    from decimal import Decimal
+
+    # SHOP is read as a row that prints no balance, never skipped.
+    assert [(r["desc"], r["amount"], r["balance"]) for r in result.rows] == [
+        ("CAFE", Decimal("-1.00"), "999.00"),
+        ("SHOP", Decimal("998.00"), ""),
     ]
+    assert result.unplaced == ()
 
 
 def test_a_placed_balance_line_still_loads() -> None:

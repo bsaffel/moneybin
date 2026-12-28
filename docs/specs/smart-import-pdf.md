@@ -168,6 +168,16 @@ A statement whose rows load and reconcile also stores the balances it prints, on
 
 Reverting and importing again keeps the notes, tags and categories on the re-imported transactions.
 
+### Running balance on transaction rows
+
+A column headed `Balance` or `Running Balance` fills `raw.tabular_transactions.balance`. Like other tabular running balances, it reaches `core.fct_balances` as `source_type='tabular'`, below the statement's own `pdf` balance.
+
+- **Parsed at write.** The recipe keeps the cell as printed, whatever cast it declares, so saved formats work unchanged.
+- **Sign.** The rule for statement balances applies, including `CR` and `DR`. A cell that is not one signed amount, or whose sign cannot be determined, stores NULL.
+- **Blank cells.** A line one column short of a layout ending in the balance column is a row with no balance, unless it is a balance line. Its last number is read as the amount. Reconciliation is what rejects a line that printed only a balance.
+- **Identity.** The balance is not part of `transaction_id`.
+- **Already imported.** Revert the statement and import it again.
+
 A non-statement file named `balances.pdf` or `seeds.pdf` gets the view `raw.pdf__<alias>`, which keeps the table names free.
 
 ### New table: `app.pdf_formats` (learned layouts) — Phase 2

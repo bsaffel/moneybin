@@ -89,6 +89,7 @@ from moneybin.extractors.pdf.routing import (
     incoming_pdf_transactions,
     metadata_under_sign,
     normalize_pdf_amount,
+    normalize_pdf_balance,
     pdf_account_type,
 )
 from moneybin.extractors.tabular.account_label import (
@@ -7403,6 +7404,7 @@ class ImportService:
                 "transaction_date": date_val,
                 "post_date": post_date_val,
                 "amount": amt,
+                "balance": normalize_pdf_balance(row, decision.recipe.sign_convention),
                 "description": str(desc) if desc is not None else None,
                 "source_file": str(canonical),
                 "source_type": "pdf",
@@ -7479,7 +7481,10 @@ class ImportService:
             if rows_list:
                 self._db.ingest_dataframe(
                     TABULAR_TRANSACTIONS.full_name,
-                    pl.DataFrame(rows_list),
+                    # Declared so a statement with no balances still types it.
+                    pl.DataFrame(
+                        rows_list, schema_overrides={"balance": pl.Decimal(18, 2)}
+                    ),
                     on_conflict="ignore",
                 )
                 rows_inserted = len(rows_list) - rows_already_present

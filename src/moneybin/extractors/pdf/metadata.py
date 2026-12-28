@@ -358,6 +358,15 @@ def _drop_leading_signs(text: str) -> tuple[str, list[int]]:
     return "".join(kept), origins
 
 
+def read_amount_cell(
+    cell: str, sign_convention: SignConvention | None
+) -> Decimal | None:
+    """Read a table cell holding one signed amount, or None if it holds anything else."""
+    if not _re.fullmatch(r"(?i:CR|DR)?[^A-Za-z]*+(?i:CR|DR)?", cell):
+        return None  # "see note 12" is not twelve.
+    return _read_balance(cell, 0, len(cell), sign_convention)
+
+
 def _read_balance(
     text: str, start: int, end: int, sign_convention: SignConvention | None
 ) -> Decimal | None:

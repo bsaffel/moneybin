@@ -32,6 +32,7 @@ from typing import Any, Literal
 import regex as _re
 from pydantic import BaseModel, Field, model_validator
 
+from moneybin.extractors.pdf.column_names import RUNNING_BALANCE_NAME_RE
 from moneybin.extractors.pdf.metadata import capture_metadata
 
 logger = logging.getLogger(__name__)
@@ -553,6 +554,10 @@ def rejoin_split_description(
 # ---------------------------------------------------------------------------
 
 
+def _is_running_balance(field: FieldExtraction) -> bool:
+    return field.cast != "date" and bool(RUNNING_BALANCE_NAME_RE.fullmatch(field.name))
+
+
 def extract_row(
     fields: list[FieldExtraction], cells: list[str], period: tuple[date, date] | None
 ) -> dict[str, Any] | None:
@@ -572,6 +577,10 @@ def _read_row(
     """``extract_row``, but a pattern that runs too long raises ``TimeoutError``."""
     row: dict[str, Any] = {}
     for fld, raw in zip(fields, cells, strict=True):
+        if _is_running_balance(fld):
+            # Kept as printed: an unreadable balance must not cost the row.
+            row[fld.name] = raw.strip()
+            continue
         m = _re.fullmatch(fld.pattern, raw.strip(), timeout=_PATTERN_TIMEOUT_SEC)
         if m is None:
             return None
@@ -641,6 +650,12 @@ def _place_line(
     if cells is None:
         return "the line took too long to read"
     width = len(recipe.fields)
+    if (
+        len(cells) == width - 1
+        and _is_running_balance(recipe.fields[-1])
+        and not is_balance_line(recipe, line)
+    ):
+        cells = [*cells, ""]  # a row that prints no balance
     if len(cells) < width:
         return "fewer columns than the layout has"
     wide = len(cells) > width

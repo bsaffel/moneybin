@@ -71,6 +71,9 @@ from moneybin.extractors.pdf.column_names import (
 from moneybin.extractors.pdf.column_names import (
     POST_DATE_NAME_RE as _POST_DATE_NAME_RE,
 )
+from moneybin.extractors.pdf.column_names import (
+    RUNNING_BALANCE_NAME_RE as _RUNNING_BALANCE_NAME_RE,
+)
 from moneybin.extractors.pdf.confidence import is_high_confidence, score
 from moneybin.extractors.pdf.fingerprint import compute_fingerprint, match_format
 from moneybin.extractors.pdf.ir import PdfDocument
@@ -79,6 +82,7 @@ from moneybin.extractors.pdf.metadata import (
     SignConvention,
     StatementMetadata,
     capture_metadata,
+    read_amount_cell,
 )
 from moneybin.extractors.pdf.recipe import (
     FieldExtraction,
@@ -313,6 +317,8 @@ def pdf_account_type(decision: RouteDecision) -> str | None:
 def _canonical_key(field: FieldExtraction) -> str:
     """Map a recipe FieldExtraction to the canonical row-dict key."""
     name = field.name
+    if field.cast != "date" and _RUNNING_BALANCE_NAME_RE.fullmatch(name):
+        return "balance"
     if field.cast == "date":
         if _POST_DATE_NAME_RE.search(name):
             return "post_date"
@@ -329,6 +335,8 @@ def _canonical_key(field: FieldExtraction) -> str:
     return name.lower()
 
 
+# DECIMAL(18,2) holds sixteen digits before the point; stay clear of rounding up.
+_BALANCE_LIMIT = Decimal(10) ** 16 - 1
 _AMOUNT_FIELD_KEYS: frozenset[str] = frozenset({"amount", "debit", "credit"})
 
 
@@ -420,6 +428,17 @@ def normalize_pdf_amount(row: dict[str, Any], sign_convention: str) -> Decimal:
         )
     amount = Decimal(str(row.get("amount", zero)))
     return -amount if sign_convention == "negative_is_income" else amount
+
+
+def normalize_pdf_balance(
+    row: dict[str, Any], sign_convention: SignConvention
+) -> Decimal | None:
+    """One row's running balance under the statement's sign, or None if unreadable."""
+    printed = read_amount_cell(str(row.get("balance", "")), sign_convention)
+    if printed is None or abs(printed) >= _BALANCE_LIMIT:
+        return None
+    signed = -printed if sign_convention == "negative_is_income" else printed
+    return signed.quantize(Decimal("0.01"))
 
 
 def incoming_pdf_transactions(
