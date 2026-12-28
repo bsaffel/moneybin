@@ -10,6 +10,7 @@ The CLI, the MCP server, and any DuckDB client can query the result there. The d
 - **Leaving another finance tool?** Start with [From your previous tool](#from-your-previous-tool).
 - **Holding a bank export?** Go to [By file format](#by-file-format).
 - **Connecting a live source?** See [Plaid](#live-banking-sync-plaid), [SimpleFIN](#simplefin-sync), or [Google Sheets](#live-tabular-sync-google-sheets).
+- **A file that would not import?** See [Find out why a file would fail](#find-out-why-a-file-would-fail).
 - **Checking or undoing an import?** See [Re-importing and dedup](#re-importing-and-dedup) and [Reverting an import](#reverting-an-import).
 - **Automating imports?** See [For scripts and agents](#for-scripts-and-agents).
 
@@ -1098,6 +1099,18 @@ Next: Use 'moneybin import formats show <name>' to inspect one format.
 - **List formats:** `import_status(sections=["formats"])`.
 - **Remove a user-saved format:** `import_revert(operation="delete_saved_format", format_name="...")`. The destructive tool rejects built-ins and records the deletion in the audit log.
 - **Set a batch's full label state:** `import_labels_set(import_id=..., labels=[...])`.
+
+## Find out why a file would fail
+
+Check a file before or after a failed import. Nothing is imported or saved, and MoneyBin makes no network request. If the database needs an upgrade first, the command stops and names `moneybin db migrate apply` rather than upgrading it.
+
+```bash
+moneybin import diagnose ~/Downloads/statement.pdf
+```
+
+A file that needs help gets the reason and what to do next. Any other file gets the [outcome](#what-each-import-outcome-means) an import would report. The command exits `1` for `needs_help` and `unsupported`.
+
+An interactive terminal also shows up to five of the lines that could not be read. `--output json` and piped output never include them, and neither does the text output when MoneyBin detects an AI app.
 
 ## What each import outcome means
 

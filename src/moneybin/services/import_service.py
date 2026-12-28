@@ -54,6 +54,7 @@ from moneybin.database import (
     DatabaseUpgradeRequiredError,
     SchemaDriftError,
     get_database,
+    require_current_schema,
 )
 from moneybin.errors import UserError, classify_user_error, exception_origin
 from moneybin.extractors.account_identity import (
@@ -910,6 +911,31 @@ def _unreadable_error(
     return error
 
 
+def _unreadable_pdf_error(exc: Exception) -> Exception:
+    """A PDF the extractor could not open."""
+    from moneybin.extractors.pdf.extractor import needs_password
+
+    return _unreadable_error(
+        exc, "password_protected" if needs_password(exc) else "file_unreadable"
+    )
+
+
+def _unfinished_pdf_error(exc: Exception) -> Exception:
+    """A PDF routing could not finish reading."""
+    error: Exception = exc
+    if isinstance(exc, ValueError):  # printed as is, and it can quote a row
+        error = ValueError(f"Could not finish reading this PDF: {type(exc).__name__}")
+    attach_diagnosis(error, diagnose("unrecognized"))
+    return error
+
+
+def _invalid_ofx_error(exc: Exception) -> ValueError:
+    """An OFX file that does not parse; type name only, as messages quote rows."""
+    error = ValueError(f"Invalid OFX file format: {type(exc).__name__}")
+    attach_diagnosis(error, diagnose("file_unreadable"))
+    return error
+
+
 def _tabular_diagnosis(result: "TransformResult", rows_read: int) -> ImportDiagnosis:
     """The diagnosis of a CSV or Excel file none of whose rows loaded."""
     rows = tuple(
@@ -943,12 +969,14 @@ def _file_type_label(path: Path) -> str:
 
 
 def needs_help_choices(
-    path: str, diagnosis: ImportDiagnosis | None
+    path: str, diagnosis: ImportDiagnosis | None, *, attempted: bool = True
 ) -> tuple[ImportChoice, ...]:
     """The choices for the file at ``path``; none without a diagnosis."""
     if diagnosis is None:
         return ()
-    return choices_for(diagnosis, path, _file_type_label(Path(path)))
+    return choices_for(
+        diagnosis, path, _file_type_label(Path(path)), attempted=attempted
+    )
 
 
 def count_needs_help(path: str, diagnosis: ImportDiagnosis | None) -> None:
@@ -2338,6 +2366,249 @@ def failed_file_result(
     )
 
 
+MAX_UNPLACED_TEXT = 5
+
+
+@dataclass(frozen=True)
+class FileCheck:
+    """What ``import diagnose`` says about one file."""
+
+    file: PerFileResult
+    """The row ``import files`` would report; no import id, nothing was saved."""
+    unplaced_text: tuple[str, ...] = ()
+    """The person's own unplaced lines, in ``diagnosis.unplaced`` order.
+
+    For a terminal only: never put these in JSON, a log or an agent's output.
+    """
+
+
+def _checked(
+    path: Path,
+    file_type: str,
+    outcome: ResultOutcome,
+    row_count: int = 0,
+    *,
+    diagnosis: ImportDiagnosis | None = None,
+    unplaced_text: tuple[str, ...] = (),
+) -> FileCheck:
+    """A check that reached an outcome without raising."""
+    status: Literal[
+        "imported", "failed", "confirmation_required", "already_imported"
+    ] = "imported"
+    if outcome == "already_imported":
+        status = "already_imported"
+    elif outcome == "needs_decision":
+        status = "confirmation_required"
+    elif outcome not in SUCCESS_OUTCOMES:
+        status = "failed"
+    return FileCheck(
+        PerFileResult(
+            path=str(path),
+            status=status,
+            source_type=file_type,
+            outcome=outcome,
+            row_count=row_count,
+            row_kind=row_kind_for(outcome),
+            diagnosis=diagnosis,
+            choices=needs_help_choices(str(path), diagnosis, attempted=False),
+        ),
+        unplaced_text,
+    )
+
+
+def check_file(path: Path) -> FileCheck:
+    """What importing ``path`` would report. Writes nothing, anywhere.
+
+    A database or programmer error raises: it says nothing about the file.
+    """
+    try:
+        if not path.exists():
+            raise FileNotFoundError(f"File not found: {path}")
+        try:
+            # "skip": an ordinary open may upgrade or rebuild what it reads.
+            with get_database(read_only=True, migrations="skip") as db:
+                require_current_schema(db)
+                return ImportService(db).check(path)
+        except (DatabaseNotInitializedError, DatabaseKeyError) as exc:
+            return _check_without_database(path, exc)
+    except _DATABASE_ERRORS:
+        raise
+    except ImportConfirmationRequiredError as exc:
+        return _checked(path, exc.outcome.channel, "needs_decision")
+    except Exception as exc:
+        if attached_diagnosis(exc) is None and classify_user_error(exc) is None:
+            raise
+        failed = failed_file_result(str(path), exc, None)
+        return FileCheck(
+            replace(
+                failed,
+                choices=needs_help_choices(
+                    str(path), failed.diagnosis, attempted=False
+                ),
+            )
+        )
+
+
+def _check_without_database(path: Path, unopened: Exception) -> FileCheck:
+    """The reading stages alone; accounts cannot be checked without a database.
+
+    Raises ``unopened`` for a PDF, whose saved layouts live in the database, and
+    for a readable file in a locked database, where an import would fail on it.
+    """
+    from moneybin.services.import_request import ImportRequest
+
+    file_type = _detect_file_type(path)
+    if file_type == "pdf":
+        raise unopened
+    # Keep these stages in step with ImportService.check.
+    if file_type == "ofx":
+        canonical = path.resolve()
+        raw = canonical.read_bytes()
+        _, source_origin = _read_ofx(canonical, raw)
+        checked = _check_ofx_rows(path, raw, source_origin)
+    else:
+        source = _open_tabular(None, path, ImportRequest(), source_bytes=None)
+        checked = _check_tabular_rows(source, *_read_for_check(source))
+    if checked.file.outcome != "imported":
+        return checked
+    if isinstance(unopened, DatabaseKeyError):
+        raise unopened
+    return _checked(path, file_type, "needs_decision")
+
+
+def _read_ofx(canonical: Path, raw: bytes) -> tuple[Any, str]:
+    """Parse an OFX file and name its institution, as ``_import_ofx`` does."""
+    from moneybin.extractors.institution_resolution import (
+        InstitutionResolutionError,
+        resolve_institution,
+    )
+    from moneybin.extractors.ofx.extractor import parse_ofx_content
+
+    try:
+        parsed: Any = parse_ofx_content(raw, source_label=str(canonical))
+    except Exception as e:
+        raise _invalid_ofx_error(e) from e
+    try:
+        origin = resolve_institution(
+            parsed, file_path=canonical, cli_override=None, interactive=False
+        )
+    except InstitutionResolutionError as e:
+        raise ValueError(str(e)) from e
+    return parsed, origin
+
+
+def _check_ofx_rows(path: Path, raw: bytes, source_origin: str) -> FileCheck:
+    """Extract without loading, and report the rows ``_import_ofx`` would."""
+    from moneybin.extractors.ofx import OFXExtractor
+
+    try:
+        data = OFXExtractor(create_dirs=False).extract_from_file(
+            path.resolve(),
+            import_id="check",
+            source_origin=source_origin,
+            source_bytes=raw,
+        )
+    except Exception as e:
+        attach_diagnosis(e, diagnose("file_unreadable"))
+        raise
+    if len(data["transactions"]):
+        return _checked(path, "ofx", "imported", len(data["transactions"]))
+    empty = ImportResult(
+        file_path=str(path),
+        file_type="ofx",
+        accounts=len(data["accounts"]),
+        balances=len(data["balances"]),
+    )
+    return _checked(path, "ofx", "needs_help", diagnosis=_no_rows_diagnosis(empty))
+
+
+def _read_for_check(source: TabularSource) -> tuple[TabularRead, TabularProposal]:
+    """Read and lay out a CSV or Excel file, as ``_import_tabular`` does."""
+    from moneybin.extractors.tabular.format_detector import TabularLimitError
+
+    try:
+        read = _read_tabular(source)
+        _require_rows(source, read)
+    except TabularLimitError:  # refused for its size
+        raise
+    except Exception as exc:
+        error = _unreadable_error(exc)
+        if error is exc:
+            raise
+        raise error from exc
+    return read, _propose_tabular(source, read)
+
+
+def _check_tabular_rows(
+    source: TabularSource, read: TabularRead, proposal: TabularProposal
+) -> FileCheck:
+    """Refuse the values an import would, without a database to plan it with."""
+    plan = proposal.plan
+    _validate_date_format_override(proposal.df, plan.field_mapping, plan.date_format)
+    path = source.file_path
+    matched = proposal.matched_format
+    # A detected layout or a doubtful header is asked about before rows are read.
+    if matched is not None and not read.result.header_position_ambiguous:
+        result = _transform_rows(
+            proposal.df,
+            plan,
+            source_file=path,
+            source_type=read.format_info.file_type,
+            source_origin=matched.name,
+        )
+        if not len(result.transactions):
+            return _checked_no_rows(path, result, proposal.df)
+    return _checked(path, "tabular", "imported")
+
+
+def _checked_no_rows(path: Path, result: "TransformResult", df: Any) -> FileCheck:
+    """A CSV or Excel file none of whose rows would load."""
+    diagnosis = _tabular_diagnosis(result, len(df))
+    return _checked(
+        path,
+        "tabular",
+        "needs_help",
+        diagnosis=diagnosis,
+        unplaced_text=tuple(
+            ", ".join("" if v is None else str(v) for v in df.row(row.line - 1))
+            for row in diagnosis.unplaced[:MAX_UNPLACED_TEXT]
+        ),
+    )
+
+
+def _transform_rows(
+    df: Any,
+    mapping: "ReviewedTabularPlan | ResolvedMapping",
+    *,
+    source_file: Path,
+    source_type: str,
+    source_origin: str,
+) -> "TransformResult":
+    """What the load would accept and reject; rejection ignores the account."""
+    from moneybin.extractors.tabular.transforms import transform_dataframe
+
+    if mapping.date_format is None:
+        raise RuntimeError("a settled layout has no date format")
+    try:
+        return transform_dataframe(
+            df=df,
+            field_mapping=mapping.field_mapping,
+            date_format=mapping.date_format,
+            sign_convention=mapping.sign_convention,
+            number_format=mapping.number_format,
+            account_id="preview",
+            source_file=str(source_file),
+            source_type=source_type,
+            source_origin=source_origin,
+            import_id="preview",
+        )
+    except Exception as e:  # classified like the load path's failure
+        # Type name only: Polars errors quote the offending cell.
+        error = ValueError(f"Transform failed: {type(e).__name__}")
+        attach_diagnosis(error, diagnose("transform_failed", rows_read=len(df)))
+        raise error from e
+
+
 def confirmation_file_result(
     path: str, exc: ImportConfirmationRequiredError
 ) -> PerFileResult:
@@ -3488,9 +3759,7 @@ class ImportService:
             self._log_unreadable_file(
                 canonical_path, source_type="ofx", file_sha256=digest
             )
-            error = ValueError(f"Invalid OFX file format: {type(e).__name__}")
-            attach_diagnosis(error, diagnose("file_unreadable"))
-            raise error from e
+            raise _invalid_ofx_error(e) from e
 
         # Resolve institution (raises InstitutionResolutionError on non-interactive failure)
         try:
@@ -4215,31 +4484,19 @@ class ImportService:
         if prepared.load is None:
             return prepared
         return replace(
-            prepared, importable_rows=self._count_importable_rows(prepared.load)
+            prepared,
+            importable_rows=len(self._transform_unsaved(prepared.load).transactions),
         )
 
-    def _count_importable_rows(self, plan: TabularLoadPlan) -> int:
-        """Count what the load would accept; rejection ignores the account."""
-        from moneybin.extractors.tabular.transforms import transform_dataframe
-
-        mapping = plan.layout.mapping
-        try:
-            accepted = transform_dataframe(
-                df=plan.layout.df,
-                field_mapping=mapping.field_mapping,
-                date_format=mapping.date_format,
-                sign_convention=mapping.sign_convention,
-                number_format=mapping.number_format,
-                account_id="preview",
-                source_file=str(plan.source.file_path),
-                source_type=plan.accounts.source_type,
-                source_origin=plan.accounts.source_origin,
-                import_id="preview",
-            )
-        except Exception as e:  # classified like the load path's failure
-            # Type name only: Polars errors quote the offending cell.
-            raise ValueError(f"Transform failed: {type(e).__name__}") from e
-        return len(accepted.transactions)
+    def _transform_unsaved(self, plan: TabularLoadPlan) -> "TransformResult":
+        """``_transform_rows`` for a planned load."""
+        return _transform_rows(
+            plan.layout.df,
+            plan.layout.mapping,
+            source_file=plan.source.file_path,
+            source_type=plan.accounts.source_type,
+            source_origin=plan.accounts.source_origin,
+        )
 
     def _tabular_resolver(self, observations: MetricObservations) -> AccountResolver:
         return AccountResolver(
@@ -4286,7 +4543,6 @@ class ImportService:
             ImportResult with summary.
         """
         from moneybin.extractors.tabular.format_detector import TabularLimitError
-        from moneybin.extractors.tabular.readers import default_excel_sheet
 
         started = time.monotonic()
         source = _open_tabular(
@@ -4298,20 +4554,7 @@ class ImportService:
         )
         # Ahead of the read and every confirmation: a file already imported needs
         # no parse options, mapping, sign or account.
-        if repeat := self._already_imported(
-            file_path,
-            "tabular",
-            digest=source.digest,
-            force=request.force,
-            sheet=(
-                lambda: (
-                    source.sheet
-                    or default_excel_sheet(file_path, source_bytes=source_bytes)
-                )
-            )
-            if file_path.suffix.lower() in (".xlsx", ".xls")
-            else None,
-        ):
+        if repeat := self._tabular_repeat(source):
             return repeat
 
         try:
@@ -4372,6 +4615,26 @@ class ImportService:
             if attached_diagnosis(exc) is None:
                 attach_diagnosis(exc, diagnose("load_failed"))
             raise
+
+    def _tabular_repeat(self, source: TabularSource) -> ImportResult | None:
+        """``_already_imported`` for a CSV or Excel file, worksheet by worksheet."""
+        from moneybin.extractors.tabular.readers import default_excel_sheet
+
+        path = source.file_path
+        return self._already_imported(
+            path,
+            "tabular",
+            digest=source.digest,
+            force=source.request.force,
+            sheet=(
+                lambda: (
+                    source.sheet
+                    or default_excel_sheet(path, source_bytes=source.source_bytes)
+                )
+            )
+            if path.suffix.lower() in (".xlsx", ".xls")
+            else None,
+        )
 
     def _plan_tabular(
         self,
@@ -6586,7 +6849,7 @@ class ImportService:
             observations: Where this import records its metrics.
             disclosure_consent: An adapter-verified consent; agent actors only.
         """
-        from moneybin.extractors.pdf.extractor import PDFExtractor, needs_password
+        from moneybin.extractors.pdf.extractor import PDFExtractor
         from moneybin.extractors.pdf.routing import route_pdf_import
         from moneybin.extractors.pdf.seed_store import write_pdf_seed
         from moneybin.metrics.registry import PDF_IMPORT_TOTAL, PDF_SEED_ROWS_TOTAL
@@ -6629,9 +6892,7 @@ class ImportService:
             self._log_unreadable_file(
                 canonical, source_type="pdf", file_sha256=file_sha256
             )
-            error = _unreadable_error(
-                exc, "password_protected" if needs_password(exc) else "file_unreadable"
-            )
+            error = _unreadable_pdf_error(exc)
             if error is exc:
                 raise
             raise error from exc
@@ -6649,12 +6910,7 @@ class ImportService:
             self._log_unreadable_file(
                 canonical, source_type="pdf", file_sha256=file_sha256
             )
-            unfinished: Exception = exc
-            if isinstance(exc, ValueError):  # printed as is, and it can quote a row
-                unfinished = ValueError(
-                    f"Could not finish reading this PDF: {type(exc).__name__}"
-                )
-            attach_diagnosis(unfinished, diagnose("unrecognized"))
+            unfinished = _unfinished_pdf_error(exc)
             if unfinished is exc:
                 raise
             raise unfinished from exc
@@ -7566,6 +7822,106 @@ class ImportService:
             f"import_id={import_id[:8]}..."
         )
         return result
+
+    def check(self, path: Path) -> FileCheck:
+        """What importing ``path`` would report; writes and counts nothing.
+
+        Raises what the import would raise; ``check_file`` turns that into a result.
+        """
+        file_type = _detect_file_type(path)
+        if file_type == "ofx":
+            return self._check_ofx(path)
+        if file_type == "pdf":
+            return self._check_pdf(path)
+        return self._check_tabular(path)
+
+    def _check_pdf(self, path: Path) -> FileCheck:
+        from moneybin.extractors.pdf.extractor import PDFExtractor
+        from moneybin.extractors.pdf.routing import route_pdf_import
+
+        canonical = path.resolve()
+        source_bytes = canonical.read_bytes()
+        digest = source_sha256(canonical, source_bytes)
+        if self._already_imported(canonical, "pdf", digest=digest, force=False):
+            return _checked(path, "pdf", "already_imported")
+        try:
+            doc = PDFExtractor().extract(canonical, source_bytes=source_bytes)
+        except Exception as exc:
+            raise _unreadable_pdf_error(exc) from exc
+        try:
+            decision = route_pdf_import(doc, self._db)
+        except _DATABASE_ERRORS:
+            raise
+        except Exception as exc:
+            raise _unfinished_pdf_error(exc) from exc
+        if not doc.text_lines and not doc.tables:
+            raise _no_text_layer_error()
+        if _is_unreadable_statement(doc, decision):
+            lines = dict(zip(doc.line_positions, doc.text_lines, strict=False))
+            return _checked(
+                path,
+                "pdf",
+                "needs_help",
+                diagnosis=_pdf_diagnosis(doc, decision),
+                unplaced_text=tuple(
+                    lines.get((row.page or 0, row.line), "")
+                    for row in decision.unplaced[:MAX_UNPLACED_TEXT]
+                ),
+            )
+        if decision.outcome != "transactions":
+            if not doc.tables:
+                raise PDFNoTablesError()
+            return _checked(
+                path, "pdf", "kept_as_tables", sum(1 for _ in doc.iter_rows())
+            )
+        decision = self._gate_pdf_sign_convention(
+            decision,
+            doc=doc,
+            sign=None,
+            confirm=False,
+            observations=MetricObservations(),
+        )
+        if self._pdf_account_unconfirmed(canonical, decision, digest):
+            return _checked(path, "pdf", "needs_decision")
+        return _checked(path, "pdf", "imported", len(decision.rows))
+
+    def _check_ofx(self, path: Path) -> FileCheck:
+        canonical = path.resolve()
+        raw = canonical.read_bytes()
+        digest = source_sha256(canonical, raw)
+        if self._already_imported(canonical, "ofx", digest=digest, force=False):
+            return _checked(path, "ofx", "already_imported")
+        parsed, source_origin = _read_ofx(canonical, raw)
+        if self.predict_ofx_stop(canonical, parsed) is not None:
+            return _checked(path, "ofx", "needs_decision")
+        return _check_ofx_rows(path, raw, source_origin)
+
+    def _check_tabular(self, path: Path) -> FileCheck:
+        from moneybin.services.import_request import ImportRequest
+
+        source = _open_tabular(self._db, path, ImportRequest(), source_bytes=None)
+        # Ahead of the read, as the import does.
+        if self._tabular_repeat(source):
+            return _checked(path, "tabular", "already_imported")
+        read, proposal = _read_for_check(source)
+        unsaved = MetricObservations()
+        prepared = self._plan_tabular(
+            source,
+            read,
+            proposal,
+            self._tabular_resolver(unsaved),
+            account_id=None,
+            account_name=None,
+            name_given=False,
+            actor_kind="human",
+            observations=unsaved,
+        )
+        if prepared.load is None:
+            return _checked(path, "tabular", "needs_decision")
+        result = self._transform_unsaved(prepared.load)
+        if len(result.transactions):
+            return _checked(path, "tabular", "imported", len(result.transactions))
+        return _checked_no_rows(path, result, prepared.load.layout.df)
 
     def import_file(
         self,

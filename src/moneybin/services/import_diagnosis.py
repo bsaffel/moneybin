@@ -214,9 +214,16 @@ class ImportChoice:
 
 
 def choices_for(
-    diagnosis: ImportDiagnosis, path: str, file_type: str
+    diagnosis: ImportDiagnosis,
+    path: str,
+    file_type: str,
+    *,
+    attempted: bool = True,
 ) -> tuple[ImportChoice, ...]:
-    """The choices that apply to this file, in the order to offer them."""
+    """The choices that apply to this file, in the order to offer them.
+
+    ``attempted`` is False for a diagnosis alone, which saved nothing.
+    """
     choices: list[ImportChoice] = []
     if diagnosis.reason == "password_protected":
         choices.append(
@@ -261,7 +268,7 @@ def choices_for(
         )
     leave = (
         "Leave it; nothing from this file is written"
-        if diagnosis.saved == "Nothing was imported."
+        if not attempted or diagnosis.saved == "Nothing was imported."
         else "Leave it; what was saved stays"
     )
     choices.append(ImportChoice("leave", ImportStep(leave)))
