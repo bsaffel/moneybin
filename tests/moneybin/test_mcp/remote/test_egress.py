@@ -450,8 +450,10 @@ async def test_overflow_and_unclassified_framework_results_release_no_sentinel(
         assert emitted[0]["status"] == 403
 
 
+@pytest.mark.parametrize("variant", ["valid", "metadata", "outer", "nested", "text"])
 async def test_protected_wrapper_and_headers_cannot_bypass_canonical_value(
     authorized_request: tuple[RemoteAuthority, RemoteRequest],
+    variant: str,
 ) -> None:
     from moneybin.config import RemoteMCPConfig
     from moneybin.mcp.remote.egress import GuardedSend, RequestHolder
@@ -469,10 +471,26 @@ async def test_protected_wrapper_and_headers_cannot_bypass_canonical_value(
     start, body = publication_messages(holder)
     start["headers"] = [(b"private-header", b"HEADER-SENTINEL")]
     document = json.loads(body["body"])
-    document["result"]["_meta"] = {"private": "WRAPPER-SENTINEL"}
-    body["body"] = json.dumps(document).encode()
+    if variant == "metadata":
+        document["result"]["_meta"] = {"private": "WRAPPER-SENTINEL"}
+        body["body"] = json.dumps(document).encode()
+    elif variant == "outer":
+        body["body"] = b'{"result":"SENTINEL",' + body["body"][1:]
+    elif variant == "nested":
+        body["body"] = body["body"].replace(
+            b'"record_id":', b'"record_id":"PRIVATE","record_id":'
+        )
+    elif variant == "text":
+        item = document["result"]["content"][0]
+        item["text"] = '{"status":"PRIVATE",' + item["text"][1:]
+        body["body"] = json.dumps(document).encode()
     await guarded(start)
     await guarded(body)
+    if variant == "valid":
+        assert emitted[0]["status"] == 200
+        assert emitted[1]["body"] == body["body"]
+        assert "HEADER-SENTINEL" not in str(emitted)
+        return
     assert "SENTINEL" not in str(emitted)
     assert emitted[0]["status"] == 403
 

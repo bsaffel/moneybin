@@ -144,11 +144,16 @@ def test_cli_revoke_all_preview_names_the_same_grants_it_confirms(
         _interactive_policy_factory,
     )
 
+    ledger = "SELECT * FROM app.ai_consent_grants ORDER BY feature_category, backend"
+    before = db.execute(ledger).fetchall()
+    assert len(before) == 2
     result = runner.invoke(app, ["privacy", "revoke-all"], input="y\nn\n")
 
     assert result.exit_code == 0, result.output
     assert "mcp-data-sharing | anthropic | persistent" in result.output
     assert "ml-categorization | openai | persistent" in result.output
+    assert "Consent revoke cancelled" in result.output
+    assert db.execute(ledger).fetchall() == before
 
 
 def test_cli_log_after_grant(

@@ -454,3 +454,29 @@ def test_unavailable_text_error_never_calls_profile_resolver(
     assert result.exit_code == 1
     assert "unavailable" in caplog.text
     assert not operator["requests"]
+
+
+def test_disable_text_error_shows_hint_without_resolving_profile(
+    operator: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from moneybin.services.remote_access.disable import (
+        RemoteDisableError,
+        RemoteDisableReceipt,
+    )
+
+    async def fail(profile: str) -> None:
+        raise RemoteDisableError(
+            stage="preflight", receipt=RemoteDisableReceipt(profile=profile)
+        )
+
+    def forbidden_settings() -> MoneyBinSettings:
+        raise AssertionError("Profile resolver must not run")
+
+    monkeypatch.setattr("moneybin.config.get_settings", forbidden_settings)
+    monkeypatch.setattr(
+        "moneybin.services.remote_access.disable.disable_remote_access", fail
+    )
+    result = runner.invoke(app, ["remote", "disable"])
+    assert result.exit_code == 1
+    assert "retry disable before restarting remote access" in result.stderr
+    assert not operator["requests"]

@@ -109,6 +109,61 @@ async def test_worker_waits_for_owner_before_opening_authority(tmp_path: Path) -
         assert not (spec.deployment.state_dir / "mcp.sock").exists()
 
 
+async def test_control_server_closes_when_socket_registration_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    from moneybin.mcp.remote import worker
+
+    spec = make_spec(tmp_path)
+    assert isinstance(spec, worker.WorkerSpec)
+    settings = MoneyBinSettings.model_construct(
+        profile=spec.deployment.profile_id,
+        database=DatabaseConfig(path=spec.database_path),
+        mcp=MCPConfig(remote=spec.config),
+    )
+    spec.deployment.state_dir.mkdir(mode=0o700)
+    monkeypatch.chdir(spec.deployment.state_dir)
+    ownership = Mock(state_dir=spec.deployment.state_dir)
+    ownership.record_socket.side_effect = OSError("synthetic registration failure")
+    monkeypatch.setattr(ProfileOwnership, "borrow", Mock(return_value=ownership))
+    monkeypatch.setattr(
+        worker, "OwnerLiveness", Mock(return_value=Mock(spec=worker.OwnerLiveness))
+    )
+    monkeypatch.setattr(worker.RemoteStateStore, "open", AsyncMock())
+    monkeypatch.setattr(
+        worker,
+        "LifecycleMonitor",
+        Mock(return_value=Mock(spec=worker.LifecycleMonitor, healthy=True)),
+    )
+    monkeypatch.setattr(worker, "PrivateIdentityTransport", Mock())
+    monkeypatch.setattr(worker, "BoundedMetadataClient", Mock(return_value=AsyncMock()))
+    monkeypatch.setattr(worker, "create_remote_auth", AsyncMock())
+    monkeypatch.setattr(worker, "LocalOperator", Mock())
+    monkeypatch.setattr(worker, "create_remote_app", Mock())
+    http = Mock()
+    monkeypatch.setattr(worker, "create_http_server", Mock(return_value=http))
+    control = Mock(spec=worker.LocalControlServer)
+    monkeypatch.setattr(worker, "LocalControlServer", Mock(return_value=control))
+
+    with pytest.raises(worker.WorkerUnavailableError):
+        await worker.run_worker(
+            spec,
+            generation="synthetic",
+            lock_fd=-1,
+            owner_fd=-1,
+            settings=settings,
+            secret_store=MemorySecrets(spec.deployment.profile_id),
+        )
+    control.start.assert_awaited_once()
+    ownership.record_socket.assert_called_once_with(
+        spec.deployment.state_dir / "control.sock"
+    )
+    control.close.assert_awaited_once()
+    http.serve.assert_not_called()
+
+
 _SYNTHETIC_WORKER = r'''
 import asyncio
 import json
@@ -521,17 +576,25 @@ def test_isolated_module_entry_rejects_serialized_hooks_without_output(
     import subprocess  # noqa: S404  # fixed private module rejection fixture
     import sys
 
-    from moneybin.mcp.remote.worker import WorkerSpec, _WorkerLaunch  # pyright: ignore[reportPrivateUsage]  # private launch descriptor rejection
+    from moneybin.mcp.remote.worker import (
+        WorkerSpec,
+        WorkerUnavailableError,
+        _read_launch,  # pyright: ignore[reportPrivateUsage]  # verify rejection before worker setup
+        _WorkerLaunch,  # pyright: ignore[reportPrivateUsage]  # private launch descriptor
+    )
 
     spec = make_spec(tmp_path)
     assert isinstance(spec, WorkerSpec)
-    payload = (
-        _WorkerLaunch(spec=spec, moneybin_home=tmp_path).model_dump_json()[:-1]
-        + ',"observer_factory":"seeded-private-value"}'
-    )
+    launch = _WorkerLaunch(spec=spec, moneybin_home=tmp_path)
+    payload = launch.model_dump_json()
     path = tmp_path / "spec.json"
     path.write_text(payload)
     path.chmod(0o600)
+    with path.open("rb") as baseline:
+        assert _read_launch(baseline.fileno()) == launch
+    path.write_text(payload[:-1] + ',"observer_factory":"seeded-private-value"}')
+    with path.open("rb") as altered, pytest.raises(WorkerUnavailableError):
+        _read_launch(altered.fileno())
     descriptor = os.open(path, os.O_RDONLY)
     reader, writer = os.pipe()
     lock_fd = os.open(path, os.O_RDONLY)

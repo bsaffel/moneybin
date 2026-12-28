@@ -92,8 +92,8 @@ connection grant and local unlock lease must be valid.
 
 The [first-time connection flow](authenticated-remote-mcp.md#first-time-claude-desktop-connection-flow)
 and guided profile setup belong to remote MCP. Use its read-only Dashboard grant
-preset; passkey login does not substitute for disclosure approval or local
-unlock. This integration adds no separate identity enrollment or login UI.
+preset (`reports.read`). The owner must also approve disclosure and unlock
+the profile locally. This integration adds no separate identity enrollment or login UI.
 
 Remote availability follows that profile's running MoneyBin MCP session. The
 owner can launch it through Desktop, without a separate terminal after setup,
@@ -106,10 +106,8 @@ connector does not fall back to another running profile or to Desktop's stdio
 transport. Reopening the session preserves the saved endpoint but requires a
 current local unlock lease. Previously captured snapshots remain independent.
 
-The connection exposes existing report/query capabilities; this feature adds
-no permission to mutate the ledger, refresh imports, manage credentials, or
-broaden disclosure. Queries may use the standard catalog or safe SQL surface
-within the approved operation and classification policy.
+The preset permits catalog reports within the approved classification policy.
+It excludes SQL, ledger changes, import refreshes and credential management.
 
 ### Mode changes
 

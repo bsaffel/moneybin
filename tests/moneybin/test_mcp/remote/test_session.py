@@ -837,6 +837,7 @@ async def test_slow_child_check_cannot_emit_heartbeat_after_root_expiry(
     from moneybin.mcp.remote.session import SessionGuardian, SessionGuardianError
 
     worker_reader, worker_writer = os.pipe()
+    os.set_blocking(worker_reader, False)
     writer = OwnerHeartbeatWriter(worker_writer)
     with launch_owner(tmp_path / "alpha") as owner:
         observed: list[bytes] = []

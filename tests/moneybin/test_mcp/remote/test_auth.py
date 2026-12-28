@@ -379,6 +379,32 @@ async def test_refresh_requires_current_grant_before_upstream_and_preserves_conn
     assert await proxy.load_refresh_token(client, first.refresh_token) is None
 
 
+async def test_reference_cleanup_failure_withholds_replacement_tokens(
+    harness: tuple[Any, ...],
+) -> None:
+    proxy, client, issue, _, state, authority, *_ = harness
+    first = await issue()
+    await approve(proxy, first.access_token, authority)
+    refresh = await proxy.load_refresh_token(client, first.refresh_token)
+    assert refresh is not None
+    delete = state.delete_oauth_entry
+    attempted = False
+
+    async def fail_cleanup(collection: str, key: str) -> bool:
+        nonlocal attempted
+        if collection == "moneybin-remote-token-bindings":
+            attempted = True
+            raise RuntimeError("Synthetic cleanup failure")
+        return await delete(collection, key)
+
+    with patch.object(state, "delete_oauth_entry", side_effect=fail_cleanup):
+        with pytest.raises(TokenError):
+            await proxy.exchange_refresh_token(client, refresh, ["openid"])
+    assert attempted
+    assert await proxy.load_access_token(first.access_token) is None
+    assert await proxy.load_refresh_token(client, first.refresh_token) is None
+
+
 async def test_concurrent_refresh_consumes_old_token_only_once(
     harness: tuple[Any, ...],
 ) -> None:

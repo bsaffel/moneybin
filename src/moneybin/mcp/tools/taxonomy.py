@@ -109,8 +109,8 @@ def _category_rows(
     *,
     include_inactive: bool,
     query: str | None,
-) -> list[CategoryRow]:
-    """Return deterministically filtered category rows."""
+) -> tuple[list[CategoryRow], frozenset[str]]:
+    """Return filtered rows and the current category IDs before query filtering."""
     rows = service.queries.get_all_categories(
         include_inactive=include_inactive
     ).categories
@@ -127,7 +127,9 @@ def _category_rows(
             query,
         )
     ]
-    return sorted(selected, key=lambda row: row.category_id)
+    return sorted(selected, key=lambda row: row.category_id), frozenset(
+        row.category_id for row in rows
+    )
 
 
 def _merchant_rows(
@@ -180,18 +182,16 @@ def _taxonomy_cursor_disclosure(
     *,
     view: Literal["categories", "merchants"],
     filters: dict[str, object],
-    merchant_ids: frozenset[str],
+    source_ids: frozenset[str],
 ) -> ClassifiedValue:
     """Prove every dynamic cursor field, including the canonical search scope."""
     position = decode_keyset_cursor(
         cursor, namespace=_TAXONOMY_TOOL, scope=_taxonomy_scope(view, filters)
     )
     # An unsigned incoming snapshot can contain arbitrary text, not a minted ID.
-    if view == "merchants" and not all(
-        key in merchant_ids for key in (*position.snapshot, *position.after)
-    ):
+    if not all(key in source_ids for key in (*position.snapshot, *position.after)):
         raise PrivacyContractError(
-            "Merchant cursor keys lack current source provenance."
+            "Taxonomy cursor keys lack current source provenance."
         )
     row_type = CategoryRow if view == "categories" else MerchantRow
     hints = get_type_hints(row_type, include_extras=True)
@@ -230,7 +230,7 @@ def _taxonomy_actions(
     include_inactive: bool,
     query: str | None,
     filters: dict[str, object],
-    merchant_ids: frozenset[str],
+    source_ids: frozenset[str],
     limit: int,
     next_cursor: str | None,
 ) -> tuple[list[str], dict[str, ClassifiedValue]]:
@@ -260,7 +260,7 @@ def _taxonomy_actions(
         )
         try:
             cursor_fact = _taxonomy_cursor_disclosure(
-                next_cursor, view=view, filters=filters, merchant_ids=merchant_ids
+                next_cursor, view=view, filters=filters, source_ids=source_ids
             )
             # The public input schema leaves query unannotated; follow the actual
             # searched category or merchant fields, not the opaque cursor string.
@@ -323,11 +323,10 @@ def taxonomy(
     }
     position = _taxonomy_position(cursor, view=view, filters=filters)
 
-    merchant_ids: frozenset[str] = frozenset()
     with get_database(read_only=True) as db:
         service = CategorizationService(db)
         if view == "categories":
-            rows = _category_rows(
+            rows, source_ids = _category_rows(
                 service,
                 include_inactive=bool(include_inactive),
                 query=canonical_query,
@@ -342,7 +341,7 @@ def taxonomy(
             )
             payload: TaxonomyCoarsePayload = TaxonomyCategoriesView(rows=page)
         else:
-            rows, merchant_ids = _merchant_rows(service, query=canonical_query)
+            rows, source_ids = _merchant_rows(service, query=canonical_query)
             page, next_cursor, total_count = paginate_keyset_from_tail(
                 rows,
                 limit=limit,
@@ -358,7 +357,7 @@ def taxonomy(
         include_inactive=bool(include_inactive),
         query=query,
         filters=filters,
-        merchant_ids=merchant_ids,
+        source_ids=source_ids,
         limit=limit,
         next_cursor=next_cursor,
     )

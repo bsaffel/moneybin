@@ -343,9 +343,11 @@ async def test_category_continuation_keeps_inactive_flag_and_original_query_repr
     assert first.summary.total_count == second.summary.total_count == 2
 
 
-async def test_forged_merchant_snapshot_is_not_attested_as_a_minted_record_id(
+@pytest.mark.parametrize("view", ["merchants", "categories"])
+async def test_forged_taxonomy_snapshot_is_not_attested_as_a_minted_record_id(
     db: Database,
     reader: tuple[RemoteStateStore, RemoteAuthority],
+    view: View,
 ) -> None:
     from moneybin.protocol.pagination import encode_keyset_cursor
 
@@ -364,7 +366,7 @@ async def test_forged_merchant_snapshot_is_not_attested_as_a_minted_record_id(
     )
     forged = encode_keyset_cursor(
         namespace="taxonomy",
-        scope={"view": "merchants", "include_inactive": False, "query": "synthetic"},
+        scope={"view": view, "include_inactive": False, "query": "synthetic"},
         snapshot=("zz-forged-private-snapshot",),
         after=("",),
         total=2,
@@ -376,9 +378,7 @@ async def test_forged_merchant_snapshot_is_not_attested_as_a_minted_record_id(
     with patch(
         "moneybin.mcp.tools.taxonomy.get_database", side_effect=preopened_database
     ):
-        response = await taxonomy(
-            view="merchants", query="Synthetic", limit=1, cursor=forged
-        )
+        response = await taxonomy(view=view, query="Synthetic", limit=1, cursor=forged)
     assert response.error is None and response.next_cursor is not None
     assert json.loads(base64.urlsafe_b64decode(response.next_cursor))["snapshot"] == [
         "zz-forged-private-snapshot"

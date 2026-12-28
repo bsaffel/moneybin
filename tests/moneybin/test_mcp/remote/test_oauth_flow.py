@@ -529,6 +529,38 @@ async def test_browser_consent_pkce_identity_approval_refresh_and_revocation(
         ).status_code == 401
 
 
+async def test_refresh_retires_only_superseded_token_references(flow: _Flow) -> None:
+    from moneybin.mcp.remote.pairing import fingerprint
+
+    collection = "moneybin-remote-token-bindings"
+    async with flow.browser() as (proxy, browser):
+        client_id = await _register(browser)
+        code = await _callback(flow, browser, client_id)
+        token = (await _exchange(flow, browser, client_id, code)).json()
+        connection = await _connection(proxy, token["access_token"])
+        await _approve(flow, connection)
+        retired: set[str] = set()
+        for _ in range(2):
+            retired.update(
+                fingerprint(token[k]) for k in ("access_token", "refresh_token")
+            )
+            response = await _refresh(flow, browser, client_id, token["refresh_token"])
+            assert response.status_code == 200
+            token = response.json()
+            assert await _connection(proxy, token["access_token"]) == connection
+        for key in ("access_token", "refresh_token"):
+            digest = fingerprint(token[key])
+            assert digest not in retired
+            assert await flow.state.oauth_storage().get(
+                digest, collection=collection
+            ) == {"connection_id": connection.connection_id}
+        for digest in retired:
+            assert (
+                await flow.state.oauth_storage().get(digest, collection=collection)
+                is None
+            )
+
+
 async def test_browser_csrf_and_callback_binding_require_the_original_cookie(
     flow: _Flow,
 ) -> None:
@@ -977,6 +1009,12 @@ async def _pair_browser(
             yield proxy, browser
 
 
+async def _registered_pairing_client(flow: _Flow) -> str:
+    """Keep all five anonymous requests available for pairing and exchange."""
+    async with _pair_browser(flow) as (_, registration):
+        return await _register(registration)
+
+
 @pytest.mark.parametrize(
     "case",
     [
@@ -993,6 +1031,9 @@ async def _pair_browser(
 async def test_automatic_browser_handoff(flow: _Flow, case: str) -> None:
     from moneybin.services.remote_access.control import LocalControlError
 
+    client_id = (
+        await _registered_pairing_client(flow) if case == "foreign-browser" else None
+    )
     async with _pair_browser(flow) as (proxy, browser):
         attempt = secrets.token_urlsafe(32)
         proof = proxy.begin_pairing(attempt=attempt, origin=_WIZARD)
@@ -1031,12 +1072,10 @@ async def test_automatic_browser_handoff(flow: _Flow, case: str) -> None:
         if case in {"replay", "wrong-proof"}:
             assert (await pair(proof)).status_code == 400
             return
-        client_id = await _register(browser)
+        if client_id is None:
+            client_id = await _register(browser)
         if case == "foreign-browser":
             browser.cookies.clear()
-            await _callback(flow, browser, client_id)
-            assert proxy.take_review_connection(attempt) is None
-            return
         location, fields = await _consent(flow, browser, client_id)
         if case == "parallel":
             await _consent(flow, browser, client_id)
@@ -1047,18 +1086,23 @@ async def test_automatic_browser_handoff(flow: _Flow, case: str) -> None:
             browser.cookies.delete(cookie.split("=")[0])
         if case == "cancel":
             proxy.cancel_pairing(attempt=attempt)
-        # Spend the five-request burst on the actual flow. Replay is covered separately.
         code = await _complete_callback(
-            flow, browser, location, fields, check_replay=False
+            flow, browser, location, fields, check_replay=case == "foreign-browser"
         )
+        if case == "foreign-browser":
+            assert proxy.take_review_connection(attempt) is None
         result = await _exchange(flow, browser, client_id, code)
         assert result.status_code == 200
+        connection = await _connection(proxy, result.json()["access_token"])
+        assert await flow.state.get_grant(connection) is None
+        if case == "foreign-browser":
+            assert proxy.take_review_connection(attempt) is None
+            return
         if case != "ok":
             with pytest.raises(LocalControlError):
                 proxy.take_review_connection(attempt)
             return
         assert (await pair(proof)).status_code == 429
-        connection = await _connection(proxy, result.json()["access_token"])
         assert proxy.take_review_connection(attempt) == connection
         assert await flow.state.get_grant(connection) is None
         with pytest.raises(LocalControlError):
@@ -1130,6 +1174,9 @@ async def test_pairing_cannot_move_between_browsers_or_attempts(
 ) -> None:
     from moneybin.services.remote_access.control import LocalControlError
 
+    client_id = (
+        await _registered_pairing_client(flow) if case == "new-attempt" else None
+    )
     async with _pair_browser(flow) as (proxy, browser):
         attempt = secrets.token_urlsafe(32)
         proof = proxy.begin_pairing(attempt=attempt, origin=_WIZARD)
@@ -1137,7 +1184,8 @@ async def test_pairing_cannot_move_between_browsers_or_attempts(
             _PAIR, headers={"origin": _WIZARD}, data={"proof": proof}
         )
         assert paired.status_code == 204
-        client_id = await _register(browser)
+        if client_id is None:
+            client_id = await _register(browser)
         location, fields = await _consent(flow, browser, client_id)
         if case == "new-attempt":
             proxy.cancel_pairing(attempt=attempt)
@@ -1148,7 +1196,22 @@ async def test_pairing_cannot_move_between_browsers_or_attempts(
                     _PAIR, headers={"origin": _WIZARD}, data={"proof": new_proof}
                 )
             ).status_code == 204
-            await browser.get(location)
+            page = await browser.get(location)
+            assert page.status_code == 200
+            submitted = _Form(page.text).fields
+            assert submitted["txn_id"] == fields["txn_id"]
+            assert proxy.take_review_connection(fresh) is None
+            code = await _complete_callback(
+                flow,
+                browser,
+                location,
+                {**submitted, "action": "approve"},
+                check_replay=False,
+            )
+            result = await _exchange(flow, browser, client_id, code)
+            assert result.status_code == 200
+            connection = await _connection(proxy, result.json()["access_token"])
+            assert await flow.state.get_grant(connection) is None
             assert proxy.take_review_connection(fresh) is None
         elif case == "decline":
             await browser.post(location, data={**fields, "action": "deny"})

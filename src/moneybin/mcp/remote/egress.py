@@ -23,6 +23,9 @@ from moneybin.privacy.disclosure import AIHost
 from moneybin.privacy.metadata import ClassifiedValue
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.envelope import ErrorDetail, ResponseEnvelope, SummaryMeta
+from moneybin.services.remote_access.control import (
+    _unique_object,  # pyright: ignore[reportPrivateUsage]  # same strict local JSON rules
+)
 from moneybin.services.request_lifetime import publication_authority_scope
 
 
@@ -382,7 +385,7 @@ class GuardedSend:
         if not body:
             return request is None
         try:
-            value = json.loads(body)
+            value = json.loads(body, object_pairs_hook=_unique_object)
         except (ValueError, UnicodeError):
             return False
         if not isinstance(value, dict):
@@ -421,8 +424,12 @@ class GuardedSend:
         try:
             return (
                 self._holder.authorized_json is not None
-                and json.loads(self._holder.authorized_json) == structured
-                and json.loads(item.get("text", "")) == structured
+                and json.loads(
+                    self._holder.authorized_json, object_pairs_hook=_unique_object
+                )
+                == structured
+                and json.loads(item.get("text", ""), object_pairs_hook=_unique_object)
+                == structured
             )
         except (ValueError, TypeError):
             return False

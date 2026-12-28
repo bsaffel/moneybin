@@ -712,6 +712,11 @@ class RemoteOIDCProxy(OIDCProxy):
             else None,
         )
         await self._persist_binding(binding)
+        if previous is not None:
+            # Only the durable replacement can retire the old lookup keys.
+            for digest in (previous.access_hash, previous.refresh_hash):
+                if digest and digest not in (binding.access_hash, binding.refresh_hash):
+                    await self._storage.delete(digest, collection=_TOKEN_BINDINGS)
         return binding
 
     async def exchange_authorization_code(

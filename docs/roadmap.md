@@ -735,7 +735,7 @@ The dashboard surface is backed by real domains. The same web UI is planned to r
 - **Clients** — Claude and ChatGPT web. Mobile MCP was undocumented in July 2026 and needs verification at M3D.
 - **Identity** — one owner with independent HTTP and Pocket ID/OIDC services per profile. MoneyBin handles consent, unlock and revocation. MoneyBin-hosted access uses Auth0 in Early Access.
 - **Lifetime** — the local MCP session or a foreground CLI process starts and stops remote access.
-- **Auth design inputs** — OAuth 2.1+PKCE floor, DCR→CIMD, and Auth0-`OAuthProxy` vs WorkOS, in [`ai-client-compatibility.md`](specs/ai-client-compatibility.md).
+- **Client compatibility** — see the [OAuth and client acceptance requirements](specs/ai-client-compatibility.md).
 
 ### M3F: Doc polish and landing
 

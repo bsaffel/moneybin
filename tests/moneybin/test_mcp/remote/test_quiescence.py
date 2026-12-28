@@ -332,6 +332,8 @@ async def test_synchronous_guard_works_inside_running_event_loop(
 
 
 def test_other_process_ownership_blocks_mutation(configured: MoneyBinSettings) -> None:
+    import os
+    import select
     import subprocess  # noqa: S404  # controlled synthetic lock-holder child
     import sys
 
@@ -350,14 +352,21 @@ with ProfileOwnership(Path(sys.argv[1])):
     ) as child:
         try:
             assert child.stdout is not None
-            assert child.stdout.readline().strip() == "owned"
+            readable, _, _ = select.select([child.stdout], [], [], 5)
+            assert readable, "Timed out waiting for the profile lock"
+            assert os.read(child.stdout.fileno(), 6) == b"owned\n"
             with pytest.raises(quiescence.RemoteQuiescenceError):
                 with quiescence.quiesce_remote_mutation(
                     settings=configured, database_path=configured.database.path
                 ):
                     pytest.fail("other process still owns remote profile")
         finally:
-            child.communicate("release\n", timeout=5)
+            try:
+                child.communicate("release\n", timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.communicate()
+                raise
     assert child.returncode == 0
 
 

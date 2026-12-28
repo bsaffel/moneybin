@@ -27,6 +27,7 @@ from moneybin.cli.output import (
 from moneybin.cli.render import build_summary, compose_human_result
 from moneybin.cli.utils import (
     format_cli_failure,
+    format_cli_hint,
     get_terminal_policy,
     handle_cli_errors,
     terminal_safe_text,
@@ -60,6 +61,8 @@ def _control_errors(output: OutputFormat) -> Generator[None, None, None]:
 
             policy = get_terminal_policy(settings=CLISettings())
             logger.error(format_cli_failure(error.message, policy=policy))
+            if error.hint:
+                typer.echo(format_cli_hint(error.hint, policy=policy), err=True)
             raise typer.Exit(1) from error
 
 

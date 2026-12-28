@@ -43,9 +43,11 @@ receive Low data only.
 4. The call is refused. The response is the standard error envelope with code `privacy_sharing_consent_required`, no data,
    a one-sentence reason and the command that grants consent. It contains no
    counts, dates, names or amounts from the withheld result.
-5. Low responses are unaffected: the schema, consent status, category names and
-   record counts still work, and so does the report catalog until it lists a
-   saved report, whose name and description the person wrote.
+5. This gate allows Low responses such as consent status, category names and
+   record counts. The report catalog qualifies until it lists a saved report
+   whose name and description the person wrote. Local schema discovery still
+   works. [Authenticated remote MCP](authenticated-remote-mcp.md) withholds
+   schema discovery until its runtime metadata is classified.
 6. A mixed response is refused whole. MoneyBin does not remove the Medium and
    High fields and return the rest, because a partial answer can read as a
    complete one.

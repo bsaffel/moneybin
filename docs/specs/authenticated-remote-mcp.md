@@ -608,6 +608,11 @@ than allowing another deployment to reuse its sockets. Owner-pipe expiry denies
 authority and stops the session; neither a heartbeat nor process restart
 creates a new unlock lease.
 
+After a crash, a leftover control socket can block startup. Stop the owning
+session and check that its helpers have exited. If startup still fails, keep
+remote access off and request recovery help. Deleting a socket by name can
+disconnect a different running session.
+
 Local privacy revocation withdraws every remote grant for the selected profile
 when `mcp-data-sharing` is revoked, regardless of the named legacy AI backend.
 The ledger update remains backend-specific. Revoke-all confirms withdrawal

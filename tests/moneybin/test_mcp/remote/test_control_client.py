@@ -362,18 +362,22 @@ async def test_large_helper_output_cannot_block_reap_or_repeated_cancellation(
     reap = module._reap  # pyright: ignore[reportPrivateUsage]  # exercise cleanup cancellation
     children: list[asyncio.subprocess.Process] = []
     reaping, release = asyncio.Event(), asyncio.Event()
-    descendant_pid = deployment.state_dir / "synthetic-descendant.pid"
+    gate: int | None = None
 
     async def malicious(*args: str, **kwargs: Any) -> asyncio.subprocess.Process:
+        nonlocal gate
         script = "import os,sys,time\n"
+        reader = None
         if descendant:
-            script += (
-                "pid=os.fork()\n"
-                "if pid==0:\n time.sleep(30);os._exit(0)\n"
-                "open('synthetic-descendant.pid','w').write(str(pid))\n"
-            )
+            reader, gate = os.pipe()
+            kwargs["pass_fds"] = (reader,)
+            script += f"pid=os.fork()\nif pid==0:\n os.read({reader},1);os._exit(0)\n"
         script += "sys.stdout.buffer.write(b'x'*(1024*1024));sys.stdout.buffer.flush();time.sleep(30)"
-        process = await create(sys.executable, "-I", "-c", script, **kwargs)
+        try:
+            process = await create(sys.executable, "-I", "-c", script, **kwargs)
+        finally:
+            if reader is not None:
+                os.close(reader)
         children.append(process)
         return process
 
@@ -421,11 +425,8 @@ async def test_large_helper_output_cannot_block_reap_or_repeated_cancellation(
             finally:
                 # Keep RED bounded even if a killed helper's paused stdout blocks wait().
                 release.set()
-                if descendant_pid.exists():
-                    try:
-                        os.kill(int(descendant_pid.read_text()), signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
+                if gate is not None:
+                    os.close(gate)
                 for process in children:
                     if process.returncode is None:
                         process.kill()

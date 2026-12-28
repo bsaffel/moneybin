@@ -365,8 +365,8 @@ async def run_worker(
                 ownership.backend_path("control.sock"), control
             )
             await control_server.start()
-            ownership.record_socket(ownership.state_dir / "control.sock")
             cleanup.push_async_callback(control_server.close)
+            ownership.record_socket(ownership.state_dir / "control.sock")
             served = asyncio.create_task(server.serve())
             stopped = asyncio.create_task(stop.wait())
             tasks.append(stopped)

@@ -1,5 +1,6 @@
 """Durable, serialized profile configuration writes on synthetic profiles."""
 
+import fcntl
 import os
 import stat
 from concurrent.futures import ThreadPoolExecutor
@@ -127,16 +128,26 @@ def test_settings_set_waits_for_transaction_and_preserves_current_siblings(
     monkeypatch.setenv("MONEYBIN_HOME", str(tmp_path))
     profile = tmp_path / "profiles" / "alice"
     profile.mkdir(parents=True)
-    started = Event()
+    contended = Event()
+    flock = fcntl.flock
 
-    def update() -> None:
-        started.set()
-        ProfileService().set("alice", "logging.level", "DEBUG")
+    def observe_contention(fd: int, operation: int) -> None:
+        try:
+            flock(fd, operation)
+        except BlockingIOError:
+            if os.path.samestat(os.fstat(fd), (profile / "config.yaml.lock").stat()):
+                contended.set()
+            raise
+
+    monkeypatch.setattr(fcntl, "flock", observe_contention)
 
     with ThreadPoolExecutor(max_workers=1) as executor:
         with profile_config_transaction(profile) as transaction:
-            future = executor.submit(update)
-            assert started.wait(1)
+            future = executor.submit(
+                ProfileService().set, "alice", "logging.level", "DEBUG"
+            )
+            assert contended.wait(3)
+            assert not future.done()
             transaction.replace({"unknown": {"retained": True}})
         future.result(timeout=3)
     assert yaml.safe_load((profile / "config.yaml").read_text()) == {
