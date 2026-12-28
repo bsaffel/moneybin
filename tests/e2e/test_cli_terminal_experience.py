@@ -168,7 +168,7 @@ def test_registration_inventory_keeps_generated_reports_aliases_and_no_assets_le
     root = get_command(app)
     leaves = set(_leaves(root))
 
-    assert len(leaves) == 195
+    assert len(leaves) == 202
     assert ("assets",) not in leaves
     assert {
         ("sync", "connect"),
@@ -278,6 +278,8 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
         ("db", "migrate", "status"),
         ("mcp", "list-tools"),
         ("mcp", "list-prompts"),
+        ("mcp", "remote", "status"),
+        ("mcp", "remote", "connections"),
     }
 
     classes: dict[str, frozenset[PathKey]] = {
@@ -314,6 +316,7 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
             logs
             mcp remote setup
             mcp serve
+            mcp remote serve
             db shell
             db ui
             """
@@ -373,6 +376,10 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
             investments prices token
             investments securities add
             investments securities set
+            mcp remote disable
+            mcp remote lock
+            mcp remote revoke
+            mcp remote unlock
             merchants create
             merchants links run
             privacy grant

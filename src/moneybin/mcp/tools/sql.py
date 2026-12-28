@@ -8,7 +8,7 @@ Tools:
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from fastmcp import FastMCP
 from sqlglot import exp
@@ -20,6 +20,7 @@ from moneybin.mcp._registration import register
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.pdf_disclosure import has_pdf_row_consent, require_pdf_row_consent
 from moneybin.mcp.sharing_consent import require_consent_for_query
+from moneybin.privacy.metadata import public_literal, sequence_value
 from moneybin.privacy.sensitivity import Sensitivity, get_max_rows, tier_to_sensitivity
 from moneybin.privacy.sql_query import STAND_IN_NOTE, execute_sql_query
 from moneybin.protocol.envelope import (
@@ -74,19 +75,27 @@ def sql_query(query: str) -> ResponseEnvelope[Any]:
             pdf_row_gate=lambda: require_pdf_row_consent(db),
             read_gate=require_consent_for_query,
         )
-    return build_envelope(
+    actions = (
+        sequence_value([
+            public_literal(
+                f"{STAND_IN_NOTE} To find an account by its number, call "
+                "accounts(view='resolve', query='<number>')."
+            )
+        ])
+        if result.reads_stand_ins
+        else None
+    )
+    envelope = build_envelope(
         data=result.records,
         sensitivity=tier_to_sensitivity(result.tier).value,
         total_count=result.total_count,
         returned_count=len(result.records),
         classes_returned=result.classes_returned,
-        actions=[
-            f"{STAND_IN_NOTE} To find an account by its number, call "
-            "accounts(view='resolve', query='<number>')."
-        ]
-        if result.reads_stand_ins
-        else None,
+        actions=cast(list[str], actions.value) if actions else None,
     )
+    if actions:
+        envelope.metadata_disclosures = {"actions": actions}
+    return envelope
 
 
 @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.CRITICAL)
@@ -134,7 +143,18 @@ def sql_schema(table: str | None = None) -> ResponseEnvelope[Any]:
         # Preserve `beyond_the_interface` (the catalog-query pointer for
         # non-curated tables) — it's a few hundred bytes and is the kind of
         # orientation hint the compact view exists to surface.
-        return build_envelope(
+        actions = sequence_value([
+            public_literal(
+                "Pass table='<schema.name>' (e.g. 'core.fct_transactions') to "
+                "fetch columns, comments, and example queries for one table."
+            ),
+            public_literal(
+                "Pass table='<schema>.*' (e.g. 'raw.*') to list one schema's "
+                "live relations, including those with no entry above."
+            ),
+            public_literal("Pass table='*' for the full schema document (~50KB)."),
+        ])
+        envelope = build_envelope(
             data={
                 "version": doc["version"],
                 "generated_at": doc["generated_at"],
@@ -148,14 +168,10 @@ def sql_schema(table: str | None = None) -> ResponseEnvelope[Any]:
             # shape heuristic reads any dict as one item, so left implicit this
             # reports a single row for a catalog of dozens.
             returned_count=len(compact),
-            actions=[
-                "Pass table='<schema.name>' (e.g. 'core.fct_transactions') to "
-                "fetch columns, comments, and example queries for one table.",
-                "Pass table='<schema>.*' (e.g. 'raw.*') to list one schema's "
-                "live relations, including those with no entry above.",
-                "Pass table='*' for the full schema document (~50KB).",
-            ],
+            actions=cast(list[str], actions.value),
         )
+        envelope.metadata_disclosures = {"actions": actions}
+        return envelope
 
     if table == "*":
         return build_envelope(
@@ -295,18 +311,25 @@ def _live_schema_listing(schema: str) -> ResponseEnvelope[Any]:
     """
     schema = schema.lower()
     relations = build_live_catalog(schema=schema)
-    return build_envelope(
+    actions = sequence_value([
+        public_literal(
+            "Pass table='<schema.name>' for a curated table's columns and "
+            "example queries."
+        ),
+        public_literal(
+            "For a relation with curated=false, call "
+            "sql_query(query='DESCRIBE <schema.name>') for its columns."
+        ),
+    ])
+    envelope = build_envelope(
         data={"schema": schema, "tables": relations},
         sensitivity="low",
         classes_returned=["aggregate"],
         returned_count=len(relations),
-        actions=[
-            "Pass table='<schema.name>' for a curated table's columns and "
-            "example queries.",
-            "For a relation with curated=false, call "
-            "sql_query(query='DESCRIBE <schema.name>') for its columns.",
-        ],
+        actions=cast(list[str], actions.value),
     )
+    envelope.metadata_disclosures = {"actions": actions}
+    return envelope
 
 
 def register_sql_tools(mcp: FastMCP) -> None:

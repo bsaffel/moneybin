@@ -91,6 +91,26 @@ def restore_encrypted_database(
     secret_store: SecretStore,
     backup_path: Path,
 ) -> Path | None:
+    """Quiesce the explicitly scoped remote owner before inspecting or replacing data."""
+    from moneybin.services.remote_access.quiescence import (
+        mutation_settings,
+        quiesce_remote_mutation,
+    )
+
+    settings = mutation_settings(profile=secret_store.profile, profile_required=True)
+    with quiesce_remote_mutation(settings=settings, database_path=destination):
+        return _restore_encrypted_database(
+            source, destination, secret_store=secret_store, backup_path=backup_path
+        )
+
+
+def _restore_encrypted_database(
+    source: Path,
+    destination: Path,
+    *,
+    secret_store: SecretStore,
+    backup_path: Path,
+) -> Path | None:
     """Validate the backup before retaining/replacing an exclusively held target."""
     from contextlib import ExitStack
 
@@ -166,6 +186,18 @@ def restore_encrypted_database(
 
 
 def recover_restore(destination: Path) -> None:
+    """Quiesce the selected remote owner before changing retained recovery evidence."""
+    from moneybin.services.remote_access.quiescence import (
+        mutation_settings,
+        quiesce_remote_mutation,
+    )
+
+    settings = mutation_settings()
+    with quiesce_remote_mutation(settings=settings, database_path=destination):
+        _recover_restore(destination)
+
+
+def _recover_restore(destination: Path) -> None:
     """Acknowledge an interrupted completed restore only with matching evidence."""
     from moneybin.services.database_restore_lock import exclusive_source
 

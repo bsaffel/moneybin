@@ -8,6 +8,7 @@ from datetime import date
 
 from moneybin.database import Database
 from moneybin.errors import NextStep
+from moneybin.privacy.metadata import classified_next_step, public_literal
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.reports._framework.contract import (
     Binding,
@@ -282,25 +283,27 @@ def spending_trend(
     """  # noqa: S608  # subquery built from TableRef + allowlisted filters
 
     actions: list[NextStep] = [
-        NextStep(
-            reason="inflow, outflow, and net",
+        classified_next_step(
+            reason=public_literal("inflow, outflow, and net"),
             cli=("reports", "cash-flow"),
-            mcp="reports(report_id='core:cash_flow')",
+            mcp=public_literal("reports(report_id='core:cash_flow')"),
         ),
-        NextStep(
-            reason="recurring charge patterns",
+        classified_next_step(
+            reason=public_literal("recurring charge patterns"),
             cli=("reports", "recurring-subscriptions"),
-            mcp="reports(report_id='core:recurring_subscriptions')",
+            mcp=public_literal("reports(report_id='core:recurring_subscriptions')"),
         ),
     ]
     if not category:
         actions.insert(
             0,
-            NextStep(
-                reason="filtering to one category",
+            classified_next_step(
+                reason=public_literal("filtering to one category"),
                 cli=("reports", "spending-trend", "--category", "<name>"),
-                mcp="reports(report_id='core:spending_trend', "
-                "parameters={'category': '<name>'})",
+                mcp=public_literal(
+                    "reports(report_id='core:spending_trend', "
+                    "parameters={'category': '<name>'})"
+                ),
             ),
         )
     if hint:

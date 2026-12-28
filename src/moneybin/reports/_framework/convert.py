@@ -26,12 +26,22 @@ import calendar
 import logging
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Annotated, Any, cast, get_type_hints
 
 from moneybin.errors import NextStep
+from moneybin.privacy.metadata import (
+    ClassifiedValue,
+    classified_next_step,
+    classified_value,
+    encoded_value,
+    formatted_text,
+    mapping_value,
+    public_literal,
+)
+from moneybin.privacy.payloads.reports import ReportOutputColumn, ReportSemanticsPayload
 from moneybin.privacy.taxonomy import MONEY_CLASSES, DataClass
 from moneybin.reports._framework.contract import (
     ORIGINAL_CURRENCY_COLUMN,
@@ -90,6 +100,21 @@ class ConversionOutcome:
     ``display_currency``.
     """
     actions: tuple[NextStep, ...] = ()
+    degraded_disclosure: ClassifiedValue | None = field(
+        default=None, repr=False, compare=False
+    )
+
+
+def _degraded_outcome(
+    rows: list[dict[str, Any]],
+    reason: ClassifiedValue,
+    *,
+    actions: tuple[NextStep, ...] = (),
+) -> ConversionOutcome:
+    """Keep the authored conversion reason and its exact source evidence together."""
+    return ConversionOutcome(
+        rows, None, str(reason.value), actions=actions, degraded_disclosure=reason
+    )
 
 
 def money_columns(classes: Mapping[str, DataClass]) -> tuple[str, ...]:
@@ -260,7 +285,17 @@ def convert_records(
         # report's obstacle for another's. A report that declares no basis
         # either — every user-created one, per `dynamic.py` — gets the generic
         # reading, which is accurate for it.
-        return ConversionOutcome(rows, None, semantics.fx_basis or _NO_DECLARED_BASIS)
+        reason = (
+            classified_value(
+                semantics.fx_basis,
+                contract_type=get_type_hints(
+                    ReportSemanticsPayload, include_extras=True
+                )["fx_basis"],
+            )
+            if semantics.fx_basis
+            else public_literal(_NO_DECLARED_BASIS)
+        )
+        return _degraded_outcome(rows, reason)
 
     home: str | None = None
     #: Whether this projection actually needs a home rate — the same per-row
@@ -278,21 +313,23 @@ def convert_records(
         # profile's home currency is report-level metadata, resolved once rather
         # than read per row.
         if not isinstance(home_currency, str) or not home_currency.strip():
-            return ConversionOutcome(
+            return _degraded_outcome(
                 rows,
-                None,
-                "this report has a column already priced in the profile's home "
-                "currency, but no home currency is set for this profile",
+                public_literal(
+                    "this report has a column already priced in the profile's home "
+                    "currency, but no home currency is set for this profile"
+                ),
             )
         candidate = canonical_currency(home_currency)
         if not _is_currency_code(candidate):
             # Never echoed: a malformed profile setting is not user input to this
             # call, but the same rule as a malformed row currency applies — the
             # value never rides the reason.
-            return ConversionOutcome(
+            return _degraded_outcome(
                 rows,
-                None,
-                "the profile's home currency is not a valid ISO-4217 code",
+                public_literal(
+                    "the profile's home currency is not a valid ISO-4217 code"
+                ),
             )
         home = candidate
 
@@ -307,15 +344,22 @@ def convert_records(
             # The M1K.1 case that must never be guessed: the amount is in
             # *something*, and pricing it as though it were already the target
             # would invent a number rather than decline to state one.
-            return ConversionOutcome(
-                rows, None, "some rows do not record which currency they hold"
+            return _degraded_outcome(
+                rows, public_literal("some rows do not record which currency they hold")
             )
         on = _rate_date(row.get(date_column), today=today)
         if on is None:
-            return ConversionOutcome(
+            return _degraded_outcome(
                 rows,
-                None,
-                f"some rows carry no usable date in '{date_column}' to price them on",
+                formatted_text(
+                    "some rows carry no usable date in '{column}' to price them on",
+                    column=classified_value(
+                        date_column,
+                        contract_type=get_type_hints(
+                            ReportOutputColumn, include_extras=True
+                        )["name"],
+                    ),
+                ),
             )
         base = canonical_currency(source)
         if not _is_currency_code(base):
@@ -325,10 +369,11 @@ def convert_records(
             # because one mis-mapped cell must not break a whole read. The value
             # never rides the reason: arbitrary source text is exactly what a
             # malformed code contains.
-            return ConversionOutcome(
+            return _degraded_outcome(
                 rows,
-                None,
-                "some rows record a currency that is not an ISO-4217 code",
+                public_literal(
+                    "some rows record a currency that is not an ISO-4217 code"
+                ),
             )
         plan.append((base, on))
         if (base, on) not in resolved:
@@ -373,11 +418,12 @@ def convert_records(
                     "A report column declared as money holds a non-numeric "
                     "value; segmenting rather than converting"
                 )
-                return ConversionOutcome(
+                return _degraded_outcome(
                     rows,
-                    None,
-                    "a column declared as money does not hold a number that can "
-                    "be priced in another currency",
+                    public_literal(
+                        "a column declared as money does not hold a number that can "
+                        "be priced in another currency"
+                    ),
                 )
             if column in home_basis:
                 # Reached only for a column in `amounts` holding a non-None
@@ -506,20 +552,62 @@ def _missing_conversion(
     actions: tuple[NextStep, ...] = ()
     if missing.rate_targets_unset and not missing.unsupported:
         actions = (
-            NextStep(
-                reason=f"configuring {missing.to_currency} as a display currency for this report",
+            classified_next_step(
+                reason=formatted_text(
+                    "configuring {currency} as a display currency for this report",
+                    currency=classified_value(
+                        missing.to_currency,
+                        contract_type=Annotated[str, DataClass.CURRENCY],
+                    ),
+                ),
                 cli=("profile", "set", "display_currency_targets", missing.to_currency),
-                mcp=f"profile_set(display_currency_targets=['{missing.to_currency}'])",
+                mcp=formatted_text(
+                    "profile_set(display_currency_targets=['{currency}'])",
+                    currency=classified_value(
+                        missing.to_currency,
+                        contract_type=Annotated[str, DataClass.CURRENCY],
+                    ),
+                ),
                 required=True,
             ),
-            NextStep(
-                reason="gathering the requested rates after configuring the display currency",
+            classified_next_step(
+                reason=public_literal(
+                    "gathering the requested rates after configuring the display currency"
+                ),
                 cli=("refresh",),
-                mcp="refresh_run()",
+                mcp=public_literal("refresh_run()"),
                 required=True,
             ),
         )
-    return ConversionOutcome(rows, None, _missing_reason(missing), actions=actions)
+    source = mapping_value({
+        "from_currency": classified_value(
+            missing.from_currency, contract_type=Annotated[str, DataClass.CURRENCY]
+        ),
+        "to_currency": classified_value(
+            missing.to_currency, contract_type=Annotated[str, DataClass.CURRENCY]
+        ),
+        "unsupported": classified_value(
+            missing.unsupported,
+            contract_type=tuple[Annotated[str, DataClass.CURRENCY], ...],
+        ),
+        "gathered": classified_value(
+            missing.gathered, contract_type=Annotated[bool, DataClass.TXN_TYPE]
+        ),
+        "targets": classified_value(
+            missing.targets,
+            contract_type=tuple[Annotated[str, DataClass.CURRENCY], ...],
+        ),
+        "rate_targets_unset": classified_value(
+            missing.rate_targets_unset,
+            contract_type=Annotated[bool, DataClass.TXN_TYPE],
+        ),
+    })
+    reason = encoded_value(
+        _missing_reason(missing),
+        source,
+        lambda value: _missing_reason(MissingRate(**cast(dict[str, Any], value))),
+    )
+    return _degraded_outcome(rows, reason, actions=actions)
 
 
 def _missing_reason(missing: MissingRate) -> str:

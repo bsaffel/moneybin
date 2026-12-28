@@ -7,7 +7,7 @@ are part of the public surface contract.
 A code's prefix names the domain it came from: either a cross-cutting
 concern (`mutation_`, `audit_`, `refresh_`, `undo_`, `recovery_`,
 `infra_`) or an MCP tool namespace (`import_`, `sync_`, `gsheet_`,
-`sql_`, `account_`, `entity_`, `investment_`, `privacy_`, `report_`,
+`sql_`, `account_`, `entity_`, `investment_`, `privacy_`, `remote_`, `report_`,
 `review_`, `taxonomy_`, `transaction_`). An agent can branch on the
 family without enumerating every member.
 
@@ -348,6 +348,13 @@ PRIVACY_CONSENT_RECIPIENT_UNSUPPORTED = "privacy_consent_recipient_unsupported"
 PRIVACY_CONSENT_GRANT_NOT_ALLOWED = "privacy_consent_grant_not_allowed"
 # A network AI app asked for Medium or High data without an mcp-data-sharing grant.
 PRIVACY_SHARING_CONSENT_REQUIRED = "privacy_sharing_consent_required"
+
+
+# ---------------------------------------------------------------------------
+# Remote MCP — transport-level disclosure refusal
+# ---------------------------------------------------------------------------
+
+REMOTE_OUTPUT_DENIED = "remote_output_denied"
 
 
 # ---------------------------------------------------------------------------

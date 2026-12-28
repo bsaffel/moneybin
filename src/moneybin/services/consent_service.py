@@ -27,6 +27,7 @@ from moneybin.privacy.disclosure import (
     terms_version_for,
 )
 from moneybin.privacy.log import build_consent_event, write_privacy_event
+from moneybin.privacy.revocation import require_remote_withdrawal
 from moneybin.repositories.consent_repo import ConsentRepo
 from moneybin.services.mutation_context import operation
 
@@ -147,6 +148,16 @@ class ConsentService:
         )
 
     @staticmethod
+    def resolve_revocation_target(
+        backend: str | None,
+    ) -> tuple[str, Literal["ai_backend", "ai_host"]]:
+        """Resolve the same recipient before withdrawal and in the ledger plan."""
+        host_key = (backend or "").strip()
+        if host_key.startswith(_HOST_KEY_PREFIXES):
+            return host_key, "ai_host"
+        return ConsentService.resolve_backend(backend), "ai_backend"
+
+    @staticmethod
     def validate_category(feature_category: str) -> None:
         """Raise UserError if ``feature_category`` is not a known category.
 
@@ -215,6 +226,8 @@ class ConsentService:
         """
         self.validate_category(feature_category)
         resolved_backend = self.resolve_backend(backend)
+        if feature_category == SHARING_CATEGORY:
+            require_remote_withdrawal(get_settings().profile)
         count = self._repo.revoke(
             feature_category=feature_category, backend=resolved_backend, actor=actor
         )
@@ -328,6 +341,8 @@ class ConsentService:
         self, *, recipient_key: str, actor: str, category: str = PDF_CATEGORY
     ) -> RevokeResult:
         """Revoke the remembered consent for a host recipient key."""
+        if category == SHARING_CATEGORY:
+            require_remote_withdrawal(get_settings().profile)
         count = self._repo.revoke(
             feature_category=category,
             backend=recipient_key,
@@ -357,6 +372,7 @@ class ConsentService:
         detail the audit log already records. A single wildcard event would
         lose that granularity.
         """
+        require_remote_withdrawal(get_settings().profile)
         revoked = self._repo.revoke_all(
             actor=actor, expected_grant_ids=expected_grant_ids
         )
@@ -394,13 +410,11 @@ class ConsentService:
             )
         for category in normalized:
             self.validate_category(category)
-        recipient_kind: Literal["ai_backend", "ai_host"] = "ai_backend"
-        host_key = (backend or "").strip()
         # Anyone may withdraw an app's consent; granting one never comes this way.
-        if state == "revoked" and host_key.startswith(_HOST_KEY_PREFIXES):
-            recipient_kind = "ai_host"
-            resolved_backend = host_key
+        if state == "revoked":
+            resolved_backend, recipient_kind = self.resolve_revocation_target(backend)
         else:
+            recipient_kind = "ai_backend"
             resolved_backend = self.resolve_backend(backend)
         active = {
             grant.feature_category: grant
@@ -436,6 +450,8 @@ class ConsentService:
         verify: Callable[[ConsentTargetPlan], None] | None = None,
     ) -> ConsentTargetResult:
         """Revalidate and commit a consent set in one operation and transaction."""
+        if plan.state == "revoked" and SHARING_CATEGORY in plan.categories:
+            require_remote_withdrawal(get_settings().profile)
         changed: list[str] = []
         with operation(operation_id):
             with self._db.transaction():

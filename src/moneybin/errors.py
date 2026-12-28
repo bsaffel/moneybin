@@ -22,14 +22,17 @@ from __future__ import annotations
 
 import platform
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import InvalidOperation
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from moneybin import error_codes
+
+if TYPE_CHECKING:
+    from moneybin.privacy.metadata import ClassifiedValue
 
 
 class RecoveryAction(BaseModel):
@@ -85,6 +88,9 @@ class NextStep:
     """Required terminal recovery remains visible under quiet; never a wire field."""
     when: Literal["always", "rows", "empty"] = "always"
     """Offer the step on any result, only beside rows, or only on an empty one."""
+    mcp_disclosure: ClassifiedValue | None = field(
+        default=None, repr=False, compare=False
+    )
 
     def for_mcp(self) -> str:
         """The MCP envelope's ``actions[]`` string."""
