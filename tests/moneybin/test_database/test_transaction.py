@@ -66,3 +66,21 @@ def test_nesting_without_join_is_refused(table: Database) -> None:
         with table.transaction(), table.transaction():
             pass
     _assert_no_open_transaction(table)
+
+
+def test_cancelled_request_cannot_publish_after_transaction_body(
+    table: Database,
+) -> None:
+    from moneybin.services.request_lifetime import (
+        PublicationCancelledError,
+        RequestLifetime,
+        request_lifetime_scope,
+    )
+
+    lifetime = RequestLifetime()
+    with request_lifetime_scope(lifetime), pytest.raises(PublicationCancelledError):
+        with table.transaction():
+            table.execute("INSERT INTO t VALUES (1)")
+            lifetime.cancel()
+    _assert_no_open_transaction(table)
+    assert _rows(table) == []

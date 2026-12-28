@@ -13,6 +13,7 @@ import logging
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal, Protocol, cast
@@ -162,6 +163,9 @@ class OperationalTransactionResult:
 
     transactions: list[TransactionRow]
     total_count: int
+    verified_snapshot: tuple[str, str] | None = dataclass_field(
+        default=None, repr=False
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -950,6 +954,7 @@ class TransactionService:
             offset=offset,
             snapshot=snapshot,
             after=after,
+            verify_snapshot=True,
         )
 
     def _query_transactions(
@@ -968,6 +973,7 @@ class TransactionService:
         offset: int,
         snapshot: tuple[str, str] | None = None,
         after: tuple[str, str] | None = None,
+        verify_snapshot: bool = False,
     ) -> OperationalTransactionResult:
         """Run the shared parameterized transaction filter and page query."""
         conditions: list[str] = []
@@ -1007,6 +1013,26 @@ class TransactionService:
             # The categorization queue's own predicate, so this listing, the
             # queue and every coverage figure count the same rows.
             conditions.append("is_categorizable AND category IS NULL")
+
+        verified_snapshot: tuple[str, str] | None = None
+        if verify_snapshot and snapshot is not None:
+            # The unsigned cursor cannot attest that its key came from this scope.
+            witness_where = " AND ".join([
+                *conditions,
+                "transaction_date = ?",
+                "transaction_id = ?",
+            ])
+            witness = self._db.execute(
+                f"""
+                SELECT transaction_date, transaction_id
+                FROM {FCT_TRANSACTIONS.full_name}
+                WHERE {witness_where}
+                LIMIT 1
+                """,  # TableRef constant and fixed parameterized predicates
+                [*params, snapshot[0], snapshot[1]],
+            ).fetchone()
+            if witness is not None:
+                verified_snapshot = (str(witness[0]), str(witness[1]))
 
         if snapshot is not None:
             conditions.append(
@@ -1061,6 +1087,7 @@ class TransactionService:
                 for row in rows
             ],
             total_count=total_count,
+            verified_snapshot=verified_snapshot,
         )
 
     # ------------------------------------------------------------------

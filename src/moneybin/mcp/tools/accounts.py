@@ -16,7 +16,7 @@ import asyncio
 from collections.abc import Callable
 from datetime import date as _date
 from decimal import Decimal
-from typing import Annotated, Literal, cast
+from typing import Annotated, Any, Literal, cast, get_type_hints
 
 from fastmcp import FastMCP
 from pydantic import Field, JsonValue, StrictBool
@@ -34,6 +34,17 @@ from moneybin.mcp.confirmation import (
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.direct_input import require_no_pending_input
 from moneybin.orchestration.account_mutations import update_account_settings
+from moneybin.privacy.envelope_metadata import summary_disclosures
+from moneybin.privacy.introspection import PrivacyContractError
+from moneybin.privacy.metadata import (
+    ClassifiedValue,
+    classified_value,
+    encoded_value,
+    formatted_text,
+    mapping_value,
+    public_literal,
+    sequence_value,
+)
 from moneybin.privacy.payloads.accounts import (
     AccountDetail,
     AccountLinksRunPayload,
@@ -50,6 +61,7 @@ from moneybin.privacy.payloads.accounts import (
     AccountsListView,
     AccountsResolveView,
     AccountsSummaryView,
+    AccountSummary,
     AccountSummaryStats,
     BalanceAssertionStatePayload,
 )
@@ -59,6 +71,7 @@ from moneybin.privacy.payloads.balances import (
     BalanceObservationRow,
 )
 from moneybin.privacy.sensitivity import Sensitivity
+from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.envelope import (
     ResponseEnvelope,
     build_envelope,
@@ -71,6 +84,7 @@ from moneybin.protocol.pagination import (
     SortDirection,
     canonical_iso_date,
     canonicalize_keyset_element,
+    encode_keyset_cursor,
     paginate_keyset,
     read_cursor,
     validate_keyset_position,
@@ -576,6 +590,110 @@ def _account_actions(
     return list(dict.fromkeys(selected))
 
 
+def _account_cursor_encoding(value: JsonValue) -> str:
+    source = cast(dict[str, Any], value)
+    return encode_keyset_cursor(
+        namespace="accounts",
+        scope=source["scope"],
+        snapshot=tuple(source["snapshot"]),
+        after=tuple(source["after"]),
+        total=source["total"],
+    )
+
+
+def _attach_account_metadata(
+    envelope: ResponseEnvelope[AccountsCoarsePayload],
+    *,
+    rows: list[AccountSummary] | None = None,
+    page: list[AccountSummary] | None = None,
+    position: KeysetPosition | None = None,
+    include_closed: bool = False,
+    limit: int = 100,
+) -> None:
+    """Prove only reviewed hints and cursors whose identifiers came from rows."""
+    try:
+        facts = summary_disclosures(envelope.summary)
+        hints = [
+            public_literal("Use accounts_balances for current balances"),
+            public_literal(
+                "Use reports(report_id='core:spending_trend') to drill into spending"
+            ),
+            public_literal(
+                "No accounts matched the query. Check the name or number, or call "
+                "accounts(view='list')."
+            ),
+            public_literal(
+                "Matched on the last four digits only, which several accounts can "
+                "share; confirm with the user."
+            ),
+            public_literal(
+                "Top match has low confidence; verify with the user before taking action."
+            ),
+            public_literal(
+                "Refine the account query or increase limit to inspect more candidates."
+            ),
+        ]
+        if envelope.next_cursor is not None:
+            if not rows or not page:
+                raise PrivacyContractError("Account cursor has no source rows.")
+            snapshot = (
+                position.snapshot[0]
+                if position is not None
+                else min(row.account_id for row in rows)
+            )
+            if snapshot not in {row.account_id for row in rows}:
+                raise PrivacyContractError("Account cursor snapshot is not witnessed.")
+            identifier = get_type_hints(AccountSummary, include_extras=True)[
+                "account_id"
+            ]
+            included = classified_value(
+                include_closed, contract_type=Annotated[bool, DataClass.TXN_TYPE]
+            )
+            source = mapping_value({
+                "scope": mapping_value({
+                    "filters": mapping_value({"include_closed": included}),
+                    "view": classified_value(
+                        "list", contract_type=Annotated[str, DataClass.TXN_TYPE]
+                    ),
+                }),
+                "snapshot": sequence_value([
+                    classified_value(snapshot, contract_type=identifier)
+                ]),
+                "after": sequence_value([
+                    classified_value(page[-1].account_id, contract_type=identifier)
+                ]),
+                "total": classified_value(
+                    envelope.summary.total_count,
+                    contract_type=Annotated[int, DataClass.AGGREGATE],
+                ),
+            })
+            cursor = encoded_value(
+                envelope.next_cursor, source, _account_cursor_encoding
+            )
+            facts["next_cursor"] = cursor
+            hints.append(
+                formatted_text(
+                    "Continue with accounts(view='list', include_closed={included}, limit={limit}, cursor='{cursor}')",
+                    included=included,
+                    limit=classified_value(
+                        limit, contract_type=Annotated[int, DataClass.AGGREGATE]
+                    ),
+                    cursor=cursor,
+                )
+            )
+        selected: list[ClassifiedValue] = []
+        for action in envelope.actions:
+            proof = next((item for item in hints if item.matches(action)), None)
+            if proof is None:
+                raise PrivacyContractError("Account hint has no reviewed source.")
+            selected.append(proof)
+        facts["actions"] = sequence_value(selected)
+        envelope.metadata_disclosures = facts
+    except PrivacyContractError:
+        # Local wire remains useful; remote egress refuses an unproven extra.
+        envelope.metadata_disclosures = None
+
+
 @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.CRITICAL)
 async def accounts(
     view: Literal["list", "detail", "summary", "resolve"] = "list",
@@ -636,6 +754,7 @@ async def accounts(
             code=error_codes.ACCOUNT_LIMIT_NOT_ALLOWED,
         )
 
+    envelope: ResponseEnvelope[AccountsCoarsePayload]
     if view == "list":
         filters: dict[str, object] = {"include_closed": bool(include_closed)}
         position = _read_position(
@@ -657,7 +776,7 @@ async def accounts(
             directions=_ACCOUNT_LIST_KEY_DIRECTIONS,
         )
         payload = AccountsListView(rows=page)
-        return build_envelope(
+        envelope = build_envelope(
             data=payload,
             total_count=total_count,
             returned_count=len(page),
@@ -674,17 +793,30 @@ async def accounts(
                 include_closed=bool(include_closed),
             ),
         )
+        _attach_account_metadata(
+            envelope,
+            rows=result.rows,
+            page=page,
+            position=position,
+            include_closed=bool(include_closed),
+            limit=limit,
+        )
+        return envelope
 
     if view == "detail":
         record = await asyncio.to_thread(_account_detail, cast(str, account))
-        return build_envelope(
+        envelope = build_envelope(
             data=AccountsDetailView(account=record),
             display_currency=record.currency_code,
         )
+        _attach_account_metadata(envelope)
+        return envelope
 
     if view == "summary":
         stats = await asyncio.to_thread(_account_summary)
-        return build_envelope(data=AccountsSummaryView(summary=stats))
+        envelope = build_envelope(data=AccountsSummaryView(summary=stats))
+        _attach_account_metadata(envelope)
+        return envelope
 
     candidates, actions = await asyncio.to_thread(_resolve_candidates, cast(str, query))
     total_count = len(candidates.matches)
@@ -693,12 +825,14 @@ async def accounts(
         actions.append(
             "Refine the account query or increase limit to inspect more candidates."
         )
-    return build_envelope(
+    envelope = build_envelope(
         data=AccountsResolveView(matches=page),
         total_count=total_count,
         returned_count=len(page),
         actions=actions,
     )
+    _attach_account_metadata(envelope)
+    return envelope
 
 
 def _balance_actions(

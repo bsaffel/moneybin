@@ -81,9 +81,9 @@ The `currency_code` columns on `core.fct_transactions`, `core.fct_investment_tra
 |---|---|---|---|
 | `core.fct_transactions.currency_code` | The transaction's own captured currency (from OFX `CURDEF` or Plaid) | Its account's `currency_code` | `NULL` |
 | `core.fct_investment_transactions.currency_code` | The event's own currency (typed at `investments add`, or reported by Plaid) | Its account's `currency_code` | `NULL` |
-| `core.dim_accounts.currency_code` | The user's `accounts set --currency` override | The currency the account's own source reported (OFX `CURDEF`, Plaid `iso_currency_code`, the tabular `currency` column) | `NULL` |
+| `core.dim_accounts.currency_code` | The user's `accounts set --currency` override | The currency the account's own source reported (OFX `CURDEF`, Plaid `iso_currency_code`, the tabular `currency` column), then the home currency at the time of a file or Google Sheets import | `NULL` |
 
-There is no `'USD'` fallback. An account nobody stated a currency for is unknown, and `moneybin system doctor` reports it rather than guessing.
+There is no `'USD'` fallback. An account with none of these is unknown, and `moneybin system doctor` reports it rather than guessing.
 
 #### Currency in `reports.*`
 

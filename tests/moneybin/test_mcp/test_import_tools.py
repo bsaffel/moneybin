@@ -2788,7 +2788,9 @@ async def test_import_confirm_coarse_names_the_account_it_created(
                 import_id="imp_tabular_mint",
                 accounts_created=(
                     CreatedAccount(
-                        account_id="acct00000001", account_name="WF Checking"
+                        account_id="acct00000001",
+                        account_name="WF Checking",
+                        currency_code="USD",
                     ),
                 ),
             )
@@ -2802,7 +2804,11 @@ async def test_import_confirm_coarse_names_the_account_it_created(
 
     assert response.error is None
     assert response.data.accounts_created == [
-        {"account_id": "acct00000001", "account_name": "WF Checking"}
+        {
+            "account_id": "acct00000001",
+            "account_name": "WF Checking",
+            "currency_code": "USD",
+        }
     ]
     joined = " ".join(response.actions or [])
     assert "accounts_set" in joined
@@ -5552,7 +5558,11 @@ class TestImportFilesConfirmationRequired:
             file_type="csv",
             transactions=2,
             accounts_created=(
-                CreatedAccount(account_id="acct00000001", account_name="WF Checking"),
+                CreatedAccount(
+                    account_id="acct00000001",
+                    account_name="WF Checking",
+                    currency_code="USD",
+                ),
             ),
         )
 
@@ -5563,7 +5573,11 @@ class TestImportFilesConfirmationRequired:
             result = await import_files(paths=[str(csv_file)])
 
         assert result.data.files[0].accounts_created == [
-            {"account_id": "acct00000001", "account_name": "WF Checking"}
+            {
+                "account_id": "acct00000001",
+                "account_name": "WF Checking",
+                "currency_code": "USD",
+            }
         ]
         joined = " ".join(result.actions or [])
         assert "accounts_set" in joined
@@ -7156,7 +7170,9 @@ async def test_one_approval_loads_the_same_card_into_one_account(
     grant.verify.assert_called_once_with(binding)
     rows = {f["filename"]: f for f in response.data.retried_files}
     assert rows["b.pdf"]["status"] == "imported"
-    assert rows["b.pdf"]["bound_account"] == response.data.accounts_created[0]
+    bound = rows["b.pdf"]["bound_account"]
+    assert bound.items() <= response.data.accounts_created[0].items()
+    assert bound["account_id"]
     assert "bound_account" not in rows["c.pdf"]
     with get_database(read_only=True) as db:
         assert statement_account(db, "b.pdf") == statement_account(db, "a.pdf")

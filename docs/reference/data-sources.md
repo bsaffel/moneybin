@@ -67,7 +67,7 @@ The canonical rule in `core.fct_transactions` is **negative = expense, positive 
 Every source (tabular, OFX `<CURDEF>`, Plaid, manual) captures its own currency end-to-end rather than defaulting the unknown case to USD.
 
 - **Parsing.** The tabular `currency` column is parsed when present. Header aliases such as `currency` and `ccy` map it into `raw.tabular_transactions.currency`.
-- **Core.** The value is carried through to `core.fct_transactions.currency_code`. A row without one inherits `core.dim_accounts.currency_code`.
+- **Core.** The value is carried through to `core.fct_transactions.currency_code`. A row without one inherits `core.dim_accounts.currency_code`, which starts as the profile's home currency, if one is set, when the file names none.
 - **Reports** sub-total each currency separately rather than adding the raw numbers.
 - **Diagnostics.** `moneybin system doctor` reports a [MoneyBin profile](../guides/profiles.md) holding more than one currency.
 

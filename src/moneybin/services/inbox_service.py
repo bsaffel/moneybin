@@ -127,12 +127,7 @@ def _created_accounts_field(import_result: ImportResult) -> dict[str, object]:
     """``accounts_created`` for an entry; omitted when the import minted none."""
     if not import_result.accounts_created:
         return {}
-    return {
-        "accounts_created": [
-            {"account_id": a.account_id, "account_name": a.account_name}
-            for a in import_result.accounts_created
-        ]
-    }
+    return {"accounts_created": [a.as_row() for a in import_result.accounts_created]}
 
 
 class InboxBusyError(Exception):
@@ -221,10 +216,7 @@ class RetriedFile:
             "error_code": self.error_code,
             "message": self.message,
             "import_id": self.import_id,
-            "accounts_created": [
-                {"account_id": a.account_id, "account_name": a.account_name}
-                for a in self.accounts_created
-            ],
+            "accounts_created": [a.as_row() for a in self.accounts_created],
             "bound_account": {
                 "account_id": self.bound_account.account_id,
                 "account_name": self.bound_account.account_name,

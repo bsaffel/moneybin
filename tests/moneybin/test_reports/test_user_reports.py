@@ -362,6 +362,9 @@ def test_a_saved_report_filtering_on_a_hidden_number_matches_nothing(
 
     assert result.records == []
     assert STAND_IN_NOTE in result.actions
+    assert result.action_disclosures is not None
+    fact = result.action_disclosures[result.actions.index(STAND_IN_NOTE)]
+    assert fact is not None and fact.matches(STAND_IN_NOTE)
 
 
 #: R7's benign shapes. Expected values are counted by hand from the two rows

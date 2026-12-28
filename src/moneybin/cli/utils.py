@@ -623,6 +623,34 @@ def set_quiet_flag(value: bool) -> bool:
     return value
 
 
+def prompt_home_currency() -> str | None:
+    """Ask for a new profile's home currency; ``None`` when headless or skipped."""
+    if not get_terminal_policy().interactive:
+        return None
+
+    from moneybin.services.currency_service import require_currency
+    from moneybin.services.profile_settings_service import suggest_home_currency
+
+    def parse(answer: str) -> str:
+        if not answer.strip():
+            return ""
+        try:
+            return require_currency(answer)
+        except UserError as e:
+            raise typer.BadParameter(str(e)) from e
+
+    suggested = suggest_home_currency()
+    answer = typer.prompt(
+        "Home currency (such as USD or EUR)"
+        if suggested
+        else "Home currency (such as USD or EUR; Enter to skip)",
+        default=suggested or "",
+        show_default=bool(suggested),
+        value_proc=parse,
+    )
+    return answer or None
+
+
 def get_terminal_policy(
     *, no_pager: bool = False, settings: CLISettings | None = None
 ) -> TerminalPolicy:

@@ -135,10 +135,14 @@ class TestDbKeyRotateSecrets:
 
         import duckdb
 
+        from moneybin.config import RemoteMCPConfig
+
         db_file = tmp_path / "moneybin.duckdb"
         db_file.write_bytes(b"encrypted-bytes")
 
         settings = MagicMock()
+        settings.mcp.remote = RemoteMCPConfig()
+        settings.profile_dir = tmp_path / "alpha"
         settings.database.path = db_file
 
         @contextlib.contextmanager

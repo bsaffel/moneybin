@@ -63,6 +63,33 @@ MCP server runtime configuration.
 
 | Variable | Type | Default | Description |
 |---|---|---|---|
+| `MONEYBIN_MCP__REMOTE__ENABLED` | bool | `false` | Explicit opt-in to this profile's remote MCP deployment. |
+| `MONEYBIN_MCP__REMOTE__RESOURCE_URL` | text (optional) | unset | Exact canonical public HTTPS MCP resource URL ending in /mcp. |
+| `MONEYBIN_MCP__REMOTE__IDENTITY_ISSUER` | text (optional) | unset | Pinned canonical HTTPS identity issuer on a distinct origin. |
+| `MONEYBIN_MCP__REMOTE__UPSTREAM_CLIENT_ID` | text (optional) (min length 1, max length 2048) | unset | Provisioned Pocket ID application ID; distinct from the downstream MCP client. |
+| `MONEYBIN_MCP__REMOTE__OWNER_SUBJECT` | text (optional) (min length 1, max length 1024) | unset | Verified owner subject pinned within the configured identity issuer. |
+| `MONEYBIN_MCP__REMOTE__STATE_DIR` | Path (optional) | unset | Absolute profile-owned directory for encrypted remote authentication state. |
+| `MONEYBIN_MCP__REMOTE__UNLOCK_LEASE_SECONDS` | int (> 0, ≤ 28800) | `3600` | Locally approved unlock lease duration in seconds; never renewed automatically. |
+| `MONEYBIN_MCP__REMOTE__GRANT_SECONDS` | int (> 0, ≤ 604800) | `86400` | Connection and disclosure approval duration in seconds. |
+| `MONEYBIN_MCP__REMOTE__ACCESS_TOKEN_SECONDS` | int (> 0, ≤ 300) | `300` | Downstream access token lifetime in seconds; cannot extend grant authority. |
+| `MONEYBIN_MCP__REMOTE__AUTHORIZATION_SECONDS` | int (> 0, ≤ 300) | `300` | Pending browser authorization transaction lifetime in seconds. |
+| `MONEYBIN_MCP__REMOTE__MAX_PENDING_AUTHORIZATIONS` | int (> 0, ≤ 100) | `100` | Maximum simultaneous pending authorization transactions per profile. |
+| `MONEYBIN_MCP__REMOTE__MAX_REQUEST_BYTES` | int (> 0, ≤ 1048576) | `1048576` | Maximum remote request body size in bytes. |
+| `MONEYBIN_MCP__REMOTE__REQUEST_BODY_TIMEOUT_SECONDS` | float (> 0, ≤ 5) | `5` | Deadline in seconds for a complete remote HTTP request body. |
+| `MONEYBIN_MCP__REMOTE__MAX_RESULT_BYTES` | int (> 0, ≤ 4194304) | `4194304` | Maximum complete serialized result size in bytes before release. |
+| `MONEYBIN_MCP__REMOTE__PROTECTED_REQUESTS_PER_MINUTE` | int (> 0, ≤ 60) | `60` | Protected operation rate limit per minute per connection grant. |
+| `MONEYBIN_MCP__REMOTE__PROTECTED_BURST` | int (> 0, ≤ 10) | `10` | Maximum protected operation burst per connection grant. |
+| `MONEYBIN_MCP__REMOTE__MAX_HTTP_CONCURRENCY` | int (> 0, ≤ 8) | `8` | Maximum admitted HTTP requests, including body parsing and authentication, held through final send; not a cap on pre-header connections. |
+| `MONEYBIN_MCP__REMOTE__MAX_CONCURRENT_OPERATIONS` | int (> 0, ≤ 4) | `4` | Maximum concurrent protected operations per profile. |
+| `MONEYBIN_MCP__REMOTE__ANONYMOUS_REQUESTS_PER_MINUTE` | int (> 0, ≤ 20) | `20` | Anonymous authentication and registration rate limit per minute per profile. |
+| `MONEYBIN_MCP__REMOTE__ANONYMOUS_BURST` | int (> 0, ≤ 5) | `5` | Maximum anonymous authentication and registration burst per profile. |
+| `MONEYBIN_MCP__REMOTE__SEND_TIMEOUT_SECONDS` | float (> 0, ≤ 5) | `5` | Deadline in seconds for a protected or refused HTTP send to complete. |
+| `MONEYBIN_MCP__REMOTE__HEARTBEAT_SECONDS` | float (> 0, ≤ 1) | `1` | Session owner heartbeat interval in seconds. |
+| `MONEYBIN_MCP__REMOTE__HEARTBEAT_MAX_AGE_SECONDS` | float (> 0, ≤ 3) | `3` | Maximum heartbeat age in seconds before remote authority is denied. |
+| `MONEYBIN_MCP__REMOTE__STOP_GRACE_SECONDS` | float (> 0, ≤ 5) | `5` | Owned companion shutdown grace in seconds before forced termination. |
+| `MONEYBIN_MCP__REMOTE__METADATA_TIMEOUT_SECONDS` | float (> 0, ≤ 5) | `5` | OIDC and admitted client metadata request deadline in seconds. |
+| `MONEYBIN_MCP__REMOTE__MAX_METADATA_BYTES` | int (> 0, ≤ 262144) | `262144` | Maximum OIDC or admitted client metadata response size in bytes. |
+| `MONEYBIN_MCP__REMOTE__MAX_AUTH_STORAGE_BYTES` | int (> 0, ≤ 67108864) | `67108864` | Maximum encrypted remote authentication storage size in bytes per profile. |
 | `MONEYBIN_MCP__MAX_ROWS` | int (≥ 1) | `1000` | Maximum rows returned by any MCP query tool |
 | `MONEYBIN_MCP__MAX_CHARS` | int (≥ 1) | `50000` | Deprecated compatibility setting. Accepted but inert. |
 | `MONEYBIN_MCP__ALLOWED_TABLES` | list of text (optional) | unset | Deprecated compatibility setting. Accepted but inert; it does not restrict query access. |

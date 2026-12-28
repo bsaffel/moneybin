@@ -20,11 +20,44 @@ from typer.testing import CliRunner
 
 from moneybin.cli.commands import db as db_commands
 from moneybin.cli.commands.db import app
+from moneybin.config import MCPConfig, RemoteMCPConfig
 from moneybin.secrets import (
     SecretNotFoundError,
     SecretStorageUnavailableError,
     SecretUnavailableError,
 )
+
+
+@pytest.mark.parametrize("args", [["lock"], ["unlock"], ["key", "rotate", "--yes"]])
+@pytest.mark.parametrize("unsafe", [False, True], ids=["busy", "unsafe"])
+def test_db_key_commands_report_profile_refusal(
+    args: list[str], unsafe: bool, tmp_path: Path, mocker: Any
+) -> None:
+    from moneybin.services.remote_access.supervisor import ProfileLifetimeFence
+
+    db_path = tmp_path / "test.duckdb"
+    db_path.touch()
+    settings = _make_settings_mock(db_path, mocker).return_value
+    settings.mcp = MCPConfig(remote=RemoteMCPConfig(stop_grace_seconds=0.01))
+    settings.profile_dir.mkdir(parents=True, mode=0o700)
+    mocker.patch(
+        "moneybin.services.remote_access.quiescence.get_settings", return_value=settings
+    )
+    store = mocker.patch("moneybin.secrets.SecretStore")
+    rotate = mocker.patch.object(db_commands, "_rotate_database_key")
+
+    with ProfileLifetimeFence(settings.profile_dir):
+        if unsafe:
+            settings.profile_dir.parent.chmod(0o775)
+        result = CliRunner().invoke(app, args, catch_exceptions=False)
+
+    assert result.exit_code == 1
+    assert "financial state was not changed" in result.stderr
+    hint = "ownership and permissions" if unsafe else "Inspect this profile's remote"
+    assert hint in result.stderr
+    assert not result.stdout
+    store.assert_not_called()
+    rotate.assert_not_called()
 
 
 def test_unlock_refuses_redirected_passphrase_before_derivation(
@@ -52,6 +85,8 @@ def _make_settings_mock(db_path: Path, mocker: Any) -> MagicMock:
     """Create a mock settings object with a database.path set to db_path."""
     mock_settings = MagicMock()
     mock_settings.profile = "alice"
+    mock_settings.profile_dir = db_path.parent / "profiles" / "alice"
+    mock_settings.mcp = MCPConfig()
     mock_settings.database.path = db_path
     mock_settings.database.encryption_key_mode = "auto"
     mock_settings.database.model_fields_set = set()

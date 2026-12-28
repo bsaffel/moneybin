@@ -41,11 +41,13 @@ from moneybin.cli.utils import (
     format_cli_failure,
     generated_cli_command,
     get_terminal_policy,
+    handle_cli_errors,
 )
 from moneybin.crypto_constants import ENCRYPTION_KEY_BYTES, KEY_NAME, SALT_NAME
 from moneybin.errors import exception_origin
 from moneybin.progress import ProgressEvent
 from moneybin.protocol.envelope import build_envelope
+from moneybin.services.remote_access.quiescence import guard_database_mutation
 
 from .migrate import app as migrate_app
 from .stubs import _not_implemented
@@ -922,6 +924,8 @@ def db_restore(
 
 
 @app.command("lock")
+@handle_cli_errors()
+@guard_database_mutation
 def db_lock() -> None:
     """Clear the cached encryption key from OS keychain."""
     from moneybin.database import (  # defer to avoid cold-start cost
@@ -950,6 +954,8 @@ def db_lock() -> None:
 
 
 @app.command("unlock")
+@handle_cli_errors()
+@guard_database_mutation
 def db_unlock() -> None:
     """Derive key from passphrase and cache in OS keychain."""
     import base64
@@ -1099,16 +1105,11 @@ def db_key_rotate(
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation prompt"),
 ) -> None:
     """Re-encrypt the database with a new key."""
-    import secrets as secrets_mod
-
-    import duckdb as duckdb_mod
-
     from moneybin.config import get_settings
-    from moneybin.secrets import SecretStore
+    from moneybin.services.remote_access.quiescence import quiesce_remote_mutation
 
     settings = get_settings()
     db_path = settings.database.path
-    store = SecretStore()
 
     if not db_path.exists():
         logger.error(format_cli_failure(f"Database file not found: {db_path}"))
@@ -1128,6 +1129,21 @@ def db_key_rotate(
         if not confirm:
             raise typer.Exit(0)
 
+    with (
+        handle_cli_errors(),
+        quiesce_remote_mutation(settings=settings, database_path=db_path),
+    ):
+        _rotate_database_key(db_path)
+
+
+def _rotate_database_key(db_path: Path) -> None:
+    import secrets as secrets_mod
+
+    import duckdb as duckdb_mod
+
+    from moneybin.secrets import SecretStore
+
+    store = SecretStore()
     new_key = secrets_mod.token_hex(ENCRYPTION_KEY_BYTES)
 
     from moneybin.database import build_attach_sql, scrub_key_material
@@ -1320,7 +1336,7 @@ def db_key_verify(
     quiet: bool = quiet_option,  # only result and required recovery output
 ) -> None:
     """Verify the effective credential can open the existing database read-only."""
-    from moneybin.cli.utils import handle_cli_errors, resolve_profile
+    from moneybin.cli.utils import resolve_profile
     from moneybin.config import get_settings, register_profile_resolver
     from moneybin.database import verify_database_key
     from moneybin.secrets import SecretStore

@@ -28,6 +28,7 @@ from moneybin.reports._framework.catalog import (
     result_to_payload,
 )
 from moneybin.reports._framework.contract import ReportSpec
+from moneybin.reports._framework.execute import attach_report_disclosures
 
 
 def _may_read_pdf_rows(catalog: ReportCatalog, spec: ReportSpec) -> bool:
@@ -130,7 +131,7 @@ def reports(
     # here — `applied_rates` and `home_currency` included, or the one
     # report-reading surface an agent actually calls silently drops the
     # provenance its own tool description promises.
-    return build_envelope(
+    envelope = build_envelope(
         data=payload,
         sensitivity=tier_to_sensitivity(result.tier).value,
         total_count=result.total_count,
@@ -145,6 +146,8 @@ def reports(
         applied_rates=[rate.as_provenance() for rate in result.applied_rates] or None,
         home_currency=result.home_currency,
     )
+    attach_report_disclosures(result, envelope)
+    return envelope
 
 
 def register_reports_tools(mcp: FastMCP) -> None:

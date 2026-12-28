@@ -12,9 +12,9 @@ import logging
 import os
 import re
 import shutil
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import yaml
 
@@ -27,6 +27,9 @@ from moneybin.utils.user_config import (
     normalize_profile_name,
     set_default_profile,
 )
+
+if TYPE_CHECKING:
+    from moneybin.repositories.profile_settings_repo import ProfileSettingsRepo
 
 logger = logging.getLogger(__name__)
 
@@ -188,6 +191,7 @@ class ProfileService:
         *,
         init_inbox: bool = False,
         reporting_timezone: str | None = None,
+        home_currency: str | None = None,
     ) -> Path:
         """Create a profile, or complete an unregistered one, in place.
 
@@ -206,6 +210,8 @@ class ProfileService:
             name: Profile name (will be normalized to lowercase with hyphens).
             reporting_timezone: IANA calendar for fresh profiles; defaults to UTC.
                 Adoption retains the existing database policy.
+            home_currency: ISO 4217 home currency for fresh profiles; ``None``
+                leaves it unset. Adoption retains the existing database's.
             init_inbox: When True, also create the import-inbox layout at
                 ``<inbox_root>/<normalized_name>/{inbox,processed,failed,pending}/``.
 
@@ -220,9 +226,12 @@ class ProfileService:
         from moneybin.repositories.profile_settings_repo import (
             validate_reporting_timezone,
         )
+        from moneybin.services.currency_service import require_currency
 
         if reporting_timezone is not None:
             validate_reporting_timezone(reporting_timezone)
+        if home_currency is not None:
+            home_currency = require_currency(home_currency)
         normalized = normalize_profile_name(name)
         profile_dir = self._profile_dir(name)
         # 0o700: profile dir holds the encrypted DB, privacy.log.jsonl, and
@@ -264,6 +273,7 @@ class ProfileService:
                     profile_dir,
                     normalized,
                     reporting_timezone=reporting_timezone or "UTC",
+                    home_currency=home_currency,
                 )
             else:
                 # Adoption is read-only: retain both database bytes and its policy.
@@ -316,13 +326,19 @@ class ProfileService:
         )
 
     def _init_database(
-        self, profile_dir: Path, profile: str, *, reporting_timezone: str = "UTC"
+        self,
+        profile_dir: Path,
+        profile: str,
+        *,
+        reporting_timezone: str = "UTC",
+        home_currency: str | None = None,
     ) -> None:
         """Initialize an encrypted database for the profile.
 
         Args:
             profile_dir: Path to the profile directory.
             reporting_timezone: IANA calendar to persist before registration.
+            home_currency: ISO 4217 home currency to persist, if chosen.
             profile: Normalized profile name. Scopes the keychain entry so
                 profiles never share encryption keys.
         """
@@ -332,10 +348,21 @@ class ProfileService:
             profile_dir / "moneybin.duckdb",
             profile=profile,
             reporting_timezone=reporting_timezone,
+            home_currency=home_currency,
         )
 
     def reporting_timezone(self, name: str) -> str:
         """Read an existing profile's calendar without adopting or mutating it."""
+        return self._read_setting(name, lambda s: s.get_reporting_timezone())
+
+    def home_currency(self, name: str) -> str | None:
+        """Read an existing profile's home currency; ``None`` when never chosen."""
+        return self._read_setting(name, lambda s: s.get_home_currency())
+
+    def _read_setting[T](
+        self, name: str, read: Callable[[ProfileSettingsRepo], T]
+    ) -> T:
+        """Read one database-held setting of a profile that need not be active."""
         from moneybin.database import Database
         from moneybin.repositories.profile_settings_repo import ProfileSettingsRepo
         from moneybin.secrets import SecretStore
@@ -345,7 +372,7 @@ class ProfileService:
             read_only=True,
             secret_store=SecretStore(profile=normalize_profile_name(name)),
         ) as db:
-            return ProfileSettingsRepo(db).get_reporting_timezone()
+            return read(ProfileSettingsRepo(db))
 
     def list(self) -> list[dict[str, str | bool]]:
         """List all profiles with their active status.
@@ -412,33 +439,52 @@ class ProfileService:
                 f"Cannot delete the active profile '{normalized}'. "
                 "Switch to another profile first: moneybin profile switch <name>"
             )
-        # Capture the opaque sync id to clear credentials before removing it.
-        sync_id_file = profile_dir / "profile_id"
-        sync_profile_id = (
-            sync_id_file.read_text().strip() if sync_id_file.exists() else None
+        from moneybin.config import MoneyBinSettings
+        from moneybin.services.profile_config import canonical_profile_directory
+        from moneybin.services.remote_access.quiescence import (
+            quiesce_remote_mutation,
+            require_remote_removal_before_delete,
         )
-        # Clear broker credentials while the profile identity still exists, so
-        # a denied cleanup leaves enough information for a safe retry.
-        if sync_profile_id:
-            from moneybin.connectors.sync_client import SyncClient
 
-            SyncClient.clear_tokens_for_profile(sync_profile_id)
-        # Keep the root for cleanup retries, but preserve keys until all data is gone.
-        for entry in profile_dir.iterdir():
-            if entry.is_dir() and not entry.is_symlink():
-                shutil.rmtree(entry)
-            else:
-                entry.unlink()
-        from moneybin.crypto_constants import KEY_NAME, SALT_NAME
-        from moneybin.secrets import SecretNotFoundError, SecretStore
+        selected = MoneyBinSettings(profile=normalized)
+        require_remote_removal_before_delete(selected)
+        target = canonical_profile_directory(profile_dir)
+        if canonical_profile_directory(selected.profile_dir) != target:
+            raise ValueError("Profile settings do not match the deletion target")
+        with quiesce_remote_mutation(
+            settings=selected, database_path=selected.database.path
+        ):
+            fresh = MoneyBinSettings(profile=normalized)
+            if canonical_profile_directory(fresh.profile_dir) != target:
+                raise ValueError("Profile settings do not match the deletion target")
+            require_remote_removal_before_delete(fresh)
+            # Capture the opaque sync id to clear credentials before removing it.
+            sync_id_file = target / "profile_id"
+            sync_profile_id = (
+                sync_id_file.read_text().strip() if sync_id_file.exists() else None
+            )
+            # Clear broker credentials while the profile identity still exists, so
+            # a denied cleanup leaves enough information for a safe retry.
+            if sync_profile_id:
+                from moneybin.connectors.sync_client import SyncClient
 
-        store = SecretStore(profile=normalized)
-        for key_name in (KEY_NAME, SALT_NAME):
-            try:
-                store.delete_key(key_name)
-            except SecretNotFoundError:
-                pass
-        profile_dir.rmdir()
+                SyncClient.clear_tokens_for_profile(sync_profile_id)
+            # Keep the root for cleanup retries, but preserve keys until all data is gone.
+            for entry in target.iterdir():
+                if entry.is_dir() and not entry.is_symlink():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
+            from moneybin.crypto_constants import KEY_NAME, SALT_NAME
+            from moneybin.secrets import SecretNotFoundError, SecretStore
+
+            store = SecretStore(profile=normalized)
+            for key_name in (KEY_NAME, SALT_NAME):
+                try:
+                    store.delete_key(key_name)
+                except SecretNotFoundError:
+                    pass
+            target.rmdir()
         logger.debug(f"Deleted profile directory: {normalized}")
 
     def show(
@@ -479,8 +525,7 @@ class ProfileService:
     def set(self, name: str, key: str, value: str) -> None:
         """Set a config value in a profile's config.yaml.
 
-        Only supports two-level dot-notation keys (``section.field``) that
-        ``MoneyBinSettings`` declares; the value is coerced to the field's type.
+        Supports declared ``section.field`` keys and ``mcp.remote.enabled``; the value is coerced to the field's type.
 
         Args:
             name: Profile name (normalized before lookup).
@@ -497,29 +542,41 @@ class ProfileService:
         profile_dir = self._profile_dir(name)
         if not profile_dir.exists():
             raise ProfileNotFoundError(f"Profile '{normalized}' not found")
-        config_path = profile_dir / "config.yaml"
-        data = _read_yaml(config_path)
-        parts = key.split(".")
-        if len(parts) != 2:
-            raise ValueError(
-                f"Key must be section.field (e.g., 'logging.level'), got: {key}"
+        from moneybin.services.profile_config import profile_config_transaction
+
+        with profile_config_transaction(profile_dir) as transaction:
+            data = transaction.read()
+            parts = key.split(".")
+            nested_enable = key == "mcp.remote.enabled"
+            if len(parts) != 2 and not nested_enable:
+                raise ValueError(
+                    f"Key must be section.field (e.g., 'logging.level'), got: {key}"
+                )
+            if not all(_SAFE_KEY.match(part) for part in parts):
+                raise ValueError(
+                    f"Key parts must be lowercase identifiers, got: {key!r}"
+                )
+            section, field = parts[:2]
+            saved = data.get(section)
+            section_dict = (
+                cast(dict[str, object], saved) if isinstance(saved, dict) else {}
             )
-        section, field = parts
-        if not _SAFE_KEY.match(section) or not _SAFE_KEY.match(field):
-            raise ValueError(f"Key parts must be lowercase identifiers, got: {key!r}")
-        # Validated before the file is touched: settings load this file, so an
-        # undeclared key would be inert and a bad value would break every command.
-        saved = data.get(section)
-        coerced_value = validate_profile_setting(
-            section,
-            field,
-            value,
-            cast(dict[str, object], saved) if isinstance(saved, dict) else None,
-        )
-        if section not in data or not isinstance(data[section], dict):
-            data[section] = {}
-        section_dict: dict[str, object] = data[section]  # type: ignore[assignment]  # narrowed above
-        section_dict[field] = coerced_value
-        with open(config_path, "w") as f:
-            yaml.safe_dump(data, f, default_flow_style=False, sort_keys=False)
+            if nested_enable:
+                remote = section_dict.get("remote")
+                remote_dict = (
+                    cast(dict[str, object], remote) if isinstance(remote, dict) else {}
+                )
+                validated = validate_profile_setting(
+                    section, field, {**remote_dict, "enabled": value}, section_dict
+                )
+                section_dict["remote"] = {
+                    **remote_dict,
+                    "enabled": validated["enabled"],
+                }
+            else:
+                section_dict[field] = validate_profile_setting(
+                    section, field, value, section_dict
+                )
+            data[section] = section_dict
+            transaction.replace(data)
         logger.info(f"Set {key} for profile {normalized}")

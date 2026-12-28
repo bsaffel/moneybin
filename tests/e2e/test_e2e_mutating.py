@@ -100,6 +100,13 @@ class TestProfileLifecycle:
         result = run_cli("profile", "delete", "doomed", "--yes", env=env)
         result.assert_success()
 
+    def test_profile_create_stores_the_home_currency(self, tmp_path: Path) -> None:
+        env = {"MONEYBIN_HOME": str(tmp_path), "MONEYBIN_PROFILE": "eur"}
+        result = run_cli("profile", "create", "eur", "--home-currency", "eur", env=env)
+        result.assert_success()
+        # The receipt reads it back from the new database.
+        assert "EUR" in result.stdout
+
     def test_profile_set(self, tmp_path: Path) -> None:
         env = {"MONEYBIN_HOME": str(tmp_path), "MONEYBIN_PROFILE": "settest"}
         run_cli("profile", "create", "settest", env=env)
@@ -142,24 +149,24 @@ class TestDBInit:
         program = """
 import os
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from moneybin.cli.commands.db import app
+from moneybin.config import DatabaseConfig, MoneyBinSettings
 from moneybin.database import Database
 from moneybin.secrets import SecretNotFoundError
 
 db_path = Path(os.environ["MONEYBIN_TEST_DB_PATH"])
-settings = SimpleNamespace(
+settings = MoneyBinSettings(
     # No profile of this name is registered under the test home, so `db init`
     # records no key mode; that path is covered by the db-command unit tests.
     profile="passphrase-e2e",
-    database=SimpleNamespace(
+    database=DatabaseConfig(
         path=db_path,
         encryption_key_mode="passphrase",
         backup_path=db_path.parent / "backups",
         argon2_time_cost=1,
-        argon2_memory_cost=1024,
+        argon2_memory_cost=8192,
         argon2_parallelism=1,
         argon2_hash_len=32,
     ),
@@ -181,9 +188,9 @@ class Store:
 def invoke(args):
     app(args=args, prog_name="moneybin db", standalone_mode=False)
 
-with patch("moneybin.config.get_settings", return_value=settings), patch(
-    "moneybin.database.get_settings", return_value=settings
-), patch("moneybin.secrets.SecretStore", Store):
+with patch("moneybin.config._current_settings", settings), patch(
+    "moneybin.secrets.SecretStore", Store
+):
     invoke(["init", "--passphrase", "--yes"])
     with Database(
         db_path, secret_store=Store(), read_only=False, no_auto_upgrade=True

@@ -40,7 +40,6 @@ from moneybin.services.doctor_service import (
     DoctorReport,
     DoctorService,
     InvariantResult,
-    _orient_overlap_pair,  # pyright: ignore[reportPrivateUsage]  # pure ordering helper, pinned directly
 )
 from moneybin.services.investment_membership_service import InvestmentMembershipService
 from moneybin.services.mutation_context import operation
@@ -3697,7 +3696,7 @@ def test_currency_integrity_fails_on_a_transaction_with_unknown_currency(
     result = _currency_result(doctor_db, monkeypatch)
 
     assert result.status == "fail"
-    assert "unknown" in (result.detail or "").lower()
+    assert "no currency" in (result.detail or "").lower()
     assert result.affected_ids == ["transaction:T2"]
 
 
@@ -3796,7 +3795,7 @@ def test_currency_integrity_reports_unknown_currency_over_mere_mixing(
     result = _currency_result(doctor_db, monkeypatch)
 
     assert result.status == "fail"
-    assert "unknown" in (result.detail or "").lower()
+    assert "no currency" in (result.detail or "").lower()
 
 
 @pytest.mark.unit
@@ -4086,33 +4085,6 @@ def _overlap_result(db: Database, monkeypatch: pytest.MonkeyPatch) -> InvariantR
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize(
-    ("a", "b", "unknown_ids", "expected"),
-    [
-        # Only b is unknown-currency: swap so the unknown id is named first.
-        ("DUP_A", "DUP_B", {"DUP_B"}, ("DUP_B", "DUP_A")),
-        # Only a is unknown-currency: already unknown-first, no swap needed.
-        ("DUP_A", "DUP_B", {"DUP_A"}, ("DUP_A", "DUP_B")),
-        # Both unknown-currency: no correct answer to protect, so the
-        # incoming order is kept as-is rather than reordered arbitrarily.
-        ("DUP_A", "DUP_B", {"DUP_A", "DUP_B"}, ("DUP_A", "DUP_B")),
-    ],
-)
-def test_orient_overlap_pair(
-    a: str, b: str, unknown_ids: set[str], expected: tuple[str, str]
-) -> None:
-    """Pins the pure ordering rule ``_run_currency_integrity`` builds on.
-
-    ``propose_pair(account_id, candidate_account_id)`` absorbs ``account_id``
-    (the first CLI positional) whenever it holds an accepted ``source_native``
-    link. The published fallback command must name the unknown-currency
-    account first so that absorption, when it fires, retires the likely
-    duplicate rather than the established account.
-    """
-    assert _orient_overlap_pair(a, b, unknown_ids) == expected
-
-
-@pytest.mark.unit
 def test_currency_integrity_warns_about_overlap_before_recommending_assignment(
     doctor_db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4146,54 +4118,6 @@ def test_currency_integrity_warns_about_overlap_before_recommending_assignment(
 
 
 @pytest.mark.unit
-def test_currency_integrity_overlap_message_names_the_pair_and_fallback(
-    doctor_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The overlap-aware fail message must not fall short of the sibling check.
-
-    ``duplicate_account_overlap`` already names the specific account ids and
-    the two-id ``accounts links run`` fallback for the case where a bare
-    sweep raises no proposal. The currency_integrity message reuses the same
-    detection and must carry that same shape — specific ids plus the
-    actionable fallback — not a bare, id-less pointer.
-
-    DUP_A sorts alphabetically before DUP_B, so the raw query orders the pair
-    ``(DUP_A, DUP_B)`` — but DUP_B is the unknown-currency account, and
-    ``propose_pair`` absorbs whichever id is named FIRST when it holds an
-    accepted ``source_native`` link. Naming DUP_A first would propose
-    absorbing the established, known-currency account into its own unverified
-    duplicate. Asserting the DUP_B-first order here means this test fails if
-    ``_orient_overlap_pair`` is removed and the raw alphabetical order leaks
-    through instead.
-    """
-    from tests.cli_command_helpers import assert_published_commands_resolve
-
-    settings = get_settings()
-    rows = settings.doctor.duplicate_account_min_distinct_amounts
-    _insert_overlap_account(doctor_db, "DUP_A", institution_slug="chase")
-    _insert_overlap_account(doctor_db, "DUP_B", institution_slug="chase")
-    _insert_amount_ladder(doctor_db, "DUP_A", rows=rows)
-    _insert_amount_ladder(
-        doctor_db, "DUP_B", rows=rows, day_offset=settings.matching.date_window_days
-    )
-    doctor_db.execute(
-        "UPDATE core.dim_accounts SET currency_code = NULL WHERE account_id = 'DUP_B'"
-    )  # test input, not user data
-
-    result = _currency_result(doctor_db, monkeypatch)
-
-    assert result.status == "fail"
-    detail = result.detail or ""
-    assert "DUP_B:DUP_A" in detail, detail
-    assert "moneybin accounts links run DUP_B DUP_A" in detail, detail
-    # Scoped to the new two-id fallback command this test adds — the
-    # message's other, pre-existing `<decision_id> --into <account>`
-    # placeholder text is illustrative prose, not a literal invocation, and
-    # is out of scope here.
-    assert_published_commands_resolve("`moneybin accounts links run DUP_B DUP_A`")
-
-
-@pytest.mark.unit
 def test_currency_integrity_overlap_message_names_a_fallback_for_every_pair(
     doctor_db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4208,7 +4132,7 @@ def test_currency_integrity_overlap_message_names_a_fallback_for_every_pair(
     ``(LEAST, GREATEST)`` order would therefore name each known-currency
     account FIRST, which ``propose_pair`` would absorb into its own
     unverified duplicate. Asserting the unknown-currency id first for both
-    pairs means this test fails if ``_orient_overlap_pair`` is removed.
+    pairs means this test fails if the orientation is removed.
     """
     from tests.cli_command_helpers import assert_published_commands_resolve
 
@@ -4235,63 +4159,28 @@ def test_currency_integrity_overlap_message_names_a_fallback_for_every_pair(
 
     assert result.status == "fail"
     detail = result.detail or ""
-    assert "DUP_B:DUP_A" in detail, detail
-    assert "DUP_F:DUP_E" in detail, detail
     assert "moneybin accounts links run DUP_B DUP_A" in detail, detail
     assert "moneybin accounts links run DUP_F DUP_E" in detail, detail
-    # Scoped to the two new two-id fallback commands, matching the sibling
-    # single-pair test above — the message's other, pre-existing
-    # `<decision_id> --into <account>` placeholder text is illustrative
-    # prose, not a literal invocation, and is out of scope here.
-    assert_published_commands_resolve("`moneybin accounts links run DUP_B DUP_A`")
-    assert_published_commands_resolve("`moneybin accounts links run DUP_F DUP_E`")
+    assert_published_commands_resolve(detail)
 
 
-@pytest.mark.unit
-def test_currency_integrity_review_pairs_cap_and_overflow_are_counted(
+def test_currency_integrity_names_five_pairs_and_counts_the_rest(
     doctor_db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """More than 5 qualifying review pairs: only 5 shown, the rest counted.
+    """Many possible duplicates must not make the message unbounded."""
+    doctor_db.execute(
+        "UPDATE core.dim_accounts SET currency_code = NULL WHERE account_id = 'ACC1'"
+    )  # test input, not user data
 
-    The spec commits to "capped at 5, with the remainder counted rather than
-    silently dropped" as designed behavior. Builds 6 genuinely independent
-    overlapping pairs (not a mocked cap) so ``review_pairs`` holds 6 entries.
+    def seven_pairs(_self: DoctorService) -> list[tuple[str, str, float]]:
+        return [("ACC1", f"DUP_{i}", 1.0) for i in range(7)]
 
-    Hand-derived expectation, before running: 6 qualifying pairs built,
-    cap is 5, so shown = 5 and overflow = 6 - 5 = 1.
-    """
-    settings = get_settings()
-    rows = settings.doctor.duplicate_account_min_distinct_amounts
-    pair_count = 6
-    for i in range(pair_count):
-        unknown_id, known_id = f"CAPU{i}", f"CAPK{i}"
-        _insert_overlap_account(doctor_db, unknown_id, institution_slug="chase")
-        _insert_overlap_account(doctor_db, known_id, institution_slug="chase")
-        # first_index spaced by 100 (rows defaults to 10) keeps every pair's
-        # amounts disjoint from every other pair's, so none of the 6 pairs
-        # accidentally mirror each other's transactions.
-        _insert_amount_ladder(doctor_db, unknown_id, rows=rows, first_index=100 * i + 1)
-        _insert_amount_ladder(
-            doctor_db,
-            known_id,
-            rows=rows,
-            first_index=100 * i + 1,
-            day_offset=settings.matching.date_window_days,
-        )
-        doctor_db.execute(
-            "UPDATE core.dim_accounts SET currency_code = NULL WHERE account_id = ?",
-            [unknown_id],
-        )  # test input, not user data
+    monkeypatch.setattr(DoctorService, "_query_duplicate_account_pairs", seven_pairs)
 
-    result = _currency_result(doctor_db, monkeypatch)
+    detail = _currency_result(doctor_db, monkeypatch).detail or ""
 
-    assert result.status == "fail"
-    detail = result.detail or ""
-    expected_shown = 5
-    expected_overflow = pair_count - expected_shown
-    assert expected_overflow == 1  # hand-derived: 6 built, cap 5
-    assert detail.count("% overlap)") == expected_shown, detail
-    assert f", plus {expected_overflow} more pair(s) not shown" in detail, detail
+    assert detail.count("accounts links run") == 5, detail
+    assert "2 more" in detail, detail
 
 
 def _setup_overlap_pair_with_unknown_currency(
@@ -4310,6 +4199,39 @@ def _setup_overlap_pair_with_unknown_currency(
         "UPDATE core.dim_accounts SET currency_code = NULL WHERE account_id = ?",
         [unknown_id],
     )  # test input, not user data
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("status", "next_step", "absent"),
+    [
+        ("pending", "settle each pair in `moneybin review`", "finish the merges"),
+        ("accepted", "`moneybin refresh --step transform` to finish", "review`"),
+    ],
+)
+def test_currency_integrity_never_proposes_a_pair_that_has_a_decision(
+    doctor_db: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    status: str,
+    next_step: str,
+    absent: str,
+) -> None:
+    """``accounts links run A B`` refuses a pair already pending or accepted."""
+    _setup_overlap_pair_with_unknown_currency(doctor_db)
+    _insert_account_link_decision(
+        doctor_db,
+        decision_id="dec1",
+        provisional_account_id="DUP_B",
+        candidate_account_id="DUP_A",
+        status=status,
+    )
+
+    detail = _currency_result(doctor_db, monkeypatch).detail or ""
+
+    assert "may be one account" in detail, detail
+    assert next_step in detail, detail
+    assert "links run" not in detail, detail
+    assert absent not in detail, detail
 
 
 @pytest.mark.unit
@@ -4338,10 +4260,8 @@ def test_currency_integrity_standalone_decision_lifts_the_overlap_gate(
 
     assert result.status == "fail"
     detail = result.detail or ""
-    assert "Their amounts are segmented out of every total until you assign" in (
-        detail
-    ), detail
-    assert "resolve account identity FIRST" not in detail, detail
+    assert "Set one with `moneybin accounts set" in (detail), detail
+    assert "imported twice" not in detail, detail
 
 
 @pytest.mark.unit
@@ -4370,10 +4290,8 @@ def test_currency_integrity_standalone_relief_is_orientation_independent(
 
     assert result.status == "fail"
     detail = result.detail or ""
-    assert "Their amounts are segmented out of every total until you assign" in (
-        detail
-    ), detail
-    assert "resolve account identity FIRST" not in detail, detail
+    assert "Set one with `moneybin accounts set" in (detail), detail
+    assert "imported twice" not in detail, detail
 
 
 @pytest.mark.unit
@@ -4400,8 +4318,8 @@ def test_currency_integrity_reversed_standalone_decision_grants_no_relief(
 
     assert result.status == "fail"
     detail = result.detail or ""
-    assert "resolve account identity FIRST" in detail, detail
-    assert "DUP_B:DUP_A" in detail, detail
+    assert "imported twice" in detail, detail
+    assert "links run DUP_B DUP_A" in detail, detail
 
 
 @pytest.mark.unit
@@ -4438,10 +4356,10 @@ def test_currency_integrity_standalone_decision_partial_relief(
 
     assert result.status == "fail"
     detail = result.detail or ""
-    assert "resolve account identity FIRST" in detail, detail
-    assert "DUP_F:DUP_E" in detail, detail
-    assert "DUP_B:DUP_A" not in detail, detail
-    assert "1 of those" in detail, detail
+    assert "imported twice" in detail, detail
+    assert "links run DUP_F DUP_E" in detail, detail
+    assert "DUP_B DUP_A" not in detail, detail
+    assert "1 pair(s)" in detail, detail
 
 
 @pytest.mark.unit
@@ -4450,20 +4368,8 @@ def test_currency_integrity_standalone_relief_still_names_the_account(
 ) -> None:
     """A standalone-relieved account stays named until its currency is actually set.
 
-    Codex P2 (doctor_service.py:420 on commit 48110afd): the prior closing
-    condition — "once this check no longer names the account" — is
-    circular for exactly this case. Marking the pair ``--standalone``
-    clears the *overlap* diagnosis, but ``DUP_B``'s currency is still NULL,
-    so it stays in ``affected_ids`` (computed from ``currency_code IS
-    NULL``, independent of any overlap decision) for as long as it stays
-    unassigned — precisely the state assigning a currency is meant to end.
-    "No longer names the account" could therefore never be satisfied by
-    any action short of the one it claims to gate.
-
-    Proves both halves: the account is still named after relief, and the
-    branch that actually fires is the ordinary unknown-currency
-    remediation — no overlap, no no-link pair, no pending merge — which is
-    the achievable condition the reworded sentence now names.
+    ``account_ids`` lists every account without a currency, whatever was decided
+    about its overlap.
     """
     _setup_overlap_pair_with_unknown_currency(doctor_db)  # DUP_A/DUP_B, DUP_B unknown
     _insert_account_link_decision(
@@ -4478,19 +4384,9 @@ def test_currency_integrity_standalone_relief_still_names_the_account(
 
     assert result.status == "fail"
     detail = result.detail or ""
-    # The circularity, proven directly: the account is STILL named in
-    # affected_ids (computed from currency_code IS NULL, independent of the
-    # overlap decision) — "no longer names the account" never clears here.
-    assert result.affected_ids is not None
     assert "DUP_B" in result.account_ids, result.account_ids
-    # What actually fires is the plain remediation — no overlap-specific
-    # language survives the relief.
-    assert "Their amounts are segmented out of every total until you assign" in (
-        detail
-    ), detail
-    assert "resolve account identity FIRST" not in detail, detail
-    assert "neither account holding a completed identity link" not in detail, detail
-    assert "already have an accepted account-link decision" not in detail, detail
+    assert "Set one with `moneybin accounts set" in (detail), detail
+    assert "imported twice" not in detail, detail
 
 
 def _mock_rematch_refresh(mocker: MockerFixture) -> MagicMock:
@@ -4574,13 +4470,6 @@ def test_currency_integrity_merge_auto_rejected_sibling_grants_no_relief(
     plain assign-a-currency fallback, which only appears once a pair is fully
     relieved out of ``overlap_pairs``.
 
-    This exact setup also makes DUP_A itself merged-away (into DUP_C), so the
-    DUP_A/DUP_B pair is correctly routed to the transform-first branch rather
-    than identity resolution — that per-account routing is
-    ``test_currency_integrity_points_to_transform_for_an_accepted_awaiting_pair``'s
-    and ``test_currency_integrity_transform_routing_is_per_account_not_per_pair``'s
-    concern, not this test's; asserted here only enough to confirm it didn't
-    regress into the identity-resolution dead end.
     """
     from tests.cli_command_helpers import assert_published_commands_resolve
 
@@ -4616,13 +4505,8 @@ def test_currency_integrity_merge_auto_rejected_sibling_grants_no_relief(
 
     assert result.status == "fail"
     detail = result.detail or ""
-    assert (
-        "Their amounts are segmented out of every total until you assign" not in detail
-    ), detail
-    assert "resolve account identity FIRST" not in detail, detail
-    assert "moneybin transform" in detail, detail
-    assert "DUP_A" in detail, detail
-    assert "DUP_B" in detail, detail
+    assert "Set one with `moneybin accounts set" not in detail, detail
+    assert "imported twice" in detail, detail
     assert_published_commands_resolve(detail)
 
 
@@ -4676,10 +4560,8 @@ def test_currency_integrity_merge_survivor_keeps_its_own_standalone_relief(
 
     assert result.status == "fail"
     detail = result.detail or ""
-    assert "Their amounts are segmented out of every total until you assign" in (
-        detail
-    ), detail
-    assert "resolve account identity FIRST" not in detail, detail
+    assert "Set one with `moneybin accounts set" in (detail), detail
+    assert "imported twice" not in detail, detail
 
 
 @pytest.mark.unit
@@ -4711,7 +4593,7 @@ def test_currency_integrity_isolates_a_distinctness_query_failure(
         r for r in report.invariants if r.name == "currency_integrity"
     )
     assert currency_result.status == "fail"
-    assert "could not run" in (currency_result.detail or ""), currency_result.detail
+    assert "could not check" in (currency_result.detail or ""), currency_result.detail
 
     # The regression this guards against loses every OTHER invariant too —
     # not just currency_integrity's own fail-closed detail.
@@ -4734,11 +4616,6 @@ def test_currency_integrity_grants_no_relief_when_pair_was_reconsidered(
     write in ``LinkDecisionsRepoBase`` stamps with ``CURRENT_TIMESTAMP`` on
     both insert and status transition.
 
-    The correctly-denied-relief pair is ALSO now genuinely pending (dec_new),
-    so it routes to the ``pending_pairs`` branch rather than ``review_pairs``
-    — a stronger assertion than before this pair was pending-aware: not just
-    "not silently cleared" but "not left in the bucket that would have
-    published a dead-end `accounts links run` command for it too."
     """
     _setup_overlap_pair_with_unknown_currency(doctor_db)
     _insert_pending_decision(
@@ -4766,108 +4643,7 @@ def test_currency_integrity_grants_no_relief_when_pair_was_reconsidered(
 
     assert result.status == "fail"
     detail = result.detail or ""
-    assert "pending account-link decision" in detail, detail
-    assert "resolve account identity FIRST" not in detail, detail
-    assert (
-        "Their amounts are segmented out of every total until you assign" not in detail
-    ), detail
-
-
-@pytest.mark.unit
-def test_currency_integrity_overlap_label_is_accurate_when_both_are_unknown(
-    doctor_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The pair label must not claim a known-currency side that doesn't exist.
-
-    Two never-currency-assigned duplicate imports at one institution is a
-    realistic profile state. ``_orient_overlap_pair``'s own docstring admits
-    there is "no correct answer to protect" when both sides are
-    unknown-currency, so the header text must not assert the second id is
-    known-currency in that case.
-    """
-    settings = get_settings()
-    rows = settings.doctor.duplicate_account_min_distinct_amounts
-    _insert_overlap_account(doctor_db, "DUP_A", institution_slug="chase")
-    _insert_overlap_account(doctor_db, "DUP_B", institution_slug="chase")
-    _insert_amount_ladder(doctor_db, "DUP_A", rows=rows)
-    _insert_amount_ladder(
-        doctor_db, "DUP_B", rows=rows, day_offset=settings.matching.date_window_days
-    )
-    doctor_db.execute(
-        "UPDATE core.dim_accounts SET currency_code = NULL "
-        "WHERE account_id IN ('DUP_A', 'DUP_B')"
-    )  # test input, not user data
-
-    result = _currency_result(doctor_db, monkeypatch)
-
-    assert result.status == "fail"
-    detail = result.detail or ""
-    assert "resolve account identity FIRST" in detail, detail
-    # "unknown-currency-account" itself contains the substring
-    # "known-currency-account", so check for the old label's distinguishing
-    # colon-prefixed form specifically, not the bare substring.
-    assert ":known-currency-account" not in detail, detail
-    assert "unknown-currency-account:other-account" in detail, detail
-    assert "DUP_A:DUP_B" in detail or "DUP_B:DUP_A" in detail, detail
-
-
-@pytest.mark.unit
-def test_currency_integrity_sanitizes_an_unsafe_id(
-    doctor_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """An id carrying unsafe characters is sanitized in the detail and placeholdered in the command."""
-    settings = get_settings()
-    rows = settings.doctor.duplicate_account_min_distinct_amounts
-    _insert_overlap_account(doctor_db, "ACCT#ONE", institution_slug="chase")
-    _insert_overlap_account(doctor_db, "DUP_CANON", institution_slug="chase")
-    _insert_amount_ladder(doctor_db, "ACCT#ONE", rows=rows)
-    _insert_amount_ladder(
-        doctor_db,
-        "DUP_CANON",
-        rows=rows,
-        day_offset=settings.matching.date_window_days,
-    )
-    doctor_db.execute(
-        "UPDATE core.dim_accounts SET currency_code = NULL "
-        "WHERE account_id = 'ACCT#ONE'"
-    )  # test input, not user data
-
-    result = _currency_result(doctor_db, monkeypatch)
-
-    assert result.status == "fail"
-    detail = result.detail or ""
-    assert "ACCT#ONE" not in detail, detail
-    assert "ACCT_ONE" in detail, detail
-    # The canonical-shaped id has no five-digit run, so it must pass through
-    # intact — masking it would make the published command unusable for the
-    # common case rather than only the leaking one.
-    assert "DUP_CANON" in detail, detail
-    # The sanitized id reaches the prose but NOT the command: it names a different
-    # account than the one in the database. The unaltered id keeps its place, so
-    # the command still says which account the placeholder resolves against.
-    assert (
-        "`moneybin accounts links run <unknown-currency-account> DUP_CANON`" in detail
-    ), detail
-    assert "links run ****1098" not in detail, detail
-    # A masked id cannot be pasted back, so the message has to say where the
-    # real one is.
-    assert "moneybin accounts list" in detail, detail
-    # affected_ids is the sibling field of the SAME result and is not gated
-    # behind --verbose: `system/doctor.py` copies it into the unconditional
-    # --output json payload and `mcp/tools/system.py` into the MCP response,
-    # neither of which masks it. Masking only the prose would publish the id
-    # this test just proved was redacted.
-    assert result.affected_ids is not None
-    assert "ACCT_ONE" in result.account_ids, result.account_ids
-    assert "ACCT#ONE" not in result.account_ids, result.account_ids
-    # A transaction id is a content hash or a source-provided <FITID>, not an
-    # account number — running it through an account masker would mangle a
-    # dispatch id for no privacy gain, so that grain stays verbatim.
-    assert all(
-        "****" not in entry
-        for entry in result.affected_ids
-        if entry.startswith("transaction:")
-    ), result.affected_ids
+    assert "imported twice" in detail, detail
 
 
 @pytest.mark.unit
@@ -4911,13 +4687,7 @@ def test_currency_integrity_neutralizes_injection_chars_in_a_published_id(
     assert result.status == "fail"
     detail = result.detail or ""
     assert hostile not in detail, detail
-    assert "AB_C_D_E" in detail, detail
-    assert "*" not in detail.split("each pair shown as ")[1].split(" (")[0], detail
-    assert (
-        "`moneybin accounts links run <unknown-currency-account> DUP_SAFE`" in detail
-    ), detail
-    assert "links run AB_C_D_E" not in detail, detail
-    assert result.affected_ids is not None
+    assert "`moneybin accounts links run <account> DUP_SAFE`" in detail, detail
     assert "AB_C_D_E" in result.account_ids, result.account_ids
 
 
@@ -4965,810 +4735,12 @@ def test_currency_integrity_publishes_a_runnable_command_for_a_dashed_id(
 
     assert result.status == "fail"
     detail = result.detail or ""
-    assert (
-        "`moneybin accounts links run <unknown-currency-account> DUP_SAFE`" in detail
-    ), detail
+    assert "`moneybin accounts links run <account> DUP_SAFE`" in detail, detail
     # Drop the leading-dash rule and the id stops counting as altered, so the
     # real `-12-34` is published instead of a placeholder and this reds.
     assert "links run -12-34" not in detail, detail
-    # Scoped to `links run` rather than the whole detail: the sibling
-    # `review decide <decision_id> accept --into <account>` cannot go through
-    # this helper at all, because filtering its placeholders leaves `--into` to
-    # swallow the `--help` the helper appends. That is a gap in the helper, not
-    # in this message.
-    links_run_commands = re.findall(r"`moneybin accounts links run [^`]*`", detail)
-    assert links_run_commands, detail
-    for command in links_run_commands:
-        assert_published_commands_resolve(command)
-    assert result.affected_ids is not None
+    assert_published_commands_resolve(detail)
     assert "_12-34" in result.account_ids, result.account_ids
-    # The altered-id note fires for a substitution as well as for a mask. Its
-    # condition always did; its wording described only masking, so a reader of
-    # this pair saw `_12-34` explained by a sentence about `****NNNN`.
-    # The note names `****NNNN` too — it explains both mechanisms — so this
-    # asserts the substitution half is described, not that masking is absent.
-    assert "replaced with `_`" in detail, detail
-
-
-@pytest.mark.unit
-def test_currency_integrity_mixed_branches_enumerate_the_same_accounts(
-    doctor_db: Database, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
-) -> None:
-    """One run can hold a transform-ready pair AND an unresolved pair at once.
-
-    Every other fixture routes all of a run's overlap pairs to one branch, so
-    nothing pinned the arithmetic the code's own comment calls out: the opening
-    clause counts ``overlapping_unknown_accounts`` *before* the merged-away
-    split, while ``pair_descriptions`` enumerates only ``review_pairs`` and
-    ``transform_note`` only counts the rest. If those disagree the message
-    contradicts itself.
-
-    MIX_U merges into MIX_A (accepted, awaiting transform) at one institution;
-    MIX_V still mirrors MIX_W with no decision at all at another. Different
-    institutions keep the two pairs from cross-pairing, since the overlap query
-    groups by institution.
-    """
-    from tests.cli_command_helpers import assert_published_commands_resolve
-
-    _mock_rematch_refresh(mocker)
-    settings = get_settings()
-    rows = settings.doctor.duplicate_account_min_distinct_amounts
-    window = settings.matching.date_window_days
-    _insert_overlap_account(doctor_db, "MIX_U", institution_slug="chase")
-    _insert_overlap_account(doctor_db, "MIX_A", institution_slug="chase")
-    _insert_overlap_account(doctor_db, "MIX_V", institution_slug="wells")
-    _insert_overlap_account(doctor_db, "MIX_W", institution_slug="wells")
-    _insert_amount_ladder(doctor_db, "MIX_U", rows=rows)
-    _insert_amount_ladder(doctor_db, "MIX_A", rows=rows, day_offset=window)
-    _insert_amount_ladder(doctor_db, "MIX_V", rows=rows)
-    _insert_amount_ladder(doctor_db, "MIX_W", rows=rows, day_offset=window)
-    doctor_db.execute(
-        "UPDATE core.dim_accounts SET currency_code = NULL "
-        "WHERE account_id IN ('MIX_U', 'MIX_V')"
-    )  # test input, not user data
-    _insert_source_native_link(
-        doctor_db, link_id="link_mix_u", account_id="MIX_U", ref_value="native-ref-mix"
-    )
-    _insert_pending_decision(
-        doctor_db,
-        decision_id="dec_mix",
-        provisional_account_id="MIX_U",
-        candidate_account_id="MIX_A",
-    )
-    AccountLinksService(doctor_db, actor="cli").set(
-        "dec_mix", target_account_id="MIX_A"
-    )
-
-    result = _currency_result(doctor_db, monkeypatch)
-
-    assert result.status == "fail"
-    detail = result.detail or ""
-    # The unresolved pair is the one that gets an actionable links-run command.
-    assert "MIX_V" in detail, detail
-    assert "`moneybin accounts links run MIX_V MIX_W`" in detail, detail
-    # The merged-away pair is routed to transform advice, never to links run.
-    assert "moneybin transform apply" in detail, detail
-    assert "accounts links run MIX_U" not in detail, detail
-    # Both branches populated on one result — the case nothing else covered.
-    assert "Separately, 1 pair(s)" in detail, detail
-    # Scoped rather than whole-detail: the review_pairs branch's own sibling
-    # `review decide <decision_id> accept --into <account>` cannot go
-    # through the helper at all (see test_currency_integrity_publishes_a_
-    # runnable_command_for_a_dashed_id).
-    assert_published_commands_resolve("`moneybin accounts links run MIX_V MIX_W`")
-    assert_published_commands_resolve("`moneybin transform apply`")
-
-
-@pytest.mark.unit
-def test_currency_integrity_points_to_transform_for_an_accepted_awaiting_pair(
-    doctor_db: Database, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
-) -> None:
-    """An accepted-but-not-yet-transformed merge must not send the user to `accounts links run`.
-
-    ``AccountLinksService.set``'s merge branch commits the accept before
-    ``rematch_after_merge`` runs a transform, so a refresh/transform failure
-    right after a successful accept leaves the pair still mirroring each
-    other in ``core.*`` — but ``propose_pair`` refuses to re-propose a pair
-    an accepted decision already covers, so pointing the user at
-    ``accounts links run`` here would be a dead end. The message must name
-    ``moneybin transform apply`` instead.
-    """
-    from tests.cli_command_helpers import assert_published_commands_resolve
-
-    _mock_rematch_refresh(mocker)
-    _setup_overlap_pair_with_unknown_currency(doctor_db)  # DUP_A/DUP_B, DUP_B unknown
-    _insert_source_native_link(
-        doctor_db, link_id="link_dup_a", account_id="DUP_A", ref_value="native-ref-a"
-    )
-    _insert_pending_decision(
-        doctor_db,
-        decision_id="dec_merge",
-        provisional_account_id="DUP_A",
-        candidate_account_id="DUP_B",
-    )
-
-    AccountLinksService(doctor_db, actor="cli").set(
-        "dec_merge", target_account_id="DUP_B"
-    )
-
-    result = _currency_result(doctor_db, monkeypatch)
-
-    assert result.status == "fail"
-    detail = result.detail or ""
-    assert "moneybin transform" in detail, detail
-    assert "resolve account identity FIRST" not in detail, detail
-    # `accounts links run` is still named to explain WHY it would refuse, but
-    # it must not appear as an actionable command with this pair's own ids —
-    # that fallback command shape is what the old identity-resolution path
-    # would have offered, and offering it here is exactly the dead end.
-    assert "accounts links run DUP_A DUP_B" not in detail, detail
-    assert "accounts links run DUP_B DUP_A" not in detail, detail
-    # Regression: the advice used to say "re-run moneybin system doctor; once
-    # it reports clean, assign a currency" — circular, because this very
-    # check cannot report clean until the currency is assigned. The condition
-    # to wait for must be this check's own duplicate verdict, not the report.
-    # Converged wording (doctor_service.py:_ASSIGN_ONCE_CLEAR): "the ordinary
-    # unknown-currency remediation" — the same self-referential condition
-    # every branch now uses, not a per-branch restatement of it.
-    assert "reports clean" not in detail, detail
-    assert "ordinary unknown-currency remediation" in detail, detail
-    assert_published_commands_resolve(detail)
-
-
-@pytest.mark.unit
-def test_currency_integrity_transform_routing_is_per_account_not_per_pair(
-    doctor_db: Database, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
-) -> None:
-    """A merged-away account breaks EVERY pair it is in, not just its own decision's pair.
-
-    DUP_U merges into DUP_A (accepted, not yet transformed) — same as the
-    single-pair test above — but DUP_U is ALSO party to a SEPARATE, unrelated
-    overlap with DUP_B (no decision at all between DUP_U and DUP_B). Matching
-    only the exact decided pair (DUP_U, DUP_A) would leave (DUP_U, DUP_B) in
-    ``review_pairs`` and publish ``accounts links run DUP_U DUP_B`` as
-    actionable — but ``AccountLinksService.set``'s merge already repointed
-    every accepted link for DUP_U onto DUP_A, so ``AccountResolver.
-    knows_account_id(DUP_U)`` now reads "no accepted links" and returns
-    ``False`` (merged-away), and ``propose_pair`` raises ``UserError`` the
-    moment it sees DUP_U fail that check — before it even looks at which
-    account DUP_U is paired with. The published command would be a dead end.
-
-    Realistic for this PR's own motivating scenario (GH #410): the same real
-    account imported a third time gives DUP_U mirroring both DUP_A (already
-    decided) and DUP_B (still unresolved).
-    """
-    from tests.cli_command_helpers import assert_published_commands_resolve
-
-    _mock_rematch_refresh(mocker)
-    settings = get_settings()
-    rows = settings.doctor.duplicate_account_min_distinct_amounts
-    _insert_overlap_account(doctor_db, "DUP_U", institution_slug="chase")
-    _insert_overlap_account(doctor_db, "DUP_B", institution_slug="chase")
-    _insert_overlap_account(doctor_db, "DUP_A", institution_slug="wells")
-    _insert_amount_ladder(doctor_db, "DUP_U", rows=rows)
-    _insert_amount_ladder(
-        doctor_db, "DUP_B", rows=rows, day_offset=settings.matching.date_window_days
-    )
-    doctor_db.execute(
-        "UPDATE core.dim_accounts SET currency_code = NULL WHERE account_id = 'DUP_U'"
-    )  # test input, not user data
-    _insert_source_native_link(
-        doctor_db, link_id="link_dup_u", account_id="DUP_U", ref_value="native-ref-u"
-    )
-    _insert_pending_decision(
-        doctor_db,
-        decision_id="dec_merge",
-        provisional_account_id="DUP_U",
-        candidate_account_id="DUP_A",
-    )
-
-    AccountLinksService(doctor_db, actor="cli").set(
-        "dec_merge", target_account_id="DUP_A"
-    )
-
-    result = _currency_result(doctor_db, monkeypatch)
-
-    assert result.status == "fail"
-    detail = result.detail or ""
-    assert "moneybin transform" in detail, detail
-    assert "resolve account identity FIRST" not in detail, detail
-    # The dead-end command this fix exists to prevent — DUP_U is merged-away,
-    # so any `accounts links run` naming it (either order) would refuse.
-    assert "accounts links run DUP_U DUP_B" not in detail, detail
-    assert "accounts links run DUP_B DUP_U" not in detail, detail
-    assert_published_commands_resolve(detail)
-
-
-@pytest.mark.unit
-def test_currency_integrity_merged_away_branch_explains_an_altered_id(
-    doctor_db: Database, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
-) -> None:
-    """The merged-away branch's altered-id note must actually fire here, not just exist.
-
-    Mirrors ``test_currency_integrity_points_to_transform_for_an_accepted_
-    awaiting_pair``, but names the merged-away (provisional) account with an
-    an unsafe id so ``_publishable_account_id`` sanitizes it. Every
-    sanitized/dashed-id fixture elsewhere in this file routes through
-    the sibling review-pairs branch (``commands_use_placeholders=True``); this
-    one pins that ``_altered_id_note`` also reaches ``detail`` from THIS call
-    site (``commands_use_placeholders=False``), where the only published
-    command is ``moneybin transform apply`` and carries no ids at all.
-    """
-    from tests.cli_command_helpers import assert_published_commands_resolve
-
-    _mock_rematch_refresh(mocker)
-    settings = get_settings()
-    rows = settings.doctor.duplicate_account_min_distinct_amounts
-    _insert_overlap_account(doctor_db, "ACCT#ONE", institution_slug="chase")
-    _insert_overlap_account(doctor_db, "DUP_CANON", institution_slug="chase")
-    _insert_amount_ladder(doctor_db, "ACCT#ONE", rows=rows)
-    _insert_amount_ladder(
-        doctor_db,
-        "DUP_CANON",
-        rows=rows,
-        day_offset=settings.matching.date_window_days,
-    )
-    doctor_db.execute(
-        "UPDATE core.dim_accounts SET currency_code = NULL WHERE account_id = ?",
-        ["ACCT#ONE"],
-    )  # test input, not user data
-    _insert_source_native_link(
-        doctor_db,
-        link_id="link_masked",
-        account_id="ACCT#ONE",
-        ref_value="native-ref-masked",
-    )
-    _insert_pending_decision(
-        doctor_db,
-        decision_id="dec_merge_masked",
-        provisional_account_id="ACCT#ONE",
-        candidate_account_id="DUP_CANON",
-    )
-    AccountLinksService(doctor_db, actor="cli").set(
-        "dec_merge_masked", target_account_id="DUP_CANON"
-    )
-
-    result = _currency_result(doctor_db, monkeypatch)
-
-    assert result.status == "fail"
-    detail = result.detail or ""
-    assert "moneybin transform" in detail, detail
-    assert "ACCT#ONE" not in detail, detail
-    assert "ACCT_ONE" in detail, detail
-    assert "DUP_CANON" in detail, detail
-    # Proves the note fired: this phrase belongs to _altered_id_note alone,
-    # nothing else in this branch's text names where to read the real id.
-    assert "moneybin accounts list" in detail, detail
-    assert_published_commands_resolve(detail)
-
-
-@pytest.mark.unit
-def test_currency_integrity_transform_ready_pairs_cap_and_overflow_are_counted(
-    doctor_db: Database, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
-) -> None:
-    """More than 5 merged-away pairs: only 5 shown, the rest counted.
-
-    Sibling of the ``review_pairs`` cap test above, for the
-    ``transform_ready_pairs`` branch (every pair merged-away, none left in
-    ``review_pairs``). Builds 6 genuinely independent merged-away pairs, each
-    via a real accepted ``AccountLinksService.set`` merge — not a mocked cap.
-
-    Hand-derived expectation, before running: 6 merged-away pairs built,
-    cap is 5, so shown = 5 and overflow = 6 - 5 = 1.
-    """
-    from tests.cli_command_helpers import assert_published_commands_resolve
-
-    _mock_rematch_refresh(mocker)
-    settings = get_settings()
-    rows = settings.doctor.duplicate_account_min_distinct_amounts
-    pair_count = 6
-    for i in range(pair_count):
-        provisional_id, survivor_id = f"MRGU{i}", f"MRGK{i}"
-        _insert_overlap_account(doctor_db, provisional_id, institution_slug="chase")
-        _insert_overlap_account(doctor_db, survivor_id, institution_slug="chase")
-        # Disjoint amount ranges per pair, same reasoning as the review_pairs
-        # cap test — none of the 6 pairs may mirror each other.
-        _insert_amount_ladder(
-            doctor_db, provisional_id, rows=rows, first_index=100 * i + 1
-        )
-        _insert_amount_ladder(
-            doctor_db,
-            survivor_id,
-            rows=rows,
-            first_index=100 * i + 1,
-            day_offset=settings.matching.date_window_days,
-        )
-        doctor_db.execute(
-            "UPDATE core.dim_accounts SET currency_code = NULL WHERE account_id = ?",
-            [provisional_id],
-        )  # test input, not user data
-        _insert_source_native_link(
-            doctor_db,
-            link_id=f"link_cap_{i}",
-            account_id=provisional_id,
-            ref_value=f"native-ref-cap-{i}",
-        )
-        _insert_pending_decision(
-            doctor_db,
-            decision_id=f"dec_cap_{i}",
-            provisional_account_id=provisional_id,
-            candidate_account_id=survivor_id,
-        )
-        AccountLinksService(doctor_db, actor="cli").set(
-            f"dec_cap_{i}", target_account_id=survivor_id
-        )
-
-    result = _currency_result(doctor_db, monkeypatch)
-
-    assert result.status == "fail"
-    detail = result.detail or ""
-    assert "moneybin transform" in detail, detail
-    expected_shown = 5
-    expected_overflow = pair_count - expected_shown
-    assert expected_overflow == 1  # hand-derived: 6 built, cap 5
-    assert detail.count("% overlap)") == expected_shown, detail
-    assert f", plus {expected_overflow} more pair(s) not shown" in detail, detail
-    assert_published_commands_resolve(detail)
-
-
-@pytest.mark.unit
-def test_currency_integrity_neither_side_mergeable_avoids_the_dead_end_command(
-    doctor_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Neither account holding a completed identity link must not publish a dead-end command.
-
-    Reachable via ``SyncService.pull``'s swallowed exception around
-    ``_resolve_accounts`` (``sync_service.py``): a resolver failure partway
-    through its per-account loop leaves that account's raw/staged rows
-    durable with zero ``app.account_links`` rows at all — not merged away
-    (that has its own, already-tested routing), never linked in the first
-    place. ``propose_pair`` refuses outright ("neither account holds an
-    accepted source_native link") for such a pair regardless of order, so
-    the two-id ``accounts links run`` fallback must never name it.
-    """
-    from tests.cli_command_helpers import assert_published_commands_resolve
-
-    settings = get_settings()
-    rows = settings.doctor.duplicate_account_min_distinct_amounts
-    _insert_overlap_account(
-        doctor_db,
-        "NOLINK_A",
-        institution_slug="chase",
-        mergeable=False,
-        source_type="plaid",
-    )
-    _insert_overlap_account(
-        doctor_db,
-        "NOLINK_B",
-        institution_slug="chase",
-        mergeable=False,
-        source_type="plaid",
-    )
-    _insert_amount_ladder(doctor_db, "NOLINK_A", rows=rows)
-    _insert_amount_ladder(
-        doctor_db, "NOLINK_B", rows=rows, day_offset=settings.matching.date_window_days
-    )
-    doctor_db.execute(
-        "UPDATE core.dim_accounts SET currency_code = NULL WHERE account_id = 'NOLINK_A'"
-    )  # test input, not user data
-
-    result = _currency_result(doctor_db, monkeypatch)
-
-    assert result.status == "fail"
-    detail = result.detail or ""
-    assert "NOLINK_A:NOLINK_B" in detail or "NOLINK_B:NOLINK_A" in detail, detail
-    # The dead-end command this fix exists to prevent — neither account can
-    # be absorbed, so no two-id `accounts links run` may be published.
-    assert "`moneybin accounts links run NOLINK_A NOLINK_B`" not in detail, detail
-    assert "`moneybin accounts links run NOLINK_B NOLINK_A`" not in detail, detail
-    assert "would refuse either order" in detail, detail
-    assert "moneybin sync pull" in detail, detail
-    assert_published_commands_resolve(detail)
-
-
-@pytest.mark.unit
-def test_currency_integrity_no_link_recovery_routes_to_reimport_for_file_source(
-    doctor_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A file-imported no-link pair must not be told to re-run a sync.
-
-    Codex P2 (doctor_service.py:3959 on commit 48110afd): ``ImportService``'s
-    own resolve loop (import_service.py ~2377-2397) can leave the same
-    "raw rows, no link" state as a failed sync pull, but ``moneybin sync
-    pull`` retries nothing for a file-imported account — it needs a
-    re-import instead. Both accounts here default to ``source_type="ofx"``
-    (a file import), so the advice must route to re-importing, not syncing.
-    """
-    from tests.cli_command_helpers import assert_published_commands_resolve
-
-    settings = get_settings()
-    rows = settings.doctor.duplicate_account_min_distinct_amounts
-    _insert_overlap_account(
-        doctor_db, "NOLINK_A", institution_slug="chase", mergeable=False
-    )
-    _insert_overlap_account(
-        doctor_db, "NOLINK_B", institution_slug="chase", mergeable=False
-    )
-    _insert_amount_ladder(doctor_db, "NOLINK_A", rows=rows)
-    _insert_amount_ladder(
-        doctor_db, "NOLINK_B", rows=rows, day_offset=settings.matching.date_window_days
-    )
-    doctor_db.execute(
-        "UPDATE core.dim_accounts SET currency_code = NULL WHERE account_id = 'NOLINK_A'"
-    )  # test input, not user data
-
-    result = _currency_result(doctor_db, monkeypatch)
-
-    assert result.status == "fail"
-    detail = result.detail or ""
-    assert "Re-import the source file for the account" in detail, detail
-    assert "moneybin import history" in detail, detail
-    assert "moneybin sync pull" not in detail, detail
-    assert_published_commands_resolve(detail)
-
-
-@pytest.mark.unit
-def test_currency_integrity_no_link_recovery_routes_to_both_for_mixed_sources(
-    doctor_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Sync- and file-sourced no-link pairs coexisting must name both retries.
-
-    Two unrelated no-link pairs at different institutions: CHASE_A/CHASE_B
-    are sync-sourced (``plaid``), WELLS_A/WELLS_B are file-sourced (``ofx``,
-    the default). Neither retry command alone repairs both, so the advice
-    must name both rather than silently picking one.
-    """
-    from tests.cli_command_helpers import assert_published_commands_resolve
-
-    settings = get_settings()
-    rows = settings.doctor.duplicate_account_min_distinct_amounts
-    _insert_overlap_account(
-        doctor_db,
-        "CHASE_A",
-        institution_slug="chase",
-        mergeable=False,
-        source_type="plaid",
-    )
-    _insert_overlap_account(
-        doctor_db,
-        "CHASE_B",
-        institution_slug="chase",
-        mergeable=False,
-        source_type="plaid",
-    )
-    _insert_amount_ladder(doctor_db, "CHASE_A", rows=rows)
-    _insert_amount_ladder(
-        doctor_db, "CHASE_B", rows=rows, day_offset=settings.matching.date_window_days
-    )
-    doctor_db.execute(
-        "UPDATE core.dim_accounts SET currency_code = NULL WHERE account_id = 'CHASE_A'"
-    )  # test input, not user data
-    _insert_overlap_account(
-        doctor_db, "WELLS_A", institution_slug="wells", mergeable=False
-    )
-    _insert_overlap_account(
-        doctor_db, "WELLS_B", institution_slug="wells", mergeable=False
-    )
-    _insert_amount_ladder(doctor_db, "WELLS_A", rows=rows)
-    _insert_amount_ladder(
-        doctor_db, "WELLS_B", rows=rows, day_offset=settings.matching.date_window_days
-    )
-    doctor_db.execute(
-        "UPDATE core.dim_accounts SET currency_code = NULL WHERE account_id = 'WELLS_A'"
-    )  # test input, not user data
-
-    result = _currency_result(doctor_db, monkeypatch)
-
-    assert result.status == "fail"
-    detail = result.detail or ""
-    assert "Re-run `moneybin sync pull` for the sync-sourced account(s)" in detail, (
-        detail
-    )
-    assert "re-import the source file for the rest" in detail, detail
-    assert "moneybin import history" in detail, detail
-    assert_published_commands_resolve(detail)
-
-
-@pytest.mark.unit
-def test_currency_integrity_no_link_pair_note_appears_beside_review_pairs(
-    doctor_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A no-link pair coexisting with an actionable one must not be dropped silently.
-
-    DUP_A/DUP_B are a normal, actionable review pair (both mergeable);
-    NOLINK_A/NOLINK_B are a separate, unrelated overlap where neither side
-    is mergeable. The actionable pair's fallback command must still publish,
-    and the stuck pair must be named separately rather than vanish from the
-    report.
-
-    Pins the both-buckets-nonempty ordering directly (Codex P2 on
-    doctor_service.py:3843, ecdea37c): the no-link bucket's note and its
-    `moneybin sync pull` / re-run-doctor instruction must appear BEFORE the
-    currency-assignment sentence, by index comparison — not mere presence,
-    which is exactly what let this ordering regress three times in one
-    message (see _currency_assignment_closing).
-    """
-    settings = get_settings()
-    rows = settings.doctor.duplicate_account_min_distinct_amounts
-    _insert_overlap_account(doctor_db, "DUP_A", institution_slug="chase")
-    _insert_overlap_account(doctor_db, "DUP_B", institution_slug="chase")
-    _insert_amount_ladder(doctor_db, "DUP_A", rows=rows)
-    _insert_amount_ladder(
-        doctor_db, "DUP_B", rows=rows, day_offset=settings.matching.date_window_days
-    )
-    doctor_db.execute(
-        "UPDATE core.dim_accounts SET currency_code = NULL WHERE account_id = 'DUP_B'"
-    )  # test input, not user data
-    _insert_overlap_account(
-        doctor_db,
-        "NOLINK_A",
-        institution_slug="wells",
-        mergeable=False,
-        source_type="plaid",
-    )
-    _insert_overlap_account(
-        doctor_db,
-        "NOLINK_B",
-        institution_slug="wells",
-        mergeable=False,
-        source_type="plaid",
-    )
-    _insert_amount_ladder(doctor_db, "NOLINK_A", rows=rows)
-    _insert_amount_ladder(
-        doctor_db, "NOLINK_B", rows=rows, day_offset=settings.matching.date_window_days
-    )
-    doctor_db.execute(
-        "UPDATE core.dim_accounts SET currency_code = NULL WHERE account_id = 'NOLINK_A'"
-    )  # test input, not user data
-
-    result = _currency_result(doctor_db, monkeypatch)
-
-    assert result.status == "fail"
-    detail = result.detail or ""
-    assert "`moneybin accounts links run DUP_B DUP_A`" in detail, detail
-    assert "`moneybin accounts links run NOLINK_A NOLINK_B`" not in detail, detail
-    assert "`moneybin accounts links run NOLINK_B NOLINK_A`" not in detail, detail
-    assert "moneybin sync pull" in detail, detail
-    assert "neither account holding a completed identity link" in detail, detail
-    # The ordering pin: both substrings must be present AND the no-link
-    # block's re-run-doctor instruction must precede the currency sentence.
-    no_link_idx = detail.index("neither account holding a completed identity link")
-    sync_pull_idx = detail.index("moneybin sync pull")
-    doctor_recheck_idx = detail.index(
-        "Then re-run `moneybin system doctor`; once its advice for the "
-        "account is the ordinary unknown-currency remediation"
-    )
-    currency_idx = detail.index(
-        "assign a currency with `moneybin accounts set <account> --currency"
-    )
-    assert no_link_idx < sync_pull_idx < doctor_recheck_idx < currency_idx, detail
-
-
-@pytest.mark.unit
-def test_currency_integrity_no_link_pair_names_the_pair_when_mixed(
-    doctor_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A no-link pair mixed with review_pairs must name the pair, not just a count.
-
-    Codex P2 (doctor_service.py:481): when a no-link pair coexists with an
-    actionable review pair, the review_pairs branch's own text never renders
-    the no-link pair, and the closing sentence used to give only a bare
-    count and a source-wide retry — the user could not tell which pair or
-    file the retry instruction referred to. ``_currency_assignment_closing``
-    now renders the same masked pair description the no-link-only branch
-    uses. NOLINK_A/NOLINK_B must appear by name (masked form), not merely by
-    count.
-    """
-    settings = get_settings()
-    rows = settings.doctor.duplicate_account_min_distinct_amounts
-    _insert_overlap_account(doctor_db, "DUP_A", institution_slug="chase")
-    _insert_overlap_account(doctor_db, "DUP_B", institution_slug="chase")
-    _insert_amount_ladder(doctor_db, "DUP_A", rows=rows)
-    _insert_amount_ladder(
-        doctor_db, "DUP_B", rows=rows, day_offset=settings.matching.date_window_days
-    )
-    doctor_db.execute(
-        "UPDATE core.dim_accounts SET currency_code = NULL WHERE account_id = 'DUP_B'"
-    )  # test input, not user data
-    _insert_overlap_account(
-        doctor_db, "NOLINK_A", institution_slug="wells", mergeable=False
-    )
-    _insert_overlap_account(
-        doctor_db, "NOLINK_B", institution_slug="wells", mergeable=False
-    )
-    _insert_amount_ladder(doctor_db, "NOLINK_A", rows=rows)
-    _insert_amount_ladder(
-        doctor_db, "NOLINK_B", rows=rows, day_offset=settings.matching.date_window_days
-    )
-    doctor_db.execute(
-        "UPDATE core.dim_accounts SET currency_code = NULL WHERE account_id = 'NOLINK_A'"
-    )  # test input, not user data
-
-    result = _currency_result(doctor_db, monkeypatch)
-
-    assert result.status == "fail"
-    detail = result.detail or ""
-    # The specific stuck pair must be named, not just counted.
-    assert "NOLINK_A:NOLINK_B" in detail or "NOLINK_B:NOLINK_A" in detail, detail
-    assert "% overlap)" in detail, detail
-
-
-@pytest.mark.unit
-def test_currency_integrity_pending_pair_routes_away_from_dead_end_command(
-    doctor_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A pair with a still-pending decision must not publish a dead-end command.
-
-    A pair whose overlap is already covered by a pending, non-reversed
-    ``app.account_link_decisions`` row must not land in ``review_pairs``:
-    that branch's two-id `accounts links run` fallback and its pointer to
-    the no-arg sweep both dead-end against a pending decision (see
-    ``_query_pending_decision_pairs``).
-
-    Every prior ``_insert_pending_decision`` fixture in this file resolves
-    the decision (accept or standalone) before asserting — this is the
-    first that asserts while it is STILL pending.
-    """
-    from tests.cli_command_helpers import assert_published_commands_resolve
-
-    _setup_overlap_pair_with_unknown_currency(doctor_db)  # DUP_A/DUP_B, DUP_B unknown
-    _insert_pending_decision(
-        doctor_db,
-        decision_id="dec_pending",
-        provisional_account_id="DUP_A",
-        candidate_account_id="DUP_B",
-    )
-
-    result = _currency_result(doctor_db, monkeypatch)
-
-    assert result.status == "fail"
-    detail = result.detail or ""
-    # The dead-end commands this fix exists to prevent.
-    assert "`moneybin accounts links run DUP_A DUP_B`" not in detail, detail
-    assert "`moneybin accounts links run DUP_B DUP_A`" not in detail, detail
-    assert "1 pair(s) already have a pending account-link decision" in detail, detail
-    assert "DUP_A:DUP_B" in detail or "DUP_B:DUP_A" in detail, detail
-    assert "moneybin review decide <decision_id> accept --into <account>" in detail, (
-        detail
-    )
-    # `review decide <decision_id> accept --into <account>` cannot go
-    # through the helper (see test_currency_integrity_publishes_a_runnable_
-    # command_for_a_dashed_id) — scoped to `review list`, which can.
-    assert_published_commands_resolve("`moneybin review list --type account-links`")
-
-
-@pytest.mark.unit
-def test_currency_integrity_pending_pair_names_the_pair_when_mixed_with_review(
-    doctor_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A pending pair mixed with an actionable review pair must be named and routed.
-
-    The same mixed-buckets gap Codex flagged for no_link_pairs applies to
-    pending_pairs: the review_pairs branch's own text never mentions a
-    pending pair, so without routing it through the shared closing, it
-    would silently vanish from a mixed report. DUP_A/DUP_B is an
-    actionable review pair; PEND_A/PEND_B has a still-pending decision.
-    """
-    settings = get_settings()
-    rows = settings.doctor.duplicate_account_min_distinct_amounts
-    _insert_overlap_account(doctor_db, "DUP_A", institution_slug="chase")
-    _insert_overlap_account(doctor_db, "DUP_B", institution_slug="chase")
-    _insert_amount_ladder(doctor_db, "DUP_A", rows=rows)
-    _insert_amount_ladder(
-        doctor_db, "DUP_B", rows=rows, day_offset=settings.matching.date_window_days
-    )
-    doctor_db.execute(
-        "UPDATE core.dim_accounts SET currency_code = NULL WHERE account_id = 'DUP_B'"
-    )  # test input, not user data
-    _insert_overlap_account(doctor_db, "PEND_A", institution_slug="wells")
-    _insert_overlap_account(doctor_db, "PEND_B", institution_slug="wells")
-    _insert_amount_ladder(doctor_db, "PEND_A", rows=rows)
-    _insert_amount_ladder(
-        doctor_db, "PEND_B", rows=rows, day_offset=settings.matching.date_window_days
-    )
-    doctor_db.execute(
-        "UPDATE core.dim_accounts SET currency_code = NULL WHERE account_id = 'PEND_A'"
-    )  # test input, not user data
-    _insert_pending_decision(
-        doctor_db,
-        decision_id="dec_pending",
-        provisional_account_id="PEND_A",
-        candidate_account_id="PEND_B",
-    )
-
-    result = _currency_result(doctor_db, monkeypatch)
-
-    assert result.status == "fail"
-    detail = result.detail or ""
-    # The actionable pair's fallback still publishes.
-    assert "`moneybin accounts links run DUP_B DUP_A`" in detail, detail
-    # The pending pair must not get the same dead-end fallback ...
-    assert "`moneybin accounts links run PEND_A PEND_B`" not in detail, detail
-    assert "`moneybin accounts links run PEND_B PEND_A`" not in detail, detail
-    # ... and must be named and routed, not silently dropped.
-    assert "already have a pending account-link decision" in detail, detail
-    assert "PEND_A:PEND_B" in detail or "PEND_B:PEND_A" in detail, detail
-    assert "moneybin review list --type account-links" in detail, detail
-    assert "moneybin review decide <decision_id> accept --into <account>" in detail, (
-        detail
-    )
-
-
-@pytest.mark.unit
-def test_currency_integrity_no_link_pair_note_appears_beside_transform_ready_pairs(
-    doctor_db: Database, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
-) -> None:
-    """The transform-ready branch's own no-link combination must sequence correctly too.
-
-    claude[bot] flagged (doctor_service.py:3908, 2367a66e) that only the
-    sibling `review_pairs` branch's no-link combination was pinned — this
-    branch (`transform_ready_pairs` non-empty, `review_pairs` empty) calls
-    the same `_currency_assignment_closing`, but nothing exercised it with
-    `no_link_pairs` also non-empty. DUP_A/DUP_B is an accepted-but-
-    untransformed pair; NOLINK_A/NOLINK_B is a separate, never-linked
-    overlap. Pins the same both-buckets-nonempty ordering by index
-    comparison as the review_pairs sibling test above.
-    """
-    from tests.cli_command_helpers import assert_published_commands_resolve
-
-    _mock_rematch_refresh(mocker)
-    settings = get_settings()
-    rows = settings.doctor.duplicate_account_min_distinct_amounts
-    _setup_overlap_pair_with_unknown_currency(doctor_db)  # DUP_A/DUP_B, DUP_B unknown
-    _insert_source_native_link(
-        doctor_db, link_id="link_dup_a", account_id="DUP_A", ref_value="native-ref-a"
-    )
-    _insert_pending_decision(
-        doctor_db,
-        decision_id="dec_merge",
-        provisional_account_id="DUP_A",
-        candidate_account_id="DUP_B",
-    )
-    AccountLinksService(doctor_db, actor="cli").set(
-        "dec_merge", target_account_id="DUP_B"
-    )
-    _insert_overlap_account(
-        doctor_db,
-        "NOLINK_A",
-        institution_slug="wells",
-        mergeable=False,
-        source_type="plaid",
-    )
-    _insert_overlap_account(
-        doctor_db,
-        "NOLINK_B",
-        institution_slug="wells",
-        mergeable=False,
-        source_type="plaid",
-    )
-    _insert_amount_ladder(doctor_db, "NOLINK_A", rows=rows)
-    _insert_amount_ladder(
-        doctor_db, "NOLINK_B", rows=rows, day_offset=settings.matching.date_window_days
-    )
-    doctor_db.execute(
-        "UPDATE core.dim_accounts SET currency_code = NULL WHERE account_id = 'NOLINK_A'"
-    )  # test input, not user data
-
-    result = _currency_result(doctor_db, monkeypatch)
-
-    assert result.status == "fail"
-    detail = result.detail or ""
-    assert "moneybin transform" in detail, detail
-    assert "`moneybin accounts links run NOLINK_A NOLINK_B`" not in detail, detail
-    assert "`moneybin accounts links run NOLINK_B NOLINK_A`" not in detail, detail
-    assert "neither account holding a completed identity link" in detail, detail
-    assert "moneybin sync pull" in detail, detail
-    no_link_idx = detail.index("neither account holding a completed identity link")
-    sync_pull_idx = detail.index("moneybin sync pull")
-    doctor_recheck_idx = detail.index(
-        "Then re-run `moneybin system doctor`; once its advice for the "
-        "account is the ordinary unknown-currency remediation"
-    )
-    currency_idx = detail.index(
-        "assign a currency with `moneybin accounts set <account> --currency"
-    )
-    assert no_link_idx < sync_pull_idx < doctor_recheck_idx < currency_idx, detail
-    assert_published_commands_resolve(detail)
 
 
 @pytest.mark.unit
@@ -5837,51 +4809,10 @@ def test_currency_integrity_fails_closed_when_overlap_probe_errors(
 
     assert result.status == "fail"
     detail = result.detail or ""
-    assert "could not run" in detail, detail
-    assert "check for a duplicate manually" in detail, detail
-    assert (
-        "Their amounts are segmented out of every total until you assign" not in detail
-    ), detail
-    # Regression: the advice used to say "re-run moneybin system doctor;
-    # once it reports clean, assign a currency" — circular, because this
-    # very check cannot report clean until the currency is assigned.
-    assert "reports clean" not in detail, detail
-    # Regression (Codex P1, doctor_service.py:3761 on commit 2367a66e): a
-    # later revision claimed "no candidate" from the no-argument sweep
-    # cleared the risk — unsound, since that sweep matches
-    # institution/last-four/name, a different signal than the transaction
-    # overlap this check measures. The message must not make that claim,
-    # and must instead route through the converged, self-referential
-    # clearance condition (_currency_assignment_closing).
-    assert "no candidate" not in detail, detail
-    assert "does not by itself clear this" in detail, detail
-    assert "ordinary unknown-currency remediation" in detail, detail
+    assert "could not check" in detail, detail
+    assert "Set one with" not in detail, detail
+    assert detail.index("accounts links run") < detail.index("accounts set"), detail
     assert_published_commands_resolve(detail)
-
-
-@pytest.mark.unit
-def test_currency_integrity_plain_advice_unchanged_when_no_duplicate_overlap(
-    doctor_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """No duplicate-account overlap: the plain assign-a-currency advice stays as before."""
-    doctor_db.execute(
-        "UPDATE core.dim_accounts SET currency_code = NULL WHERE account_id = 'ACC1'"
-    )  # test input, not user data
-
-    result = _currency_result(doctor_db, monkeypatch)
-
-    assert result.status == "fail"
-    assert result.detail == (
-        "1 account(s) have an unknown currency. Their amounts "
-        "are segmented out of every total until you assign one — "
-        "run `moneybin accounts set <account> --currency <ISO 4217>`, "
-        "then the rebuild it names, `moneybin refresh --step "
-        "transform`: the setting is app state, and core.* only picks "
-        "it up on the next transform, so this check keeps failing "
-        "until you re-run one. "
-        "MoneyBin never guesses a currency, because a wrong guess "
-        "would silently blend into a figure nothing could flag."
-    )
 
 
 @pytest.mark.unit

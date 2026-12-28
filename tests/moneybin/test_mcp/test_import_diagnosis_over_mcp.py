@@ -326,6 +326,22 @@ async def test_the_ai_help_choice_makes_the_call_the_actions_name(
     assert token is None or f"confirmation_token={token!r}" in call
 
 
+async def test_each_files_ai_help_call_sends_only_that_file(folder: Path) -> None:
+    """Choosing AI help for one statement must not release the others."""
+    first = _unplaced_pdf(folder)
+    second = folder / "second_statement.pdf"
+    second.write_bytes(first.read_bytes() + b"\n% another copy\n")
+
+    env = await import_files([str(first), str(second)], refresh=False)
+
+    rows = _wire(env)["data"]["files"]
+    for row, path, other in zip(rows, (first, second), (second, first), strict=True):
+        [call] = [c["call"] for c in row["choices"] if c["kind"] == "ai_help"]
+        assert str(path) in call
+        assert str(other) not in call
+        assert "confirmation_token" not in call
+
+
 @pytest.mark.parametrize("relay", [True, False], ids=["relay", "prompt"])
 async def test_the_reasons_quote_the_callers_file_name(
     folder: Path, monkeypatch: MonkeyPatch, relay: bool
