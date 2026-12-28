@@ -135,6 +135,8 @@ class ImportDiagnosis:
     """None when reading stopped before rows were counted."""
     balances_found: bool | None = None
     """None when the balances were never looked for."""
+    nothing_saved: bool = False
+    """True when the attempt only read the file, or was rolled back."""
 
     @property
     def summary(self) -> str:
@@ -146,6 +148,8 @@ class ImportDiagnosis:
     @property
     def saved(self) -> str:
         """What the attempt left behind, as one sentence."""
+        if self.nothing_saved:
+            return "Nothing was imported."
         if self.reason == "balances_only":
             if self.balances_found:
                 return "The accounts and balances were saved."
