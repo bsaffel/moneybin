@@ -8,8 +8,8 @@ import os
 import subprocess  # noqa: S404  # synthetic local owner only
 import sys
 import time
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import suppress
+from collections.abc import Awaitable, Callable, Generator, Iterator
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -49,6 +49,12 @@ while True:
 
 @pytest.fixture
 def owner_pipe() -> Iterator[tuple[int, int]]:
+    with _owner_pipe() as pipe:
+        yield pipe
+
+
+@contextmanager
+def _owner_pipe() -> Generator[tuple[int, int], None, None]:
     reader, writer = os.pipe()
     try:
         os.write(writer, f"heartbeat {time.monotonic()}\n".encode())
@@ -710,15 +716,20 @@ async def test_root_failure_closes_worker_pipe_before_invalidation(
 
 
 async def test_cancelled_startup_closes_worker_writer_before_invalidation(
-    tmp_path: Path, owner_pipe: tuple[int, int]
+    tmp_path: Path,
 ) -> None:
     from moneybin.mcp.remote.owner_liveness import OwnerHeartbeatWriter, OwnerLiveness
     from moneybin.mcp.remote.session import ChildPlan, SessionGuardian
 
-    reader, writer_fd = os.pipe()
-    worker = OwnerLiveness(reader)
-    writer = OwnerHeartbeatWriter(writer_fd)
-    with launch_owner(tmp_path / "alpha") as owner:
+    with launch_owner(tmp_path / "alpha") as owner, ExitStack() as stack:
+        # Cold worker imports can outlast the single synthetic owner heartbeat.
+        spec = _spec_for(owner)
+        owner_fd, _ = stack.enter_context(_owner_pipe())
+        reader, writer_fd = os.pipe()
+        worker = OwnerLiveness(reader)
+        writer = OwnerHeartbeatWriter(writer_fd)
+        stack.callback(worker.close)
+        stack.callback(writer.close)
         entered = asyncio.Event()
         invalidated = asyncio.Event()
 
@@ -739,7 +750,7 @@ async def test_cancelled_startup_closes_worker_writer_before_invalidation(
         backend = _plan(owner, "backend")
         guardian = SessionGuardian(
             owner=owner,
-            spec=_spec_for(owner),
+            spec=spec,
             companions=(),
             backend=ChildPlan(
                 executable=backend.executable, arguments=backend.arguments, healthy=hung
@@ -747,7 +758,7 @@ async def test_cancelled_startup_closes_worker_writer_before_invalidation(
             ingress=_plan(owner, "ingress"),
             invalidate=invalidate,
             ingress_probe=no_op,
-            owner_fd=owner_pipe[0],
+            owner_fd=owner_fd,
             worker_heartbeat=writer,
             stop_timeout=0.1,
         )
@@ -762,7 +773,6 @@ async def test_cancelled_startup_closes_worker_writer_before_invalidation(
             assert not (owner.state_dir / "ingress.ready").exists()
         finally:
             await guardian.close()
-            worker.close()
 
 
 async def test_worker_writer_waits_for_root_and_renews_only_while_root_is_live(
