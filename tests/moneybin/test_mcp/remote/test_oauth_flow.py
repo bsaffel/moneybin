@@ -345,6 +345,9 @@ async def _complete_callback(
     target = urlsplit(callback.headers["location"])
     assert target.scheme + "://" + target.netloc + target.path == _CALLBACK
     query = parse_qs(target.query)
+    if target.hostname == "chatgpt.com":
+        metadata = (await browser.get("/.well-known/oauth-authorization-server")).json()
+        assert query["iss"] == [metadata["issuer"]]
     assert query["state"] == ["synthetic-downstream-state"]
     if check_replay:
         replay = await browser.get(authorized.headers["location"])
@@ -1021,6 +1024,7 @@ async def test_signed_client_discovery_requires_explicit_registration_policy(
     async with _pair_browser(flow) as (_, browser):
         meta = (await browser.get("/.well-known/oauth-authorization-server")).json()
         assert meta["client_id_metadata_document_supported"]
+        assert meta["authorization_response_iss_parameter_supported"] is True
         assert "private_key_jwt" in meta["token_endpoint_auth_methods_supported"]
         assert set(meta["grant_types_supported"]) == {
             "authorization_code",
@@ -1030,7 +1034,9 @@ async def test_signed_client_discovery_requires_explicit_registration_policy(
             "/register",
             json={
                 "client_name": "ChatGPT",
-                "redirect_uris": ["https://chatgpt.com/connector/oauth/test_123"],
+                "redirect_uris": [
+                    "https://chatgpt.com/connector_platform_oauth_redirect"
+                ],
                 "token_endpoint_auth_method": "none",
             },
         )
@@ -1041,6 +1047,7 @@ async def test_signed_client_discovery_requires_explicit_registration_policy(
     "case",
     [
         "valid",
+        "callback-specific",
         "refresh-replay",
         "refresh-unsigned",
         "missing",
@@ -1049,13 +1056,17 @@ async def test_signed_client_discovery_requires_explicit_registration_policy(
         "expired",
         "bad-kid",
         "callback",
+        "mixed",
         "keys",
         "unsigned",
     ],
 )
 async def test_chatgpt_proof_before_receipt(flow: _Flow, case: str) -> None:
-    client_id = "https://chatgpt.com/oauth/test_123/client.json"
-    callback = "https://chatgpt.com/connector/oauth/test_123"
+    client_id = "https://chatgpt.com/oauth/client.json"
+    callback = "https://chatgpt.com/connector_platform_oauth_redirect"
+    if case == "callback-specific":
+        client_id = "https://chatgpt.com/oauth/test_123/client.json"
+        callback = "https://chatgpt.com/connector/oauth/test_123"
     jwks = "https://chatgpt.com/oauth/jwks.json"
     key = RSAKey.generate_key(2048, parameters={"kid": "synthetic"})
 
@@ -1071,7 +1082,9 @@ async def test_chatgpt_proof_before_receipt(flow: _Flow, case: str) -> None:
             200,
             json={
                 "client_id": client_id,
-                "redirect_uris": [callback + ("x" if case == "callback" else "")],
+                "redirect_uris": ["https://chatgpt.com/connector/oauth/test_123"]
+                if case == "mixed"
+                else [callback + ("x" if case == "callback" else "")],
                 "token_endpoint_auth_method": "none"
                 if case == "unsigned"
                 else "private_key_jwt",
@@ -1085,7 +1098,7 @@ async def test_chatgpt_proof_before_receipt(flow: _Flow, case: str) -> None:
         flow.monkeypatch.setattr(BoundedMetadataClient, "get", fetch)
         flow.monkeypatch.setitem(globals(), "_CALLBACK", callback)
         assert await proxy.get_client(client_id + "?other") is None
-        if case in {"callback", "keys", "unsigned"}:
+        if case in {"callback", "mixed", "keys", "unsigned"}:
             assert await proxy.get_client(client_id) is None
             return
         attempt = secrets.token_urlsafe(32)
@@ -1138,7 +1151,9 @@ async def test_chatgpt_proof_before_receipt(flow: _Flow, case: str) -> None:
                 "code_verifier": _VERIFIER,
             },
         )
-        if case != "valid" and not case.startswith("refresh-"):
+        if case not in {"valid", "callback-specific"} and not case.startswith(
+            "refresh-"
+        ):
             assert response.status_code in {400, 401}
             assert proxy.take_review_connection(attempt) is None
             return

@@ -1,4 +1,4 @@
-"""ChatGPT's callback-specific client metadata and signed token requests."""
+"""ChatGPT's pinned client metadata and signed token requests."""
 
 import re
 from typing import Any, cast
@@ -13,19 +13,25 @@ from moneybin.config import RemoteMCPConfig
 from moneybin.mcp.remote.metadata import BoundedMetadataClient
 
 _KEYS = "https://chatgpt.com/oauth/jwks.json"
+_STABLE_CALLBACK = "https://chatgpt.com/connector_platform_oauth_redirect"
 _CALLBACK_ID = r"[A-Za-z0-9_-]{1,128}"
 _CALLBACK_PREFIX = "https://chatgpt.com/connector/oauth/"
 
 
 def is_chatgpt_redirect(uri: str) -> bool:
     """Recheck the stored redirect shape after exact transaction admission."""
-    return uri.startswith(_CALLBACK_PREFIX) and bool(
-        re.fullmatch(_CALLBACK_ID, uri.removeprefix(_CALLBACK_PREFIX))
+    return (
+        uri == _STABLE_CALLBACK
+        or uri.startswith(_CALLBACK_PREFIX)
+        and bool(re.fullmatch(_CALLBACK_ID, uri.removeprefix(_CALLBACK_PREFIX)))
     )
 
 
 def chatgpt_callback(client_id: str) -> str | None:
     """Derive the only permitted redirect before any metadata fetch."""
+    # FastMCP advertises RFC 9207, so ChatGPT selects the stable pair.
+    if client_id == "https://chatgpt.com/oauth/client.json":
+        return _STABLE_CALLBACK
     match = re.fullmatch(
         rf"https://chatgpt\.com/oauth/({_CALLBACK_ID})/client\.json", client_id
     )

@@ -183,8 +183,11 @@ No public MCP method or generic control proxy may create a review.
   has already been approved or revoked.
 
 For ChatGPT, the worker uses [OpenAI's signed client authentication](https://developers.openai.com/plugins/build/auth#client-identification).
-The passkey identifies the owner. The client metadata URL and redirect must
-use the same callback ID on `chatgpt.com`. MoneyBin requires a fresh
+The passkey identifies the owner. FastMCP advertises issuer identification,
+so the client ID `https://chatgpt.com/oauth/client.json` pairs exclusively with
+`https://chatgpt.com/connector_platform_oauth_redirect`. For callback-specific
+client IDs, the redirect must carry the same callback ID on `chatgpt.com`.
+MoneyBin requires a fresh
 `private_key_jwt` at code exchange and refresh, verified against the named
 key from `https://chatgpt.com/oauth/jwks.json`. An unsigned registration,
 display name or callback alone cannot identify ChatGPT. The browser can
