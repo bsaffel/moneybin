@@ -64,6 +64,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from moneybin.connectors.gsheet.adapters.base import GSheetConnection
+    from moneybin.services.import_service import CreatedAccount
     from moneybin.services.refresh_outcome import RefreshStepOutcome
 
 logger = logging.getLogger(__name__)
@@ -202,6 +203,13 @@ def gsheet_auth(
         ])
 
 
+def _echo_accounts_created(accounts: Sequence[CreatedAccount]) -> None:
+    """Name the accounts a pull created, as a file import does."""
+    from moneybin.cli.commands.import_cmd import echo_accounts_created
+
+    echo_accounts_created([a.as_row() for a in accounts])
+
+
 @app.command("connect")
 def gsheet_connect(
     url: str = typer.Argument(..., help="Google Sheet URL (must include #gid=...)."),
@@ -327,6 +335,8 @@ def gsheet_connect(
             + ". Run 'moneybin gsheet status' for detail."
         )
     _emit_receipt(receipt_lines)
+    if result.initial_pull is not None:
+        _echo_accounts_created(result.initial_pull.accounts_created)
 
 
 @app.command("pull")
@@ -539,6 +549,9 @@ def gsheet_pull(
                 + (f" — {r.error_message}" if r.error_message else "")
             )
 
+    _echo_accounts_created([
+        a for r in results if r.load_result for a in r.load_result.accounts_created
+    ])
     if refresh_error is not None:
         typer.echo(
             f"{terminal.symbols.failure} Pull completed but refresh pipeline failed: {refresh_error}",
@@ -736,6 +749,8 @@ def gsheet_reconnect(
             f"{p.rows_soft_deleted:,} soft-deleted)"
         )
     _emit_receipt(receipt_lines)
+    if result.initial_pull is not None:
+        _echo_accounts_created(result.initial_pull.accounts_created)
 
 
 @app.command("disconnect")

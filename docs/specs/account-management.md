@@ -130,7 +130,7 @@ New columns (added to the final SELECT):
 | `last_four` | `s.last_four` | Pass-through |
 | `account_subtype` | `s.account_subtype` | Pass-through |
 | `holder_category` | `s.holder_category` | Pass-through |
-| `currency_code` | `COALESCE(s.currency_code, w.source_currency)` | User override, else the currency the account's own source reported (OFX `CURDEF`, Plaid `iso_currency_code`, tabular `currency`). NULL means genuinely unknown and stays that way: every monetary grain COALESCEs onto this column, so a literal default here would relabel the whole ledger (`multi-currency.md` Requirements 3 and 8). `moneybin system doctor`'s `currency_integrity` check surfaces the NULLs to resolve with `accounts set --currency` |
+| `currency_code` | `COALESCE(s.currency_code, w.source_currency, w.default_currency)` | User override, else the currency the account's own source reported (OFX `CURDEF`, Plaid `iso_currency_code`, tabular `currency`), else the home currency recorded when a file import first wrote the account. NULL means genuinely unknown and stays that way: every monetary grain COALESCEs onto this column, so a literal default here would relabel the whole ledger (`multi-currency.md` Requirements 3 and 8). `moneybin system doctor`'s `currency_integrity` check surfaces the NULLs to resolve with `accounts set --currency` |
 | `credit_limit` | `s.credit_limit` | Pass-through |
 | `archived` | `COALESCE(s.archived, FALSE)` | Default FALSE for accounts with no settings row |
 | `include_in_net_worth` | `COALESCE(s.include_in_net_worth, TRUE)` | Default TRUE |

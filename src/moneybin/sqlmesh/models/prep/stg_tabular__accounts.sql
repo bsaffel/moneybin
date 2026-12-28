@@ -18,6 +18,7 @@ SELECT
   END AS account_subtype,
   NULLIF(TRIM(a.institution_name), '') AS institution_name,
   UPPER(NULLIF(TRIM(a.currency), '')) AS currency,
+  a.default_currency,
   NULL::TEXT AS routing_number,
   NULL::TEXT AS institution_fid,
   a.source_file,

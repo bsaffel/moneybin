@@ -1339,7 +1339,8 @@ $ moneybin import files savings.ofx broken.txt --force --output json 2>/dev/null
         "accounts_created": [
           {
             "account_id": "a0b2c128eb6e",
-            "account_name": "Test Bank Checking"
+            "account_name": "Test Bank Checking",
+            "currency_code": "USD"
           }
         ]
       },

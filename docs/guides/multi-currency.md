@@ -15,16 +15,21 @@ stored rate behind it.
 ## Where a currency comes from
 
 MoneyBin uses the currency the source states. A tabular file or manual entry
-that states none takes the account's currency.
+that states none takes the account's currency. A new account from a CSV, Excel, PDF
+or Google Sheets import takes your home currency when the source states none, and
+the import names it.
 
 | Source | Currency read from |
 |---|---|
 | OFX / QFX / QBO | the file's `CURDEF` |
 | Plaid transactions | `iso_currency_code` |
 | Plaid balances and investments | `iso_currency_code`, then the unofficial code when needed |
-| CSV, Excel, Parquet | a `currency` column, else the account's currency |
+| CSV, Excel, Parquet, Google Sheets | a `currency` column, else the account's currency |
 | Manual transactions or investments | `--currency`, else the account's currency |
-| The account | `accounts set <id> --currency`, else what its source reported |
+| The account | `accounts set <id> --currency`, else what its source reported, else your home currency at the time of the import |
+
+Changing the home currency later leaves existing accounts alone. One with no
+currency takes it at its next import.
 
 An account with no currency in that chain is unknown. `moneybin system doctor`
 reports it rather than guessing, and lists the affected account ids. Match an id

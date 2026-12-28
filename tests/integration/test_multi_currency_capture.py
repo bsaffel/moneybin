@@ -8,13 +8,16 @@ on core.fct_transactions / core.fct_balances via ImportService.
 
 from __future__ import annotations
 
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
 from moneybin.database import Database, sqlmesh_context
-from moneybin.services.import_service import ImportService
+from moneybin.repositories.profile_settings_repo import ProfileSettingsRepo
+from moneybin.services.import_service import ImportRequest, ImportResult, ImportService
+from tests.import_helpers import import_answering_gate
 from tests.integration.conftest import make_secret_store
 from tests.moneybin.db_helpers import link_raw_accounts
 
@@ -194,3 +197,97 @@ def test_plaid_account_currency_falls_back_to_the_unofficial_code(
     assert db.execute(
         "SELECT DISTINCT currency_code FROM core.dim_accounts ORDER BY 1"
     ).fetchall() == [("BTC",), ("CAD",)]
+
+
+def _write(path: Path, rows: str, *, currency_column: bool = False) -> Path:
+    header = "Date,Description,Amount" + (",Currency" if currency_column else "")
+    path.write_text(f"{header}\n{rows}")
+    return path
+
+
+def _import_csv(
+    db: Database, path: Path, rows: str, *, currency_column: bool = False
+) -> ImportResult:
+    _write(path, rows, currency_column=currency_column)
+    return import_answering_gate(
+        ImportService(db), path, ImportRequest(confirm=True), refresh=True
+    )
+
+
+def _account_currencies(db: Database) -> dict[str, str | None]:
+    return dict(
+        db.execute("SELECT account_id, currency_code FROM core.dim_accounts").fetchall()
+    )
+
+
+@pytest.mark.slow
+def test_a_plain_csv_counts_in_the_home_currency_and_keeps_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new account takes the home currency once; a later change relabels nothing."""
+    db = _build_db(tmp_path, monkeypatch)
+    settings = ProfileSettingsRepo(db)
+    settings.set_home_currency("USD", actor="test")
+    first = "2026-01-05,Coffee,-4.50\n2026-01-06,Pay,100.00\n"
+
+    [created] = _import_csv(db, tmp_path / "bank.csv", first).accounts_created
+
+    assert created.currency_code == "USD"
+    assert db.execute(
+        "SELECT currency_code, SUM(amount) FROM core.fct_transactions GROUP BY 1"
+    ).fetchall() == [("USD", Decimal("95.50"))]
+
+    settings.set_home_currency("EUR", actor="test")
+    # The first download overwritten by the next one, then a separate file.
+    for name, rows in (
+        ("bank.csv", f"{first}2026-02-05,Tea,-3.00\n"),
+        ("bank2.csv", "2026-03-05,Tea,-3.00\n"),
+    ):
+        ImportService(db).import_file(
+            _write(tmp_path / name, rows),
+            ImportRequest(confirm=True, account=created.account_id),
+            refresh=name == "bank2.csv",
+        )
+
+    assert _account_currencies(db) == {created.account_id: "USD"}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("codes", "expected"),
+    [(("eur", "EUR "), "EUR"), (("EUR", "GBP"), "USD")],
+    ids=["one", "several"],
+)
+def test_a_currency_the_file_states_beats_the_home_currency(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    codes: tuple[str, str],
+    expected: str,
+) -> None:
+    """Rows that disagree state no account currency, so the default stands."""
+    db = _build_db(tmp_path, monkeypatch)
+    ProfileSettingsRepo(db).set_home_currency("USD", actor="test")
+
+    [created] = _import_csv(
+        db,
+        tmp_path / "bank.csv",
+        f"2026-01-05,Coffee,-4.50,{codes[0]}\n2026-01-06,Pay,100.00,{codes[1]}\n",
+        currency_column=True,
+    ).accounts_created
+
+    assert created.currency_code == expected
+    assert _account_currencies(db) == {created.account_id: expected}
+
+
+@pytest.mark.slow
+def test_without_a_home_currency_a_plain_csv_stays_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _build_db(tmp_path, monkeypatch)
+
+    [created] = _import_csv(
+        db, tmp_path / "bank.csv", "2026-01-05,Coffee,-4.50\n"
+    ).accounts_created
+
+    assert created.currency_code is None
+    assert _account_currencies(db) == {created.account_id: None}

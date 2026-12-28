@@ -2156,6 +2156,7 @@ def init_db(
     secret_store: SecretStore | None = None,
     profile: str | None = None,
     reporting_timezone: str = "UTC",
+    home_currency: str | None = None,
     argon2_time_cost: int = ARGON2_TIME_COST,
     argon2_memory_cost: int = ARGON2_MEMORY_COST,
     argon2_parallelism: int = ARGON2_PARALLELISM,
@@ -2179,6 +2180,7 @@ def init_db(
         profile: Profile name used to scope the keychain service when
             ``secret_store`` is None. Ignored if ``secret_store`` is provided.
         reporting_timezone: IANA calendar for new databases; existing policy is retained.
+        home_currency: ISO 4217 home currency for new databases; None leaves it unset.
         argon2_time_cost: Argon2id time cost (only used with passphrase).
         argon2_memory_cost: Argon2id memory cost in KiB (only used with passphrase).
         argon2_parallelism: Argon2id parallelism (only used with passphrase).
@@ -2258,9 +2260,14 @@ def init_db(
                         ProfileSettingsRepo,
                     )
 
-                    ProfileSettingsRepo(db).set_reporting_timezone(
+                    settings = ProfileSettingsRepo(db)
+                    settings.set_reporting_timezone(
                         reporting_timezone, actor="profile.create"
                     )
+                    if home_currency is not None:
+                        settings.set_home_currency(
+                            home_currency, actor="profile.create"
+                        )
         except Exception:
             # Roll back keychain to previous state so the existing DB
             # remains accessible with its original key.
@@ -2353,9 +2360,14 @@ def init_db(
                         ProfileSettingsRepo,
                     )
 
-                    ProfileSettingsRepo(db).set_reporting_timezone(
+                    settings = ProfileSettingsRepo(db)
+                    settings.set_reporting_timezone(
                         reporting_timezone, actor="profile.create"
                     )
+                    if home_currency is not None:
+                        settings.set_home_currency(
+                            home_currency, actor="profile.create"
+                        )
         except Exception:
             # Roll back the freshly persisted key and any orphan DB file.
             # We only undo persistence we just performed — a pre-existing

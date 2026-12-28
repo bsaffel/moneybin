@@ -105,7 +105,8 @@ WITH ofx_balance_currency AS (
       WHEN LENGTH(REGEXP_REPLACE(a.source_account_key, '[^0-9]', '', 'g')) >= 4
       THEN RIGHT(REGEXP_REPLACE(a.source_account_key, '[^0-9]', '', 'g'), 4)
     END AS last_four_raw,
-    c.source_currency
+    c.source_currency,
+    NULL::TEXT AS default_currency
   FROM prep.stg_ofx__accounts AS a
   LEFT JOIN seeds.institutions AS i
     ON i.fid = a.institution_fid
@@ -141,7 +142,8 @@ WITH ofx_balance_currency AS (
         4
       )
     END AS last_four_raw,
-    currency AS source_currency /* the one source that carries it on the account itself */
+    currency AS source_currency, /* the one source that carries it on the account itself */
+    default_currency
   FROM prep.stg_tabular__accounts
   LEFT JOIN institution_alias AS ia
     ON ia.alias = REGEXP_REPLACE(LOWER(institution_name), '[^a-z0-9]', '', 'g')
@@ -168,7 +170,8 @@ WITH ofx_balance_currency AS (
       WHEN LENGTH(REGEXP_REPLACE(a.mask, '[^0-9]', '', 'g')) >= 4
       THEN RIGHT(REGEXP_REPLACE(a.mask, '[^0-9]', '', 'g'), 4)
     END AS last_four_raw,
-    c.source_currency
+    c.source_currency,
+    NULL::TEXT AS default_currency
   FROM prep.stg_plaid__accounts AS a
   LEFT JOIN institution_alias AS ia
     ON ia.alias = REGEXP_REPLACE(LOWER(a.institution_name), '[^a-z0-9]', '', 'g')
@@ -192,7 +195,8 @@ WITH ofx_balance_currency AS (
     a.account_label,
     a.account_subtype,
     NULL::TEXT AS last_four_raw,
-    c.currency_code AS source_currency
+    c.currency_code AS source_currency,
+    NULL::TEXT AS default_currency
   FROM prep.stg_simplefin__accounts AS a
   LEFT JOIN institution_alias AS ia
     ON ia.alias = REGEXP_REPLACE(LOWER(a.institution_name), '[^a-z0-9]', '', 'g')
@@ -300,7 +304,9 @@ WITH ofx_balance_currency AS (
     ARG_MIN(last_four_raw, (source_rank, -EPOCH_US(extracted_at))) FILTER(WHERE
       NOT last_four_raw IS NULL) AS last_four_derived,
     ARG_MAX(source_currency, extracted_at) FILTER(WHERE
-      NOT source_currency IS NULL) AS source_currency
+      NOT source_currency IS NULL) AS source_currency,
+    ARG_MIN(default_currency, extracted_at) /* Earliest, so changing the home currency later relabels no account. */ FILTER(WHERE
+      NOT default_currency IS NULL) AS default_currency
   FROM ranked
   GROUP BY
     grain_key
@@ -322,7 +328,7 @@ SELECT
   w.source_file,
   s.investment_source_type,
   s.default_cost_basis_method,
-  COALESCE(s.currency_code, w.source_currency) AS currency_code,
+  COALESCE(s.currency_code, w.source_currency, w.default_currency) AS currency_code,
   COALESCE(s.archived, FALSE) AS archived,
   COALESCE(s.include_in_net_worth, TRUE) AS include_in_net_worth,
   s.archived_at,

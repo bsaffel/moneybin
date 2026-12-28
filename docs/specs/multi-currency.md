@@ -113,7 +113,7 @@ both failure modes while preserving original-currency facts.
 
 | Phase | Scope | Depends on | Notes |
 |---|---|---|---|
-| **M1K.1** | Currency capture & integrity (no conversion) | nothing | Independent of investments; **may be pulled into the first public release** (see [`roadmap.md`](../roadmap.md) §"The first public release"). Closes the live silent-blend bug. Requirements 1, 2, 3, 8 (capture, schema, account-currency inheritance) implemented 2026-07-17; Requirements 4–7 (home currency, no-silent-blend guard, doctor check, report guard) implemented 2026-07-25, and Requirement 3's account-grain `'USD'` fallback removed 2026-07-26 — **M1K.1 closed**, except the first-run-wizard locale default explicitly descoped under Requirement 4. |
+| **M1K.1** | Currency capture & integrity (no conversion) | nothing | Independent of investments; **may be pulled into the first public release** (see [`roadmap.md`](../roadmap.md) §"The first public release"). Closes the live silent-blend bug. Requirements 1, 2, 3, 8 (capture, schema, account-currency inheritance) implemented 2026-07-17; Requirements 4–7 (home currency, no-silent-blend guard, doctor check, report guard) implemented 2026-07-25, and Requirement 3's account-grain `'USD'` fallback removed 2026-07-26 — **M1K.1 closed**. The locale default for the home currency followed 2026-12-28 (Requirement 4). |
 | **M1K.2** | Display conversion (auditable rates) | M1K.1 + **investments (M1J)** | The unifying conversion layer over both cash and investment grains. Sequenced after investments so it converts *everything* in one coherent pass. |
 | **M1K.3** | Realized FX gain/loss | M1K.2 + investments cost-basis engine | Core conversion, Currency-lot, and realized-FX accounting implemented 2026-09-04, including optional paired Transfers that preserve same-currency basis across Accounts. The per-consumed-lot `core:realized_fx` report followed 2026-09-11. The deliberate EUR/USD statement tie-out remains open. |
 
@@ -185,6 +185,21 @@ Numbered, testable. Tagged by phase.
    because a manual investment event has no delete or revert. `app.securities.currency_code` still carries
    `NOT NULL DEFAULT 'USD'` — a catalog entry has no account to inherit from, so
    removing that literal needs a nullability decision of its own.
+   **Account default added 2026-12-28 (MB-431).** Files such as CSV, Excel, Google
+   Sheets and most PDFs state no account currency, so their accounts started
+   unknown and out of every total. The import now records the profile's home
+   currency in `raw.tabular_accounts.default_currency`, and `core.dim_accounts`
+   resolves user override → a currency a source states → that default → `NULL`:
+   - A file states an account's currency when all of the account's rows that name
+     one name the same one. Rows that name several state none for the account.
+   - The earliest recorded default wins, so changing the home currency later
+     relabels no account.
+   - It is stored per account rather than read from the setting in the model,
+     which would relabel every such account whenever the setting changed.
+   - An existing account with no currency takes the default at its next file
+     import. An account waiting for an account-link decision takes it too, so its
+     rows count until the pair is settled, as with bank downloads.
+   - Every import names the currency each new account got.
 4. **Home currency setting.** A profile-level `home_currency` (ISO 4217), **mutable**,
    defaulted by **locale auto-detection with explicit user confirmation** in the
    [first-run wizard](mcp-first-run-setup.md). Distinct from per-account currency. It is
@@ -196,8 +211,11 @@ Numbered, testable. Tagged by phase.
    managed key to the repo while dotted `section.field` keys still write `config.yaml`;
    `profile show` splits `Config (config.yaml)` from `Settings (database)`. MCP gained
    `profile` and `profile_set`. Unset reports null — never an implied USD. The
-   first-run-wizard locale default is **not** built: the setting is mutable and
-   segmentation does not depend on it, so nothing reads it yet.
+   first-run-wizard locale default was built on 2026-12-28 (MB-431): `profile
+   create` and the terminal first-run wizard suggest the currency of the computer's
+   region and ask; an MCP first run points to `profile_set` instead.
+   `--home-currency` answers for scripts; without it a headless profile stays
+   unset and its receipt says so. File imports read the setting (Requirement 3).
 5. **No-silent-blend invariant.** An aggregation across rows of differing
    `currency_code` MUST NOT emit a single combined figure unless an explicit
    conversion with recorded rate provenance is applied. Absent conversion (all of
@@ -369,95 +387,27 @@ Numbered, testable. Tagged by phase.
    denominated differently from its account sits out of that account's carried
    balance and shows up as its drift — **pass** otherwise. It publishes
    `moneybin_profile_currencies` and `moneybin_unknown_currency_rows{grain}`.
-   The fail detail does not always carry the `accounts set --currency` fix
-   directly: an unknown-currency account is checked against
-   `duplicate_account_overlap`'s own overlap detection first, because an
-   unknown currency is the only thing holding a duplicate account's rows out
-   of every total, and assigning it a currency would admit them (GH #410). If
-   the account mirrors an existing one at the same institution, the
-   overlapping pairs split into four buckets by how far each pair's own
-   identity resolution has already gotten, and each is answered differently
-   rather than with one uniform message:
+   The advice depends on whether an unknown-currency account may duplicate
+   another, because the unknown currency is the only thing keeping a duplicate's
+   rows out of every total (GH #410):
 
-   - **Actionable (`review_pairs`).** Neither side has a decision yet, and
-     the pair is not stuck (see the other three buckets below). The detail
-     names every overlapping pair (capped at 5, with the remainder counted
-     rather than silently dropped) and sequences account-identity resolution
-     (`accounts links run` / `accounts links set`) ahead of the currency
-     fix, including a concrete two-account `accounts links run <account>
-     <candidate_account>` fallback command for each shown pair, for when
-     the automatic sweep raises no proposal on it. Each fallback names the
-     unknown-currency id first (`_orient_overlap_pair`) so `propose_pair`'s
-     accepted-`source_native`-link check absorbs the likely duplicate into
-     the established account in the common case, rather than the query's
-     alphabetical pair order, which carries no such relationship; this is a
-     best-effort hint, not a guarantee, since `propose_pair` still decides
-     the real direction, so the detail also points at the `accounts links
-     set` merge preview as the actual confirmation surface.
-   - **Merged away, not yet applied (`transform_ready_pairs`).** An
-     `app.account_link_decisions` row already accepted the pair, but
-     `core.*` has not been rebuilt since. `accounts links run` refuses to
-     re-propose a pair a decision already covers, so the detail skips the
-     identity-resolution advice for this pair and points straight at
-     `moneybin transform apply` to apply the decided merge.
-   - **Already pending a decision (`pending_pairs`).** A `pending`,
-     non-reversed `app.account_link_decisions` row already covers the pair —
-     reachable from the very sweep this check's own advice starts with,
-     since that backfill matches on institution+last-four/name, a different
-     signal than the transaction overlap this check measures, and can queue
-     a pending decision for a pair still flagged here. `propose_pair`
-     refuses outright ("already covers this pair and is pending"), and the
-     sweep itself skips re-proposing a pair any decision already covers, so
-     a two-id `accounts links run` fallback would dead-end the same way the
-     merged-away case's would. The detail names the pending pair and points
-     at `accounts links pending` (to find the decision) then `accounts
-     links set <decision_id> --into <account>` (or `--standalone`)
-     instead. A pending pair coexisting with `review_pairs` or
-     `transform_ready_pairs` is named and routed the same way, through the
-     shared closing described below, rather than silently dropped from a
-     mixed report.
-   - **Neither side linked at all (`no_link_pairs`).** Neither account
-     holds an accepted `source_native` link, so `propose_pair` refuses
-     outright regardless of order — no two-id `accounts links run` fallback
-     is ever named for these. This state comes from a resolver failure
-     after an account's raw rows already loaded, reachable through two
-     doors: `SyncService.pull`'s swallowed exception around
-     `_resolve_accounts`, or `ImportService`'s own resolve loop, which runs
-     after `ingest_dataframe` has already committed the raw account and
-     transaction rows. The retry advice is source-routed rather than fixed
-     to one command: `moneybin sync pull` for a sync-sourced account,
-     re-importing the source file for a file-sourced one, or naming both
-     when the stuck pairs mix sources. When this is the *only* populated
-     bucket, the detail does not offer currency assignment at all — it
-     closes on the retry instruction and a re-run of `system doctor`
-     instead, since assigning a currency ahead of resolving the pair is the
-     one thing this check exists to prevent.
+   - **It may duplicate another** (`duplicate_account_overlap` names the pair, and
+     the user has not declared the two distinct): settle the pair first, then set
+     the currency. The detail gives `accounts links run <account> <other>` for up
+     to five pairs, unknown-currency id first, and counts the rest.
+   - **The overlap could not be checked:** the detail says so and asks for the
+     same order, so an unchecked account never reads as a clean one.
+   - **Otherwise:** set the currency with `accounts set --currency`.
 
-   If the overlap check itself cannot run, the detail withholds the
-   currency-assignment advice entirely rather than risk admitting an
-   unconfirmed duplicate. A pair the user has already declared
-   genuinely distinct via `accounts links set <decision_id> --standalone` is
-   excluded from this gate — a standalone decision is a `rejected`,
-   non-reversed `app.account_link_decisions` row, matched regardless of which
-   side it calls provisional — so following the check's own guidance
-   eventually reaches the plain currency-assignment advice instead of
-   re-detecting the same overlap forever. Relief is per-pair: an account
-   still party to an unresolved pair keeps the overlap advice even after a
-   sibling pair is cleared. `duplicate_account_overlap` itself is unaffected
-   by this — its own message documents that `--standalone` keeps that check
-   a warning permanently, so the decision filter lives only in
-   `currency_integrity`'s consumption of the shared pairs query, never in the
-   query itself. Only when no overlap is found, or every found overlap has
-   been declared standalone, does the detail go straight to `accounts set
-   --currency`. Every branch that offers currency assignment — this plain
-   case, `review_pairs`, `transform_ready_pairs`, and the `pending_pairs`-only
-   bucket — closes on the same re-run-doctor-then-assign sentence naming
-   `moneybin transform apply`: a pending decision is a decision to make, like an
-   actionable review pair, not a dead end like `no_link_pairs`. The
-   `no_link_pairs`-only bucket above is the one exception, since it never
-   offers currency assignment while its pairs remain stuck and so never
-   mentions `moneybin transform apply`. The affected ids are attached in every
-   case, including that one.
+   A pair declared distinct in `moneybin review` leaves this gate for good unless
+   the pair is proposed again; a rejection that a merge made automatically does
+   not count. `duplicate_account_overlap` keeps warning about a distinct pair, and
+   its own message covers the pairs `accounts links run` cannot queue: an accepted
+   merge that still needs `transform apply`, and accounts that never finished
+   linking.
+   **Simplified 2026-12-28 (MB-431):** the four per-state messages this check
+   used to carry are gone, because `accounts links run` already explains each
+   refusal itself.
    The third clause — "any report path that would violate Requirement 5" — is a
    **build-time** guard rather than a runtime one, because the set of report paths is
    code, not data: `test_every_money_bearing_report_projects_the_currency_it_is_denominated_in`
@@ -493,8 +443,9 @@ Numbered, testable. Tagged by phase.
    core is rebuilt from raw (no in-place core patch). The migration does **not** depend on
    `home_currency` (also introduced in M1K.1): a row with no captured currency inherits its
    account's `currency_code` (Req 3); a value still `NULL` after that is treated as
-   **unknown currency** — never silently resolved to the home currency (that would be a guess
-   the no-blend guard couldn't see). Unknown-currency rows are segmented out (Req 5) and
+   **unknown currency** — core never resolves it to the home currency (that would be a guess
+   the no-blend guard couldn't see). The one use of the home currency is the import-time
+   account default of Requirement 3, which the import names. Unknown-currency rows are segmented out (Req 5) and
    surfaced by `system doctor` (Req 6) for the user to assign. `home_currency` itself is
    established by the first-run wizard (Req 4), not the migration. Versioned migration under
    `src/moneybin/sql/migrations/`.
