@@ -337,7 +337,7 @@ This is a deliberate deviation from `.claude/rules/identifiers.md`'s "changing a
 
 ## Reconciliation recipes
 
-These queries find duplicate accounts, choose between them, and trace one to its source file. To run them, [choose a query path](../guides/sql-access.md).
+These queries find duplicate accounts, choose between them, and trace one to its source file. To run them, [choose a query path](../guides/sql-access.md#choose-a-query-path).
 
 ### Find the same account across sources
 

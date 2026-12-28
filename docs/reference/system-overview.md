@@ -100,7 +100,7 @@ Every MCP tool response passes through the privacy middleware. It classifies res
 - **High** covers balances and amounts.
 - **Critical** covers account and routing numbers, and fields that can carry one.
 
-[Consent rules](../guides/what-the-ai-sees.md) covers what consent does today, for local and network apps.
+[Consent rules](../guides/what-the-ai-sees.md#consent-gates-some-pdf-content-and-network-apps-only) covers what consent does today, for local and network apps.
 
 The middleware is a tool decorator (`@mcp_tool`) plus FastMCP middleware, and it sits in front of every MCP call:
 
@@ -309,7 +309,7 @@ moneybin db shell                  # interactive SQL against core.* / reports.*
 
 Once `db init` completes, the keychain (or your passphrase) holds the key; subsequent commands unlock the database transparently. See [`database-security.md`](../guides/database-security.md) for key management and [`profiles.md`](../guides/profiles.md) for multi-profile setup.
 
-[What each stage does](../guides/data-pipeline.md) describes the pipeline stages behind step 4, including `gsheet`, which pulls any Google Sheets you connected.
+[What each stage does](../guides/data-pipeline.md#what-each-stage-does) describes the pipeline stages behind step 4, including `gsheet`, which pulls any Google Sheets you connected.
 
 ## Next steps
 

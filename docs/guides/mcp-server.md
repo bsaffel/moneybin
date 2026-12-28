@@ -18,7 +18,7 @@ You need these first:
 
 Then connect the client:
 
-1. Install a client entry with `moneybin mcp install --client <name>`. The values for `<name>` are under [Supported clients](mcp-clients.md). For Claude Desktop:
+1. Install a client entry with `moneybin mcp install --client <name>`. The values for `<name>` are under [Supported clients](mcp-clients.md#supported-clients). For Claude Desktop:
 
    ```bash
    uv run moneybin mcp install --client claude-desktop
@@ -132,7 +132,7 @@ Removal does not delete existing files, workbooks, or tabs. It requires a payloa
 
 `export_run` publishes the closed 13-table canonical bundle or one registered report to a named local or Google Sheets destination. The [export spec](../specs/export.md#r1--two-export-subjects) lists the 13 tables, which include accounts, transactions, and balances.
 
-Supply `redaction_mode="redacted"` or `redaction_mode="unredacted"` on every run. [Export files](what-the-ai-sees.md) states what each choice masks. An explicit `redaction_mode` does not prompt. If the value is omitted, the result depends on the client:
+Supply `redaction_mode="redacted"` or `redaction_mode="unredacted"` on every run. [Export files](what-the-ai-sees.md#export-files) states what each choice masks. An explicit `redaction_mode` does not prompt. If the value is omitted, the result depends on the client:
 
 - **Clients with elicitation** ask.
 - **Other clients** receive a structured `mutation_redaction_choice_required` refusal.
@@ -152,7 +152,7 @@ The server runs locally, while a cloud-hosted MCP client can send prompts and to
 - **A client on your computer** gets everything else it asks for with no consent step. That includes amounts, balances, descriptions, and dates. Statement text and `raw.pdf_*` rows are the exception: they need consent.
 - **A client that connects over a network** gets no amounts, balances, dates, merchants or descriptions without your consent.
 
-Treat every answer to a local client as shared with that client's model provider. [Consent](what-the-ai-sees.md) explains what a grant covers and how to revoke one.
+Treat every answer to a local client as shared with that client's model provider. [Consent](what-the-ai-sees.md#consent-gates-some-pdf-content-and-network-apps-only) explains what a grant covers and how to revoke one.
 
 Read [What the AI Provider Sees](what-the-ai-sees.md) before connecting real data. It is the detailed, code-verified account of provider exposure, masking, local records, connector egress, and local-model use.
 
