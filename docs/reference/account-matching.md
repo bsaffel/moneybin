@@ -108,8 +108,8 @@ $ moneybin import files statement.ofx
 Files:        1 of 1 imported
 Saved:        statement.ofx — 3 rows loaded (import 559f5441-ae3d-470c-980e-6d583890213e)
 Derived data: Core tables rebuilt
-! Created account: Example Bank checking …4321 (f6d00a3b4665)
-   Rename with 'moneybin accounts set <account_id> --account-name <name>'; if it duplicates an account you already have, 'moneybin accounts links run' proposes the merge — and if that proposes nothing, the pair shares no signal, so name it yourself with 'moneybin accounts links run <account_id> <candidate_account_id>'.
+! Created account: Example Bank checking …4321 (f6d00a3b4665), USD
+   Rename with 'moneybin accounts set <account_id> --account-name <name>', or set its currency with 'moneybin accounts set <account_id> --currency <code>'; if it duplicates an account you already have, 'moneybin accounts links run' proposes the merge — and if that proposes nothing, the pair shares no signal, so name it yourself with 'moneybin accounts links run <account_id> <candidate_account_id>'.
 ```
 
 Two lines are trimmed from that transcript. They are a Python library warning: the pandas `FutureWarning` SQLMesh emits while rebuilding.
@@ -127,15 +127,17 @@ MoneyBin uses the name your file gives the account, and otherwise assembles one.
 
 Rename any of them with the command above.
 
+The receipt ends with the account's currency, or says it has none. [Where a currency comes from](../guides/multi-currency.md#where-a-currency-comes-from) gives the order.
+
 ### Created accounts in JSON and MCP
 
-JSON and MCP results list each created account's id and name as `accounts_created`:
+JSON and MCP results list each created account's id, name and currency as `accounts_created`:
 
 - on the `--output json` per-file rows;
 - on the `import_files` MCP result;
 - on `import_confirm`.
 
-It carries the id and the name only, never the file's own account key. An OFX key can be an account number; a PDF key is an opaque document digest.
+It never carries the file's own account key. An OFX key can be an account number; a PDF key is an opaque document digest.
 
 ## What information is used, per format
 

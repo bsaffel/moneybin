@@ -440,7 +440,9 @@ class TestSyncHappyPath:
                     transactions=3,
                     accounts_created=(
                         CreatedAccount(
-                            account_id="acct_new01", account_name="Chase Checking"
+                            account_id="acct_new01",
+                            account_name="Chase Checking",
+                            currency_code="USD",
                         ),
                     ),
                 )
@@ -463,7 +465,11 @@ class TestSyncHappyPath:
         # Projected to plain dicts, not CreatedAccount objects: the entry is
         # serialized straight into the CLI/MCP envelope.
         assert result.processed[0]["accounts_created"] == [
-            {"account_id": "acct_new01", "account_name": "Chase Checking"}
+            {
+                "account_id": "acct_new01",
+                "account_name": "Chase Checking",
+                "currency_code": "USD",
+            }
         ]
 
     def test_processed_entry_omits_accounts_created_when_nothing_was_minted(

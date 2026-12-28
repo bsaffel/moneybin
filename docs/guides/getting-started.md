@@ -47,7 +47,9 @@ The [top-level README](../../README.md#try-it) shows a SQL query and example out
 
 ## 3. Create your profile
 
-A profile is one encrypted database, one keychain entry, one audit trail. Create one for your own data:
+A profile is one encrypted database, one keychain entry, one audit trail. Create one for your own data.
+
+The command asks for your home currency. Type a three-letter code such as `USD`, or press Enter to take the one it suggests. A new account uses it when its file states no currency.
 
 ```bash
 uv run moneybin profile create personal
@@ -57,6 +59,8 @@ uv run moneybin profile create personal
 Profile created
 Profile:            personal (active)
 Reporting timezone: UTC
+Home currency:      not set
+› Set your home currency: moneybin profile set home_currency <CODE>
 › Switch back to demo: moneybin profile switch demo
 ```
 
@@ -86,7 +90,7 @@ display_currency_targets: (not set)
 
 *Four lines trimmed; see [About these transcripts](#about-these-transcripts).*
 
-`DB state: exists` means the encrypted database is in place. `home_currency` stays unset until you choose one; [step 6](#6-first-reports) shows when it matters.
+`DB state: exists` means the encrypted database is in place. This transcript was captured without a terminal, so no home currency was asked for or set. If yours says `not set` too, set one before you import: `uv run moneybin profile set home_currency USD`.
 
 `--profile <name>` on any single command picks a different profile for one invocation, and `profile switch <name>` changes the default. The [profiles guide](profiles.md) covers running several, moving one between machines, and deleting one.
 
@@ -132,8 +136,8 @@ uv run moneybin import files checking.qfx
 Files:        1 of 1 imported
 Saved:        checking.qfx — 20 rows loaded (import f17bfebb-1fc1-4146-b015-ad2c91e259be)
 Derived data: Core tables rebuilt
-! Created account: Example Bank Checking (b640f08f4bdc)
-   Rename with 'moneybin accounts set <account> --account-name <name>'; if it duplicates an account you already have, 'moneybin accounts links run' proposes the merge — and if that proposes nothing, the pair shares no signal, so name it yourself with 'moneybin accounts links run <account> <candidate_account>'.
+! Created account: Example Bank Checking (b640f08f4bdc), USD
+   Rename with 'moneybin accounts set <account> --account-name <name>', or set its currency with 'moneybin accounts set <account> --currency <code>'; if it duplicates an account you already have, 'moneybin accounts links run' proposes the merge — and if that proposes nothing, the pair shares no signal, so name it yourself with 'moneybin accounts links run <account> <candidate_account>'.
 ```
 
 *Two lines trimmed; see [About these transcripts](#about-these-transcripts).*
@@ -266,7 +270,7 @@ uv run moneybin reports net-worth-accounts
 moneybin profile set home_currency '<CODE>'
 ```
 
-`account_balance_home` is empty because the profile has no home currency; MoneyBin never assumes USD. To set one, run the last command shown, replacing `<CODE>` with the home currency you choose.
+`account_balance_home` is empty because this profile has no home currency; MoneyBin never assumes USD. If you set one in [step 3](#3-create-your-profile), yours shows the balance in it. Otherwise, run the last command shown, replacing `<CODE>` with the home currency you choose.
 
 The three net-worth reports price their totals into that currency. Without one, `net-worth` reads as an empty total with `unpriced_currency_count` at 1, even in a single currency. The [reports guide](reports.md#one-display-currency) says when it matters.
 
@@ -396,7 +400,7 @@ The affected next-step lines were refreshed separately with the current renderer
 
 Ten lines are trimmed:
 
-- **`profile create`, four lines.** Two are SQLMesh notices about reseeded tables, the only thing the run wrote to stderr. Two sit above the `›` line: a `Location:` label and the path under it, naming the profile directory.
+- **`profile create`, four lines.** Two are SQLMesh notices about reseeded tables, the only thing the run wrote to stderr. Two sit above the `›` lines: a `Location:` label and the path under it, naming the profile directory.
 - **`profile show`, four lines.** The `Path:` and `Database:` labels and the path under each. They name the profile directory and the encrypted database file inside it.
 - **`import files`, two lines.** A deprecation warning a dependency printed to stderr.
 

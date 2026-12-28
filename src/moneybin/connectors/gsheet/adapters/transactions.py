@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import replace
-from typing import NamedTuple, cast
+from typing import TYPE_CHECKING, NamedTuple, cast
 
 import polars as pl
 
@@ -29,6 +29,10 @@ from moneybin.connectors.gsheet.diff import compute_diff
 from moneybin.connectors.gsheet.drift import DriftReport, detect_drift
 from moneybin.database import Database
 from moneybin.extractors.tabular.column_mapper import map_columns
+from moneybin.extractors.tabular.extractor import (
+    account_default_currencies,
+    stated_currencies,
+)
 from moneybin.extractors.tabular.formats import (
     NumberFormatType,
     SignConventionType,
@@ -37,7 +41,12 @@ from moneybin.extractors.tabular.transforms import (
     original_source_strings,
     transform_dataframe,
 )
+from moneybin.repositories.profile_settings_repo import ProfileSettingsRepo
 from moneybin.tables import ACCOUNT_LINKS, TABULAR_ACCOUNTS, TABULAR_TRANSACTIONS
+
+if TYPE_CHECKING:
+    from moneybin.services.account_resolution_types import ResolvedAccount
+    from moneybin.services.import_service import CreatedAccount
 
 logger = logging.getLogger(__name__)
 
@@ -470,8 +479,12 @@ def _new_account_key(account_name: str) -> str:
 
 
 def _register_new_account(
-    connection: GSheetConnection, account_name: str, db: Database, import_id: str
-) -> None:
+    connection: GSheetConnection,
+    account_name: str,
+    db: Database,
+    import_id: str,
+    currency_by_key: dict[str, str],
+) -> tuple[CreatedAccount, ...]:
     """Create the account a ``--new-account`` connection names, once.
 
     Resolved like every other sheet account, so one that looks like an account
@@ -481,7 +494,7 @@ def _register_new_account(
     from moneybin.services.account_resolver import AccountResolver
 
     key = _new_account_key(account_name)
-    AccountResolver(db).resolve(
+    resolved = AccountResolver(db).resolve(
         SourceAccount(
             source_type=GSHEET_SOURCE_TYPE,
             source_origin=connection.connection_id,
@@ -490,8 +503,13 @@ def _register_new_account(
             given_name=account_name,
         )
     )
-    _store_sheet_accounts(
-        connection, db, import_id, [_SheetAccount(key, account_name, None, None)]
+    return _store_sheet_accounts(
+        connection,
+        db,
+        import_id,
+        [_SheetAccount(key, account_name, None, None)],
+        currency_by_key,
+        {key: resolved},
     )
 
 
@@ -499,7 +517,7 @@ def _link_sheet_accounts(
     connection: GSheetConnection,
     db: Database,
     accounts: dict[str, tuple[str | None, str | None]],
-) -> None:
+) -> dict[str, ResolvedAccount]:
     """Resolve each sheet account to a canonical id via the shared ladder.
 
     Deliberately resolves rather than gating. A pull runs unattended on every
@@ -517,8 +535,8 @@ def _link_sheet_accounts(
     from moneybin.services.account_resolver import AccountResolver
 
     resolver = AccountResolver(db)
-    for key, (label, last_four) in accounts.items():
-        resolver.resolve(
+    return {
+        key: resolver.resolve(
             SourceAccount(
                 source_type=GSHEET_SOURCE_TYPE,
                 source_origin=connection.connection_id,
@@ -527,6 +545,8 @@ def _link_sheet_accounts(
                 last_four=last_four,
             )
         )
+        for key, (label, last_four) in accounts.items()
+    }
 
 
 def _link_bound_account(
@@ -574,8 +594,19 @@ def _store_sheet_accounts(
     db: Database,
     import_id: str,
     accounts: list[_SheetAccount],
-) -> None:
-    """Upsert the raw account rows ``core.dim_accounts`` is built from."""
+    currency_by_key: dict[str, str],
+    resolved: dict[str, ResolvedAccount],
+) -> tuple[CreatedAccount, ...]:
+    """Upsert the raw rows ``core.dim_accounts`` is built from; return new accounts."""
+    from moneybin.services.import_service import created_account
+
+    defaults = account_default_currencies(
+        db,
+        [a.key for a in accounts],
+        source_type=GSHEET_SOURCE_TYPE,
+        source_origin=connection.connection_id,
+        home_currency=ProfileSettingsRepo(db).get_home_currency(),
+    )
     db.ingest_dataframe(
         TABULAR_ACCOUNTS.full_name,
         pl.DataFrame({
@@ -590,7 +621,7 @@ def _store_sheet_accounts(
             # A sheet names accounts, not institutions. Left NULL rather than
             # guessed; a mapped institution column is a later adapter concern.
             "institution_name": [None] * len(accounts),
-            "currency": [None] * len(accounts),
+            "currency": [currency_by_key.get(a.key) for a in accounts],
             "source_file": [
                 f"gsheet://{connection.spreadsheet_id}/{connection.sheet_gid}"
             ]
@@ -598,8 +629,18 @@ def _store_sheet_accounts(
             "source_type": [GSHEET_SOURCE_TYPE] * len(accounts),
             "source_origin": [connection.connection_id] * len(accounts),
             "import_id": [import_id] * len(accounts),
+            "default_currency": [defaults[a.key] for a in accounts],
         }),
         on_conflict="upsert",
+    )
+    return tuple(
+        minted
+        for a in accounts
+        if (
+            minted := created_account(
+                resolved[a.key], currency_by_key.get(a.key), defaults[a.key]
+            )
+        )
     )
 
 
@@ -609,7 +650,8 @@ def _register_sheet_accounts(
     db: Database,
     import_id: str,
     keys_in_ledger: set[str],
-) -> None:
+    currency_by_key: dict[str, str],
+) -> tuple[CreatedAccount, ...]:
     """Write one ``raw.tabular_accounts`` row per account the sheet names.
 
     Keyed by the same native key the transform stamps on each transaction — the
@@ -625,7 +667,7 @@ def _register_sheet_accounts(
     field_mapping = {dest: src for src, dest in connection.column_mapping.items()}
     account_col = field_mapping.get("account_name")
     if not account_col or account_col not in source_df.columns:
-        return
+        return ()
 
     # A blank cell's filler and a typed "unknown" are the same label, so they
     # share a key. The typed one wins: letting the filler hold the key purely by
@@ -678,7 +720,7 @@ def _register_sheet_accounts(
     # otherwise mint an account owning no transactions.
     keys = sorted(name_by_key.keys() & keys_in_ledger)
     parsed = {key: authored_label_parts(name_by_key[key]) for key in keys}
-    _link_sheet_accounts(
+    resolved = _link_sheet_accounts(
         connection,
         db,
         {
@@ -686,7 +728,7 @@ def _register_sheet_accounts(
             for key in keys
         },
     )
-    _store_sheet_accounts(
+    return _store_sheet_accounts(
         connection,
         db,
         import_id,
@@ -699,6 +741,8 @@ def _register_sheet_accounts(
             )
             for key in keys
         ],
+        currency_by_key,
+        resolved,
     )
 
 
@@ -883,10 +927,15 @@ class TransactionsAdapter:
           - Empty current pull is a no-op for upsert; previously-active rows are
             still eligible for soft-delete.
         """
+        created: tuple[CreatedAccount, ...] = ()
         if connection.account_id is None and connection.account_name is not None:
             if len(df) > 0:
-                _register_new_account(
-                    connection, connection.account_name, db, import_id
+                created = _register_new_account(
+                    connection,
+                    connection.account_name,
+                    db,
+                    import_id,
+                    stated_currencies(df),
                 )
         elif connection.account_id is None:
             # Skipping this silently would load transactions keyed by native
@@ -899,12 +948,13 @@ class TransactionsAdapter:
                     "unbound connection; it carries the account labels the "
                     f"transform keyed away (connection {connection.connection_id})"
                 )
-            _register_sheet_accounts(
+            created = _register_sheet_accounts(
                 source_df,
                 connection,
                 db,
                 import_id,
                 keys_in_ledger=set(df["source_account_key"].to_list()),
+                currency_by_key=stated_currencies(df),
             )
         elif len(df) > 0:
             _link_bound_account(connection, connection.account_id, db)
@@ -966,6 +1016,7 @@ class TransactionsAdapter:
             rows_inserted=rows_inserted,
             rows_soft_deleted=rows_soft_deleted,
             rows_upserted=rows_upserted,
+            accounts_created=created,
         )
 
 

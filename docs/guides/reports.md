@@ -485,7 +485,7 @@ The other five never convert:
 ### Default currency and fallbacks
 
 - **With a home currency,** the five converting reports are priced into it whenever the rates are on disk. They fall back quietly when the rates are not.
-- **With no home currency,** which is how every profile starts, each row reads in its own currency.
+- **With no home currency,** each row reads in its own currency.
 - **When a rate is missing,** a converting report also reads each row in its own currency.
 
 The three net-worth reports are the exception to that last case: their home-currency columns come back NULL. The view computes those columns, and a missing rate leaves nothing to show.

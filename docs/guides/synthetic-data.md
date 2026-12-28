@@ -45,6 +45,8 @@ $ moneybin profile create bob --no-init-inbox
 Profile created
 Profile:            bob (active)
 Reporting timezone: UTC
+Home currency:      not set
+› Set your home currency: moneybin profile set home_currency <CODE>
 ```
 
 *Four lines trimmed; see [About these transcripts](#about-these-transcripts).*

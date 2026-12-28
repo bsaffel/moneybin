@@ -47,6 +47,7 @@ from moneybin.cli.utils import (
     get_terminal_policy,
     handle_cli_errors,
     terminal_safe_line,
+    terminal_safe_step,
     warn_refresh_steps,
     warn_transfers_retired,
 )
@@ -1056,12 +1057,7 @@ def _batch_payload(
             # have never seen now exists", and a key present on every row stops
             # reading as news. Same reason `error` and `hint` are conditional.
             **(
-                {
-                    "accounts_created": [
-                        {"account_id": a.account_id, "account_name": a.account_name}
-                        for a in r.accounts_created
-                    ]
-                }
+                {"accounts_created": [a.as_row() for a in r.accounts_created]}
                 if r.accounts_created
                 else {}
             ),
@@ -1387,11 +1383,9 @@ def _confirm_receipt(title: str, pairs: Sequence[tuple[str, str | int]]) -> None
 
 def _accounts_created_payload(
     accounts: Sequence[CreatedAccount],
-) -> list[dict[str, str]]:
+) -> list[dict[str, str | None]]:
     """Project minted accounts for a JSON envelope."""
-    return [
-        {"account_id": a.account_id, "account_name": a.account_name} for a in accounts
-    ]
+    return [a.as_row() for a in accounts]
 
 
 def echo_disputed_rows(
@@ -1435,7 +1429,7 @@ def echo_disputed_row_fields(fields_by_row: Sequence[Mapping[str, str]]) -> None
         typer.echo(f"     {rendered}", err=True)
 
 
-def echo_accounts_created(accounts: Sequence[dict[str, str]]) -> None:
+def echo_accounts_created(accounts: Sequence[Mapping[str, str | None]]) -> None:
     """Name the accounts an import created, and how to correct one.
 
     This is the visible half of "gate the merge, not the mint": a first-contact
@@ -1453,14 +1447,18 @@ def echo_accounts_created(accounts: Sequence[dict[str, str]]) -> None:
     for account in accounts:
         typer.echo(
             format_cli_attention(
-                f"Created account: {account['account_name']} ({account['account_id']})"
+                f"Created account: {account['account_name']} "
+                f"({account['account_id']}), "
+                + (account["currency_code"] or "no currency, so not in your totals")
             ),
             err=True,
         )
     typer.echo(
         # --account-name takes a value; ending the hint at the flag prints a
         # command that exits on a missing option value.
-        "   Rename with 'moneybin accounts set <account> --account-name <name>'; "
+        "   Rename with 'moneybin accounts set <account> --account-name <name>', "
+        "or set its currency with 'moneybin accounts set <account> --currency "
+        "<code>'; "
         "if it duplicates an account you already have, "
         "'moneybin accounts links run' proposes the merge — and if that "
         "proposes nothing, the pair shares no signal, so name it yourself with "
@@ -1752,7 +1750,7 @@ def _echo_next_steps(lines: Sequence[str]) -> None:
     # Never the logger: a command can repeat the user's own text.
     typer.echo("\n   To proceed:")
     for line in lines:
-        typer.echo(f"     {line}")
+        typer.echo(f"     {terminal_safe_step(line)}")
     typer.echo()
 
 

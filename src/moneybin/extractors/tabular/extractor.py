@@ -14,6 +14,7 @@ in neighbor modules (``format_detector``, ``readers``, ``column_mapper``,
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from pathlib import Path
 
 import polars as pl
@@ -30,6 +31,53 @@ from moneybin.tables import TABULAR_ACCOUNTS, TABULAR_TRANSACTIONS
 logger = logging.getLogger(__name__)
 
 
+def stated_currencies(transactions: pl.DataFrame) -> dict[str, str]:
+    """The one currency each account's rows name, keyed by ``source_account_key``.
+
+    An account whose rows name several is absent: none of them is the account's.
+    """
+    codes = transactions.select(
+        "source_account_key",
+        pl.col("currency").cast(pl.String).str.strip_chars().str.to_uppercase(),
+    ).filter(pl.col("currency").str.contains(r"^[A-Z]{3}$"))
+    one_each = codes.unique().filter(pl.len().over("source_account_key") == 1)
+    return dict(one_each.iter_rows())
+
+
+def account_default_currencies(
+    db: Database,
+    keys: Iterable[str],
+    *,
+    source_type: str,
+    source_origin: str,
+    home_currency: str | None,
+) -> dict[str, str | None]:
+    """The currency each account falls back to when nothing states one.
+
+    Importing the same file or sheet again replaces the account's row. So a
+    currency it stated before carries on as the default, else the first default
+    it was given, and a newer home currency never relabels it.
+    """
+    recorded = dict(
+        db.execute(
+            f"""
+            SELECT
+                source_account_key,
+                COALESCE(
+                    ARG_MAX(currency, extracted_at),
+                    ARG_MIN(default_currency, extracted_at)
+                )
+            FROM {TABULAR_ACCOUNTS.full_name}
+            WHERE source_type = ? AND source_origin = ?
+              AND COALESCE(currency, default_currency) IS NOT NULL
+            GROUP BY source_account_key
+            """,  # noqa: S608  # TableRef constant, values are parameterized
+            [source_type, source_origin],
+        ).fetchall()
+    )
+    return {key: recorded.get(key, home_currency) for key in keys}
+
+
 def build_account_dataframe(
     *,
     acct_id_to_name: dict[str, str],
@@ -41,6 +89,8 @@ def build_account_dataframe(
     source_type: str,
     source_origin: str,
     import_id: str,
+    currency_by_key: dict[str, str],
+    default_currency_by_key: dict[str, str | None],
 ) -> pl.DataFrame:
     """One raw.tabular_accounts row per unique account this file presents.
 
@@ -70,11 +120,12 @@ def build_account_dataframe(
         "account_number_masked": [account_number_masked[aid] for aid in unique_ids],
         "account_type": [None] * len(unique_ids),
         "institution_name": [institution_by_key.get(aid) for aid in unique_ids],
-        "currency": [None] * len(unique_ids),
+        "currency": [currency_by_key.get(aid) for aid in unique_ids],
         "source_file": [str(file_path)] * len(unique_ids),
         "source_type": [source_type] * len(unique_ids),
         "source_origin": [source_origin] * len(unique_ids),
         "import_id": [import_id] * len(unique_ids),
+        "default_currency": [default_currency_by_key.get(aid) for aid in unique_ids],
     })
 
 

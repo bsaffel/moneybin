@@ -162,7 +162,7 @@ class ImportConfirmationAccountCandidate(TypedDict, total=False):
 class ImportCreatedAccount(TypedDict, total=False):
     """One canonical account an import minted.
 
-    Same two fields, and the same classes, as an existing-account candidate: a
+    The first two fields and classes are an existing-account candidate's: a
     minted account is the account a candidate would have been, and USER_NOTE is
     what ``core.dim_accounts.account_name`` carries everywhere else — because
     ``account_name`` here IS that label, derived at mint time from the same seed
@@ -180,6 +180,7 @@ class ImportCreatedAccount(TypedDict, total=False):
 
     account_id: Annotated[str, DataClass.RECORD_ID]
     account_name: Annotated[str, DataClass.USER_NOTE]
+    currency_code: Annotated[str | None, DataClass.CURRENCY]
 
 
 class ImportBoundAccount(TypedDict):

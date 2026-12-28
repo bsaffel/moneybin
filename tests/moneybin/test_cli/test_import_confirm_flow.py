@@ -69,7 +69,11 @@ from tests.moneybin.pdf_statement_fixtures import credits_first_card_bridge_resp
 
 runner = CliRunner()
 
-_MINTED = (CreatedAccount(account_id="acct00000001", account_name="WF Checking"),)
+_MINTED = (
+    CreatedAccount(
+        account_id="acct00000001", account_name="WF Checking", currency_code="USD"
+    ),
+)
 
 
 def test_long_confirm_receipt_never_pages(mocker: Any) -> None:
@@ -2287,7 +2291,11 @@ class TestImportFilesConfirmFlow:
         assert result.exit_code == 0
         payload = json.loads(result.stdout)
         assert payload["data"]["files"][0]["accounts_created"] == [
-            {"account_id": "acct00000001", "account_name": "WF Checking"}
+            {
+                "account_id": "acct00000001",
+                "account_name": "WF Checking",
+                "currency_code": "USD",
+            }
         ]
 
     def test_a_created_account_lifts_the_batch_envelope_to_medium(
@@ -4230,7 +4238,11 @@ class TestImportConfirmCommand:
         assert as_json.exit_code == 0
         payload = json.loads(as_json.stdout)
         assert payload["data"]["accounts_created"] == [
-            {"account_id": "acct00000001", "account_name": "WF Checking"}
+            {
+                "account_id": "acct00000001",
+                "account_name": "WF Checking",
+                "currency_code": "USD",
+            }
         ]
 
     def test_confirm_with_mapping_loads(
@@ -5723,7 +5735,8 @@ class TestAnsweringOneFileRetriesTheRest:
         assert rows["b.pdf"]["status"] == "imported"
         assert statement_account(db, "b.pdf") == statement_account(db, "a.pdf")
         [created] = data["files"][0]["accounts_created"]
-        assert rows["b.pdf"]["bound_account"] == created
+        bound = rows["b.pdf"]["bound_account"]
+        assert bound.items() <= created.items() and bound["account_id"]
         assert "bound_account" not in rows["c.pdf"]
 
     @pytest.mark.parametrize("output", ["text", "json"])

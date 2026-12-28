@@ -100,6 +100,13 @@ class TestProfileLifecycle:
         result = run_cli("profile", "delete", "doomed", "--yes", env=env)
         result.assert_success()
 
+    def test_profile_create_stores_the_home_currency(self, tmp_path: Path) -> None:
+        env = {"MONEYBIN_HOME": str(tmp_path), "MONEYBIN_PROFILE": "eur"}
+        result = run_cli("profile", "create", "eur", "--home-currency", "eur", env=env)
+        result.assert_success()
+        # The receipt reads it back from the new database.
+        assert "EUR" in result.stdout
+
     def test_profile_set(self, tmp_path: Path) -> None:
         env = {"MONEYBIN_HOME": str(tmp_path), "MONEYBIN_PROFILE": "settest"}
         run_cli("profile", "create", "settest", env=env)

@@ -402,7 +402,11 @@ def test_inbox_drain_json_minted_account_is_medium_sensitivity(
                 "filename": "march.ofx",
                 "transactions": 47,
                 "accounts_created": [
-                    {"account_id": "9f8e7d6c5b4a", "account_name": "Chase Checking"}
+                    {
+                        "account_id": "9f8e7d6c5b4a",
+                        "account_name": "Chase Checking",
+                        "currency_code": "USD",
+                    }
                 ],
             }
         ],
@@ -433,7 +437,11 @@ def test_inbox_drain_names_accounts_it_minted(
                 "filename": "chase-checking/march.ofx",
                 "transactions": 47,
                 "accounts_created": [
-                    {"account_id": "9f8e7d6c5b4a", "account_name": "Chase Checking"}
+                    {
+                        "account_id": "9f8e7d6c5b4a",
+                        "account_name": "Chase Checking",
+                        "currency_code": "USD",
+                    }
                 ],
             }
         ],
@@ -768,7 +776,11 @@ def _outcome_drain() -> InboxSyncResult:
                 "row_count": 0,
                 "row_kind": "transactions",
                 "accounts_created": [
-                    {"account_id": "9f8e7d6c5b4a", "account_name": "Checking"}
+                    {
+                        "account_id": "9f8e7d6c5b4a",
+                        "account_name": "Checking",
+                        "currency_code": "USD",
+                    }
                 ],
             }
         ],
@@ -954,3 +966,42 @@ def test_inbox_drain_same_as_line_cannot_be_split_by_a_filename(
     )
     assert "To finish aforged.pdf:" in result.stdout.splitlines()
     assert "\x1b" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    "new_account",
+    ["Vacation\x1b[2JFund", "Vacation\nFund", "Vacation\x9b2JFund"],
+)
+def test_inbox_drain_withholds_a_step_holding_control_characters(
+    runner: CliRunner, patch_inbox: MagicMock, tmp_path: Path, new_account: str
+) -> None:
+    """A folder names the account, so its bytes reach the printed command."""
+    pending_file = tmp_path / "statement.ofx"
+    patch_inbox.sync.return_value = InboxSyncResult(
+        pending=[
+            {
+                "filename": "statement.ofx",
+                "channel": "ofx",
+                "tier": "high",
+                "reason": "account_confirmation",
+                "moved_to": str(pending_file),
+                "account_proposals": [],
+            }
+        ],
+        stops={
+            "statement.ofx": InboxStop(
+                pending_file,
+                import_stop("account_confirmation", channel="ofx"),
+                ImportRequest(new_account=new_account),
+            )
+        },
+    )
+
+    result = runner.invoke(app, ["import", "inbox"])
+
+    assert result.exit_code == 1, result.output
+    assert "\x1b" not in result.stdout
+    assert "\x9b" not in result.stdout
+    assert "Vacation\nFund" not in result.stdout
+    assert "import confirm" not in result.stdout
+    assert "or 'new': (not shown" in result.stdout

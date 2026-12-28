@@ -694,13 +694,14 @@ CREATE TABLE raw.tabular_accounts (
     account_number_masked VARCHAR,              -- Last 4 digits for display (e.g. "...4521"); derived from account_number or extracted directly if source only provides masked
     account_type VARCHAR,                       -- Account type if known (e.g. checking, savings, credit, brokerage, investment)
     institution_name VARCHAR,                   -- Financial institution name from format metadata, source file content, or user input
-    currency VARCHAR,                           -- Default currency for this account if known (ISO 4217 code)
+    currency VARCHAR,                           -- Currency the file states for this account, if any (ISO 4217 code)
     source_file VARCHAR NOT NULL,               -- Absolute path to the imported file that created or updated this account record
     source_type VARCHAR NOT NULL,               -- Import pathway that produced this record: csv, tsv, excel, parquet, feather, pipe
     source_origin VARCHAR NOT NULL,             -- Institution/connection/format that produced this data; matches the format name for tabular imports
     import_id VARCHAR NOT NULL,                 -- UUID linking this row to its import batch in app.import_log; enables import reverting and history
     extracted_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, -- Timestamp when the extraction pipeline processed this record
     loaded_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,    -- Timestamp when this record was written to the raw table
+    default_currency VARCHAR,                   -- Home currency at first import, used only when nothing else states the account's currency
     PRIMARY KEY (source_account_key, source_file)
 );
 ```

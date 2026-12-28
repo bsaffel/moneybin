@@ -41,8 +41,8 @@ def _minted_any(processed: list[dict[str, object]]) -> bool:
 def _created_account_blocks(item: dict[str, object]) -> list[object]:
     """One receipt block per account the drain minted for this file."""
     raw_created: Any = item.get("accounts_created")
-    created: list[dict[str, str]] = (
-        cast("list[dict[str, str]]", raw_created)
+    created: list[dict[str, str | None]] = (
+        cast("list[dict[str, str | None]]", raw_created)
         if isinstance(raw_created, list)
         else []
     )
@@ -52,9 +52,14 @@ def _created_account_blocks(item: dict[str, object]) -> list[object]:
                 ("Account", str(account.get("account_name", "-"))),
                 ("Account ID", str(account.get("account_id", "-"))),
                 (
+                    "Currency",
+                    account.get("currency_code") or "none, so not in your totals",
+                ),
+                (
                     "Recovery",
                     "Rename with moneybin accounts set <account> "
-                    "--account-name <name>; inspect identity merges with "
+                    "--account-name <name>; set its currency with "
+                    "--currency <code>; inspect identity merges with "
                     "moneybin accounts links run.",
                 ),
             ],
@@ -444,7 +449,11 @@ def inbox_default(
         if _drain_needs_attention(result):
             raise typer.Exit(1)
         return
-    from moneybin.cli.utils import get_terminal_policy, terminal_safe_line
+    from moneybin.cli.utils import (
+        get_terminal_policy,
+        terminal_safe_line,
+        terminal_safe_step,
+    )
     from moneybin.services.import_confirmation import repeated_sign_questions
 
     emit_human_result(
@@ -461,7 +470,7 @@ def inbox_default(
         if stop and index not in repeats and str(stop.path).isprintable():
             typer.echo(f"To finish {terminal_safe_line(filename)}:")
             for line in _pending_steps(stop):
-                typer.echo(f"  {line}")
+                typer.echo(f"  {terminal_safe_step(line)}")
     if _drain_needs_attention(result):
         raise typer.Exit(1)
 

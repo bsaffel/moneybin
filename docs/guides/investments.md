@@ -60,8 +60,8 @@ $ uv run moneybin import confirm brokerage-cash.csv --accept --new-account Broke
 File:         brokerage-cash.csv
 Saved:        2 rows
 Import:       7f595b80-31cd-4a33-937e-e854a5910be3
-! Created account: Brokerage (ec363a17c16f)
-   Rename with 'moneybin accounts set <account> --account-name <name>'; if it duplicates an account you already have, 'moneybin accounts links run' proposes the merge — and if that proposes nothing, the pair shares no signal, so name it yourself with 'moneybin accounts links run <account> <candidate_account>'.
+! Created account: Brokerage (ec363a17c16f), no currency, so not in your totals
+   Rename with 'moneybin accounts set <account> --account-name <name>', or set its currency with 'moneybin accounts set <account> --currency <code>'; if it duplicates an account you already have, 'moneybin accounts links run' proposes the merge — and if that proposes nothing, the pair shares no signal, so name it yourself with 'moneybin accounts links run <account> <candidate_account>'.
 ! Sign convention assumed: negative_is_expense (all amounts appear positive). If expense amounts look wrong, revert it with 'moneybin import revert 7f595b80-31cd-4a33-937e-e854a5910be3' and re-import the file with --sign negative_is_income.
 ```
 
@@ -71,7 +71,7 @@ Two earlier commands are cut above: the first `import files brokerage-cash.csv`,
 
 ### Assign the currency
 
-This file carries no currency column, so the account has no currency. `moneybin system doctor` fails `currency_integrity` naming the account rather than assuming USD. Every event recorded into the account would inherit that unknown, and its amounts would sit outside every total.
+This file carries no currency column and this profile has no home currency, so the account has no currency. `moneybin system doctor` fails `currency_integrity` naming the account rather than assuming USD. Every event recorded into the account would inherit that unknown, and its amounts would sit outside every total.
 
 The confirm already refreshed the derived tables, so assign the currency once. Replace each id in this guide's commands with the one your own run prints. An account's name works in place of its id:
 

@@ -157,7 +157,7 @@ Reference: [CLI accounts](guides/cli-reference.md#accounts).
 
 Guide: [Multi-currency](guides/multi-currency.md).
 
-- **Original currency kept** — Every transaction and balance resolves its currency from its own source or its account's setting, never an assumed USD. `moneybin system doctor` flags accounts whose currency is unknown.
+- **Original currency kept** — Every transaction and balance resolves its currency from its own source, its account's setting, or your home currency for a new file or sheet account, never an assumed USD. `moneybin system doctor` flags accounts whose currency is unknown.
 - **Home currency** — `moneybin profile set home_currency EUR` records which currency the profile treats as home.
     - `moneybin profile set display_currency_targets EUR,GBP` declares other report targets, so refresh stores the rates those reads need.
 - **Exchange rates** — `moneybin fx rate USD EUR 2026-03-13` answers one pair on one date and names where the number came from. -> [`fx` reference](guides/cli-reference.md#fx)

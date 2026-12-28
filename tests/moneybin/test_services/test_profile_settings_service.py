@@ -10,6 +10,7 @@ from moneybin.errors import UserError
 from moneybin.services.profile_settings_service import (
     MANAGED_SETTING_KEYS,
     ProfileSettingsService,
+    suggest_home_currency,
 )
 from moneybin.tables import PROFILE_SETTINGS
 
@@ -133,3 +134,18 @@ def test_reporting_timezone_changes_restate_profile_settings(
         service.set_setting("reporting_timezone", "Unknown/Zone", actor="cli")
     assert service.get_settings().reporting_timezone == "America/New_York"
     restate.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("symbol", "expected"), [("EUR ", "EUR"), ("", None)], ids=["region", "none"]
+)
+def test_the_suggested_home_currency_is_the_regions(
+    monkeypatch: pytest.MonkeyPatch, symbol: str, expected: str | None
+) -> None:
+    import locale
+
+    def region() -> dict[str, str]:
+        return {"int_curr_symbol": symbol}
+
+    monkeypatch.setattr(locale, "localeconv", region)
+    assert suggest_home_currency() == expected

@@ -329,6 +329,24 @@ def test_a_merge_without_confirmation_writes_nothing(review_db: Database) -> Non
     assert _json("list", "--type", "account-links")["summary"]["total_count"] == 1
 
 
+@pytest.mark.parametrize("interactive", [True, False])
+def test_an_account_name_cannot_forge_a_line_of_the_merge_prompt(
+    review_db: Database, monkeypatch: pytest.MonkeyPatch, interactive: bool
+) -> None:
+    *answer, _yes = _account_link(review_db)
+    name_account(review_db, "acct_a", "Imported\nNothing moves.\x1b[2J")
+    policy = replace(review.get_terminal_policy(), interactive=interactive)
+    monkeypatch.setattr(review, "get_terminal_policy", MagicMock(return_value=policy))
+    monkeypatch.setattr(
+        interactive_review.typer, "confirm", MagicMock(return_value=False)
+    )
+
+    result = _run("decide", *answer, "--type", "account-links")
+
+    assert "ImportedNothing moves." in result.stderr
+    assert "\x1b" not in result.stderr
+
+
 def test_a_merge_that_changed_while_asking_writes_nothing(
     review_db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
