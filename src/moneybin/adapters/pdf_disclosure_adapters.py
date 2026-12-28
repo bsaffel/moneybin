@@ -10,7 +10,11 @@ from datetime import datetime
 from pathlib import PurePath
 from typing import Any
 
-from moneybin.privacy.disclosure import AIHost, disclosure_request_id
+from moneybin.privacy.disclosure import (
+    AIHost,
+    disclosure_request_id,
+    printable_capped,
+)
 from moneybin.services.import_confirmation import AIAssistanceRequired
 from moneybin.temporal import format_utc
 
@@ -30,6 +34,11 @@ def display_label(host: AIHost) -> str:
 def file_names(pending: Sequence[AIAssistanceRequired]) -> list[str]:
     """Distinct base names of the pending files, in order."""
     return list(dict.fromkeys(PurePath(p.file_path).name for p in pending))
+
+
+def quoted_name(path: str) -> str:
+    """A file's name for text a person or an agent acts on: it reads only as a name."""
+    return repr(printable_capped(PurePath(path).name))
 
 
 def stored_rows_text(host: AIHost) -> str:

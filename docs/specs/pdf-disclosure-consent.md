@@ -160,6 +160,9 @@ whose payload carries:
   agent on the relay and flag paths, which never remember (Decision 8).
 - `file`: the caller-supplied path and the routing `decision_reason`, which is
   needed so the agent can explain why local parsing failed.
+- `diagnosis` and `choices`: the content-free reason and next steps of
+  [`smart-import-recovery.md`](smart-import-recovery.md) requirements 12 to 15,
+  whose row counts and row positions are the only facts about the rows.
 - `actions[]`: per surface, how to consent and how to decline.
 
 **Excluded:** `document_text`, `tables_preview`, header cells, the layout

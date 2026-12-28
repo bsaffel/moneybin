@@ -100,11 +100,14 @@ class _IssuedToken:
 class DisclosureConsentPendingError(Exception):
     """No consent on this call; carries the content-free consent request."""
 
-    def __init__(self, consent_request: dict[str, Any], actions: list[str]) -> None:
-        """Hold the §1 consent request and the agent's next steps."""
+    def __init__(
+        self, consent_request: dict[str, Any], actions: list[str], call: str
+    ) -> None:
+        """Hold the §1 consent request, the next steps and the call they name."""
         super().__init__("ai_assistance_required")
         self.consent_request = consent_request
         self.actions = actions
+        self.call = call
 
 
 @dataclass(frozen=True)
@@ -312,7 +315,7 @@ def _revoked_since(host: AIHost, since: datetime) -> bool:
     return False
 
 
-def _elicitation_message(host: AIHost, statement: str) -> str:
+def _elicitation_message(host: AIHost, statement: str, reasons: str) -> str:
     remember = remember_text(host, lead="Setting remember to true")
     if remember is not None:
         tail = f" {remember}"
@@ -321,7 +324,8 @@ def _elicitation_message(host: AIHost, statement: str) -> str:
             " MoneyBin cannot identify this AI app, so this consent covers this "
             "request only."
         )
-    return f"{statement}{tail} Set accept to true only if you agree."
+    lead = f"{reasons} " if reasons else ""
+    return f"{lead}{statement}{tail} Set accept to true only if you agree."
 
 
 def _retry_call(tool: str, pending: Sequence[AIAssistanceRequired], extra: str) -> str:
@@ -332,14 +336,16 @@ def _retry_call(tool: str, pending: Sequence[AIAssistanceRequired], extra: str) 
 
 
 def _relay_actions(
-    host: AIHost, pending: Sequence[AIAssistanceRequired], token: str, tool: str
+    host: AIHost,
+    call: str,
+    reasons: str,
 ) -> list[str]:
     label = display_label(host)
-    call = _retry_call(tool, pending, f", confirmation_token={token!r}")
     pre_grant = pre_grant_text(host)
+    why = f" Tell the person why: {reasons}" if reasons else ""
     return [
         "MoneyBin could not parse this PDF locally and needs AI help. Nothing "
-        "from the document has been sent. Show the person "
+        f"from the document has been sent.{why} Show the person "
         "data.consent_request.risk_statement verbatim and ask whether to send "
         f"the document to {label}.",
         f"Only on a clear yes, call {call} before it expires.",
@@ -349,14 +355,12 @@ def _relay_actions(
     ]
 
 
-def _refusal_actions(
-    reason: str, pending: Sequence[AIAssistanceRequired], tool: str
-) -> list[str]:
+def _refusal_actions(reason: str, call: str) -> list[str]:
     what = "declined" if reason == "declined" else "did not answer"
     return [
         f"The person {what} the consent prompt; nothing from the document was "
         "sent. Do not retry unless they ask.",
-        f"To ask again, call {_retry_call(tool, pending, '')}.",
+        f"To ask again, call {call}.",
     ]
 
 
@@ -379,7 +383,8 @@ def _use_preview() -> UserError:
     return UserError(
         "A PDF needs separate approval before importing.",
         code=error_codes.MUTATION_CONFIRMATION_REQUIRED,
-        hint="Call import_preview for that PDF, then import_confirm. Do not replay the batch.",
+        hint="If the person wants AI help, call import_preview for that PDF, then "
+        "import_confirm. Do not replay the batch.",
     )
 
 
@@ -408,9 +413,14 @@ async def obtain_disclosure_consent(
     pending: Sequence[AIAssistanceRequired],
     confirmation_token: str | None,
     tool: Literal["import_preview", "import_files"],
+    reasons: str = "",
     broker: ConfirmationBroker = confirmation_broker,
 ) -> ObtainedConsent:
     """Return a verified consent or raise ``DisclosureConsentPendingError``.
+
+    ``reasons`` says why the files need help, from their diagnoses only: it is
+    shown before anyone consents, so nothing in it may come from inside a file,
+    and any file name in it must be quoted.
 
     Order: remembered grant, elicitation, relay token, else issue a token.
     Refusals are audited here; ``settle_disclosure_consent`` audits an approval
@@ -449,7 +459,7 @@ async def obtain_disclosure_consent(
         if tool == "import_files" and supports_direct_input(ctx):
             # Consent can expire between preflight and the release attempt.
             raise _use_preview()
-        return await _elicit(ctx, host, pending, statement, binding_id, tool)
+        return await _elicit(ctx, host, pending, statement, reasons, binding_id, tool)
 
     record_unavailable(ctx, site=_SITE)
     if confirmation_token is not None:
@@ -472,6 +482,7 @@ async def obtain_disclosure_consent(
     now = _utcnow()
     token = broker.issue(binding, now=now)
     _remember_issued(token, _IssuedToken(issued_at=now))
+    call = _retry_call(tool, pending, f", confirmation_token={token!r}")
     raise DisclosureConsentPendingError(
         consent_request(
             host=host,
@@ -481,7 +492,8 @@ async def obtain_disclosure_consent(
             expires_at=now + timedelta(seconds=broker.ttl_seconds),
             refusal_reason=None,
         ),
-        _relay_actions(host, pending, token, tool),
+        _relay_actions(host, call, reasons),
+        call,
     )
 
 
@@ -490,10 +502,11 @@ async def _elicit(
     host: AIHost,
     pending: Sequence[AIAssistanceRequired],
     statement: str,
+    reasons: str,
     binding_id: str,
     tool: Literal["import_preview", "import_files"],
 ) -> ObtainedConsent:
-    message = _elicitation_message(host, statement)
+    message = _elicitation_message(host, statement, reasons)
     response_type: type[DisclosureAnswer] | type[_OneTimeAnswer] = (
         DisclosureAnswer if host.identified else _OneTimeAnswer
     )
@@ -542,6 +555,7 @@ async def _elicit(
             grant_id=None,
             binding_id=binding_id,
         )
+        call = _retry_call(tool, pending, "")
         raise DisclosureConsentPendingError(
             consent_request(
                 host=host,
@@ -551,7 +565,8 @@ async def _elicit(
                 expires_at=None,
                 refusal_reason=reason,
             ),
-            _refusal_actions(reason, pending, tool),
+            _refusal_actions(reason, call),
+            call,
         )
     data = result.data if isinstance(result, AcceptedElicitation) else None
     wants_remember = host.identified and getattr(data, "remember", False) is True

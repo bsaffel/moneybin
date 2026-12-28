@@ -402,10 +402,18 @@ named file and the refresh.
 ## MCP interface
 
 No new tool. `import_files`, `import_preview`, `import_confirm` and
-`import_inbox_sync` return `outcome`, the content-free `diagnosis`, and the
-choices in `actions[]`. `import_preview` returns the report text for a file that
-needs help, and accepts `suspected_cause` for it. Multi-file responses group
-files by question and state how many files are waiting on it.
+`import_inbox_sync` return `outcome`, and for a file that needs help the
+content-free `diagnosis` and the ordered `choices`. Both have the CLI's shape,
+except that a choice names the tool call that does it in `call`, and fills
+`command` only when no tool can. They sit beside `outcome`: on the file's
+`files[]` entry, in `data`, or in `error.details` when the call is refused. One
+line in `actions[]`, or in `error.hint`, tells the agent to show them to the
+person and not to pick. The request for consent to AI help states each file's
+reason, and the diagnosis stays on the result after consent.
+
+`import_preview` returns the report text for a file that needs help, and accepts
+`suspected_cause` for it. Multi-file responses group files by question and state
+how many files are waiting on it.
 
 `import_confirm` and single-path `import_files` return `retried_files` and
 `files_still_waiting` (requirement 9), with `bound_account` on each file bound
@@ -435,8 +443,8 @@ Each step ships on its own, in this order:
 1. **No junk.** Requirements 1 to 3. Statements stop being seeded everywhere.
    Delivered on `import files`, `preview`, `confirm` and `inbox`.
 2. **Reasons and choices.** Requirements 7 and 12 to 16. Delivered on
-   `import files`, `import diagnose`, and on `import confirm` for a rejected
-   AI layout.
+   `import files`, `import diagnose`, on `import confirm` for a rejected AI
+   layout, and on MCP `import_files`, `import_preview` and `import_confirm`.
 3. **One question per layout.** Requirements 8 to 11.
 4. **More local strategies.** Requirements 4 to 6.
 5. **Problem reports.** Requirements 17 to 21.

@@ -52,6 +52,40 @@ from moneybin.protocol.row_set import NO_ROW_SET, row_set
 # ---------------------------------------------------------------------------
 
 
+class ImportDiagnosisRow(TypedDict, total=False):
+    """Where a row that could not be placed is, and why; never what it says.
+
+    A PDF row has ``page`` and ``line``; a CSV or Excel row has ``row``.
+    """
+
+    page: Annotated[int, DataClass.AGGREGATE]
+    line: Annotated[int, DataClass.AGGREGATE]
+    row: Annotated[int, DataClass.AGGREGATE]
+    cause: Annotated[str, DataClass.TXN_TYPE]
+
+
+class ImportDiagnosisPayload(TypedDict):
+    """Why a file needs help: counts and closed-list values, no file content."""
+
+    reason: Annotated[str, DataClass.TXN_TYPE]
+    stage: Annotated[str | None, DataClass.TXN_TYPE]
+    summary: Annotated[str, DataClass.TXN_TYPE]
+    rows_read: Annotated[int | None, DataClass.AGGREGATE]
+    rows_not_placed: Annotated[int | None, DataClass.AGGREGATE]
+    balances_found: Annotated[bool | None, DataClass.TXN_TYPE]
+    rows: list[ImportDiagnosisRow]
+
+
+class ImportChoicePayload(TypedDict):
+    """One thing the person can do next. ``call`` and ``command`` name how."""
+
+    kind: Annotated[str, DataClass.TXN_TYPE]
+    text: Annotated[str, DataClass.TXN_TYPE]
+    # Either may repeat the path the caller sent.
+    call: Annotated[str | None, DataClass.RECORD_ID]
+    command: Annotated[str | None, DataClass.RECORD_ID]
+
+
 class ImportConfirmationBridgeTable(TypedDict, total=False):
     """One raw bridge table inside an import-files confirmation proposal."""
 
@@ -220,6 +254,8 @@ class ImportRetriedFile(TypedDict, total=False):
     bound_account: ImportBoundAccount
     sign_correction_suggested: Annotated[bool, DataClass.TXN_TYPE]
     sign_override_replayed: Annotated[bool, DataClass.TXN_TYPE]
+    diagnosis: ImportDiagnosisPayload
+    choices: list[ImportChoicePayload]
 
 
 class ImportConfirmationAccountProposal(TypedDict, total=False):
@@ -411,6 +447,10 @@ class ImportPerFileRow:
     row_count: Annotated[int, DataClass.AGGREGATE] = 0
     # What `row_count` counts: "transactions" or "table_rows".
     row_kind: Annotated[str, DataClass.TXN_TYPE] = "transactions"
+    # Why the file needs help and what the person can do, in the order to offer
+    # it. Empty for a file that does not, and `choices` once they chose AI help.
+    diagnosis: ImportDiagnosisPayload | None = None
+    choices: list[ImportChoicePayload] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -521,6 +561,8 @@ class ImportPreviewPayload:
     header_position_ambiguous_rows: Annotated[
         list[dict[str, str]], DataClass.DESCRIPTION
     ] = field(default_factory=list)
+    diagnosis: ImportDiagnosisPayload | None = None
+    choices: list[ImportChoicePayload] = field(default_factory=list)
 
 
 class _ResultOutcome(BaseModel):
@@ -560,6 +602,8 @@ class ImportTabularPreviewCoarsePayload(_ResultOutcome):
     header_position_ambiguous_rows: Annotated[
         list[dict[str, str]], DataClass.DESCRIPTION
     ] = Field(default_factory=list)
+    diagnosis: ImportDiagnosisPayload | None = None
+    choices: list[ImportChoicePayload] = Field(default_factory=list)
 
 
 @row_set("rows")
@@ -605,6 +649,8 @@ class ImportPdfBridgePreviewPayload(_ResultOutcome):
     score: Annotated[float, DataClass.AGGREGATE]
     reason: Annotated[str, DataClass.TXN_TYPE]
     bridge_payload: ImportBridgeStatementPayload
+    # No choices: the person already chose AI help.
+    diagnosis: ImportDiagnosisPayload | None = None
 
 
 class ImportPdfDirectPreviewPayload(_ResultOutcome):
@@ -680,6 +726,8 @@ class ImportAIAssistanceRequiredPayload(BaseModel):
     outcome: Annotated[str, DataClass.TXN_TYPE] = "needs_help"
     row_count: Annotated[int, DataClass.AGGREGATE] = 0
     row_kind: Annotated[str, DataClass.TXN_TYPE] = "transactions"
+    diagnosis: ImportDiagnosisPayload | None = None
+    choices: list[ImportChoicePayload] = Field(default_factory=list)
 
 
 ImportPreviewCoarsePayload = Annotated[
@@ -1211,6 +1259,7 @@ class ImportAlreadyImportedPayload(_ImportConfirmPdfFields):
     )
 
 
+@row_set(NO_ROW_SET)
 class ImportPdfBridgeInvalidPayload(_ResultOutcome):
     """Retryable invalid PDF bridge response."""
 
@@ -1225,6 +1274,8 @@ class ImportPdfBridgeInvalidPayload(_ResultOutcome):
     expected_row_count: Annotated[int, DataClass.AGGREGATE]
     actual_row_count: Annotated[int, DataClass.AGGREGATE]
     rows_diverged: Annotated[bool, DataClass.TXN_TYPE]
+    diagnosis: ImportDiagnosisPayload
+    choices: list[ImportChoicePayload]
 
 
 @row_set(NO_ROW_SET)

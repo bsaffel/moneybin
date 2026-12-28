@@ -17,8 +17,10 @@ import hashlib
 import json
 import logging
 import re
+import shlex
 import time
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Generator, Iterable
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -38,8 +40,10 @@ if TYPE_CHECKING:
         ConfirmationRequired,
         DisclosureConsent,
     )
+    from moneybin.services.import_diagnosis import ImportChoice, ImportDiagnosis
     from moneybin.services.import_service import (
         BridgeApplyResult,
+        ImportAttempt,
         ImportResult,
         ImportRevertPlan,
         ReviewedTabularPlan,
@@ -52,6 +56,7 @@ from moneybin.adapters.imports_adapters import (
     pdf_format_row,
     tabular_format_row,
 )
+from moneybin.adapters.pdf_disclosure_adapters import quoted_name
 from moneybin.adapters.refresh_adapters import (
     refresh_investment_hints,
     refresh_rate_gap_hints,
@@ -92,6 +97,8 @@ from moneybin.privacy.classification import classify
 from moneybin.privacy.payloads.imports import (
     ImportAIAssistanceRequiredPayload,
     ImportAlreadyImportedPayload,
+    ImportChoicePayload,
+    ImportConfirmationAIAssistance,
     ImportConfirmationPayload,
     ImportConfirmCoarsePayload,
     ImportConfirmRequiredPayload,
@@ -360,6 +367,153 @@ def _next_steps(
     ]
 
 
+def _choice_fields(choice: ImportChoice) -> ImportChoicePayload:
+    """One choice, with the call that does it, or the command if no tool can."""
+    call = command = None
+    match choice.step.argv:
+        case ():
+            pass
+        case ("import", "files", path):
+            call = f"import_files(paths=[{path!r}])"
+        case ("import", "preview", path):
+            call = f"import_preview(file_path={path!r})"
+        case argv:
+            command = shlex.join(("moneybin", *argv))
+    return {
+        "kind": choice.kind,
+        "text": choice.step.text,
+        "call": call,
+        "command": command,
+    }
+
+
+def _explanation(
+    diagnosis: ImportDiagnosis | None, choices: Iterable[ImportChoice]
+) -> dict[str, Any]:
+    """The result fields that explain a file; nothing for one that needs no help."""
+    if diagnosis is None:
+        return {}
+    return {
+        "diagnosis": diagnosis.to_dict(),
+        "choices": [_choice_fields(choice) for choice in choices],
+    }
+
+
+def _unsaved(
+    path: str,
+    diagnosis: ImportDiagnosis | None,
+    *,
+    ai_layout_rejected: bool = False,
+) -> tuple[ImportDiagnosis | None, tuple[ImportChoice, ...]]:
+    """The diagnosis and choices of a call that saved nothing from the file."""
+    from moneybin.services.import_service import needs_help_choices
+
+    if diagnosis is not None:
+        diagnosis = replace(diagnosis, nothing_saved=True)
+    return diagnosis, needs_help_choices(
+        path, diagnosis, ai_layout_rejected=ai_layout_rejected
+    )
+
+
+def _ai_help_calls(
+    choices: Iterable[ImportChoicePayload], call: str
+) -> list[ImportChoicePayload]:
+    """The choices, with ``call`` as the one that gets AI help from here."""
+    return [
+        {**choice, "call": call} if choice["kind"] == "ai_help" else choice
+        for choice in choices
+    ]
+
+
+def _choose_action(where: str) -> str:
+    """Send the agent to the person with the reason and the choices."""
+    return (
+        f"Show the person {where}.diagnosis.summary and every entry of "
+        f"{where}.choices, in order, and wait for them to pick one. Never pick "
+        "for them."
+    )
+
+
+def _explain_error(
+    error: UserError,
+    diagnosis: ImportDiagnosis | None,
+    choices: Sequence[ImportChoice],
+) -> None:
+    """Add why the file needs help, and the choices, to the error a call returns."""
+    if diagnosis is None:
+        return
+    error.details = {**(error.details or {}), **_explanation(diagnosis, choices)}
+    if len(choices) > 1:  # leaving the file alone is not worth asking about
+        ask = _choose_action("error.details")
+        error.hint = f"{error.hint} {ask}" if error.hint else ask
+
+
+@contextmanager
+def _explaining_refusals(naming: AbstractContextManager[None]) -> Generator[None]:
+    """Explain a ``needs_help`` error raised before MoneyBin may touch the file.
+
+    Nothing here looks at the file: a path the gate refused can be anything, and
+    opening a FIFO would hang the server.
+    """
+    from moneybin.services.import_diagnosis import choices_for, diagnose
+
+    try:
+        with naming:
+            yield
+    except UserError as refused:
+        details = refused.details or {}
+        if details.get("outcome") == "needs_help" and "diagnosis" not in details:
+            diagnosis = diagnose("import_refused")
+            # No choice for this reason depends on the path or the file type.
+            _explain_error(refused, diagnosis, choices_for(diagnosis, "", "other"))
+        raise
+
+
+@contextmanager
+def _explaining_errors(
+    path: str,
+    naming: AbstractContextManager[None],
+    attempt: ImportAttempt | None = None,
+) -> Generator[None]:
+    """Explain a ``needs_help`` error as import_files explains the same file.
+
+    For a call that saves nothing when it fails: a preview, or a confirm, whose
+    writes are rolled back. ``naming`` is the service's context that names the
+    error's outcome. An error nothing classifies, but whose raise site diagnosed
+    the file, becomes a user error too; any other unclassified error is a bug and
+    passes through.
+    """
+    from moneybin.services.import_diagnosis import attached_diagnosis
+    from moneybin.services.import_service import failed_file_result, outcome_fields
+
+    raised: Exception | None = None
+    try:
+        with naming:
+            try:
+                yield
+            except Exception as exc:
+                raised = exc
+                raise
+    except Exception as named:
+        if raised is None:
+            raise
+        logged = attempt.logged() if attempt else None
+        why = failed_file_result(path, raised, logged).diagnosis
+        if isinstance(named, UserError):
+            if (named.details or {}).get("outcome") == "needs_help":
+                _explain_error(named, *_unsaved(path, why))
+            raise
+        if (diagnosis := attached_diagnosis(raised)) is None:
+            raise
+        error = UserError(
+            diagnosis.summary,
+            code=error_codes.IMPORT_PARSE_ERROR,
+            details=outcome_fields("needs_help"),
+        )
+        _explain_error(error, *_unsaved(path, why))
+        raise error from raised
+
+
 def _files_waiting_on(
     proposal: Mapping[str, object],
     path: Path,
@@ -411,7 +565,14 @@ def _retried_fields(finished: FinishedImport | None) -> dict[str, Any]:
         return {}
     return {
         "retried_files": [
-            cast(ImportRetriedFile, retried.wire_fields()) for retried in finished.files
+            cast(
+                ImportRetriedFile,
+                {
+                    **retried.wire_fields(),
+                    **_explanation(retried.diagnosis, retried.choices),
+                },
+            )
+            for retried in finished.files
         ],
         "files_still_waiting": finished.still_waiting,
     }
@@ -531,6 +692,7 @@ def _import_batch(
     """
     from moneybin.protocol.import_envelope import mark_total_failure
     from moneybin.services.import_confirmation import ImportConfirmationRequiredError
+    from moneybin.services.import_diagnosis import diagnose
     from moneybin.services.import_service import (
         BatchImportResult,
         ImportAttempt,
@@ -585,11 +747,19 @@ def _import_batch(
                 pdf_bytes = _read_pdf_preview_bytes(validated[0])
             except UserError as exc:  # refused before any file row exists
                 named = outcome_error(exc, outcome="needs_help") or exc
+                why = failed_file_result(str(validated[0]), exc, None).diagnosis
+                _explain_error(named, *_unsaved(str(validated[0]), why))
                 raise named from exc
             try:
                 _import_preview_pdf(validated[0], source_bytes=pdf_bytes)
-            except _PdfAIAssistancePendingError:
-                require_batch_consent()
+            except _PdfAIAssistancePendingError as pending:
+                try:
+                    require_batch_consent()
+                except UserError as exc:
+                    named = outcome_error(exc, outcome="needs_help") or exc
+                    why = pending.proposal.diagnosis or diagnose("unrecognized")
+                    _explain_error(named, *_unsaved(str(validated[0]), why))
+                    raise named from exc
             except Exception as e:  # the import below reports it per file
                 logger.info(f"PDF preflight raised {type(e).__name__}")
 
@@ -761,6 +931,7 @@ def _import_batch(
             outcome=r.outcome,
             row_count=r.row_count,
             row_kind=r.row_kind,
+            **_explanation(r.diagnosis, r.choices),
         )
         for r in batch.per_file
     ]
@@ -987,6 +1158,7 @@ def _import_preview_tabular(
 ) -> tuple[ResponseEnvelope[ImportPreviewPayload], ReviewedTabularPlan]:
     """Preview the import and return the plan that confirming it replays."""
     from moneybin.services.import_confirmation import disputed_row_fields
+    from moneybin.services.import_diagnosis import attach_diagnosis, attached_diagnosis
     from moneybin.services.import_service import (
         outcome_fields,
         preview_tabular_import,
@@ -1004,7 +1176,10 @@ def _import_preview_tabular(
             actor_kind="agent",  # as import_files runs it
         )
     except ValueError as e:
-        raise UserError(str(e), code=error_codes.IMPORT_PREVIEW_ERROR) from e
+        error = UserError(str(e), code=error_codes.IMPORT_PREVIEW_ERROR)
+        if (known := attached_diagnosis(e)) is not None:
+            attach_diagnosis(error, known)
+        raise error from e
     stop = previewed.confirmation
     if stop is not None and stop.reason == "validation_failure":
         raise UserError(
@@ -1025,6 +1200,8 @@ def _import_preview_tabular(
         ]
         if stop is not None and stop.reason == "header_position_ambiguous":
             actions += _next_steps(stop, str(path), request, preview_id=_PENDING_ID)
+    if previewed.diagnosis is not None:
+        actions.append(_choose_action("data"))
     response = build_envelope(
         data=ImportPreviewPayload(
             file=path.name,
@@ -1060,6 +1237,7 @@ def _import_preview_tabular(
                 result.header_position_ambiguous_header_cells,
                 plan.field_mapping,
             ),
+            **_explanation(*_unsaved(str(path), previewed.diagnosis)),
         ),
         # Consistent with the PDF branches; the @mcp_tool decorator also stamps
         # medium from ImportPreviewPayload (sample_values is row-level content).
@@ -1185,15 +1363,19 @@ _CHANGED_AFTER_CONSENT = (
 
 
 def _stage_pdf_bridge_preview(
-    path: Path, *, consent: DisclosureConsent
+    path: Path, *, consent: DisclosureConsent, file_sha256: str
 ) -> ImportPdfBridgePreviewPayload | _NotStaged:
     """Release one consented PDF and stage it for import_confirm.
 
     Reads the bytes once; the service releases them only if the consent covers
-    their digest. Returns ``_NotStaged`` when nothing was released.
+    their digest. ``file_sha256`` is the file the import read: a remembered
+    consent covers any bytes, but the result explains only that file. Returns
+    ``_NotStaged`` when nothing was released.
     """
     try:
         source_bytes = _read_pdf_preview_bytes(path)
+        if _bytes_identity(source_bytes)[0] != file_sha256:
+            return _NotStaged(_CHANGED_AFTER_CONSENT)
         response = _import_preview_pdf(
             path, source_bytes=source_bytes, disclosure_consent=consent
         )
@@ -1257,19 +1439,21 @@ async def import_preview(
     result first; ``confirmation_token`` carries the person's relayed one-time
     consent back (pdf-disclosure-consent.md).
     """
+    from moneybin.services.import_diagnosis import attach_diagnosis, diagnose
     from moneybin.services.import_service import (
         preview_outcome_errors,
         require_previewable,
         would_import,
     )
 
-    with preview_outcome_errors():
+    with _explaining_refusals(preview_outcome_errors()):
         path = _validate_file_path(file_path)
+    with _explaining_errors(str(path), preview_outcome_errors()):
         await asyncio.to_thread(require_previewable, path)
     response: ResponseEnvelope[ImportPreviewPayload] | ResponseEnvelope[dict[str, Any]]
     reviewed_plan: dict[str, Any] | None = None
     disclosure_notice: str | None = None
-    with preview_outcome_errors():
+    with _explaining_errors(str(path), preview_outcome_errors()):
         if path.suffix.lower() == ".pdf":
             if mapping is not None or omit_fields:
                 raise UserError(
@@ -1283,22 +1467,36 @@ async def import_preview(
                     _import_preview_pdf, path, source_bytes=source_bytes
                 )
             except _PdfAIAssistancePendingError as pending:
+                diagnosis = pending.proposal.diagnosis or diagnose("unrecognized")
                 try:
                     obtained = await obtain_disclosure_consent(
                         pending=[replace(pending.proposal, file_path=file_path)],
                         confirmation_token=confirmation_token,
                         tool="import_preview",
+                        reasons=diagnosis.summary,
                     )
+                except UserError as refused:  # the file still needs help
+                    attach_diagnosis(refused, diagnosis)
+                    raise
                 except DisclosureConsentPendingError as needed:
+                    explained = _explanation(*_unsaved(str(path), diagnosis))
+                    explained["choices"] = _ai_help_calls(
+                        explained["choices"], needed.call
+                    )
                     return cast(
                         ResponseEnvelope[ImportPreviewCoarsePayload],
                         build_envelope(
                             data=ImportAIAssistanceRequiredPayload(
                                 consent_request=cast(
                                     ImportConsentRequest, needed.consent_request
-                                )
+                                ),
+                                **explained,
                             ),
-                            actions=[*needed.actions, would_import("needs_help")],
+                            actions=[
+                                *needed.actions,
+                                _choose_action("data"),
+                                would_import("needs_help"),
+                            ],
                         ),
                     )
                 # Same snapshot bytes as the consented call: content matches the binding.
@@ -1313,11 +1511,12 @@ async def import_preview(
                     await settle_after_error(obtained)
                     raise
                 # The yes is always audited; remembering waits for a real release.
+                released = "bridge_payload" in response.data
                 await asyncio.to_thread(
-                    settle_disclosure_consent,
-                    obtained,
-                    released="bridge_payload" in response.data,
+                    settle_disclosure_consent, obtained, released=released
                 )
+                if released:
+                    response.data["diagnosis"] = diagnosis.to_dict()
                 disclosure_notice = obtained.notice
         else:
             if confirmation_token is not None:
@@ -2111,11 +2310,13 @@ def _run_import_confirm_attempt(
         ImportConfirmationRequiredError,
         confirmation_payload_dict,
     )
+    from moneybin.services.import_diagnosis import diagnose
     from moneybin.services.import_service import (
         SUCCESS_OUTCOMES,
         ImportAttempt,
         ImportService,
         confirm_outcome_errors,
+        count_needs_help,
         outcome_fields,
     )
 
@@ -2123,8 +2324,13 @@ def _run_import_confirm_attempt(
     bridge_result: Any | None = None
     result: Any | None = None
     with (
+        _explaining_refusals(confirm_outcome_errors()),  # the database may be locked
         get_database(read_only=False) as db,
-        confirm_outcome_errors(ImportAttempt(db, path)),
+        _explaining_errors(
+            str(path),
+            confirm_outcome_errors(attempt := ImportAttempt(db, path)),
+            attempt,
+        ),
     ):
         repo = ImportPreviewsRepo(db)
         service = ImportService(db)
@@ -2287,6 +2493,16 @@ def _run_import_confirm_attempt(
             # The rollback also gives back the preview, so the caller can retry it.
             observations.flush("rollback")
             rejected = invalid.result
+            diagnosis = rejected.diagnosis or diagnose("unrecognized")
+            count_needs_help(str(path), diagnosis)
+            # Consent already covers this file, so AI help is another try here.
+            retry = (
+                f"import_confirm(preview_id={preview_id!r}, bridge_response={{...}})"
+            )
+            explained = _explanation(
+                *_unsaved(str(path), diagnosis, ai_layout_rejected=True)
+            )
+            explained["choices"] = _ai_help_calls(explained["choices"], retry)
             return cast(
                 ResponseEnvelope[ImportConfirmCoarsePayload],
                 build_envelope(
@@ -2299,10 +2515,12 @@ def _run_import_confirm_attempt(
                         expected_row_count=rejected.expected_row_count,
                         actual_row_count=rejected.actual_row_count,
                         rows_diverged=rejected.rows_diverged,
+                        **explained,
                     ),
                     actions=[
-                        "Revise the bridge recipe or extracted rows and retry "
-                        "this same preview before it expires.",
+                        _choose_action("data"),
+                        "Only if they pick ai_help, revise the bridge recipe or "
+                        f"extracted rows and call {retry} before it expires.",
                     ],
                 ),
             )
@@ -2419,6 +2637,8 @@ async def import_confirm(
         confirmation_payload_dict,
     )
     from moneybin.services.import_service import (
+        confirm_outcome_errors,
+        imported_file_result,
         outcome_fields,
         require_rows_imported,
         stop_outcome,
@@ -2449,10 +2669,11 @@ async def import_confirm(
     started = time.monotonic()
     retry_until = started + _RETRY_BUDGET_SECONDS
     finished: FinishedImport | None = None
-    preview, path, source_bytes = await asyncio.to_thread(
-        _load_import_confirm_preview,
-        preview_id,
-    )
+    with _explaining_refusals(confirm_outcome_errors()):
+        preview, path, source_bytes = await asyncio.to_thread(
+            _load_import_confirm_preview,
+            preview_id,
+        )
     snapshot_data = cast(
         dict[str, Any],
         preview["snapshot_json"]["data"],
@@ -2665,7 +2886,12 @@ async def import_confirm(
     else:
         if result is None:
             raise RuntimeError("tabular import produced no result")
-        require_rows_imported(result)
+        try:
+            require_rows_imported(result)
+        except UserError as empty:
+            landed = imported_file_result(str(path), result)
+            _explain_error(empty, landed.diagnosis, landed.choices)
+            raise
         rows_loaded = result.transactions
         merged_mapping = dict(result.field_mapping or {})
         saved = outcome_fields(result.outcome or "needs_help", result.row_count)
@@ -2792,6 +3018,13 @@ async def import_confirm(
     )
 
 
+def _ai_help_request(row: ImportPerFileRow) -> ImportConfirmationAIAssistance | None:
+    """The AI help this file is waiting for consent to use, if any."""
+    if row.status != "confirmation_required":
+        return None
+    return (row.confirmation_payload or {}).get("ai_assistance") or None
+
+
 def _ai_assistance_pending(
     rows: Sequence[ImportPerFileRow], caller_paths: dict[str, str]
 ) -> list[AIAssistanceRequired]:
@@ -2800,9 +3033,7 @@ def _ai_assistance_pending(
 
     pending: list[AIAssistanceRequired] = []
     for row in rows:
-        payload = row.confirmation_payload or {}
-        ai = payload.get("ai_assistance")
-        if row.status != "confirmation_required" or not ai:
+        if (ai := _ai_help_request(row)) is None:
             continue
         pending.append(
             AIAssistanceRequired(
@@ -2836,26 +3067,45 @@ async def _with_disclosure_consent(
             pending=pending,
             confirmation_token=confirmation_token,
             tool="import_files",
+            reasons=" ".join(
+                f"{quoted_name(caller_paths.get(row.path, row.path))}: "
+                f"{row.diagnosis['summary']}"
+                for row in response.data.files
+                if row.diagnosis is not None and _ai_help_request(row)
+            ),
         )
     except DisclosureConsentPendingError as needed:
+        files = list(response.data.files)
+        # With several files waiting, the one call sends them all, so a file's
+        # own choice keeps the call that sends only that file.
+        if len({p.file_path for p in pending}) == 1:
+            files = [
+                replace(row, choices=_ai_help_calls(row.choices, needed.call))
+                if _ai_help_request(row)
+                else row
+                for row in files
+            ]
         data = replace(
             response.data,
+            files=files,
             consent_request=cast(ImportConsentRequest, needed.consent_request),
         )
         return replace(response, data=data), needed.actions
-    actions = [obtained.notice] if obtained.notice else []
+    actions: list[str] = []
     staged: dict[str, ImportPdfBridgePreviewPayload | _NotStaged] = {}
     files: list[ImportPerFileRow] = []
     try:
         for row in response.data.files:
-            if row.status != "confirmation_required" or not (
-                row.confirmation_payload or {}
-            ).get("ai_assistance"):
+            ai = _ai_help_request(row)
+            if ai is None:
                 files.append(row)
                 continue
             if row.path not in staged:
                 staged[row.path] = await asyncio.to_thread(
-                    _stage_pdf_bridge_preview, Path(row.path), consent=obtained.consent
+                    _stage_pdf_bridge_preview,
+                    Path(row.path),
+                    consent=obtained.consent,
+                    file_sha256=ai["file_sha256"],
                 )
                 outcome = staged[row.path]
                 if isinstance(outcome, _NotStaged):
@@ -2883,18 +3133,18 @@ async def _with_disclosure_consent(
                             "ai_assistance": None,
                         },
                     ),
+                    choices=[],  # the person chose AI help
                 )
             )
     except Exception:
         # The caller receives none of the staged content: settle as unreleased.
         await settle_after_error(obtained)
         raise
+    released = any(not isinstance(p, _NotStaged) for p in staged.values())
+    if released and obtained.notice:
+        actions.insert(0, obtained.notice)
     # The yes is always audited; remembering waits for content the caller gets.
-    await asyncio.to_thread(
-        settle_disclosure_consent,
-        obtained,
-        released=any(not isinstance(p, _NotStaged) for p in staged.values()),
-    )
+    await asyncio.to_thread(settle_disclosure_consent, obtained, released=released)
     return replace(response, data=replace(response.data, files=files)), actions
 
 
@@ -2931,6 +3181,10 @@ async def import_files(
         confirmation_token=confirmation_token,
     )
     actions = [*disclosure_actions, *response.actions]
+    # Leaving the file alone is not worth asking about.
+    if unread := sum(1 for row in response.data.files if len(row.choices) > 1):
+        ask = _choose_action("data.files[]")
+        actions.insert(0, f"{unread} file(s) need help. {ask}")
     pending_accounts: dict[str, dict[str, str]] = {}
     for row in response.data.files:
         if row.status == "confirmation_required":

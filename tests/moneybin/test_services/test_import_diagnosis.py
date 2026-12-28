@@ -158,6 +158,15 @@ def test_a_file_with_accounts_only_does_not_claim_saved_balances() -> None:
     assert "balances" in diagnose("balances_only", balances_found=True).saved
 
 
+@pytest.mark.parametrize("reason", get_args(ReasonCode))
+def test_an_attempt_that_saved_nothing_never_claims_it_did(reason: str) -> None:
+    diagnosis = dataclasses.replace(diagnose(reason), nothing_saved=True)
+
+    assert diagnosis.saved == "Nothing was imported."
+    leave = choices_for(diagnosis, "a file", "csv")[-1]
+    assert leave.step.text == "Leave it; nothing from this file is written"
+
+
 # ── The command line ─────────────────────────────────────────────────────────
 
 _TILLER = (
