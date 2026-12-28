@@ -298,8 +298,7 @@ def write_credits_first_card_statement_pdf(
 
     ``card_disclosures=False`` omits the minimum-payment and credit-limit lines,
     so the import asks no sign question.
-    ``month`` must have 31 days. Variants with the same ``card_disclosures``
-    share one layout fingerprint.
+    ``month`` must have 31 days. Every variant shares one layout fingerprint.
     ``account_number=None`` prints no account line. ``extra_line`` is printed
     above the table.
     ``unplaced_row`` adds a transaction with one column too many below the table;
