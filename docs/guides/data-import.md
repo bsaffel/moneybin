@@ -723,6 +723,8 @@ Each JSON entry carries `outcome`, `row_count` and `row_kind`.
 
 The drain is one batch with one closing refresh. A folder of twelve monthly OFX downloads costs the refresh pipeline once rather than twelve times.
 
+Several PDF statements of a new account create it once; the later ones wait in `pending/` for you to confirm they belong to it.
+
 A per-profile lockfile at `~/Documents/MoneyBin/<profile>/.inbox.lock` (advisory `flock`) prevents concurrent drains. A crashed drain releases the lock on process exit, so the next invocation proceeds normally.
 
 There is no built-in `--watch` mode today. Cron or `launchd`/`systemd` against `moneybin import inbox` is the supported pattern.

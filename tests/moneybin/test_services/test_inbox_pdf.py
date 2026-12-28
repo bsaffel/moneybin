@@ -32,7 +32,7 @@ from moneybin.services.import_confirmation import (
 )
 from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import ImportResult, ImportService
-from moneybin.services.inbox_service import InboxService
+from moneybin.services.inbox_service import InboxService, InboxSyncResult
 from moneybin.tables import (
     ACCOUNT_LINKS,
     AUDIT_LOG,
@@ -288,6 +288,68 @@ def test_an_institution_moneybin_cannot_name_still_asks_about_each_statement(
         f"SELECT COUNT(DISTINCT account_id) FROM {ACCOUNT_LINKS.full_name}"  # noqa: S608  # TableRef constant
     ).fetchone() == (2,)
     refresh_runs.assert_called_once()
+
+
+# ── Statements of one unseen account in one sync ─────────────────────────────
+
+
+def _sync_statements(
+    db: Database, tmp_path: Path, statements: dict[str, tuple[str, str]]
+) -> tuple[InboxService, InboxSyncResult]:
+    """Sync one card statement per ``name: (last four, month)``, no sign question."""
+    svc = InboxService(db=db, settings=make_inbox_settings(tmp_path))
+    svc.ensure_layout()
+    for name, (account_number, month) in statements.items():
+        write_credits_first_card_statement_pdf(
+            svc.inbox_dir,
+            name=name,
+            account_number=account_number,
+            month=month,
+            card_disclosures=False,
+        )
+    return svc, svc.sync(year_month="2026-05", refresh=False)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("recognized", [True, False])
+def test_one_sync_creates_one_account_and_asks_about_the_rest(
+    db: Database,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    recognized: bool,
+) -> None:
+    """The later statements see the account the first one created."""
+    if recognized:
+        name_card_institution(monkeypatch)
+
+    _, result = _sync_statements(
+        db,
+        tmp_path,
+        {"jan": ("1234", "01"), "mar": ("1234", "03"), "may": ("1234", "05")},
+    )
+
+    accounts = _account_ids(db)
+    assert len(accounts) == 1
+    assert len(result.processed) == 1
+    assert [e["reason"] for e in result.pending] == ["account_confirmation"] * 2
+    for entry in result.pending:
+        proposals = cast("list[dict[str, Any]]", entry["account_proposals"])
+        assert len(proposals) == 1
+        assert {c["account_id"] for c in proposals[0]["candidates"]} == accounts
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("named_institution")
+def test_one_sync_keeps_different_last_fours_apart(
+    db: Database, tmp_path: Path
+) -> None:
+    _, result = _sync_statements(
+        db, tmp_path, {"a": ("1234", "01"), "b": ("5678", "03")}
+    )
+
+    assert len(_account_ids(db)) == 2
+    assert len(result.processed) == 2
+    assert result.pending == []
 
 
 # ── One approval also covers the same card's other statements ────────────────
