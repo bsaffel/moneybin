@@ -30,6 +30,18 @@ class SetupError(BaseModel, extra="forbid"):
     next_action: Recovery
 
 
+class CheckInProgress(BaseModel, extra="forbid"):
+    """An injected check already owns this revision."""
+
+    code: Literal["check_in_progress"] = "check_in_progress"
+    next_action: Literal["refresh"] = "refresh"
+
+
+def check_in_progress() -> JSONResponse:
+    """Refresh the revision before trying another key."""
+    return JSONResponse(CheckInProgress().model_dump(), status_code=409)
+
+
 ERRORS: dict[ErrorCode, tuple[int, Recovery]] = {
     "invalid_request": (400, "correct_request"),
     "authentication_required": (401, "restart_setup"),
