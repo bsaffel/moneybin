@@ -54,15 +54,22 @@ def account_default_currencies(
 ) -> dict[str, str | None]:
     """The currency each account falls back to when nothing states one.
 
-    An account keeps the default it was first given: importing the same file or
-    sheet again replaces its row, and must not move it to a newer home currency.
+    Importing the same file or sheet again replaces the account's row. So a
+    currency it stated before carries on as the default, else the first default
+    it was given, and a newer home currency never relabels it.
     """
     recorded = dict(
         db.execute(
             f"""
-            SELECT source_account_key, ARG_MIN(default_currency, extracted_at)
+            SELECT
+                source_account_key,
+                COALESCE(
+                    ARG_MAX(currency, extracted_at),
+                    ARG_MIN(default_currency, extracted_at)
+                )
             FROM {TABULAR_ACCOUNTS.full_name}
-            WHERE source_type = ? AND source_origin = ? AND default_currency IS NOT NULL
+            WHERE source_type = ? AND source_origin = ?
+              AND COALESCE(currency, default_currency) IS NOT NULL
             GROUP BY source_account_key
             """,  # noqa: S608  # TableRef constant, values are parameterized
             [source_type, source_origin],

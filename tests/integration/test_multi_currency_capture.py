@@ -305,6 +305,14 @@ def test_a_currency_the_file_states_beats_the_home_currency(
     assert created.currency_code == expected
     assert _account_currencies(db) == {created.account_id: expected}
 
+    # The same file later leaves the currency out.
+    ImportService(db).import_file(
+        _write(tmp_path / "bank.csv", "2026-02-05,Tea,-3.00,\n", currency_column=True),
+        ImportRequest(confirm=True, account=created.account_id),
+        refresh=True,
+    )
+    assert _account_currencies(db) == {created.account_id: expected}
+
 
 @pytest.mark.slow
 def test_without_a_home_currency_a_plain_csv_stays_unknown(
