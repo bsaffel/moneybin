@@ -467,8 +467,9 @@ def created_account(
 
     ``currencies`` are in the order ``prep.int_accounts__merged`` prefers them.
 
-    One definition of "created" for all three channels, so a new channel cannot
-    report a different set than the one it bound.
+    One definition of "created" for every channel, so a new channel cannot
+    report a different set than the one it bound. An account whose possible
+    duplicate waits for review counts: a sheet pull creates one unasked.
     """
     if resolved.account_name is None:
         return None
@@ -7270,6 +7271,7 @@ class ImportService:
                 "account_type": [account_type],
                 "institution_name": [str(institution) if institution else None],
                 "currency": [stated_currency],
+                # Importing the statement again keeps its first row ("ignore" below).
                 "default_currency": [home_currency],
                 "source_file": [str(canonical)],
                 "source_type": ["pdf"],

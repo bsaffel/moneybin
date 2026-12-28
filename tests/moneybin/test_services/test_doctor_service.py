@@ -4202,6 +4202,39 @@ def _setup_overlap_pair_with_unknown_currency(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    ("status", "next_step", "absent"),
+    [
+        ("pending", "settle each pair in `moneybin review`", "finish the merges"),
+        ("accepted", "`moneybin refresh --step transform` to finish", "review`"),
+    ],
+)
+def test_currency_integrity_never_proposes_a_pair_that_has_a_decision(
+    doctor_db: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    status: str,
+    next_step: str,
+    absent: str,
+) -> None:
+    """``accounts links run A B`` refuses a pair already pending or accepted."""
+    _setup_overlap_pair_with_unknown_currency(doctor_db)
+    _insert_account_link_decision(
+        doctor_db,
+        decision_id="dec1",
+        provisional_account_id="DUP_B",
+        candidate_account_id="DUP_A",
+        status=status,
+    )
+
+    detail = _currency_result(doctor_db, monkeypatch).detail or ""
+
+    assert "may be one account" in detail, detail
+    assert next_step in detail, detail
+    assert "links run" not in detail, detail
+    assert absent not in detail, detail
+
+
+@pytest.mark.unit
 def test_currency_integrity_standalone_decision_lifts_the_overlap_gate(
     doctor_db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:

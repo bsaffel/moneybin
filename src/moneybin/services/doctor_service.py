@@ -2279,12 +2279,16 @@ class DoctorService:
             )
         return _passed(name)
 
-    def _query_unsettled_unknown_currency_pairs(self) -> list[tuple[str, str]]:
+    def _query_unsettled_unknown_currency_pairs(
+        self,
+    ) -> list[tuple[str, str, str | None]]:
         """Possible duplicates that involve an account with no currency.
 
         The account with no currency comes first, because ``accounts links run``
         absorbs its first argument when both can be absorbed. Pairs the user
-        already declared distinct are left out.
+        already declared distinct are left out. The third value is the pair's
+        ``pending`` or ``accepted`` decision, which ``links run`` would refuse to
+        propose again.
         """
         pairs = [(a, b) for a, b, _ in self._query_duplicate_account_pairs()]
         ids = sorted({account_id for pair in pairs for account_id in pair})
@@ -2303,8 +2307,18 @@ class DoctorService:
             ).fetchall()
         }
         distinct = self._query_distinctness_decided_pairs(ids)
+        decided = {
+            frozenset((str(a), str(b))): str(status)
+            for a, b, status in self._db.execute(
+                f"""
+                SELECT provisional_account_id, candidate_account_id, status
+                FROM {ACCOUNT_LINK_DECISIONS.full_name}
+                WHERE status IN ('pending', 'accepted')
+                """  # TableRef constant
+            ).fetchall()
+        }
         return [
-            (a, b) if a in unknown else (b, a)
+            (*((a, b) if a in unknown else (b, a)), decided.get(frozenset((a, b))))
             for a, b in pairs
             if (a in unknown or b in unknown) and (a, b) not in distinct
         ]
@@ -2485,18 +2499,29 @@ class DoctorService:
                 )
             else:
                 if pairs:
-                    commands = "; ".join(
-                        "`moneybin accounts links run "
-                        f"{_command_account_id(a, '<account>')} "
-                        f"{_command_account_id(b, '<other-account>')}`"
-                        for a, b in pairs[:5]
-                    )
-                    more = f" ({len(pairs) - 5} more after these)" if pairs[5:] else ""
+                    unproposed = [(a, b) for a, b, status in pairs if status is None]
+                    steps: list[str] = []
+                    if any(status == "accepted" for *_, status in pairs):
+                        steps.append(
+                            "run `moneybin refresh --step transform` to finish the "
+                            "merges you accepted"
+                        )
+                    if unproposed:
+                        commands = "; ".join(
+                            "`moneybin accounts links run "
+                            f"{_command_account_id(a, '<account>')} "
+                            f"{_command_account_id(b, '<other-account>')}`"
+                            for a, b in unproposed[:5]
+                        )
+                        rest = len(unproposed) - 5
+                        more = f" ({rest} more after these)" if rest > 0 else ""
+                        steps.append(f"run {commands}{more}")
+                    if any(status != "accepted" for *_, status in pairs):
+                        steps.append("settle each pair in `moneybin review`")
                     advice = (
                         f"{len(pairs)} pair(s) of accounts may be one account "
-                        f"imported twice. Run {commands}{more}, settle each pair "
-                        "in `moneybin review`, then set the currency with "
-                        f"{assign}"
+                        f"imported twice. First {', '.join(steps)}. Then set the "
+                        f"currency of any account still without one with {assign}"
                     )
                 else:
                     advice = f"Set one with {assign}"
