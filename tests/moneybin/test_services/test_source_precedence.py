@@ -8,7 +8,6 @@ A higher-priority source can never be overwritten by a lower-priority source.
 from __future__ import annotations
 
 import pytest
-from prometheus_client import REGISTRY
 
 from moneybin.database import Database
 from moneybin.services.auto_rule_service import AutoRuleService
@@ -332,7 +331,7 @@ def test_auto_rule_backfill_routes_through_write_categorization(
 
     # Precedence assertion: user overrides, then a direct call to
     # _categorize_existing_with_rule (the post-fix routed path) cannot
-    # overwrite the user row. The metric increments for (user, auto_rule).
+    # overwrite the user row.
     cat_svc.applier.write_categorization(
         transaction_id=fresh_txn,
         category="Different Category",
@@ -341,10 +340,6 @@ def test_auto_rule_backfill_routes_through_write_categorization(
     )
     assert _current_source(real_db, fresh_txn) == "user"
 
-    metric_labels = {"src_existing": "user", "src_attempted": "auto_rule"}
-    before = REGISTRY.get_sample_value(
-        "moneybin_categorize_write_skipped_precedence_total", metric_labels
-    )
     # Direct call to the now-routed write to simulate Task 6's eventual
     # auto-apply-on-commit flow, where the SQL filter no longer pre-screens
     # already-categorized rows. This proves the guard is the load-bearing
@@ -360,10 +355,6 @@ def test_auto_rule_backfill_routes_through_write_categorization(
     assert outcome.written is False
     assert outcome.skipped_reason == "lower_priority_source"
     assert _current_source(real_db, fresh_txn) == "user"
-    after = REGISTRY.get_sample_value(
-        "moneybin_categorize_write_skipped_precedence_total", metric_labels
-    )
-    assert (after or 0.0) - (before or 0.0) == 1.0
 
 
 def test_blocked_write_does_not_mutate_merchant_or_proposal_state(

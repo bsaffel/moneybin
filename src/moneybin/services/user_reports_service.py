@@ -13,8 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Generator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -27,7 +26,6 @@ from moneybin.limits import (
     REPORT_PARAMS_MAX_LEN,
     REPORT_QUERY_MAX_LEN,
 )
-from moneybin.metrics import registry as metrics
 from moneybin.reports._framework.catalog import get_report_catalog
 from moneybin.reports._framework.contract import USER_REPORT_NAME, ParamSpec
 from moneybin.reports._framework.derive import check_saved_query
@@ -147,15 +145,12 @@ class UserReportsService:
         Saving requires a name and a row-returning read-only SELECT over the
         permitted schemas, nothing else.
         """
-        with _counting_rejections():
-            self._require_free_name(name)
-            _require_bounded(
-                description, field="description", limit=DESCRIPTION_MAX_LEN
-            )
-            _require_bounded(query_sql, field="query", limit=REPORT_QUERY_MAX_LEN)
-            hidden = check_saved_query(self._db, query_sql=query_sql, params=params)
-            entries = stored_params(params)
-            _require_bounded_params(entries)
+        self._require_free_name(name)
+        _require_bounded(description, field="description", limit=DESCRIPTION_MAX_LEN)
+        _require_bounded(query_sql, field="query", limit=REPORT_QUERY_MAX_LEN)
+        hidden = check_saved_query(self._db, query_sql=query_sql, params=params)
+        entries = stored_params(params)
+        _require_bounded_params(entries)
 
         event = self._repo.create(
             name=name,
@@ -166,7 +161,6 @@ class UserReportsService:
             actor=actor,
         )
         report_id = _target_of(event)
-        metrics.USER_REPORT_SAVES_TOTAL.labels(outcome="saved").inc()
         return SaveOutcome(report_id=report_id, name=name, hidden_columns=hidden)
 
     def update(
@@ -185,20 +179,16 @@ class UserReportsService:
         ``query_sql`` and ``params`` are checked as a pair whichever one changes:
         either can stop fitting the other.
         """
-        # `resolve` stays outside the count: a handle that names no report is a
-        # wrong target, not a refused save, and counting it would put a typo in
-        # the same bucket as a rejected name.
         row = self.resolve(handle)
         report_id = str(row["report_id"])
-        with _counting_rejections():
-            if not isinstance(name, Unset):
-                self._require_free_name(name, current_report_id=report_id)
-            if not isinstance(description, Unset):
-                _require_bounded(
-                    description, field="description", limit=DESCRIPTION_MAX_LEN
-                )
-            if not isinstance(query_sql, Unset):
-                _require_bounded(query_sql, field="query", limit=REPORT_QUERY_MAX_LEN)
+        if not isinstance(name, Unset):
+            self._require_free_name(name, current_report_id=report_id)
+        if not isinstance(description, Unset):
+            _require_bounded(
+                description, field="description", limit=DESCRIPTION_MAX_LEN
+            )
+        if not isinstance(query_sql, Unset):
+            _require_bounded(query_sql, field="query", limit=REPORT_QUERY_MAX_LEN)
 
         fields: dict[str, Any] = {
             "name": name,
@@ -210,20 +200,18 @@ class UserReportsService:
             fields["query_sql"] = (
                 str(row["query_sql"]) if isinstance(query_sql, Unset) else query_sql
             )
-            with _counting_rejections():
-                effective_params = (
-                    declared_params(row.get("params") or ())
-                    if isinstance(params, Unset)
-                    else tuple(params)
-                )
-                hidden = check_saved_query(
-                    self._db, query_sql=fields["query_sql"], params=effective_params
-                )
-                fields["params"] = stored_params(effective_params)
-                _require_bounded_params(fields["params"])
+            effective_params = (
+                declared_params(row.get("params") or ())
+                if isinstance(params, Unset)
+                else tuple(params)
+            )
+            hidden = check_saved_query(
+                self._db, query_sql=fields["query_sql"], params=effective_params
+            )
+            fields["params"] = stored_params(effective_params)
+            _require_bounded_params(fields["params"])
 
         self._repo.set(report_id, actor=actor, **fields)
-        metrics.USER_REPORT_SAVES_TOTAL.labels(outcome="saved").inc()
         return SaveOutcome(
             report_id=report_id,
             name=str(row["name"]) if isinstance(name, Unset) else name,
@@ -319,24 +307,6 @@ def _stored_semantics() -> dict[str, Any]:
         "exclusions": list(semantics.exclusions),
         "provenance": [],
     }
-
-
-@contextmanager
-def _counting_rejections() -> Generator[None, None, None]:
-    """Count every save this validation pipeline refuses, not only a bad query.
-
-    Wrapping the pipeline rather than incrementing at each ``raise`` keeps a new
-    check counted by default.
-
-    Wraps validation, and stops before the repo write: ``rejected``
-    means the *input* was refused, and a write that fails is an infrastructure
-    outcome the audit path already carries.
-    """
-    try:
-        yield
-    except UserError:
-        metrics.USER_REPORT_SAVES_TOTAL.labels(outcome="rejected").inc()
-        raise
 
 
 def _target_of(event: AuditEvent) -> str:

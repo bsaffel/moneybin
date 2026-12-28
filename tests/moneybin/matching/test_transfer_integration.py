@@ -360,19 +360,6 @@ def _dedup_statuses(db: Database) -> dict[str, str]:
     )
 
 
-def _retirement_count(cause: str) -> float:
-    """Current value of the retirement counter for one ``cause`` label.
-
-    Read through the private attribute because prometheus_client exposes no
-    public getter. Callers assert a delta, never an absolute: the registry is
-    process-wide and other tests in the same xdist worker share it.
-    """
-    from moneybin.metrics.registry import TRANSFER_RETIREMENTS_TOTAL
-
-    counter = TRANSFER_RETIREMENTS_TOTAL.labels(cause=cause)
-    return counter._value.get()  # pyright: ignore[reportPrivateUsage]
-
-
 def _seed_two_doomed_transfers(db: Database, *, edge_status: str = "accepted") -> None:
     """One surviving transfer and two that lose the same component to it.
 
@@ -837,7 +824,6 @@ class _DecisionOutcomeScenario:
     expected_counts: _NormalizedMatchCounts
     expected_statuses: tuple[tuple[str, str], ...]
     expected_audits: tuple[tuple[str, str], ...]
-    expected_metric_delta: int
     expected_review_transfers_retired: int | None
 
 
@@ -907,7 +893,6 @@ _DECISION_OUTCOME_SCENARIOS = (
         expected_counts=_NormalizedMatchCounts(0, 1, 0, 0),
         expected_statuses=(("dd_1000000001", "rejected"),),
         expected_audits=(("match_decision.update_status", "dd_1000000001"),),
-        expected_metric_delta=0,
         expected_review_transfers_retired=None,
     ),
     _DecisionOutcomeScenario(
@@ -917,7 +902,6 @@ _DECISION_OUTCOME_SCENARIOS = (
         expected_counts=_NormalizedMatchCounts(1, 0, 0, 0),
         expected_statuses=(("dd_1000000001", "accepted"),),
         expected_audits=(("match_decision.update_status", "dd_1000000001"),),
-        expected_metric_delta=0,
         expected_review_transfers_retired=0,
     ),
     _DecisionOutcomeScenario(
@@ -934,7 +918,6 @@ _DECISION_OUTCOME_SCENARIOS = (
             ("match_decision.update_status", "dd_1000000001"),
             ("match_decision.reverse", "tx_drop00001"),
         ),
-        expected_metric_delta=1,
         expected_review_transfers_retired=1,
     ),
     _DecisionOutcomeScenario(
@@ -951,7 +934,6 @@ _DECISION_OUTCOME_SCENARIOS = (
             ("match_decision.update_status", "tx_stale00001"),
             ("match_decision.reverse", "tx_stale00001"),
         ),
-        expected_metric_delta=1,
         expected_review_transfers_retired=0,
     ),
     _DecisionOutcomeScenario(
@@ -972,7 +954,6 @@ _DECISION_OUTCOME_SCENARIOS = (
             ("match_decision.update_status", "tx_stale00001"),
             ("match_decision.reverse", "tx_stale00001"),
         ),
-        expected_metric_delta=1,
         expected_review_transfers_retired=0,
     ),
     _DecisionOutcomeScenario(
@@ -996,7 +977,6 @@ _DECISION_OUTCOME_SCENARIOS = (
             ("match_decision.reverse", "tx_drop00001"),
             ("match_decision.reverse", "tx_drop00002"),
         ),
-        expected_metric_delta=2,
         expected_review_transfers_retired=2,
     ),
 )
@@ -1021,7 +1001,6 @@ class TestRetirementOnDedupAccept:
     ) -> None:
         """Each scenario commits exactly its declared durable outcome."""
         scenario.seed(db)
-        metric_before = _retirement_count("dedup_component")
 
         normalized, review_transfers_retired = _apply_match_decisions(
             db,
@@ -1046,10 +1025,6 @@ class TestRetirementOnDedupAccept:
             ).fetchall()
         )
         assert audits == scenario.expected_audits
-        assert (
-            _retirement_count("dedup_component") - metric_before
-            == scenario.expected_metric_delta
-        )
 
     def test_a_second_accept_is_refused_and_changes_nothing(self, db: Database) -> None:
         """Answering a decided match again creates no durable effect."""
@@ -1062,7 +1037,6 @@ class TestRetirementOnDedupAccept:
             "SELECT action, target_id FROM app.audit_log "
             "WHERE actor = 'matrix' ORDER BY rowid"
         ).fetchall()
-        metric_before = _retirement_count("dedup_component")
 
         with pytest.raises(UserError):
             decide_match(db, "dd_1000000001", "accepted", actor="matrix")
@@ -1075,7 +1049,6 @@ class TestRetirementOnDedupAccept:
             ).fetchall()
             == audits_before
         )
-        assert _retirement_count("dedup_component") == metric_before
 
     def test_inconsistent_reconciliation_effects_roll_back_before_commit(
         self,
@@ -1091,7 +1064,6 @@ class TestRetirementOnDedupAccept:
         audits_before = db.execute(
             "SELECT action, target_id FROM app.audit_log ORDER BY rowid"
         ).fetchall()
-        metric_before = _retirement_count("dedup_component")
 
         def _misreport_reversals(
             transaction_db: Database,
@@ -1132,22 +1104,12 @@ class TestRetirementOnDedupAccept:
             ).fetchall()
             == audits_before
         )
-        assert _retirement_count("dedup_component") == metric_before
 
-    def test_a_rolled_back_accept_leaves_the_counter_unchanged(
+    def test_a_rolled_back_accept_restores_the_reversed_transfer(
         self, db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The counter measures reversals that committed, not ones attempted.
-
-        Under ``in_outer_txn`` a reversal is not durable until the caller
-        commits, so an increment taken as it is written outlives the rollback
-        that takes the reversal itself back — leaving a permanent claim that a
-        transfer the user accepted is gone while the row is still accepted.
-        Fault-injected because nothing in the fixture can fail in that window;
-        the failure is the condition under test.
-        """
+        """A commit that fails after the reconciliation takes the reversal back too."""
         _seed_two_transfers_one_pending_edge(db, edge_status="pending")
-        before = _retirement_count("dedup_component")
 
         def _fail() -> None:
             raise RuntimeError("the commit failed after the reconciliation ran")
@@ -1157,10 +1119,6 @@ class TestRetirementOnDedupAccept:
         with pytest.raises(RuntimeError):
             decide_match(db, "dd_1000000001", "accepted", actor="cli")
 
-        assert _retirement_count("dedup_component") == before
-        # The positive half of the claim: the rollback really did take the
-        # reversal back. Without it an unchanged counter would also pass on an
-        # implementation that never increments at all.
         assert _transfer_statuses(db) == {
             "tx_keep00001": "accepted",
             "tx_drop00001": "accepted",

@@ -17,8 +17,6 @@ from moneybin.errors import UserError, exception_origin
 from moneybin.matching.aliasing import (
     forward_rekeyed_transaction_ids,
     misdirected_alias_ids,
-    record_committed_alias_forwarding,
-    record_committed_curation_restore,
     restore_forwarded_curation,
 )
 from moneybin.matching.assignment import NodeKey, connected_components
@@ -157,9 +155,7 @@ class MatchingService:
                 raise
             finally:
                 try:
-                    record_committed_alias_forwarding(
-                        forward_rekeyed_transaction_ids(self._db, actor=actor)
-                    )
+                    forward_rekeyed_transaction_ids(self._db, actor=actor)
                 except Exception as forwarding_error:
                     if in_flight is None:
                         forwarding_failure = forwarding_error
@@ -239,7 +235,6 @@ class MatchingService:
                 f"↩️  Returned {restored} curation row(s) to the transaction they "
                 f"were written on"
             )
-        record_committed_curation_restore(restored)
         from moneybin.services.restate import restate_after_write
 
         restate_after_write(self._db, [MATCH_DECISIONS], committed_change="undo")

@@ -87,7 +87,6 @@ def _decode_destination(row: dict[str, Any]) -> ExportDestination:
 class ExportDestinationsRepo(BaseRepo):
     """Audited saved-destination configuration for export delivery."""
 
-    repository = "export_destinations"
     table_ref = EXPORT_DESTINATIONS
     pk_columns = ("destination_id",)
     columns = (

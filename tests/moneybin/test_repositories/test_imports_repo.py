@@ -15,14 +15,10 @@ import pytest
 from moneybin.database import Database
 from moneybin.repositories.imports_repo import ImportsRepo
 from tests.moneybin.test_repositories.conftest import audit_rows_for as _audit_rows_for
-from tests.moneybin.test_repositories.conftest import metric_for
-
-_metric = metric_for("imports")
 
 
 def test_set_writes_row_and_audit_row(db: Database) -> None:
     repo = ImportsRepo(db)
-    before_metric = _metric("import.set")
 
     event = repo.set("imp1", labels=["budget-2026", "tax:2026"], actor="cli")
     assert event.target_id == "imp1"
@@ -43,8 +39,6 @@ def test_set_writes_row_and_audit_row(db: Database) -> None:
     assert after_json["labels"] == ["budget-2026", "tax:2026"]
     assert after_json["updated_by"] == "cli"
     assert actor == "cli"
-
-    assert _metric("import.set") - before_metric == 1.0
 
 
 def test_set_records_parent_audit_id(db: Database) -> None:

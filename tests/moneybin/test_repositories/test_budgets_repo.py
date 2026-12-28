@@ -18,9 +18,6 @@ import pytest
 from moneybin.database import Database
 from moneybin.repositories.budgets_repo import BudgetsRepo
 from tests.moneybin.test_repositories.conftest import audit_rows_for as _audit_rows_for
-from tests.moneybin.test_repositories.conftest import metric_for
-
-_metric = metric_for("budgets")
 
 
 def _insert(repo: BudgetsRepo, **overrides: Any) -> Any:
@@ -37,7 +34,6 @@ def _insert(repo: BudgetsRepo, **overrides: Any) -> Any:
 
 def test_insert_writes_budget_and_audit(db: Database) -> None:
     repo = BudgetsRepo(db)
-    before_metric = _metric("budget.set")
 
     event = _insert(repo)
     bid = event.target_id
@@ -59,8 +55,6 @@ def test_insert_writes_budget_and_audit(db: Database) -> None:
     assert before is None
     assert json.loads(after)["monthly_amount"] == "200.00"  # Decimal serialized as str
     assert actor == "mcp"
-
-    assert _metric("budget.set") - before_metric == 1.0
 
 
 def test_update_captures_full_prior_row(db: Database) -> None:

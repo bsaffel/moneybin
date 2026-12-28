@@ -61,14 +61,6 @@ def _status_of(db: Database, match_id: str) -> str:
     return row["match_status"]
 
 
-def _retirement_count() -> float:
-    """Read the committed retirement counter for the matching reconciliation."""
-    from moneybin.metrics.registry import TRANSFER_RETIREMENTS_TOTAL
-
-    counter = TRANSFER_RETIREMENTS_TOTAL.labels(cause="dedup_component")
-    return counter._value.get()  # pyright: ignore[reportPrivateUsage]  # no public counter getter
-
-
 def _seed_transfer_collision_fixture(db: Database) -> tuple[str, str, str]:
     """Seed two standing transfers and the pending dedup edge that collides them."""
     keep_id = "tx-keep"
@@ -221,9 +213,8 @@ def test_get_pending_reports_unloaded_sides_before_the_first_transform(
 
 
 def test_deciding_application_effects_match_persisted_outcome(db: Database) -> None:
-    """A decision, its audited reversals, and the metric agree after commit."""
+    """A decision and its audited reversals agree after commit."""
     keep_id, drop_id, dedup_id = _seed_transfer_collision_fixture(db)
-    before = _retirement_count()
 
     outcome = decide_match(db, dedup_id, "accepted", actor="cli")
 
@@ -245,15 +236,13 @@ def test_deciding_application_effects_match_persisted_outcome(db: Database) -> N
         "match_decision.reverse",
         "match_decision.insert",
     ]
-    assert _retirement_count() - before == 1
 
 
-def test_deciding_does_not_record_metrics_when_commit_fails(
+def test_deciding_rolls_back_when_commit_fails(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A failed decision commit rolls back rows and emits no durable metric."""
+    """A failed decision commit rolls back the rows and their audit entries."""
     keep_id, drop_id, dedup_id = _seed_transfer_collision_fixture(db)
-    before = _retirement_count()
 
     def _fail_commit() -> None:
         raise RuntimeError("commit failed")
@@ -274,7 +263,6 @@ def test_deciding_does_not_record_metrics_when_commit_fails(
     }
     assert _audit_actions(db, dedup_id) == ["match_decision.insert"]
     assert _audit_actions(db, drop_id) == ["match_decision.insert"]
-    assert _retirement_count() == before
 
 
 def test_count_pending_filters_by_match_type(db: Database) -> None:

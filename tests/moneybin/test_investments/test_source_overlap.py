@@ -12,7 +12,6 @@ from moneybin.investments.source_overlap import (
     SourceEvidence,
     evidence_phrase,
     history_phrase,
-    investment_source_choice_counts,
     investment_source_evidence,
     investment_source_overlap,
     stale_source_choice_accounts,
@@ -424,26 +423,6 @@ def test_evidence_follows_the_current_receipt(db: Database) -> None:
     )
 
 
-def test_choice_counts(db: Database) -> None:
-    for account_id, choice in (
-        ("acc_a", "manual"),
-        ("acc_b", "manual"),
-        ("acc_c", "plaid"),
-        ("acc_d", None),
-    ):
-        db.execute(
-            "INSERT INTO app.account_settings (account_id, investment_source_type) "
-            "VALUES (?, ?)",
-            [account_id, choice],
-        )
-
-    assert investment_source_choice_counts(db) == {"manual": 2, "plaid": 1}
-
-
-def test_choice_counts_include_zeros(db: Database) -> None:
-    assert investment_source_choice_counts(db) == {"manual": 0, "plaid": 0}
-
-
 def test_history_phrases() -> None:
     assert history_phrase("manual") == "the recorded history"
     assert history_phrase("plaid") == "the connection's history"
@@ -483,28 +462,3 @@ def test_evidence_phrase(evidence: SourceEvidence, phrase: str) -> None:
 )
 def test_trade_count_phrase(evidence: SourceEvidence, phrase: str) -> None:
     assert trade_count_phrase(evidence) == phrase
-
-
-@pytest.mark.integration
-def test_unreconciled_investment_accounts_counts_overlapping_accounts(
-    db: Database,
-) -> None:
-    from moneybin.investments.source_overlap import unreconciled_investment_accounts
-    from moneybin.services.account_service import AccountService
-    from moneybin.services.investment_membership_service import (
-        InvestmentMembershipService,
-    )
-    from tests.moneybin.test_investments._overlap_seed import ACCOUNT, seed_overlap
-
-    seed_overlap(db)
-    assert unreconciled_investment_accounts(db) == 1
-
-    AccountService(db).settings_update(
-        ACCOUNT,
-        actor="test",
-        investment_source_type="manual",
-        verify_source_choice=InvestmentMembershipService(db)
-        .preview_source_choice(ACCOUNT, "manual")
-        .verify,
-    )
-    assert unreconciled_investment_accounts(db) == 0

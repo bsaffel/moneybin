@@ -21,8 +21,6 @@ from moneybin.tables import TRANSACTION_TAGS
 class TransactionTagsRepo(BaseRepo):
     """Audited single-tag add/remove/rename over ``app.transaction_tags``."""
 
-    repository = "transaction_tags"
-
     table_ref = TRANSACTION_TAGS
     pk_columns = ("transaction_id", "tag")
     columns = (

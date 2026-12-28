@@ -18,7 +18,6 @@ from unittest.mock import MagicMock
 import duckdb
 import pytest
 import yaml
-from prometheus_client import REGISTRY
 
 import moneybin.extractors.pdf.bridge as bridge_mod
 from moneybin.database import Database
@@ -226,7 +225,6 @@ def test_confirming_one_layout_loads_every_file_waiting_on_it(
     path, result = _confirm(db, svc, "card00")
     assert result.layout_key is not None
     assert result.layout_key == _sidecar(svc, "card01")["layout_key"]
-    before = REGISTRY.get_sample_value("moneybin_import_files_per_answer_sum") or 0
 
     finished = svc.finish_confirmed_import(path, result)
 
@@ -244,8 +242,6 @@ def test_confirming_one_layout_loads_every_file_waiting_on_it(
     assert _count(db, TABULAR_TRANSACTIONS) == 35 * 6
     refresh_runs.assert_called_once()
     assert result.core_tables_rebuilt
-    after = REGISTRY.get_sample_value("moneybin_import_files_per_answer_sum")
-    assert after == before + 35
 
 
 @pytest.mark.integration

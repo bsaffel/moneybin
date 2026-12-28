@@ -17,7 +17,6 @@ from moneybin.temporal import as_utc
 class ImportPreviewsRepo(BaseRepo):
     """Issue and consume one exact import preview with paired audit rows."""
 
-    repository = "import_previews"
     table_ref = IMPORT_PREVIEWS
     pk_columns = ("preview_id",)
     columns = (

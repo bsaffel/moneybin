@@ -1,4 +1,4 @@
-<!-- Last reviewed: 2026-12-26 -->
+<!-- Last reviewed: 2026-12-28 -->
 # Observability
 
 What MoneyBin records about itself, how to read it, and what's intentionally NOT recorded. The privacy threat model lives in [`threat-model.md`](threat-model.md); this guide is operational. There are three surfaces:
@@ -43,7 +43,7 @@ To collect logs elsewhere, pick by format:
 **Human format** (default; single line per record):
 
 ```
-2026-04-21 14:30:00,123 - moneybin.orchestration.refresh - INFO - Refresh complete in 4.21s
+2026-04-21 14:30:00,123 - moneybin.services.transform_service - INFO - Transforms completed in 4.21s
 ```
 
 Every file line carries this prefix, whichever process wrote it. The CLI console is the one exception: warnings and `--verbose` diagnostics print there message-only, with no timestamp, logger, or level.
@@ -51,7 +51,7 @@ Every file line carries this prefix, whichever process wrote it. The CLI console
 **JSON format** (`MONEYBIN_LOGGING__FORMAT=json`, file output only):
 
 ```json
-{"timestamp": "2026-04-21T14:30:00.123456+00:00", "logger": "moneybin.orchestration.refresh", "level": "INFO", "message": "Refresh complete in 4.21s"}
+{"timestamp": "2026-04-21T14:30:00.123456+00:00", "logger": "moneybin.services.transform_service", "level": "INFO", "message": "Transforms completed in 4.21s"}
 ```
 
 Keys on a JSON record:
@@ -128,138 +128,121 @@ Set `MONEYBIN_LOGGING__LOG_TO_FILE=false` (or `log_to_file: false` in your profi
 
 ## Metrics
 
-Read metrics with `moneybin stats` or by querying `app.metrics` directly. To query the table, pass SQL to `moneybin sql query` or `moneybin db query` ([Direct SQL access](sql-access.md#choose-a-query-path)).
+MoneyBin keeps 16 usage metrics: what its main operations processed, how often they failed, and how long they took. They stay in your profile's database. Read them with `moneybin stats` or by querying `app.metrics` directly. To query the table, pass SQL to `moneybin sql query` or `moneybin db query` ([Direct SQL access](sql-access.md#choose-a-query-path)).
 
 **There is no HTTP `/metrics` endpoint.** DuckDB (`app.metrics`) is the only sink, and nothing listens on a port. A Prometheus or OTel scraper needs a shim you write against `moneybin stats` or `app.metrics`.
 
-- **Storage.** Persisted to the `app.metrics` table in the per-profile encrypted DuckDB. Each flush appends a snapshot row per (metric, labels).
-- **Backend.** `prometheus_client` in-process registry — used for its instrument API, not its HTTP exposition.
-- **Counter restore.** On startup, counters are restored from the most recent snapshot so lifetime totals survive restarts. Gauges (point-in-time values) are not restored — after a restart, gauges read `0` until the next observation.
+- **Storage.** The `app.metrics` table in the per-profile encrypted DuckDB. Each session appends one row per metric and set of labels.
+- **Backend.** The `prometheus_client` in-process registry, used for its instrument API, not its HTTP exposition.
+- **Totals.** A session is one CLI command, or one run of `moneybin mcp serve`. Each starts from zero and saves its own numbers. `moneybin stats` adds the sessions up.
 
 ### Reading metrics
 
-A bare `moneybin stats` prints every subsystem that has a snapshot:
+A bare `moneybin stats` prints every metric recorded so far. This demo profile has run one refresh, then imported one CSV file of two transactions, which refreshes again:
 
 ```console
 $ uv run moneybin stats
 Metrics
 Scope:    All recorded metrics
-Recorded: 77 across 16 domains
-Investment matching
-Investment Match Duration Seconds (operation: plan): 1 snapshots (sum=2.43 s)
+Recorded: 6 across 4 domains
 Import pipeline
-Import Batch Size:           1 snapshots (sum=0.00 files)
-Inbox Sync Duration Seconds: 1 snapshots (sum=0.00 s)
-Tabular import
-OFX Fitid Collision Repaired: 0 total
-PDF Extraction Confidence:    1 snapshots (sum=0.00 score)
-PDF Replay Guard Failure:     0 total
-Smart import confirmation
-Import Detection Score: 1 snapshots (sum=0.00 score)
+Import Records (source type: csv):          2 total
+Import Duration Seconds (source type: csv): 0.29 s over 1 session
+SQLMesh transforms
+SQLMesh Run Duration Seconds (model: transform_apply): 12.46 s over 2 sessions
+Account identity resolution
+Account Link Outcomes (result: minted_new): 1 total
+Categorization
+Categorization Auto Rate: 0.86
+Categorize Errors:        0 total
 ```
 
-Another 82 lines follow, under the headers from SQLMesh transforms through User-created reports. The three header lines lead with the scope and the totals — 77 metrics across 16 domains — before the first subsystem block.
-
-`--metric` narrows to one family by name substring. It matches the header's metrics, not the header, and the `Scope:` line restates the filter:
+`--metric` narrows by name substring. It matches the metric name, not the header, and the `Scope:` line restates the filter:
 
 ```console
 $ uv run moneybin stats --metric import
 Metrics
 Scope:    Recorded metrics — metric family 'import'
-Recorded: 2 across 2 domains
+Recorded: 2 across 1 domain
 Import pipeline
-Import Batch Size: 1 snapshots (sum=0.00 files)
-Smart import confirmation
-Import Detection Score: 1 snapshots (sum=0.00 score)
+Import Records (source type: csv):          2 total
+Import Duration Seconds (source type: csv): 0.29 s over 1 session
 ```
 
-`--metric`, `--since`, and `--output` are in the generated [`stats` CLI reference](../reference/cli/stats.md).
+`--since` adds up only the sessions saved within that window. `--metric`, `--since`, `--output`, and the other flags are in the generated [`stats` CLI reference](../reference/cli/stats.md).
 
-#### How to read a line
+#### What each number means
 
-`stats` returns the most recent snapshot per `(metric_name, labels)` and groups the result under a header per subsystem. Cumulative counters are not summed across snapshots — that would double-count. Each metric type has its own form:
+Each metric type has its own form:
 
-- **Counters:** `N total`.
-- **Gauges:** `value`.
-- **Histograms:** `N snapshots (sum=X <unit>)`. The unit is [declared, not derived from the name](#where-units-and-subsystems-come-from).
+- **Counters** print `N total`, the sum over every saved session.
+- **Durations** (stored as `histogram`) print `X s over N sessions`. `X` is the total time, and `N` is how many sessions saved this metric. `N` is not the number of runs.
+- **Gauges** print the latest value. The only one is Categorization Auto Rate. It is the share of transactions needing a category that got one without you picking it, so `0.86` means 86%.
 
-**`N` counts stored snapshots, not observations.** A snapshot is one flush, and a flush writes the metric's running total. So `4 snapshots` means the metric was written four times. It says nothing about how many files were imported or how many queries ran.
+A metric with labels prints nothing until something records it. The one counter without labels, Categorize Errors, prints `0 total`.
 
 #### JSON output
 
-`stats --output json` emits `{"metrics": [...]}`. Each entry carries `name`, `type`, `labels`, `value`, `snapshots`, and `last_recorded`. The jq path is `.metrics[]`, not `.data[]`, and there is no top-level `status` to match on.
+`stats --output json` emits `{"metrics": [...]}`. Each entry carries `name`, `type`, `labels`, `value`, `snapshots`, and `last_recorded`. `snapshots` is the number of saved sessions. The jq path is `.metrics[]`, not `.data[]`, and there is no top-level `status` to match on.
 
-It is one of the operations-metadata reads that stay off the standard response envelope. `logs`, `migrate status`, `db info`, and `db ps` are the others. With the `db query` operator bypass, the CLI reference names all six.
+It is one of the operations-metadata reads that stay off the standard response envelope, along with `logs`, `migrate status`, `db info`, and `db ps`.
 
-### Flush cadence
+### When metrics are saved
 
 Metrics are written once per session, at the end:
 
 - **CLI runs** flush from an `atexit` hook.
 - **`moneybin mcp serve`** flushes when the server closes its database. A long-lived MCP session writes nothing to `app.metrics` until it shuts down.
 
-There is no interval flush and no setting to configure one. Flushes are skipped when no write connection was opened that session: read-only invocations don't take a write lock just to persist counters.
+There is no interval flush and no setting to configure one.
+
+**A session that only reads saves nothing.** The flush is skipped when no write connection was opened, so that a read never takes the write lock just to save counters. Totals are therefore a lower bound, most of all for MCP tool calls and report runs. Two failures are often missed the same way: an export that fails from the command line, and a command that gives up waiting for the write lock.
 
 ### What's tracked
 
-Families (see `src/moneybin/metrics/registry.py` for the complete list):
+Each metric is here because its answer would change what you do next. A stored name is the one below with `moneybin_` in front.
 
-- **Import** — record counts, durations, errors, inbox outcomes, batch sizes; format-detection and batch lifecycle for tabular/OFX.
-- **SQLMesh transforms** — per-model run duration.
-- **Dedup & transfer detection** — pairs scored, matches, confidence distribution, pending-review gauge.
-- **Categorization** — auto-rate, rule firings, matcher outcomes, write-skip-by-precedence, post-commit snowball latency, per-merchant exemplar counts.
-    - Write-skip-by-precedence counts writes skipped because a higher-priority source already categorized the row.
-    - The post-commit snowball is the pass that applies a new commit to the remaining uncategorized rows.
-- **Account matching** — outcome counters during tabular import.
-- **MCP server** — per-tool call counts and duration.
-- **Sync (Plaid via `moneybin-sync`)** — pull duration and outcomes, transactions loaded, per-institution errors by code, refresh-token rotation, connect-flow outcomes.
-- **CLI text rendering** — `--wide` requests and column omissions per command, and invocations of commands that are still stubs.
-- **Audit log**, **Database** (query duration), **Synthetic data** — counters and durations.
+| Question | Metrics | Labels |
+|---|---|---|
+| Which file types do you import, which fail, and how long does a successful import take? | `import_records`, `import_errors`, `import_duration_seconds` | `source_type`; errors add `error_type`. Records are transaction rows; errors are failed files |
+| Is bank sync working, and is it the bank or MoneyBin that fails? | `sync_pull_outcomes`, `sync_institution_errors`, `sync_pull_duration_seconds` | Outcomes have `provider` and `status`; errors have `error_code`; durations have `provider` |
+| How long does rebuilding the tables take? | `sqlmesh_run_duration_seconds` | `model`: `transform_apply` or `transform_restate` |
+| How much categorizing is left to you, and do category commits crash? | `categorization_auto_rate`, `categorize_errors` | none |
+| Does MoneyBin find duplicates itself? | `dedup_matches` | `match_tier`, `decided_by` |
+| Are accounts recognized across sources? | `account_link_outcomes` | `result`; `minted_new` means a new account was created |
+| Which export formats are used, and do they succeed? | `export_runs` | `subject_kind`, `format`, `destination_kind`, `redaction_mode`, `outcome` |
+| Which kinds of report are run, and do they fail? | `user_report_runs` | `tier` (`builtin`, `extension`, or `user` for saved ones), `outcome` |
+| Which MCP tools does your assistant use, and which fail or run slowly? | `mcp_tool_calls`, `mcp_tool_duration_seconds` | `tool_name`; calls add `outcome` |
+| Do sessions block each other past the wait limit? | `db_write_lock_timeout` | `operation_type` |
 
-The CLI text rendering metrics persist only on sessions that also write business data, because of the [flush rule](#flush-cadence) above. Read the wide-versus-omitted ratio as a direction to look, never as a census.
+A partly complete sync counts as `failed`. A call to a tool that does not exist counts under the tool name `unknown`.
 
-Every metric is recorded manually (`METRIC.labels(...).inc()` / `.observe()`) at the call site that matters — there is no generic instrumentation decorator.
+Older versions recorded many more. Their rows stay in `app.metrics`, and `moneybin stats` leaves them out.
 
-### Naming and labels
-
-All metric names are prefixed `moneybin_` and registered in `src/moneybin/metrics/registry.py`. Label conventions are family-local. There is no single global set, and there is no `profile` label (each profile has its own `app.metrics` table). Common labels you will see:
-
-- `source_type` (import family) — `ofx`, `csv`, `pdf`, `tabular`, etc. Bounded by the import-format catalog.
-- `tool_name` (MCP family) — one value per registered MCP tool.
-- `model` (SQLMesh family) — qualified model name, e.g. `core.fct_transactions`.
-- `provider` (sync family) — `plaid` today.
-- `error_code` (sync errors) — Plaid error codes like `ITEM_LOGIN_REQUIRED`, `INSTITUTION_DOWN`, `RATE_LIMIT_EXCEEDED`.
-- `outcome` / `status` / `result` (import, sync, account match) — small enumerated sets per metric.
-- `command` (CLI rendering family) — the underscored command path, e.g. `reports_run`, `transactions_list`. The same derivation the audit trail uses, so a counter and an audit row name one command the same way.
-- `merchant_id` (categorization exemplar gauge) — unbounded in principle; an exemplar gauge alarm fires above 200 per merchant.
-
-Cardinality is bounded by the underlying domain in every case except `merchant_id`. If you ship a `moneybin_*` metric, prefer labels with a known enumeration over open strings.
+There is no `profile` label, because each profile has its own `app.metrics` table.
 
 ### `app.metrics` schema
 
-Each row is one metric's value, for one set of labels, at one flush. For a counter, `metric_name` omits the declared `_total` suffix, because the flush strips it.
+Each row is one session's value for one metric and one set of labels.
 
 | Column | Type | Purpose |
 |---|---|---|
-| `metric_name` | `VARCHAR NOT NULL` | Prometheus metric name (e.g. `moneybin_import_records_total`, stored as `moneybin_import_records`) |
+| `metric_name` | `VARCHAR NOT NULL` | Metric name, e.g. `moneybin_import_records` |
 | `metric_type` | `VARCHAR NOT NULL` | `counter`, `gauge`, or `histogram` (`CHECK`-constrained) |
 | `labels` | `JSON` | Label key-value pairs as a JSON object |
 | `value` | `DOUBLE NOT NULL` | Counter/gauge value, or histogram sum |
 | `bucket_bounds` | `DOUBLE[]` | Histogram upper bounds; `NULL` for counter/gauge |
 | `bucket_counts` | `BIGINT[]` | Histogram cumulative bucket counts; `NULL` for counter/gauge |
-| `recorded_at` | `TIMESTAMP NOT NULL` | Snapshot timestamp |
+| `recorded_at` | `TIMESTAMPTZ NOT NULL` | When the session saved the row |
 
-### Where units and subsystems come from
+### Add a metric
 
-This section matters when you add a metric. The unit and the subsystem are both declared in `src/moneybin/metrics/registry.py`, not derived from the metric name.
+1. Name the question it answers and what you would do differently. With no such question, write a log line instead.
+2. Declare the metric in `src/moneybin/metrics/registry.py`, with the question as its comment. Prefer labels with a known set of values over open strings. A histogram must measure seconds, because `stats` prints every histogram as a duration.
+3. Give it a heading in `METRIC_DOMAINS`, in the same file. For a counter, the key is the declared name minus its `_total`, because the flush strips that suffix.
+4. Record it at the call site, in a process that also writes to the database; otherwise it is never saved. Use `METRIC.labels(...).inc()` or `.observe()`. There is no generic instrumentation decorator.
 
-**The unit** comes from `HISTOGRAM_UNITS`. Nine histograms end in one of five suffixes naming a *dimension* rather than a unit: `_batch_size`, `_score`, `_confidence`, `_ratio`, `_rows_affected`. `moneybin_import_batch_size` counts files, a fact that lives only in the declaration. Adding a histogram without adding its unit fails a test rather than printing an unlabelled figure.
-
-**The subsystem** comes from `METRIC_DOMAINS` beside it, because a name's leading token is not a subsystem. Categorization declares metrics under five prefixes: `categorization_`, `categorize_`, `auto_rule_`, `rule_` and `merchant_exemplar_count`. Grouping on the first underscore scattered that one subsystem across four headers.
-
-Blocks print in the registry's declaration order. A metric name kept from an older version prints under `Other` rather than vanishing.
-
-Both tables key on the name `app.metrics` stores. For a counter, that is the declaration minus its `_total`, because the flush strips that suffix. `Counter("…_records_total")` is looked up as `…_records`.
+A test fails when a metric has no heading, or a heading has no metric. Headings print in the order `METRIC_DOMAINS` lists them.
 
 ## `moneybin system doctor`
 
@@ -387,34 +370,18 @@ To monitor MoneyBin from an agent or a watchdog script, poll a command with `--o
     - Each poll reads the last 20 lines unless `-n` raises it. Set `--since` to the timer interval and `-n` high enough to cover it.
     - `--output json` applies only to the backfill (the lines printed before `-f` starts following), and returns a bare JSON array rather than the standard envelope.
     - Once `-f` starts following, every new line is echoed as raw text. A follow loop and a JSON parser cannot be combined.
-- **Poll metrics**: `moneybin stats --output json` on a timer. Reads the latest snapshot per `(metric_name, labels)` from `app.metrics`.
+- **Poll metrics**: `moneybin stats --output json` on a timer. Reads the totals per `(metric_name, labels)` from `app.metrics`.
 - **Poll health**: `moneybin system doctor --output json` (CLI) or `system_status(sections=['doctor'], detail='full')` (agent surface). Match on `data.invariants[].status` or top-level `status`.
 - **Cost signals**: MoneyBin does not call hosted LLMs and does not track token cost. If your agent (Claude Code, Codex, etc.) drives MoneyBin via MCP, cost tracking is your client's responsibility.
 
 For consolidated CLI exit-code and MCP error-envelope taxonomy, see [`cli-reference.md`](cli-reference.md) and [`mcp-server.md`](mcp-server.md) respectively.
 
-## Staleness signals
+## When something last succeeded
 
-To answer "when did X last succeed," combine three sources. Do not read it from a gauge: lifetime counters survive restarts; freshness gauges don't.
+To answer "when did X last succeed," ask for sync state and search the log for refreshes.
 
 - **Per-institution sync state**: `moneybin sync status --output json | jq '.data.connections[] | {institution_name, last_sync, error_code}'`. Look for rows where `error_code` is non-null or `last_sync` is older than your alert threshold.
-- **Refresh log**: `moneybin logs cli -n 500 --grep "Refresh complete"` — no match means no successful refresh in the lines searched.
-- **Metric snapshot recency**: query `app.metrics` for the latest `recorded_at` per metric — a successful pipeline writes there at every flush.
-
-Two things to know before you run the query below against `app.metrics`:
-
-- **Drop `_total` from the metric name.** Stored counter names omit it, so filter on `moneybin_sync_pull_outcomes`. As written, the query matches no rows.
-- **`last_seen` is a flush time, not a pull time.** A session writes its pull counts when it ends. For the last successful sync, use `last_sync` from `moneybin sync status`.
-
-```sql
--- "When did each sync provider last succeed?"
-SELECT json_extract_string(labels, '$.provider') AS provider,
-       MAX(recorded_at) AS last_seen
-FROM app.metrics
-WHERE metric_name = 'moneybin_sync_pull_outcomes_total'
-  AND json_extract_string(labels, '$.status') = 'success'
-GROUP BY 1;
-```
+- **Refresh log**: `moneybin logs cli -n 500 --grep "Transforms completed"`. It reads today's file only, so no match means no successful refresh from the command line in the lines searched today. For one your assistant ran, search the `mcp` stream.
 
 ## Alerting recipes
 
@@ -508,4 +475,4 @@ HEALTHCHECK --interval=5m --timeout=30s --start-period=1m \
 
 ## About these transcripts
 
-For `moneybin stats`, the profile was built by `moneybin demo` and then refreshed with `moneybin refresh`, which flushed each metric once. `snapshots` counts those flushes, not observations.
+For `moneybin stats`, the profile was built by `moneybin demo`, refreshed with `moneybin refresh`, and given one small CSV file.

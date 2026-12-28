@@ -14,9 +14,6 @@ from unittest.mock import MagicMock
 from moneybin.database import Database
 from moneybin.repositories.categorization_rules_repo import CategorizationRulesRepo
 from tests.moneybin.test_repositories.conftest import audit_rows_for as _audit_rows_for
-from tests.moneybin.test_repositories.conftest import metric_for
-
-_metric = metric_for("categorization_rules")
 
 
 def _insert(repo: CategorizationRulesRepo, **overrides: Any) -> Any:
@@ -40,7 +37,6 @@ def _insert(repo: CategorizationRulesRepo, **overrides: Any) -> Any:
 
 def test_insert_writes_rule_and_audit_row(db: Database) -> None:
     repo = CategorizationRulesRepo(db)
-    before_metric = _metric("categorization_rule.insert")
 
     event = _insert(repo)
     rid = event.target_id
@@ -62,8 +58,6 @@ def test_insert_writes_rule_and_audit_row(db: Database) -> None:
     assert before is None
     assert json.loads(after)["merchant_pattern"] == "STARBUCKS"
     assert actor == "cli"
-
-    assert _metric("categorization_rule.insert") - before_metric == 1.0
 
 
 def test_insert_records_parent_audit_id(db: Database) -> None:

@@ -59,8 +59,6 @@ def match_merchant(
         merchants,
         normalized_description=normalized_description,
         normalized_memo=normalized_memo,
-        description_present=bool(description),
-        memo_present=bool(memo),
     )
 
 
@@ -1898,26 +1896,13 @@ class TestSetCategoryAudit:
         assert after["subcategory"] == "Flights"
 
 
-# ---------------------------------------------------------------------------
-# MERCHANT_RESOLUTION_OUTCOME_TOTAL counter (Finding #4)
-# ---------------------------------------------------------------------------
-
-
-class TestMerchantResolutionOutcomeMetric:
-    """Spec-mandated MERCHANT_RESOLUTION_OUTCOME_TOTAL counter increments correctly.
-
-    The spec requires one increment per resolved transaction, keyed by the
-    resolution outcome (adopted | auto_bound | proposed | minted). The counter
-    is incremented in _resolve_entity_merchant after the merchant_id is
-    confirmed non-None (covers all four real outcomes).
-    """
+class TestResolvedMerchantCreation:
+    """Only a minted merchant is reported as created."""
 
     @pytest.mark.unit
-    def test_minted_outcome_increments_counter(self) -> None:
-        """_resolve_entity_merchant increments the metric for the 'minted' outcome."""
+    def test_minted_outcome_reports_a_created_merchant(self) -> None:
         from unittest.mock import MagicMock
 
-        from moneybin.metrics.registry import MERCHANT_RESOLUTION_OUTCOME_TOTAL
         from moneybin.services.categorization.orchestrator import (
             CategorizationOrchestrator,
         )
@@ -1927,7 +1912,6 @@ class TestMerchantResolutionOutcomeMetric:
         resolver.resolve.return_value = MerchantResolution(
             merchant_id="m_new", outcome="minted", created=True
         )
-        before = MERCHANT_RESOLUTION_OUTCOME_TOTAL.labels(outcome="minted")._value.get()  # type: ignore[reportPrivateUsage] — prometheus internals
 
         result = CategorizationOrchestrator._resolve_entity_merchant(  # pyright: ignore[reportPrivateUsage]
             resolver,
@@ -1942,18 +1926,14 @@ class TestMerchantResolutionOutcomeMetric:
             current_merchant_id=None,
         )
 
-        after = MERCHANT_RESOLUTION_OUTCOME_TOTAL.labels(outcome="minted")._value.get()  # type: ignore[reportPrivateUsage]
         result_id, result_created = result
         assert result_id == "m_new"
         assert result_created is True, "minted outcome must set created=True"
-        assert after == before + 1, "minted outcome must increment the counter"
 
     @pytest.mark.unit
-    def test_proposed_outcome_increments_counter(self) -> None:
-        """_resolve_entity_merchant increments the metric for the 'proposed' outcome."""
+    def test_proposed_outcome_reports_no_created_merchant(self) -> None:
         from unittest.mock import MagicMock
 
-        from moneybin.metrics.registry import MERCHANT_RESOLUTION_OUTCOME_TOTAL
         from moneybin.services.categorization.orchestrator import (
             CategorizationOrchestrator,
         )
@@ -1963,9 +1943,6 @@ class TestMerchantResolutionOutcomeMetric:
         resolver.resolve.return_value = MerchantResolution(
             merchant_id="m_prop", outcome="proposed"
         )
-        before = MERCHANT_RESOLUTION_OUTCOME_TOTAL.labels(
-            outcome="proposed"
-        )._value.get()  # type: ignore[reportPrivateUsage]
 
         result = CategorizationOrchestrator._resolve_entity_merchant(  # pyright: ignore[reportPrivateUsage]
             resolver,
@@ -1980,13 +1957,9 @@ class TestMerchantResolutionOutcomeMetric:
             current_merchant_id=None,
         )
 
-        after = MERCHANT_RESOLUTION_OUTCOME_TOTAL.labels(
-            outcome="proposed"
-        )._value.get()  # type: ignore[reportPrivateUsage]
         result_id, result_created = result
         assert result_id == "m_prop"
         assert result_created is False, "proposed outcome must not set created=True"
-        assert after == before + 1, "proposed outcome must increment the counter"
 
 
 class TestResolveEntityMerchantSourceTypeGuard:
@@ -3886,55 +3859,6 @@ class TestApplySourceCategoryMap:
         ).fetchone()
         assert row == ("cat-utilities",)
 
-    @pytest.mark.unit
-    def test_a_written_candidate_counts_toward_the_provider_native_metric(
-        self, db: Database
-    ) -> None:
-        """The per-source_type counter keys on the ids the write returned.
-
-        Candidates come from ``prep.int_transactions__matched``, the liveness
-        oracle, so a candidate is always the live id and the write returns it
-        unchanged; the counter must still see the row it landed on.
-        """
-        from moneybin.metrics.registry import CATEGORIZE_PROVIDER_NATIVE_TOTAL
-
-        refresh_views(db)
-        _seed_bridge_mapping(
-            db,
-            source_category_code="Gas",
-            code_level="detailed",
-            category_id="cat-gas",
-            category="Auto",
-            subcategory="Gas",
-            source_type="csv",
-            source_origin="chase_credit",
-        )
-        _insert_matched_txn(
-            db,
-            "t_live",
-            source_type="csv",
-            source_origin="chase_credit",
-            category="Gas",
-            subcategory=None,
-        )
-        _seed_gold_transaction(db, "t_live")
-        before = CATEGORIZE_PROVIDER_NATIVE_TOTAL.labels(
-            source_type="csv", trigger="sweep"
-        )._value.get()  # type: ignore[reportPrivateUsage] — prometheus internals
-
-        n = apply_source_category_map(db)
-
-        after = CATEGORIZE_PROVIDER_NATIVE_TOTAL.labels(
-            source_type="csv", trigger="sweep"
-        )._value.get()  # type: ignore[reportPrivateUsage]
-        assert n == 1
-        assert after == before + 1, "the written row dropped its metric increment"
-        row = db.execute(
-            "SELECT category_id FROM app.transaction_categories "
-            "WHERE transaction_id='t_live'"
-        ).fetchone()
-        assert row == ("cat-gas",)
-
 
 class TestCategorizePendingSourceCategoryMapPass:
     """Proves the source-category-map pass is wired into categorize_pending."""
@@ -4248,44 +4172,7 @@ class TestPlaidCategorizerObservability:
         assert stats["by_provider_native"] == 1
 
     @pytest.mark.unit
-    def test_write_increments_provider_native_counter(self, db: Database) -> None:
-        """A successful plaid write increments CATEGORIZE_PROVIDER_NATIVE_TOTAL."""
-        from moneybin.metrics.registry import CATEGORIZE_PROVIDER_NATIVE_TOTAL
-
-        refresh_views(db)
-        _seed_bridge_mapping(
-            db,
-            source_category_code="FOOD_AND_DRINK_COFFEE",
-            code_level="detailed",
-            category_id="FND-COF",
-            category="Food & Drink",
-            subcategory="Coffee Shops",
-        )
-        _insert_plaid_txn(
-            db,
-            "t1",
-            category_detailed="FOOD_AND_DRINK_COFFEE",
-            plaid_category="FOOD_AND_DRINK",
-            category_confidence="HIGH",
-        )
-        _seed_gold_transaction(db, "t1")
-        before = CATEGORIZE_PROVIDER_NATIVE_TOTAL.labels(
-            source_type="plaid", trigger="sweep"
-        )._value.get()  # type: ignore[reportPrivateUsage] — prometheus internals
-
-        n = apply_plaid_categories(db)
-
-        after = CATEGORIZE_PROVIDER_NATIVE_TOTAL.labels(
-            source_type="plaid", trigger="sweep"
-        )._value.get()  # type: ignore[reportPrivateUsage]
-        assert n == 1
-        assert after == before + 1
-
-    @pytest.mark.unit
-    def test_confidence_skip_increments_below_gate_counter(self, db: Database) -> None:
-        """A LOW-confidence match increments the skipped counter with reason='below_gate'."""
-        from moneybin.metrics.registry import CATEGORIZE_SKIPPED_CONFIDENCE_TOTAL
-
+    def test_a_low_confidence_match_is_skipped(self, db: Database) -> None:
         refresh_views(db)
         _seed_bridge_mapping(
             db,
@@ -4302,28 +4189,14 @@ class TestPlaidCategorizerObservability:
             plaid_category="FOOD_AND_DRINK",
             category_confidence="LOW",
         )
-        before = CATEGORIZE_SKIPPED_CONFIDENCE_TOTAL.labels(
-            source_type="plaid", reason="below_gate", trigger="sweep"
-        )._value.get()  # type: ignore[reportPrivateUsage] — prometheus internals
 
         n = apply_plaid_categories(db)
 
-        after = CATEGORIZE_SKIPPED_CONFIDENCE_TOTAL.labels(
-            source_type="plaid", reason="below_gate", trigger="sweep"
-        )._value.get()  # type: ignore[reportPrivateUsage]
         assert n == 0
-        assert after == before + 1
 
     @pytest.mark.unit
-    def test_unknown_confidence_increments_unknown_counter(self, db: Database) -> None:
-        """An UNKNOWN confidence level increments the skipped counter reason='unknown'.
-
-        A distinct reason from a below-gate rejection: UNKNOWN maps to a NULL
-        numeric confidence (a data-quality signal), so it must not be conflated
-        with a genuine low-confidence skip.
-        """
-        from moneybin.metrics.registry import CATEGORIZE_SKIPPED_CONFIDENCE_TOTAL
-
+    def test_an_unknown_confidence_match_is_skipped(self, db: Database) -> None:
+        """UNKNOWN maps to a NULL numeric confidence, not to a low one."""
         refresh_views(db)
         _seed_bridge_mapping(
             db,
@@ -4340,17 +4213,10 @@ class TestPlaidCategorizerObservability:
             plaid_category="FOOD_AND_DRINK",
             category_confidence="UNKNOWN",
         )
-        before = CATEGORIZE_SKIPPED_CONFIDENCE_TOTAL.labels(
-            source_type="plaid", reason="unknown", trigger="sweep"
-        )._value.get()  # type: ignore[reportPrivateUsage] — prometheus internals
 
         n = apply_plaid_categories(db)
 
-        after = CATEGORIZE_SKIPPED_CONFIDENCE_TOTAL.labels(
-            source_type="plaid", reason="unknown", trigger="sweep"
-        )._value.get()  # type: ignore[reportPrivateUsage]
         assert n == 0
-        assert after == before + 1
 
     @pytest.mark.unit
     def test_plaid_unmapped_counts_uncovered_pfc_codes(self, db: Database) -> None:

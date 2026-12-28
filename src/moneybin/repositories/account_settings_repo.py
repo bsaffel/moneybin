@@ -38,8 +38,6 @@ _CHANGE_STAMPS: tuple[tuple[str, str, Any], ...] = (
 class AccountSettingsRepo(BaseRepo):
     """Audited CRUD over ``app.account_settings`` (one row per account)."""
 
-    repository = "account_settings"
-
     table_ref = ACCOUNT_SETTINGS
     pk_columns = ("account_id",)
     columns = (

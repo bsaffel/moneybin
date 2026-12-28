@@ -1,10 +1,4 @@
-"""Verify Database wiring emits a checkpoint after migrations apply.
-
-Pins the wiring between MigrationRunner.apply_all() and
-Database.checkpoint("post_migration") on the write-mode init path. A
-no-op open (already-migrated DB) must NOT increment the counter — that
-would dilute the dashboard signal for "a real migration ran here."
-"""
+"""A write open checkpoints after migrations apply, and only then."""
 
 from __future__ import annotations
 
@@ -15,19 +9,27 @@ import pytest
 
 from moneybin.database import Database
 from moneybin.db_lock import CheckpointReason
-from moneybin.metrics.registry import DB_CHECKPOINT_TOTAL
 from tests.moneybin.db_helpers import start_with_migrations
 
 
-def test_checkpoint_fires_after_migrations_apply(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The post_migration checkpoint fires after applying pending migrations.
+@pytest.fixture
+def checkpoints(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record the reason of every checkpoint while still running it."""
+    reasons: list[str] = []
+    real_checkpoint = Database.checkpoint
 
-    Verifies the counter increments at least once after a first-init write
-    open that runs the migration runner.
-    """
-    before = DB_CHECKPOINT_TOTAL.labels(reason="post_migration")._value.get()  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals
+    def spy(self: Database, reason: CheckpointReason) -> None:
+        reasons.append(reason)
+        real_checkpoint(self, reason)
+
+    monkeypatch.setattr(Database, "checkpoint", spy)
+    return reasons
+
+
+def test_checkpoint_fires_after_migrations_apply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, checkpoints: list[str]
+) -> None:
+    """The post_migration checkpoint fires after applying pending migrations."""
     mock_store = MagicMock()
     mock_store.get_key.return_value = "mig-checkpoint-key"
     # A fresh baseline applies nothing, so a post-baseline migration must exist.
@@ -41,20 +43,14 @@ def test_checkpoint_fires_after_migrations_apply(
         secret_store=mock_store,
         no_auto_upgrade=False,
     )
-    try:
-        after = DB_CHECKPOINT_TOTAL.labels(reason="post_migration")._value.get()  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals
-        assert after >= before + 1, (
-            "Post-migration checkpoint did not fire after Database init "
-            "with migrations enabled."
-        )
-    finally:
-        database.close()
+    database.close()
+    assert "post_migration" in checkpoints
 
 
 def test_checkpoint_does_not_fire_when_no_migrations_pending(
-    tmp_path: Path,
+    tmp_path: Path, checkpoints: list[str]
 ) -> None:
-    """Re-opening a fully-migrated DB must not increment the counter."""
+    """Re-opening a fully migrated database applies nothing to checkpoint."""
     mock_store = MagicMock()
     mock_store.get_key.return_value = "mig-checkpoint-key"
     # First open: runs migrations.
@@ -65,7 +61,7 @@ def test_checkpoint_does_not_fire_when_no_migrations_pending(
         no_auto_upgrade=False,
     )
     db1.close()
-    before = DB_CHECKPOINT_TOTAL.labels(reason="post_migration")._value.get()  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals
+    checkpoints.clear()
     # Second open: nothing to migrate.
     db2 = Database(
         tmp_path / "mig.duckdb",
@@ -73,11 +69,8 @@ def test_checkpoint_does_not_fire_when_no_migrations_pending(
         secret_store=mock_store,
         no_auto_upgrade=False,
     )
-    try:
-        after = DB_CHECKPOINT_TOTAL.labels(reason="post_migration")._value.get()  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals
-        assert after == before
-    finally:
-        db2.close()
+    db2.close()
+    assert "post_migration" not in checkpoints
 
 
 def test_checkpoint_failure_during_init_does_not_fail_open(

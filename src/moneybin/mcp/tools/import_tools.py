@@ -536,7 +536,6 @@ def _import_batch(
         ImportAttempt,
         ImportService,
         confirmation_file_result,
-        count_needs_help,
         failed_file_result,
         imported_file_result,
         outcome_error,
@@ -729,7 +728,6 @@ def _import_batch(
                 transfers_retired=transfers_retired,
                 refresh_steps=refresh_steps,
             )
-        count_needs_help(file_path, batch.per_file[0].diagnosis)
     else:
         with get_database(read_only=False) as db:
             batch = ImportService(db).import_files(

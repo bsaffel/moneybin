@@ -413,8 +413,7 @@ def score_mapping(
 ) -> tuple[float, tuple[str, ...]]:
     """Compute a normalized confidence score + the missing-required set.
 
-    The sole emitter of the discrete score vocabulary the detection metrics
-    bucket on — re-derive it anywhere else and the buckets drift.
+    The only place the discrete score values are set.
     """
     has_date = "transaction_date" in mapping
     has_single_amount = "amount" in mapping

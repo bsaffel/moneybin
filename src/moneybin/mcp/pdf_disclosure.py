@@ -50,7 +50,6 @@ from moneybin.mcp.elicitation import (
     FORM_CONFIG,
     PromptFailure,
     elicit_form,
-    record_unavailable,
     supports_elicitation,
 )
 from moneybin.privacy.disclosure import (
@@ -72,7 +71,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_SITE = "pdf_disclosure"
 _HOST_CATEGORY = "smart-import-parsing"
 _MAX_ISSUED = 1024
 
@@ -451,7 +449,6 @@ async def obtain_disclosure_consent(
             raise _use_preview()
         return await _elicit(ctx, host, pending, statement, binding_id, tool)
 
-    record_unavailable(ctx, site=_SITE)
     if confirmation_token is not None:
         return await _redeem(
             host,
@@ -517,7 +514,6 @@ async def _elicit(
         message,
         response_type=response_type,
         binding=binding,
-        site=_SITE,
     )
     if isinstance(result, PromptFailure):
         raise UserError(

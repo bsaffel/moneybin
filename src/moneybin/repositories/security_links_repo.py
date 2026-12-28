@@ -22,7 +22,6 @@ from moneybin.tables import MANUAL_INVESTMENT_TRANSACTIONS, SECURITY_LINKS, Tabl
 class SecurityLinksRepo(LinksRepoBase):
     """Audited CRUD over ``app.security_links``."""
 
-    repository: ClassVar[str] = "security_links"
     table_ref: ClassVar[TableRef] = SECURITY_LINKS
     columns: ClassVar[tuple[str, ...]] = (
         "link_id",

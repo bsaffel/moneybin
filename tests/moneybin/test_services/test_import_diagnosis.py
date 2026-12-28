@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from collections import Counter
 from collections.abc import Callable, Sequence
 from decimal import Decimal
 from pathlib import Path
@@ -27,7 +26,6 @@ from moneybin.extractors.pdf.ir import PdfDocument
 from moneybin.extractors.pdf.metadata import StatementMetadata
 from moneybin.extractors.pdf.recipe import UnplacedCause, UnplacedRow
 from moneybin.mcp.tools.import_tools import import_files
-from moneybin.metrics.registry import IMPORT_NEEDS_HELP_TOTAL
 from moneybin.services.import_diagnosis import (
     BRIDGE_ELIGIBLE_REASONS,
     CAUSE_STAGES,
@@ -365,8 +363,6 @@ def test_import_files_explains_every_file_that_needs_help(
 ) -> None:
     source = write(profile)
     others = [_text("notes.xyz", "not importable\n")(profile)] if batch else []
-    count = IMPORT_NEEDS_HELP_TOTAL.labels(file_type=file_type, reason=reason)
-    before = count._value.get()  # pyright: ignore[reportPrivateUsage]  # no public read
 
     exit_code, [row, *rest] = _files(source, *others)
 
@@ -374,7 +370,6 @@ def test_import_files_explains_every_file_that_needs_help(
     assert row["outcome"] == "needs_help"
     assert (row["diagnosis"]["reason"], row["diagnosis"]["stage"]) == (reason, stage)
     assert [c["kind"] for c in row["choices"]] == [*offers, "leave"]
-    assert count._value.get() == before + 1  # pyright: ignore[reportPrivateUsage]  # no public read
     # Only needs_help carries them.
     assert not any("diagnosis" in r or "choices" in r for r in rest)
 
@@ -541,20 +536,6 @@ def test_balances_found_never_contradicts_the_reason(
 # ── A refresh that fails after the file was saved ────────────────────────────
 
 
-def _needs_help_counts() -> Counter[str]:
-    """The counter by reason, over every file type."""
-    counts: Counter[str] = Counter()
-    for metric in IMPORT_NEEDS_HELP_TOTAL.collect():
-        for sample in metric.samples:
-            if sample.name.endswith("_total"):
-                counts[sample.labels["reason"]] += int(sample.value)
-    return counts
-
-
-def _new_counts(before: Counter[str]) -> dict[str, int]:
-    return dict(_needs_help_counts() - before)
-
-
 def _fail_refresh(*_: Any, **__: Any) -> None:
     raise RuntimeError("CANARY refresh")
 
@@ -565,7 +546,6 @@ def test_a_failed_refresh_does_not_say_saving_the_balances_failed(
 ) -> None:
     monkeypatch.setattr("moneybin.services.import_service._refresh", _fail_refresh)
     source = _text("balances.ofx", _balances_only_ofx())(profile)
-    before = _needs_help_counts()
 
     result = CliRunner().invoke(app, ["files", str(source), "-o", "json"])
 
@@ -573,36 +553,31 @@ def test_a_failed_refresh_does_not_say_saving_the_balances_failed(
     assert result.exit_code == 1
     assert row["diagnosis"]["reason"] == "balances_only"
     assert "CANARY" not in result.output
-    assert _new_counts(before) == {"balances_only": 1}
 
 
 @pytest.mark.integration
 @pytest.mark.parametrize(
-    ("write", "outcome", "counted"),
+    ("write", "outcome"),
     [
-        pytest.param(_GOOD_CSV, "imported", {}, id="imported"),
+        pytest.param(_GOOD_CSV, "imported", id="imported"),
         pytest.param(
             _text("balances.ofx", _balances_only_ofx()),
             "needs_help",
-            {"balances_only": 1},
             id="balances-only",
         ),
     ],
 )
-async def test_mcp_counts_a_file_once_by_what_became_of_it(
+async def test_a_failed_refresh_leaves_each_mcp_file_its_own_outcome(
     profile: Path,
     monkeypatch: MonkeyPatch,
     write: Writer,
     outcome: str,
-    counted: dict[str, int],
 ) -> None:
     monkeypatch.setattr("moneybin.orchestration.refresh.refresh", _fail_refresh)
-    before = _needs_help_counts()
 
     response = await import_files(paths=[str(write(profile))])
 
     assert response.data.files[0].outcome == outcome
-    assert _new_counts(before) == counted
 
 
 @pytest.mark.integration

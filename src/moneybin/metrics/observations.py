@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
 Outcome = Literal["commit", "rollback"]
-# "either" is for a measurement that counts however the work ends.
-ObservationDisposition = Literal["commit", "rollback", "either"]
 
 
 @dataclass(frozen=True)
@@ -19,7 +16,7 @@ class _Observation:
     metric: Any
     value: float
     labels: dict[str, str]
-    disposition: ObservationDisposition
+    disposition: Outcome
 
     def apply(self) -> None:
         """Record this mutation on its metric."""
@@ -43,7 +40,6 @@ class MetricObservations:
 
     live: bool = False
     _items: list[_Observation] = field(default_factory=list)
-    _callbacks: list[Callable[[], None]] = field(default_factory=list)
 
     def counter(
         self,
@@ -51,7 +47,7 @@ class MetricObservations:
         *,
         labels: dict[str, str],
         amount: float = 1,
-        disposition: ObservationDisposition = "commit",
+        disposition: Outcome = "commit",
     ) -> None:
         """Record a counter increment."""
         self._add(_Observation("counter", metric, amount, labels, disposition))
@@ -62,17 +58,10 @@ class MetricObservations:
         value: float,
         *,
         labels: dict[str, str],
-        disposition: ObservationDisposition = "commit",
+        disposition: Outcome = "commit",
     ) -> None:
         """Record a histogram observation."""
         self._add(_Observation("observe", metric, value, labels, disposition))
-
-    def callback(self, callback: Callable[[], None]) -> None:
-        """Run a metric refresh that must query committed database state."""
-        if self.live:
-            callback()
-        else:
-            self._callbacks.append(callback)
 
     def _add(self, item: _Observation) -> None:
         if self.live:
@@ -83,13 +72,9 @@ class MetricObservations:
     def flush(self, outcome: Outcome = "commit") -> None:
         """Apply what the outcome calls for and discard the rest."""
         items, self._items = self._items, []
-        callbacks, self._callbacks = self._callbacks, []
         for item in items:
-            if item.disposition in (outcome, "either"):
+            if item.disposition == outcome:
                 item.apply()
-        if outcome == "commit":
-            for callback in callbacks:
-                callback()
 
 
 # Holds nothing between calls, so every caller can share it.

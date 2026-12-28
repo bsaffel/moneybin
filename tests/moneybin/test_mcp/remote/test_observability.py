@@ -1,4 +1,4 @@
-"""Remote telemetry accounts for actual refusals, revocations and completed sends."""
+"""Remote telemetry accounts for actual refusals and revocations."""
 
 import asyncio
 import json
@@ -8,36 +8,31 @@ from unittest.mock import patch
 
 import httpx2
 import pytest
-from prometheus_client import REGISTRY
 from starlette.types import Message
 
+from moneybin.mcp.remote import observability
 from moneybin.mcp.remote.app import create_remote_app
-from moneybin.mcp.remote.observability import RemoteObservation, record_denial
+from moneybin.mcp.remote.observability import record_denial
 from tests.moneybin.test_mcp.remote.test_auth import harness as _auth_harness
 
 remote_harness = _auth_harness
 
 
-def sample(name: str, **labels: str) -> float:
-    return REGISTRY.get_sample_value(name, labels) or 0.0
+def capture_denials(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """Collect the reason and operation of each refusal audited from here on."""
+    denials: list[tuple[str, str]] = []
+
+    def record(event: dict[str, Any]) -> None:
+        if event["action"] == "remote.denied":
+            denials.append((event["reason"], event["operation"]))
+
+    monkeypatch.setattr(observability, "write_privacy_event", record)
+    monkeypatch.setattr(observability, "_DENIAL_AUDIT_LAST", {})
+    return denials
 
 
 def test_labels_and_audit_events_never_include_untrusted_values() -> None:
-    before = sample(
-        "moneybin_remote_denials_total", reason="unknown", operation="unknown"
-    )
     record_denial("TOKEN-SENTINEL", "CALLER-SENTINEL")
-    assert (
-        sample("moneybin_remote_denials_total", reason="unknown", operation="unknown")
-        == before + 1
-    )
-    families = [
-        family
-        for family in REGISTRY.collect()
-        if family.name.startswith("moneybin_remote_")
-    ]
-    assert "TOKEN-SENTINEL" not in str(families)
-    assert "CALLER-SENTINEL" not in str(families)
     from moneybin.privacy.log import read_privacy_events
 
     events = read_privacy_events({}, max_rows=10)
@@ -46,34 +41,9 @@ def test_labels_and_audit_events_never_include_untrusted_values() -> None:
     assert "SENTINEL" not in str(events)
 
 
-async def test_failed_final_send_cannot_record_success() -> None:
-    before = sample(
-        "moneybin_remote_request_duration_seconds_count",
-        operation="reports.read",
-        outcome="error",
-    )
-    observation = RemoteObservation()
-    observation.set_operation("reports.read")
-
-    async def fail(_message: Message) -> None:
-        raise RuntimeError("TOKEN-SENTINEL")
-
-    with pytest.raises(RuntimeError):
-        await observation.send(fail, {"type": "http.response.body", "body": b""})
-    observation.finish()
-    assert (
-        sample(
-            "moneybin_remote_request_duration_seconds_count",
-            operation="reports.read",
-            outcome="error",
-        )
-        == before + 1
-    )
-
-
 @pytest.mark.parametrize("cancelled", [False, True])
 async def test_final_send_retains_permit_and_releases_on_completion_or_cancellation(
-    remote_harness: tuple[Any, ...], cancelled: bool
+    remote_harness: tuple[Any, ...], cancelled: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from moneybin.mcp._registration import register
     from moneybin.mcp.remote.limits import RemoteLimitError
@@ -119,13 +89,6 @@ async def test_final_send_retains_permit_and_releases_on_completion_or_cancellat
     ):
         app = create_remote_app(deployment, config, authority, proxy)
         register(app.server, synthetic_read, "reports", "Synthetic read")
-        baseline = sample("moneybin_remote_in_flight")
-        expected_outcome = "cancelled" if cancelled else "success"
-        before = sample(
-            "moneybin_remote_request_duration_seconds_count",
-            operation="reports.read",
-            outcome=expected_outcome,
-        )
         body = json.dumps({
             "jsonrpc": "2.0",
             "id": 1,
@@ -177,24 +140,11 @@ async def test_final_send_retains_permit_and_releases_on_completion_or_cancellat
         async with app.http_app.router.lifespan_context(app.http_app):
             task = asyncio.create_task(app(scope, receive, send))
             await asyncio.wait_for(entered.wait(), 5)
-            assert sample("moneybin_remote_in_flight") == baseline + 1
-            assert (
-                sample(
-                    "moneybin_remote_request_duration_seconds_count",
-                    operation="reports.read",
-                    outcome=expected_outcome,
-                )
-                == before
-            )
             for number in range(config.max_concurrent_operations - 1):
                 await app._limits.acquire(f"synthetic-parallel-{number}")  # pyright: ignore[reportPrivateUsage]  # fill other finite permits
             with pytest.raises(RemoteLimitError, match="concurrency"):
                 await app._limits.acquire("another-synthetic-grant")  # pyright: ignore[reportPrivateUsage]  # real transport must retain permit
-            denied_before = sample(
-                "moneybin_remote_denials_total",
-                reason="concurrency",
-                operation="reports.read",
-            )
+            denials = capture_denials(monkeypatch)
             async with httpx2.AsyncClient(
                 transport=httpx2.ASGITransport(app=app),
                 base_url=deployment.resource_url.removesuffix("/mcp"),
@@ -209,14 +159,7 @@ async def test_final_send_retains_permit_and_releases_on_completion_or_cancellat
                     },
                 )
             assert denied.status_code == 403
-            assert (
-                sample(
-                    "moneybin_remote_denials_total",
-                    reason="concurrency",
-                    operation="reports.read",
-                )
-                == denied_before + 1
-            )
+            assert denials == [("concurrency", "reports.read")]
             for _ in range(config.max_concurrent_operations - 1):
                 app._limits.release()  # pyright: ignore[reportPrivateUsage]  # release only synthetic parallel permits
             if cancelled:
@@ -226,58 +169,19 @@ async def test_final_send_retains_permit_and_releases_on_completion_or_cancellat
             else:
                 release.set()
                 await asyncio.wait_for(task, 5)
-        assert sample("moneybin_remote_in_flight") == baseline
-        assert (
-            sample(
-                "moneybin_remote_request_duration_seconds_count",
-                operation="reports.read",
-                outcome=expected_outcome,
-            )
-            == before + 1
-        )
 
 
-def test_invalid_completion_outcome_cannot_create_an_unbounded_label() -> None:
-    before = sample(
-        "moneybin_remote_request_duration_seconds_count",
-        operation="unknown",
-        outcome="error",
-    )
-    observation = RemoteObservation()
-    observation.finish("OUTCOME-SENTINEL")  # pyright: ignore[reportArgumentType]  # hostile runtime value at accounting boundary
-    assert (
-        sample(
-            "moneybin_remote_request_duration_seconds_count",
-            operation="unknown",
-            outcome="error",
-        )
-        == before + 1
-    )
-    families = [
-        family
-        for family in REGISTRY.collect()
-        if family.name.startswith("moneybin_remote_")
-    ]
-    assert "OUTCOME-SENTINEL" not in str(families)
-
-
-def test_repeated_denials_bound_audit_io_but_count_every_request(
+def test_repeated_denials_are_audited_once_a_minute(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from moneybin.mcp.remote import observability
-    from moneybin.metrics.registry import REMOTE_DENIALS_TOTAL
-
     receipts: list[dict[str, Any]] = []
     monkeypatch.setattr(observability, "write_privacy_event", receipts.append)
     monkeypatch.setattr(observability, "_DENIAL_AUDIT_LAST", {}, raising=False)
-    counter = REMOTE_DENIALS_TOTAL.labels(reason="rate", operation="unknown")
-    before = counter._value.get()  # pyright: ignore[reportPrivateUsage]  # observe counter delta
     for stamp in (0.0, 1.0, 59.0):
         with patch(
             "moneybin.mcp.remote.observability.time.monotonic", return_value=stamp
         ):
             observability.record_denial("rate")
-    assert counter._value.get() - before == 3  # pyright: ignore[reportPrivateUsage]  # observe counter delta
     assert len(receipts) == 1
     with patch("moneybin.mcp.remote.observability.time.monotonic", return_value=60.0):
         observability.record_denial("rate")

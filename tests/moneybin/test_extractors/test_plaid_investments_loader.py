@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 import yaml
-from prometheus_client import REGISTRY
 
 from moneybin.connectors.sync_models import PlaidSyncDataResponse
 from moneybin.database import Database
@@ -365,19 +364,17 @@ def test_missing_window_start_raises(
         _load(db, broken)
 
 
-def test_drift_guard_counts_unreconcilable_rows(
-    db: Database, sync_data: PlaidSyncDataResponse
+def test_drift_guard_warns_about_unreconcilable_rows(
+    db: Database, sync_data: PlaidSyncDataResponse, caplog: pytest.LogCaptureFixture
 ) -> None:
-    name = "moneybin_investment_amount_drift_rows_total"
-    before = REGISTRY.get_sample_value(name) or 0.0
     _load(db, sync_data)
     # itx_drift_1 only; itx_large_qty_1 reconciles within the scaled tolerance
     # (see test_large_quantity_price_rounding_does_not_count_as_drift below).
-    assert (REGISTRY.get_sample_value(name) or 0.0) - before == 1.0
+    assert "1 Plaid investment transaction(s) failed amount" in caplog.text
 
 
 def test_large_quantity_price_rounding_does_not_count_as_drift(
-    db: Database, sync_data: PlaidSyncDataResponse
+    db: Database, sync_data: PlaidSyncDataResponse, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Coarse-precision price rounding at scale must not false-positive as drift.
 
@@ -395,14 +392,12 @@ def test_large_quantity_price_rounding_does_not_count_as_drift(
         for txn in only_large_qty.investment_transactions
         if txn.investment_transaction_id == "itx_large_qty_1"
     ]
-    name = "moneybin_investment_amount_drift_rows_total"
-    before = REGISTRY.get_sample_value(name) or 0.0
     _load(db, only_large_qty, job_id="job-large-qty")
-    assert (REGISTRY.get_sample_value(name) or 0.0) - before == 0.0
+    assert "failed amount" not in caplog.text
 
 
-def test_zero_quantity_buy_reaches_reconciliation_and_counts_drift(
-    db: Database,
+def test_zero_quantity_buy_reaches_the_drift_check(
+    db: Database, caplog: pytest.LogCaptureFixture
 ) -> None:
     """quantity=Decimal('0') is falsy but not None -- the guard must not skip it.
 
@@ -444,10 +439,8 @@ def test_zero_quantity_buy_reaches_reconciliation_and_counts_drift(
             ],
         },
     }
-    name = "moneybin_investment_amount_drift_rows_total"
-    before = REGISTRY.get_sample_value(name) or 0.0
     _load(db, PlaidSyncDataResponse.model_validate(payload), job_id="j-zero-qty")
-    assert (REGISTRY.get_sample_value(name) or 0.0) - before == 1.0
+    assert "1 Plaid investment transaction(s) failed amount" in caplog.text
 
 
 def test_event_timestamps_preserve_instants_in_a_non_utc_session(
@@ -693,32 +686,18 @@ def test_load_result_counts_price_rows(
     assert result.security_prices_loaded == 2
 
 
-def test_reload_counts_no_price_rows_and_does_not_advance_the_metric(
+def test_reload_counts_no_price_rows(
     db: Database, sync_data: PlaidSyncDataResponse
 ) -> None:
-    """The stalled-feed detector must be able to read zero.
-
-    Plaid re-reports the same (security_id, close_price_as_of) on every pull
-    until the close date advances, and the append-only insert drops every one
-    of them. If the metric, the log line, or the returned count reported rows
-    OFFERED, moneybin_price_rows_written_total would climb steadily through a
-    completely stalled upstream feed — the one condition it exists to expose.
-    """
-    name = "moneybin_price_rows_written_total"
-    labels = {"source_type": "plaid"}
-
+    """A re-reported observation is dropped, so the count reports rows written, not offered."""
     first = _load(db, sync_data, job_id="job-price-1")
     assert first.security_prices_loaded == 2, "first pull writes both observations"
 
-    before = REGISTRY.get_sample_value(name, labels) or 0.0
     second = _load(db, sync_data, job_id="job-price-2")
 
     assert second.security_prices_loaded == 0, (
         "a re-reported observation is dropped by on_conflict='ignore'; "
         "the returned count must report rows written, not rows offered"
-    )
-    assert (REGISTRY.get_sample_value(name, labels) or 0.0) - before == 0.0, (
-        "the counter must stay flat when nothing was written"
     )
     stored = db.execute("SELECT COUNT(*) FROM raw.security_prices").fetchone()
     assert stored == (2,), "no second copy landed — the count matches the table"

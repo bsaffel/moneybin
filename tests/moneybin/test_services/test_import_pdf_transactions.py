@@ -22,6 +22,7 @@ from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
+from prometheus_client import REGISTRY
 
 from moneybin.database import Database
 from moneybin.errors import UserError
@@ -226,18 +227,19 @@ def _count(db: Database, query: str) -> int:
     return int(row[0])
 
 
+def _pdf_errors(error_type: str) -> float:
+    labels = {"source_type": "pdf", "error_type": error_type}
+    return REGISTRY.get_sample_value("moneybin_import_errors_total", labels) or 0
+
+
 @pytest.mark.integration
-def test_pdf_transaction_import_joins_outer_transaction_and_buffers_metrics(
+def test_pdf_transaction_import_joins_outer_transaction(
     db: Database,
     tmp_path: Path,
 ) -> None:
-    from moneybin.metrics.registry import PDF_IMPORT_TOTAL
 
     doc = _standard_doc()
     svc, fake_pdf = _service_with_fake_pdf(db, doc, tmp_path)
-    observations = MetricObservations()
-    metric = PDF_IMPORT_TOTAL.labels(outcome="transactions", rung="deterministic")
-    before = metric._value.get()  # type: ignore[reportPrivateUsage]
 
     db.begin()
     try:
@@ -250,7 +252,6 @@ def test_pdf_transaction_import_joins_outer_transaction_and_buffers_metrics(
                 fake_pdf,
                 refresh=False,
                 in_outer_txn=True,
-                observations=observations,
             )
         assert result.transactions == 2
         assert _count(db, "SELECT COUNT(*) FROM raw.tabular_transactions") == 2
@@ -261,25 +262,16 @@ def test_pdf_transaction_import_joins_outer_transaction_and_buffers_metrics(
     assert _count(db, "SELECT COUNT(*) FROM raw.tabular_accounts") == 0
     assert _count(db, "SELECT COUNT(*) FROM app.import_log") == 0
     assert _count(db, "SELECT COUNT(*) FROM app.pdf_formats") == 0
-    assert metric._value.get() == before  # type: ignore[reportPrivateUsage]
-    observations.flush("rollback")
-    assert metric._value.get() == before  # type: ignore[reportPrivateUsage]
 
 
 @pytest.mark.integration
-def test_pdf_seed_import_joins_outer_transaction_and_buffers_metrics(
+def test_pdf_seed_import_joins_outer_transaction(
     db: Database,
     tmp_path: Path,
 ) -> None:
-    from moneybin.metrics.registry import PDF_IMPORT_TOTAL, PDF_SEED_ROWS_TOTAL
 
     doc = _holdings_doc()
     svc, fake_pdf = _service_with_fake_pdf(db, doc, tmp_path)
-    observations = MetricObservations()
-    import_metric = PDF_IMPORT_TOTAL.labels(outcome="seed", rung="deterministic")
-    seed_metric = PDF_SEED_ROWS_TOTAL.labels(alias="statement")
-    import_before = import_metric._value.get()  # type: ignore[reportPrivateUsage]
-    seed_before = seed_metric._value.get()  # type: ignore[reportPrivateUsage]
 
     db.begin()
     try:
@@ -292,7 +284,6 @@ def test_pdf_seed_import_joins_outer_transaction_and_buffers_metrics(
                 fake_pdf,
                 refresh=False,
                 in_outer_txn=True,
-                observations=observations,
             )
         assert result.details["seed_rows"] == 2
         assert _count(db, "SELECT COUNT(*) FROM raw.pdf_seeds") == 2
@@ -301,24 +292,17 @@ def test_pdf_seed_import_joins_outer_transaction_and_buffers_metrics(
 
     assert _count(db, "SELECT COUNT(*) FROM raw.pdf_seeds") == 0
     assert _count(db, "SELECT COUNT(*) FROM app.import_log") == 0
-    assert import_metric._value.get() == import_before  # type: ignore[reportPrivateUsage]
-    assert seed_metric._value.get() == seed_before  # type: ignore[reportPrivateUsage]
-    observations.flush("rollback")
-    assert import_metric._value.get() == import_before  # type: ignore[reportPrivateUsage]
-    assert seed_metric._value.get() == seed_before  # type: ignore[reportPrivateUsage]
 
 
 @pytest.mark.integration
-def test_pdf_extraction_failure_metric_can_be_buffered(
+def test_pdf_extraction_failure_is_counted_once_flushed(
     db: Database,
     tmp_path: Path,
 ) -> None:
-    from moneybin.metrics.registry import PDF_IMPORT_TOTAL
+    before = _pdf_errors("read")
 
     svc, fake_pdf = _service_with_fake_pdf(db, _standard_doc(), tmp_path)
     observations = MetricObservations()
-    metric = PDF_IMPORT_TOTAL.labels(outcome="failed", rung="deterministic")
-    before = metric._value.get()  # type: ignore[reportPrivateUsage]
 
     with (
         patch(
@@ -335,53 +319,9 @@ def test_pdf_extraction_failure_metric_can_be_buffered(
             observations=observations,
         )
 
-    assert metric._value.get() == before  # type: ignore[reportPrivateUsage]
+    assert _pdf_errors("read") == before
     observations.flush("rollback")
-    assert metric._value.get() == before + 1  # type: ignore[reportPrivateUsage]
-
-
-@pytest.mark.integration
-def test_pdf_read_failure_bumps_failed_metric(
-    db: Database,
-    tmp_path: Path,
-) -> None:
-    from moneybin.metrics.registry import PDF_IMPORT_TOTAL
-
-    svc, fake_pdf = _service_with_fake_pdf(db, _standard_doc(), tmp_path)
-    metric = PDF_IMPORT_TOTAL.labels(outcome="failed", rung="deterministic")
-    before = metric._value.get()  # type: ignore[reportPrivateUsage]
-
-    with (
-        patch.object(Path, "read_bytes", side_effect=OSError("PDF disappeared")),
-        pytest.raises(OSError, match="disappeared"),
-    ):
-        svc.import_file(fake_pdf, refresh=False)
-
-    assert metric._value.get() == before + 1  # type: ignore[reportPrivateUsage]
-
-
-@pytest.mark.integration
-def test_pdf_sign_proposal_metric_is_buffered_once(
-    db: Database,
-    tmp_path: Path,
-) -> None:
-    from moneybin.metrics.registry import PDF_SIGN_GATE_TOTAL
-
-    observations = MetricObservations()
-    metric = PDF_SIGN_GATE_TOTAL.labels(outcome="proposed")
-    before = metric._value.get()  # type: ignore[reportPrivateUsage]
-
-    with pytest.raises(ImportConfirmationRequiredError):
-        ImportService(db).import_file(
-            write_card_statement_pdf(tmp_path),
-            ImportRequest(save_format=False),
-            refresh=False,
-            observations=observations,
-        )
-
-    assert metric._value.get() == before  # type: ignore[reportPrivateUsage]
-    observations.flush("rollback")
-    assert metric._value.get() == before + 1  # type: ignore[reportPrivateUsage]
+    assert _pdf_errors("read") == before + 1
 
 
 @pytest.mark.parametrize(
@@ -992,23 +932,13 @@ def test_pdf_transactions_path_cleanup_on_ingest_failure(
 
 
 @pytest.mark.integration
-def test_pdf_resolver_failure_finalizes_import_and_records_the_failure_metric(
+def test_pdf_resolver_failure_finalizes_the_import_as_failed(
     db: Database, tmp_path: Path
 ) -> None:
-    """A raise inside resolve() must not strand import_log at "importing".
-
-    The resolve() call sits after begin_import() but outside the ingestion
-    try/except below it, so without its own guard an unhandled raise there
-    leaves the row "importing" forever and never emits the failure metric —
-    the import looks perpetually in-flight rather than failed.
-    """
-    from moneybin.metrics.registry import PDF_IMPORT_TOTAL
-
+    """A raise inside resolve() must not strand import_log at "importing"."""
     doc = _standard_doc()
     svc, fake_pdf = _service_with_fake_pdf(db, doc, tmp_path)
     observations = MetricObservations()
-    metric = PDF_IMPORT_TOTAL.labels(outcome="failed", rung="deterministic")
-    before = metric._value.get()  # type: ignore[reportPrivateUsage]
 
     with (
         patch(
@@ -1036,10 +966,9 @@ def test_pdf_resolver_failure_finalizes_import_and_records_the_failure_metric(
     assert log_status is not None
     assert log_status[0] == "failed"
 
-    # The failure metric is buffered, then emitted on flush.
-    assert metric._value.get() == before  # type: ignore[reportPrivateUsage]
+    before = _pdf_errors("load")
     observations.flush("rollback")
-    assert metric._value.get() == before + 1  # type: ignore[reportPrivateUsage]
+    assert _pdf_errors("load") == before + 1
 
 
 @pytest.mark.integration
@@ -1756,14 +1685,10 @@ def test_pdf_scanned_no_text_layer_raises_unsupported(
     """
     from moneybin import error_codes
     from moneybin.errors import UserError
-    from moneybin.metrics.registry import PDF_IMPORT_TOTAL
 
     scanned = _make_doc()  # text_lines=[] and tables=[] → no extractable text layer
     svc, fake_pdf = _service_with_fake_pdf(db, scanned, tmp_path)
 
-    before = PDF_IMPORT_TOTAL.labels(
-        outcome="unsupported", rung="deterministic"
-    )._value.get()  # type: ignore[reportPrivateUsage]
     with patch(
         "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
         return_value=scanned,
@@ -1773,10 +1698,6 @@ def test_pdf_scanned_no_text_layer_raises_unsupported(
 
     assert exc_info.value.code == error_codes.IMPORT_PDF_NO_TEXT_LAYER
     assert "vision-capable" in exc_info.value.message
-    after = PDF_IMPORT_TOTAL.labels(
-        outcome="unsupported", rung="deterministic"
-    )._value.get()  # type: ignore[reportPrivateUsage]
-    assert after == before + 1
 
     # One finished `failed` row, and no orphan seed view.
     log_rows = db.execute(
@@ -2064,31 +1985,11 @@ def test_confirm_does_not_ratify_the_sign_convention(
 
 
 @pytest.mark.integration
-def test_sign_gate_metric_records_all_three_outcomes(
+def test_sign_gate_proposes_then_takes_an_override_or_a_confirm(
     db: Database, tmp_path: Path
 ) -> None:
-    """PDF_SIGN_GATE_TOTAL bumps proposed/confirmed/overridden at their exits.
-
-    The gate had zero telemetry before this fix — a false-positive card
-    detection was invisible in aggregate. Drives all three real transitions
-    (propose, override, confirm) end-to-end rather than asserting against the
-    gate's internals directly.
-
-    ``save_format=False`` on every call keeps each import a fresh
-    auto-derivation: a saved recipe would make the third call a REPLAY
-    (``is_auto_derived`` false), which returns before the ``confirmed`` bump
-    and would make this test's third assertion fail for the wrong reason.
-    """
-    from moneybin.metrics.registry import PDF_SIGN_GATE_TOTAL
-
-    def _count(outcome: str) -> float:
-        return PDF_SIGN_GATE_TOTAL.labels(outcome=outcome)._value.get()  # type: ignore[reportPrivateUsage]
-
+    """save_format=False keeps each import a fresh derivation rather than a replay."""
     svc = ImportService(db)
-
-    proposed_before = _count("proposed")
-    overridden_before = _count("overridden")
-    confirmed_before = _count("confirmed")
 
     with pytest.raises(ImportConfirmationRequiredError):
         svc.import_file(
@@ -2096,21 +1997,18 @@ def test_sign_gate_metric_records_all_three_outcomes(
             ImportRequest(save_format=False),
             refresh=False,
         )
-    assert _count("proposed") == proposed_before + 1
 
     svc.import_file(
         write_card_statement_pdf(tmp_path, month="02"),
         ImportRequest(sign="negative_is_expense", save_format=False),
         refresh=False,
     )
-    assert _count("overridden") == overridden_before + 1
 
     svc.import_file(
         write_card_statement_pdf(tmp_path, month="01"),
         ImportRequest(confirm=True, save_format=False),
         refresh=False,
     )
-    assert _count("confirmed") == confirmed_before + 1
 
 
 def _saved_pdf_format(db: Database) -> tuple[dict[str, Any], str, int]:
@@ -2735,64 +2633,8 @@ def test_partial_pdf_confirmation_reports_ledger_overlap(
     assert candidate.get("overlap_window_start") == "2024-01-15"
     assert candidate.get("overlap_window_end") == "2024-01-20"
 
-
-@pytest.mark.integration
-def test_pdf_gate_observes_the_measured_overlap_of_the_candidate_it_surfaces(
-    db: Database,
-    tmp_path: Path,
-) -> None:
-    """The gate feeds the histogram that varies with the accounts in front of it.
-
-    Confidence was a per-signal constant, so a histogram of it reported which
-    rungs fired and never whether a proposal was any good. The overlap ratio is
-    fed instead, at the one point overlap is measured. Same fixture as
-    ``test_partial_pdf_confirmation_reports_ledger_overlap``: two of the
-    statement's rows are already held by the twin and both match, so one
-    candidate is surfaced and observed at a ratio of 2/2.
-    """
-    from prometheus_client import REGISTRY
-
-    _seed_chase_twin(db)
-    for transaction_id, transaction_date, amount in (
-        ("existing-coffee", "2024-01-15", "-50.00"),
-        ("existing-paycheck", "2024-01-21", "150.00"),
-    ):
-        db.execute(
-            "INSERT INTO core.fct_transactions "  # test fixture
-            "(transaction_id, account_id, transaction_date, amount, currency_code) "
-            "VALUES (?, ?, ?, ?, ?)",
-            [transaction_id, "acct_existing01", transaction_date, amount, None],
-        )
-    doc = _standard_doc()
-    svc, fake_pdf = _service_with_fake_pdf(db, doc, tmp_path)
-    before_count = (
-        REGISTRY.get_sample_value("moneybin_account_link_overlap_ratio_count") or 0.0
-    )
-    before_sum = (
-        REGISTRY.get_sample_value("moneybin_account_link_overlap_ratio_sum") or 0.0
-    )
-
-    with (
-        patch(
-            "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
-            return_value=doc,
-        ),
-        pytest.raises(ImportConfirmationRequiredError) as exc,
-    ):
-        svc.import_file(fake_pdf, refresh=False)
-
-    [candidate] = exc.value.outcome.account_proposals[0]["candidates"]
-    assert "confidence" not in candidate
-    after_count = (
-        REGISTRY.get_sample_value("moneybin_account_link_overlap_ratio_count") or 0.0
-    )
-    after_sum = (
-        REGISTRY.get_sample_value("moneybin_account_link_overlap_ratio_sum") or 0.0
-    )
-    assert after_count == before_count + 1
     # Exact, not approximate: the ratio is 2/2, and adding 1.0 to the running
     # sum here is the same float operation the histogram just performed.
-    assert after_sum == before_sum + 1.0
 
 
 @pytest.mark.integration

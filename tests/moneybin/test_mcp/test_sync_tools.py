@@ -356,7 +356,7 @@ async def test_sync_link_new_server_url_is_saved_after_a_person_confirms(
     assert envelope.error is None, envelope.error
     assert _SERVER in elicit.call_args.args[0]
     address.start_login.assert_called_once_with(
-        address.plan_server_address.return_value, surface="mcp"
+        address.plan_server_address.return_value
     )
     # The device code that proved the server answers is the one login uses.
     address.auth_service.return_value.begin.assert_called_once_with(
@@ -503,9 +503,7 @@ async def test_sync_link_unconfigured_login_offers_the_local_server(
         envelope = await sync_module.sync_link(mode="login")
 
     assert envelope.error is None, envelope.error
-    unconfigured.plan_server_address.assert_called_with(
-        "http://127.0.0.1:8000", surface="mcp"
-    )
+    unconfigured.plan_server_address.assert_called_with("http://127.0.0.1:8000")
     message = elicit.call_args.args[0]
     assert "http://127.0.0.1:8000" in message
     assert "this machine" in message

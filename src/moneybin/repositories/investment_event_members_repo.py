@@ -14,7 +14,6 @@ from moneybin.tables import INVESTMENT_EVENT_MEMBERS
 class InvestmentEventMembersRepo(BaseRepo):
     """Keep membership writes and their complete audit images atomic."""
 
-    repository = "investment_event_members"
     table_ref = INVESTMENT_EVENT_MEMBERS
     pk_columns = ("membership_id",)
     columns = (

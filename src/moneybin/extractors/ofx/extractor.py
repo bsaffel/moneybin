@@ -822,11 +822,6 @@ class OFXExtractor:
         if transactions_data:
             repaired = _disambiguate_colliding_fitids(transactions_data)
             if repaired:
-                from moneybin.metrics.registry import (
-                    OFX_FITID_COLLISION_REPAIRED_TOTAL,
-                )
-
-                OFX_FITID_COLLISION_REPAIRED_TOTAL.inc(repaired)
                 logger.warning(
                     f"Repaired {repaired} OFX transaction(s) sharing a non-unique "
                     f"FITID within one file (institution reused a FITID for distinct "

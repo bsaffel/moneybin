@@ -40,11 +40,6 @@ from moneybin.connectors.gsheet.url_parser import parse_sheet_url
 from moneybin.database import Database
 from moneybin.extractors.confidence import tier_for
 from moneybin.extractors.tabular.formats import SignConventionType
-from moneybin.metrics.registry import (
-    IMPORT_CONFIRMATIONS_TOTAL,
-    IMPORT_DETECTION_SCORE,
-    IMPORT_OVERRIDE_TOTAL,
-)
 from moneybin.repositories.gsheet_connections_repo import GSheetConnectionsRepo
 from moneybin.services.import_confirmation import (
     MappingValidationError,
@@ -341,10 +336,6 @@ class GSheetConnectionService:
                 detection = adapter.detect(df, account_name=None)
                 tier = detection.confidence
             else:
-                IMPORT_DETECTION_SCORE.observe(detection.score)
-                IMPORT_CONFIRMATIONS_TOTAL.labels(
-                    channel="gsheet", tier=tier, outcome="declined"
-                ).inc()
                 raise LowConfidenceError(
                     "Low-confidence transactions detection. "
                     "Provide --column-mapping or retry with "
@@ -361,10 +352,6 @@ class GSheetConnectionService:
             and req.column_mapping is None
             and not req.yes
         ):
-            IMPORT_DETECTION_SCORE.observe(detection.score)
-            IMPORT_CONFIRMATIONS_TOTAL.labels(
-                channel="gsheet", tier=tier, outcome="declined"
-            ).inc()
             raise AmbiguousDetectionError(
                 "Medium-confidence transactions detection. "
                 "Re-run with --yes to accept the inferred mapping, "
@@ -457,9 +444,6 @@ class GSheetConnectionService:
                 column_mapping=column_mapping,
                 explicit_sign=req.sign,
             )
-            IMPORT_DETECTION_SCORE.observe(detection.score)
-            if req.column_mapping:
-                IMPORT_OVERRIDE_TOTAL.labels(channel="gsheet").inc()
         else:
             column_mapping = detection.column_mapping
 
@@ -490,14 +474,6 @@ class GSheetConnectionService:
             evidence_header=sign_evidence_header,
             human_sign_confirmation=req.human_sign_confirmation,
         )
-
-        if target_adapter == "transactions":
-            outcome = "overridden" if req.column_mapping else "accepted"
-            IMPORT_CONFIRMATIONS_TOTAL.labels(
-                channel="gsheet",
-                tier=tier,
-                outcome=outcome,
-            ).inc()
 
         connection_id = self._repo.insert(
             spreadsheet_id=spreadsheet_id,
@@ -759,10 +735,6 @@ class GSheetConnectionService:
             tier = detection.confidence
 
         if existing["adapter"] == "transactions" and tier == "low":
-            IMPORT_DETECTION_SCORE.observe(detection.score)
-            IMPORT_CONFIRMATIONS_TOTAL.labels(
-                channel="gsheet", tier=tier, outcome="declined"
-            ).inc()
             raise LowConfidenceError(
                 "Reconnect detection returned low confidence; "
                 "the sheet structure may have changed substantially."
@@ -771,10 +743,6 @@ class GSheetConnectionService:
         # Symmetric to connect(): a medium-confidence remap can silently
         # re-pin the wrong mapping, so require explicit acceptance via --yes.
         if existing["adapter"] == "transactions" and tier == "medium" and not yes:
-            IMPORT_DETECTION_SCORE.observe(detection.score)
-            IMPORT_CONFIRMATIONS_TOTAL.labels(
-                channel="gsheet", tier=tier, outcome="declined"
-            ).inc()
             raise AmbiguousDetectionError(
                 "Reconnect detection returned medium confidence. "
                 "Re-run with --yes to accept the inferred mapping."
@@ -794,8 +762,6 @@ class GSheetConnectionService:
             imports_every_column=adapter.imports_every_column,
             mapped_sources=column_mapping,
         )
-        if existing["adapter"] == "transactions":
-            IMPORT_DETECTION_SCORE.observe(detection.score)
 
         if existing["adapter"] == "transactions":
             (
@@ -810,9 +776,7 @@ class GSheetConnectionService:
             sign_convention_to_save = sign or detection.sign_convention
             sign_evidence_header = None
 
-        # Both guards sit ahead of the metric: a refused reconnect persists no
-        # mapping, so booking an accepted confirmation for it overstates the
-        # counter. Keyability is asked first, matching connect, so a sheet with
+        # Keyability is asked first, matching connect, so a sheet with
         # both problems names the same blocker whichever verb reached it.
         _require_keyable_accounts(
             adapter=existing["adapter"],
@@ -830,13 +794,6 @@ class GSheetConnectionService:
             evidence_header=sign_evidence_header,
             human_sign_confirmation=human_sign_confirmation,
         )
-
-        if existing["adapter"] == "transactions":
-            IMPORT_CONFIRMATIONS_TOTAL.labels(
-                channel="gsheet",
-                tier=tier,
-                outcome="accepted",
-            ).inc()
 
         self._repo.update_mapping(
             connection_id,

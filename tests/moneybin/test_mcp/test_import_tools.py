@@ -3234,12 +3234,11 @@ async def test_import_confirm_bridge_sign_degraded_client_retries_with_opaque_to
     assert replayed.error.code == "mutation_confirmation_replayed"
 
 
-async def test_import_confirm_token_reconstruction_does_not_double_count_sign_proposal(
+async def test_import_confirm_token_reconstructs_an_approved_sign_proposal(
     mcp_db: object,
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
 ) -> None:
-    from moneybin.metrics.registry import PDF_SIGN_GATE_TOTAL
 
     pdf = write_card_statement_pdf(tmp_path)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
@@ -3256,21 +3255,14 @@ async def test_import_confirm_token_reconstruction_does_not_double_count_sign_pr
         "moneybin.mcp.confirmation._active_context",
         MagicMock(return_value=None),
     )
-    proposed = PDF_SIGN_GATE_TOTAL.labels(outcome="proposed")
-    confirmed_metric = PDF_SIGN_GATE_TOTAL.labels(outcome="confirmed")
-    proposed_before = proposed._value.get()  # type: ignore[attr-defined]  # testing prometheus internals
-    confirmed_before = confirmed_metric._value.get()  # type: ignore[attr-defined]  # testing prometheus internals
 
-    # The binding rides both calls: the sign grant is bound to the canonical
-    # arguments, and the "confirmed" counter commits with the import, so a call
-    # the account gate stops would discard it. The positional ref is stable even
-    # though the PDF's opaque document key depends on its exact bytes.
+    # The sign grant is bound to the canonical arguments, so the binding rides
+    # both calls. The positional ref is stable even though the PDF's opaque document key depends on its exact bytes.
     bindings = {"@0": "new"}
     required = await import_confirm(preview_id=preview_id, account_bindings=bindings)
 
     assert required.error is not None
     assert required.error.details is not None
-    assert proposed._value.get() == proposed_before + 1  # type: ignore[attr-defined]  # testing prometheus internals
     confirmed = await import_confirm(
         preview_id=preview_id,
         confirmation_token=str(required.error.details["confirmation_token"]),
@@ -3279,8 +3271,6 @@ async def test_import_confirm_token_reconstruction_does_not_double_count_sign_pr
     )
 
     assert confirmed.error is None
-    assert proposed._value.get() == proposed_before + 1  # type: ignore[attr-defined]  # testing prometheus internals
-    assert confirmed_metric._value.get() == confirmed_before + 1  # type: ignore[attr-defined]  # testing prometheus internals
 
 
 async def test_import_confirm_bridge_token_without_reconstructed_proposal_is_mismatch(
@@ -3711,7 +3701,7 @@ async def test_import_confirm_success_flushes_observations_exactly_once(
     histogram.labels.return_value.observe.assert_called_once_with(0.25)
 
 
-async def test_import_confirm_malformed_bridge_observes_failure_after_rollback(
+async def test_import_confirm_malformed_bridge_rolls_back(
     mcp_db: object,
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
@@ -3730,14 +3720,7 @@ async def test_import_confirm_malformed_bridge_observes_failure_after_rollback(
         },
     )
     events: list[str] = []
-    failure = _event_counter(events, "failure")
-    success = MagicMock()
-
-    from moneybin.metrics import registry
-
     _track_completed_rollbacks(monkeypatch, events)
-    monkeypatch.setattr(registry, "PDF_BRIDGE_EGRESS_TOTAL", failure)
-    monkeypatch.setattr(registry, "IMPORT_RECORDS_TOTAL", success)
 
     response = await import_confirm(
         preview_id=preview_id,
@@ -3746,9 +3729,7 @@ async def test_import_confirm_malformed_bridge_observes_failure_after_rollback(
 
     assert response.error is not None
     assert response.error.code == "infra_invalid_input"
-    assert events == ["rollback", "failure"]
-    failure.labels.assert_called_once_with(outcome="invalid")
-    success.labels.assert_not_called()
+    assert events == ["rollback"]
 
 
 async def test_import_confirm_bridge_extraction_failure_observed_after_rollback(
@@ -3792,7 +3773,7 @@ async def test_import_confirm_bridge_extraction_failure_observed_after_rollback(
         "moneybin.extractors.pdf.extractor.PDFExtractor",
         FailingExtractor,
     )
-    monkeypatch.setattr(registry, "PDF_IMPORT_TOTAL", failure)
+    monkeypatch.setattr("moneybin.services.import_service.IMPORT_ERRORS_TOTAL", failure)
     monkeypatch.setattr(registry, "IMPORT_RECORDS_TOTAL", success)
 
     response = await import_confirm(
@@ -3803,7 +3784,7 @@ async def test_import_confirm_bridge_extraction_failure_observed_after_rollback(
     assert response.error is not None
     assert response.error.code == "infra_invalid_input"
     assert events == ["rollback", "failure"]
-    failure.labels.assert_called_once_with(outcome="failed", rung="bridge")
+    failure.labels.assert_called_once_with(source_type="pdf", error_type="read")
     success.labels.assert_not_called()
 
 
@@ -3817,7 +3798,6 @@ async def test_import_confirm_tabular_transform_failures_observed_after_rollback
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     preview = await import_preview(file_path=str(csv))
     events: list[str] = []
-    batch_failure = _event_counter(events, "batch_failure")
     transform_failure = _event_counter(events, "transform_failure")
     success = MagicMock()
 
@@ -3830,10 +3810,6 @@ async def test_import_confirm_tabular_transform_failures_observed_after_rollback
     monkeypatch.setattr(
         "moneybin.extractors.tabular.transforms.transform_dataframe",
         fail_transform,
-    )
-    monkeypatch.setattr(
-        "moneybin.services.import_service.TABULAR_IMPORT_BATCHES",
-        batch_failure,
     )
     monkeypatch.setattr(
         "moneybin.services.import_service.IMPORT_ERRORS_TOTAL",
@@ -3849,8 +3825,7 @@ async def test_import_confirm_tabular_transform_failures_observed_after_rollback
 
     assert response.error is not None
     assert response.error.code == "infra_invalid_input"
-    assert events == ["rollback", "batch_failure", "transform_failure"]
-    batch_failure.labels.assert_called_once_with(status="failed")
+    assert events == ["rollback", "transform_failure"]
     transform_failure.labels.assert_called_once_with(
         source_type="csv",
         error_type="transform",

@@ -72,4 +72,3 @@ def _assign_names(db: Database, rows: list[tuple[Any, ...]], *, actor: str) -> N
             )
             if ask:
                 reviews.open(str(account_id), actor=actor, in_outer_txn=True)
-    reviews.refresh_pending_gauge()

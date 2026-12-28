@@ -241,7 +241,6 @@ def reports_run(
                 result.columns,
                 parameters=parameters,
                 wide=wide,
-                output=output,
                 display_currency=result.display_currency,
             )
     framing: tuple[str, ...] = ()

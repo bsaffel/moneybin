@@ -15,7 +15,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import duckdb
 import pytest
 from fastmcp.server.elicitation import AcceptedElicitation
-from prometheus_client import REGISTRY
 
 from moneybin import error_codes
 from moneybin.database import get_database
@@ -30,7 +29,6 @@ from moneybin.mcp.tools.reviews import (
     reviews,
     reviews_decide,
 )
-from moneybin.metrics.registry import MERCHANT_EXEMPLAR_COUNT
 from moneybin.orchestration.refresh import RefreshResult
 from moneybin.privacy.payloads.reviews import (
     IdentityLinksDecidePayload,
@@ -1279,25 +1277,6 @@ def _seed_alternating_ordinary_decisions() -> dict[str, str]:
     }
 
 
-def _retirement_metric() -> float:
-    return (
-        REGISTRY.get_sample_value(
-            "moneybin_transfer_retirements_total",
-            {"cause": "dedup_component"},
-        )
-        or 0.0
-    )
-
-
-def _merchant_exemplar_metrics() -> dict[str, float]:
-    return {
-        str(sample.labels["merchant_id"]): sample.value
-        for family in MERCHANT_EXEMPLAR_COUNT.collect()
-        for sample in family.samples
-        if sample.name == "moneybin_merchant_exemplar_count"
-    }
-
-
 async def test_ordinary_decisions_preserve_mixed_order_and_final_effects() -> None:
     seeded = _seed_alternating_ordinary_decisions()
 
@@ -1915,7 +1894,7 @@ async def test_ordinary_batch_coalesces_shared_new_merchant_in_input_order() -> 
     ]
 
 
-def test_ordinary_outer_commit_failure_rolls_back_state_and_committed_metrics(
+def test_ordinary_outer_commit_failure_rolls_back_state(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -1934,8 +1913,6 @@ def test_ordinary_outer_commit_failure_rolls_back_state_and_committed_metrics(
             decision="accept",
         ),
     ]
-    retirement_before = _retirement_metric()
-    merchant_metrics_before = _merchant_exemplar_metrics()
     caplog.clear()
 
     def _fail_commit() -> None:
@@ -1950,8 +1927,6 @@ def test_ordinary_outer_commit_failure_rolls_back_state_and_committed_metrics(
             with pytest.raises(RuntimeError, match="outer commit failed"):
                 ReviewDecisionsService(db, actor="mcp").apply_ordinary(requests)
 
-    assert _retirement_metric() == retirement_before
-    assert _merchant_exemplar_metrics() == merchant_metrics_before
     assert "user merchant" not in caplog.text
     with get_database(read_only=True) as db:
         assert (
@@ -1982,62 +1957,6 @@ def test_ordinary_outer_commit_failure_rolls_back_state_and_committed_metrics(
         assert db.execute(
             "SELECT COUNT(*) FROM app.audit_log WHERE actor = 'mcp'"
         ).fetchone() == (0,)
-
-
-def test_ordinary_matching_metric_failure_preserves_later_committed_effects(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    seeded = _seed_alternating_ordinary_decisions()
-    merchant_name = "Committed Review Merchant"
-    requests: list[OrdinaryReviewDecisionRequest] = [
-        CategorizationDecisionRequest(
-            kind="categorization",
-            decision_id=seeded["first_categorization_id"],
-            decision="accept",
-            category=seeded["category"],
-            canonical_merchant_name=merchant_name,
-        ),
-        MatchDecisionRequest(
-            kind="match",
-            decision_id=seeded["stale_match_id"],
-            decision="accept",
-        ),
-    ]
-    retirement_before = _retirement_metric()
-    merchant_metrics_before = _merchant_exemplar_metrics()
-
-    def _fail_matching_metric(_: int) -> None:
-        raise RuntimeError("matching metric unavailable")
-
-    monkeypatch.setattr(
-        "moneybin.matching.application.record_dedup_retirements",
-        _fail_matching_metric,
-    )
-    with get_database(read_only=False) as db:
-        outcome = ReviewDecisionsService(db, actor="mcp").apply_ordinary(requests)
-
-    assert [item.status for item in outcome.items] == ["accepted", "reversed"]
-    assert outcome.transfers_retired == 0
-    assert _retirement_metric() == retirement_before
-    with get_database(read_only=True) as db:
-        merchant = db.execute(
-            "SELECT merchant_id, exemplars FROM app.user_merchants "
-            "WHERE canonical_name = ?",
-            [merchant_name],
-        ).fetchone()
-        assert merchant is not None
-        assert list(merchant[1]) == ["Task 5 review decision"]
-        assert db.execute(
-            "SELECT status FROM app.categorization_decisions WHERE decision_id = ?",
-            [seeded["first_categorization_id"]],
-        ).fetchone() == ("accepted",)
-        assert db.execute(
-            "SELECT match_status FROM app.match_decisions WHERE match_id = ?",
-            [seeded["stale_match_id"]],
-        ).fetchone() == ("reversed",)
-    merchant_metrics_after = _merchant_exemplar_metrics()
-    assert str(merchant[0]) not in merchant_metrics_before
-    assert merchant_metrics_after[str(merchant[0])] == 1
 
 
 async def test_ordinary_already_decided_ids_return_structured_errors() -> None:
@@ -3202,7 +3121,7 @@ async def test_identity_reject_batch_uses_public_privacy_actor() -> None:
     assert captured[0]["actor"] == "mcp.identity_links_decide"
 
 
-def test_identity_batch_rolls_back_before_outcome_metrics_on_late_failure() -> None:
+def test_identity_batch_rolls_back_on_late_failure() -> None:
     decisions = [
         AccountLinkDecisionRequest(
             kind="account_link",
@@ -3225,20 +3144,14 @@ def test_identity_batch_rolls_back_before_outcome_metrics_on_late_failure() -> N
     service = ReviewDecisionsService(db, actor="mcp")
 
     with (
-        patch(
-            "moneybin.services.review_decisions_service.AccountLinksService"
-        ) as account_class,
+        patch("moneybin.services.review_decisions_service.AccountLinksService"),
         patch(
             "moneybin.services.review_decisions_service.MerchantLinksService"
         ) as merchant_class,
-        patch(
-            "moneybin.services.review_decisions_service.SecurityLinksService"
-        ) as security_class,
+        patch("moneybin.services.review_decisions_service.SecurityLinksService"),
         patch.object(service, "plan_identity", return_value=plan),
     ):
-        account_service = account_class.return_value
         merchant_service = merchant_class.return_value
-        security_service = security_class.return_value
         merchant_service.set.side_effect = RuntimeError("late merchant failure")
         with (
             pytest.raises(RuntimeError, match="late merchant failure"),
@@ -3248,9 +3161,6 @@ def test_identity_batch_rolls_back_before_outcome_metrics_on_late_failure() -> N
     db.begin.assert_called_once_with()
     db.rollback.assert_called_once_with()
     db.commit.assert_not_called()
-    account_service.record_committed_outer_decisions.assert_not_called()
-    merchant_service.record_committed_outer_outcomes.assert_not_called()
-    security_service.record_committed_outer_outcomes.assert_not_called()
 
 
 def test_identity_batch_reruns_the_matcher_after_an_accepted_merge() -> None:
@@ -3529,7 +3439,7 @@ async def test_identity_links_decide_reports_no_rematch_when_none_ran(
     assert envelope.data.rematch_transfers_retired is None
 
 
-def test_identity_batch_emits_each_domain_metric_only_after_commit() -> None:
+def test_identity_batch_commits_every_domain_once() -> None:
     decisions = [
         AccountLinkDecisionRequest(
             kind="account_link",
@@ -3552,15 +3462,9 @@ def test_identity_batch_emits_each_domain_metric_only_after_commit() -> None:
     service = ReviewDecisionsService(db, actor="mcp")
 
     with (
-        patch(
-            "moneybin.services.review_decisions_service.AccountLinksService"
-        ) as account_class,
-        patch(
-            "moneybin.services.review_decisions_service.MerchantLinksService"
-        ) as merchant_class,
-        patch(
-            "moneybin.services.review_decisions_service.SecurityLinksService"
-        ) as security_class,
+        patch("moneybin.services.review_decisions_service.AccountLinksService"),
+        patch("moneybin.services.review_decisions_service.MerchantLinksService"),
+        patch("moneybin.services.review_decisions_service.SecurityLinksService"),
         patch.object(service, "plan_identity", return_value=plan),
     ):
         result = service.apply_identity(decisions, verify=lambda _: None)
@@ -3571,13 +3475,6 @@ def test_identity_batch_emits_each_domain_metric_only_after_commit() -> None:
     assert result == plan
     db.commit.assert_called_once_with()
     db.rollback.assert_not_called()
-    account_class.return_value.record_committed_outer_decisions.assert_called_once_with()
-    merchant_class.return_value.record_committed_outer_outcomes.assert_called_once_with((
-        "rejected",
-    ))
-    security_class.return_value.record_committed_outer_outcomes.assert_called_once_with((
-        "rejected",
-    ))
 
 
 async def test_review_standard_write_registrar_is_closed_and_max_risk() -> None:

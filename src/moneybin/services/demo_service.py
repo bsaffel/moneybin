@@ -295,7 +295,6 @@ class DemoService:
         """Populate the demo profile, run the pipeline, return the first answer."""
         from moneybin.config import set_current_profile
         from moneybin.database import get_database
-        from moneybin.metrics.registry import DEMO_RUN_TOTAL
         from moneybin.orchestration.refresh import refresh
         from moneybin.reports._framework.catalog import get_report_catalog
         from moneybin.services.doctor_service import DoctorService
@@ -432,7 +431,6 @@ class DemoService:
             set_default_profile(DEMO_PROFILE)
             previous_default = displaced if displaced != DEMO_PROFILE else None
 
-        DEMO_RUN_TOTAL.labels(persona=persona).inc()
         logger.info(f"✅ Demo profile {DEMO_PROFILE!r} ready (seed={seed})")
         return DemoResult(
             profile=DEMO_PROFILE,

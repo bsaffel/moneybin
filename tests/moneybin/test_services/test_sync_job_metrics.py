@@ -51,14 +51,10 @@ def test_pull_metrics_attribute_resolved_selector(
     outcomes = Counter(
         "test_pull_outcomes", "Outcomes", ["provider", "status"], registry=registry
     )
-    transactions = Counter(
-        "test_pull_transactions", "Transactions", ["provider"], registry=registry
-    )
     duration = Histogram(
         "test_pull_duration", "Duration", ["provider"], registry=registry
     )
     monkeypatch.setattr(sync_service, "SYNC_PULL_OUTCOMES_TOTAL", outcomes)
-    monkeypatch.setattr(sync_service, "SYNC_PULL_TRANSACTIONS_LOADED", transactions)
     monkeypatch.setattr(sync_service, "SYNC_PULL_DURATION_SECONDS", duration)
     data = _cash_plaid_envelope() if provider == "plaid" else _envelope()
     connection_id = str(data.sources[0].connection_id)
@@ -102,18 +98,9 @@ def test_pull_metrics_attribute_resolved_selector(
         )
         == 1
     )
-    assert registry.get_sample_value("test_pull_transactions_total", labels) == (
-        None if response == "trigger_error" else 1 if response == "sources" else 0
-    )
     for other in {"all", "plaid", "simplefin"} - {label}:
         assert (
             registry.get_sample_value("test_pull_duration_count", {"provider": other})
-            is None
-        )
-        assert (
-            registry.get_sample_value(
-                "test_pull_transactions_total", {"provider": other}
-            )
             is None
         )
         for status in ("success", "failed"):
@@ -129,9 +116,8 @@ def test_pull_metrics_attribute_resolved_selector(
 def test_empty_sources_preserve_failure_metrics(
     db: Database, monkeypatch: pytest.MonkeyPatch, provider: str | None
 ) -> None:
-    outcomes, transactions, duration = MagicMock(), MagicMock(), MagicMock()
+    outcomes, duration = MagicMock(), MagicMock()
     monkeypatch.setattr(sync_service, "SYNC_PULL_OUTCOMES_TOTAL", outcomes)
-    monkeypatch.setattr(sync_service, "SYNC_PULL_TRANSACTIONS_LOADED", transactions)
     monkeypatch.setattr(sync_service, "SYNC_PULL_DURATION_SECONDS", duration)
     data = _envelope()
     data.sources = []
@@ -142,8 +128,6 @@ def test_empty_sources_preserve_failure_metrics(
     assert not result.complete
     outcomes.labels.assert_called_once_with(provider=label, status="failed")
     outcomes.labels.return_value.inc.assert_called_once_with()
-    transactions.labels.assert_called_once_with(provider=label)
-    transactions.labels.return_value.inc.assert_called_once_with(0)
     duration.labels.assert_called_once_with(provider=label)
     duration.labels.return_value.observe.assert_called_once()
     assert duration.labels.return_value.observe.call_args.args[0] >= 0
@@ -197,9 +181,8 @@ def test_provider_success_requires_outcomes_for_every_source(
 def test_durable_provider_metrics_keep_retrieval_failure_distinct(
     status: str, db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    outcomes, transactions, duration = MagicMock(), MagicMock(), MagicMock()
+    outcomes, duration = MagicMock(), MagicMock()
     monkeypatch.setattr(sync_service, "SYNC_PULL_OUTCOMES_TOTAL", outcomes)
-    monkeypatch.setattr(sync_service, "SYNC_PULL_TRANSACTIONS_LOADED", transactions)
     monkeypatch.setattr(sync_service, "SYNC_PULL_DURATION_SECONDS", duration)
     data = _envelope(status=status)
     if status == "completed":
@@ -215,24 +198,19 @@ def test_durable_provider_metrics_keep_retrieval_failure_distinct(
                 error_code=None,
             )
         ]
-    result = _service(db, _client(data)).pull(refresh=False)
+    _service(db, _client(data)).pull(refresh=False)
     outcomes.labels.assert_called_once_with(
         provider="simplefin", status="success" if status == "completed" else "failed"
-    )
-    transactions.labels.assert_called_once_with(provider="simplefin")
-    transactions.labels.return_value.inc.assert_called_once_with(
-        result.transactions_loaded
     )
     duration.labels.assert_called_once_with(provider="simplefin")
     assert duration.labels.return_value.observe.call_count == 1
 
 
-def test_job_write_failure_counts_failure_without_durable_load(
+def test_job_write_failure_counts_failure(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    outcomes, transactions, duration = MagicMock(), MagicMock(), MagicMock()
+    outcomes, duration = MagicMock(), MagicMock()
     monkeypatch.setattr(sync_service, "SYNC_PULL_OUTCOMES_TOTAL", outcomes)
-    monkeypatch.setattr(sync_service, "SYNC_PULL_TRANSACTIONS_LOADED", transactions)
     monkeypatch.setattr(sync_service, "SYNC_PULL_DURATION_SECONDS", duration)
     monkeypatch.setattr(
         sync_service.SimpleFINExtractor,
@@ -242,7 +220,6 @@ def test_job_write_failure_counts_failure_without_durable_load(
     with pytest.raises(ValueError, match="synthetic write failure"):
         _service(db, _client(_envelope())).pull(refresh=False)
     outcomes.labels.assert_called_once_with(provider="simplefin", status="failed")
-    transactions.labels.assert_not_called()
     assert duration.labels.return_value.observe.call_count == 1
 
 

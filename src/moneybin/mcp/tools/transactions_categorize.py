@@ -166,7 +166,7 @@ def _refuse_rule_conflicts(plan: RuleTargetPlan) -> NoReturn:
     ``reviews(kind='rule_conflicts')`` can name what was refused.
     """
     with get_database(read_only=False) as db:
-        record_conflicts(db, plan.conflicts, actor="mcp", surface="rule_targets")
+        record_conflicts(db, plan.conflicts, actor="mcp")
     raise UserError(
         "A rule in this batch matches the same transactions as an "
         "active rule and assigns a different category.",

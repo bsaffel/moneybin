@@ -82,9 +82,8 @@ def test_replacement_lifecycle_comes_from_durable_decision(
     assert result.proposed == (1 if durable_status == "stale" else 0)
 
 
-def test_rejection_exclusion_emits_its_bounded_metric_after_commit(
+def test_a_rejected_match_is_suppressed_not_proposed_again(
     comparison_db: Database,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seed_manual_event(comparison_db, "manual")
     seed_plaid_event(comparison_db, "native")
@@ -94,15 +93,8 @@ def test_rejection_exclusion_emits_its_bounded_metric_after_commit(
     comparison_db.execute(
         "UPDATE app.investment_match_decisions SET status = 'rejected'"
     )
-    counter = MagicMock()
-    monkeypatch.setattr(
-        "moneybin.services.investment_matching_service.INVESTMENT_MATCH_PROPOSALS_TOTAL",
-        counter,
-    )
     result = service.run()
-    assert result.suppressed == 1
-    counter.labels.assert_called_once_with(band="exact", outcome="suppressed")
-    counter.labels.return_value.inc.assert_called_once_with()
+    assert (result.proposed, result.suppressed) == (0, 1)
 
 
 @pytest.mark.parametrize(

@@ -9,7 +9,6 @@ from __future__ import annotations
 import logging
 from typing import ClassVar, Literal
 
-from moneybin.metrics.registry import ACCOUNT_NAME_REVIEWS_PENDING
 from moneybin.repositories.base import BaseRepo
 from moneybin.tables import ACCOUNT_NAME_REVIEWS, TableRef
 
@@ -19,7 +18,6 @@ logger = logging.getLogger(__name__)
 class AccountNameReviewsRepo(BaseRepo):
     """Audited CRUD over ``app.account_name_reviews``."""
 
-    repository: ClassVar[str] = "account_name_reviews"
     table_ref: ClassVar[TableRef] = ACCOUNT_NAME_REVIEWS
     pk_columns: ClassVar[tuple[str, ...]] = ("account_id",)
     columns = ("account_id", "status", "opened_at", "decided_at", "decided_by")
@@ -70,16 +68,3 @@ class AccountNameReviewsRepo(BaseRepo):
                 actor=actor,
             )
         return True
-
-    def refresh_pending_gauge(self) -> None:
-        """Set the pending gauge from the table; a failure is logged, not raised."""
-        try:
-            row = self._db.execute(
-                f"SELECT COUNT(*) FROM {ACCOUNT_NAME_REVIEWS.full_name} "  # noqa: S608  # TableRef constant
-                "WHERE status = 'pending'"
-            ).fetchone()
-            ACCOUNT_NAME_REVIEWS_PENDING.set(int(row[0]) if row else 0)
-        except Exception as exc:  # telemetry must not abort its caller
-            logger.warning(
-                f"Could not refresh the account-name review gauge: {type(exc).__name__}"
-            )

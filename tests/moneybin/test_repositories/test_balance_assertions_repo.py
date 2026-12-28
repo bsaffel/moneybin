@@ -21,10 +21,6 @@ from moneybin.errors import UserError
 from moneybin.repositories.balance_assertions_repo import BalanceAssertionsRepo
 from moneybin.services.undo_service import UndoService
 from tests.moneybin.test_repositories.conftest import audit_rows_for as _audit_rows_for
-from tests.moneybin.test_repositories.conftest import metric_for
-
-_metric = metric_for("balance_assertions")
-
 
 _DAY = date(2026, 5, 1)
 _TARGET = "acct_a|2026-05-01"
@@ -32,7 +28,6 @@ _TARGET = "acct_a|2026-05-01"
 
 def test_set_inserts_row_and_audit(db: Database) -> None:
     repo = BalanceAssertionsRepo(db)
-    before_metric = _metric("balance_assertion.set")
 
     event = repo.set(
         "acct_a", _DAY, balance=Decimal("100.00"), notes="paper", actor="cli"
@@ -54,8 +49,6 @@ def test_set_inserts_row_and_audit(db: Database) -> None:
     assert before is None
     assert json.loads(after)["balance"] == "100.00"  # Decimal serialized as str
     assert actor == "cli"
-
-    assert _metric("balance_assertion.set") - before_metric == 1.0
 
 
 def test_set_update_captures_full_prior_row(db: Database) -> None:

@@ -43,8 +43,6 @@ class RepointAccountResult:
 class MatchDecisionsRepo(BaseRepo):
     """Audited CRUD over ``app.match_decisions``."""
 
-    repository = "match_decisions"
-
     table_ref = MATCH_DECISIONS
     pk_columns = ("match_id",)
     columns = (
@@ -316,9 +314,8 @@ class MatchDecisionsRepo(BaseRepo):
                     #
                     # Returned rather than counted here: nothing in this loop is
                     # durable until whoever owns the transaction commits, and a
-                    # metric incremented as the row is written outlives the
-                    # rollback that takes the reversal back. `AccountLinksService`
-                    # feeds the counter once its commit lands.
+                    # report made as the row is written outlives the rollback
+                    # that takes the reversal back.
                     accepted_transfers_retired += 1
                 if status in ("accepted", "rejected"):
                     events.append(

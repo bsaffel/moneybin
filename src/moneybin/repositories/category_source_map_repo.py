@@ -10,7 +10,6 @@ from moneybin.tables import CATEGORY_SOURCE_MAP
 class CategorySourceMapRepo(BaseRepo):
     """Audited CRUD over ``app.category_source_map``."""
 
-    repository = "category_source_map"
     table_ref = CATEGORY_SOURCE_MAP
     pk_columns = (
         "source_type",

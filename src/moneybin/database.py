@@ -949,8 +949,8 @@ class Database:
                     if result.applied_count > 0:
                         # Checkpoint last, at the durable boundary, so it covers
                         # the version record too. Only on actually-applied
-                        # migrations — a no-op open must not increment the
-                        # counter. A checkpoint failure is a durability hint, not
+                        # migrations — a no-op open has nothing to flush.
+                        # A checkpoint failure is a durability hint, not
                         # a correctness signal (same contract as
                         # TransformService.apply): the migrations already
                         # committed, so log and continue rather than letting the
@@ -1452,19 +1452,15 @@ class Database:
         return self.conn.sql(query)
 
     def checkpoint(self, reason: "CheckpointReason") -> None:
-        """Execute CHECKPOINT at a durable boundary and record observability.
+        """Execute CHECKPOINT at a durable boundary and log it.
 
         Per ``docs/specs/database-writer-coordination.md`` § "PR B hardening
         pass", CHECKPOINT calls are emitted intentionally at named boundaries
         (post-migration, post-transform-apply, etc.) — not on every app-state
-        mutation. The ``reason`` argument identifies the boundary for the
-        ``moneybin_db_checkpoint_total{reason=...}`` counter and the
-        structured log line.
+        mutation. The ``reason`` argument names the boundary in the
+        log line.
         """
-        from moneybin.metrics.registry import DB_CHECKPOINT_TOTAL
-
         self.conn.execute("CHECKPOINT")
-        DB_CHECKPOINT_TOTAL.labels(reason=reason).inc()
         logger.debug(f"checkpoint: reason={reason}")
 
     def __enter__(self) -> "Database":  # noqa: D105

@@ -90,8 +90,6 @@ class PdfFormatsRepo(BaseRepo):
     ``extractors.pdf.recipe.Recipe.model_dump()``).
     """
 
-    repository = "pdf_formats"
-
     table_ref = PDF_FORMATS
     pk_columns = ("name",)
     columns = (

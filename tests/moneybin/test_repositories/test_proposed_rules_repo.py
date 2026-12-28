@@ -15,9 +15,6 @@ import pytest
 from moneybin.database import Database
 from moneybin.repositories.proposed_rules_repo import ProposedRulesRepo
 from tests.moneybin.test_repositories.conftest import audit_rows_for as _audit_rows_for
-from tests.moneybin.test_repositories.conftest import metric_for
-
-_metric = metric_for("proposed_rules")
 
 
 def _insert(repo: ProposedRulesRepo, **overrides: Any) -> Any:
@@ -37,7 +34,6 @@ def _insert(repo: ProposedRulesRepo, **overrides: Any) -> Any:
 
 def test_insert_writes_proposal_and_audit_row(db: Database) -> None:
     repo = ProposedRulesRepo(db)
-    before_metric = _metric("proposed_rule.insert")
 
     event = _insert(repo)
     pid = event.target_id
@@ -55,7 +51,6 @@ def test_insert_writes_proposal_and_audit_row(db: Database) -> None:
     assert audit[0][0] == "proposed_rule.insert"
     assert audit[0][4] is None  # before
     assert json.loads(audit[0][5])["merchant_pattern"] == "NETFLIX"
-    assert _metric("proposed_rule.insert") - before_metric == 1.0
 
 
 def test_reinforce_captures_before_and_after(db: Database) -> None:

@@ -60,12 +60,6 @@ from moneybin.investments.cost_basis import (
     resolve_cost_basis_method,
 )
 from moneybin.matching.hashing import gold_key_unmatched
-from moneybin.metrics.registry import (
-    INVESTMENT_EVENTS_RECORDED_TOTAL,
-    PRICE_RESOLUTION_STATUS_TOTAL,
-    PRICE_STALENESS_DAYS,
-    SECURITY_RESOLUTION_OUTCOMES_TOTAL,
-)
 from moneybin.privacy.payloads.investments import (
     InvestmentEventRow,
     InvestmentEventsPayload,
@@ -461,7 +455,6 @@ class InvestmentService:
         """
         ref_clean = ref.strip()
         if not ref_clean:
-            self._record_resolution("unresolved")
             raise SecurityResolutionError(
                 "Empty security reference cannot be resolved.",
                 hint="💡 Pass a ticker, CUSIP, ISIN, or catalog name.",
@@ -474,29 +467,28 @@ class InvestmentService:
             [ref_clean],
         ).fetchone()
         if row is not None:
-            return self._record_resolution("security_id", str(row[0]))
+            return str(row[0])
 
         # Rung 1a — CUSIP exact.
         sid = self._resolve_by_identifier("cusip", ref_clean)
         if sid is not None:
-            return self._record_resolution("cusip", sid)
+            return sid
 
         # Rung 1b — ISIN exact.
         sid = self._resolve_by_identifier("isin", ref_clean)
         if sid is not None:
-            return self._record_resolution("isin", sid)
+            return sid
 
         # Rung 2 — ticker (exchange suffix stripped, disambiguated by exchange).
         sid = self._resolve_by_ticker(ref_clean)
         if sid is not None:
-            return self._record_resolution("ticker", sid)
+            return sid
 
         # Rung 3 — name (case-insensitive exact), with the contradiction guard.
         sid = self._resolve_by_name(ref_clean)
         if sid is not None:
-            return self._record_resolution("name", sid)
+            return sid
 
-        self._record_resolution("unresolved")
         raise SecurityResolutionError(
             f"No security matches {ref!r}.",
             hint="💡 Run 'moneybin investments securities add' to add it.",
@@ -514,7 +506,6 @@ class InvestmentService:
             [ref],
         ).fetchall()
         if len(rows) > 1:
-            self._record_resolution("ambiguous")
             raise SecurityResolutionError(
                 f"{attribute} {ref!r} matches {len(rows)} securities "
                 f"({', '.join(str(r[0]) for r in rows)}). "
@@ -562,7 +553,6 @@ class InvestmentService:
             params,
         ).fetchall()
         if len(rows) > 1:
-            self._record_resolution("ambiguous")
             raise SecurityResolutionError(
                 f"ticker {ref!r} matches {len(rows)} securities "
                 f"({', '.join(str(r[0]) for r in rows)}). "
@@ -586,7 +576,6 @@ class InvestmentService:
         if not rows:
             return None
         if len(rows) > 1:
-            self._record_resolution("ambiguous")
             raise SecurityResolutionError(
                 f"name {ref!r} matches {len(rows)} securities "
                 f"({', '.join(str(r[0]) for r in rows)}). "
@@ -607,19 +596,12 @@ class InvestmentService:
             None,
         )
         if strong is not None:
-            self._record_resolution("unresolved")
             raise SecurityResolutionError(
                 f"{ref!r} matches a security that carries a {strong[0]} "
                 f"({strong[1]!r}); reference it by that identifier instead of "
                 "its name.",
             )
         return str(security_id)
-
-    @staticmethod
-    def _record_resolution(rung: str, security_id: str | None = None) -> str:
-        """Increment the resolution-outcome metric; echo ``security_id`` back."""
-        SECURITY_RESOLUTION_OUTCOMES_TOTAL.labels(rung=rung).inc()
-        return security_id if security_id is not None else ""
 
     # ------------------------------------------------------------------
     # Security catalog upsert (Req 12)
@@ -1330,9 +1312,6 @@ class InvestmentService:
             outcome="imported",
         )
 
-        for row in rows:
-            INVESTMENT_EVENTS_RECORDED_TOTAL.labels(type=str(row["type"])).inc()
-
         logger.info(
             f"investment.record import_id={import_id} type={type_} "
             f"row_count={len(written)} actor={actor}"
@@ -1399,10 +1378,6 @@ class InvestmentService:
             rows_imported=len(written),
             outcome="imported",
         )
-
-        for _account_id, rows in groups:
-            for row in rows:
-                INVESTMENT_EVENTS_RECORDED_TOTAL.labels(type=str(row["type"])).inc()
 
         logger.info(
             f"investment.record import_id={import_id} event_count={len(groups)} "
@@ -1998,23 +1973,6 @@ class InvestmentService:
             # treating them as two would suppress a total that is safe to publish.
             code = row.currency_code.upper()
             by_currency[code] = by_currency.get(code, Decimal("0")) + row.market_value
-        # Only an unfiltered read describes the portfolio, and both instruments
-        # here are portfolio-wide by definition. Recording a filtered read would
-        # make the exported value depend on whichever filter the last caller
-        # happened to pass — `--security AAPL` would publish that one position's
-        # age as the age of every number in net worth.
-        if account_id is None and security_id is None:
-            for row in holding_rows:
-                PRICE_RESOLUTION_STATUS_TOTAL.labels(status=row.valuation_status).inc()
-            # NaN, not 0, when nothing is priced. days_since_observed is 0 on a
-            # same-day close, so 0 would make a total pricing outage read as a
-            # perfectly fresh portfolio and leave a `> N days` alert unable to
-            # fire in the one case this gauge exists to expose. NaN is
-            # Prometheus's no-data convention and agrees with
-            # max_days_since_observed, which reports None for the same empty set.
-            PRICE_STALENESS_DAYS.set(
-                max(observed_ages) if observed_ages else float("nan")
-            )
         total, total_currency, applied_rates = self._portfolio_total(
             holding_rows, by_currency
         )
