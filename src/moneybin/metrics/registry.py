@@ -1226,6 +1226,28 @@ CLI_STUB_INVOKED_TOTAL = Counter(
 )
 
 
+# ── Authenticated remote access ──────────────────────────────────────────────
+
+REMOTE_DENIALS_TOTAL = Counter(
+    "moneybin_remote_denials_total",
+    "Remote access refusals by bounded reason and operation",
+    ["reason", "operation"],
+)
+REMOTE_REVOCATIONS_TOTAL = Counter(
+    "moneybin_remote_revocations_total",
+    "Completed remote authority revocations by bounded reason",
+    ["reason"],
+)
+REMOTE_REQUEST_DURATION_SECONDS = Histogram(
+    "moneybin_remote_request_duration_seconds",
+    "Remote HTTP duration through actual final send by operation and outcome",
+    ["operation", "outcome"],
+)
+REMOTE_IN_FLIGHT = Gauge(
+    "moneybin_remote_in_flight", "Remote HTTP requests awaiting final completion"
+)
+
+
 # ── Histogram units ──────────────────────────────────────────────────────────
 
 # What `moneybin stats` prints after a histogram's sum (requirement 24 of
@@ -1250,6 +1272,7 @@ CLI_STUB_INVOKED_TOTAL = Counter(
 # directions — a histogram with no unit, and a unit whose histogram is gone,
 # each fail their own test.
 HISTOGRAM_UNITS: dict[str, str] = {
+    "moneybin_remote_request_duration_seconds": "s",
     "moneybin_setup_phase_seconds": "s",
     "moneybin_investment_match_duration_seconds": "s",
     # Durations. The name already ends in `_seconds`; this is what prints, and
@@ -1313,6 +1336,10 @@ HISTOGRAM_UNITS: dict[str, str] = {
 # `app.metrics` kept from a version that has since renamed the metric keep
 # their value, the way an undeclared histogram keeps its sum.
 METRIC_DOMAINS: dict[str, str] = {
+    "moneybin_remote_denials": "Remote access",
+    "moneybin_remote_revocations": "Remote access",
+    "moneybin_remote_request_duration_seconds": "Remote access",
+    "moneybin_remote_in_flight": "Remote access",
     "moneybin_setup_sessions": "Assistant setup",
     "moneybin_setup_phase_seconds": "Assistant setup",
     "moneybin_setup_errors": "Assistant setup",

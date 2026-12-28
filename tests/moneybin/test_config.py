@@ -290,3 +290,18 @@ def test_gsheet_oauth_client_secret_override_lands_on_gsheet_not_sync(
     assert secret is not None
     assert secret.get_secret_value() == expected
     assert settings.sync.oauth_client_secret is None
+
+
+@pytest.mark.parametrize("value", [0, -1, 9])
+def test_remote_http_concurrency_rejects_outside_finite_bound(value: int) -> None:
+    from moneybin.config import RemoteMCPConfig
+
+    with pytest.raises(ValueError):
+        RemoteMCPConfig(max_http_concurrency=value)
+
+
+def test_remote_http_concurrency_default_and_lower_bound() -> None:
+    from moneybin.config import RemoteMCPConfig
+
+    assert RemoteMCPConfig().max_http_concurrency == 8
+    assert RemoteMCPConfig(max_http_concurrency=1).max_http_concurrency == 1

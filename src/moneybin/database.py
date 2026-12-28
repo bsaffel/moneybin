@@ -70,7 +70,12 @@ from moneybin.secrets import (
     SecretStore,
     SecretUnavailableError,
 )
-from moneybin.tables import TableRef
+from moneybin.services.request_lifetime import (
+    current_request_lifetime,
+    has_publication_authority,
+    publication_barrier,
+)
+from moneybin.tables import SCHEMA_MIGRATIONS, TableRef
 
 logger = logging.getLogger(__name__)
 
@@ -257,19 +262,26 @@ def _seal_connection(conn: duckdb.DuckDBPyConnection, *, writable: bool) -> None
 
 
 def _load_crypto_extension(conn: duckdb.DuckDBPyConnection) -> None:
-    """Install and load httpfs for its OpenSSL crypto module.
+    """Load cached crypto remotely; local opens may install it first.
 
     INSTALL is a local no-op once the extension is cached in the DuckDB
     extension directory; it only reaches the network on a machine that has
     never fetched httpfs for this DuckDB version. Explicit INSTALL still works
     with ``autoinstall_known_extensions=false`` — that setting governs only the
-    *implicit* installs DuckDB would otherwise trigger from a query.
+    *implicit* installs DuckDB would otherwise trigger from a query. Remote
+    requests require local preparation and never run INSTALL.
     """
     try:
-        conn.execute(f"INSTALL {_CRYPTO_EXTENSION}")
+        if not has_publication_authority():
+            conn.execute(f"INSTALL {_CRYPTO_EXTENSION}")
         conn.execute(f"LOAD {_CRYPTO_EXTENSION}")
     except duckdb.Error as e:
         conn.close()
+        if has_publication_authority():
+            raise DatabaseUpgradeRequiredError(
+                "Remote database access requires locally prepared encryption "
+                "support. Run local database maintenance before retrying."
+            ) from e
         raise DatabaseCryptoError(
             f"Cannot open the database for writing — MoneyBin needs DuckDB's "
             f"'{_CRYPTO_EXTENSION}' extension for the OpenSSL crypto that "
@@ -684,7 +696,8 @@ class Database:
         # read-mode opens and on direct Database() construction in tests.
         self._lock_release: Callable[[], None] | None = None
 
-        if read_only and not db_path.exists():
+        remote_request = has_publication_authority()
+        if (read_only or remote_request) and not db_path.exists():
             raise DatabaseNotInitializedError(
                 f"Database not found at {db_path}.\n"
                 f"Run 'moneybin db init' to initialize it first."
@@ -750,13 +763,15 @@ class Database:
                 self._conn.execute(f"USE {_DATABASE_ALIAS}")
                 self._check_temporal_contract(allow_empty=False)
                 self._check_baseline_support()
+                if remote_request:
+                    self._check_remote_readiness()
                 stack.pop_all()
             return
 
         is_new = not db_path.exists()
         # One runner for the whole open, so the files checked are the files run.
-        runner = MigrationRunner(self)
-        if is_new and not assume_initialized:
+        runner = None if remote_request else MigrationRunner(self)
+        if runner is not None and is_new and not assume_initialized:
             # Before the attach below, which creates the file.
             runner.check_restart_required(fresh=True)
 
@@ -768,7 +783,8 @@ class Database:
         # ahead of write_lock for the get_database() path, but direct
         # Database() construction (tests, embedded callers) reaches here
         # without it. Keep both — exist_ok=True makes the second a no-op.
-        db_path.parent.mkdir(parents=False, exist_ok=True)
+        if not remote_request:
+            db_path.parent.mkdir(parents=False, exist_ok=True)
 
         self._conn = duckdb.connect()
         # Construct-or-rollback: arm a cleanup that closes the conn we just
@@ -787,12 +803,21 @@ class Database:
             )
             self._conn.execute(f"USE {_DATABASE_ALIAS}")
             fresh_contract = (
-                self._check_temporal_contract(allow_empty=not assume_initialized)
+                self._check_temporal_contract(
+                    allow_empty=not assume_initialized and not remote_request
+                )
                 == "empty"
             )
             # Before init_schemas: an unsupported database must stay unmodified.
             if not fresh_contract:
                 self._check_baseline_support()
+            if runner is None:
+                self._check_remote_readiness()
+                if sys.platform != "win32":
+                    self._check_permissions(db_path)
+                stack.pop_all()
+                return
+
             # Also before init_schemas, which reads newer SQL from disk.
             if not is_new and not assume_initialized:
                 runner.check_restart_required(fresh=fresh_contract)
@@ -981,6 +1006,45 @@ class Database:
 
         logger.debug(f"Database connection established: {db_path}")
 
+    def _check_remote_readiness(self) -> None:
+        """Require current local preparation without invoking self-healing runners."""
+        from moneybin.migrations import (
+            discover_migrations,
+            get_current_versions,
+            short_hash,
+        )
+
+        message = (
+            "Remote database access requires a current, locally prepared database. "
+            "Run local database maintenance before retrying."
+        )
+        try:
+            versions = get_current_versions(self)
+            if versions.get("moneybin") != importlib.metadata.version(
+                DISTRIBUTION_NAME
+            ):
+                raise DatabaseUpgradeRequiredError(message)
+            rows = self.execute(
+                f"""SELECT version, filename, checksum, success, content_hash
+                FROM {SCHEMA_MIGRATIONS.full_name}"""  # noqa: S608  # TableRef constant
+            ).fetchall()
+        except duckdb.Error as e:
+            raise DatabaseUpgradeRequiredError(message) from e
+
+        applied = {row[0]: row[1:] for row in rows}
+        if any(row[3] is not True for row in rows):
+            raise DatabaseUpgradeRequiredError(message)
+        migrations = discover_migrations()
+        for migration in migrations:
+            expected = (
+                migration.filename,
+                migration.checksum,
+                True,
+                short_hash(migration.content),
+            )
+            if applied.get(migration.version) != expected:
+                raise DatabaseUpgradeRequiredError(message)
+
     def _check_temporal_contract(self, *, allow_empty: bool) -> str:
         """Refuse legacy or incomplete clocks before initialization can write."""
         from moneybin.temporal_contract import (
@@ -988,7 +1052,15 @@ class Database:
             inspect_temporal_contract,
         )
 
-        contract = inspect_temporal_contract(self.conn)
+        try:
+            contract = inspect_temporal_contract(self.conn)
+        except OSError as e:
+            if not has_publication_authority():
+                raise
+            raise DatabaseUpgradeRequiredError(
+                "Remote database access requires locally installed migration "
+                "support. Run local database maintenance before retrying."
+            ) from e
         if contract != "utc" and not (allow_empty and contract == "empty"):
             raise UTCUpgradeRequiredError(
                 "This profile requires UTC compatibility before MoneyBin "
@@ -1360,7 +1432,8 @@ class Database:
         self.begin()
         try:
             yield
-            self.commit()
+            with publication_barrier(current_request_lifetime()):
+                self.commit()
         except BaseException:
             self.rollback()
             raise
@@ -1646,6 +1719,7 @@ def get_database(
     """
     settings = get_settings()
     db_path = settings.database.path
+    require_existing = require_existing or has_publication_authority()
     if require_existing and not db_path.exists():
         raise DatabaseNotInitializedError(
             f"Database not found at {db_path}.\n"
@@ -1654,6 +1728,7 @@ def get_database(
         )
     if (
         migrations == "auto"
+        and not has_publication_authority()
         and not settings.database.no_auto_upgrade
         and db_path.exists()
     ):
@@ -1673,7 +1748,11 @@ def get_database(
             deadline=deadline,
             max_wait=max_wait,
         )
-        if migrations != "skip" and _read_only_ladder_is_behind(db):
+        if (
+            migrations != "skip"
+            and not has_publication_authority()
+            and _read_only_ladder_is_behind(db)
+        ):
             try:
                 # Ahead of the no_auto_upgrade refusal, whose advice is wrong here.
                 MigrationRunner(db).check_restart_required()
@@ -1733,7 +1812,8 @@ def _open_write_locked(
     # parents=False preserves the invariant that the profile root already
     # exists (created by ProfileService.create): we create only the leaf
     # profile directory, never a deleted tree.
-    db_path.parent.mkdir(parents=False, exist_ok=True)
+    if not has_publication_authority():
+        db_path.parent.mkdir(parents=False, exist_ok=True)
 
     # Write path: enter the write_lock context manager into an ExitStack and
     # stash stack.close on the returned Database. The lock outlives this

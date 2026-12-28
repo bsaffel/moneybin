@@ -30,7 +30,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast, get_args
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +46,66 @@ _EVENT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 # --last flag and the MCP last param) so an unbounded request can't pull every
 # rotated log into a Python list.
 MAX_LOG_ROWS = 1000
+
+type RemoteAuditAction = Literal[
+    "remote.denied",
+    "remote.revoked",
+    "remote.approved",
+    "remote.locked",
+    "remote.unlocked",
+]
+type RemoteAuditReason = Literal[
+    "authority",
+    "policy",
+    "disclosure",
+    "rate",
+    "concurrency",
+    "capacity",
+    "owner",
+    "lifecycle",
+    "storage",
+    "cancelled",
+    "unknown",
+]
+type RemoteAuditOperation = Literal[
+    "reports.read",
+    "accounts.read",
+    "investments.read",
+    "transactions.read",
+    "taxonomy.read",
+    "sql_query.read",
+    "sql_schema.read",
+    "schema.read",
+    "taxonomy.category.present",
+    "taxonomy.category.inactive",
+    "taxonomy.category.absent",
+    "unknown",
+]
+
+
+def build_remote_access_event(
+    *,
+    action: RemoteAuditAction,
+    reason: RemoteAuditReason,
+    operation: RemoteAuditOperation = "unknown",
+) -> dict[str, Any]:
+    """Record fixed security outcomes without identities, arguments or errors."""
+    if any(
+        value not in get_args(contract.__value__)
+        for value, contract in (
+            (action, RemoteAuditAction),
+            (reason, RemoteAuditReason),
+            (operation, RemoteAuditOperation),
+        )
+    ):
+        raise ValueError("Unsupported remote audit field.")
+    return {
+        "ts": datetime.now(UTC).isoformat(),
+        "actor": "remote_mcp",
+        "action": action,
+        "reason": reason,
+        "operation": operation,
+    }
 
 
 def _resolve_privacy_log_dir() -> Path:

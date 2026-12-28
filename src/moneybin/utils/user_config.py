@@ -199,7 +199,7 @@ def generate_profile_config(profile_dir: Path, profile_name: str) -> Path:
     profile_dir.mkdir(parents=True, exist_ok=True)
     config_path = profile_dir / "config.yaml"
 
-    config_data = {
+    config_data: dict[str, object] = {
         "database": {
             "encryption_key_mode": "auto",
         },
@@ -210,9 +210,11 @@ def generate_profile_config(profile_dir: Path, profile_name: str) -> Path:
     }
 
     header = f"# Profile: {profile_name}\n# Created: {date.today()}\n\n"
-    with open(config_path, "w") as f:
-        f.write(header)
-        yaml.safe_dump(config_data, f, default_flow_style=False, sort_keys=False)
+    from moneybin.services.profile_config import profile_config_transaction
+
+    with profile_config_transaction(profile_dir) as transaction:
+        if not config_path.exists():
+            transaction.replace(config_data, header=header)
 
     return config_path
 

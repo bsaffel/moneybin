@@ -8,10 +8,19 @@ import typing
 from collections import defaultdict
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from types import MappingProxyType
-from typing import Any, Final, Literal, cast, get_args, get_origin
+from typing import (
+    Annotated,
+    Any,
+    Final,
+    Literal,
+    LiteralString,
+    cast,
+    get_args,
+    get_origin,
+)
 
 from pydantic import JsonValue, TypeAdapter
 
@@ -27,6 +36,15 @@ from moneybin.matching.persistence import (
     count_pending_matches,
 )
 from moneybin.metrics.registry import USER_REPORT_RUNS_TOTAL
+from moneybin.privacy.metadata import (
+    ClassifiedValue,
+    classified_value,
+    encoded_value,
+    formatted_text,
+    mapping_value,
+    public_literal,
+    sequence_value,
+)
 from moneybin.privacy.payloads.reports import (
     ReportCatalogEntry,
     ReportCatalogPayload,
@@ -54,6 +72,8 @@ from moneybin.reports._framework.execute import (
     CatalogReportResult,
     convert_execution,
     execute_catalog_report,
+    merged_degraded_disclosure,
+    next_step_disclosures,
     redact_catalog_execution,
     truncate_execution,
 )
@@ -117,30 +137,47 @@ def merged_degraded_reason(*reasons: str | None) -> str | None:
 
 #: The MCP half of the undecided-duplicate next step: the queue an agent can
 #: read and decide without parsing the CLI hint beside it.
-_PENDING_DEDUP_RECOVERY: Final = RecoveryAction(
+def _dedup_recovery(
+    *,
+    tool: LiteralString,
+    arguments: ClassifiedValue,
+    rationale: LiteralString,
+) -> tuple[RecoveryAction, ClassifiedValue]:
+    fact = mapping_value({
+        "tool": public_literal(tool),
+        "arguments": arguments,
+        "rationale": public_literal(rationale),
+        "confidence": public_literal("suggested"),
+        "idempotent": classified_value(
+            True, contract_type=Annotated[bool, DataClass.TXN_TYPE]
+        ),
+    })
+    return RecoveryAction.model_validate(fact.value), fact
+
+
+_PENDING_DEDUP_RECOVERY, _PENDING_DEDUP_RECOVERY_FACT = _dedup_recovery(
     tool="reviews",
-    arguments={"kind": "matches", "status": "pending"},
+    arguments=mapping_value({
+        "kind": public_literal("matches"),
+        "status": public_literal("pending"),
+    }),
     rationale=(
         "Undecided duplicate matches leave both rows of each pair in the ledger; "
         "decide them with reviews_decide and totals over them stop being "
         "provisional."
     ),
-    confidence="suggested",
-    idempotent=True,
 )
 
 #: The decided half. `reviews_decide` writes `app.match_decisions` and nothing
 #: else, so a `kind="FULL"` model between the decision and the report keeps
 #: serving the doubled rows until a refresh rebuilds it.
-_STALE_DEDUP_RECOVERY: Final = RecoveryAction(
+_STALE_DEDUP_RECOVERY, _STALE_DEDUP_RECOVERY_FACT = _dedup_recovery(
     tool="refresh_run",
-    arguments={},
+    arguments=mapping_value({}),
     rationale=(
         "Duplicate matches were decided after the tables this report reads were "
         "last built; refresh_run rebuilds them so the merge reaches the total."
     ),
-    confidence="suggested",
-    idempotent=True,
 )
 
 #: Printed beside the caveat when a rebuild, not a review, is what is owed.
@@ -159,6 +196,15 @@ class DedupCaveat:
     reason: str
     actions: tuple[str, ...]
     recovery_actions: tuple[RecoveryAction, ...]
+    reason_disclosure: ClassifiedValue | None = field(
+        default=None, repr=False, compare=False
+    )
+    action_disclosures: tuple[ClassifiedValue | None, ...] = field(
+        default=(), repr=False, compare=False
+    )
+    recovery_disclosures: tuple[ClassifiedValue | None, ...] = field(
+        default=(), repr=False, compare=False
+    )
 
 
 def _unrebuilt_models_read(provenance: Iterable[str]) -> frozenset[str]:
@@ -237,9 +283,23 @@ def pending_dedup_caveat(db: Database, provenance: Iterable[str]) -> DedupCaveat
     clauses: list[str] = []
     actions: list[str] = []
     recovery: list[RecoveryAction] = []
+    clause_facts: list[ClassifiedValue] = []
+    action_facts: list[ClassifiedValue] = []
+    recovery_facts: list[ClassifiedValue] = []
     if pending:
         verb = "match leaves its" if pending == 1 else "matches leave their"
         clauses.append(f"{pending} undecided duplicate {verb} transactions unmerged")
+        clause_facts.append(
+            formatted_text(
+                "{count} undecided duplicate {verb} transactions unmerged",
+                count=classified_value(
+                    pending, contract_type=Annotated[int, DataClass.AGGREGATE]
+                ),
+                verb=public_literal(
+                    "match leaves its" if pending == 1 else "matches leave their"
+                ),
+            )
+        )
         # The CLI half is `PENDING_MATCHES_HINT` verbatim, so it cannot drift
         # from the command a test executes; imported inside the function because
         # the service module drags the matching engine into every catalog import.
@@ -248,15 +308,39 @@ def pending_dedup_caveat(db: Database, provenance: Iterable[str]) -> DedupCaveat
         )
 
         actions.append(PENDING_MATCHES_HINT)
+        action_facts.append(public_literal(PENDING_MATCHES_HINT))
         recovery.append(_PENDING_DEDUP_RECOVERY)
+        recovery_facts.append(_PENDING_DEDUP_RECOVERY_FACT)
     if unreflected:
         verb = "match is" if unreflected == 1 else "matches are"
         clauses.append(
             f"{unreflected} decided duplicate {verb} not yet rebuilt into the "
             "tables this report reads"
         )
+        clause_facts.append(
+            formatted_text(
+                "{count} decided duplicate {verb} not yet rebuilt into the tables this report reads",
+                count=classified_value(
+                    unreflected, contract_type=Annotated[int, DataClass.AGGREGATE]
+                ),
+                verb=public_literal("match is" if unreflected == 1 else "matches are"),
+            )
+        )
         actions.append(STALE_DEDUP_HINT)
+        action_facts.append(public_literal(STALE_DEDUP_HINT))
         recovery.append(_STALE_DEDUP_RECOVERY)
+        recovery_facts.append(_STALE_DEDUP_RECOVERY_FACT)
+    reason_fact = formatted_text(
+        "{code}: {clauses}, so totals over them are provisional",
+        code=public_literal(DEGRADED_PENDING_DEDUP),
+        clauses=encoded_value(
+            ", and ".join(clauses),
+            sequence_value(clause_facts),
+            lambda values: ", and ".join(
+                str(value) for value in cast(list[JsonValue], values)
+            ),
+        ),
+    )
     return DedupCaveat(
         reason=(
             f"{DEGRADED_PENDING_DEDUP}: {', and '.join(clauses)}, so totals over "
@@ -264,6 +348,9 @@ def pending_dedup_caveat(db: Database, provenance: Iterable[str]) -> DedupCaveat
         ),
         actions=tuple(actions),
         recovery_actions=tuple(recovery),
+        reason_disclosure=reason_fact,
+        action_disclosures=tuple(action_facts),
+        recovery_disclosures=tuple(recovery_facts),
     )
 
 
@@ -413,6 +500,7 @@ class ReportCatalog:
             read_gate=read_gate,
         )
         disclosed = execution.degraded_reason
+        disclosed_fact = execution.degraded_disclosure
         if target is not None:
             # Between execution and redaction, the only window where the rows
             # are both final and still numeric.
@@ -432,6 +520,15 @@ class ReportCatalog:
                     disclosed,
                     execution.degraded_reason if display_currency is not None else None,
                 ),
+                degraded_disclosure=merged_degraded_disclosure(
+                    (disclosed, disclosed_fact),
+                    (
+                        execution.degraded_reason
+                        if display_currency is not None
+                        else None,
+                        execution.degraded_disclosure,
+                    ),
+                ),
             )
         execution = truncate_execution(execution)
         result = redact_catalog_execution(spec, execution)
@@ -445,6 +542,10 @@ class ReportCatalog:
             degraded=True,
             degraded_reason=merged_degraded_reason(
                 status.degraded_reason, result.degraded_reason
+            ),
+            degraded_disclosure=merged_degraded_disclosure(
+                (status.degraded_reason, None),
+                (result.degraded_reason, result.degraded_disclosure),
             ),
         )
 
@@ -495,10 +596,28 @@ class ReportCatalog:
                 degraded_reason=merged_degraded_reason(
                     execution.degraded_reason, caveat.reason
                 ),
+                degraded_disclosure=merged_degraded_disclosure(
+                    (execution.degraded_reason, execution.degraded_disclosure),
+                    (caveat.reason, caveat.reason_disclosure),
+                ),
                 actions=[*execution.actions, *caveat.actions],
+                action_disclosures=(
+                    *(
+                        execution.action_disclosures
+                        or next_step_disclosures(execution.actions)
+                    ),
+                    *caveat.action_disclosures,
+                ),
                 recovery_actions=(
                     *execution.recovery_actions,
                     *caveat.recovery_actions,
+                ),
+                recovery_disclosures=(
+                    *(
+                        execution.recovery_disclosures
+                        or (None,) * len(execution.recovery_actions)
+                    ),
+                    *caveat.recovery_disclosures,
                 ),
             )
         if defer_truncation:

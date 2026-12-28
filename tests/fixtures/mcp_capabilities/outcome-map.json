@@ -1246,6 +1246,36 @@
     }
   },
   {
+    "capability_id": "operator.remote-access",
+    "mcp_tools": [],
+    "cli_commands": [
+      "mcp remote serve",
+      "mcp remote status",
+      "mcp remote connections",
+      "mcp remote unlock",
+      "mcp remote lock",
+      "mcp remote disable",
+      "mcp remote revoke"
+    ],
+    "service_methods": [
+      "moneybin.mcp.remote.caller.foreground",
+      "moneybin.services.remote_access.control_client.RemoteOperatorClient.status",
+      "moneybin.services.remote_access.control_client.RemoteOperatorClient.connections",
+      "moneybin.services.remote_access.control_client.RemoteOperatorClient.unlock",
+      "moneybin.services.remote_access.control_client.RemoteOperatorClient.lock",
+      "moneybin.services.remote_access.disable.disable_remote_access",
+      "moneybin.services.remote_access.withdrawal.revoke_remote_access"
+    ],
+    "observable_outcomes": [
+      "the local operator can start a locked remote session, inspect status and connections, grant or end a timed unlock, disable access across restarts, or revoke grants"
+    ],
+    "exemption": {
+      "surface": "mcp",
+      "category": "operator-territory",
+      "reason": "Only the local operator can inspect and control the remote server that authorizes MCP clients."
+    }
+  },
+  {
     "capability_id": "operator.server-profile-bootstrap",
     "mcp_tools": [],
     "cli_commands": [

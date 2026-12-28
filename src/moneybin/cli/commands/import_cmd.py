@@ -1622,16 +1622,14 @@ def _echo_account_proposals(outcome: ConfirmationRequired, *, err: bool) -> None
     for p in outcome.account_proposals:
         # Lead with the ref: it is what --account-binding takes on both
         # surfaces, and the only half of this line an MCP caller can read.
-        typer.echo(
-            f"     {p['proposal_ref']}  account: {p['source_account_key']}",
-            err=err,
-        )
-        typer.echo(f"       suggested name: {p['suggested_name']}", err=err)
+        # The key and names come from the file; keep each on its own line.
+        key = terminal_safe_line(p["source_account_key"])
+        typer.echo(f"     {p['proposal_ref']}  account: {key}", err=err)
+        suggested = terminal_safe_line(p["suggested_name"])
+        typer.echo(f"       suggested name: {suggested}", err=err)
         for c in p["candidates"]:
-            typer.echo(
-                f"       candidate: {format_account_candidate(c)}",
-                err=err,
-            )
+            candidate = terminal_safe_line(format_account_candidate(c))
+            typer.echo(f"       candidate: {candidate}", err=err)
 
 
 def _choose_account_bindings(

@@ -670,6 +670,18 @@ The list view shows name, institution, routing (`transactions` / `seed`) and las
 
 Each transaction's `transaction_id` is a content hash over the statement period, transaction date, raw amount, description, and account. Row position is excluded, so a recipe change that shifts row order doesn't renumber later rows.
 
+#### Statement balances
+
+A statement that loads also records its opening and closing balances, which feed daily balances and net worth. A balance MoneyBin cannot date or sign is skipped. A typed-in, OFX, Plaid or SimpleFIN balance for the same date wins.
+
+A statement imported before MoneyBin recorded balances has none. To add them:
+
+1. Find its ID with `moneybin import history`.
+2. [Revert it](#reverting-an-import).
+3. Import the PDF again.
+
+Your notes, tags and categories stay on its transactions. The exception: if the first import read the wrong end date, its transactions get new IDs without them.
+
 #### When a saved PDF layout stops reconciling
 
 MoneyBin repairs the saved recipe itself, by re-deriving it from the document on the next import. A recipe can stop reconciling, for example, after an extraction fix ships. MoneyBin keeps the repair only if the fresh recipe clears the same ±1¢ gate a first-contact recipe must clear. The repair is persisted as a new recipe version, audited and reversible.

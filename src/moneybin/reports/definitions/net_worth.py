@@ -4,11 +4,18 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import NextStep, UserError
+from moneybin.privacy.metadata import (
+    classified_next_step,
+    classified_value,
+    encoded_value,
+    formatted_text,
+    public_literal,
+)
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.reports._framework.contract import (
     Binding,
@@ -359,16 +366,18 @@ def net_worth(
             ORDER BY balance_date
         """  # noqa: S608  # CTE text built above from TableRefs and a static column list
         actions: list[NextStep] = [
-            NextStep(
-                reason="period-over-period change",
+            classified_next_step(
+                reason=public_literal("period-over-period change"),
                 cli=("reports", "net-worth", "--interval", "monthly"),
-                mcp="reports(report_id='core:net_worth', "
-                "parameters={'interval': 'monthly'})",
+                mcp=public_literal(
+                    "reports(report_id='core:net_worth', "
+                    "parameters={'interval': 'monthly'})"
+                ),
             ),
-            NextStep(
-                reason="the currency-level breakdown",
+            classified_next_step(
+                reason=public_literal("the currency-level breakdown"),
                 cli=("reports", "net-worth-currencies"),
-                mcp="reports(report_id='core:net_worth_currencies')",
+                mcp=public_literal("reports(report_id='core:net_worth_currencies')"),
             ),
         ]
         return ReportQuery(
@@ -410,20 +419,22 @@ def net_worth(
         ORDER BY balance_date
     """  # noqa: S608  # TableRef interpolation, bucket_expr from a closed dict keyed by a validated interval
     actions: list[NextStep] = [
-        NextStep(
-            reason="the single latest-day total",
+        classified_next_step(
+            reason=public_literal("the single latest-day total"),
             cli=("reports", "net-worth"),
-            mcp="reports(report_id='core:net_worth')",
+            mcp=public_literal("reports(report_id='core:net_worth')"),
         ),
-        NextStep(
-            reason="the account-level breakdown",
+        classified_next_step(
+            reason=public_literal("the account-level breakdown"),
             cli=("reports", "net-worth-accounts"),
-            mcp="reports(report_id='core:net_worth_accounts')",
+            mcp=public_literal("reports(report_id='core:net_worth_accounts')"),
         ),
-        NextStep(
+        classified_next_step(
             reason=(
-                "a recent window — rows return oldest-first, so a row limit "
-                "keeps the earliest buckets, not the most recent"
+                public_literal(
+                    "a recent window — rows return oldest-first, so a row limit "
+                    "keeps the earliest buckets, not the most recent"
+                )
             ),
             cli=(
                 "reports",
@@ -433,9 +444,16 @@ def net_worth(
                 "--from-date",
                 "<YYYY-MM-DD>",
             ),
-            mcp=(
+            mcp=formatted_text(
                 "reports(report_id='core:net_worth', "
-                f"parameters={{'interval': {interval!r}, 'from_date': 'YYYY-MM-DD'}})"
+                "parameters={{'interval': {interval}, 'from_date': 'YYYY-MM-DD'}})",
+                interval=encoded_value(
+                    repr(interval),
+                    classified_value(
+                        interval, contract_type=Annotated[str, DataClass.TXN_TYPE]
+                    ),
+                    repr,
+                ),
             ),
         ),
     ]

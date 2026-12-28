@@ -18,7 +18,7 @@ To run an import, use the [data import guide](../guides/data-import.md). Every c
 |--------|---------------------|--------------------|
 | Tabular files (CSV/TSV/Excel/Parquet/Feather) | `csv`, `tsv`, `excel`, `parquet`, `feather` | `raw.tabular_transactions`, `raw.tabular_accounts` |
 | OFX / QFX / QBO | `ofx` | `raw.ofx_transactions`, `raw.ofx_accounts`, `raw.ofx_balances` |
-| PDF statements | `pdf` | `raw.tabular_transactions` (transaction-shaped documents) |
+| PDF statements | `pdf` | `raw.tabular_transactions` (transaction-shaped documents); `raw.pdf_balances` (their opening and closing balances) |
 | PDF documents that are not statements | No `source_type` column; see [Seed tables](#seed-tables-have-no-source_type) | `raw.pdf_seeds` + generated `raw.pdf_<alias>` views |
 | Plaid sync | `plaid` | `raw.plaid_transactions`, `raw.plaid_accounts`, `raw.plaid_balances`; investments: `raw.plaid_securities`, `raw.plaid_investment_transactions`, `raw.plaid_investment_holdings`, `raw.plaid_investment_holding_lots`, `raw.plaid_investment_holdings_snapshots` |
 | Manual entry | `manual` | `raw.manual_transactions`; investments: `raw.manual_investment_transactions` |
@@ -322,7 +322,7 @@ The opening and closing balances that check uses keep their printed sign:
 
 #### Transaction-shaped documents
 
-These rows use the same categorization / reports pipeline as every other tabular source.
+These rows use the same categorization / reports pipeline as every other tabular source. The statement's opening and closing balances land in `raw.pdf_balances`.
 
 A complete account number with a validated routing number can match an account automatically. Weaker evidence is shown for review. [Account matching](account-matching.md) explains the mechanism.
 

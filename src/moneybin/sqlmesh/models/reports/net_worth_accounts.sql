@@ -48,7 +48,7 @@ SELECT
   h.home_currency_code, /* app.profile_settings.home_currency; NULL until the user chooses one */
   a.account_type, /* Canonical account classification: depository, credit, loan, investment, other */
   s.is_observed, /* FALSE means the balance is carried forward from an earlier observation, or, with account_balance NULL, that the account holds value but has no balance observation at all */
-  s.observation_source, /* ofx / tabular / assertion / plaid; NULL when interpolated or when the account has no balance observation */
+  s.observation_source, /* ofx / pdf / tabular / assertion / plaid / simplefin; NULL when interpolated or when the account has no balance observation */
   r.rate_source, /* override / provider / identity; NULL when the pair is unpriced on this date */
   s.balance_date, /* Grain. Calendar date */
   r.published_date AS rate_published_date, /* The day the applied rate was actually published */

@@ -12,7 +12,7 @@ from typer.testing import CliRunner
 
 from moneybin.cli.main import app
 from moneybin.cli.terminal import TerminalPolicy, TerminalSymbols
-from moneybin.config import clear_settings_cache, set_current_profile
+from moneybin.config import RemoteMCPConfig, clear_settings_cache, set_current_profile
 from moneybin.database import Database
 from moneybin.privacy.log import (
     build_tool_call_event,
@@ -144,11 +144,16 @@ def test_cli_revoke_all_preview_names_the_same_grants_it_confirms(
         _interactive_policy_factory,
     )
 
-    result = runner.invoke(app, ["privacy", "revoke-all"], input="n\n")
+    ledger = "SELECT * FROM app.ai_consent_grants ORDER BY feature_category, backend"
+    before = db.execute(ledger).fetchall()
+    assert len(before) == 2
+    result = runner.invoke(app, ["privacy", "revoke-all"], input="y\nn\n")
 
     assert result.exit_code == 0, result.output
     assert "mcp-data-sharing | anthropic | persistent" in result.output
     assert "ml-categorization | openai | persistent" in result.output
+    assert "Consent revoke cancelled" in result.output
+    assert db.execute(ledger).fetchall() == before
 
 
 def test_cli_log_after_grant(
@@ -593,3 +598,89 @@ def test_cli_revoke_recipient_and_backend_exclusive(
         ],
     )
     assert result.exit_code == 2, result.output
+
+
+@pytest.mark.parametrize(
+    ("command", "args"),
+    [
+        ("revoke", ["mcp-data-sharing"]),
+        ("revoke", ["mcp-data-sharing", "--recipient", "claude-ai"]),
+        ("revoke-all", []),
+    ],
+)
+def test_cli_withdraws_remote_before_unavailable_database(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, command: str, args: list[str]
+) -> None:
+    """A locked or broken ledger cannot keep remote disclosure authority alive."""
+    import importlib
+    from contextlib import contextmanager
+
+    from moneybin.errors import UserError
+    from moneybin.privacy.revocation import RemoteWithdrawalReceipt
+
+    module = importlib.import_module(
+        "moneybin.cli.commands.privacy." + command.replace("-", "_")
+    )
+    _set_backend(monkeypatch)
+    monkeypatch.setenv(
+        "MONEYBIN_MCP__REMOTE__RESOURCE_URL", "https://mcp.example.com/mcp"
+    )
+    clear_settings_cache()
+    set_current_profile("test")
+    state = {"withdrawn": False, "opens": 0}
+
+    async def withdraw(
+        profile: str, config: RemoteMCPConfig
+    ) -> RemoteWithdrawalReceipt:
+        assert profile == "test"
+        assert config.resource_url == "https://mcp.example.com/mcp"
+        state["withdrawn"] = True
+        return RemoteWithdrawalReceipt(profile=profile, withdrawn=True)
+
+    @contextmanager
+    def unavailable(**kwargs: object) -> Generator[Database, None, None]:
+        state["opens"] += 1
+        assert state["withdrawn"], "database opened before remote withdrawal"
+        raise UserError("Synthetic ledger unavailable.", code="database_locked")
+        yield
+
+    monkeypatch.setattr(module, "withdraw_remote_access", withdraw, raising=False)
+    monkeypatch.setattr(module, "get_database", unavailable)
+    result = runner.invoke(app, ["privacy", command, *args, "--yes"])
+    assert result.exit_code == 1, result.output
+    assert state == {"withdrawn": True, "opens": 1}
+    assert "Remote access withdrawn" in result.output
+    assert "ledger update incomplete" in result.output
+
+
+@pytest.mark.parametrize(
+    ("command", "args"),
+    [
+        ("revoke", ["mcp-data-sharing"]),
+        ("revoke", ["mcp-data-sharing", "--recipient", "claude-ai"]),
+        ("revoke-all", []),
+    ],
+)
+def test_cli_cancel_prevents_database_open_and_remote_withdrawal(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, command: str, args: list[str]
+) -> None:
+    import importlib
+
+    module = importlib.import_module(
+        "moneybin.cli.commands.privacy." + command.replace("-", "_")
+    )
+    _set_backend(monkeypatch)
+    monkeypatch.setattr(
+        "moneybin.cli.commands.privacy._presentation.get_terminal_policy",
+        _interactive_policy_factory,
+    )
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        pytest.fail("cancelled command touched remote authority or ledger")
+
+    monkeypatch.setattr(module, "withdraw_remote_access", forbidden, raising=False)
+    monkeypatch.setattr(module, "get_database", forbidden)
+    result = runner.invoke(app, ["privacy", command, *args], input="n\n")
+    assert result.exit_code == 0, result.output
+    assert "cancelled" in result.output
+    assert "all remote access" in result.output
