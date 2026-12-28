@@ -183,10 +183,18 @@ unexplained lines separately, and why the sign confirmation stays.
 
 12. **MoneyBin states the reason itself.** Every `needs_help` result carries a
     diagnosis built locally, without AI:
-    - a reason code from a closed list;
-    - the stage that failed: text, table, dates, amounts or balances;
-    - for row-level failures, the page, the line number and the cause; and
-    - counts: rows read, rows not placed, and whether balances were found.
+    - a reason code from a closed list (`ReasonCode` in
+      `services/import_diagnosis.py`); a reason outside it becomes
+      `unrecognized`;
+    - the stage that failed: text, table, dates, amounts or balances. It is
+      empty when reading the file is not what failed, such as a refused option
+      or a database error while saving;
+    - for row-level failures, where each row is and the cause. A PDF row has a
+      page and a line on that page. A CSV or Excel row has its data row number,
+      counted from the first row under the header, because the reader does not
+      know the file's own line number; and
+    - counts: rows read, rows not placed, and whether balances were found. A
+      count is empty when the import stopped before it was known.
 13. **The diagnosis has two views.** The terminal may show the person the
     unreadable line from their own file. MCP results, logs, sidecars and reports
     carry only the content-free fields in requirement 12, because an MCP result
@@ -195,14 +203,16 @@ unexplained lines separately, and why the sign confirmation stays.
 ### Choices
 
 14. **Offer choices in this order.** Each `needs_help` result lists the ones that
-    apply, with the exact command or tool call:
+    apply, with the exact command or tool call. For a password-protected PDF,
+    saving a copy without the password comes before these:
     1. **Download a CSV or OFX file** from the institution. It avoids PDF
        reading altogether and sends nothing anywhere.
     2. **Use AI help.** This starts the existing consent flow and says what will
        be sent and to whom. A local model becomes a second form of this choice
        when that support ships.
     3. **Report the problem** (requirements 17 to 21).
-    4. **Leave it.** The file stays in `failed/` and nothing is written.
+    4. **Leave it.** The file stays in `failed/` and nothing more is written. The
+       choice says when accounts or balances were already saved.
 15. **Nothing is chosen for the person.** An agent presents the choices. It does
     not pick one, and a drain never starts AI help.
 16. **AI results pass the same checks.** MoneyBin re-runs the returned layout and
@@ -318,6 +328,7 @@ A file MoneyBin tried to read and could not leaves one `app.import_log` row with
 | Corrupt, empty or header-only CSV or Excel | `needs_help` |
 | CSV or Excel that fails while its rows are written; neither raw table keeps any | `needs_help` |
 | PDF that cannot be opened, or a statement that cannot be read | `needs_help` |
+| PDF whose layout MoneyBin fails to work out because of its own error (reason `unrecognized`) | `needs_help` |
 | PDF with no text layer, or no tables and no sign of a statement | `unsupported` |
 
 The row survives the rollback of a failed `import_confirm`, and it does not make
@@ -330,6 +341,7 @@ a later attempt on the same file a duplicate. These write no row:
   a read with any of these fails, MoneyBin reads the file again without them: if
   that yields rows, or stops at a limit, no row is written; if it fails too, the
   file is unreadable and gets its row;
+- a PDF whose import stopped on a database error before it loaded;
 - a duplicate; and
 - a file waiting for an answer, such as a confirmation or an OFX institution
   name.
@@ -356,6 +368,13 @@ statement.pdf: needs help
   3. Report the problem (you review the text first):
        moneybin import diagnose statement.pdf --report
 ```
+
+JSON carries the same on the file's row, as `diagnosis` and `choices`, and omits
+both for a file that does not need help. An entry in the diagnosis's `rows` has
+a `cause`, with `page` and `line` for a PDF or `row` for CSV and Excel. A choice
+has a `kind` (`unlock`, `download`, `ai_help` or `leave`), a `text` and a
+`command`, which is null for `leave`. A file retried after a confirmed layout
+carries both on its `retried_files` entry.
 
 One new command:
 
@@ -415,7 +434,8 @@ Each step ships on its own, in this order:
 
 1. **No junk.** Requirements 1 to 3. Statements stop being seeded everywhere.
    Delivered on `import files`, `preview`, `confirm` and `inbox`.
-2. **Reasons and choices.** Requirements 7 and 12 to 16.
+2. **Reasons and choices.** Requirements 7 and 12 to 16. Delivered on
+   `import files`, and on `import confirm` for a rejected AI layout.
 3. **One question per layout.** Requirements 8 to 11.
 4. **More local strategies.** Requirements 4 to 6.
 5. **Problem reports.** Requirements 17 to 21.
@@ -444,7 +464,8 @@ Requirement 24 applies to each step as it lands.
 
 ## Observability
 
-- Count outcomes by file type and reason code.
+- Count files that need help by file type and reason code
+  (`moneybin_import_needs_help_total`).
 - Count AI help offered, accepted and successful.
 - Count files loaded by each layout answer, the answered file included
   (`moneybin_import_files_per_answer`).

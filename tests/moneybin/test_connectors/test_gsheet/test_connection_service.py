@@ -32,7 +32,6 @@ from moneybin.repositories.export_destinations_repo import ExportDestinationsRep
 from moneybin.repositories.gsheet_connections_repo import (
     GSheetConnectionExportDestinationConflictError,
 )
-from moneybin.services.account_id_reissue import AccountIdReissueService
 from moneybin.services.account_service import AccountNotFoundError
 from moneybin.services.withheld_accounts import withheld_accounts
 from moneybin.tables import (
@@ -1853,7 +1852,13 @@ def test_a_bound_sheet_keeps_its_row_ids_after_its_account_id_is_replaced(
 
     before = rows()
     db.execute("DELETE FROM app.account_links WHERE source_type = 'seed'")
-    assert AccountIdReissueService(db).apply().replaced == 1
+    # What the removed `db reissue-account-ids` did in a repaired profile.
+    for table in ("account_links", "gsheet_connections"):
+        db.execute(
+            f"UPDATE app.{table} SET account_id = '0a1b2c3d4e5f' "  # noqa: S608  # fixed test names
+            "WHERE account_id = ?",
+            [number],
+        )
     GSheetPullService(db=db, sheets_client=sheets, oauth_client=oauth).pull_connection(
         connection_id
     )
