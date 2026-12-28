@@ -61,6 +61,7 @@ from moneybin.extractors.account_identity import (
     AccountNameFacts,
     IncomingTransaction,
     SourceAccount,
+    account_category,
     account_handle,
     first_name_for,
     written_label,
@@ -3248,6 +3249,25 @@ def _refuse_contradicted_bindings(
         )
 
 
+def _asks_sign_question(decision: "RouteDecision") -> bool:
+    """Whether the statement's amount signs need a person's answer.
+
+    Read it before the sign gate, which returns an answered decision.
+    """
+    if decision.recipe is None or decision.outcome != "transactions":
+        return False
+    return decision.rederived_from_sign is not None or (
+        decision.recipe.sign_convention == "negative_is_income"
+        and decision.matched_format_name is None
+    )
+
+
+def _request_answers(request: ImportRequest, decision: "RouteDecision") -> bool:
+    """Whether the request answers this statement; a bare confirm needs a question."""
+    confirm = request.confirm and _asks_sign_question(decision)
+    return dataclasses.replace(request, confirm=confirm).carries_answer
+
+
 def _printed_card(decision: "RouteDecision", doc: "PdfDocument") -> PrintedCard | None:
     """The card a statement prints; None unless both its parts are known."""
     issuer = (decision.fp or {}).get("issuer")
@@ -3264,6 +3284,10 @@ def _printed_card(decision: "RouteDecision", doc: "PdfDocument") -> PrintedCard 
         last_four=last_four,
         identifier=printed_identifier(decision.metadata.account_id),
         label=printed_label_key(decision.metadata.account_label),
+        # The printed type first: an inverting recipe reads as "credit" even on
+        # a statement that prints another type.
+        category=account_category(decision.metadata.account_type)
+        or account_category(pdf_account_type(decision)),
     )
 
 
@@ -4085,6 +4109,8 @@ class ImportService:
         fallback_keys: Collection[str] = (),
         incoming_transactions: Mapping[str, Sequence[IncomingTransaction]]
         | None = None,
+        printed_card: PrintedCard | None = None,
+        pdf_layout_key: str | None = None,
     ) -> list[SourceAccount]:
         """Fold in the caller's answers, then stop on any identity still open.
 
@@ -4212,6 +4238,10 @@ class ImportService:
                 ),
                 reason="account_confirmation",
                 account_proposals=proposals,
+                card=(printed_card.institution, printed_card.last_four)
+                if printed_card
+                else None,
+                layout_key=pdf_layout_key,
                 ratified_bindings=ratified,
             )
         )
@@ -5964,6 +5994,7 @@ class ImportService:
         # The bridge response is agent-authored, not a human ratification. A
         # recipe that inverts every amount therefore follows the same gate as
         # deterministic PDFs before it can persist or load any rows.
+        answered = _request_answers(request, decision)
         decision = self._gate_pdf_sign_convention(
             decision,
             doc=doc,
@@ -6010,6 +6041,7 @@ class ImportService:
         metadata = _resolve_metadata_keys(
             [identity.source], request.account_metadata or {}
         )
+        fp = decision.fp
         gated = self._gate_account_proposals(
             pdf_resolver,
             [identity.source],
@@ -6019,6 +6051,10 @@ class ImportService:
             incoming_transactions={
                 identity.source.source_account_key: incoming_pdf_transactions(decision)
             },
+            printed_card=_printed_card(decision, doc),
+            pdf_layout_key=layout_key(fp)
+            if fp is not None and is_saveable_layout(doc, fp)
+            else None,
         )
         gated = self._with_given_names(pdf_resolver, gated, metadata)
 
@@ -6047,7 +6083,7 @@ class ImportService:
             bound_source=gated[0],
             account_metadata=metadata.get(gated[0].source_account_key, {}),
             rung="bridge",
-            answered=request.carries_answer,
+            answered=answered,
             in_outer_txn=in_outer_txn,
             observations=observations,
         )
@@ -6227,8 +6263,7 @@ class ImportService:
                 )
             )
 
-        is_auto_derived = decision.matched_format_name is None
-        if recipe.sign_convention != "negative_is_income" or not is_auto_derived:
+        if not _asks_sign_question(decision):
             return decision
 
         if confirm:
@@ -6716,6 +6751,7 @@ class ImportService:
         # `sign=` overrules the detector. Sits OUTSIDE the extract/route
         # try/except above: a confirmation is not a failed import. Raises before begin_import: nothing loads, and no
         # import_log row is stranded in "importing".
+        answered = _request_answers(request, decision)
         decision = self._gate_pdf_sign_convention(
             decision,
             doc=doc,
@@ -6790,6 +6826,7 @@ class ImportService:
                         account_id=confirmed_card.account_id,
                         account_name=account_name,
                     )
+            fp = decision.fp
             gated = self._gate_account_proposals(
                 pdf_resolver,
                 [identity.source],
@@ -6801,6 +6838,10 @@ class ImportService:
                         decision
                     )
                 },
+                printed_card=_printed_card(decision, doc),
+                pdf_layout_key=layout_key(fp)
+                if fp is not None and is_saveable_layout(doc, fp)
+                else None,
             )
             pdf_bound = self._with_given_names(pdf_resolver, gated, metadata)[0]
             pdf_metadata = metadata.get(pdf_bound.source_account_key, {})
@@ -6837,7 +6878,7 @@ class ImportService:
                 bound_source=pdf_bound,
                 account_metadata=pdf_metadata,
                 sign_override=request.sign,
-                answered=request.carries_answer,
+                answered=answered,
                 in_outer_txn=in_outer_txn,
                 observations=observations,
             )
@@ -6950,8 +6991,9 @@ class ImportService:
         recipe — see ``_persist_replayed_sign_override`` — and ``save_format``
         gates that write too, not just the first-contact save.
 
-        ``answered`` is ``ImportRequest.carries_answer``. Without it the result
-        carries no ``confirmed_card``, so nobody's silence covers another file.
+        ``answered`` is whether the request answered something this statement
+        asked (``_request_answers``). Without it the result carries no
+        ``confirmed_card``, so nobody's silence covers another file.
         """
         import polars as pl
 

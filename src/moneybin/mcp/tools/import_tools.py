@@ -145,6 +145,7 @@ from moneybin.protocol.pagination import (
 )
 from moneybin.services.import_confirmation import (
     SignConventionType,
+    account_question_waiting_sentence,
     also_waiting_sentence,
     files_waiting_sentence,
     repeated_sign_questions,
@@ -528,14 +529,11 @@ def _files_waiting_on(
     from moneybin.services.inbox_service import InboxService
 
     key = proposal.get("layout_key")
-    if not save_format or not isinstance(key, str):
-        return [], 0
     inbox = InboxService.for_active_profile_no_db()
-    waiting = [
-        str(file.relative_to(inbox.root))
-        for file in inbox.waiting_files(key, exclude=path)
-    ]
-    return waiting, inbox.count_waiting_same_card(key, path, card=card)
+    files, same_card = inbox.retried_by_sign_answer(
+        path, key if save_format and isinstance(key, str) else None, card=card
+    )
+    return [str(file.relative_to(inbox.root)) for file in files], same_card
 
 
 def _finish_pdf_import(
@@ -939,12 +937,17 @@ def _import_batch(
     payloads = [r.confirmation_payload for r in batch.per_file]
     repeats = repeated_sign_questions(payloads)
     for index, pending in enumerate(batch.per_file):
-        # import_files answers accounts itself: one retry covers every file.
-        if (
-            pending.stop is not None
-            and pending.stop.reason != "account_confirmation"
-            and index not in repeats
-        ):
+        if pending.stop is None:
+            continue
+        if pending.stop.reason == "account_confirmation":
+            # The caller adds the retry itself: one covers every file.
+            if len(validated) == 1 and (
+                waiting := account_question_waiting_sentence(
+                    pending.stop, Path(pending.path), save_format=request.save_format
+                )
+            ):
+                actions.append(waiting)
+        elif index not in repeats:
             payload = payloads[index] or {}
             if len(validated) == 1:
                 names, same_card = _files_waiting_on(
@@ -2146,6 +2149,8 @@ def _sign_confirmation_message(
         "MoneyBin will try to save this format. Future files recognized as "
         "the same layout can reuse the convention without asking again."
         if save_format
+        else "MoneyBin will not save the format."
+        if waiting
         else "This approval covers one import. MoneyBin will not save the format."
     )
     if waiting:
@@ -2749,6 +2754,9 @@ async def import_confirm(
                     "sign_negative_row_count",
                 ):
                     wire.pop(sign_key, None)
+                waiting = account_question_waiting_sentence(
+                    outcome, path, save_format=request.save_format
+                )
                 return cast(
                     ResponseEnvelope[ImportConfirmCoarsePayload],
                     build_envelope(
@@ -2765,6 +2773,7 @@ async def import_confirm(
                                 if approved_sign_proposal is not None
                                 else []
                             ),
+                            *([waiting] if waiting else []),
                             *_next_steps(
                                 outcome,
                                 str(path),

@@ -60,7 +60,9 @@ from moneybin.services.inbox_service import InboxService, InboxStop
 from tests.import_helpers import sent_options
 from tests.moneybin.import_stops import import_stop
 from tests.moneybin.pdf_disclosure_helpers import (
+    ask_for_account_instead,
     drain_cards_into_pending,
+    leave_a_asking_its_account,
     make_inbox_settings,
     name_card_institution,
     statement_account,
@@ -7151,6 +7153,70 @@ async def test_one_approval_loads_the_same_card_into_one_account(
     assert "bound_account" not in rows["c.pdf"]
     with get_database(read_only=True) as db:
         assert statement_account(db, "b.pdf") == statement_account(db, "a.pdf")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("save_format", "covered"), [(True, ["b.pdf", "c.pdf"]), (False, ["b.pdf"])]
+)
+async def test_an_approval_covers_the_files_asking_for_its_account(
+    same_card_waiting: InboxService,
+    monkeypatch: MonkeyPatch,
+    save_format: bool,
+    covered: list[str],
+) -> None:
+    """``b`` asks which account the card is, so the answer retries it either way."""
+    prompt, _ = _grant(monkeypatch)
+    folder = same_card_waiting.pending_dir / "2026-05"
+    ask_for_account_instead(folder / "b.pdf")
+    preview = await import_preview(file_path=str(folder / "a.pdf"))
+
+    response = await import_confirm(
+        preview_id=preview.data.preview_id, save_format=save_format
+    )
+
+    assert response.error is None
+    binding = prompt.await_args.kwargs["binding"]  # type: ignore[union-attr]
+    named = [Path(name).name for name in binding.arguments["waiting_files"]]
+    assert named == covered
+    assert binding.arguments["files_waiting"] == len(covered)
+    assert binding.arguments["files_same_card"] == 1
+    assert binding.blast_radius["imports"] == 1 + len(covered)
+    assert sorted(f["filename"] for f in response.data.retried_files) == covered
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("tool", ["import_files", "import_confirm"])
+@pytest.mark.parametrize(("c_last_four", "count"), [("1234", 1), ("5678", 0)])
+async def test_the_account_question_counts_the_files_its_answer_retries(
+    same_card_waiting: InboxService,
+    monkeypatch: MonkeyPatch,
+    tool: str,
+    c_last_four: str,
+    count: int,
+) -> None:
+    from moneybin.database import get_database
+
+    _grant(monkeypatch)
+    folder = same_card_waiting.pending_dir / "2026-05"
+    preview = await import_preview(file_path=str(folder / "a.pdf"))
+    preview_id = preview.data.preview_id
+    with get_database(read_only=False) as db:
+        path = leave_a_asking_its_account(
+            db, folder, c_asks="account", c_last_four=c_last_four
+        )
+
+    if tool == "import_files":
+        response = await import_files(paths=[str(path)])
+        reason = response.data.files[0].confirmation_payload["reason"]
+    else:
+        response = await import_confirm(preview_id=preview_id)
+        reason = response.data.reason
+
+    assert reason == "account_confirmation"
+    counted = [a for a in response.actions if "1 other file in the inbox" in a]
+    assert len(counted) == count
+    assert not any("c.pdf" in a for a in response.actions)
 
 
 @pytest.mark.integration

@@ -1255,24 +1255,22 @@ def _retried_accounts(data: Mapping[str, Any]) -> list[dict[str, str]]:
 
 def _also_waiting(file_path_str: str, request: ImportRequest, proposed: object) -> str:
     """How many inbox files answering this PDF's sign question also covers."""
-    layout_key = getattr(proposed, "layout_key", None)
-    if not request.save_format or not isinstance(layout_key, str):
-        return ""
     # defer imports to keep CLI cold-start light
     from moneybin.services.import_confirmation import (
+        SignConventionProposal,
         also_waiting_sentence,
         sign_question_card,
     )
     from moneybin.services.inbox_service import InboxService
 
-    inbox = InboxService.for_active_profile_no_db()
-    path = Path(file_path_str)
-    return also_waiting_sentence(
-        len(inbox.waiting_files(layout_key, exclude=path)),
-        same_card=inbox.count_waiting_same_card(
-            layout_key, path, card=sign_question_card(proposed)
-        ),
+    if not isinstance(proposed, SignConventionProposal):
+        return ""
+    files, same_card = InboxService.for_active_profile_no_db().retried_by_sign_answer(
+        Path(file_path_str),
+        proposed.layout_key if request.save_format else None,
+        card=sign_question_card(proposed),
     )
+    return also_waiting_sentence(len(files), same_card=same_card)
 
 
 def _batch_receipt(data: Mapping[str, Any]) -> object:
@@ -1731,10 +1729,16 @@ def _confirmation_actions(
     bridge_response: Path | None = None,
 ) -> list[str]:
     """The ``actions[]`` of a confirmation envelope: what went wrong, then steps."""
+    from moneybin.services.import_confirmation import account_question_waiting_sentence
+
     problem = outcome.error_message
     if problem and outcome.reason != "sign_convention":
         problem = f"Validation failed: {problem}"
-    waiting = _also_waiting(file_path_str, request, outcome.proposed)
+    waiting = _also_waiting(
+        file_path_str, request, outcome.proposed
+    ) or account_question_waiting_sentence(
+        outcome, Path(file_path_str), save_format=request.save_format
+    )
     return [line for line in (problem, waiting) if line] + _next_step_lines(
         outcome, file_path_str, request, bridge_response=bridge_response
     )
@@ -1996,6 +2000,7 @@ def _render_confirmation_prompt(
     from moneybin.services.import_confirmation import (
         ProposedMapping,
         SignConventionProposal,
+        account_question_waiting_sentence,
     )
 
     # defer import to keep CLI cold-start light
@@ -2080,6 +2085,10 @@ def _render_confirmation_prompt(
     # this, an interactive user has no visible path to complete the binding).
     if outcome.reason == "account_confirmation":
         _echo_account_proposals(outcome, err=False)
+        if waiting := account_question_waiting_sentence(
+            outcome, Path(file_path_str), save_format=request.save_format
+        ):
+            typer.echo(f"\n   {waiting}")
 
     _echo_next_steps(steps)
 
@@ -2661,6 +2670,14 @@ def _complete_import_confirmation(
                 or not policy.interactive
             ):
                 raise
+            from moneybin.services.import_confirmation import (
+                account_question_waiting_sentence,
+            )
+
+            if waiting := account_question_waiting_sentence(
+                initial_error.outcome, file_path, save_format=request.save_format
+            ):
+                typer.echo(f"\n   {waiting}")
             selected_bindings = _choose_account_bindings(
                 initial_error.outcome, request, policy=policy
             )
