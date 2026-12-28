@@ -257,6 +257,9 @@ class ConfirmationRequired:
     samples: dict[str, list[str]] = field(default_factory=dict)
     error_message: str = ""
     account_proposals: list[AccountProposalDict] = field(default_factory=list)
+    # A PDF account question's card, as `SignConventionProposal.card`: it finds
+    # the card's other waiting files, and confirmation_payload_dict omits it.
+    card: tuple[str, str] | None = field(default=None, repr=False)
     # Keys are refs and values are MoneyBin's own account ids (or "new"), so
     # unlike a source-keyed map this is safe on an unredacted surface. It is
     # deliberately absent from confirmation_payload_dict: no transport consumer
@@ -421,7 +424,7 @@ def files_waiting_sentence(count: object, *, in_inbox: bool) -> str:
 def also_waiting_sentence(
     count: int, *, same_card: int = 0, names: Sequence[str] = ()
 ) -> str:
-    """What answering for one file does to the inbox files asking the same thing.
+    """What answering for one file does to the inbox files its answer also retries.
 
     ``same_card`` of them print this file's card. It is an upper bound: such a
     file can still ask its own question, so the wording must not promise.
@@ -430,7 +433,7 @@ def also_waiting_sentence(
         return ""
     files = "1 other file" if count == 1 else f"{count} other files"
     sentence = (
-        f"Also waiting on this question: {files} in the inbox's pending folder. "
+        f"Also waiting on an answer: {files} in the inbox's pending folder. "
         "Answering here retries them too."
     )
     if names:

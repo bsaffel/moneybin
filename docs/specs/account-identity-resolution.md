@@ -1,7 +1,8 @@
 # Cross-Source Account Identity Resolution
 
 > Last updated: 2026-12-27 — one PDF approval also binds waiting statements of
-> the same card (Decision 7). 2026-12-19 — staging requires an accepted link;
+> the same card, including those waiting only on the account question, whatever
+> their layout (Decision 7). 2026-12-19 — staging requires an accepted link;
 > unlinked rows are withheld and reported. 2026-08-29 — last-four rung no longer requires an
 > institution; the reissue signal requires sequential ledgers (#450);
 > accounts_created reports the stored display name (#446)
@@ -1329,10 +1330,13 @@ not. This applies the project rule *match every increment of magic with a visibl
 dismissible confirm* (`design-principles.md` → "Magic stays visible").
 
 **Exception — waiting PDF statements under one approval.** After a confirmed PDF
-import, the retry of waiting files with the same layout binds a statement to the
-confirmed file's account on `institution+last4`, without a second question. The
-person's approval is the confirm. The import result lists every retried file and
-names the account of each one bound this way. All of these must hold:
+import, the retry of waiting files binds a statement to the confirmed file's
+account on `institution+last4`, without a second question. The retry covers files
+waiting on the same layout's sign question and files of the same card waiting on
+the account question, whatever their layout and whether or not the confirmed
+layout was saved. The person's approval is the confirm. The import result lists
+every retried file and names the account of each one bound this way. All of these
+must hold:
 
 - the confirmed import carried a person's answer about its sign or account;
 - the PDF issuer detector recognizes the institution both statements print, as a

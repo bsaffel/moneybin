@@ -1255,24 +1255,22 @@ def _retried_accounts(data: Mapping[str, Any]) -> list[dict[str, str]]:
 
 def _also_waiting(file_path_str: str, request: ImportRequest, proposed: object) -> str:
     """How many inbox files answering this PDF's sign question also covers."""
-    layout_key = getattr(proposed, "layout_key", None)
-    if not request.save_format or not isinstance(layout_key, str):
-        return ""
     # defer imports to keep CLI cold-start light
     from moneybin.services.import_confirmation import (
+        SignConventionProposal,
         also_waiting_sentence,
         sign_question_card,
     )
     from moneybin.services.inbox_service import InboxService
 
-    inbox = InboxService.for_active_profile_no_db()
-    path = Path(file_path_str)
-    return also_waiting_sentence(
-        len(inbox.waiting_files(layout_key, exclude=path)),
-        same_card=inbox.count_waiting_same_card(
-            layout_key, path, card=sign_question_card(proposed)
-        ),
+    if not isinstance(proposed, SignConventionProposal):
+        return ""
+    files, same_card = InboxService.for_active_profile_no_db().retried_by_sign_answer(
+        Path(file_path_str),
+        proposed.layout_key if request.save_format else None,
+        card=sign_question_card(proposed),
     )
+    return also_waiting_sentence(len(files), same_card=same_card)
 
 
 def _batch_receipt(data: Mapping[str, Any]) -> object:

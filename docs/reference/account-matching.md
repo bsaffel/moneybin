@@ -262,7 +262,12 @@ The gate does not ask about a file that names an account nothing in your book re
 
 ### One approval, several statements of one card
 
-When you confirm a PDF, waiting statements with the same layout can join its account without asking again. They must print the same recognized institution and last four, and match no other account by number or name. A longer printed number, letters included, must be the one the confirmed statement prints. A printed account name that is neither on the confirmed statement nor the account's own also keeps the question.
+When you confirm a PDF, waiting statements of the same card can join its account without asking again. Answer any one of them with `moneybin import confirm`. What each one is waiting on decides whether layout matters:
+
+- **Account question:** it can join whatever its layout, even if that layout was not saved.
+- **Sign question:** it can join only if it shares the layout you confirmed. One waiting on another layout's sign question keeps waiting.
+
+Either way, the statements must print the same recognized institution and last four, and match no other account by number or name. A longer printed number, letters included, must be the one the confirmed statement prints. A printed account name that is neither on the confirmed statement nor the account's own also keeps the question.
 
 See [Import the other statements waiting on a PDF layout](../guides/data-import.md#import-the-other-statements-waiting-on-a-pdf-layout).
 

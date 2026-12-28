@@ -89,6 +89,15 @@ def drain_cards_into_pending(
     return svc
 
 
+def ask_for_account_instead(pending_file: Path) -> None:
+    """Make a waiting file's sidecar ask which account its card belongs to."""
+    sidecar = pending_file.with_name(pending_file.name + ".pending.yml")
+    asked = sidecar.read_text()
+    changed = asked.replace("reason: sign_convention", "reason: account_confirmation")
+    assert changed != asked
+    sidecar.write_text(changed)
+
+
 def name_card_institution(monkeypatch: MonkeyPatch) -> None:
     """Let MoneyBin name the institution the synthetic card statement prints."""
     monkeypatch.setattr(fingerprint_module, "_KNOWN_ISSUERS", ["Fernhollow"])

@@ -60,6 +60,7 @@ from moneybin.services.ledger_overlap import LedgerOverlap
 from tests.import_helpers import sent_options
 from tests.moneybin.import_stops import import_stop
 from tests.moneybin.pdf_disclosure_helpers import (
+    ask_for_account_instead,
     drain_cards_into_pending,
     make_inbox_settings,
     name_card_institution,
@@ -768,7 +769,9 @@ class TestImportFilesConfirmFlow:
         )
         mocker.patch(
             "moneybin.services.inbox_service.InboxService.for_active_profile_no_db",
-            return_value=MagicMock(),
+            return_value=MagicMock(
+                retried_by_sign_answer=MagicMock(return_value=([], 0))
+            ),
         )
         mapping_answers = iter(["edit", "remove:status", "confirm"])
         observed: list[str] = []
@@ -908,7 +911,9 @@ class TestImportFilesConfirmFlow:
         )
         mocker.patch(
             "moneybin.services.inbox_service.InboxService.for_active_profile_no_db",
-            return_value=MagicMock(),
+            return_value=MagicMock(
+                retried_by_sign_answer=MagicMock(return_value=([], 0))
+            ),
         )
         answers = iter(["edit", "remove:status", "confirm"])
 
@@ -5719,6 +5724,32 @@ class TestAnsweringOneFileRetriesTheRest:
         said = "1 of them prints the same institution and account ending"
         assert (said in text) is stated
         assert ("same institution" in text) is stated
+
+    @pytest.mark.integration
+    @pytest.mark.parametrize("output", ["text", "json"])
+    @pytest.mark.parametrize(
+        ("flags", "counted"),
+        [((), "2 other files"), (("--no-save-format",), "1 other file")],
+    )
+    def test_the_question_counts_the_files_asking_for_its_account(
+        self,
+        same_card: InboxService,
+        output: str,
+        flags: tuple[str, ...],
+        counted: str,
+    ) -> None:
+        """``b`` asks which account the card is, so the answer retries it either way."""
+        asked_of = self._file(same_card, "a")
+        ask_for_account_instead(Path(asked_of).with_name("b.pdf"))
+
+        asked = runner.invoke(app, ["files", asked_of, *flags, "--output", output])
+
+        text = " ".join(
+            asked.stdout.split()
+            if output == "text"
+            else json.loads(asked.stdout)["actions"]
+        )
+        assert f"{counted} in the inbox's pending folder" in text
 
     @pytest.mark.integration
     def test_one_answer_loads_the_same_card_into_one_account(

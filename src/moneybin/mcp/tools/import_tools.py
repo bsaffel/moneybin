@@ -528,14 +528,11 @@ def _files_waiting_on(
     from moneybin.services.inbox_service import InboxService
 
     key = proposal.get("layout_key")
-    if not save_format or not isinstance(key, str):
-        return [], 0
     inbox = InboxService.for_active_profile_no_db()
-    waiting = [
-        str(file.relative_to(inbox.root))
-        for file in inbox.waiting_files(key, exclude=path)
-    ]
-    return waiting, inbox.count_waiting_same_card(key, path, card=card)
+    files, same_card = inbox.retried_by_sign_answer(
+        path, key if save_format and isinstance(key, str) else None, card=card
+    )
+    return [str(file.relative_to(inbox.root)) for file in files], same_card
 
 
 def _finish_pdf_import(
@@ -2148,6 +2145,8 @@ def _sign_confirmation_message(
         "MoneyBin will try to save this format. Future files recognized as "
         "the same layout can reuse the convention without asking again."
         if save_format
+        else "MoneyBin will not save the format."
+        if waiting
         else "This approval covers one import. MoneyBin will not save the format."
     )
     if waiting:

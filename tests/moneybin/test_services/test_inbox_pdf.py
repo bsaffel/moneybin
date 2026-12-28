@@ -32,7 +32,11 @@ from moneybin.services.import_confirmation import (
 )
 from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import ImportResult, ImportService
-from moneybin.services.inbox_service import InboxService, InboxSyncResult
+from moneybin.services.inbox_service import (
+    InboxService,
+    InboxStop,
+    InboxSyncResult,
+)
 from moneybin.tables import (
     ACCOUNT_LINKS,
     AUDIT_LOG,
@@ -792,6 +796,221 @@ def test_importing_a_waiting_file_without_an_answer_binds_no_other(
     )
     assert loaded.confirmed_card is not None
     assert loaded.confirmed_card.account_id == account
+
+
+# ── An account answer also covers the same card's other statements ───────────
+
+
+def _answer_account(
+    db: Database,
+    svc: InboxService,
+    entry: dict[str, object],
+    account: str | None,
+    *,
+    save_format: bool = True,
+) -> tuple[Path, ImportResult]:
+    """Import one pending file with only an account answer, or with none."""
+    path = svc.root / str(entry["moved_to"])
+    request = ImportRequest(account=account, save_format=save_format)
+    return path, ImportService(db).import_file(path, request, refresh=False)
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("named_institution")
+@pytest.mark.parametrize("save_format", [True, False])
+def test_one_account_answer_loads_the_other_statements_of_that_card(
+    db: Database, tmp_path: Path, refresh_runs: MagicMock, save_format: bool
+) -> None:
+    """Not saving the layout is a separate choice from naming the account."""
+    svc, synced = _sync_statements(
+        db,
+        tmp_path,
+        {
+            "jan": ("1234", "01"),
+            "mar": ("1234", "03"),
+            "may": ("1234", "05"),
+            "jul": ("1234", "07"),
+        },
+    )
+    (account,) = _account_ids(db)
+    assert len(synced.pending) == 3
+    path, result = _answer_account(
+        db, svc, synced.pending[0], account, save_format=save_format
+    )
+
+    finished = svc.finish_confirmed_import(path, result, save_format=save_format)
+
+    assert [f.status for f in finished.files] == ["imported"] * 2
+    assert {f.bound_account.account_id for f in finished.files if f.bound_account} == {
+        account
+    }
+    assert _pending_names(svc) == set()
+    assert _account_ids(db) == {account}
+    for name in ("jan", "mar", "may", "jul"):
+        assert statement_account(db, f"{name}.pdf") == account
+    refresh_runs.assert_called_once()
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("named_institution")
+def test_an_account_answer_leaves_another_last_four_waiting(
+    db: Database, tmp_path: Path, refresh_runs: MagicMock
+) -> None:
+    svc, synced = _sync_statements(
+        db,
+        tmp_path,
+        {
+            "a1": ("1234", "01"),
+            "a2": ("1234", "03"),
+            "b1": ("5678", "05"),
+            "b2": ("5678", "07"),
+        },
+    )
+    (a2,) = (e for e in synced.pending if "a2" in str(e["moved_to"]))
+    before = _sidecar(svc, "b2")
+    assert before["reason"] == "account_confirmation"
+    path, result = _answer_account(db, svc, a2, statement_account(db, "a1.pdf"))
+
+    finished = svc.finish_confirmed_import(path, result)
+
+    assert finished.files == []
+    assert _pending_names(svc) == {"b2"}
+    assert _sidecar(svc, "b2") == before
+
+
+@pytest.mark.integration
+def test_an_account_answer_for_an_unnamed_bank_binds_nothing_else(
+    db: Database, tmp_path: Path, refresh_runs: MagicMock
+) -> None:
+    svc, synced = _sync_statements(
+        db,
+        tmp_path,
+        {"jan": ("1234", "01"), "mar": ("1234", "03"), "may": ("1234", "05")},
+    )
+    (account,) = _account_ids(db)
+    assert len(synced.pending) == 2
+    path, result = _answer_account(db, svc, synced.pending[0], account)
+
+    finished = svc.finish_confirmed_import(path, result)
+
+    assert finished.files == []
+    (left,) = _pending_names(svc)
+    assert not {"card_institution", "card_last_four"} & _sidecar(svc, left).keys()
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("named_institution")
+def test_an_import_with_no_account_answer_retries_no_account_question(
+    db: Database, tmp_path: Path, refresh_runs: MagicMock
+) -> None:
+    svc, synced = _sync_statements(
+        db,
+        tmp_path,
+        {"jan": ("1234", "01"), "mar": ("1234", "03"), "may": ("1234", "05")},
+    )
+    # Loaded under the first answer, then imported again with none.
+    (account,) = _account_ids(db)
+    path, _ = _answer_account(db, svc, synced.pending[0], account)
+    unanswered = ImportService(db).import_file(path, refresh=False)
+    assert unanswered.confirmed_card is None
+
+    finished = svc.finish_confirmed_import(path, unanswered)
+
+    assert finished.files == []
+    assert len(_pending_names(svc)) == 1
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("named_institution")
+def test_account_files_a_run_did_not_reach_stay_on_the_account_question(
+    db: Database, tmp_path: Path, refresh_runs: MagicMock
+) -> None:
+    svc, synced = _sync_statements(
+        db,
+        tmp_path,
+        {"jan": ("1234", "01"), "mar": ("1234", "03"), "may": ("1234", "05")},
+    )
+    (account,) = _account_ids(db)
+    path, result = _answer_account(db, svc, synced.pending[0], account)
+
+    finished = svc.finish_confirmed_import(path, result, time_limit=0)
+
+    assert [(f.status, f.reason, f.needs_account) for f in finished.files] == [
+        ("waiting", "time_limit", True)
+    ]
+    (left,) = _pending_names(svc)
+    assert _sidecar(svc, left)["reason"] == "account_confirmation"
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("named_institution")
+def test_sign_and_account_questions_of_one_card_are_each_tried_once(
+    db: Database, tmp_path: Path, refresh_runs: MagicMock
+) -> None:
+    """One answer covers both lists; another layout's sign question stays out."""
+    svc = _drain_cards(
+        db,
+        tmp_path,
+        {
+            "a": ("1234", "01"),
+            "b": ("1234", "03"),
+            "c": ("1234", "07"),
+            "elsewhere": ("1234", "05"),
+        },
+    )
+    other = svc.pending_dir / "2026-05" / "elsewhere.pdf.pending.yml"
+    other.write_text(
+        yaml.safe_dump({**_sidecar(svc, "elsewhere"), "layout_key": "0" * 16})
+    )
+    waiting = svc.pending_dir / "2026-05" / "b.pdf.pending.yml"
+    path, result = _confirm(db, svc, "a")
+    # The layout is saved now, so b's own question becomes the account one.
+    with pytest.raises(ImportConfirmationRequiredError) as asked:
+        ImportService(db).import_file(
+            waiting.with_name("b.pdf"),
+            ImportRequest(),
+            refresh=False,
+            unattended=True,
+            include_unmaterialized_account_candidates=True,
+        )
+    InboxService.write_pending_sidecar(
+        InboxStop(waiting.with_name("b.pdf"), asked.value.outcome, ImportRequest())
+    )
+    assert _sidecar(svc, "b")["reason"] == "account_confirmation"
+    assert _sidecar(svc, "c")["reason"] == "sign_convention"
+
+    finished = svc.finish_confirmed_import(path, result)
+
+    assert sorted((f.filename, f.status) for f in finished.files) == [
+        ("b.pdf", "imported"),
+        ("c.pdf", "imported"),
+    ]
+    assert _pending_names(svc) == {"elsewhere"}
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("named_institution")
+def test_the_account_questions_card_stays_out_of_every_payload(
+    db: Database, tmp_path: Path
+) -> None:
+    svc, synced = _sync_statements(
+        db, tmp_path, {"jan": ("1234", "01"), "mar": ("1234", "03")}
+    )
+    path = svc.root / str(synced.pending[0]["moved_to"])
+    with pytest.raises(ImportConfirmationRequiredError) as asked:
+        ImportService(db).import_file(
+            path,
+            refresh=False,
+            unattended=True,
+            include_unmaterialized_account_candidates=True,
+        )
+    assert asked.value.outcome.card == ("fernhollow", "1234")
+
+    payload = confirmation_payload_dict(asked.value.outcome)
+
+    assert "card" not in payload
+    assert "card=" not in repr(asked.value.outcome)
+    assert not any("card" in key for key in synced.pending[0])
 
 
 @pytest.mark.integration

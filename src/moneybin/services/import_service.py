@@ -4115,6 +4115,7 @@ class ImportService:
         incoming_transactions: Mapping[str, Sequence[IncomingTransaction]]
         | None = None,
         observations: MetricObservations = RECORD_NOW,
+        printed_card: PrintedCard | None = None,
     ) -> list[SourceAccount]:
         """Fold in the caller's answers, then stop on any identity still open.
 
@@ -4280,6 +4281,9 @@ class ImportService:
                 ),
                 reason="account_confirmation",
                 account_proposals=proposals,
+                card=(printed_card.institution, printed_card.last_four)
+                if printed_card
+                else None,
                 ratified_bindings=ratified,
             )
         )
@@ -7123,6 +7127,7 @@ class ImportService:
                     )
                 },
                 observations=observations,
+                printed_card=_printed_card(decision, doc),
             )
             pdf_bound = self._with_given_names(pdf_resolver, gated, metadata)[0]
             pdf_metadata = metadata.get(pdf_bound.source_account_key, {})
