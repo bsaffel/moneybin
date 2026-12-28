@@ -3358,6 +3358,8 @@ def _preview_pdf(
 def import_diagnose(
     file_path: str = typer.Argument(..., help="File to diagnose"),
     output: OutputFormat = output_option,
+    quiet: bool = quiet_option,  # no info chatter; only the answer
+    no_pager: bool = no_pager_option,  # a few lines, never paged
 ) -> None:
     """Say why a file would fail to import. Writes nothing.
 

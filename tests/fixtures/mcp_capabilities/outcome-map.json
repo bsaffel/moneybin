@@ -798,7 +798,8 @@
       "import_preview"
     ],
     "cli_commands": [
-      "import preview"
+      "import preview",
+      "import diagnose"
     ],
     "service_methods": [
       "moneybin.services.import_service.ImportService.pdf_preview"
