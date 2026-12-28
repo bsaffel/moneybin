@@ -46,5 +46,10 @@ So never raise, at any severity:
   failure that would silently corrupt data: raise it, and say that no caller
   reaches it today.
 
+**Remote access is the exception.** It is optional and off by default, but once
+on, strangers on the network can send it requests. Review its sign-in,
+permissions, and concurrent requests as an exposed service
+(`docs/specs/authenticated-remote-mcp.md`).
+
 If you believe one of these does apply, show the evidence that the path is
 reachable.
