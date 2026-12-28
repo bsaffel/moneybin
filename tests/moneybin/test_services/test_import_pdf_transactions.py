@@ -3964,8 +3964,17 @@ def test_pdf_card_running_balance_is_stored_as_owed(
         ("950.00 OD", None),
         ("99999999999999999999.00", None),
         ("950.00 DR", Decimal("-950.00")),
+        ("950.00 Dr.", Decimal("-950.00")),
     ],
-    ids=["blank", "text", "text-with-number", "unknown-marker", "too-large", "debit"],
+    ids=[
+        "blank",
+        "text",
+        "text-with-number",
+        "unknown-marker",
+        "too-large",
+        "debit",
+        "debit-period",
+    ],
 )
 def test_pdf_unreadable_running_balance_never_fails_the_import(
     db: Database, tmp_path: Path, printed: str, stored: Decimal | None
@@ -3983,6 +3992,31 @@ def test_pdf_unreadable_running_balance_never_fails_the_import(
 
     assert result.transactions == 2
     assert _stored_balances(db) == [stored, Decimal("1100.00")]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("blank", [0, 1, 2], ids=["first", "middle", "last"])
+def test_pdf_blank_balance_without_ruled_lines(
+    db: Database, tmp_path: Path, blank: int
+) -> None:
+    """With no drawn table, the layout is derived from the text lines alone."""
+    rows: list[_Row] = [
+        ("01/15/2024", "Coffee Shop", "-30.00", "970.00"),
+        ("01/16/2024", "Bookshop", "-20.00", "950.00"),
+        ("01/20/2024", "Paycheck", "150.00", "1,100.00"),
+    ]
+    day, description, amount, _ = rows[blank]
+    rows[blank] = (day, description, amount, "")
+    doc = _balance_doc(rows, lead_lines=("01/01/2024  Balance Forward  1,000.00",))
+    doc = _make_doc(text_lines=doc.text_lines)
+
+    result = _import_doc(db, tmp_path, doc)
+
+    assert result.transactions == 3
+    expected = [Decimal("970.00"), Decimal("950.00"), Decimal("1100.00")]
+    assert _stored_balances(db) == [
+        None if index == blank else value for index, value in enumerate(expected)
+    ]
 
 
 @pytest.mark.integration

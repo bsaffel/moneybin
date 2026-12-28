@@ -362,6 +362,7 @@ def read_amount_cell(
     cell: str, sign_convention: SignConvention | None
 ) -> Decimal | None:
     """Read a table cell holding one signed amount, or None if it holds anything else."""
+    cell = _re.sub(r"(?i)(?<=CR|DR)\.\Z", "", cell)  # "10.00 Cr."
     if not _re.fullmatch(r"(?i:CR|DR)?[^A-Za-z]*+(?i:CR|DR)?", cell):
         return None  # "see note 12" is not twelve.
     return _read_balance(cell, 0, len(cell), sign_convention)

@@ -555,7 +555,23 @@ def rejoin_split_description(
 
 
 def _is_running_balance(field: FieldExtraction) -> bool:
-    return field.cast != "date" and bool(RUNNING_BALANCE_NAME_RE.fullmatch(field.name))
+    return field.cast != "date" and is_running_balance_name(field.name)
+
+
+def is_running_balance_name(header: str) -> bool:
+    """True when a column header names the running balance."""
+    return bool(RUNNING_BALANCE_NAME_RE.fullmatch(header))
+
+
+def is_lone_amount(cell: str) -> bool:
+    """True when a cell is one money amount and nothing else."""
+    text = _re.sub(r"\p{Sc}", "", cell).strip()
+    return bool(_MONEY_TOKEN_RE.search(text) and _BARE_NUMBER_RE.fullmatch(text))
+
+
+def is_balance_label(text: str) -> bool:
+    """True when *text* is only a balance label, such as "Balance Forward"."""
+    return _BALANCE_LABEL_RE.fullmatch(text.strip(" :")) is not None
 
 
 def extract_row(
@@ -654,6 +670,11 @@ def _place_line(
         len(cells) == width - 1
         and _is_running_balance(recipe.fields[-1])
         and not is_balance_line(recipe, line)
+        # An amount in a text column means a different cell is the missing one.
+        and not any(
+            fld.cast == "str" and is_lone_amount(cell)
+            for fld, cell in zip(recipe.fields, cells, strict=False)
+        )
     ):
         cells = [*cells, ""]  # a row that prints no balance
     if len(cells) < width:
@@ -752,7 +773,10 @@ def is_balance_line(recipe: Recipe, line: str) -> bool:
         return False
     label = " ".join(rest.split())
     if not label:  # a layout with no text column prints its real rows this way
-        return any(f.cast == "str" for f in recipe.fields)
+        # The running balance is no description, though it is read as text.
+        return any(
+            f.cast == "str" and not _is_running_balance(f) for f in recipe.fields
+        )
     anchor = recipe.row_region.end_anchor.strip(" :")
     return _BALANCE_LABEL_RE.fullmatch(label) is not None or (
         "balance" in anchor.lower() and label == anchor
