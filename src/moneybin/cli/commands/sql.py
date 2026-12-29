@@ -71,9 +71,10 @@ def sql_query_command(
     Amounts use the accounting convention: negative = expense, positive = income.
 
     One run returns at most 1,000 rows by default (``mcp.max_rows``). To read
-    further, add ORDER BY a unique column and OFFSET 1000, then 2000, and so on.
-    For every row in a file, use ``moneybin export bundle`` or save the query with
-    ``moneybin reports create`` and run ``moneybin export report``.
+    them all, add ORDER BY a unique column, run it from the start, then raise
+    OFFSET by 1000 each run. To export every row, use ``moneybin export bundle``,
+    or save the query with ``moneybin reports create`` and run
+    ``moneybin export report``.
 
     ``--json-fields`` filters ``--output json`` to a subset of the SELECT list's
     column names (the available fields depend on the query).
@@ -109,11 +110,11 @@ def sql_query_command(
             "'moneybin accounts resolve <number>'."
         )
         shown = len(result.records)
-        # Re-running with OFFSET is the only way past the cap: this command has
-        # no --limit, and the framing line is all a text reader gets.
+        # "From the start": an unsorted first page is not the first sorted page,
+        # so continuing from it would skip rows.
         next_page = (
-            f"{shown:,} rows shown, more exist; add ORDER BY a unique column and "
-            f"OFFSET {shown}, then {shown * 2} and so on"
+            f"{shown:,} rows shown, more exist; page with ORDER BY a unique column "
+            f"from the start, raising OFFSET by {shown} each run"
         )
         envelope: ResponseEnvelope[Any] = build_envelope(
             data=result.records,

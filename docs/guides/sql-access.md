@@ -496,23 +496,29 @@ A one-time approval covers one import and never opens these rows. An app MoneyBi
 
 ### Read past the row cap
 
-A capped `moneybin sql query` says so under the table, and in `actions` with `--output json`. To read the next page, sort by a unique column and add an `OFFSET`:
+A capped `moneybin sql query` says so under the table, and in `actions` with `--output json`. To read every row, sort by a unique column and page from the start:
 
 ```bash
+uv run moneybin sql query "SELECT transaction_id, amount FROM core.fct_transactions ORDER BY transaction_id"
 uv run moneybin sql query "SELECT transaction_id, amount FROM core.fct_transactions ORDER BY transaction_id OFFSET 1000"
 ```
 
-Then use `OFFSET 2000`, and so on, until the notice stops. Without a unique sort, rows can repeat or go missing between pages. Don't sort by a hidden account number, because its stand-in changes on each run.
+Raise `OFFSET` by 1000 each run until the notice stops. Three rules keep pages from skipping or repeating rows:
 
-To get every row in one file, export it. The row cap does not apply to exports:
+- If your first run was not sorted, run it again sorted. Its rows are not the first page of the sorted result.
+- If no single column is unique, sort by several that are unique together. In a grouped query, that is every `GROUP BY` column.
+- Don't sort by a hidden account number. Its stand-in changes on each run.
 
-| You want | Run | Rows |
-|---|---|---|
-| The main tables | [`moneybin export bundle`](cli-reference.md#export) | All |
-| Your own query | [`moneybin reports create`](reports.md#save-your-own-report), then [`moneybin export report`](reports.md#export-a-report) | All |
-| A saved query in the terminal | `moneybin reports run` | Up to 1,000,000 |
+To get every row at once, export instead. The row cap does not apply to exports:
 
-Exported files are plain, unencrypted copies. A redacted export of a saved report renames its columns but [leaves its rows as written](reports.md#export-a-report).
+| You want | Run |
+|---|---|
+| The [13 main tables](cli-reference.md#export) | `moneybin export bundle` |
+| Your own query | [Save it as a report](reports.md#save-your-own-report), then [export the report](reports.md#export-a-report) |
+
+Exported files are not encrypted. By default an export hides account numbers, and one of a saved report also renames your columns; `--unredacted` turns both off. Other values are [exported as your query returns them](reports.md#export-a-report).
+
+To see a saved report in the terminal instead, use `moneybin reports run`, which returns up to 1,000,000 rows unless you pass `--limit`.
 
 ### Sensitivity tier and privacy log
 

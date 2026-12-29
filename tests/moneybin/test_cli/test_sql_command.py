@@ -172,12 +172,13 @@ def test_query_printed_continuation_reads_every_row_once(
         "SELECT printf('ID%05d', (i * 7919) % 2499), 'checking' FROM range(2499) t(i)"
     )
     select = "SELECT account_id FROM core.dim_accounts"
+    advice = (
+        "1,000 rows shown, more exist; page with ORDER BY a unique column "
+        "from the start, raising OFFSET by 1000 each run"
+    )
     text = runner.invoke(app, ["query", select], env={"COLUMNS": "200"})
     assert text.exit_code == 0, text.output
-    assert (
-        "1,000 rows shown, more exist; add ORDER BY a unique column and "
-        "OFFSET 1000, then 2000 and so on"
-    ) in text.output
+    assert advice in text.output
 
     seen: list[str] = []
     for offset, more in ((0, True), (1000, True), (2000, False)):
@@ -188,7 +189,7 @@ def test_query_printed_continuation_reads_every_row_once(
         assert page.exit_code == 0, page.output
         payload = json.loads(page.output)
         assert payload["summary"]["has_more"] is more
-        assert any("OFFSET 1000" in a for a in payload["actions"]) is more
+        assert (advice in payload["actions"]) is more
         seen += [row["account_id"] for row in payload["data"]]
     assert len(seen) == 2500
     assert len(set(seen)) == 2500
