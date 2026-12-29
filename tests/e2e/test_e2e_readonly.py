@@ -485,7 +485,7 @@ class TestDBReadOnlyCommands:
     def test_accounts_balance_assert_help(self) -> None:
         result = _runner.invoke(app, ["accounts", "balance", "assert", "--help"])
         assert result.exit_code == 0, result.output
-        assert "--output" not in result.output or "account_id" in result.output.lower()
+        assert "--output" in result.output
 
     def test_accounts_balance_assertion_delete_help(self) -> None:
         result = _runner.invoke(
