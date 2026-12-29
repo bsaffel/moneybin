@@ -33,73 +33,41 @@ The database is at `<base>/profiles/<profile>/moneybin.duckdb`. A typical instal
 
 ## Key storage and lifecycle
 
-MoneyBin has two key modes. Both end up with a 256-bit key that DuckDB uses verbatim; they differ in how that key is produced.
-
-### Auto-key mode (default)
-
-`moneybin db init` (no flags) generates a fresh random 256-bit key and writes it to the OS keychain:
+Each profile database has one random 256-bit key, kept in your OS keychain. `moneybin profile create` generates it, as does `moneybin db init`:
 
 - macOS → Keychain Services
 - Linux → Secret Service (GNOME Keyring, KWallet, etc.)
 - Windows → Credential Locker
 
-You never see the key, and you don't enter a passphrase on any command. The moneybin process reads the key from the keychain on each invocation. The OS gates that read on whatever policy your keychain enforces (typically: "this user is logged in").
+You never type the key in daily use. Each command reads it from the keychain, under whatever policy your keychain enforces (typically: "this user is logged in").
 
-### Passphrase mode
+### Protect data on a shared computer
 
-`moneybin db init --passphrase` prompts for a passphrase, then derives a 256-bit key from it using **Argon2id**. A random 16-byte salt is generated at init and stored alongside the derived key in the keychain. The derived key is what DuckDB uses; the passphrase itself is never persisted.
-
-`moneybin db unlock` prompts for the passphrase and re-derives the key with Argon2id using the stored salt. It writes the derived key into the keychain so subsequent commands can open the database without re-prompting.
-
-Because `db unlock` needs that stored salt, the passphrase alone cannot rebuild the key once the keychain entries are gone. Save the output of `db key show` in passphrase mode too.
-
-Parameter defaults live in `DatabaseConfig` (`src/moneybin/config.py`): `time_cost=3`, `memory_cost=65536` KiB, `parallelism=4`, `hash_len=32` bytes. The rationale for these values is in [`docs/specs/privacy-data-protection.md`](../specs/privacy-data-protection.md).
-
-> [!IMPORTANT]
-> Changing the Argon2id parameters after a database has been created locks you out. The new derived key won't match the file's encryption. Stick with the defaults unless you understand the consequence.
+Give each person a separate OS account, and lock your screen when you walk away. **MoneyBin has no lock or passphrase of its own**, so anyone using your logged-in session can open the data. [ADR-018](../decisions/018-one-database-key-mode.md) says why.
 
 ### Lifecycle commands
 
-These commands create, lock, and unlock the database, and manage its key:
+These commands create the database and manage its key:
 
 | Command | What it does |
 |---|---|
-| `db init` | Creates the profile database and stores its key. `--passphrase` creates it in passphrase mode. |
-| `db lock` | Drops the key from the keychain. Subsequent commands fail until the key is back. On an auto-key database, [save the key first](#save-the-key-before-you-lock-an-auto-key-database). |
-| `db unlock` | Puts the key back, on a passphrase-mode database only. |
+| `db init` | Creates the profile database and stores its key. |
+| `db key show` | Prints the key, so you can save it. |
 | `db key rotate` | Mints a fresh key and re-encrypts the file in place. |
 | `db key verify` | Checks the current effective credential against the existing database. |
 | `db key export`, `db key import` | Not implemented. See [Move a key by hand](#move-a-key-by-hand). |
 
 Every flag and subcommand is in the generated [`db` CLI reference](../reference/cli/db.md).
 
-#### Save the key before you lock an auto-key database
+#### Check the database and its key
 
-> [!WARNING]
-> On an auto-key database (the default), `db lock` deletes the only copy of the key without a warning. Run `db key show` and store the key first. Without it, the file and every backup made under that key are unreadable.
-
-`db lock` does not check the key mode. `db unlock` cannot rebuild an auto-key: it re-derives a key from the passphrase and the stored salt, and an auto-key database has no salt. It exits `1`.
-
-To reopen the database, supply the key you saved from `db key show` through `MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY`.
-
-#### What "unlock" means here
-
-"Unlocked" is a *system-wide* state, not a shell-session state. `db unlock` writes the derived key into the OS keychain. Every moneybin process running under the same user can read the key for as long as it's in the keychain. `db lock` clears it.
-
-Locking your laptop or rebooting does not automatically lock the MoneyBin database. The keychain entry survives until you explicitly run `db lock` or delete it from the OS keychain UI.
-
-The OS keychain itself may be encrypted at rest and gated on your login session. That's an OS-level property, not a MoneyBin one. Check your platform's keychain documentation if you want tighter scoping.
-
-#### Check the lock state
-
-`db info` reports the file size, key mode, and lock state without unlocking a locked database:
+`db info` reports the file size and whether the key is available:
 
 ```console
 $ uv run moneybin db info
 File size:      14.3 MB
 Encryption:     AES-256-GCM (always on)
-Key mode:       auto
-Lock state:     unlocked
+Key:            available
 Tables:         20 of 81 shown, largest first
 DuckDB version: v2.0.1
 ┏━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
@@ -129,7 +97,7 @@ DuckDB version: v2.0.1
 › Show all tables: moneybin db info --limit 0
 ```
 
-- **Unlocked only.** The table count, the per-table row counts, and the DuckDB version appear only on an unlocked database. A locked one is never opened, so the output stops after the `Lock state: locked` line.
+- **Needs the key.** The table count, the per-table row counts, and the DuckDB version appear only when the key is available. Without it, `db info` does not open the file, and the output stops after the `Key: missing` and `Tables` lines.
 - **Table cap.** `db info` lists the 20 largest tables and discloses the cap on the `Tables:` line. `--limit 0` prints all 81; `--limit N` prints the N largest.
 - **Trimmed.** Two lines are cut: the `Database:` label and the path under it (`<base>/profiles/demo/moneybin.duckdb`). No table rows are cut.
 
@@ -139,7 +107,7 @@ The `db key` commands show, rotate, and verify the key. Moving a key to another 
 
 #### Show the key
 
-`moneybin db key show` prints the 64-character hex encryption key to stdout and a security warning to stderr. Treat the key like a root password: anyone with this string and the database file can read everything. Write it down somewhere durable before you can lose it.
+`moneybin db key show` prints the 64-character hex encryption key to stdout and a security warning to stderr. Treat the key like a root password: anyone with this string and the database file can read everything. Save it in a password manager, and on paper in a safe.
 
 ```console
 $ uv run moneybin db key show
@@ -165,16 +133,11 @@ After rotating:
 2. Save the new key with `moneybin db key show`.
 3. Take a fresh backup with `moneybin db backup`.
 
-Keep the old key until you no longer need any backup made under it.
-
-> [!WARNING]
-> On a passphrase profile, rotation ends passphrase access, because the new key is random. Never run `db unlock` there again: it replaces the new key in the keychain, then deletes it.
+Keep the old key until you no longer need any backup made under it. To use one of those backups, see [Restore a backup made under an older key](#restore-a-backup-made-under-an-older-key).
 
 If you supply the key through an environment variable, update every place that holds it, such as a cron script or a systemd `EnvironmentFile`. Without a keyring, the command exits `1` after re-encrypting and prints the new key once, to stderr. Save it before you close the terminal.
 
 The command opens both the old and new databases, copies with DuckDB's `COPY FROM DATABASE old_db TO new_db`, and atomically replaces the file.
-
-There is no `--passphrase` or `--auto` flag on `db key rotate`; it always emits a fresh random key. An existing database [cannot change key modes](#key-mode-is-fixed-at-creation).
 
 #### Verify the key
 
@@ -189,7 +152,7 @@ Use `--output json` for the standard result envelope.
 
 #### Move a key by hand
 
-Run `db key show` and store the output in a password manager or on paper in a safe. On a target machine, set `MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY`.
+Run `db key show` and store the output in a password manager or on paper in a safe. On a target machine with a keychain, `db restore` [asks for it](#cross-machine-restore-walkthrough). On one without, copy the database file over and set `MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY` to this key.
 
 This is the off-machine recovery path until `moneybin db key export` and `import` ship. Those are reserved subcommands that do nothing: there is no key envelope (an exported key file) yet.
 
@@ -208,16 +171,6 @@ Try 'moneybin db key import --help' for help.
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
-### Key mode is fixed at creation
-
-You choose the key mode when you create the database. No command converts an existing one:
-
-- `db key rotate` always creates a random key and has no `--passphrase` flag.
-- `db init --passphrase` fails on an existing database, because the file is encrypted under the old key.
-- A backup keeps the key it was made under, so `db restore` cannot move its data to a passphrase key.
-
-To use a passphrase, [set up a new profile with one](getting-started.md#use-a-passphrase-instead) and import your source files again. Edits made in the old profile, such as categories and notes, do not follow.
-
 ### Supply the key through an environment variable
 
 For environments without an OS keychain, MoneyBin reads the encryption key from a profile-specific environment variable. Such environments are CI runners, headless Linux boxes, Docker containers, and NAS appliances.
@@ -226,9 +179,9 @@ The examples below use the `default` profile and `MONEYBIN_PROFILE__DEFAULT__DAT
 
 Named profiles never read the old `MONEYBIN_DATABASE__ENCRYPTION_KEY` fallback or another profile's variable. Rename existing exports when upgrading. The key value does not change.
 
-- **Format.** A 64-character lowercase hex string: the *raw 256-bit key DuckDB uses*, not a passphrase. Obtain it from a machine that already has the database initialized: `moneybin db key show`.
-- **Precedence.** The keychain entry takes priority. The env var is read only without one (or with no keyring backend). On a normal desktop install, setting it has no effect unless you've also run `db lock` ([save an auto-key first](#save-the-key-before-you-lock-an-auto-key-database)).
-- **Argon2id is bypassed.** The env var *is* the derived key, so no passphrase derivation happens. Anyone who can read your environment can read your database.
+- **Format.** A 64-character lowercase hex string: the *raw 256-bit key DuckDB uses*. Obtain it from a machine that already has the database initialized: `moneybin db key show`.
+- **Precedence.** The keychain entry takes priority. The env var is read only without one (or with no keyring backend). Setting it has no effect while the keychain entry exists.
+- **It is the key itself.** Anyone who can read your environment can read your database.
 - **Where the key leaks from.** `/proc/<pid>/environ`, a systemd unit's `Environment=` line, a `.env` file on disk, shell history. Treat those locations like the key itself: mode `0600`, dedicated user, never in source control.
 
 What `db init` does depends on the keyring:
@@ -302,11 +255,11 @@ Use one of these patterns to avoid it:
 The file and the key travel differently:
 
 - **The file moves freely.** rsync, scp, a cloud-sync folder, and an external drive are all fine. The file is opaque without the key.
-- **The key follows separately.** Carry it in a password manager, never in a file beside the snapshot. The [walkthrough](#cross-machine-restore-walkthrough) stores it in the second machine's keychain.
+- **The key follows separately.** Carry it in a password manager, never in a file beside the snapshot. The [walkthrough](#cross-machine-restore-walkthrough) has you paste it once, at a hidden prompt.
 
 ### Cross-machine restore walkthrough
 
-This moves the `default` profile from machine A to machine B and leaves the key in machine B's keychain. The key is never written to a file. Machine B needs MoneyBin installed, a working keyring, and no `default` profile yet. For another profile, [change the variable name](#supply-the-key-through-an-environment-variable) and add `--profile <name>`.
+This moves the `default` profile from machine A to machine B. Machine B re-encrypts the data under its own key, so machine A's key is used once and never stored there. Machine B needs MoneyBin installed, a working keyring, and no `default` profile yet. For another profile, name it in `profile create` and add `--profile <name>` to the other commands.
 
 1. On machine A, print the key and save it in your password manager:
 
@@ -326,27 +279,16 @@ This moves the `default` profile from machine A to machine B and leaves the key 
     scp ~/moneybin-snapshot.duckdb userB@machineB:~/
     ```
 
-4. On machine B, in bash or zsh, run this line alone. Paste the key and press Enter; it is not displayed and stays out of shell history:
+4. On machine B, create the profile, then restore the snapshot in a terminal:
 
     ```bash
-    read -rs MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY
-    ```
-
-5. Create the profile with that key, which stores it in the keychain:
-
-    ```bash
-    export MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY
     moneybin profile create default
+    moneybin db restore --from ~/moneybin-snapshot.duckdb
     ```
 
-6. Restore the snapshot, then clear the variable:
+    Confirm the restore first. Then, at `Key this backup was made with`, paste machine A's key and press Enter. It is not displayed and stays out of shell history.
 
-    ```bash
-    moneybin db restore --from ~/moneybin-snapshot.duckdb --yes
-    unset MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY
-    ```
-
-7. Confirm that machine B opens the database from its own keychain and shows your data:
+5. Confirm that machine B opens the database from its own keychain and shows your data:
 
     ```bash
     moneybin db key verify
@@ -354,13 +296,17 @@ This moves the `default` profile from machine A to machine B and leaves the key 
     moneybin system doctor
     ```
 
-If step 6 fails with `Restore did not complete`, the pasted key was probably wrong. Run `moneybin db lock`, then repeat steps 4 and 6 with the right key, exporting the variable before the restore. Run `moneybin db init --yes` before the `unset`, to store that key in the keychain.
+6. Save machine B's own key in your password manager:
+
+    ```bash
+    moneybin db key show
+    ```
+
+If you paste the wrong key in step 4, nothing changes on machine B. Run the restore again.
 
 `db key verify` reports `Verified (read-only open)`. Compare the account list and the transaction count on the last line of `system doctor` with machine A.
 
-Keep machine A's database until every check passes and the key is in your password manager. Then delete both copies of `moneybin-snapshot.duckdb`, or keep one as a backup.
-
-On a passphrase profile, this moves the derived key but not the salt. Machine B then works from the saved key, and `db unlock` cannot rebuild it there.
+Keep machine A's database until every check passes and both keys are saved. Then delete both copies of `moneybin-snapshot.duckdb`, or keep one as a backup. The snapshot still opens only with machine A's key.
 
 ## Backup and restore
 
@@ -397,49 +343,21 @@ moneybin db restore --latest --yes
 moneybin db restore --from /path/to/snapshot.duckdb --yes
 ```
 
-Before it replaces anything, `db restore` opens the backup with the current key. If that fails, it exits `1` and leaves the live database unchanged. With the wrong key, the message is `Restore did not complete`.
+Before it replaces anything, `db restore` opens the backup with the current key. If the backup was made under a different key, it [asks for that key](#restore-a-backup-made-under-an-older-key). If it cannot open the backup, it exits `1` and leaves the live database unchanged.
 
 #### Restore a backup made under an older key
 
-A backup made before `db key rotate` opens only with the key from that time. The keychain entry takes priority over the environment variable, so clear it first.
+A backup made before `db key rotate`, or on another machine, opens only with the key from that time. Run the restore in a terminal:
 
-> [!WARNING]
-> `db lock` deletes the current key from the keychain. [Save it](#show-the-key) first: the automatic safety backup is encrypted under it.
+```bash
+moneybin db restore --from /path/to/old-backup.duckdb
+```
 
-1. Lock the database:
+Confirm the restore first. Then, at `Key this backup was made with`, paste the **old** key and press Enter. It is not displayed.
 
-    ```bash
-    moneybin db lock
-    ```
+MoneyBin re-encrypts the restored data under your current key. Your keychain does not change, the backup file stays as it was, and the automatic safety backup opens with your current key. With a wrong key, the restore exits `1` and your live database is unchanged.
 
-2. Run this line alone, paste the **old** key, and press Enter:
-
-    ```bash
-    read -rs MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY
-    ```
-
-3. Restore the backup:
-
-    ```bash
-    export MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY
-    moneybin db restore --from /path/to/old-backup.duckdb --yes
-    ```
-
-4. Rotate to a new key, which goes into the keychain, and clear the variable:
-
-    ```bash
-    moneybin db key rotate --yes
-    unset MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY
-    ```
-
-5. Check access, then save the new key:
-
-    ```bash
-    moneybin db key verify
-    moneybin db key show
-    ```
-
-If the restore fails, return to your current key: repeat step 2 with that key, `export` the variable, and run `moneybin db init --yes`. Then `unset` the variable.
+A script cannot enter the key: without a terminal, the restore exits `1` and asks you to rerun it in one. On a host with no keychain, set the [profile's key variable](#supply-the-key-through-an-environment-variable) to the old key instead. The restored database then stays under that key, so keep the variable set to it.
 
 ### Restore verification (without clobbering live data)
 
@@ -447,20 +365,12 @@ A backup you've never restored is an assumption, not a backup. Do this at least 
 
 There is no `db restore --dry-run` today. To verify a backup is restorable, restore it into a scratch profile.
 
-A new profile gets its own random key unless you supply one, but the snapshot opens only with the key it was made under. Get that key from `db key show` on the original profile. Run this line alone, paste the key, and press Enter:
+A new profile gets its own key, so the restore asks for the one the snapshot was made with. Get it from `db key show` on the original profile, then paste it at the prompt:
 
 ```bash
-read -rs MONEYBIN_PROFILE__RESTORE_TEST__DATABASE__ENCRYPTION_KEY
-```
-
-Then restore into the scratch profile:
-
-```bash
-export MONEYBIN_PROFILE__RESTORE_TEST__DATABASE__ENCRYPTION_KEY
 moneybin profile create restore-test
-moneybin --profile restore-test db restore --from /path/to/snapshot.duckdb --yes
+moneybin --profile restore-test db restore --from /path/to/snapshot.duckdb
 moneybin --profile restore-test db info        # confirm it opens
-unset MONEYBIN_PROFILE__RESTORE_TEST__DATABASE__ENCRYPTION_KEY
 ```
 
 `profile create` made the scratch profile active. Switch back to your own profile, then delete the scratch copy:
@@ -503,16 +413,24 @@ If both the keychain entry and any written-down copy of the key are gone, the da
 
 ### Keychain wiped (OS reinstall, profile reset, new machine)
 
-If the file survives but the keychain entry doesn't, the next command fails with `DatabaseKeyError: encryption key not found`. Recover by re-supplying the key:
+If the file survives but the keychain entry doesn't, the next command fails with `DatabaseKeyError: encryption key not found`. Recover by re-supplying the key. The commands below are for the `default` profile; [other profiles use their own variable](#supply-the-key-through-an-environment-variable):
 
-- **Durably.** Set the env var as in step 4 of the [cross-machine walkthrough](#cross-machine-restore-walkthrough) and `export` it. Run `moneybin db init --yes`, which stores the key in the keychain and keeps your data. Then `unset` the variable and run `moneybin db key verify`.
+- **Durably.** In bash or zsh, run this line alone, paste the saved key, and press Enter. It is not displayed:
+
+    ```bash
+    read -rs MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY
+    ```
+
+    Then store the key in the keychain. On an existing file, `db init` opens it with this key and erases nothing, even though it reports a database as created:
+
+    ```bash
+    export MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY
+    moneybin db init --yes
+    unset MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY
+    moneybin db key verify
+    ```
+
 - **For a one-shot read.** Set and export the variable the same way, run the command you need, then `unset` it.
-
-### Passphrase forgotten
-
-There is no recovery. Argon2id with the documented parameters makes offline brute-force computationally infeasible for a strong passphrase. A weak passphrase (dictionary word, short, reused) is vulnerable to brute force from anyone who has the file and the keychain salt.
-
-Treat passphrase mode as a strict upgrade over auto-key *only* if you can generate and remember a high-entropy passphrase. Otherwise auto-key plus a written-down key is safer.
 
 ## Threat model: what a stolen laptop or synced folder reveals
 
@@ -521,8 +439,7 @@ What encryption at rest buys you depends on where the key is when the file leave
 ```mermaid
 flowchart LR
     A[Stolen .duckdb file] -->|attacker has key?| B{Key location}
-    B -->|"Keychain on stolen machine<br/>(auto-key default)"| C[Readable if attacker<br/>gets into the user account]
-    B -->|"Passphrase only<br/>(no keychain present)"| D[Unreadable without<br/>the passphrase]
+    B -->|"Keychain on<br/>stolen machine"| C[Readable if attacker<br/>gets into the user account]
     B -->|"Synced folder, but key only<br/>on original machine"| E[Unreadable to the<br/>cloud provider]
 ```
 
@@ -535,15 +452,11 @@ Unreadable. AES-256-GCM with a 256-bit random key has no shortcut. This is the c
 - a backup tape;
 - a leaked rsync target.
 
-### Auto-key + stolen laptop with the user logged in
+### Stolen laptop with the user logged in
 
 The attacker has the key. The OS keychain is unlocked because your session is unlocked.
 
 The practical defense is **full-disk encryption + screen-lock policy**, not the application-level encryption. MoneyBin already did its job by keeping the key out of the file.
-
-### Passphrase mode + stolen file
-
-Unreadable to anyone without the passphrase. Argon2id makes offline brute force expensive; the practical defense is **the strength of your passphrase**. Forget the passphrase, lose the data. There is no reset.
 
 ### Synced folder on one machine, key on the same machine
 
@@ -553,7 +466,7 @@ The file in the cloud (iCloud, Dropbox, OneDrive) is encrypted, and the cloud pr
 
 The file on the second machine is unreadable until you put the key there. This is the deliberate behaviour, not a bug: your data doesn't follow the file just because the file follows the sync.
 
-The full treatment (malware, AI-vendor data flow, the forgotten-passphrase trap) is in the [Threat Model](threat-model.md).
+The full treatment (malware, AI-vendor data flow, a lost key) is in the [Threat Model](threat-model.md).
 
 ## What's intentionally not protected
 
@@ -561,11 +474,11 @@ Encryption at rest is a defense against snapshots of your data: disk images, syn
 
 ### Memory of running MoneyBin processes
 
-While the database is unlocked, the encryption key lives unmasked in the moneybin process's memory. A debugger or memory dump on the live process recovers it. The defense is OS-level.
+While MoneyBin runs, the encryption key lives unmasked in the moneybin process's memory. A debugger or memory dump on the live process recovers it. The defense is OS-level.
 
 ### Anyone with a live unlocked keychain session on the same machine
 
-Encryption at rest is not a defense against an attacker who can already act as you on a machine that's unlocked and running. Use a screen lock and `db lock` when you walk away. On an auto-key database, [save the key](#save-the-key-before-you-lock-an-auto-key-database) before you ever run `db lock`.
+Encryption at rest is not a defense against an attacker who can already act as you on a machine that's unlocked and running. Use a screen lock when you walk away.
 
 ### Tool results sent to a hosted LLM
 
@@ -635,7 +548,7 @@ These commands show what holds the database open, query it, and open a shell or 
 | `db shell` | Opens an interactive DuckDB shell with the encrypted database pre-attached as `moneybin`. |
 | `db query` | Runs one statement. |
 | `db ui` | Opens the DuckDB web UI in a browser, attached the same way. |
-| `db info` | Reports path, size, and encryption state without unlocking. |
+| `db info` | Reports path, size, tables, and whether the key is available. |
 
 **`db shell`, `db query`, and `db ui` can change your data.** They attach the database read-write, so an `UPDATE` or `DELETE` you run is saved, with no audit record and no undo. They also show account and routing numbers unmasked.
 
@@ -670,4 +583,4 @@ If you have not yet, [save the key](#show-the-key) off this machine and [test a 
 
 ## Capture notes
 
-The `db info` table-cap summary and next-step line use the current renderer. The next-step line was captured separately without reopening the profile. The retained table and receipt excerpts are from the original capture.
+The `db info` key line, table-cap summary and next-step line use the current renderer. The next-step line was captured separately without reopening the profile. The retained table and receipt excerpts are from the original capture.

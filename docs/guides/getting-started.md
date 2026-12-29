@@ -79,9 +79,8 @@ Profile
 Profile:  personal (active)
 DB state: exists
 Config (config.yaml)
-database.encryption_key_mode: auto
-logging.level:                INFO
-logging.log_to_file:          True
+logging.level:       INFO
+logging.log_to_file: True
 Settings (database)
 reporting_timezone:       UTC
 home_currency:            (not set)
@@ -96,21 +95,9 @@ display_currency_targets: (not set)
 
 ### Where the key is stored
 
-The database is encrypted from the moment it exists. A random 256-bit key is generated and stored in the OS keychain under the service name `moneybin-personal`, and you never type a passphrase.
+The database is encrypted from the moment it exists. A random 256-bit key is generated and stored in the OS keychain under the service name `moneybin-personal`, so you never type it in daily use. Save a copy now with `uv run moneybin db key show`: without the key, nothing can open your data.
 
 On Linux the keychain is Secret Service (GNOME Keyring or KWallet). A headless box or container with no keyring takes the key from an environment variable instead. [Headless and cron](database-security.md#headless-and-cron-deployments) covers that setup for a NAS, a container, or cron.
-
-### Use a passphrase instead
-
-Decide now, while the database is empty. `profile create` has no passphrase option, so the switch replaces the database file:
-
-> [!WARNING]
-> Delete the file only while it is empty. Once data has landed, [no command converts it to a passphrase](database-security.md#key-mode-is-fixed-at-creation).
-
-1. Delete the profile's database file.
-2. Run `moneybin db init --passphrase`. It records `passphrase` as the profile's key mode for `profile show` and `db info`.
-
-[Passphrase mode](database-security.md#passphrase-mode) says what the passphrase protects.
 
 ### Where the files are
 
@@ -391,7 +378,7 @@ The [what the AI provider sees](what-the-ai-sees.md#not-masked-stated-plainly) g
 
 - [Data import](data-import.md) — more formats, the watched inbox, migrating from Tiller, Mint, or YNAB.
 - [Categorization](categorization.md) — rules, merchant mappings, LLM assist.
-- [Database and security](database-security.md) — backups, passphrase mode, and running without a keychain.
+- [Database and security](database-security.md) — backups, moving to another machine, and running without a keychain.
 
 ## About these transcripts
 

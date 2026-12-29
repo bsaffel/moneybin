@@ -51,12 +51,7 @@ DBeaver, your own Python `duckdb` client, and anything else that speaks DuckDB c
 
 `db query`, `db shell`, and `db ui` require the DuckDB CLI binary on `PATH`. Install it from [duckdb.org/docs/installation](https://duckdb.org/docs/installation/). `sql query` does not need it.
 
-All four assume the database is **unlocked**, meaning the encryption key is in the OS keychain:
-
-- **Auto-key profiles** unlock automatically on first use.
-- **Passphrase-mode profiles** need `db unlock` after each `db lock`. Until then you see `Database is locked — run 'moneybin db unlock' first`.
-
-Details are in [`database-security.md`](database-security.md).
+All four read the encryption key from the OS keychain, or from an environment variable where there is no keychain. Details are in [`database-security.md`](database-security.md).
 
 ### `moneybin sql query "<sql>"` — privacy-safe SQL from the CLI
 

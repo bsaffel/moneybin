@@ -4,7 +4,7 @@ Per docs/specs/sync-plaid.md. The client speaks only moneybin-sync's public API.
 
 Device authentication is a nonblocking variant of sync_link + sync_status;
 logout is the credential-state variant of sync_disconnect. sync_key_rotate
-remains CLI-only because it handles passphrase material.
+remains CLI-only because it handles key material.
 """
 
 from __future__ import annotations

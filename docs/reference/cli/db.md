@@ -18,8 +18,6 @@ Usage: `moneybin db [OPTIONS] COMMAND [ARGS]...`
 | [`moneybin db info`](#moneybin-db-info) | Display database metadata: file size, tables, encryption status, versions. |
 | [`moneybin db backup`](#moneybin-db-backup) | Create a verified encrypted backup after closing database writers. |
 | [`moneybin db restore`](#moneybin-db-restore) | Restore database from a backup file. |
-| [`moneybin db lock`](#moneybin-db-lock) | Clear the cached encryption key from OS keychain. |
-| [`moneybin db unlock`](#moneybin-db-unlock) | Derive key from passphrase and cache in OS keychain. |
 | [`moneybin db ps`](#moneybin-db-ps) | Show processes holding the MoneyBin database file open. |
 | [`moneybin db kill`](#moneybin-db-kill) | Kill processes holding the MoneyBin database file open. |
 | [`moneybin db key`](#moneybin-db-key) | Manage the encryption key for the active profile's database |
@@ -29,9 +27,7 @@ Usage: `moneybin db [OPTIONS] COMMAND [ARGS]...`
 
 Create a new encrypted database with all schemas initialized.
 
-By default, generates a random 256-bit encryption key and stores it
-in the OS keychain (auto-key mode). Use --passphrase for passphrase-
-based key derivation via Argon2id.
+Generates a random 256-bit encryption key and stores it in the OS keychain.
 
 Usage: `moneybin db init [OPTIONS]`
 
@@ -40,7 +36,6 @@ Usage: `moneybin db init [OPTIONS]`
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `--database, -d` | path |  | Path to DuckDB database file (default: profile config) |
-| `--passphrase` | flag |  | Use passphrase-based key derivation instead of auto-generated key |
 | `--yes, -y` | flag |  | Skip confirmation prompts |
 
 ## moneybin db shell
@@ -134,6 +129,9 @@ Usage: `moneybin db backup [OPTIONS]`
 
 Restore database from a backup file.
 
+A backup made with a different key (before a key rotation, or on another
+machine) prompts for that key and is re-encrypted with the current one.
+
 Before validation, stop other processes and close connections using either
 the source or destination database. Keep them closed through replacement
 and any recovery. This offline prerequisite means no other database users,
@@ -149,18 +147,6 @@ Usage: `moneybin db restore [OPTIONS]`
 | `--yes, -y` | flag |  | Skip confirmation prompt |
 | `--recover` | flag |  | Reconcile a completed interrupted restore using retained recovery evidence |
 | `--latest` | flag |  | Auto-select the most recent backup (non-interactive) |
-
-## moneybin db lock
-
-Clear the cached encryption key from OS keychain.
-
-Usage: `moneybin db lock [OPTIONS]`
-
-## moneybin db unlock
-
-Derive key from passphrase and cache in OS keychain.
-
-Usage: `moneybin db unlock [OPTIONS]`
 
 ## moneybin db ps
 

@@ -38,7 +38,7 @@ Every service, MCP tool, and CLI command in MoneyBin obeys these. Reviewers shou
 2. **Typed returns.** Service methods return Python dataclasses (`@dataclass(slots=True)`) or Pydantic models, never raw tuples or `dict[str, Any]`. The dataclass owns serialization (`to_dict()`) so response shape is testable independently of transport.
 3. **Classified domain exceptions.** Services raise project exceptions defined in `moneybin.errors` (e.g., `UserError` with a `code`). The MCP decorator (`@mcp_tool`) and CLI error handlers convert these into `ResponseEnvelope`s with structured `error` fields. Internal-only exceptions (`AssertionError`, `KeyError`) propagate as 500-class failures — never returned as user-facing text.
 4. **No `os.getenv()` in feature code.** Configuration reads go through `get_settings()` → `MoneyBinSettings`. The only legitimate `os.getenv()` call sites are in `config.py` itself (resolving `MONEYBIN_HOME` before settings can load) and in `secrets.py` (env-var fallback for headless secret retrieval).
-5. **No hardcoded paths, credentials, or tunable parameters.** Every tunable lives in a Pydantic Settings field with a description and validator. Security-critical parameters (Argon2 cost factors, key lengths, salt sizes) are defined exactly once.
+5. **No hardcoded paths, credentials, or tunable parameters.** Every tunable lives in a Pydantic Settings field with a description and validator. Security-critical parameters (key lengths) are defined exactly once.
 6. **Parameterized SQL.** All values are bound with `?` placeholders; identifiers are validated against a `TableRef` allowlist or quoted with `sqlglot`. Inline f-string SQL is reserved for `noqa: S608`-annotated cases with a justification (test fixtures, sqlglot-quoted identifiers from trusted callers). See `.claude/rules/security.md`.
 7. **No PII in logs.** The permitted list is [`privacy-data-protection.md`](privacy-data-protection.md) §"What CAN appear" — record counts, entity ids, masked identifiers, category labels and institution names, status codes and operation names, and file paths (never file contents). Nothing outside it, and no shorter restatement of it. Nothing filters a line after it is written. See `.claude/rules/security.md` "PII in Logs and Errors".
 8. **Derivations live in SQLMesh, not in services.** Every conceptual aggregation, rollup, or alternate grain that callers need is a first-class SQLMesh model named for the concept (`core.fct_balances_daily`, `reports.net_worth`, future `core.fct_holdings_daily`). Services read from those models — or, when transient, compute on demand by querying them. **Services never snapshot derived state into `app.*` and re-read it.** The narrow exception is decision audit rows: `app.match_decisions` records *what was decided* (and by whom, when, against which candidates) — not *what the matcher would compute now*. Services that violate this invariant turn cache invalidation into a bug class and silently diverge from the source of truth in `core`. This is what makes SQLMesh a first-class surface in MoneyBin (see [§MCP/CLI/SQL Symmetry](#mcpclisql-symmetry) and [§SQLMesh Layer Conventions](#sqlmesh-layer-conventions)).
@@ -131,7 +131,7 @@ Per [ADR-010](../decisions/010-writer-coordination.md) (settled in [§(a)](#a-wr
 
 `Database.__init__()` runs, in order:
 
-1. Retrieve encryption key via `SecretStore` (keychain → env-var fallback). Failure raises `DatabaseKeyError` with a hint pointing to `db init` or `db unlock`.
+1. Retrieve encryption key via `SecretStore` (keychain → env-var fallback). Failure raises `DatabaseKeyError` with a hint pointing to `db init`, or to the keychain and the profile's key variable.
 2. Open in-memory DuckDB connection.
 3. Attach the encrypted database file: `ATTACH '...path...' AS moneybin (TYPE DUCKDB, ENCRYPTION_KEY '...')`.
 4. `USE moneybin` so the attached database is the default catalog.
@@ -242,7 +242,7 @@ accepted into the bounded standard registry. CLI-only status requires one of
 two justifications:
 
 1. The tool accepts secret material (passphrases, encryption keys) that must not pass through an LLM context window.
-2. The tool requires hands-on operator presence and is meaningless when the database is locked or the server isn't running (`db init`, `db unlock`, `db migrate`, `mcp serve`, `mcp config_*`, `profile_*`).
+2. The tool requires hands-on operator presence and is meaningless when the key is unavailable or the server isn't running (`db init`, `db migrate`, `mcp serve`, `mcp config_*`, `profile_*`).
 
 Anything else — long-running operations, OAuth flows, destructive actions,
 interactive workflows, scheduler/filesystem writes — may be considered for
@@ -287,13 +287,12 @@ Every tunable lives in a Settings field with a description and (where appropriat
 - All paths (database, logs, raw data, inbox).
 - All thresholds (matching confidence, balance tolerances, row limits).
 - All timeouts and intervals (MCP tool timeout, write-lock wait).
-- All security parameters (Argon2 cost factors, salt sizes, hash lengths).
 
-Security-critical defaults and secret lookup names are defined once in `moneybin.crypto_constants`; Settings and key derivation import them. Never duplicated across call sites — duplication introduces drift, and drift in a crypto cost factor locks users out.
+Security-critical defaults and secret lookup names are defined once in `moneybin.crypto_constants` and never duplicated across call sites — duplication introduces drift, and drift in a key name or length locks users out.
 
 ### Secrets are not in `MoneyBinSettings`
 
-Encryption keys and high-sensitivity credentials live in `SecretStore` (`src/moneybin/secrets.py`) — keychain-first, env-var fallback. Per-profile keychain service: `service="moneybin-<profile>"`. `KEY_NAME` and `SALT_NAME` are shared by database and CLI callers; CLI commands manage lifecycle (`db init`, `db unlock`, `db key rotate`). Named profiles use `MONEYBIN_PROFILE__<PROFILE>__<SECRET_NAME>` for environment fallback. The encryption-key cache records the profile identity and is invalidated on lock and rotation. Sync tokens use SecretStore with their existing opaque profile-ID keychain slots and require writable keychain storage.
+Encryption keys and high-sensitivity credentials live in `SecretStore` (`src/moneybin/secrets.py`) — keychain-first, env-var fallback. Per-profile keychain service: `service="moneybin-<profile>"`. `KEY_NAME` is shared by database and CLI callers; CLI commands manage lifecycle (`db init`, `db key rotate`). Named profiles use `MONEYBIN_PROFILE__<PROFILE>__<SECRET_NAME>` for environment fallback. The encryption-key cache records the profile identity and is invalidated on rotation. Sync tokens use SecretStore with their existing opaque profile-ID keychain slots and require writable keychain storage.
 
 ## SQLMesh Layer Conventions
 

@@ -86,7 +86,7 @@ app = typer.Typer(
     invoke_without_command=True,
     subcommand_metavar="[COMMAND] [ARGS]...",
     # Pinned, not merely inherited: frames on the database-open path hold the
-    # plaintext encryption key and profile passphrases as locals, and a rich
+    # plaintext encryption key as a local, and a rich
     # traceback would print them.
     # Typer defaults this to False today, but the dependency floor is a range
     # — state it here so the guarantee does not rest on a dependency default.

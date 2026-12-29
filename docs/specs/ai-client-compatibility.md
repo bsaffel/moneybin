@@ -249,8 +249,8 @@ release carries it and a clean-machine install in Claude Desktop is recorded.
   therefore cannot change what runs.
 - **Manifest 0.4.** `server.type="uv"` first exists in that version, and the
   schema still marks it experimental.
-- **macOS on Apple silicon only.** `cryptography` and `argon2-cffi-bindings` ship
-  no Intel macOS wheels. The lock names its supported platforms, so uv refuses an
+- **macOS on Apple silicon only.** `cryptography` ships no Intel macOS
+  wheels. The lock names its supported platforms, so uv refuses an
   Intel Mac with a reason instead of failing in a source build.
 - **Data stays outside the extension.** The bundle's project is not named after
   MoneyBin's distribution, because `get_base_dir()` can keep data inside a

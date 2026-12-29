@@ -524,8 +524,8 @@ def classify_user_error(exc: BaseException) -> UserError | None:
             code=error_codes.INFRA_SETUP_REQUIRED,
             hint=(
                 "💡 The message names the missing secret — store it with the "
-                "command that owns it (e.g. 'moneybin db unlock' for the "
-                "database encryption key)."
+                "command that owns it. For the database encryption key, unlock "
+                "the OS keychain or set the profile's key variable."
             ),
         )
     if isinstance(exc, SecretStorageUnavailableError):

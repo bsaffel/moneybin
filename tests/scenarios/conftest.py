@@ -13,12 +13,12 @@ from collections.abc import Generator
 import pytest
 
 import moneybin.database as db_module
-from tests.e2e.conftest import FAST_ARGON2_ENV
+from tests.e2e.conftest import SUBPROCESS_ENV
 
 
 @pytest.fixture(autouse=True)
 def _scenario_encryption_key(monkeypatch: pytest.MonkeyPatch) -> None:  # pyright: ignore[reportUnusedFunction]  # pytest autouse fixture
-    """Set ephemeral encryption key plus subprocess keyring/PYTHONPATH from FAST_ARGON2_ENV."""
+    """Set ephemeral encryption key plus subprocess keyring/PYTHONPATH from SUBPROCESS_ENV."""
     monkeypatch.setenv(
         "MONEYBIN_DATABASE__ENCRYPTION_KEY",
         "scenario-ephemeral-key-tmpdir-only",
@@ -27,7 +27,7 @@ def _scenario_encryption_key(monkeypatch: pytest.MonkeyPatch) -> None:  # pyrigh
         "MONEYBIN_PROFILE__SCENARIO__DATABASE__ENCRYPTION_KEY",
         "scenario-ephemeral-key-tmpdir-only",
     )
-    for key, value in FAST_ARGON2_ENV.items():
+    for key, value in SUBPROCESS_ENV.items():
         monkeypatch.setenv(key, value)
 
 

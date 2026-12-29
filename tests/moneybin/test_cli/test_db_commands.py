@@ -23,12 +23,11 @@ from moneybin.cli.commands.db import app
 from moneybin.config import MCPConfig, RemoteMCPConfig
 from moneybin.secrets import (
     SecretNotFoundError,
-    SecretStorageUnavailableError,
     SecretUnavailableError,
 )
 
 
-@pytest.mark.parametrize("args", [["lock"], ["unlock"], ["key", "rotate", "--yes"]])
+@pytest.mark.parametrize("args", [["key", "rotate", "--yes"]])
 @pytest.mark.parametrize("unsafe", [False, True], ids=["busy", "unsafe"])
 def test_db_key_commands_report_profile_refusal(
     args: list[str], unsafe: bool, tmp_path: Path, mocker: Any
@@ -60,27 +59,6 @@ def test_db_key_commands_report_profile_refusal(
     rotate.assert_not_called()
 
 
-def test_unlock_refuses_redirected_passphrase_before_derivation(
-    mocker: Any,
-    tmp_path: Path,
-) -> None:
-    _make_settings_mock(tmp_path / "test.duckdb", mocker)
-    store = mocker.patch("moneybin.secrets.SecretStore").return_value
-    store.get_key.return_value = "c3ludGhldGljLXNhbHQ="
-    mocker.patch("typer.prompt", side_effect=AssertionError("must not prompt"))
-    mocker.patch(
-        "moneybin.database.derive_key_from_passphrase",
-        side_effect=AssertionError("must not derive a key"),
-    )
-
-    result = CliRunner().invoke(app, ["unlock"], input="synthetic passphrase\n")
-
-    assert result.exit_code == 1, result.output
-    assert "requires an interactive terminal" in result.stderr
-    assert "never reads passphrases from redirected input" in result.stderr
-    store.set_key.assert_not_called()
-
-
 def _make_settings_mock(db_path: Path, mocker: Any) -> MagicMock:
     """Create a mock settings object with a database.path set to db_path."""
     mock_settings = MagicMock()
@@ -88,8 +66,6 @@ def _make_settings_mock(db_path: Path, mocker: Any) -> MagicMock:
     mock_settings.profile_dir = db_path.parent / "profiles" / "alice"
     mock_settings.mcp = MCPConfig()
     mock_settings.database.path = db_path
-    mock_settings.database.encryption_key_mode = "auto"
-    mock_settings.database.model_fields_set = set()
     mock_settings.database.backup_path = None
     # get_settings is imported lazily inside each command function, so we patch
     # the canonical source rather than a module-level reference in db.py.
@@ -843,7 +819,7 @@ class TestQueryCommand:
             result = runner.invoke(app, ["query", "SELECT 1"])
 
         assert result.exit_code == 1
-        assert "db unlock" in caplog.text
+        assert "Unlock the OS keychain" in caplog.text
         assert "MONEYBIN_PROFILE__TEST__DATABASE__ENCRYPTION_KEY" in caplog.text
         assert "db init" not in caplog.text
 
@@ -890,7 +866,7 @@ class TestDbInitCommand:
 
         _make_settings_mock(tmp_path / "moneybin.duckdb", mocker)
         mock_store = MagicMock()
-        # Default: no existing key, so auto-key mode generates one
+        # Default: no existing key, so init generates one
         mock_store.get_key.side_effect = SecretNotFoundError("no key")
         mock_store.has_keychain_entry.return_value = False
         mocker.patch("moneybin.secrets.SecretStore", return_value=mock_store)
@@ -903,10 +879,10 @@ class TestDbInitCommand:
         )
         return mock_store, mock_db
 
-    def test_init_auto_key_stores_key_and_creates_db(
+    def test_init_stores_key_and_creates_db(
         self, runner: CliRunner, mocker: Any, tmp_path: Path
     ) -> None:
-        """Auto-key mode generates a key, stores it, and creates the database."""
+        """Init generates a key, stores it, and creates the database."""
         mock_store, _mock_db = self._mock_deps(mocker, tmp_path)
 
         result = runner.invoke(app, ["init", "--yes"])
@@ -916,36 +892,6 @@ class TestDbInitCommand:
         key_name, key_value = mock_store.set_key.call_args[0]
         assert key_name == "DATABASE__ENCRYPTION_KEY"
         assert len(key_value) == 64  # 32 bytes → 64 hex chars
-
-    def test_init_passphrase_mismatch_exits_1(
-        self, runner: CliRunner, mocker: Any, tmp_path: Path
-    ) -> None:
-        """Passphrase mode exits 1 when passphrases don't match."""
-        self._mock_deps(mocker, tmp_path)
-
-        result = runner.invoke(
-            app, ["init", "--passphrase", "--yes"], input="password1\npassword2\n"
-        )
-
-        assert result.exit_code == 1
-
-    def test_init_passphrase_match_stores_key_and_salt(
-        self, runner: CliRunner, mocker: Any, tmp_path: Path
-    ) -> None:
-        """Passphrase mode derives a key via Argon2id and stores key + salt."""
-        mock_store, _mock_db = self._mock_deps(mocker, tmp_path)
-        fake_raw_key = b"\xde\xad\xbe\xef" * 8  # 32 bytes
-        mocker.patch("argon2.low_level.hash_secret_raw", return_value=fake_raw_key)
-
-        result = runner.invoke(
-            app, ["init", "--passphrase", "--yes"], input="mypassphrase\nmypassphrase\n"
-        )
-
-        assert result.exit_code == 0
-        assert mock_store.set_key.call_count == 2
-        key_calls = {c[0][0]: c[0][1] for c in mock_store.set_key.call_args_list}
-        assert key_calls["DATABASE__ENCRYPTION_KEY"] == fake_raw_key.hex()
-        assert "DATABASE__PASSPHRASE_SALT" in key_calls
 
     def test_init_existing_db_prompt_declined_exits_0(
         self, runner: CliRunner, mocker: Any, tmp_path: Path
@@ -972,306 +918,6 @@ class TestDbInitCommand:
 
         assert result.exit_code == 0
         mock_store.set_key.assert_called_once()
-
-    @pytest.mark.parametrize(
-        ("args", "stdin", "mode"),
-        [
-            (["--passphrase"], "mypassphrase\nmypassphrase\n", "passphrase"),
-            ([], "", "auto"),
-        ],
-    )
-    def test_init_records_the_key_mode_it_chose(
-        self,
-        runner: CliRunner,
-        mocker: Any,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        args: list[str],
-        stdin: str,
-        mode: str,
-    ) -> None:
-        """`profile show` and `db info` read the mode `db init` actually used."""
-        from moneybin.services.profile_service import ProfileService
-        from moneybin.utils.user_config import generate_profile_config
-
-        monkeypatch.setenv("MONEYBIN_HOME", str(tmp_path))
-        profile_dir = tmp_path / "profiles" / "alice"
-        generate_profile_config(profile_dir, "alice")
-        stale = "auto" if mode == "passphrase" else "passphrase"
-        ProfileService().set("alice", "database.encryption_key_mode", stale)
-        self._mock_deps(mocker, profile_dir)
-        mocker.patch("argon2.low_level.hash_secret_raw", return_value=b"\x01" * 32)
-
-        result = runner.invoke(app, ["init", *args, "--yes"], input=stdin)
-
-        assert result.exit_code == 0, result.output
-        assert ProfileService().recorded_key_mode("alice") == mode
-        assert f"Key mode: {mode}" in result.output
-
-    def test_init_reports_an_unrecordable_key_mode_with_the_fix(
-        self,
-        runner: CliRunner,
-        mocker: Any,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """The database exists; only the record failed, and the hint finishes it."""
-        from moneybin.services.profile_service import ProfileService
-        from moneybin.utils.user_config import generate_profile_config
-
-        monkeypatch.setenv("MONEYBIN_HOME", str(tmp_path))
-        profile_dir = tmp_path / "profiles" / "alice"
-        generate_profile_config(profile_dir, "alice")
-        mock_store, _ = self._mock_deps(mocker, profile_dir)
-        mocker.patch.object(
-            ProfileService, "set", side_effect=PermissionError(13, "Permission denied")
-        )
-
-        result = runner.invoke(app, ["init", "--yes"])
-
-        assert result.exit_code == 1
-        mock_store.set_key.assert_called_once()  # the key was stored before
-        assert "Encrypted database created" in result.stdout
-        assert "could not be recorded" in caplog.text
-        assert "moneybin profile set database.encryption_key_mode auto" in result.stderr
-
-    def test_init_elsewhere_or_unregistered_records_nothing(
-        self,
-        runner: CliRunner,
-        mocker: Any,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """No config.yaml is written: it is an unregistered profile's commit marker."""
-        monkeypatch.setenv("MONEYBIN_HOME", str(tmp_path))
-        profile_dir = tmp_path / "profiles" / "alice"
-        profile_dir.mkdir(parents=True)
-        self._mock_deps(mocker, profile_dir)
-
-        result = runner.invoke(app, ["init", "--yes"])
-
-        assert result.exit_code == 0, result.output
-        assert not (profile_dir / "config.yaml").exists()
-        assert "Key mode" not in result.output
-
-
-class TestReportedKeyMode:
-    """`db info` reports the profile's recorded key mode unless overridden."""
-
-    def _settings(self, db_path: Path, *, explicit: bool) -> MagicMock:
-        settings = MagicMock()
-        settings.profile = "alice"
-        settings.database.path = db_path
-        settings.database.encryption_key_mode = "auto"
-        settings.database.model_fields_set = (
-            {"encryption_key_mode"} if explicit else set()
-        )
-        return settings
-
-    @pytest.fixture
-    def recorded_passphrase(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> Path:
-        from moneybin.services.profile_service import ProfileService
-        from moneybin.utils.user_config import generate_profile_config
-
-        monkeypatch.setenv("MONEYBIN_HOME", str(tmp_path))
-        profile_dir = tmp_path / "profiles" / "alice"
-        generate_profile_config(profile_dir, "alice")
-        ProfileService().set("alice", "database.encryption_key_mode", "passphrase")
-        return profile_dir / "moneybin.duckdb"
-
-    def test_profile_database_reports_the_recorded_mode(
-        self, recorded_passphrase: Path
-    ) -> None:
-        settings = self._settings(recorded_passphrase, explicit=False)
-        assert (
-            db_commands._reported_key_mode(settings, recorded_passphrase)  # pyright: ignore[reportPrivateUsage]  # unit under test
-            == "passphrase"
-        )
-
-    def test_explicit_setting_wins(self, recorded_passphrase: Path) -> None:
-        settings = self._settings(recorded_passphrase, explicit=True)
-        assert (
-            db_commands._reported_key_mode(settings, recorded_passphrase)  # pyright: ignore[reportPrivateUsage]  # unit under test
-            == "auto"
-        )
-
-    def test_other_database_file_ignores_the_profile_record(
-        self, recorded_passphrase: Path, tmp_path: Path
-    ) -> None:
-        settings = self._settings(recorded_passphrase, explicit=False)
-        assert (
-            db_commands._reported_key_mode(settings, tmp_path / "other.duckdb")  # pyright: ignore[reportPrivateUsage]  # unit under test
-            == "auto"
-        )
-
-
-class TestDbUnlockCommand:
-    """Tests for 'moneybin db unlock'."""
-
-    @pytest.fixture
-    def runner(self) -> CliRunner:
-        return CliRunner()
-
-    @pytest.fixture(autouse=True)
-    def interactive_prompt(self, mocker: Any) -> None:
-        mocker.patch("moneybin.cli.commands.db._require_interactive_prompt")
-
-    def test_unlock_no_salt_exits_1(self, runner: CliRunner, mocker: Any) -> None:
-        """Unlock fails when no passphrase salt is found in keychain."""
-        from moneybin.secrets import SecretNotFoundError
-
-        mock_store = MagicMock()
-        mock_store.get_key.side_effect = SecretNotFoundError("no salt")
-        mocker.patch("moneybin.secrets.SecretStore", return_value=mock_store)
-
-        result = runner.invoke(app, ["unlock"], input="anypassphrase\n")
-
-        assert result.exit_code == 1
-
-    def test_unlock_no_salt_on_fresh_install_points_at_db_init(
-        self,
-        runner: CliRunner,
-        mocker: Any,
-        tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """No database at all — the salt miss is unambiguous: run db init."""
-        from moneybin.secrets import SecretNotFoundError
-
-        mock_store = MagicMock()
-        mock_store.get_key.side_effect = SecretNotFoundError("no salt")
-        mocker.patch("moneybin.secrets.SecretStore", return_value=mock_store)
-        _make_settings_mock(tmp_path / "never-created.duckdb", mocker)
-
-        with caplog.at_level("INFO"):
-            result = runner.invoke(app, ["unlock"], input="anypassphrase\n")
-
-        assert result.exit_code == 1
-        assert "db init --passphrase" in caplog.text
-        assert "MONEYBIN_DATABASE__ENCRYPTION_KEY" not in caplog.text
-
-    def test_unlock_no_salt_on_existing_database_names_env_denial(
-        self,
-        runner: CliRunner,
-        mocker: Any,
-        tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """Database already exists — a denied read looks identical to a missing salt.
-
-        Offers the env-var route (which needs no further keychain access)
-        instead of only "was this created with --passphrase mode?" (see #419).
-        """
-        from moneybin.secrets import SecretNotFoundError
-
-        mock_store = MagicMock()
-        mock_store.get_key.side_effect = SecretNotFoundError("no salt")
-        mock_store.env_var_name.return_value = (
-            "MONEYBIN_PROFILE__TEST__DATABASE__ENCRYPTION_KEY"
-        )
-        mocker.patch("moneybin.secrets.SecretStore", return_value=mock_store)
-        existing = tmp_path / "moneybin.duckdb"
-        existing.write_bytes(b"")
-        _make_settings_mock(existing, mocker)
-
-        with caplog.at_level("INFO"):
-            result = runner.invoke(app, ["unlock"], input="anypassphrase\n")
-
-        assert result.exit_code == 1
-        assert "already exists" in caplog.text
-        assert "MONEYBIN_PROFILE__TEST__DATABASE__ENCRYPTION_KEY" in caplog.text
-
-    def test_unlock_database_not_found_deletes_key_and_exits_1(
-        self, runner: CliRunner, mocker: Any, tmp_path: Path
-    ) -> None:
-        """Database file missing: key is deleted from keychain and exits 1."""
-        import base64
-
-        fake_salt = base64.b64encode(b"\x00" * 16).decode()
-        mock_store = MagicMock()
-        mock_store.get_key.return_value = fake_salt
-        mocker.patch("moneybin.secrets.SecretStore", return_value=mock_store)
-        mocker.patch("argon2.low_level.hash_secret_raw", return_value=b"\x00" * 32)
-
-        _make_settings_mock(tmp_path / "missing.duckdb", mocker)
-
-        result = runner.invoke(app, ["unlock"], input="anypass\n")
-
-        assert result.exit_code == 1
-        mock_store.delete_key.assert_called_once_with("DATABASE__ENCRYPTION_KEY")
-
-    def test_unlock_wrong_passphrase_deletes_key_and_exits_1(
-        self, runner: CliRunner, mocker: Any, tmp_path: Path
-    ) -> None:
-        """Wrong passphrase: database open fails, key is deleted, exits 1."""
-        import base64
-
-        db_path = tmp_path / "moneybin.duckdb"
-        db_path.touch()
-        fake_salt = base64.b64encode(b"\x00" * 16).decode()
-        mock_store = MagicMock()
-        mock_store.get_key.return_value = fake_salt
-        mocker.patch("moneybin.secrets.SecretStore", return_value=mock_store)
-        mocker.patch("argon2.low_level.hash_secret_raw", return_value=b"\x00" * 32)
-
-        _make_settings_mock(db_path, mocker)
-        mocker.patch("moneybin.database.Database", side_effect=Exception("bad key"))
-
-        result = runner.invoke(app, ["unlock"], input="wrongpass\n")
-
-        assert result.exit_code == 1
-        mock_store.delete_key.assert_called_once_with("DATABASE__ENCRYPTION_KEY")
-        assert "derived key was removed" in result.output
-
-    def test_unlock_reports_uncertain_cleanup_without_claiming_locked(
-        self, runner: CliRunner, mocker: Any, tmp_path: Path
-    ) -> None:
-        """A failed keychain cleanup leaves the lock state unknown."""
-        import base64
-
-        db_path = tmp_path / "moneybin.duckdb"
-        db_path.touch()
-        mock_store = MagicMock()
-        mock_store.get_key.return_value = base64.b64encode(b"\x00" * 16).decode()
-        mock_store.delete_key.side_effect = Exception("keychain unavailable")
-        mocker.patch("moneybin.secrets.SecretStore", return_value=mock_store)
-        mocker.patch("argon2.low_level.hash_secret_raw", return_value=b"\x00" * 32)
-        _make_settings_mock(db_path, mocker)
-        mocker.patch("moneybin.database.Database", side_effect=Exception("bad key"))
-
-        result = runner.invoke(app, ["unlock"], input="wrongpass\n")
-
-        assert result.exit_code == 1
-        assert "could not confirm removal" in result.output
-        assert "remains locked" not in result.output
-
-    def test_unlock_correct_passphrase_exits_0(
-        self, runner: CliRunner, mocker: Any, tmp_path: Path
-    ) -> None:
-        """Correct passphrase: key stored, database opens, exits 0."""
-        import base64
-
-        db_path = tmp_path / "moneybin.duckdb"
-        db_path.touch()
-        fake_salt = base64.b64encode(b"\x00" * 16).decode()
-        mock_store = MagicMock()
-        mock_store.get_key.return_value = fake_salt
-        mocker.patch("moneybin.secrets.SecretStore", return_value=mock_store)
-        mocker.patch("argon2.low_level.hash_secret_raw", return_value=b"\xaa" * 32)
-
-        _make_settings_mock(db_path, mocker)
-        mock_db = MagicMock()
-        mocker.patch("moneybin.database.Database", return_value=mock_db)
-
-        result = runner.invoke(app, ["unlock"], input="correctpass\n")
-
-        assert result.exit_code == 0
-        mock_store.set_key.assert_called_once_with(
-            "DATABASE__ENCRYPTION_KEY", (b"\xaa" * 32).hex()
-        )
 
 
 class TestDbRotateKeyCommand:
@@ -1584,67 +1230,6 @@ class TestDbRotateKeyCommand:
         mock_store.set_key.assert_not_called()
 
 
-class TestDbLockCommand:
-    """Tests for 'moneybin db lock'."""
-
-    @pytest.fixture
-    def runner(self) -> CliRunner:
-        return CliRunner()
-
-    def test_lock_deletes_key(self, runner: CliRunner, mocker: Any) -> None:
-        """Lock command removes encryption key from keychain."""
-        mock_store = MagicMock()
-        mocker.patch("moneybin.secrets.SecretStore", return_value=mock_store)
-
-        result = runner.invoke(app, ["lock"])
-        assert result.exit_code == 0
-        mock_store.delete_key.assert_called_once_with("DATABASE__ENCRYPTION_KEY")
-
-    def test_lock_already_locked(self, runner: CliRunner, mocker: Any) -> None:
-        """Lock command succeeds gracefully when already locked."""
-        import moneybin.database as db_module
-        from moneybin.secrets import SecretNotFoundError
-
-        mock_store = MagicMock()
-        mock_store.delete_key.side_effect = SecretNotFoundError("not found")
-        mocker.patch("moneybin.secrets.SecretStore", return_value=mock_store)
-        mocker.patch.object(db_module, "_cached_encryption_key", ("test", "cached-key"))
-
-        result = runner.invoke(app, ["lock"])
-        assert result.exit_code == 0
-        assert db_module._cached_encryption_key is None  # pyright: ignore[reportPrivateUsage]  # lock must clear process key
-
-    @pytest.mark.parametrize(
-        "error_type",
-        [
-            pytest.param(SecretUnavailableError, id="read-denial-subtype"),
-            pytest.param(SecretStorageUnavailableError, id="storage-denial"),
-        ],
-    )
-    def test_lock_denied_delete_keeps_cache_and_reports_failure(
-        self,
-        runner: CliRunner,
-        mocker: Any,
-        caplog: pytest.LogCaptureFixture,
-        error_type: type[Exception],
-    ) -> None:
-        """A denied keychain delete cannot claim the database is locked."""
-        import moneybin.database as db_module
-
-        mock_store = MagicMock()
-        mock_store.delete_key.side_effect = error_type("delete denied")
-        mocker.patch("moneybin.secrets.SecretStore", return_value=mock_store)
-        cached = ("test", "cached-key")
-        mocker.patch.object(db_module, "_cached_encryption_key", cached)
-
-        result = runner.invoke(app, ["lock"])
-
-        assert result.exit_code == 1
-        assert "Failed to lock" in caplog.text
-        assert "already locked" not in result.output
-        assert db_module._cached_encryption_key == cached  # pyright: ignore[reportPrivateUsage]  # deletion did not succeed
-
-
 class TestDbKeyCommand:
     """Tests for 'moneybin db key'."""
 
@@ -1877,7 +1462,7 @@ class TestDbInfoCommand:
         # Verify Database was opened and table query was executed
         mock_db.execute.assert_called()
 
-    def test_info_shows_locked_state_when_key_missing(
+    def test_info_reports_a_missing_key_without_opening_the_file(
         self, runner: CliRunner, mocker: Any, tmp_path: Path
     ) -> None:
         """Info command exits 0 without opening the database when key is missing."""
@@ -1894,8 +1479,10 @@ class TestDbInfoCommand:
 
         result = runner.invoke(app, ["info"])
         assert result.exit_code == 0
-        # Database should not be opened when locked
+        assert "missing (not in keychain or env)" in result.output
         mock_database_cls.assert_not_called()
+        payload = json.loads(runner.invoke(app, ["info", "--output", "json"]).stdout)
+        assert payload["key_available"] is False
 
     def test_info_pages_long_unlocked_metadata(
         self, runner: CliRunner, mocker: Any, tmp_path: Path
@@ -2150,24 +1737,102 @@ class TestDbRestoreCommand:
         assert len(backups) == 1
         assert backups[0].read_bytes() == original
 
-    def test_restore_fails_with_wrong_key(
+    @pytest.fixture
+    def other_key_backup(
+        self, mocker: Any, tmp_path: Path, mock_secret_store: MagicMock
+    ) -> tuple[Path, Path, str]:
+        """A live database, and a backup encrypted under a different key."""
+        from moneybin.database import copy_database_with_new_key
+
+        destination, plain = _encrypted_restore_fixture(tmp_path, mock_secret_store)
+        _make_settings_mock(destination, mocker)
+        mocker.patch("moneybin.secrets.SecretStore", return_value=mock_secret_store)
+        old_key = "ab" * 32
+        source = tmp_path / "older-key.duckdb"
+        copy_database_with_new_key(
+            plain, mock_secret_store.get_key.return_value, source, old_key
+        )
+        return destination, source, old_key
+
+    def test_restore_with_the_backups_own_key_keeps_the_current_key(
         self,
         runner: CliRunner,
         mocker: Any,
         tmp_path: Path,
         mock_secret_store: MagicMock,
+        other_key_backup: tuple[Path, Path, str],
     ) -> None:
-        destination, source = _encrypted_restore_fixture(tmp_path, mock_secret_store)
-        _make_settings_mock(destination, mocker)
-        wrong_store = MagicMock()
-        wrong_store.get_key.return_value = "0" * 64
-        mocker.patch("moneybin.secrets.SecretStore", return_value=wrong_store)
+        from moneybin.database import Database
+
+        destination, source, old_key = other_key_backup
+        original, backup_bytes = destination.read_bytes(), source.read_bytes()
+        mocker.patch("moneybin.cli.commands.db._require_interactive_prompt")
+
+        result = runner.invoke(
+            app, ["restore", "--from", str(source), "--yes"], input=f"{old_key}\n"
+        )
+
+        assert result.exit_code == 0, result.output
+        assert old_key not in result.output
+        with Database(
+            destination, secret_store=mock_secret_store, read_only=True
+        ) as db:
+            assert db.execute("SELECT payload FROM app.restore_probe").fetchall() == [
+                ("backup",)
+            ]
+        assert source.read_bytes() == backup_bytes
+        mock_secret_store.set_key.assert_not_called()
+        (saved,) = (tmp_path / "backups").glob("*_pre_restore.duckdb")
+        assert saved.read_bytes() == original
+
+    def test_restore_with_a_wrong_key_changes_nothing(
+        self,
+        runner: CliRunner,
+        mocker: Any,
+        tmp_path: Path,
+        other_key_backup: tuple[Path, Path, str],
+    ) -> None:
+        destination, source, _old_key = other_key_backup
         original = destination.read_bytes()
-        result = runner.invoke(app, ["restore", "--from", str(source), "--yes"])
+        mocker.patch("moneybin.cli.commands.db._require_interactive_prompt")
+
+        result = runner.invoke(
+            app, ["restore", "--from", str(source), "--yes"], input=f"{'0' * 64}\n"
+        )
+
         assert result.exit_code == 1
+        assert "That key does not open this backup" in result.output
         assert destination.read_bytes() == original
         assert not (tmp_path / "backups").exists()
-        assert "Database was replaced" not in result.output
+
+    def test_restore_does_not_read_a_key_from_redirected_input(
+        self, runner: CliRunner, other_key_backup: tuple[Path, Path, str]
+    ) -> None:
+        destination, source, old_key = other_key_backup
+        original = destination.read_bytes()
+
+        result = runner.invoke(
+            app, ["restore", "--from", str(source), "--yes"], input=f"{old_key}\n"
+        )
+
+        assert result.exit_code == 1
+        assert "made with a different key" in result.output
+        assert "requires an interactive terminal" in result.stderr
+        assert destination.read_bytes() == original
+
+    def test_restore_of_a_damaged_file_does_not_ask_for_a_key(
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
+        other_key_backup: tuple[Path, Path, str],
+    ) -> None:
+        damaged = tmp_path / "damaged.duckdb"
+        damaged.write_bytes(b"not a database" * 1000)
+
+        result = runner.invoke(app, ["restore", "--from", str(damaged), "--yes"])
+
+        assert result.exit_code == 1
+        assert "different key" not in result.output
 
     def test_restore_refuses_pre_baseline_backup_with_recovery(
         self,
@@ -2585,28 +2250,6 @@ class TestDbKillProcessIdentity:
         assert result.exit_code == 1
         assert "already exited or was reused" in result.output
         assert "Sent SIGTERM" not in result.output
-
-
-class TestDbPromptPolicy:
-    """Maintenance prompts do not consume redirected stdin."""
-
-    def test_init_passphrase_refuses_redirected_input_even_with_yes(
-        self, mocker: Any, tmp_path: Path
-    ) -> None:
-        _make_settings_mock(tmp_path / "moneybin.duckdb", mocker)
-        mocker.patch("moneybin.cli.commands.db.sys.stdin.isatty", return_value=False)
-        mocker.patch("moneybin.cli.commands.db.sys.stdout.isatty", return_value=False)
-
-        result = CliRunner().invoke(
-            app,
-            ["init", "--passphrase", "--yes"],
-            input="not-a-passphrase-prompt\n",
-        )
-
-        assert result.exit_code == 1
-        assert "never reads passphrases from redirected input" in result.output
-        assert "never reads passphrases from redirected input" in result.stderr
-        assert "never reads passphrases from redirected input" not in result.stdout
 
 
 class TestDbMaintenanceInterrupts:

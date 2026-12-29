@@ -30,7 +30,7 @@ moneybin gsheet auth
 
 This opens your browser to Google's OAuth consent screen using the **Desktop app** PKCE flow. If you skip this step, `gsheet connect` triggers `gsheet auth` automatically on first run.
 
-No third party sees your refresh token. On consent it lands in your local `SecretStore` (keychain or passphrase-derived key), the same as every other MoneyBin secret.
+No third party sees your refresh token. On consent it lands in your local `SecretStore` (the OS keychain), the same as every other MoneyBin secret.
 
 - **Scope.** MoneyBin requests `https://www.googleapis.com/auth/spreadsheets.readonly` only. Write-scope is deferred to a future version (stable-ID write-back design).
 - **Identity.** v1 supports a single Google identity per profile. Multi-identity support is deferred.

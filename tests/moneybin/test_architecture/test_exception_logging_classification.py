@@ -13,7 +13,6 @@ _Site = tuple[str, str]  # (file relative to src/moneybin, enclosing qualname)
 
 # site -> (number of traceback-logging calls, why the error cannot quote row data)
 _ALLOWED: dict[_Site, tuple[int, str]] = {
-    ("cli/commands/db.py", "db_unlock"): (1, "Keychain key removal."),
     ("cli/commands/stats.py", "_label"): (1, "Parses metric label JSON."),
     ("cli/commands/stats.py", "stats_command"): (1, "Reads app.metrics only."),
     ("connectors/gsheet/oauth_client.py", "GoogleOAuthClient.authorize"): (

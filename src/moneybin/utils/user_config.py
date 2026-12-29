@@ -200,9 +200,6 @@ def generate_profile_config(profile_dir: Path, profile_name: str) -> Path:
     config_path = profile_dir / "config.yaml"
 
     config_data: dict[str, object] = {
-        "database": {
-            "encryption_key_mode": "auto",
-        },
         "logging": {
             "level": "INFO",
             "log_to_file": True,

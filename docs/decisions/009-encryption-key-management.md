@@ -6,11 +6,12 @@ accepted
 Scope clarification, 2026-10-18: this record concerns local database keys.
 [ADR-017](017-client-owned-encryption-and-recovery.md) governs the accepted
 principles for device authorization, encrypted history, and recovery. It does
-not change local key parameters or settle the passphrase persistence policy.
-The design below persists the derived key in the keychain: access to that key
-can permit decryption without the passphrase, regardless of the KDF. The
-shared-machine protection claim therefore remains a policy question, not a
-guarantee established by this ADR.
+not change local key parameters.
+
+Partly superseded, 2026-12-29: [ADR-018](018-one-database-key-mode.md) removes
+the passphrase mode, its Argon2id derivation, and `db lock` / `db unlock`. Those
+parts below are kept as history. The random key, its storage and lookup, and
+rotation still hold.
 
 ## Context
 

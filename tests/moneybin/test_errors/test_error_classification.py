@@ -21,13 +21,13 @@ def test_classify_database_key_error_returns_user_error() -> None:
     # imports it inside the function to keep `errors.py` import-light.
     with patch(
         "moneybin.database.database_key_error_hint",
-        return_value="Run: moneybin db unlock",
+        return_value="Run: moneybin db init",
     ):
         result = classify_user_error(DatabaseKeyError("locked"))
     assert result is not None
     assert result.code == error_codes.INFRA_WRONG_KEY
     assert "locked" in result.message
-    assert result.hint == "Run: moneybin db unlock"
+    assert result.hint == "Run: moneybin db init"
 
 
 def test_classify_database_crypto_error_returns_user_error() -> None:
@@ -446,7 +446,7 @@ class TestDatabaseNotInitializedAnnotation:
 class TestSecretFamilyClassification:
     """`moneybin.secrets` raises past several boundaries; none of it may crash.
 
-    `moneybin db info` and `db unlock` call `SecretStore.get_key` directly, so
+    `moneybin db info` calls `SecretStore.get_key` directly, so
     before MB-51 a missing or keychain-denied key reached `handle_cli_errors`
     unclassified and printed a raw traceback.
     """

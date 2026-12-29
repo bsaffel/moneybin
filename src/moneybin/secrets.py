@@ -5,8 +5,7 @@ access secrets through this interface — the Database class for encryption
 keys, CLI commands for key lifecycle, MoneyBinSettings for sensitive config.
 
 SecretStore does NOT cache, derive, rotate, or orchestrate secret lifecycle.
-Passphrase derivation (Argon2id) and rotation sequencing live in the CLI
-commands that call set_key() / delete_key().
+Rotation sequencing lives in the CLI command that calls set_key().
 """
 
 import ctypes

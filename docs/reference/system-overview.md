@@ -255,10 +255,7 @@ Treat the file as owned by one host at a time: per-machine, not per-cluster. The
 
 ## Profiles and encryption keys
 
-Identity is profile-based. Each profile has its own database, encryption key, and configuration. The key is held in one of two modes, the OS keychain by default or a passphrase:
-
-- **Auto-key mode** — the encryption key is held in the OS keychain. Unlock is transparent on a trusted machine.
-- **Passphrase mode** — the key is derived via Argon2id (the password-hashing standard, OWASP-recommended) from a passphrase you supply. The keychain is bypassed; `moneybin db unlock` opens the database for the session.
+Identity is profile-based. Each profile has its own database, encryption key, and configuration. The key is random and held in the OS keychain, or in an environment variable on a machine with no keychain.
 
 There is no user account, no login, and no remote identity provider. The profile is the boundary; the encryption key is the credential. → [`profiles.md`](../guides/profiles.md), [`database-security.md`](../guides/database-security.md)
 
@@ -289,9 +286,7 @@ Go from a fresh install to a first query, end-to-end. [Install from source](../g
 moneybin profile create default
 
 # 2. Initialize the encrypted database. Generates the AES-256-GCM key,
-#    persists it to the OS keychain (default), and writes the empty DB file.
-#    Use --passphrase to derive the key with Argon2id from a passphrase
-#    instead — the keychain is bypassed.
+#    persists it to the OS keychain, and writes the empty DB file.
 moneybin db init
 
 # 3. Land your first data. Smart-import detects format (OFX, QFX, CSV,
@@ -307,7 +302,7 @@ moneybin reports net-worth         # canned report
 moneybin db shell                  # interactive SQL against core.* / reports.*
 ```
 
-Once `db init` completes, the keychain (or your passphrase) holds the key; subsequent commands unlock the database transparently. See [`database-security.md`](../guides/database-security.md) for key management and [`profiles.md`](../guides/profiles.md) for multi-profile setup.
+Once `db init` completes, the keychain holds the key, and subsequent commands read it there. See [`database-security.md`](../guides/database-security.md) for key management and [`profiles.md`](../guides/profiles.md) for multi-profile setup.
 
 [What each stage does](../guides/data-pipeline.md#what-each-stage-does) describes the pipeline stages behind step 4, including `gsheet`, which pulls any Google Sheets you connected.
 

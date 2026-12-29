@@ -185,7 +185,7 @@ The engine room — the generic substrate every later milestone builds on. No do
 
 | Address | Area | Status | Notes |
 |---|---|---|---|
-| **M0A** | Encryption at rest (AES-256-GCM), secret store, multi-profile isolation | ✅ | Passphrase or OS keychain. [`privacy-data-protection.md`](specs/privacy-data-protection.md). |
+| **M0A** | Encryption at rest (AES-256-GCM), secret store, multi-profile isolation | ✅ | OS keychain. [`privacy-data-protection.md`](specs/privacy-data-protection.md). |
 | **M0B** | Database engine: connection factory, migrations, writer coordination | ✅ | Short-lived per-call connections; writer coordination hardened (ADR-010 + 2026-Q2 hardening pass). |
 | **M0C** | Observability: metrics + logging | ✅ | No PII or financial data in logs. |
 | **M0D** | Shared primitives + `core.updated_at` convention | ✅ | The internal contract later features inherit. [`architecture.md`](architecture.md). |

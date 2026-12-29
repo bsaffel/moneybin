@@ -50,7 +50,7 @@ E2E tests live at the top level because they test the installed CLI, not `moneyb
 
 #### `run_cli()` helper
 
-Wraps `subprocess.run(["uv", "run", "moneybin", ...])` with `capture_output=True, text=True`. Returns a result object with `exit_code`, `stdout`, `stderr`. Accepts `env` overrides for `MONEYBIN_HOME`, argon2 tuning, etc.
+Wraps `subprocess.run(["uv", "run", "moneybin", ...])` with `capture_output=True, text=True`. Returns a result object with `exit_code`, `stdout`, `stderr`. Accepts `env` overrides for `MONEYBIN_HOME`, the encryption key, etc.
 
 #### `e2e_home` fixture (session-scoped)
 
@@ -60,10 +60,7 @@ Creates a temp directory via `tmp_path_factory` to serve as `MONEYBIN_HOME`. Pyt
 
 Depends on `e2e_home`. Creates a profile and initializes the database:
 
-1. `moneybin profile create e2e-test`
-2. `moneybin db init --passphrase --yes` with a piped test passphrase
-
-Uses fast argon2 params via env vars (`MONEYBIN_DATABASE__ARGON2_TIME_COST=1`, `MONEYBIN_DATABASE__ARGON2_MEMORY_COST=1024`, `MONEYBIN_DATABASE__ARGON2_PARALLELISM=1`) to keep test runtime low.
+1. `moneybin profile create e2e-test`, which also initializes the database, with a test key supplied through the environment
 
 Yields a dict with the profile name and env vars for use by tests.
 
@@ -111,7 +108,7 @@ Each workflow is a single test function that creates its own fresh profile, runs
 #### Workflow 1: Synthetic data pipeline
 
 ```
-profile create → db init --passphrase --yes
+profile create → db init --yes
 → synthetic generate --persona basic --skip-transform
 → transform apply
 → db query "SELECT COUNT(*) FROM core.fct_transactions"
@@ -141,19 +138,7 @@ profile create → db init
 
 Verifies: OFX import through the full pipeline.
 
-#### Workflow 4: Lock/unlock cycle
-
-```
-profile create → db init --passphrase --yes
-→ db query "SELECT 1"
-→ db lock
-→ db unlock (pipe passphrase)
-→ db query "SELECT 1"
-```
-
-Verifies: database remains accessible after lock/unlock.
-
-#### Workflow 5: Categorization pipeline
+#### Workflow 4: Categorization pipeline
 
 ```
 profile create → db init

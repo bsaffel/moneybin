@@ -432,7 +432,7 @@ def profile_show(
             name = None
     # `show` reads managed settings out of the encrypted database now, so a
     # locked or keyless profile raises DatabaseKeyError here. handle_cli_errors
-    # turns that into the "run moneybin db unlock" guidance — a raw traceback on
+    # turns that into the keychain guidance — a raw traceback on
     # the command a user reaches for when the database is unhealthy is the worst
     # possible moment for one.
     with handle_cli_errors(cli_actor="profile_show"):

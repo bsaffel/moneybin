@@ -14,7 +14,6 @@ You need these first:
 
 - **MoneyBin installed.** [Getting started](getting-started.md#1-install-from-source) covers it. From a source checkout, run each command as `uv run moneybin …` inside the checkout. With [Homebrew](installing-with-homebrew.md), leave out `uv run`.
 - **A profile.** A [profile](profiles.md) is one isolated, encrypted MoneyBin database. Run `moneybin profile create <name>` if you have none.
-- **An unlocked database.** If a passphrase-mode database is locked, run `moneybin db unlock`.
 
 Then connect the client:
 

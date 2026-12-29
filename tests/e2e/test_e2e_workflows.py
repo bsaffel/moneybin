@@ -387,47 +387,6 @@ class TestPDFImportPipeline:
         )
 
 
-class TestLockUnlockCycle:
-    """Workflow 4: lock exits cleanly, unlock fails gracefully without salt.
-
-    The full passphrase round-trip (init --passphrase → lock → unlock →
-    verify) is tested in ``tests/integration/test_integration_existing.py::
-    TestPassphraseRoundTrip``.  E2E subprocess tests use a null keyring
-    backend, so the passphrase salt is never persisted and unlock cannot
-    succeed — but it must fail gracefully.
-    """
-
-    def test_lock_unlock_graceful(
-        self, _mutating_profile_template: Path, e2e_home: Path
-    ) -> None:
-        from tests.e2e.conftest import TEST_PASSPHRASE
-
-        env = make_workflow_env_fast(e2e_home, "wf-lock", _mutating_profile_template)
-
-        # Verify DB works before locking
-        result = run_cli("db", "info", env=env)
-        result.assert_success()
-
-        # Lock — clears key from keychain (no-op with null keyring)
-        result = run_cli("db", "lock", env=env)
-        result.assert_success()
-
-        # Unlock — fails because no passphrase salt in null keyring
-        result = run_cli(
-            "db",
-            "unlock",
-            env=env,
-            input_text=f"{TEST_PASSPHRASE}\n",
-        )
-        assert result.exit_code == 1
-        assert "Traceback (most recent call last)" not in result.output
-        assert "passphrase" in result.stderr.lower()
-
-        # DB still works via env var key (lock only clears keychain)
-        result = run_cli("db", "info", env=env)
-        result.assert_success()
-
-
 class TestCategorizationPipeline:
     """Workflow 5: import → transform → apply rules → stats.
 

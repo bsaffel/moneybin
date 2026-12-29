@@ -747,7 +747,7 @@ The CLI exits 1 on a per-source error, with the exception class name visible in 
 | PDF | `UserError` (code `import_pdf_no_tables`) | Not a statement, and no table in the text layer to store. |
 | PDF | `typer.BadParameter` (exit 2, `moneybin import confirm`) | `--bridge-response` combined with `--accept`/`--mapping`; or supplied without `--confirm`, since its recipe may invert every amount in the statement. |
 | Plaid | `httpx`-shaped errors via `sync_client` | Auth / network / rate-limit failures from moneybin-sync. |
-| All | `DatabaseKeyError`, `DatabaseLockError`, `DatabaseNotInitializedError` | Database lifecycle; surfaced with `db unlock` guidance. |
+| All | `DatabaseKeyError`, `DatabaseLockError`, `DatabaseNotInitializedError` | Database lifecycle; surfaced with key-recovery guidance. |
 
 ## What MoneyBin doesn't ingest today
 

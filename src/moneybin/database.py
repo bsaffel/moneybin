@@ -51,13 +51,7 @@ os.environ.setdefault("MAX_FORK_WORKERS", "1")
 
 from moneybin.config import DEFAULT_WRITE_LOCK_MAX_WAIT_SECONDS, get_settings
 from moneybin.crypto_constants import (
-    ARGON2_HASH_LEN,
-    ARGON2_MEMORY_COST,
-    ARGON2_PARALLELISM,
-    ARGON2_TIME_COST,
     ENCRYPTION_KEY_BYTES,
-    PASSPHRASE_SALT_BYTES,
-    SALT_NAME,
 )
 from moneybin.crypto_constants import (
     KEY_NAME as _KEY_NAME,
@@ -1622,10 +1616,10 @@ def database_key_error_hint(db_path: Path | None = None) -> str:
     if not db_path.exists():
         return "💡 Run 'moneybin db init' to create the database first"
     return (
-        "💡 Run 'moneybin db unlock' if the keychain is simply locked, or "
-        f"set {SecretStore().env_var_name(_KEY_NAME)} if this environment (sandboxed, "
-        "headless, or CI) denies keychain access outright — a denied read "
-        "looks identical to a missing key"
+        "💡 Unlock the OS keychain if it is locked, or set "
+        f"{SecretStore().env_var_name(_KEY_NAME)} to your saved key if the keychain "
+        "entry is gone or this environment (sandboxed, headless, or CI) denies "
+        "keychain access — a denied read looks identical to a missing key"
     )
 
 
@@ -2222,83 +2216,58 @@ def sqlmesh_context(
         BaseDuckDBConnectionConfig._data_file_to_adapter.pop(cache_key, None)  # type: ignore[reportPrivateUsage]  # cleanup matches injection above
 
 
-def derive_key_from_passphrase(
-    passphrase: str,
-    salt: bytes,
-    *,
-    time_cost: int = ARGON2_TIME_COST,
-    memory_cost: int = ARGON2_MEMORY_COST,
-    parallelism: int = ARGON2_PARALLELISM,
-    hash_len: int = ARGON2_HASH_LEN,
-) -> str:
-    """Derive a hex encryption key from a passphrase using Argon2id.
+def is_wrong_key_error(exc: BaseException) -> bool:
+    """Whether DuckDB refused an ATTACH because the key does not match the file.
 
-    Used by both init_db (at creation) and db_unlock (at re-derivation).
-    Both callers must pass the same parameters — defaults match
-    ``DatabaseConfig`` so callers with access to settings can forward
-    them explicitly.
-
-    Args:
-        passphrase: User-supplied passphrase string.
-        salt: Random 16-byte salt (stored at init, retrieved at unlock).
-        time_cost: Argon2id time cost (iterations).
-        memory_cost: Argon2id memory cost in KiB.
-        parallelism: Argon2id degree of parallelism.
-        hash_len: Argon2id output hash length in bytes.
-
-    Returns:
-        64-character hex string (256-bit key).
+    A damaged file raises other text, some of which also asks about the key, so
+    only this phrase counts.
     """
-    import argon2.low_level
+    # Not "Wrong encryption key": key scrubbing can mask those words.
+    return "key used to open the database file" in str(exc)
 
-    raw_key = argon2.low_level.hash_secret_raw(
-        secret=passphrase.encode(),
-        salt=salt,
-        time_cost=time_cost,
-        memory_cost=memory_cost,
-        parallelism=parallelism,
-        hash_len=hash_len,
-        type=argon2.low_level.Type.ID,
-    )
-    return raw_key.hex()
+
+def copy_database_with_new_key(
+    source: Path, source_key: str, target: Path, target_key: str
+) -> None:
+    """Copy an encrypted database into a new file under another key.
+
+    Direct duckdb.connect() is required: COPY FROM DATABASE needs both files
+    attached at once, and ``Database`` wraps a single one.
+    """
+    conn = duckdb.connect()
+    try:
+        conn.execute("LOAD httpfs;")
+        conn.execute(build_attach_sql(source, source_key, alias="old_db"))
+        conn.execute(build_attach_sql(target, target_key, alias="new_db"))
+        conn.execute("COPY FROM DATABASE old_db TO new_db")
+    except Exception as e:  # duckdb raises untyped errors on ATTACH/COPY failure
+        scrub_key_material(e, source_key, target_key)
+        raise
+    finally:
+        conn.close()
 
 
 def init_db(
     db_path: Path,
     *,
-    passphrase: str | None = None,
     secret_store: SecretStore | None = None,
     profile: str | None = None,
     reporting_timezone: str = "UTC",
     home_currency: str | None = None,
-    argon2_time_cost: int = ARGON2_TIME_COST,
-    argon2_memory_cost: int = ARGON2_MEMORY_COST,
-    argon2_parallelism: int = ARGON2_PARALLELISM,
-    argon2_hash_len: int = ARGON2_HASH_LEN,
 ) -> None:
     """Create a new encrypted database with all schemas initialized.
 
-    Two modes:
-    - **Auto-key** (default): uses an existing encryption key if available
-      (e.g., from env var), otherwise generates a random 256-bit key and
-      stores it in the OS keychain.
-    - **Passphrase**: derives a key via Argon2id from the supplied
-      passphrase, stores the derived key and salt in the keychain.
+    Uses an existing encryption key if available (e.g., from env var),
+    otherwise generates a random 256-bit key and stores it in the OS keychain.
 
     Args:
         db_path: Path to the DuckDB database file to create.
-        passphrase: If provided, use passphrase-based key derivation
-            instead of auto-generated key.
         secret_store: SecretStore instance for key storage. If None,
             creates a new one (uses OS keychain by default).
         profile: Profile name used to scope the keychain service when
             ``secret_store`` is None. Ignored if ``secret_store`` is provided.
         reporting_timezone: IANA calendar for new databases; existing policy is retained.
         home_currency: ISO 4217 home currency for new databases; None leaves it unset.
-        argon2_time_cost: Argon2id time cost (only used with passphrase).
-        argon2_memory_cost: Argon2id memory cost in KiB (only used with passphrase).
-        argon2_parallelism: Argon2id parallelism (only used with passphrase).
-        argon2_hash_len: Argon2id hash length in bytes (only used with passphrase).
     """
     from moneybin.repositories.profile_settings_repo import validate_reporting_timezone
 
@@ -2314,187 +2283,88 @@ def init_db(
 
     store = secret_store or SecretStore(profile=profile)
 
-    if passphrase is not None:
-        import base64
-
-        salt = secrets_mod.token_bytes(PASSPHRASE_SALT_BYTES)
-        encryption_key = derive_key_from_passphrase(
-            passphrase,
-            salt,
-            time_cost=argon2_time_cost,
-            memory_cost=argon2_memory_cost,
-            parallelism=argon2_parallelism,
-            hash_len=argon2_hash_len,
-        )
-        # Save previous keys so we can roll back if DB open fails
-        # (e.g., db_path already encrypted with a different key). A denied
-        # read must NOT be treated as "no previous secret" — the rollback
-        # below deletes whatever wasn't captured here, so silently reading
-        # a denial as absence would let a real key get overwritten and then
-        # deleted on rollback, permanently losing access (moneybin#419).
-        prev_key: str | None = None
-        prev_salt: str | None = None
+    # Prefer an existing keychain entry; if absent, persist
+    # an env-provided key (so the DB stays openable after the env var
+    # is unset) or generate a fresh one.
+    db_existed = db_path.exists()
+    key_was_persisted_now = False
+    try:
+        key_already_present = store.has_keychain_entry(_KEY_NAME)
+    except SecretUnavailableError as e:
+        # A denied read must NOT be treated as "no existing key" — doing
+        # so would mint and persist a fresh key over one that couldn't
+        # be read, then delete it on rollback if the (now-mismatched)
+        # database fails to open (moneybin#419).
+        raise DatabaseKeyError(
+            "Cannot initialize database — the OS keychain denied the "
+            "encryption-key read (locked or restricted), so whether a "
+            "key already exists could not be determined. Refusing to "
+            "overwrite it; retry once the keychain is accessible, or "
+            f"set {store.env_var_name(_KEY_NAME)} to bypass the keychain."
+        ) from e
+    if key_already_present:
+        logger.debug("Using existing encryption key")
+    else:
+        key_from_env = False
         try:
-            prev_key = store.get_key(_KEY_NAME)
+            encryption_key = store.get_key(_KEY_NAME)
+            key_from_env = True
+            logger.debug("Persisting env-provided encryption key to keychain")
         except SecretUnavailableError as e:
             raise DatabaseKeyError(
-                "Cannot initialize database — the OS keychain denied the "
-                "encryption-key read (locked or restricted), so whether a "
-                "key already exists could not be determined. Refusing to "
-                "overwrite it; retry once the keychain is accessible."
+                "Cannot initialize database — the OS keychain denied "
+                "the encryption-key read (locked or restricted), so "
+                "whether a key already exists could not be determined. "
+                "Refusing to overwrite it; retry once the keychain is "
+                f"accessible, or set {store.env_var_name(_KEY_NAME)} to bypass "
+                "the keychain."
             ) from e
         except SecretNotFoundError:
-            pass
+            encryption_key = secrets_mod.token_hex(ENCRYPTION_KEY_BYTES)
+            logger.debug("Auto-generated encryption key stored in OS keychain")
         try:
-            prev_salt = store.get_key(SALT_NAME)
-        except SecretUnavailableError as e:
-            raise DatabaseKeyError(
-                "Cannot initialize database — the OS keychain denied the "
-                "passphrase-salt read (locked or restricted), so whether a "
-                "salt already exists could not be determined. Refusing to "
-                "overwrite it; retry once the keychain is accessible."
-            ) from e
-        except SecretNotFoundError:
-            pass
-
-        db_existed = db_path.exists()
-        try:
-            # set_key calls inside the try block so a failure on SALT_NAME
-            # after _KEY_NAME succeeded still triggers the rollback below.
             store.set_key(_KEY_NAME, encryption_key)
-            store.set_key(SALT_NAME, base64.b64encode(salt).decode())
-            with Database(
-                db_path, read_only=False, secret_store=store, no_auto_upgrade=False
-            ) as db:
-                from moneybin.seeds import materialize_seeds
+            key_was_persisted_now = True
+        except SecretStorageUnavailableError:
+            # Headless environment with no keyring backend. The key must
+            # be supplied via env var on every run — refuse to mint a
+            # fresh random key (it would be lost on the next process).
+            if not key_from_env:
+                raise
+            logger.debug("No keyring backend; relying on env var for encryption key")
 
-                materialize_seeds(db)
-                if not db_existed:
-                    from moneybin.repositories.profile_settings_repo import (
-                        ProfileSettingsRepo,
-                    )
+    try:
+        with Database(
+            db_path, read_only=False, secret_store=store, no_auto_upgrade=False
+        ) as db:
+            from moneybin.seeds import materialize_seeds
 
-                    settings = ProfileSettingsRepo(db)
-                    settings.set_reporting_timezone(
-                        reporting_timezone, actor="profile.create"
-                    )
-                    if home_currency is not None:
-                        settings.set_home_currency(
-                            home_currency, actor="profile.create"
-                        )
-        except Exception:
-            # Roll back keychain to previous state so the existing DB
-            # remains accessible with its original key.
-            if prev_key is not None:
-                store.set_key(_KEY_NAME, prev_key)
-            else:
-                try:
-                    store.delete_key(_KEY_NAME)
-                except Exception:  # noqa: S110  # best-effort rollback
-                    pass
-            if prev_salt is not None:
-                store.set_key(SALT_NAME, prev_salt)
-            else:
-                try:
-                    store.delete_key(SALT_NAME)
-                except Exception:  # noqa: S110  # best-effort rollback
-                    pass
-            # If we just created an encrypted DB file but Database() then
-            # raised (e.g., during schema/migration), remove the orphan so
-            # retries aren't locked out by a file with no matching key.
+            materialize_seeds(db)
+            if not db_existed:
+                from moneybin.repositories.profile_settings_repo import (
+                    ProfileSettingsRepo,
+                )
+
+                settings = ProfileSettingsRepo(db)
+                settings.set_reporting_timezone(
+                    reporting_timezone, actor="profile.create"
+                )
+                if home_currency is not None:
+                    settings.set_home_currency(home_currency, actor="profile.create")
+    except Exception:
+        # Roll back the freshly persisted key and any orphan DB file.
+        # We only undo persistence we just performed — a pre-existing
+        # keychain entry belongs to the user and stays put.
+        if key_was_persisted_now:
+            try:
+                store.delete_key(_KEY_NAME)
+            except Exception:  # noqa: S110  # best-effort rollback
+                pass
             if not db_existed and db_path.exists():
                 try:
                     db_path.unlink()
                 except OSError:
                     pass
-            raise
-        logger.debug("Passphrase-derived key stored in OS keychain")
-    else:
-        # Auto-key mode: prefer existing keychain entry; if absent, persist
-        # an env-provided key (so the DB stays openable after the env var
-        # is unset) or generate a fresh one.
-        db_existed = db_path.exists()
-        key_was_persisted_now = False
-        try:
-            key_already_present = store.has_keychain_entry(_KEY_NAME)
-        except SecretUnavailableError as e:
-            # A denied read must NOT be treated as "no existing key" — doing
-            # so would mint and persist a fresh key over one that couldn't
-            # be read, then delete it on rollback if the (now-mismatched)
-            # database fails to open (moneybin#419).
-            raise DatabaseKeyError(
-                "Cannot initialize database — the OS keychain denied the "
-                "encryption-key read (locked or restricted), so whether a "
-                "key already exists could not be determined. Refusing to "
-                "overwrite it; retry once the keychain is accessible, or "
-                f"set {store.env_var_name(_KEY_NAME)} to bypass the keychain."
-            ) from e
-        if key_already_present:
-            logger.debug("Using existing encryption key")
-        else:
-            key_from_env = False
-            try:
-                encryption_key = store.get_key(_KEY_NAME)
-                key_from_env = True
-                logger.debug("Persisting env-provided encryption key to keychain")
-            except SecretUnavailableError as e:
-                raise DatabaseKeyError(
-                    "Cannot initialize database — the OS keychain denied "
-                    "the encryption-key read (locked or restricted), so "
-                    "whether a key already exists could not be determined. "
-                    "Refusing to overwrite it; retry once the keychain is "
-                    f"accessible, or set {store.env_var_name(_KEY_NAME)} to bypass "
-                    "the keychain."
-                ) from e
-            except SecretNotFoundError:
-                encryption_key = secrets_mod.token_hex(ENCRYPTION_KEY_BYTES)
-                logger.debug("Auto-generated encryption key stored in OS keychain")
-            try:
-                store.set_key(_KEY_NAME, encryption_key)
-                key_was_persisted_now = True
-            except SecretStorageUnavailableError:
-                # Headless environment with no keyring backend. The key must
-                # be supplied via env var on every run — refuse to mint a
-                # fresh random key (it would be lost on the next process).
-                if not key_from_env:
-                    raise
-                logger.debug(
-                    "No keyring backend; relying on env var for encryption key"
-                )
+        raise
 
-        try:
-            with Database(
-                db_path, read_only=False, secret_store=store, no_auto_upgrade=False
-            ) as db:
-                from moneybin.seeds import materialize_seeds
-
-                materialize_seeds(db)
-                if not db_existed:
-                    from moneybin.repositories.profile_settings_repo import (
-                        ProfileSettingsRepo,
-                    )
-
-                    settings = ProfileSettingsRepo(db)
-                    settings.set_reporting_timezone(
-                        reporting_timezone, actor="profile.create"
-                    )
-                    if home_currency is not None:
-                        settings.set_home_currency(
-                            home_currency, actor="profile.create"
-                        )
-        except Exception:
-            # Roll back the freshly persisted key and any orphan DB file.
-            # We only undo persistence we just performed — a pre-existing
-            # keychain entry belongs to the user and stays put.
-            if key_was_persisted_now:
-                try:
-                    store.delete_key(_KEY_NAME)
-                except Exception:  # noqa: S110  # best-effort rollback
-                    pass
-                if not db_existed and db_path.exists():
-                    try:
-                        db_path.unlink()
-                    except OSError:
-                        pass
-            raise
     logger.debug(f"Initialized encrypted database: {db_path}")

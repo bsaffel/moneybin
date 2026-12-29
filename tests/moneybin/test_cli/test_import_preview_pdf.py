@@ -269,15 +269,13 @@ def test_preview_on_a_fresh_install_points_at_db_init(
     tmp_path: Path,
     mocker: MockerFixture,
 ) -> None:
-    """No database has ever existed → "db init", never "db unlock".
+    """No database has ever existed → "db init", not the keychain.
 
     The tabular branch degrades to built-in formats when the database is
     missing, so `import preview x.csv` works on a fresh install. A PDF can't
     degrade — the recipe rung reads app.pdf_formats — but it must still say so
-    instead of crashing, AND name the recovery that actually works: `db unlock`
-    re-derives a key from a stored salt a never-initialized profile doesn't
-    have, so pointing there strands the user on the one command that cannot
-    succeed.
+    instead of crashing, AND name the recovery that actually works: a
+    never-initialized profile has no key to recover.
     """
     _patch_key_failure(mocker, tmp_path / "never-created.duckdb")
 
@@ -286,7 +284,7 @@ def test_preview_on_a_fresh_install_points_at_db_init(
     assert "Traceback" not in result.output
     assert result.exit_code == 1
     assert "db init" in result.stderr
-    assert "db unlock" not in result.stderr
+    assert "keychain" not in result.stderr
 
 
 def test_preview_key_recovery_hint_is_written_to_stderr(
@@ -302,12 +300,12 @@ def test_preview_key_recovery_hint_is_written_to_stderr(
     assert "db init" not in result.stdout
 
 
-def test_preview_on_a_locked_database_points_at_db_unlock(
+def test_preview_without_the_key_points_at_the_keychain(
     statement: Path,
     tmp_path: Path,
     mocker: MockerFixture,
 ) -> None:
-    """The database exists but its key is unavailable → "db unlock".
+    """The database exists but its key is unavailable → the keychain.
 
     The twin of the fresh-install case: same exception, opposite recovery. Both
     directions are asserted because one hardcoded hint satisfies either test
@@ -320,7 +318,7 @@ def test_preview_on_a_locked_database_points_at_db_unlock(
     result = runner.invoke(app, ["preview", str(statement)])
 
     assert result.exit_code == 1
-    assert "db unlock" in result.stderr
+    assert "Unlock the OS keychain" in result.stderr
     assert "db init" not in result.stderr
 
 

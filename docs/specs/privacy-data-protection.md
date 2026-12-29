@@ -20,7 +20,9 @@ account numbers, or spending patterns.
 - [ADR-005: Security Tradeoffs](../decisions/005-security-tradeoffs.md) — threat model
   for the sync tier.
 - [ADR-009: Encryption Key Management](../decisions/009-encryption-key-management.md) —
-  Argon2id KDF for passphrase mode, key retrieval chain, key rotation design.
+  key retrieval chain, key rotation design.
+- [ADR-018: One way to hold the database key](../decisions/018-one-database-key-mode.md) —
+  why there is no passphrase mode and no `db lock` / `db unlock`.
 - [DuckDB Encryption Extension](https://duckdb.org/2025/11/19/encryption-in-duckdb) —
   AES-256-GCM encryption at rest, introduced in DuckDB v1.4.
 - `CLAUDE.md` Security section and `.claude/rules/security.md` — existing PII logging
@@ -57,10 +59,8 @@ encryption at rest.
 ### Honest limitations
 Encryption at rest does **not** protect against malware running as the user. If an
 attacker has the user's OS privileges, they can read whatever the user can read —
-including keychain entries and decrypted database contents in memory. Passphrase mode
-raises the bar slightly (attacker must keylog the passphrase or extract from keychain),
-but auto-key mode offers no additional protection here. This is documented, not
-engineered around.
+including keychain entries and decrypted database contents in memory. This is
+documented, not engineered around.
 
 **DuckDB CLI shell history:** The `db shell`, `db ui`, and `db query` commands pass
 a key-free `-cmd` startup command. It reads the encryption key with DuckDB CLI's
@@ -76,12 +76,9 @@ the command arguments.
    Unencrypted databases are never the default state.
 2. DuckDB handles AES-256-GCM encryption natively; no additional extensions required.
 3. DuckDB temp files are automatically encrypted when the database is encrypted.
-4. Two key modes are supported, chosen at `db init` time:
-   - **Auto-key (default):** Random 256-bit key generated and stored in OS keychain.
-     Zero daily friction. Protects against device theft and cloud sync exposure.
-   - **Passphrase:** User provides a passphrase, key derived via Argon2id
-     ([ADR-009](../decisions/009-encryption-key-management.md)). Derived key cached in
-     OS keychain until explicitly locked. Stronger posture for shared machines.
+4. Each database has one random 256-bit key, generated at `db init` and stored in the
+   OS keychain. Zero daily friction. Protects against device theft and cloud sync
+   exposure, not against someone in the logged-in session.
 
 ### Key Management
 5. Key retrieval chain: OS keychain (`keyring` library) → `MONEYBIN_PROFILE__<PROFILE>__DATABASE__ENCRYPTION_KEY`
@@ -96,8 +93,8 @@ the command arguments.
    user/CI system is responsible for securing the env var.
 8. The encryption key is never stored in config files, `.env` files, settings, or any
    file on disk.
-9. Passphrase mode supports `lock` (clear cached key from keychain) and `unlock` (prompt
-   for passphrase, derive key, cache in keychain).
+9. `db restore` of a backup made under another key prompts for that key and re-encrypts
+   the restored data under the current one. The keychain entry does not change.
 10. Key rotation (`db key rotate`) re-encrypts the database with a new key via DuckDB's
     `COPY FROM DATABASE` mechanism — attach old with current key, create new with new
     key, copy, swap files, update keychain.
@@ -114,7 +111,7 @@ the command arguments.
       (moneybin#419), so this only fires on backends that can. Used for
       encryption keys (database, e2e).
     - **`set_key(name, value)` / `delete_key(name)`**: Write to / clear from OS
-      keychain. Used by CLI commands (`db init`, `db lock`, `db unlock`,
+      keychain. Used by CLI commands (`db init`,
       `db key rotate`) to manage key lifecycle. SecretStore does not own the
       lifecycle logic — it provides the keychain interface.
 12. Sync tokens also use `SecretStore`, preserving the existing `moneybin-sync`
@@ -124,8 +121,7 @@ the command arguments.
     both values are stored and read back successfully, then removed. Failed
     imports retain the file and refuse authentication from it.
     `SecretStore` does not cache, derive, rotate, or orchestrate secret lifecycle.
-    Passphrase derivation (Argon2id) and rotation sequencing live in the CLI commands
-    that call `set_key()` / `delete_key()`. `SecretStore` is the keychain and env var
+    Rotation sequencing lives in the CLI commands that call `set_key()` / `delete_key()`. `SecretStore` is the keychain and env var
     interface — nothing more.
 13. `SecretStore` replaces the orphaned `secrets_manager.py` module entirely.
 14. All consumers access secrets through `SecretStore` — the `Database` class for
@@ -281,10 +277,6 @@ class DatabaseConfig(BaseModel):
     create_dirs: bool = Field(...)
 
     # New fields
-    encryption_key_mode: Literal["auto", "passphrase"] = Field(
-        default="auto",
-        description="How the encryption key is managed: auto-generated or user passphrase",
-    )
     temp_directory: Path | None = Field(
         default=None,
         description="DuckDB temp spill directory. Defaults to data/<profile>/temp/",
@@ -315,7 +307,7 @@ changes credentials or configuration, migrates, or refreshes. Standard diagnosti
 logs and JSON privacy events remain enabled; no database-backed metrics are
 persisted by this read-only invocation. Success proves access, not complete file
 integrity; failure does not distinguish a wrong key from every kind of corruption.
-Key export/import and passphrase policy are outside this verification slice.
+Key export/import are outside this verification slice.
 
 ## Implementation Plan
 
@@ -325,7 +317,7 @@ Key export/import and passphrase policy are outside this verification slice.
 - `src/moneybin/database.py` — `Database` class, `get_database()` factory
   (short-lived per-operation connections per ADR-010), `DatabaseKeyError`
   exception. Uses `SecretStore` for key retrieval.
-- `src/moneybin/cli/commands/db.py` — `lock`, `unlock`, `key show`, `key rotate`,
+- `src/moneybin/cli/commands/db.py` — `key show`, `key rotate`,
   `key export`, `key import`, `key verify` subcommands (integrated into existing
   `db.py`). Uses `SecretStore.set_key()` / `delete_key()` for keychain operations.
 - `tests/moneybin/test_secrets.py` — `SecretStore` unit tests (keychain hit, env
@@ -333,7 +325,7 @@ Key export/import and passphrase policy are outside this verification slice.
 - `tests/moneybin/test_database.py` — `Database` class unit tests
 
 ### Files to Modify
-- `src/moneybin/config.py` — add `encryption_key_mode`, `temp_directory` to
+- `src/moneybin/config.py` — add `temp_directory` to
   `DatabaseConfig`; add `backup_path` default resolution to `MoneyBinSettings.__init__`
 - `src/moneybin/cli/commands/db.py` — rewrite `init`, `shell`, `ui`, `query` to use
   `Database` class and `-cmd` startup command approach for DuckDB CLI/UI launch; add
@@ -357,9 +349,9 @@ Key export/import and passphrase policy are outside this verification slice.
 ### Key Decisions
 - **Encryption algorithm:** AES-256-GCM (authenticated, tamper-detecting). DuckDB
   default. The alternative (AES-CTR) is faster but lacks authentication.
-- **Auto-key as default:** Covers the two biggest threats (device theft, cloud sync)
-  with zero friction. Passphrase mode is opt-in for users who want shared-machine
-  protection.
+- **One keychain-held key:** Covers the two biggest threats (device theft, cloud sync)
+  with zero friction. [ADR-018](../decisions/018-one-database-key-mode.md) records why
+  the passphrase mode was removed.
 - **Short-lived per-operation connections:** Each `get_database()` call opens its
   own connection and releases it on exit (per [ADR-010](../decisions/010-writer-coordination.md)).
   Read-only opens coexist across processes; write opens are exclusive and serialize
@@ -399,34 +391,18 @@ Key export/import and passphrase policy are outside this verification slice.
 ```
 moneybin db init [--database PATH]
 ```
-Creates an encrypted database. Prompts for key mode (auto-key default, passphrase
-opt-in). On passphrase: prompts twice for confirmation, derives key via Argon2id, stores
-derived key in keychain. Runs schema init and migrations.
+Creates an encrypted database. Generates a random key and stores it in the keychain, or
+uses the one the environment supplies. Runs schema init and migrations.
 
 ```
-moneybin db lock
+moneybin db key show
 ```
-Passphrase mode only. Clears the cached derived key from OS keychain. Subsequent
-commands fail with "Database is locked. Run `moneybin db unlock` to continue."
-
-```
-moneybin db unlock
-```
-Passphrase mode only. Prompts for passphrase, derives key via Argon2id, caches in OS
-keychain. Validates by attempting to attach the database — wrong passphrase errors
-immediately.
-
-```
-moneybin db key
-```
-Prints the encryption key. Auto-key mode: prints directly from keychain. Passphrase
-mode: if unlocked, prints cached key; if locked, prompts for passphrase first but does
-NOT cache (does not implicitly unlock). Emits security warning.
+Prints the encryption key and emits a security warning.
 
 ```
 moneybin db key rotate
 ```
-Changes the encryption key or passphrase. Attaches old database with current key,
+Changes the encryption key. Attaches old database with current key,
 creates new encrypted database with new key, copies via `COPY FROM DATABASE`, swaps
 files, updates keychain. Warns that existing backups remain encrypted with the old key.
 
@@ -454,7 +430,7 @@ One-shot SQL execution with auto-attach via a `-cmd` startup command.
 moneybin db info [--database PATH]
 ```
 Prints: database file size, table counts, row counts per table, encryption status
-(encrypted/unencrypted), key mode (auto/passphrase), lock state, DuckDB version,
+(encrypted/unencrypted), whether the key is available, DuckDB version,
 MoneyBin version.
 
 ```
@@ -468,12 +444,14 @@ pending WAL, and existing destinations cause refusal. Default path:
 moneybin db restore [--from PATH]
 ```
 Lists available backups. User selects one or provides `--from <path>`. Auto-backs-up
-current database first. Swaps files. Tries current key; if it fails (post-rotation
-backup), prompts for original key and re-encrypts with current key on success.
+current database first. Swaps files. Tries the current key; if the backup was made with
+another one (before a rotation, or on another machine), prompts for that key and
+re-encrypts the restored data with the current key. Without a terminal it exits 1: there
+is no flag for the other key. A wrong key exits 1 and changes nothing.
 
 ## MCP Interface
 
-`db info` data (encryption status, key mode, database size) could be exposed as an MCP
+`db info` data (encryption status, database size) could be exposed as an MCP
 resource in the future for AI clients to report on database health. Not in scope for
 this spec — the CLI is the primary interface for infrastructure concerns.
 
@@ -499,13 +477,8 @@ this spec — the CLI is the primary interface for infrastructure concerns.
 - **Per-call connections:** `get_database()` returns a fresh `Database` each call
   (per ADR-010); profile changes take effect on the next call without explicit
   cache invalidation.
-- **Auto-key mode:** `db init` generates 256-bit key, stores via
+- **Key creation:** `db init` generates 256-bit key, stores via
   `SecretStore.set_key()`, creates encrypted database.
-- **Passphrase mode:** `db init` derives key via Argon2id, stores derived key via
-  `SecretStore.set_key()`.
-- **Lock/unlock:** `lock` calls `SecretStore.delete_key()`. Subsequent
-  `get_database()` fails. `unlock` derives and stores via `SecretStore.set_key()`,
-  `get_database()` succeeds.
 - **Close:** connection is closed, resources released, subsequent `conn` access raises.
 
 ### Unit: Service layer contract
@@ -524,13 +497,11 @@ this spec — the CLI is the primary interface for infrastructure concerns.
 
 ### CLI: `db` commands
 - `db init`: creates encrypted database, schema initialized, migrations applied.
-- `db init --passphrase`: prompts for passphrase, derives key, encrypted database
-  created.
-- `db lock` / `db unlock`: keychain entry cleared / restored.
 - `db key`: prints key (mock keychain in tests).
 - `db info`: displays database metadata.
 - `db backup`: creates timestamped copy in backup directory.
-- `db restore`: restores from backup, auto-backs-up current first.
+- `db restore`: restores from backup, auto-backs-up current first; a backup under
+  another key restores with that key and keeps the current one.
 - `db shell` / `db ui` / `db query`: temp init script created with correct `ATTACH`,
   subprocess launched with `-init` flag.
 
@@ -546,7 +517,6 @@ this spec — the CLI is the primary interface for infrastructure concerns.
 - `keyring` — OS keychain abstraction (macOS Keychain, Linux Secret Service, Windows
   Credential Manager)
 - `duckdb` — encryption extension (built-in since v1.4)
-- `argon2-cffi` — Argon2id passphrase key derivation (ADR-009)
 - `secrets` (stdlib) — random key generation
 - `re` (stdlib) — PII pattern matching in log formatter
 
@@ -559,7 +529,7 @@ this spec — the CLI is the primary interface for infrastructure concerns.
 - **Automatic backup scheduling.** Users run `db backup` explicitly. Scheduled backups
   are a future enhancement.
 - **Backup rotation / retention policies.** Users manage old backups manually in v1.
-- **Key escrow or recovery.** A forgotten passphrase means lost data. This is the
+- **Key escrow or recovery.** A lost key means lost data. This is the
   tradeoff, communicated clearly at setup.
 - **Windows file permission enforcement.** Deferred to distribution phase. The `keyring`
   library and env var paths work on Windows; ACL-based permission checks require
@@ -569,8 +539,7 @@ this spec — the CLI is the primary interface for infrastructure concerns.
 
 ## Windows Support
 
-The `keyring` library supports Windows Credential Manager out of the box. Auto-key and
-passphrase modes work identically. The env var fallback works on all platforms. The
+The `keyring` library supports Windows Credential Manager out of the box. The env var fallback works on all platforms. The
 DuckDB CLI/UI `-cmd` approach is platform-independent.
 
 File permission enforcement (`chmod 0600`, permission validation on open) is
@@ -595,4 +564,4 @@ common interface.
 - `db backup` / `db restore` round-trips successfully, including cross-key-rotation
   restore with original key provided.
 - `db key rotate` re-encrypts the database and updates the keychain.
-- `db info` reports encryption status, key mode, and database health.
+- `db info` reports encryption status, key availability, and database health.

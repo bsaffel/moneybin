@@ -100,7 +100,7 @@ To confirm the connection, ask Claude to run `system_status` (a low-sensitivity 
 If tools never appear, check the two most common causes:
 
 - **The app was not restarted.** Repeat [step 2](#step-2--restart-claude-desktop).
-- **The database is locked.** Its key is not in your keychain. Run `moneybin db unlock`, enter the passphrase, then restart Claude Desktop. This works on a passphrase-mode database only; [Lifecycle commands](database-security.md#lifecycle-commands) covers the default mode.
+- **MoneyBin cannot read the encryption key.** Unlock your OS keychain, then restart Claude Desktop. If the keychain entry is gone, [supply your saved key](database-security.md#keychain-wiped-os-reinstall-profile-reset-new-machine).
 
 The [MCP clients guide](mcp-clients.md#verifying-the-connection) has the full smoke test and troubleshooting table. Its [Claude Desktop section](mcp-clients.md#claude-desktop) covers the Cowork caveat and the managed-device admin flags that can disable local MCP.
 

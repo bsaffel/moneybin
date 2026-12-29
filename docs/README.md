@@ -53,7 +53,7 @@ Working with data that is already loaded — categorizing it, understanding the 
 
 Running MoneyBin unattended — cron, containers, more than one machine.
 
-- **[Database and security](guides/database-security.md)** — AES-256-GCM encryption, Argon2id key derivation, key lifecycle, backup automation and restore verification, schema migrations, and env-var key injection for headless and cron runs.
+- **[Database and security](guides/database-security.md)** — AES-256-GCM encryption, key lifecycle, backup automation and restore verification, schema migrations, and env-var key injection for headless and cron runs.
 - **[Headless and cron](guides/database-security.md#headless-and-cron-deployments)** — Env-var key injection and unattended unlock.
 - **[Install with Homebrew](guides/installing-with-homebrew.md)** — Install, upgrade, and remove; available with the first release.
 - **[Containers](guides/observability.md#headless-and-container-deployment)** — Logs, metrics, and health checks for a containerized MoneyBin.

@@ -18,7 +18,7 @@ import pytest_asyncio
 
 from tests.e2e.conftest import (
     _MONEYBIN_BIN,  # pyright: ignore[reportPrivateUsage]  # resolved E2E entrypoint
-    FAST_ARGON2_ENV,
+    SUBPROCESS_ENV,
     base_env,
     make_workflow_env,
     run_cli,
@@ -37,7 +37,7 @@ def mcp_env(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
 
 def _server_env(mcp_env: dict[str, str]) -> dict[str, str]:
     """Build the full environment for the MCP server subprocess."""
-    return {**os.environ, **FAST_ARGON2_ENV, **mcp_env}
+    return {**os.environ, **SUBPROCESS_ENV, **mcp_env}
 
 
 def _server_params(env: dict[str, str]) -> Any:
@@ -544,7 +544,7 @@ class TestMCPServeTransportGate:
             "serve",
             "--transport",
             "streamable-http",
-            env={**os.environ, **FAST_ARGON2_ENV},
+            env={**os.environ, **SUBPROCESS_ENV},
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -574,7 +574,7 @@ class TestMCPFirstRunSetup:
     ) -> dict[str, str]:
         """Server env pointing at an empty MONEYBIN_HOME, no profile set."""
         home = tmp_path_factory.mktemp("e2e_first_run")
-        env = {**os.environ, **FAST_ARGON2_ENV, "MONEYBIN_HOME": str(home)}
+        env = {**os.environ, **SUBPROCESS_ENV, "MONEYBIN_HOME": str(home)}
         env.pop("MONEYBIN_PROFILE", None)
         # Remove any inherited encryption key — ProfileService generates one
         # in-process and stores it in the MemoryKeyring. A conflicting env-var

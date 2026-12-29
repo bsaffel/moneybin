@@ -16,9 +16,9 @@ Five contracts hold across every surface, every release.
 
 ### Encrypted at rest by default
 
-The DuckDB file is encrypted with AES-256-GCM. Passphrase mode derives the key with the Argon2id KDF; auto-key mode uses the OS keychain. There is no "demo mode" plaintext path. See [`docs/guides/database-security.md`](guides/database-security.md).
+The DuckDB file is encrypted with AES-256-GCM. The key is random and held in the OS keychain. There is no "demo mode" plaintext path. See [`docs/guides/database-security.md`](guides/database-security.md).
 
-**Threat model:** a stolen laptop or compromised synced folder must not expose financial data. An attacker with file access still faces AES-256-GCM with an Argon2id-derived or keychain-held key. See [`docs/guides/threat-model.md`](guides/threat-model.md).
+**Threat model:** a stolen laptop or compromised synced folder must not expose financial data. An attacker with file access still faces AES-256-GCM with a random, keychain-held key. See [`docs/guides/threat-model.md`](guides/threat-model.md).
 
 ### Every number is traceable
 
@@ -179,11 +179,9 @@ MCP runs over **stdio today**. These clients attach that way:
 
 **ChatGPT on the web and mobile do not.** They reach MCP only through remote connectors over HTTPS, so they cannot see a local MoneyBin. A Streamable HTTP transport with authentication, tracked on the [roadmap](roadmap.md), is what unlocks those.
 
-### Encryption keys and unlocking
+### Encryption keys
 
-Each profile is encrypted with a key held in the OS keychain (auto-key mode) or derived from a passphrase you supply (passphrase mode). `moneybin db unlock` opens the database once per session. Subsequent CLI commands and MCP sessions share that unlocked state via short-lived in-process connections.
-
-Auto-key profiles unlock automatically on first use, so `moneybin db unlock` is for passphrase mode only. See [Key storage and lifecycle](guides/database-security.md#key-storage-and-lifecycle).
+Each profile is encrypted with a key held in the OS keychain. Each CLI command and MCP session reads it there, or from an environment variable on a machine with no keychain. See [Key storage and lifecycle](guides/database-security.md#key-storage-and-lifecycle).
 
 ### External SQL clients
 

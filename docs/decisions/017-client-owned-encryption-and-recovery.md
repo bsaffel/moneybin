@@ -12,7 +12,7 @@ does not replace every encryption contract.
 |---|---|---|
 | [ADR-004](004-e2e-encryption.md) | Supersede its master-password-derived session-key scheme, password-coupled whole-data rotation, and no-recovery policy. | Client custody and encryption before durable broker storage remain principles; a library's appearance in the old proposal does not disqualify its selection by a later contract. |
 | [ADR-005](005-security-tradeoffs.md) | Correct end-to-end wording and blanket protection or deployment-verification claims. | Retain its broker-processing trust boundary: transient provider plaintext followed by encryption for the client. |
-| [ADR-009](009-encryption-key-management.md) | Clarify scope and the limits of a persisted derived key. | Local database key management; its passphrase persistence policy remains an unresolved decision. |
+| [ADR-009](009-encryption-key-management.md) | Clarify scope and the limits of a persisted derived key. | Local database key management, as amended by [ADR-018](018-one-database-key-mode.md), which removed its passphrase mode. |
 | [Client-owned sync encryption](../specs/sync-client-encryption.md) (in progress) | Do not reopen its selected cryptography or delivery lifecycle. | Its age/X25519 delivery format, encrypted recovery wrapper, and rotation/recovery rules govern bank delivery within that design's scope. |
 | Historical sync-overview device enrollment | Replace login-only enrollment as authority to decrypt existing financial history. | The opaque broker API boundary remains; authenticated login is still required but is insufficient to recover decryption authority. |
 
@@ -118,7 +118,6 @@ design. Independent security review and operational evidence are release
 gates. This ADR selects no new algorithms, parameters, wire format, or database
 schema, and makes no claim that these protections have shipped.
 
-The local passphrase question remains separate: persisting a derived database
-key can permit decryption through keychain access without entering the
-passphrase. Recovery and scheduling must not assume that policy has been
-resolved or silently weaken it.
+The local passphrase question is settled separately by
+[ADR-018](018-one-database-key-mode.md): local databases have one keychain-held
+random key and no passphrase.
