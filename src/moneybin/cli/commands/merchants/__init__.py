@@ -1,6 +1,6 @@
 """Merchant mapping management (list, create, set, delete) and link-review subgroup."""
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import typer
 
@@ -22,7 +22,7 @@ from moneybin.cli.utils import (
 from moneybin.database import get_database
 from moneybin.errors import UserError
 from moneybin.privacy.payloads.categories import MerchantWritePayload
-from moneybin.protocol.envelope import build_envelope
+from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
 from moneybin.vocabulary import CategorizationMatchType
 
 from . import links
@@ -173,29 +173,31 @@ def _emit_write(
         if action == "unchanged"
         else [f"Undo with: moneybin system audit undo {current_operation_id()}"]
     )
-    if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(
-                data=MerchantWritePayload(merchant_id=merchant_id, action=action),
-                actions=hints,
+
+    def _text(_: ResponseEnvelope[Any]) -> None:
+        emit_human_result(
+            compose_human_result(
+                [
+                    build_summary(
+                        [("Merchant ID", merchant_id), *rows],
+                        title=f"Merchant mapping {action}",
+                    )
+                ],
+                disclosures=hints,
             ),
-            output,
-            cli_actor=cli_actor,
+            policy=get_terminal_policy(),
+            finite_read=False,
+            receipt=True,
         )
-        return
-    emit_human_result(
-        compose_human_result(
-            [
-                build_summary(
-                    [("Merchant ID", merchant_id), *rows],
-                    title=f"Merchant mapping {action}",
-                )
-            ],
-            disclosures=hints,
+
+    render_or_json(
+        build_envelope(
+            data=MerchantWritePayload(merchant_id=merchant_id, action=action),
+            actions=hints,
         ),
-        policy=get_terminal_policy(),
-        finite_read=False,
-        receipt=True,
+        output,
+        render_fn=_text,
+        cli_actor=cli_actor,
     )
 
 

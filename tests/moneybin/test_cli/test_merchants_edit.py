@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Generator
 from contextlib import nullcontext
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -104,7 +105,12 @@ def test_set_changes_only_the_given_fields_and_can_be_undone(
     assert _stored(merchants_db, merchant_id) == before
 
 
-def test_set_receipt_shows_the_stored_mapping(merchants_db: Database) -> None:
+def test_set_receipt_shows_the_stored_mapping(
+    merchants_db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "moneybin.privacy.log._resolve_privacy_log_dir", lambda: tmp_path
+    )
     merchant_id = _merchant(merchants_db)
 
     result = _run("set", merchant_id, "--pattern", "COFFEE")
@@ -115,6 +121,8 @@ def test_set_receipt_shows_the_stored_mapping(merchants_db: Database) -> None:
     assert "Pattern: COFFEE" in text
     assert "Default category: Food / Coffee" in text
     assert "moneybin system audit undo" in text
+    (event,) = (tmp_path / "privacy.log.jsonl").read_text().splitlines()
+    assert json.loads(event)["actor"] == "cli.merchants_set"
 
 
 def test_set_to_the_stored_value_writes_nothing(merchants_db: Database) -> None:
