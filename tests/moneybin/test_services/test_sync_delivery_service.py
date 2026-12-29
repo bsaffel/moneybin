@@ -701,3 +701,62 @@ def test_no_ack_when_raw_would_discard_populated_broker_fields(
     load.assert_not_called()
     assert not broker.acks
     assert SyncJobStateRepo(service.db).get(JOB, PROFILE) is None
+
+
+@pytest.mark.parametrize(
+    ("kind", "row"),
+    [
+        (
+            "securities",
+            {
+                "security_id": "s",
+                "close_price": "0.00000000001",
+                "close_price_as_of": "2026-01-01",
+                "iso_currency_code": "USD",
+            },
+        ),
+        ("balances", {"account_id": "native", "current_balance": "12.341"}),
+        (
+            "transactions",
+            dict(TRANSACTION, transaction_id="overflow", amount="10000000000000000.00"),
+        ),
+        (
+            "investment_holdings",
+            {
+                "account_id": "native",
+                "security_id": "s",
+                "tax_lots": [{"quantity": "0.00000000001"}],
+            },
+        ),
+    ],
+)
+def test_unrepresentable_decimal_refuses_entire_delivery(
+    delivery: tuple[SyncService, MemoryStore, DeliveryBroker],
+    kind: str,
+    row: dict[str, Any],
+) -> None:
+    service, store, broker = delivery
+    broker.investments.update(
+        state="complete",
+        holdings_fetched=True,
+        error=None,
+        transactions_window_start="2025-01-01",
+    )
+    broker.add(
+        kind, row, "cash" if kind in {"balances", "transactions"} else "investments"
+    )
+    broker.seal()
+    with (
+        patch.object(
+            service.loader,
+            "handle_removed_transactions",
+            wraps=service.loader.handle_removed_transactions,
+        ) as remove,
+        patch.object(service.loader, "load", wraps=service.loader.load) as load,
+        pytest.raises(SyncAPIError),
+    ):
+        service.import_delivery(JOB, secrets=store, refresh=False)
+    remove.assert_not_called()
+    load.assert_not_called()
+    assert not broker.acks
+    assert SyncJobStateRepo(service.db).get(JOB, PROFILE) is None

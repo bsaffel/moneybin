@@ -14,7 +14,7 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from decimal import Decimal
+from decimal import Context, Decimal, Inexact, InvalidOperation
 from itertools import chain
 from pathlib import Path
 from uuid import UUID
@@ -352,6 +352,34 @@ class PlaidExtractor:
         """Return paths to raw.plaid_* DDL files bundled with this package."""
         schema_dir = Path(__file__).parent / "schema"
         return sorted(schema_dir.glob("raw_plaid_*.sql"))
+
+    @staticmethod
+    def validate_delivery_precision(data: PlaidSyncDataResponse) -> None:
+        """Refuse an encrypted ACK if conversion to Raw would round or overflow."""
+
+        def check(rows: Sequence[BaseModel], schema: pl.Schema) -> None:
+            for name, dtype in schema.items():
+                if not isinstance(dtype, pl.Decimal):
+                    continue
+                quantum = Decimal(1).scaleb(-dtype.scale)
+                context = Context(
+                    prec=dtype.precision, traps=[Inexact, InvalidOperation]
+                )
+                for row in rows:
+                    value = getattr(row, name)
+                    if value is not None:
+                        value.quantize(quantum, context=context)
+
+        try:
+            check(data.transactions, _TRANSACTIONS_SCHEMA)
+            check(data.balances, _BALANCES_SCHEMA)
+            check(data.securities, _SECURITIES_SCHEMA)
+            check(data.investment_transactions, _INVESTMENT_TRANSACTIONS_SCHEMA)
+            check(data.investment_holdings, _INVESTMENT_HOLDINGS_SCHEMA)
+            for holding in data.investment_holdings:
+                check(holding.tax_lots, _INVESTMENT_HOLDING_LOTS_SCHEMA)
+        except (Inexact, InvalidOperation):
+            raise ValueError("Delivery exceeds Raw decimal precision.") from None
 
     def load(
         self,

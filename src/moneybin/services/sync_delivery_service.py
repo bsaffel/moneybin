@@ -141,6 +141,7 @@ class _Item:
         self.data.accounts = list(self.accounts.values())
         self.data.balances = list(self.balances.values())
         self.data.securities = list(self.securities.values())
+        loader.validate_delivery_precision(self.data)
         loader.build_account_to_item_map(self.data)
         return self.data
 
