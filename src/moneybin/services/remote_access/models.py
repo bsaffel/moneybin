@@ -130,7 +130,7 @@ class ConnectionSummary(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 
     connection: VerifiedConnection
-    verified_host: Literal["claude-ai"] | None = None
+    verified_host: Literal["claude-ai", "chatgpt"] | None = None
     approval: GrantApproval | None = None
     grant_id: str | None = Field(default=None, min_length=1, max_length=256)
     revoked: bool = False

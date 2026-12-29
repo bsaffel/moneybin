@@ -139,7 +139,8 @@ async def test_control_server_closes_when_socket_registration_fails(
     )
     monkeypatch.setattr(worker, "PrivateIdentityTransport", Mock())
     monkeypatch.setattr(worker, "BoundedMetadataClient", Mock(return_value=AsyncMock()))
-    monkeypatch.setattr(worker, "create_remote_auth", AsyncMock())
+    create_auth = AsyncMock()
+    monkeypatch.setattr(worker, "create_remote_auth", create_auth)
     monkeypatch.setattr(worker, "LocalOperator", Mock())
     monkeypatch.setattr(worker, "create_remote_app", Mock())
     http = Mock()
@@ -157,6 +158,8 @@ async def test_control_server_closes_when_socket_registration_fails(
             secret_store=MemorySecrets(spec.deployment.profile_id),
         )
     control.start.assert_awaited_once()
+    assert create_auth.await_args is not None
+    assert create_auth.await_args.kwargs["signed_chatgpt"] is True
     ownership.record_socket.assert_called_once_with(
         spec.deployment.state_dir / "control.sock"
     )

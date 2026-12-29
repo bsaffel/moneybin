@@ -88,7 +88,7 @@ class ConnectionReview:
         """Consume the launcher's one-use receipt. Only a pending login returns None."""
         if (
             not valid_pairing_value(attempt)
-            or expected_host != "claude-ai"
+            or expected_host not in ("claude-ai", "chatgpt")
             or expires_at.tzinfo is None
             or expires_at <= _now()
         ):
@@ -126,7 +126,7 @@ class ConnectionReview:
         if (
             not attempt.strip()
             or not generation
-            or expected_host != "claude-ai"
+            or expected_host not in ("claude-ai", "chatgpt")
             or connection.issuer != deployment.identity_issuer
             or connection.subject != deployment.owner_subject
             or connection.resource != deployment.resource_url

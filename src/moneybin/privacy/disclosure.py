@@ -180,6 +180,23 @@ def host_for_recipient_name(name: str) -> AIHost | None:
 
 def remote_host_for_recipient_name(name: str) -> AIHost | None:
     """The same known host reached over a network, whose consent is separate."""
+    if _normalize(name) == "chatgpt":
+        return AIHost(
+            "chatgpt",
+            None,
+            True,
+            "cli_environment",
+            "http",
+            "ChatGPT",
+            VendorTerms(
+                vendor="OpenAI",
+                retention="ChatGPT may keep chats until you delete them, subject to your workspace policy",
+                training_use="OpenAI may use consumer chats for training depending on your settings",
+                policy_url="https://openai.com/policies/privacy-policy/",
+                plan_caveat=_PLAN_CAVEAT,
+                terms_version="openai-chatgpt-1",
+            ),
+        )
     host = host_for_recipient_name(name)
     return replace(host, transport="http") if host is not None else None
 

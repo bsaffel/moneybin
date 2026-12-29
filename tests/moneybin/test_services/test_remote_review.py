@@ -29,6 +29,7 @@ def wizard(
     monkeypatch.setattr(review, "get_current_profile", Mock(return_value=profile))
     connection = make_connection(deployment)
     operator = AsyncMock()
+    operator.deployment = deployment
     operator.status.return_value = {
         "ready": True,
         "available": True,
@@ -100,6 +101,35 @@ async def test_invalid_handoff_cannot_create_a_review(
     assert operator.take_review_connection.await_count == int(invalid == "failed")
     operator.approve.assert_not_awaited()
     ledger.grant_host_consent.assert_not_called()
+
+
+async def test_chatgpt_review_uses_verified_remote_recipient(
+    wizard: tuple[review.ConnectionReview, AsyncMock, Mock],
+) -> None:
+    from moneybin.privacy.disclosure import host_for_recipient_name
+
+    _, operator, ledger = wizard
+    connection = operator.connections.return_value.items[0].connection
+    operator.take_review_connection.return_value = connection
+    operator.connections.return_value = ConnectionPage(
+        items=(ConnectionSummary(connection=connection, verified_host="chatgpt"),)
+    )
+    session = await review.ConnectionReview.from_pairing(
+        deployment=operator.deployment,
+        attempt="a" * 43,
+        generation="a" * 32,
+        expected_host="chatgpt",
+        expires_at=datetime.now(UTC) + timedelta(minutes=1),
+    )
+    assert session
+    terms = await session.review()
+    assert terms.recipient == "ChatGPT"
+    assert host_for_recipient_name("chatgpt") is None
+    await session.decide(attempt="a" * 43, revision=terms.revision, choice="allow")
+    host = ledger.grant_host_consent.call_args.kwargs["host"]
+    assert host.recipient_key == "remote:chatgpt" and host.terms.vendor == "OpenAI"
+    operator.approve.assert_awaited_once()
+    operator.unlock.assert_not_awaited()
 
 
 async def test_one_browser_decision_no_automatic_unlock(
