@@ -182,7 +182,7 @@ Usage: `moneybin reports spending-trend [OPTIONS]`
 |---|---|---|---|
 | `--from-month` | text |  | Lower bound (inclusive) as 'YYYY-MM'. |
 | `--to-month` | text |  | Upper bound (inclusive) as 'YYYY-MM'. |
-| `--category` | text |  | Filter to a specific category text. None returns all. |
+| `--category` | text |  | Exact top-level category name. An unknown name is refused with close matches. None returns all. |
 | `--compare` | text | `yoy` | yoy \| mom \| trailing — selects which comparison the text table shows by default. The view returns all three columns regardless, so JSON, MCP, and --wide are unaffected. |
 | `--display-currency` | text |  | ISO-4217 display currency to request (e.g. EUR). Reports convert only when each row declares one amount currency and one exact date; otherwise amounts retain their declared currencies and the result says why. 'moneybin refresh' stores rates for your home currency and profile display targets; set targets with 'moneybin profile set display_currency_targets EUR,GBP'. |
 | `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
