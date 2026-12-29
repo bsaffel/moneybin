@@ -17,6 +17,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, NamedTuple
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
@@ -26,6 +27,7 @@ from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.repositories.account_settings_repo import AccountSettingsRepo
+from moneybin.repositories.import_log_repo import ImportLogRepo
 from moneybin.repositories.profile_settings_repo import ProfileSettingsRepo
 from moneybin.repositories.securities_repo import SecuritiesRepo
 from moneybin.services.investment_service import (
@@ -916,6 +918,31 @@ class TestManualInvestmentImportFinalization:
         assert rows_total == 2
         assert rows_imported == 2
         assert completed_at is not None
+
+    @pytest.mark.parametrize("batch", [False, True], ids=["one-event", "batch"])
+    def test_a_failed_record_keeps_its_error_when_marking_it_failed_breaks(
+        self,
+        db: Database,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        batch: bool,
+    ) -> None:
+        svc = self._svc(db)
+        mark_failed = MagicMock(side_effect=RuntimeError("log write broke on -1357.90"))
+        monkeypatch.setattr(ImportLogRepo, "finalize_import", mark_failed)
+        monkeypatch.setattr(
+            svc, "_insert_event_row", MagicMock(side_effect=ValueError("entry broke"))
+        )
+
+        with pytest.raises(ValueError, match="^entry broke$"):
+            if batch:
+                svc.record_events([self._buy()], actor="cli", created_by="cli")
+            else:
+                svc.record_event(**self._buy(), actor="cli", created_by="cli")
+
+        mark_failed.assert_called_once()
+        assert "finalize_import(failed) raised for import_id=" in caplog.text
+        assert "-1357.90" not in caplog.text
 
 
 class TestRecordRefusesAnExcludedSource:

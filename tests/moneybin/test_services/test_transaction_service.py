@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -22,6 +23,7 @@ from moneybin.protocol.write_contracts import (
     TagRename,
     TagsSet,
 )
+from moneybin.repositories.import_log_repo import ImportLogRepo
 from moneybin.services._validators import CATEGORY_NAME_MAX_LEN, InvalidSlugError
 from moneybin.services.audit_service import AuditService
 from moneybin.services.categorization import CategorizationService
@@ -2197,6 +2199,33 @@ class TestInterruptedWrites:
         assert transaction_db.conn.execute(
             "SELECT status FROM app.import_log"
         ).fetchall() == [("failed",)]
+
+    @pytest.mark.unit
+    def test_manual_batch_keeps_the_original_error_when_marking_it_failed_breaks(
+        self,
+        service: TransactionService,
+        transaction_db: Database,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        TestManualEntry._seed_account(transaction_db)  # pyright: ignore[reportPrivateUsage]
+        mark_failed = MagicMock(side_effect=RuntimeError("log write broke on -1357.90"))
+        monkeypatch.setattr(ImportLogRepo, "finalize_import", mark_failed)
+        monkeypatch.setattr(
+            service._audit,  # pyright: ignore[reportPrivateUsage]
+            "record_audit_event",
+            MagicMock(side_effect=ValueError("entry broke")),
+        )
+
+        with pytest.raises(ValueError, match="^entry broke$"):
+            service.create_manual_batch(
+                [TestManualEntry._entry()],  # pyright: ignore[reportPrivateUsage]
+                actor="cli",
+            )
+
+        mark_failed.assert_called_once()
+        assert "finalize_import(failed) raised for import_id=" in caplog.text
+        assert "-1357.90" not in caplog.text
 
     @pytest.mark.unit
     def test_manual_batch_categories_are_all_or_nothing(

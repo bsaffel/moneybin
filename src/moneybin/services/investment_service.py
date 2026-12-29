@@ -1291,13 +1291,7 @@ class InvestmentService:
                     actor=actor,
                 )
         except BaseException:
-            self._import_log.finalize_import(
-                import_id,
-                status="failed",
-                rows_total=0,
-                rows_imported=0,
-                outcome="needs_help",
-            )
+            self._import_log.mark_failed(import_id)
             raise
 
         # Close the batch this path opened. Without it the row stays 'importing'
@@ -1361,13 +1355,7 @@ class InvestmentService:
                     actor=actor,
                 )
         except BaseException:
-            self._import_log.finalize_import(
-                import_id,
-                status="failed",
-                rows_total=0,
-                rows_imported=0,
-                outcome="needs_help",
-            )
+            self._import_log.mark_failed(import_id)
             raise
 
         # Close the batch this path opened — see :meth:`_write_rows`.
