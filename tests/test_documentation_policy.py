@@ -1070,7 +1070,7 @@ def test_public_docs_refresh_cascades_match_runtime() -> None:
     A chain must list steps in the runtime's order; one that starts at the
     first step, or spans four or more, must run to the last step. A chain of a
     few middle steps stays free to describe a partial run. The derived literals
-    in test_mcp_surface_docs.py pin the pipeline guide's own summary; this scans
+    in test_mcp_surface_docs.py check the pipeline guide's own summary; this scans
     every other spelling, so a step appended to the cascade cannot leave a guide
     stale and green.
     """
@@ -1435,8 +1435,8 @@ def test_public_docs_stated_figures_match_code() -> None:
     number in the docs: the `raw`/`prep` CRITICAL declaration counts and the
     registry's tool count are pinned the same way by
     tests/moneybin/test_docs/test_internal_critical_docs.py and
-    test_mcp_surface_docs.py, which also cover the CHANGELOG and shipped
-    source strings; a count absent from all three is unguarded until someone
+    test_mcp_surface_docs.py, which also covers the shipped MCP prompts and
+    resources; a count absent from all three is unguarded until someone
     adds it.
     """
     documents = [
