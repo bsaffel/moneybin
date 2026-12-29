@@ -1,0 +1,1 @@
+`system_status` and `moneybin system status` now name the profile they are reading and say whether it holds sample data, personal data, or both. An AI client keeps the profile it started with after `moneybin profile switch`, so this shows when the client and the CLI are on different data.

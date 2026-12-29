@@ -4,6 +4,7 @@ import asyncio
 import secrets
 import time
 from collections.abc import Callable, Sequence
+from datetime import UTC, datetime, timedelta
 from importlib.resources import files
 from typing import Literal
 
@@ -65,12 +66,24 @@ class SetupLaunch:
         self._proof: str | None = None
         self._outcome: LaunchOutcome | None = None
         self.on_close: Callable[[LaunchOutcome], None] | None = None
+        self.cleanup: asyncio.Task[None] | None = None
+        self.handoff_target: str | None = None
         self._workflows: set[asyncio.Task[None]] = set()
+
+    @property
+    def origin(self) -> str:
+        """The exact bound origin, independent of request headers."""
+        return self._origin
 
     @property
     def url(self) -> str:
         """Pass only to the local browser opener."""
         return f"{self._origin}/#{self._fragment or ''}"
+
+    @property
+    def review_deadline(self) -> datetime:
+        """Freeze the current deadline before later activity extends idle time."""
+        return datetime.now(UTC) + timedelta(seconds=self._deadline - self._clock())
 
     @property
     def outcome(self) -> LaunchOutcome | None:
@@ -85,6 +98,7 @@ class SetupLaunch:
             return
         self._outcome = outcome
         self._fragment = self._cookie = self._proof = None
+        self.handoff_target = None
         for task in self._workflows:
             if task is not asyncio.current_task():
                 task.cancel()
@@ -108,6 +122,17 @@ class SetupLaunch:
                             del headers[name]
                     headers.update(_HEADERS)
                     status = message["status"]
+                    if (
+                        status == 200
+                        and scope["path"] == "/handoff"
+                        and self.handoff_target
+                    ):
+                        headers["Referrer-Policy"] = "strict-origin"
+                        headers["Content-Security-Policy"] = (
+                            "default-src 'none'; script-src 'self'; style-src 'self'; "
+                            "frame-ancestors 'none'; base-uri 'none'; "
+                            f"form-action {self.handoff_target};"
+                        )
                 await send(message)
 
             try:
@@ -188,6 +213,25 @@ class SetupLaunch:
             for part in value.split(";")
             if part.strip().partition("=")[0] == self._name
         ]
+        # Top-level navigation cannot attach a tab proof. Serve only a static,
+        # empty form. Minting a proof still requires the authenticated POST.
+        if (
+            self.handoff_target
+            and request.method == "GET"
+            and path in ("/handoff", "/handoff.js")
+            and not request.scope["query_string"]
+            and _matches(cookies, self._cookie)
+            and headers.getlist("sec-fetch-site") == ["same-origin"]
+        ):
+            name, media_type = (
+                ("handoff.html", "text/html")
+                if path == "/handoff"
+                else ("handoff.js", "text/javascript")
+            )
+            return Response(
+                files(__package__).joinpath("static", name).read_bytes(),
+                media_type=media_type,
+            )
         if not _matches(cookies, self._cookie) or not _matches(
             headers.getlist("x-moneybin-proof"), self._proof
         ):

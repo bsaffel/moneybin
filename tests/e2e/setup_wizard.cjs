@@ -4,6 +4,8 @@ const { chromium } = require("playwright");
 const [assistant, mode] = process.argv.slice(2);
 const url = require("node:fs").readFileSync(0, "utf8");
 const { origin } = new URL(url);
+const pairURL = "https://moneybin.example.invalid/setup/pair";
+const proof = "p".repeat(43);
 let stage = "opening Chromium";
 
 async function exercise(browser) {
@@ -12,22 +14,39 @@ async function exercise(browser) {
     colorScheme: light ? "light" : "dark", reducedMotion: "reduce",
     viewport: {width: light ? 375 : 1024, height: 750},
   });
-  page.setDefaultTimeout(4000);
+  const context = page.context();
+  context.setDefaultTimeout(4000);
   const requests = [];
+  let pairCount = 0;
+  const redirect = mode === "guided" && assistant === "chatgpt";
+  const redirectURL = origin + "/unexpected-redirect";
+  let blockedRedirects = 0;
   let releaseCheck;
   const pendingCheck = new Promise(resolve => { releaseCheck = resolve; });
   let violations = 0;
-  page.on("pageerror", () => violations++);
-  page.on("console", msg => { if (/Content Security Policy/i.test(msg.text())) violations++; });
-  await page.route("**/*", async route => {
+  context.on("weberror", () => violations++);
+  context.on("console", msg => {
+    if (msg.text().includes(proof)) violations++;
+    if (!/Content Security Policy/i.test(msg.text())) return;
+    if (redirect && pairCount === 1 && msg.text().includes("form-action " + pairURL)) {
+      blockedRedirects++;
+    } else violations++;
+  });
+  await context.route("**/*", async route => {
     const request = route.request();
     const target = new URL(request.url());
+    if (mode === "guided" && request.url() === pairURL) {
+      pairCount++;
+      if (redirect) return route.fulfill({status: 303, headers: {location: redirectURL}});
+      return route.fulfill({status: 204});
+    }
     if (target.origin !== origin) {
       violations++;
       return route.abort();
     }
     requests.push(request);
-    if (target.pathname.endsWith("/checks") && requests.filter(r => r.url().endsWith("/checks")).length === 1) {
+    if (mode !== "guided" && target.pathname.endsWith("/checks") &&
+        requests.filter(r => r.url().endsWith("/checks")).length === 1) {
       await pendingCheck;
       return route.fulfill({status: 503, json: {code: "unavailable", next_action: "retry"}});
     }
@@ -36,7 +55,9 @@ async function exercise(browser) {
   const button = name => page.getByRole("button", {name, exact: true});
   const key = value => page.keyboard.press(value);
   stage = "exchanging the launch fragment";
-  await page.goto(url);
+  const main = await page.goto(url);
+  assert.equal(main.headers()["referrer-policy"], "no-referrer");
+  assert(main.headers()["content-security-policy"].includes("form-action 'none'"));
   await page.getByText("example", {exact: true}).waitFor();
   assert(page.url() === origin + "/");
   assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor),
@@ -51,10 +72,118 @@ async function exercise(browser) {
   await key("Enter");
   await button("Back").press("Enter");
   await button("Continue").press("Enter");
-  stage = "checking live access is disabled";
-  assert(await page.getByRole("radio", {name: /Live access/}).isDisabled());
+  stage = "checking availability of live access";
+  const live = page.getByRole("radio", {name: /Live access/});
+  assert.equal(await live.isEnabled(), mode === "guided");
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  if (mode === "live") {
+  if (mode === "guided") {
+    await live.press("Space");
+    await button("Check profile").press("Enter");
+    stage = "holding Enter through identity preparation";
+    await button("Prepare identity").focus();
+    await page.keyboard.down("Enter");
+    const publish = button("Simulate publication");
+    await publish.waitFor();
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    stage = "checking that repeated Enter did not submit publication";
+    const publications = () => requests.filter(r => r.url().endsWith("/publication-requests"));
+    assert.equal(publications().length, 0);
+    stage = "checking that publication requires fresh focus";
+    assert(await publish.evaluate(node => document.activeElement !== node));
+    await page.getByText("https://moneybin.example.invalid/mcp", {exact: true}).waitFor();
+    assert.match(await page.getByRole("status").innerText(), /example/);
+    assert(await button("Copy MCP URL").isHidden());
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    stage = "confirming the reviewed publication by keyboard";
+    await key("Tab");
+    assert(await publish.evaluate(node => document.activeElement === node));
+    await key("Enter");
+    await button("Check runtime").press("Enter");
+    assert.equal(publications().length, 1);
+    stage = "submitting a one-use proof from the handoff window";
+    const [request] = await Promise.all([
+      context.waitForEvent("request", request => request.url() === pairURL),
+      button("Pair browser").press("Enter"),
+    ]);
+    stage = "checking the handoff window";
+    assert(request.isNavigationRequest() && request.resourceType() === "document");
+    assert(request.frame() !== page.mainFrame() && !request.frame().parentFrame());
+    assert.equal(request.frame().url(), origin + "/handoff");
+    stage = "checking the handoff form";
+    assert.equal(request.method(), "POST");
+    assert.equal(request.postData(), "proof=" + proof);
+    const headers = await request.allHeaders();
+    stage = "checking the handoff headers";
+    assert(!JSON.stringify(headers).includes(proof));
+    assert.equal(headers.origin, origin);
+    assert.equal(headers.referer, origin + "/");
+    assert.equal(headers["content-type"], "application/x-www-form-urlencoded");
+    if (!redirect) assert.equal((await request.response()).status(), 204);
+    stage = "checking that the browser response does not verify the exchange";
+    const unverified = page.getByRole("status").filter({hasText: /exchange unverified/i});
+    await unverified.waitFor();
+    const [progress] = await Promise.all([
+      page.waitForResponse("**/checks"),
+      button("Check progress").press("Enter"),
+    ]);
+    assert(progress.ok() && progress.request().method() === "POST");
+    assert.equal((await progress.json()).phase, "pairing_pending");
+    await unverified.waitFor();
+    for (const tab of context.pages()) {
+      assert(!tab.url().includes(proof) && !(await tab.content()).includes(proof));
+      assert(await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    }
+    stage = "requiring a fresh keystroke for the verified review";
+    await button("Check progress").focus();
+    await page.keyboard.down("Enter");
+    const dialog = page.getByRole("dialog");
+    await dialog.waitFor();
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    const posts = suffix => requests.filter(r => r.url().endsWith(suffix));
+    assert.equal(posts("/decisions").length, 0);
+    const terms = await dialog.innerText();
+    assert(terms.includes(light ? "ChatGPT" : "Claude") && terms.includes("example"));
+    assert.match(terms, /reports\.read/);
+    assert.match(terms, /transaction amounts/i);
+    assert.match(terms, /until revoked/i);
+    assert.match(terms, /Low aggregate reports/);
+    assert.match(terms, /connection expires/i);
+    assert.match(terms, /review expires/i);
+    if (light) assert.match(terms, /signed exchange/i);
+    assert(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth));
+    stage = "choosing once without unlocking";
+    const choice = light ? "Decline" : "Allow";
+    await button(choice).focus();
+    await page.keyboard.down("Enter");
+    const unlock = button("Unlock for this duration");
+    await unlock.waitFor();
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    assert.equal(posts("/decisions").length, 1);
+    assert.deepEqual(posts("/decisions")[0].postDataJSON(), {revision: "review-token", choice: choice.toLowerCase()});
+    assert.equal(posts("/unlocks").length, 0);
+    assert(await unlock.evaluate(node => document.activeElement !== node));
+    assert.match(await page.locator("main").innerText(), /other approved connections/i);
+    stage = "requesting a bounded unlock";
+    const duration = page.getByRole("spinbutton");
+    await duration.fill("60");
+    await key("Enter");
+    assert.equal(posts("/unlocks").length, 0);
+    await key("Tab");
+    assert(await unlock.evaluate(node => document.activeElement === node));
+    await key("Enter");
+    await page.getByRole("status").filter({hasText: /unlock confirmed/i}).waitFor();
+    assert.equal(posts("/unlocks").length, 1);
+    assert.deepEqual(posts("/unlocks")[0].postDataJSON(), {duration_seconds: 60});
+    assert(await unlock.isHidden() && await button("Finish").isHidden());
+    await button("Cancel setup").press("Enter");
+    await page.getByRole("status").filter({hasText: /cancelled/}).waitFor();
+    stage = "checking the handoff count and redirect policy";
+    assert.equal(pairCount, 1);
+    assert.equal(blockedRedirects, redirect ? 1 : 0);
+  } else if (mode === "live") {
     await button("Cancel setup").press("Enter");
     await page.getByRole("status").filter({hasText: /cancelled/}).waitFor();
     assert(!requests.some(r => r.url().includes("/api/")));
@@ -92,8 +221,11 @@ async function exercise(browser) {
   stage = "checking privacy and request headers";
   assert.equal(violations, 0);
   for (const request of requests) {
-    assert(!request.headers().referer);
-    if (request.method() !== "GET") assert(request.headers().origin === origin);
+    assert(!request.url().includes(proof) && !request.postData()?.includes(proof));
+    const headers = await request.allHeaders();
+    assert(!JSON.stringify(headers).includes(proof));
+    assert(!headers.referer);
+    if (request.method() !== "GET") assert(headers.origin === origin);
   }
 }
 

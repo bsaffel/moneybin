@@ -85,10 +85,11 @@ request with the same key only replays the 503.
 
 ### Offline connection checks
 
-Tests can pass an asynchronous `connection_check` to `setup_routes`.
-Only those routes accept `mode: live`. The installed launcher supplies no
-checker. Its [OpenAPI contract](../reference/localhost-setup.openapi.json)
-stays unchanged. `connection_openapi()` describes the injected routes.
+Tests can inject either an asynchronous `connection_check` or a
+`guided_setup` dependency into `setup_routes`. Only injected routes accept
+`mode: live`. The installed launcher supplies neither dependency. Its
+[OpenAPI contract](../reference/localhost-setup.openapi.json) stays unchanged.
+`connection_openapi()` describes the checker alone.
 
 Creation starts a pending session. Only a POST to `/checks` calls the
 checker. It receives the profile, assistant, launch context and a private
@@ -111,6 +112,73 @@ resets the idle deadline.
 - GET `/api/v1/connections` returns up to 5 matching summaries. Set `limit`
   from 1 to 5. Pass `next_cursor` as `after` for the next page. A null cursor
   ends the list. Browser IDs and cursors expire on the next successful check.
+
+### Offline guided setup
+
+`guided_openapi()` describes the simulated workflow. It starts with an
+explicit POST to `/checks`. The response identifies the environment and
+reports profile registration, helpers, private storage, the owner session
+and local communication. A blocked or unknown prerequisite stops preparation.
+Checking from the command line leaves the assistant environment unverified.
+
+POST to `/preparations` for private identity setup. Reuse verified settings.
+Pocket ID configuration and a registered passkey require separate evidence.
+POST to `/publication-requests` only after review, with the exact `profile`
+and `address` from the current revision. Both operations recheck configuration
+under ownership and return 202 with the session location. Ownership ends
+before waiting for the separate runtime. Only a new check can observe that
+runtime at the reviewed address.
+
+After readiness, the wizard opens an empty local form in a separate tab.
+POST to `/pairings` rechecks the runtime and returns a proof once. Replaying
+the key returns 409. The handoff document uses `strict-origin` and pins
+`form-action` to the reviewed origin's `/setup/pair`. The main page keeps
+`no-referrer` and disallows form submission. Browser tests intercept the
+[top-level form POST](authenticated-remote-mcp.md#automatic-browser-handoff-to-the-localhost-wizard)
+and block unexpected destinations.
+
+The wizard keeps the attempt and generation private. Cancellation, expiry
+and owner shutdown request cancellation of only that pairing. A 204,
+redirect or catalog match leaves the exchange unverified. Ambiguity requires
+a new launch.
+
+### Offline review and timed unlock
+
+After pairing, POST to `/checks` to ask the injected deployment for the exact
+exchange through the `ConnectionReview.from_pairing` contract. The server
+supplies the attempt, generation, expected assistant and current launch
+deadline. A pending exchange returns no review. The passkey identifies the
+owner. ChatGPT requires a signed exchange to verify the assistant.
+
+Only after `review()` verifies the recipient does the browser show the
+profile, purpose, report operation, data classes, disclosure, remembered
+permission and both expiry times. GET reads this revision without consuming
+another receipt. The local server keeps the review and connection private.
+
+POST the review `revision` and one `choice` to `/decisions`. The
+[remote consent gate](remote-consent-gate.md) defines both choices.
+
+- `allow` approves this expiring report connection and remembers sharing
+  permission for this assistant on this local profile until revoked.
+- `decline` limits this connection to Low aggregate reports if otherwise
+  permitted. It preserves any existing sharing permission.
+
+Neither choice enables SQL, writes or an unlock. Cancelling before submission
+closes the review without deciding. An unavailable review requires a fresh
+launch. After an unconfirmed decision, POST to `/checks` to inspect connection
+approval and remembered permission on that same review. Neither observation
+authorizes another decision or an unlock.
+
+Only a confirmed choice permits a separate POST to `/unlocks`. Send a positive
+integer `duration_seconds` within the effective profile limit. The unlock
+applies to the whole running service for that profile, including other
+approved connections. It replaces any existing lease and never renews
+automatically. Before unlocking, the server checks that the same connection
+is still the only active match for this attempt and generation and remains
+approved. The server requires an unlocked, available acknowledgement
+from the same generation with a bounded expiry. A lost reply proves nothing.
+Successful decision and unlock requests reject replay with 409.
+The simulation stops before client verification. Live access remains disabled.
 
 ## Proposed workflow
 
@@ -178,13 +246,10 @@ Use plain language first, with redacted technical details on demand.
    profile and expected client. If attribution is ambiguous, stop and explain.
 5. **Review access.** Show the actual recipient, purpose, read-only operations,
    data classes, exclusions and expiry. Start with summaries. Never promise
-   restrictions the backend cannot enforce. Show provider consent, AI-host
-   disclosure, connection approval and local unlock as distinct decisions.
-   Guide the owner through any missing standing AI-host consent at a trusted
-   local boundary. The wizard cannot grant consent on the owner's behalf.
-   Integrate review into the trusted local browser flow.
-   Have the local operator confirm the exact connection terms and separately
-   request a bounded unlock. Declining leaves access denied. Never auto-renew.
+   restrictions the backend cannot enforce. Keep provider sign-in separate.
+   Use one local Allow or Decline decision for the expiring connection and
+   remembered sharing permission. Explain the Low aggregate limit on decline.
+   Require a separate request for a bounded unlock. Never auto-renew.
 6. **Verify and finish.** Distinguish configured, reachable, signed in,
    approved, unlocked and verified. Confirm a harmless authenticated probe
    from the intended client and evaluate current permissions without fetching
@@ -210,7 +275,7 @@ in adapters. Services must not import MCP internals.
 | `setup.inspect` | Selected profile, host, goal and launch context → bounded checks with pass, blocked or unknown, evidence source and remedy code | Reuse ProfileService registration checks. Add a read-only capability evaluator and host support matrix. |
 | `setup.prepare` | Confirmed intent and expected configuration revision → current phase, pending owner action or verified receipt | Adapt remote work in progress through create_identity_setup, resume_identity_setup and provision_private_identity. Add orchestration for ingress, enrollment verification and configuration readback. |
 | `connections.status` | Bound profile and expected deployment → runtime generation, availability, lock state, expiry and sanitized connection summaries | Adapt StatusRequest and ConnectionsRequest. Add correlation between the expected client, observed connection and current attempt. |
-| `connections.review` | Verified connection and preset → exact allowed terms, missing gates and review revision | Reuse ConsentService.active_host_grant and remote policy. Map approved terms to GrantApproval only at the trusted operator boundary. |
+| `connections.review` | Paired exchange → verified recipient, terms and review revision | Retain the same ConnectionReview through the decision and any inspection of an unconfirmed write. |
 | `setup.verify` | Attempt, generation and expected connection → probe result, current gate decisions and timestamp | Add nonfinancial client evidence. Separate transport success from permission to read data. |
 | `setup.close` | Finish, cancel or timeout → cleanup receipt and remaining actions | Release temporary resources, preserve durable enrollment, and report partial completion. Existing disable and withdrawal operations remain separate. |
 
@@ -235,8 +300,8 @@ authentication, authorization and exposure review.
 | POST `/api/v1/admin/setup-sessions/{id}/checks` | Run bounded checks and record the context tested. |
 | POST `/api/v1/admin/setup-sessions/{id}/preparations` | Start or reconcile only the reviewed preparation. Return 202 and a status location while pending. |
 | POST `/api/v1/admin/setup-sessions/{id}/publication-requests` | Prompt the owner to confirm the exact profile and address in the trusted local review. Return 202. Only the owner may enable that configuration. The owning runtime controls exposure. |
-| POST `/api/v1/admin/setup-sessions/{id}/operator-requests` | Request local review of a connection or a bounded unlock, one at a time. Return 202. Require the review revision and a separate local decision for each. |
-| GET `/api/v1/admin/setup-sessions/{id}/review` | Return effective terms for one verified connection, missing gates and review revision. |
+| POST `/api/v1/admin/setup-sessions/{id}/decisions` | Submit one Allow or Decline decision against the displayed review revision. |
+| POST `/api/v1/admin/setup-sessions/{id}/unlocks` | Request a bounded unlock separately after a confirmed decision. |
 | POST `/api/v1/admin/setup-sessions/{id}/verifications` | Check evidence after an external action. Never infer success from a browser redirect. |
 | POST `/api/v1/admin/setup-sessions/{id}/finish` | Confirm the branch-specific result and close the wizard after acknowledgement. |
 | DELETE `/api/v1/admin/setup-sessions/{id}` | Cancel this attempt. Preserve existing connections, grants, profile and runtime. |

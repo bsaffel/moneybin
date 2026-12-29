@@ -145,6 +145,7 @@ def reports(
         recovery_actions=list(result.recovery_actions) or None,
         applied_rates=[rate.as_provenance() for rate in result.applied_rates] or None,
         home_currency=result.home_currency,
+        withheld_total=result.withheld_total,
     )
     attach_report_disclosures(result, envelope)
     return envelope

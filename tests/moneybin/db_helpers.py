@@ -331,6 +331,19 @@ SELECT CAST(NULL AS VARCHAR) AS category_id,
 WHERE FALSE;
 """
 
+
+def install_categories(db: Database, *rows: tuple[str, str | None, bool]) -> None:
+    """Replace the empty category stub with (category, subcategory, is_active) rows."""
+    db.execute("DROP VIEW IF EXISTS core.dim_categories")
+    db.execute(
+        "CREATE TABLE core.dim_categories "
+        "(category VARCHAR, subcategory VARCHAR, is_active BOOLEAN)"
+    )
+    db.executemany(
+        "INSERT INTO core.dim_categories VALUES (?, ?, ?)", [list(row) for row in rows]
+    )
+
+
 CORE_DIM_MERCHANTS_STUB_DDL = """\
 CREATE OR REPLACE VIEW core.dim_merchants AS
 SELECT CAST(NULL AS VARCHAR) AS merchant_id,

@@ -29,6 +29,8 @@ _PKG_ROOT = _REPO_ROOT / "src" / "moneybin"
 # Each entry: a glob the wheel MUST match at least once, and why it exists.
 REQUIRED_WHEEL_CONTENTS = {
     "moneybin/setup_http/static/bootstrap.js": "temporary browser setup handshake",
+    "moneybin/setup_http/static/handoff.html": "isolated pairing form",
+    "moneybin/setup_http/static/handoff.js": "one-use pairing form submission",
     "moneybin/setup_http/static/setup.html": "local setup page",
     "moneybin/setup_http/static/setup.css": "local setup themes and focus styles",
     "moneybin/sql/schema/*.sql": "schema DDL — profile create fails without it",

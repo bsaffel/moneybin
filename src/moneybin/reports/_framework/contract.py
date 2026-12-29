@@ -18,6 +18,8 @@ from types import MappingProxyType
 from typing import Any, Literal, get_args
 
 from moneybin.errors import NextStep
+from moneybin.privacy.metadata import ClassifiedValue
+from moneybin.privacy.payloads.withheld_total import WithheldTotal
 from moneybin.privacy.taxonomy import MONEY_CLASSES, DataClass
 from moneybin.tables import TableRef
 
@@ -133,6 +135,26 @@ class SyncReportScope:
 
 
 @dataclass(frozen=True, slots=True)
+class WithheldTotalNote:
+    """What a report attaches when a returned row has no complete total."""
+
+    withheld: WithheldTotal
+    reason: str
+    """Joins ``degraded_reason``, which the durable log keeps: no date, amount
+    or account name."""
+    reason_disclosure: ClassifiedValue
+    actions: tuple[NextStep, ...]
+
+
+#: ``(db, returned_rows, read_gate) -> note``, run after the rows are fetched.
+#: ``Any`` for the database, as in :data:`Runner`.
+type ExplainWithheldTotal = Callable[
+    [Any, Sequence[Mapping[str, Any]], Callable[[Any, str], None] | None],
+    WithheldTotalNote | None,
+]
+
+
+@dataclass(frozen=True, slots=True)
 class ReportQuery:
     """A parameterized read-only SELECT that a report runner returns.
 
@@ -161,6 +183,7 @@ class ReportQuery:
     actions: Sequence[NextStep | str] = ()
     period: str | None = None
     sync_scope: SyncReportScope | None = None
+    explain_withheld_total: ExplainWithheldTotal | None = None
 
 
 @dataclass(frozen=True, slots=True)

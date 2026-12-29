@@ -73,7 +73,7 @@ MoneyBin's log statements record counts, ids, status codes, and file paths, not 
 
 A backup on an untrusted off-site target leaks ciphertext, not data, provided the key isn't co-located. Such a target is an external drive, a NAS, an S3 bucket, or an rsync mirror.
 
-`moneybin db backup` is a `shutil.copy2` of the encrypted file with `0600` permissions applied. The backup is encrypted with the same key as the live database. See [Database & Security: backup and restore](database-security.md#backup-and-restore).
+`moneybin db backup` writes a verified copy of the encrypted file with `0600` permissions. The backup is encrypted with the same key as the live database. See [Database & Security: backup and restore](database-security.md#backup-and-restore).
 
 Key rotation does not re-encrypt old backups: they still open with the old key. [Incident response](#incident-response) says what to do then.
 
@@ -501,7 +501,7 @@ Concrete actions a privacy-conscious user can take now, ranked by impact.
 - **Use OS-level full-disk encryption and a screen lock** on the machine that holds the profile. The MoneyBin layer assumes those are in place; it does not substitute for them.
 - **Pick passphrase mode if your threat model includes keychain exfiltration.** It derives the key from something only you know. Auto-key mode caches a random key in the OS keychain instead. See [passphrase mode](database-security.md#passphrase-mode).
     - The cost is operational: forget the passphrase, lose the data. There is no recovery unless you saved the key, as in the next item.
-    - The command is `moneybin db init --passphrase`. It fails on an existing database; see [switching modes](database-security.md#switching-modes-auto-key--passphrase).
+    - The command is `moneybin db init --passphrase`. It fails on an existing database; [the key mode is fixed at creation](database-security.md#key-mode-is-fixed-at-creation).
 - **Write the key down once.** Run `moneybin db key show` after `db init`. Store the output in a password manager AND on paper in a safe. Paper survives drive failures, malware, and OS reinstalls.
     - The saved key opens the database in either mode, [without the passphrase](database-security.md#passphrase-mode).
 

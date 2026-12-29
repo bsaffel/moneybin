@@ -4,21 +4,15 @@
 
 implemented
 
-> **Final enforcement reconciliation (2026-08-30).** The static Invariant 10
-> gate now lives in `tests/integration/test_app_integrity_invariant_lint.py`.
-> It derives protected `app.*` tables from the independent `TableRef` registry,
-> resolves inline and function-local `TableRef.full_name` SQL and ingestion
-> targets, checks `execute`, `executemany`, `sql`, `query`, `from_query`,
-> `append`, relation `insert_into`, and `ingest_dataframe` entry points,
-> including either branch of a conditional ingestion target, ignores
-> mutation-shaped text
-> inside SQL literals and comments, recognizes `MERGE INTO`, `COPY ... FROM`,
-> `TRUNCATE`, `CREATE OR REPLACE TABLE`, `DROP TABLE`, and `ALTER TABLE`
-> alongside the original mutation verbs, scans runtime Python under both
-> `src/moneybin/` and `scripts/`, checks statically
-> resolvable loop, comprehension-scope, conditional-expression, and other
-> control-flow bindings conservatively, and preserves the caller and table
-> exemptions in Requirements 7–8.
+> **Enforcement (2026-12-29).** The Invariant 10 check lives in
+> `tests/moneybin/test_architecture/test_sql_table_rules.py`. It reads every
+> string in `src/moneybin/` and `scripts/` that could be SQL, plus the table
+> argument of `ingest_dataframe`, `insert_into` and a connection's `append`, and
+> fails on a write to a protected `app.*` table outside the files exempted in
+> Requirements 7–8. It does not follow data flow. A write whose table it cannot
+> read fails until someone reviews it and adds it to `REVIEWED_WRITES`. It does
+> not see SQL whose verb is itself assembled at run time, a table name filled in
+> with `%` or `.format()`, or a table method called through another name.
 
 > **MB-86 sync recovery bookkeeping.** `app.sync_job_state` follows the
 > operational `app.import_log` boundary: `SyncJobStateRepo` owns every runtime
@@ -346,15 +340,13 @@ Per `.claude/rules/testing.md` test layers.
 |---|---|---|
 | Unit | `tests/moneybin/test_repositories/test_<table>_repo.py` (per repo) | `upsert`/`delete` happy path; `before_value` captures the full prior row (not a diff); `parent_audit_id` is recorded when supplied; audit emission and DB write are atomic (rollback test: simulate a failure between write and audit, assert the row is not present) |
 | Unit | `tests/moneybin/test_repositories/test_base.py` | Repository contract: methods return `AuditEvent`; `_emit_audit()` is the single emission point; metric `app_mutation_audit_emitted_total` increments per call |
-| Integration | `tests/integration/test_app_integrity_invariant_lint.py` | Lint rule scans runtime Python under `src/moneybin/` and `scripts/`; rejects protected writes through positional and keyword SQL arguments to `execute`, `executemany`, `sql`, `query`, and `from_query`, plus positional and keyword table targets to `append`, relation `insert_into`, and `ingest_dataframe`, in a service-shaped fixture file; resolves local write-call aliases, literal tuple/list and `for`-loop unpacking, comprehension-local bindings, conditional-expression SQL and table-target branches, and lexically scoped direct or module-form `TableRef` imports; recognizes `MERGE INTO`, `COPY ... FROM`, `TRUNCATE`, `CREATE OR REPLACE TABLE`, `DROP TABLE`, `ALTER TABLE`, and quoted SQL identifiers without treating mutation-shaped text inside SQL literals or comments as executable or mistaking `COPY ... TO` or plain `CREATE TABLE` for a protected-table mutation; restricts repository, audit-service, and migration exemptions to their exact canonical paths; proves and honors the allowlist for exempt tables |
+| Unit | `tests/moneybin/test_architecture/test_sql_table_rules.py` | No runtime Python writes a protected table outside the exempt files; a write whose table cannot be read needs review; sample violations are found and sample reads, exempt tables and quoted SQL text are allowed |
 | Service | `tests/moneybin/test_services/test_security_links_service.py` | A security-merge cascade produces one parent audit row plus child rows for lot selection, link repointing, and security deletion that share the parent's `audit_id` as `parent_audit_id` |
 | Service | `tests/moneybin/test_services/test_doctor_app_integrity.py` | Doctor audit-coverage checks enumerate the live repo registry and require every repo table to have coverage or an exact named exemption |
 | Migration regression | covered by existing per-service tests | Per-service tests that already exist (`test_services/test_categorization_service.py`, etc.) must pass unchanged after migration. Repository migration is mechanical — public service surface is preserved, audit emission is added (not changed). New asserts added where existing tests would otherwise silently accept a missing audit row. |
 
-The lint derives protected tables from the independent `TableRef` registry, not
-from repository discovery. Its regression tests prove that a newly declared
-`app.*` table is protected before a repository exists and that only the exact
-`src/moneybin/repositories/` path receives the repository write exemption.
+The check protects every `app.*` table by its name, except the listed exempt
+ones, so a new table is protected before it has a repository.
 
 ## Out of Scope
 
@@ -383,9 +375,9 @@ Resolved 2026-05-16. The five items below were open at draft; user-confirmed bef
 
 3. **Scope expansion accepted: include `balance_assertions`, `budgets`, and `imports`-labels in Phase 1.** All three were bypass sites the original plan missed; partial coverage would block the lint rule from landing at end of Phase 1 (it would have three table-shaped holes) and require a Phase 1.5 follow-up that costs more to schedule than to bundle. Phase 1 estimate moves from ~3 weeks to ~3.5 weeks. PRs 9 (`BalanceAssertionsRepo`), 10 (`BudgetsRepo`), 11 (`ImportLabelsRepo`) are in Phase 1.
 
-4. **Lint rule: ruff plugin spike in PR 2, pytest fallback if >1 day.** PR 2 includes a time-boxed (1-day) spike on a ruff plugin that matches `execute(...)` calls against the protected-tables list. If the plugin needs custom AST + import-resolution work beyond the box, fall back to a pytest in `tests/integration/test_app_integrity_invariant_lint.py` that walks the source tree with `ast`. Contract identical either way; ruff runs in `make lint` (better feedback), pytest runs in CI (acceptable fallback). **Spike exit criteria (per Req 8):** the prototype MUST detect both inline-literal calls and the assignment-then-execute pattern (`sql = f"…"; self._db.execute(sql, …)`) — `budget_service.py:141-147` and `:152-160` are the in-tree exemplars. A literal-only matcher is not sufficient.
+4. **Lint rule: ruff plugin spike in PR 2, pytest fallback if >1 day.** PR 2 includes a time-boxed (1-day) spike on a ruff plugin that matches `execute(...)` calls against the protected-tables list. If the plugin needs custom AST + import-resolution work beyond the box, fall back to a pytest that walks the source tree with `ast`. Contract identical either way; ruff runs in `make lint` (better feedback), pytest runs in CI (acceptable fallback). **Spike exit criteria (per Req 8):** the prototype MUST detect both inline-literal calls and the assignment-then-execute pattern (`sql = f"…"; self._db.execute(sql, …)`) — `budget_service.py:141-147` and `:152-160` are the in-tree exemplars. A literal-only matcher is not sufficient.
 
-   **Spike outcome (2026-05-22, AI-PR2): pytest AST walker chosen; ruff plugin ruled out.** Ruff (0.15.12) is a compiled-Rust linter with no public custom/external-rule plugin API (unlike flake8) — confirmed against `ruff check --help` and the absence of any plugin-registration surface. A custom "raw mutation against `app.<protected>` outside `*_repo.py`" rule therefore cannot ship as a ruff plugin. A ~60-line `ast`-walker prototype cleared every exit criterion: it resolves the inline-literal shape, resolves the assignment-then-execute shape by walking the enclosing function's `Assign` nodes, constant-folds `{TABLEREF.full_name}` → `app.<table>` from the imported `TableRef` constants, matches `INSERT INTO|UPDATE|DELETE FROM` against the protected set, and does **not** flag `SELECT`. AI-PR13 implements this as `tests/integration/test_app_integrity_invariant_lint.py` (runs in CI; `make lint` keeps ruff for everything else). Trade-off accepted: feedback is at test-time, not `make lint`-time — acceptable per the fallback clause, and the contract is identical.
+   **Spike outcome (2026-05-22, AI-PR2): pytest AST walker chosen; ruff plugin ruled out.** Ruff (0.15.12) is a compiled-Rust linter with no public custom/external-rule plugin API (unlike flake8) — confirmed against `ruff check --help` and the absence of any plugin-registration surface. A custom "raw mutation against `app.<protected>` outside `*_repo.py`" rule therefore cannot ship as a ruff plugin. A ~60-line `ast`-walker prototype cleared every exit criterion: it resolves the inline-literal shape, resolves the assignment-then-execute shape by walking the enclosing function's `Assign` nodes, constant-folds `{TABLEREF.full_name}` → `app.<table>` from the imported `TableRef` constants, matches `INSERT INTO|UPDATE|DELETE FROM` against the protected set, and does **not** flag `SELECT`. AI-PR13 implemented this as a pytest (replaced 2026-12-29 by `test_sql_table_rules.py`; runs in CI; `make lint` keeps ruff for everything else). Trade-off accepted: feedback is at test-time, not `make lint`-time — acceptable per the fallback clause, and the contract is identical.
 
 5. **All repositories live under `src/moneybin/repositories/`.** Non-service writers (`extractors/tabular/formats.py`, `matching/persistence.py`) import their repo across packages. Single directory = single lint allowlist glob (`**/repositories/*_repo.py`); cross-package imports are cheap; repository location is a two-way door per `.claude/rules/design-principles.md` and refactoring later is mechanical. The arguably-cleaner refactor (split `extractors/tabular/formats.py` into a loader plus a `TabularFormatService` that owns CRUD; consolidate `matching/persistence.py` into `matching_service.py`) is real but architecturally distinct from audit-routing — tracked in [Out of Scope](#out-of-scope).
 

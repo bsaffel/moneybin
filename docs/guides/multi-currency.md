@@ -321,6 +321,11 @@ $ uv run moneybin --profile cli-ux-international reports net-worth --interval mo
 └────────────────────┴──────────────┴─────────────────────────┴────────────┴────────────┘
 5 of 12 columns shown — --wide for all
 
+! No complete net worth total for 2 of 3 dates shown. On the latest of them, no exchange rate into
+USD for AED, CAD, EUR, GBP
+Known balances on 2025-11-30, not a total: 39,831.39 AED; 13,572.79 CAD; 58,558.25 EUR; 8,512.59
+GBP; 6,056.77 USD
+› The missing exchange rates: moneybin --profile cli-ux-international refresh
 › The single latest-day total: moneybin --profile cli-ux-international reports net-worth
 › The account-level breakdown: moneybin --profile cli-ux-international reports net-worth-accounts
 › A recent window — rows return oldest-first, so a row limit keeps the earliest buckets, not the

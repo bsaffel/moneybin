@@ -25,7 +25,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from moneybin import error_codes
 from moneybin.connectors.sync_client import SyncClient
-from moneybin.connectors.sync_errors import SyncAPIError
+from moneybin.connectors.sync_errors import SyncAPIError, SyncError
 from moneybin.connectors.sync_models import (
     ConnectedInstitution,
     LinkInitiateResponse,
@@ -78,6 +78,7 @@ from moneybin.repositories.account_link_decisions_repo import (
 )
 from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.repositories.sync_job_state_repo import SyncJobState, SyncJobStateRepo
+from moneybin.secrets import SecretStore
 from moneybin.services.account_resolver import (
     AccountResolver,
     fetch_account_name,
@@ -85,6 +86,7 @@ from moneybin.services.account_resolver import (
 )
 from moneybin.services.matching_service import MatchingService
 from moneybin.services.security_resolver import SecurityResolver
+from moneybin.services.sync_delivery_service import SyncDeliveryService
 from moneybin.tables import (
     ACCOUNT_LINK_DECISIONS,
     ACCOUNT_LINKS,
@@ -109,6 +111,18 @@ from moneybin.temporal import as_utc
 logger = logging.getLogger(__name__)
 
 _PROVIDER = "plaid"
+_LOAD_COUNTS = (
+    "transactions_loaded",
+    "accounts_loaded",
+    "balances_loaded",
+    "transactions_removed",
+    "securities_loaded",
+    "investment_transactions_loaded",
+    "holdings_loaded",
+    "holding_lots_loaded",
+    "security_prices_loaded",
+)
+
 _SOURCE_RESULT: TypeAdapter[ProviderSourceResult] = TypeAdapter(ProviderSourceResult)
 _SOURCE_RESULTS: TypeAdapter[list[ProviderSourceResult]] = TypeAdapter(
     list[ProviderSourceResult]
@@ -349,6 +363,111 @@ class SyncService:
         )
 
     # ------------------------------ Pull ------------------------------
+
+    def import_delivery(
+        self, job_id: str, *, secrets: SecretStore, refresh: bool = True
+    ) -> PullResult:
+        """Import a completed encrypted job, or resume its exact durable ACK."""
+        if self.consumer_id != self.client.consumer_id:
+            raise SyncAPIError("Encrypted delivery profile mismatch.")
+        delivery = SyncDeliveryService(self.client, secrets=secrets, loader=self.loader)
+        owner = delivery.keys.delivery_owner()
+        repo = SyncJobStateRepo(self.db)
+        state = repo.get(job_id, self.consumer_id)
+        replay = state is not None
+        if state is None:
+            descriptor = self.client.get_delivery(job_id, expected=owner)
+            validated = delivery.validate_and_decrypt(descriptor)
+            statuses = {o.state for o in validated.receipt.outcomes}
+            result = PullResult(
+                job_id=job_id,
+                job_status=(
+                    "failed"
+                    if not statuses & {"complete", "partial_resumable"}
+                    else "partial"
+                    if statuses & {"failed", "partial_resumable"}
+                    else "completed"
+                ),
+                accounts_loaded=0,
+                transactions_loaded=0,
+                balances_loaded=0,
+                transactions_removed=0,
+                institutions=[],
+                refresh_state="pending" if refresh else "deferred",
+            )
+            with self.db.transaction():
+                for native in validated.data:
+                    institution = native.metadata.institutions[0]
+                    result.institutions.append(institution)
+                    if institution.status == "failed":
+                        continue
+                    result.transactions_removed += (
+                        self.loader.handle_removed_transactions(
+                            native.removed_transactions,
+                            provider_item_ids={institution.provider_item_id},
+                        )
+                    )
+                    loaded = self.loader.load(native, job_id, in_outer_txn=True)
+                    result.transactions_loaded += loaded.transactions_loaded
+                    result.accounts_loaded += loaded.accounts_loaded
+                    result.balances_loaded += loaded.balances_loaded
+                    result.securities_loaded += loaded.securities_loaded
+                    result.investment_transactions_loaded += (
+                        loaded.investment_transactions_loaded
+                    )
+                    result.holdings_loaded += loaded.holdings_loaded
+                    result.holding_lots_loaded += loaded.holding_lots_loaded
+                    result.security_prices_loaded += loaded.security_prices_loaded
+                retired = (
+                    MatchingService(self.db).retire_removed()
+                    if result.transactions_removed
+                    else 0
+                )
+                repo.ensure(
+                    job_id,
+                    self.consumer_id,
+                    SyncJobDetails(
+                        sources=[],
+                        result=result,
+                        delivery=validated.receipt,
+                    ),
+                )
+            record_pending_retirements(retired)
+            state = repo.get(job_id, self.consumer_id)
+            if state is None:
+                raise RuntimeError("Sync recovery evidence is missing")
+        receipt = state.details.delivery
+        if (
+            receipt is None
+            or receipt.server_url != self.client.server_url
+            or receipt.descriptor.job_id != job_id
+        ):
+            raise SyncAPIError("Encrypted delivery receipt mismatch.")
+        if state.details.result.ack_state != "confirmed":
+            if replay:
+                delivery.keys.delivery_identity(
+                    receipt.descriptor.generation, committed_recipient=receipt.recipient
+                )
+            try:
+                self.client.ack_delivery(
+                    job_id,
+                    manifest_digest=receipt.descriptor.manifest_digest,
+                    expected=owner,
+                )
+            except SyncError:
+                state.details.result.ack_state = "unknown"
+                state.details.result.ack_error_code = "ack_confirmation_unavailable"
+            else:
+                state.details.result.ack_state = "confirmed"
+                state.details.result.ack_error_code = None
+            self._save_recovery(repo, state)
+        finished = self._finish_job(
+            state, refresh=refresh, progress=None, recover=replay, local_only=True
+        )
+
+        if replay:
+            return finished.model_copy(update=dict.fromkeys(_LOAD_COUNTS, 0))
+        return finished
 
     def pull(
         self,
@@ -621,6 +740,10 @@ class SyncService:
         previous = repo.get(job_id, self.consumer_id)
         new_job = previous is None
         if previous is not None:
+            if previous.details.delivery is not None:
+                raise SyncAPIError(
+                    "Cannot replay an encrypted job as a provider batch."
+                )
             retained_digests = {
                 batch_id: source.batch_digests.get(batch_id)
                 for source in previous.details.sources
@@ -809,20 +932,7 @@ class SyncService:
             state, refresh=refresh, progress=progress, recover=False
         )
         return finished.model_copy(
-            update={
-                name: getattr(result, name)
-                for name in (
-                    "transactions_loaded",
-                    "accounts_loaded",
-                    "balances_loaded",
-                    "transactions_removed",
-                    "securities_loaded",
-                    "investment_transactions_loaded",
-                    "holdings_loaded",
-                    "holding_lots_loaded",
-                    "security_prices_loaded",
-                )
-            }
+            update={name: getattr(result, name) for name in _LOAD_COUNTS}
         )
 
     @staticmethod
@@ -884,7 +994,11 @@ class SyncService:
         repo = SyncJobStateRepo(self.db)
         result = state.details.result
         job_id = str(state.job_id)
-        if not local_only and result.ack_state not in {"confirmed", "unavailable"}:
+        if (
+            not local_only
+            and state.details.delivery is None
+            and result.ack_state not in {"confirmed", "unavailable"}
+        ):
             try:
                 ack = None
                 if recover:
@@ -1158,6 +1272,14 @@ class SyncService:
     def _repair_accounts(self, state: SyncJobState) -> bool:
         """Rebuild resolver inputs from durable native evidence after payload expiry."""
         accounts: list[SourceAccount] = []
+        if state.details.delivery is not None:
+            accounts.extend(
+                self._plaid_accounts([
+                    inst.provider_item_id
+                    for inst in state.details.result.institutions
+                    if inst.status == "completed"
+                ])
+            )
         for reference in state.details.sources:
             source = reference.source
             if isinstance(source, SimpleFINSourceResult):
@@ -1193,28 +1315,7 @@ class SyncService:
                     raise ValueError("Durable SimpleFIN batch evidence missing")
                 accounts.extend(SimpleFINExtractor(self.db).source_accounts(restored))
             else:
-                rows = self.db.execute(
-                    f"""SELECT source_account_key, source_origin, name, institution_name, mask,
-                               persistent_account_id,
-                               COALESCE(account_subtype, account_type) FROM {PLAID_ACCOUNTS.full_name}
-                        WHERE source_origin IN (SELECT UNNEST(?::VARCHAR[])) ORDER BY source_origin, source_account_key""",
-                    [reference.plaid_item_ids],
-                ).fetchall()
-                accounts.extend(
-                    SourceAccount(
-                        source_type="plaid",
-                        source_origin=row[1],
-                        source_account_key=row[0],
-                        source_label=row[2],
-                        last_four=row[4],
-                        institution=row[3],
-                        persistent_token=row[5],
-                        name_facts=AccountNameFacts(
-                            institution_name=row[3], category=row[6]
-                        ),
-                    )
-                    for row in rows
-                )
+                accounts.extend(self._plaid_accounts(reference.plaid_item_ids))
         observations = MetricObservations()
         resolver = AccountResolver(self.db, actor="system")
         changed = False
@@ -1228,6 +1329,28 @@ class SyncService:
                 changed = changed or previous is None
         observations.flush()
         return changed
+
+    def _plaid_accounts(self, plaid_items: list[str]) -> list[SourceAccount]:
+        rows = self.db.execute(
+            f"""SELECT source_account_key, source_origin, name, institution_name, mask,
+                       persistent_account_id,
+                       COALESCE(account_subtype, account_type) FROM {PLAID_ACCOUNTS.full_name}
+                WHERE source_origin IN (SELECT UNNEST(?::VARCHAR[])) ORDER BY source_origin, source_account_key""",
+            [plaid_items],
+        ).fetchall()
+        return [
+            SourceAccount(
+                source_type="plaid",
+                source_origin=row[1],
+                source_account_key=row[0],
+                source_label=row[2],
+                last_four=row[4],
+                institution=row[3],
+                persistent_token=row[5],
+                name_facts=AccountNameFacts(institution_name=row[3], category=row[6]),
+            )
+            for row in rows
+        ]
 
     def _investment_source_overlap(self) -> list[str]:
         """Canonical accounts with manual and Plaid transaction or holdings evidence."""
