@@ -565,3 +565,59 @@ def test_a_failed_log_write_keeps_the_original_error(
     )
 
     assert _error() == expected
+
+
+def _good_ofx(folder: Path) -> Path:
+    return Path(shutil.copy(_SAMPLE_OFX, folder))
+
+
+@pytest.mark.parametrize(
+    ("source", "failing_step", "expected"),
+    [
+        pytest.param(
+            _text("good.csv", _GOOD_CSV),
+            "moneybin.extractors.tabular.transforms.transform_dataframe",
+            "Transform failed: ValueError",
+            id="csv-transform",
+        ),
+        pytest.param(
+            _text("good.csv", _GOOD_CSV),
+            "moneybin.services.import_service.ImportService._write_tabular_rows",
+            "import broke",
+            id="csv-load",
+        ),
+        pytest.param(
+            _good_ofx,
+            "moneybin.extractors.ofx.OFXExtractor.load",
+            "import broke",
+            id="ofx-load",
+        ),
+        pytest.param(
+            _good_ofx,
+            "moneybin.services.import_service.AccountResolver.resolve",
+            "import broke",
+            id="ofx-account-matching",
+        ),
+    ],
+)
+def test_failing_to_mark_an_import_failed_keeps_the_original_error(
+    profile: Path,
+    monkeypatch: MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    source: Callable[[Path], Path],
+    failing_step: str,
+    expected: str,
+) -> None:
+    path = source(profile)
+    mark_failed = MagicMock(side_effect=RuntimeError("log write broke on -1357.90"))
+    monkeypatch.setattr(ImportLogRepo, "finalize_import", mark_failed)
+    monkeypatch.setattr(failing_step, MagicMock(side_effect=ValueError("import broke")))
+
+    with get_database(read_only=False) as db:
+        with pytest.raises(ValueError) as raised:
+            ImportService(db).import_file(path, refresh=False)
+
+    assert str(raised.value) == expected
+    mark_failed.assert_called_once()
+    assert "finalize_import(failed) raised for import_id=" in caplog.text
+    assert "-1357.90" not in caplog.text
