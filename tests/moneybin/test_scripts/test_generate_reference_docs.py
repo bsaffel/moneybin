@@ -722,6 +722,7 @@ def test_mcp_page_renders_a_conditional_keyed_on_another_field_being_set() -> No
                                             },
                                             "category": {"type": "string"},
                                             "subcategory": {"type": "string"},
+                                            "name": {"type": "string"},
                                         },
                                         "required": ["kind"],
                                         "type": "object",
@@ -743,6 +744,14 @@ def test_mcp_page_renders_a_conditional_keyed_on_another_field_being_set() -> No
                                                         }
                                                     },
                                                 },
+                                                "else": {
+                                                    "required": ["name"],
+                                                    "properties": {
+                                                        "name": {
+                                                            "not": {"type": "null"}
+                                                        }
+                                                    },
+                                                },
                                             }
                                         ],
                                     },
@@ -757,6 +766,7 @@ def test_mcp_page_renders_a_conditional_keyed_on_another_field_being_set() -> No
     }
     page = render_mcp_tools(surface, {"widget_label_set": ("low", False)})
     assert "| `category` | string |  | required when `subcategory` is set |" in page
+    assert "| `name` | string |  | required unless `subcategory` is set |" in page
 
 
 def test_mcp_page_conditional_tripwire_raises_on_unrecognized_if() -> None:

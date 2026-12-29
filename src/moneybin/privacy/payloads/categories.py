@@ -12,7 +12,7 @@ Tier derivation summary:
   - ``CategoryDeletePayload``    → Tier.LOW (CATEGORY + TXN_TYPE)
   - ``MerchantRow``              → Tier.MEDIUM (MERCHANT_NAME fields)
   - ``MerchantsPayload``         → Tier.MEDIUM (via MerchantRow)
-  - ``MerchantCreatePayload``    → Tier.LOW (RECORD_ID + TXN_TYPE)
+  - ``MerchantWritePayload``     → Tier.LOW (RECORD_ID + TXN_TYPE)
 
 ``merchants`` returns raw_pattern and canonical_name, both MERCHANT_NAME
 (Tier.MEDIUM). Write-result payloads (create, set, delete) carry only counts
@@ -142,8 +142,8 @@ class MerchantsPayload:
 
 
 @dataclass(frozen=True, slots=True)
-class MerchantCreatePayload:
-    """Payload for one merchant-mapping creation."""
+class MerchantWritePayload:
+    """Payload for one created, edited or deleted merchant mapping."""
 
     merchant_id: Annotated[str, DataClass.RECORD_ID]
     action: Annotated[str, DataClass.TXN_TYPE]

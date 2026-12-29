@@ -13,6 +13,8 @@ Usage: `moneybin merchants [OPTIONS] COMMAND [ARGS]...`
 |---|---|
 | [`moneybin merchants list`](#moneybin-merchants-list) | List all merchant mappings. |
 | [`moneybin merchants create`](#moneybin-merchants-create) | Create a merchant mapping. |
+| [`moneybin merchants set`](#moneybin-merchants-set) | Change a merchant mapping. |
+| [`moneybin merchants delete`](#moneybin-merchants-delete) | Delete a merchant mapping, after asking. |
 | [`moneybin merchants links`](#moneybin-merchants-links) | Propose merchant links for review |
 
 ## moneybin merchants list
@@ -47,6 +49,55 @@ Usage: `moneybin merchants create [OPTIONS] {pattern} {canonical_name}`
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `--default-category` | text |  | Default category for this merchant |
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
+
+## moneybin merchants set
+
+Change a merchant mapping. Fields you leave out stay as they are.
+
+Transactions already matched show a new name at once. A new pattern, match
+type or category applies only to transactions categorized from now on.
+
+Usage: `moneybin merchants set [OPTIONS] {merchant_id}`
+
+**Arguments**
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `merchant_id` | text | yes | Merchant ID, from `moneybin merchants list` |
+
+**Options**
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `--pattern` | text |  | Transaction text to match |
+| `--canonical-name` | text |  | Merchant name to show |
+| `--match-type` | one of `exact`, `contains`, `regex` |  | How the pattern is matched |
+| `--default-category` | text |  | Default category; drops the old subcategory unless you give one |
+| `--default-subcategory` | text |  | Default subcategory |
+| `--clear-default-category` | flag |  | Remove the default category |
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
+
+## moneybin merchants delete
+
+Delete a merchant mapping, after asking.
+
+Transactions it matched keep their category and go back to showing the
+merchant name from their source.
+
+Usage: `moneybin merchants delete [OPTIONS] {merchant_id}`
+
+**Arguments**
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `merchant_id` | text | yes | Merchant ID, from `moneybin merchants list` |
+
+**Options**
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `--yes, -y` | flag |  | Skip confirmation |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 
 ## moneybin merchants links

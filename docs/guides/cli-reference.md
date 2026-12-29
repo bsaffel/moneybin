@@ -411,8 +411,9 @@ a mapping or ignore and returns the word to the queue. Commands:
 
 ### `merchants`
 
-Merchant name mappings: `list`, and `create <pattern> <canonical>` with an
-optional default category. Commands:
+Merchant name mappings: `list`, `create <pattern> <canonical>` with an
+optional default category, `set` to correct one, and `delete`. `delete` asks
+first, and both changes can be undone. Commands:
 [`reference/cli/merchants.md`](../reference/cli/merchants.md).
 
 ## Accounts and balances

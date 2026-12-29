@@ -168,7 +168,7 @@ def test_registration_inventory_keeps_generated_reports_aliases_and_no_assets_le
     root = get_command(app)
     leaves = set(_leaves(root))
 
-    assert len(leaves) == 199
+    assert len(leaves) == 201
     assert ("assets",) not in leaves
     assert {
         ("sync", "schedule", "set"),
@@ -377,7 +377,9 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
             mcp remote revoke
             mcp remote unlock
             merchants create
+            merchants delete
             merchants links run
+            merchants set
             privacy grant
             privacy revoke
             privacy revoke-all
