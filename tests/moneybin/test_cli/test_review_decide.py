@@ -41,6 +41,7 @@ from moneybin.services.categorization import (
 from moneybin.services.refresh_outcome import StageOutcome
 from moneybin.services.review_queues import REVIEW_QUEUES
 from tests.moneybin.db_helpers import (
+    add_categories,
     add_user_categories,
     create_core_tables,
     link_dim_accounts,
@@ -190,6 +191,7 @@ def _account_name(db: Database) -> tuple[str, ...]:
 
 
 def _rule_conflict(db: Database) -> tuple[str, ...]:
+    add_categories(db, "Food & Drink", "Travel")
     service = CategorizationService(db)
     for category in ("Food & Drink", "Travel"):
         service.create_rules(

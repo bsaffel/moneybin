@@ -33,6 +33,7 @@ from moneybin.services.categorization.matcher import (
 )
 from moneybin.services.categorization.queries import CategorizationQueries
 from tests.moneybin.db_helpers import (
+    add_categories,
     create_core_tables,
     derive_is_categorizable,
     seed_categories_view,
@@ -273,6 +274,7 @@ class TestMatchesPattern:
 
     @pytest.mark.unit
     def test_exact_match(self, db: Database) -> None:
+        add_categories(db, "Food & Drink")
         create_merchant(
             db,
             "starbucks",
@@ -286,6 +288,7 @@ class TestMatchesPattern:
 
     @pytest.mark.unit
     def test_exact_case_insensitive(self, db: Database) -> None:
+        add_categories(db, "Food & Drink")
         create_merchant(
             db,
             "STARBUCKS",
@@ -298,6 +301,7 @@ class TestMatchesPattern:
 
     @pytest.mark.unit
     def test_contains_match(self, db: Database) -> None:
+        add_categories(db, "Shopping")
         create_merchant(
             db,
             "AMZN",
@@ -311,6 +315,7 @@ class TestMatchesPattern:
 
     @pytest.mark.unit
     def test_regex_match(self, db: Database) -> None:
+        add_categories(db, "Transportation")
         create_merchant(
             db,
             r"UBER\s*(TRIP|EATS)",
@@ -330,6 +335,7 @@ class TestMatchesPattern:
 
     @pytest.mark.unit
     def test_exact_takes_priority_over_contains(self, db: Database) -> None:
+        add_categories(db, ("Shopping", "Online Marketplaces"))
         create_merchant(
             db,
             "AMZN",
@@ -371,6 +377,7 @@ class TestMatchesPattern:
         self, db: Database
     ) -> None:
         """Anchored regex on memo must hit even though description differs."""
+        add_categories(db, "Entertainment")
         create_merchant(
             db,
             r"^GOOGLE\s+YOUTUBE$",
@@ -515,6 +522,7 @@ class TestApplyMerchantCategories:
 
     @pytest.mark.unit
     def test_applies_merchant_category(self, db_with_transactions: Database) -> None:
+        add_categories(db_with_transactions, ("Food & Drink", "Coffee Shops"))
         db = db_with_transactions
         create_merchant(
             db,
@@ -694,6 +702,7 @@ class TestCategorizePending:
 
     @pytest.mark.unit
     def test_rules_then_merchants(self, db_with_transactions: Database) -> None:
+        add_categories(db_with_transactions, ("Food & Drink", "Coffee Shops"))
         db = db_with_transactions
         # Merchant matches Starbucks
         create_merchant(
@@ -725,6 +734,7 @@ class TestCategorizePending:
 
         Should receive the rule's category, not the merchant's.
         """
+        add_categories(db_with_transactions, "Shopping")
         db = db_with_transactions
         # Merchant mapping matches AMZN → Shopping
         create_merchant(
@@ -1135,6 +1145,40 @@ def test_categorize_items_returns_did_you_mean_on_invalid_category(
     assert "FOOD" in detail["reason"]
 
 
+@pytest.mark.parametrize(
+    ("subcategory", "reason", "suggestions"),
+    [
+        (
+            "Resturants",
+            "Invalid subcategory 'Resturants'; did you mean: Restaurants",
+            ["Restaurants"],
+        ),
+        (None, "Category 'Food & Dining' needs a subcategory", []),
+    ],
+)
+def test_categorize_items_refuses_an_unknown_subcategory(
+    real_db: Database, subcategory: str | None, reason: str, suggestions: list[str]
+) -> None:
+    add_categories(real_db, ("Food & Dining", "Restaurants"), "Shopping")
+    result = CategorizationService(real_db).orchestrator.categorize_items([
+        CategorizationItem(
+            transaction_id="txn_sub", category="Food & Dining", subcategory=subcategory
+        ),
+    ])
+
+    assert result.applied == 0
+    assert result.error_details == [
+        {
+            "transaction_id": "txn_sub",
+            "reason": reason,
+            "error": "invalid_subcategory",
+            "invalid_value": subcategory,
+            "valid_subcategories": ["Restaurants"],
+            "did_you_mean": suggestions,
+        }
+    ]
+
+
 def test_categorize_items_against_superseded_id_resolves_to_live_transaction(
     real_db: Database,
 ) -> None:
@@ -1256,6 +1300,7 @@ def test_categorize_items_against_superseded_id_still_resolves_merchant_and_exem
     misses the row entirely and both silently no-op for exactly the
     superseded-id case this module resolves ids to support.
     """
+    add_categories(real_db, "Food & Drink")
     _seed_live_transaction(real_db, "txn-live", description="STARBUCKS COFFEE")
     real_db.execute(
         "INSERT INTO app.transaction_id_aliases "
@@ -1599,6 +1644,7 @@ def test_categorize_items_dedupes_merchant_creation_within_batch(
     db: Database,
 ) -> None:
     """Two items with the same description create exactly one merchant."""
+    add_categories(db, ("Food", "Coffee"))
     from moneybin.tables import FCT_TRANSACTIONS, MERCHANTS
 
     for i in range(3):
@@ -1641,6 +1687,7 @@ def test_categorize_items_snowball_fans_out_to_siblings(real_db: Database) -> No
 
     Fixes bug 4 from categorization-matching-mechanics.md.
     """
+    add_categories(real_db, ("Food & Dining", "Coffee Shops"))
     # Seed 3 transactions with identical description+memo signatures so the
     # exemplar created from t1 matches t2 and t3 on the snowball pass.
     for txn_id in ["t1", "t2", "t3"]:
@@ -1836,6 +1883,7 @@ class TestSetCategoryAudit:
 
     @pytest.mark.unit
     def test_set_category_emits_audit_event(self, db: Database) -> None:
+        add_categories(db, ("Food", "Coffee"))
         svc = CategorizationService(db)
         svc.applier.set_category_in_active_txn(
             "T1", category="Food", subcategory="Coffee", actor="cli"
@@ -1871,6 +1919,7 @@ class TestSetCategoryAudit:
     def test_set_category_overwrite_captures_before_and_after(
         self, db: Database
     ) -> None:
+        add_categories(db, "Food", ("Travel", "Flights"))
         svc = CategorizationService(db)
         svc.applier.set_category_in_active_txn(
             "T1", category="Food", subcategory=None, actor="cli"
@@ -2055,6 +2104,7 @@ class TestApplyMerchantCategoriesEntityResolution:
         that guarantee (previously the resolver was only called when a
         name-match was present and had a category).
         """
+        add_categories(db, ("Business", "Services"))
         from moneybin.repositories.merchant_links_repo import MerchantLinksRepo
 
         _setup_bridge_table(db)
@@ -2167,6 +2217,7 @@ class TestApplyMerchantCategoriesEntityResolution:
         result (rung-1 adopt when a binding exists, or the name-matched
         merchant when no binding exists).
         """
+        add_categories(db, "Shopping")
         _setup_bridge_table(db)
 
         mid = create_merchant(
@@ -2206,6 +2257,7 @@ class TestApplyMerchantCategoriesEntityResolution:
         the merchant write for a transaction already handled by the rule pass,
         regardless of whether the transaction has an entity id.
         """
+        add_categories(db, "Food & Drink")
         from moneybin.repositories.merchant_links_repo import MerchantLinksRepo
 
         _setup_bridge_table(db)
@@ -2311,6 +2363,7 @@ class TestApplyMerchantCategoriesEntityResolution:
         source of truth and A's category must win. Bug #9: previously the
         block wrote B's category with A's merchant_id (inconsistent row).
         """
+        add_categories(db, ("Business", "Services"), ("Shopping", "General"))
         from moneybin.repositories.merchant_links_repo import MerchantLinksRepo
 
         _setup_bridge_table(db)
@@ -2387,6 +2440,7 @@ class TestApplyMerchantCategoriesEntityResolution:
         the name match's category must fill in as the fallback. This pins
         the fallback path in the #9 fix.
         """
+        add_categories(db, ("Food & Drink", "Restaurants"))
         from moneybin.repositories.merchant_links_repo import MerchantLinksRepo
 
         _setup_bridge_table(db)
@@ -2537,6 +2591,7 @@ class TestApplyMerchantCategoriesStampsRule:
         self, db: Database, merchant_created_by: str
     ) -> None:
         """Whatever created the merchant, its default stamps categorized_by='rule'."""
+        add_categories(db, "Shopping")
         _setup_bridge_table(db)
 
         mid = create_merchant(
@@ -2611,6 +2666,7 @@ class TestResolverBindingPrecedesCategorization:
         blocked by the precedence guard), the resolver must have proposed the
         entity-id → merchant candidate in ``app.merchant_link_decisions``.
         """
+        add_categories(db, "Food & Drink")
         _setup_bridge_table(db)
 
         create_merchant(
@@ -2796,6 +2852,7 @@ class TestCategorizeItemsMerchantCreated:
         Control: when the entity id is already bound (rung-1 adopt),
         MerchantResolution.created is False and merchants_created must stay 0.
         """
+        add_categories(db, "Business")
         from moneybin.repositories.merchant_links_repo import MerchantLinksRepo
 
         _setup_bridge_table(db)
@@ -2859,6 +2916,7 @@ class TestMerchantNameMatchRung2:
         only, so a blank description produced no name match and rung-4 minted a
         duplicate. This test must FAIL on old code and PASS after the fix.
         """
+        add_categories(db, "Food & Drink")
         _setup_bridge_table(db)
 
         # Existing "Starbucks" merchant with an exact pattern.
@@ -2913,6 +2971,7 @@ class TestMerchantNameMatchRung2:
         (pending proposal), never rung-2 (auto-bind). Only EXACT name hits
         earn auto-bind.
         """
+        add_categories(db, "Food & Drink")
         _setup_bridge_table(db)
 
         # Merchant matched via "contains" — a fuzzy shape.
@@ -2958,6 +3017,7 @@ class TestMerchantNameMatchRung2:
         transaction's description exactly matches merchant A, the resolver
         must NOT bind to merchant B even if ``merchant_name`` would match B.
         """
+        add_categories(db, "Business", "Shopping")
         _setup_bridge_table(db)
 
         mid_a = create_merchant(

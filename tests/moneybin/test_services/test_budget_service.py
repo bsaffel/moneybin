@@ -28,6 +28,7 @@ def budget_db(db: Database) -> Database:
     """Return a Database with core + app tables and test data seeded."""
     conn = db.conn
     create_core_tables_raw(conn)
+    seed_categories_view(db)
 
     # Insert transactions for budget status tests
     conn.execute("""
@@ -248,7 +249,6 @@ class TestSetBudgetCategoryIdResolution:
 
     @pytest.mark.unit
     def test_known_category_resolves_to_category_id(self, budget_db: Database) -> None:
-        seed_categories_view(budget_db)
         cat_id = CategorizationService(budget_db).applier.create_category("Hobbies")
         BudgetService(budget_db).set_budget(
             "Hobbies", Decimal("100.00"), start_month="2026-05", actor="cli"
@@ -259,16 +259,17 @@ class TestSetBudgetCategoryIdResolution:
         assert row == (cat_id,)
 
     @pytest.mark.unit
-    def test_orphan_text_stays_null(self, budget_db: Database) -> None:
-        seed_categories_view(budget_db)
-        BudgetService(budget_db).set_budget(
-            "NeverDefined", Decimal("50.00"), start_month="2026-05", actor="cli"
-        )
-        row = budget_db.execute(
-            "SELECT category, category_id FROM app.budgets "
-            "WHERE category = 'NeverDefined'"
-        ).fetchone()
-        assert row == ("NeverDefined", None)
+    def test_unknown_category_is_refused(self, budget_db: Database) -> None:
+        with pytest.raises(UserError) as exc:
+            BudgetService(budget_db).set_budget(
+                "Food & Drinks", Decimal("50.00"), start_month="2026-05", actor="cli"
+            )
+
+        assert exc.value.code == error_codes.TAXONOMY_CATEGORY_REFERENCE_NOT_FOUND
+        assert exc.value.details == {
+            "close_matches": [{"category": "Food & Drink", "subcategory": None}]
+        }
+        assert budget_db.execute("SELECT COUNT(*) FROM app.budgets").fetchone() == (0,)
 
 
 def test_budget_defaults_use_saved_calendar(budget_db: Database) -> None:

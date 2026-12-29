@@ -68,6 +68,60 @@ async def test_taxonomy_batch_routes_category_and_merchant_targets() -> None:
     ]
 
 
+def _cafe_merchant(category: str) -> MerchantStateRequest:
+    return MerchantStateRequest(
+        kind="merchant",
+        state="present",
+        raw_pattern="TASK 6 CAFE",
+        canonical_name="Task 6 Cafe",
+        category=category,
+    )
+
+
+async def test_taxonomy_merchant_category_ignores_letter_case() -> None:
+    """A category matched in another case is saved by its id, new or existing."""
+    new = CategoryStateRequest(
+        kind="category", state="present", category="Task 6 Dining"
+    )
+    for items in (
+        [new, _cafe_merchant("task 6 dining")],
+        [_cafe_merchant("TASK 6 DINING")],
+    ):
+        response = await taxonomy_set(items=items)
+        assert response.error is None or (
+            response.error.code == error_codes.MUTATION_NOTHING_TO_DO
+        )
+
+    (merchant,) = (await taxonomy(view="merchants")).data.rows
+    assert merchant.category == "Task 6 Dining"
+    assert merchant.category_id is not None
+
+
+async def test_taxonomy_refuses_a_merchant_for_an_unusable_category() -> None:
+    new = CategoryStateRequest(
+        kind="category", state="present", category="Task 6 Dining"
+    )
+    created = await taxonomy_set(items=[new])
+    typo = await taxonomy_set(items=[_cafe_merchant("Task 6 Dinning")])
+    inactive = await taxonomy_set(
+        items=[
+            CategoryStateRequest(
+                kind="category",
+                state="inactive",
+                category_id=created.data.results[0].target_id,
+            ),
+            _cafe_merchant("Task 6 Dining"),
+        ]
+    )
+
+    for response in (typo, inactive):
+        assert response.error is not None
+        assert response.error.code == error_codes.TAXONOMY_CATEGORY_REFERENCE_NOT_FOUND
+    assert typo.error is not None
+    assert "Task 6 Dining" in typo.error.message
+    assert (await taxonomy(view="merchants")).data.rows == []
+
+
 def _import_coffee_term() -> None:
     """One imported csv row carrying the 'Coffee Shops' term, ready to categorize."""
     from moneybin.database import get_database

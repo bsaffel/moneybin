@@ -309,6 +309,8 @@ When the LLM proposes a category not in `app.categories`, the server validates a
 
 `did_you_mean` uses Levenshtein/substring similarity. LLMs handle this format natively for self-correction. Applies identically to MCP and CLI surfaces.
 
+A known category with an unknown subcategory returns `invalid_subcategory`, with that category's `valid_subcategories` in place of `valid_categories`.
+
 ### Failure and partial-success modes
 
 | Failure | Handling |

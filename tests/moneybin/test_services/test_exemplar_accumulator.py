@@ -16,13 +16,16 @@ from moneybin.services.categorization import (
     CategorizationItem,
     CategorizationService,
 )
-from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.db_helpers import add_categories, create_core_tables
 
 
 @pytest.fixture()
 def real_db(db: Database) -> Database:
     """Real DB with core + app schema (no SQLMesh)."""
     create_core_tables(db)
+    add_categories(
+        db, "Subscriptions", ("Subscriptions", "Streaming"), ("Shopping", "Online")
+    )
     return db
 
 

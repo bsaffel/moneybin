@@ -983,7 +983,7 @@ class TestCategorizeRulesCreateCLI:
             "--pattern",
             "STARBUCKS",
             "--category",
-            "Food & Dining",
+            "Food & Drink",
             "--subcategory",
             "Coffee Shops",
             "--match-type",

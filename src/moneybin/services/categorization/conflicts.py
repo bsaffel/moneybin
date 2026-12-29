@@ -34,7 +34,7 @@ from moneybin.services.categorization._shared import (
     MatcherKey,
     canonical_matcher_key,
     matcher_digest,
-    resolve_category_id,
+    require_category_id,
 )
 from moneybin.tables import CATEGORIZATION_RULES, RULE_CONFLICTS
 
@@ -519,7 +519,7 @@ class RuleConflictsService:
                 account_id=live["proposed_account_id"],
                 category=category,
                 subcategory=subcategory,
-                category_id=resolve_category_id(self._db, category, subcategory),
+                category_id=require_category_id(self._db, category, subcategory),
                 priority=priority,
                 created_by=str(live["proposed_created_by"]),
                 actor=actor,

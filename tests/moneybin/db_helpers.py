@@ -891,6 +891,20 @@ def seed_categories_view(db: Database) -> None:
     refresh_views(db)
 
 
+def add_categories(db: Database, *names: str | tuple[str, str]) -> None:
+    """Create user categories, for tests whose writes must name a real one.
+
+    A name is a top-level category; a pair is ``(category, subcategory)``.
+    """
+    for index, name in enumerate(names):
+        category, subcategory = (name, None) if isinstance(name, str) else name
+        db.execute(
+            "INSERT INTO app.user_categories (category_id, category, subcategory) "
+            "VALUES (?, ?, ?)",
+            [f"test_cat_{index:02d}", category, subcategory],
+        )
+
+
 def apply_core_table_comments(database: Database) -> None:
     """Apply COMMENT ON TABLE/COLUMN for core test tables.
 

@@ -19,7 +19,7 @@ from moneybin.services.categorization import (
     CategorizationRuleInput,
     CategorizationService,
 )
-from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.db_helpers import add_categories, create_core_tables
 
 
 @pytest.fixture()
@@ -177,6 +177,7 @@ def test_rule_overrides_provider_native_across_runs(
     provider_native (6). Before the fix the row was frozen at the Plaid category
     forever — a rule created to fix it silently did nothing.
     """
+    add_categories(real_db, "Shopping", ("Food & Dining", "Coffee Shops"))
     svc = CategorizationService(real_db)
     # Precondition: apply_plaid_categories' output on a prior run — a
     # provider_native categorization (guarded write), tagged with the Plaid
@@ -236,6 +237,7 @@ def test_user_edit_resets_provider_source_type(
     persists and stats grouping by ``source_type`` keeps counting the user's row
     as provider-native.
     """
+    add_categories(real_db, "Shopping", ("Food & Dining", "Coffee Shops"))
     svc = CategorizationService(real_db)
     svc.applier.write_categorization(
         transaction_id=fresh_txn,
@@ -470,6 +472,7 @@ def test_deactivate_rule_with_reapply_re_evaluates_categorized_rows(
     becomes pending) and then run ``categorize_pending`` — since the rule was
     the only matcher, the row should remain uncategorized afterward.
     """
+    add_categories(real_db, ("Food & Dining", "Coffee Shops"))
     cat_svc = CategorizationService(real_db)
     creation = cat_svc.create_rules(
         [
@@ -518,6 +521,7 @@ def test_deactivate_rule_with_reapply_preserves_user_writes(
     ``categorized_by IN ('rule', 'auto_rule')``, so a higher-priority user
     write that happens to reference this ``rule_id`` is left intact.
     """
+    add_categories(real_db, ("Personal", "Treats"), ("Food & Dining", "Coffee Shops"))
     cat_svc = CategorizationService(real_db)
     creation = cat_svc.create_rules(
         [

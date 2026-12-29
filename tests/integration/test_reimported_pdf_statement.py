@@ -210,6 +210,7 @@ def test_revert_then_reimport_keeps_notes_tags_and_categories(
     db = pipeline_db
     first_import, _ = _import_first(db, download(1))
     refresh(db)
+    CategorizationService(db).applier.create_category("Kept")
     service = TransactionService(db)
     for transaction_id in _core_ids(db):
         service.add_note(transaction_id, "kept", actor="cli")

@@ -23,7 +23,7 @@ from moneybin.privacy.payloads.budget import (
 from moneybin.repositories.budgets_repo import BudgetsRepo
 from moneybin.services._validators import validate_category_text
 from moneybin.services.audit_service import AuditService
-from moneybin.services.categorization._shared import resolve_category_id
+from moneybin.services.categorization._shared import require_category_id
 from moneybin.services.profile_settings_service import ProfileSettingsService
 from moneybin.tables import BUDGETS, FCT_TRANSACTIONS, TRANSACTION_CATEGORIES
 
@@ -87,14 +87,12 @@ class BudgetService:
             BudgetSetResult indicating whether the budget was created or
             updated.
         """
-        # A budget names a category, so it takes the same text rule the other
-        # writers take. resolve_category_id matches no dim row for a blank, so
-        # the budget would store the whitespace as its display snapshot beside
-        # a NULL category_id — an orphan reporting against nothing.
         try:
             validate_category_text(category, "category")
         except ValueError as exc:
             raise UserError(str(exc), code=error_codes.MUTATION_INVALID_INPUT) from exc
+        # Budgets are top-level only, so no subcategory.
+        category_id = require_category_id(self._db, category, None)
 
         if start_month is None:
             start_month = ProfileSettingsService(self._db).today().strftime("%Y-%m")
@@ -115,9 +113,6 @@ class BudgetService:
         result = self._db.execute(check_sql, [category, start_month, start_month])
         existing = result.fetchone()
 
-        # Budgets are top-level only (no subcategory column), so resolve against
-        # the top-level dim row by passing None on the subcategory axis.
-        category_id = resolve_category_id(self._db, category, None)
         if existing:
             # Name the columns explicitly so a future SELECT-list change can't
             # silently shift which value lands where (check_sql selects
@@ -126,9 +121,7 @@ class BudgetService:
                 str(existing[0]),
                 str(existing[1]),
             )
-            # Re-resolve on update so a NULL FK from V014's backfill window heals
-            # the first time the user touches this budget after creating the
-            # matching user_category.
+            # Rewritten on update so a budget stored without an id gains one.
             self._budgets_repo.update(
                 existing_budget_id,
                 monthly_amount=monthly_amount,
