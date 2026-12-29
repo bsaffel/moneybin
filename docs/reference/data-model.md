@@ -992,24 +992,26 @@ SELECT
   t.transaction_id,
   t.transaction_date,
   t.amount,
+  t.currency_code,
   t.description,
   t.merchant_name,
   a.account_name,
-  c.category,
-  c.subcategory
+  t.category,                  -- already resolved on the fact
+  t.subcategory
 FROM core.fct_transactions AS t
 INNER JOIN core.dim_accounts AS a
   ON t.account_id = a.account_id
-LEFT JOIN core.dim_categories AS c
-  ON t.category = c.category   -- t.category is already the resolved text
 WHERE NOT a.archived
   AND NOT t.is_transfer
   AND t.is_pending = FALSE;
 ```
 
-`t.category` is already resolved on the fact (fallback chain documented above). The `dim_categories` join only adds `description` / `class` if you need them.
+The query returns one row per transaction, so its amounts are safe to sum within a `currency_code`.
 
-`core.dim_categories` has one row per `category_id`, so several subcategories share one `category` value. Joined on `category` alone, a transaction repeats once per matching row. Before you sum amounts, drop the join and read `t.category` and `t.subcategory` from the fact.
+Never join `core.dim_categories` on `category`. Its grain is `category_id`, so several subcategories share one `category` value, and each transaction repeats once per match. To add `description` or `class`:
+
+1. Left join `app.transaction_categories` on `transaction_id`.
+2. Left join `core.dim_categories` on that table's `category_id`.
 
 ### Transfer pair lookup
 
