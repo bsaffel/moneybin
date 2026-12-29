@@ -2,6 +2,8 @@
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright");
 const [assistant, mode] = process.argv.slice(2);
+const expiry = mode === "guided-expiry";
+const guided = mode === "guided" || expiry;
 const url = require("node:fs").readFileSync(0, "utf8");
 const { origin } = new URL(url);
 const pairURL = "https://moneybin.example.invalid/setup/pair";
@@ -16,9 +18,10 @@ async function exercise(browser) {
   });
   const context = page.context();
   context.setDefaultTimeout(4000);
+  if (expiry) await page.clock.install();
   const requests = [];
   let pairCount = 0;
-  const redirect = mode === "guided" && assistant === "chatgpt";
+  const redirect = guided && assistant === "chatgpt";
   const redirectURL = origin + "/unexpected-redirect";
   let blockedRedirects = 0;
   let releaseCheck;
@@ -35,7 +38,7 @@ async function exercise(browser) {
   await context.route("**/*", async route => {
     const request = route.request();
     const target = new URL(request.url());
-    if (mode === "guided" && request.url() === pairURL) {
+    if (guided && request.url() === pairURL) {
       pairCount++;
       if (redirect) return route.fulfill({status: 303, headers: {location: redirectURL}});
       return route.fulfill({status: 204});
@@ -45,7 +48,7 @@ async function exercise(browser) {
       return route.abort();
     }
     requests.push(request);
-    if (mode !== "guided" && target.pathname.endsWith("/checks") &&
+    if (!guided && target.pathname.endsWith("/checks") &&
         requests.filter(r => r.url().endsWith("/checks")).length === 1) {
       await pendingCheck;
       return route.fulfill({status: 503, json: {code: "unavailable", next_action: "retry"}});
@@ -74,9 +77,9 @@ async function exercise(browser) {
   await button("Continue").press("Enter");
   stage = "checking availability of live access";
   const live = page.getByRole("radio", {name: /Live access/});
-  assert.equal(await live.isEnabled(), mode === "guided");
+  assert.equal(await live.isEnabled(), guided);
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  if (mode === "guided") {
+  if (guided) {
     await live.press("Space");
     await button("Check profile").press("Enter");
     stage = "holding Enter through identity preparation";
@@ -187,7 +190,9 @@ async function exercise(browser) {
     assert(await button("Finish").isHidden());
     assert(await verify.evaluate(node => document.activeElement === node &&
       getComputedStyle(node).outlineStyle === "solid"));
-    await key("Enter");
+    const [verified] = await Promise.all([
+      page.waitForResponse("**/verifications"), key("Enter"),
+    ]);
     await status.filter({hasText: /connection verified/i}).waitFor();
     const receipt = await page.locator("main").innerText();
     for (const state of ["Configured", "Reachable", "Signed in", "Approved", "Unlocked", "Verified"]) {
@@ -201,8 +206,25 @@ async function exercise(browser) {
       !document.getAnimations().length && !localStorage.length && !sessionStorage.length));
     assert.equal(posts("/verifications").length, 2);
     assert.equal(posts("/finish").length, 0);
-    await button("Finish").press("Enter");
-    await status.filter({hasText: /simulation complete/i}).waitFor();
+    if (expiry) {
+      stage = "expiring the verified lease in the browser";
+      await button("Finish").waitFor();
+      await page.clock.fastForward(61000);
+      await status.filter({hasText: /fresh unlock is required/i}).waitFor();
+      await page.getByRole("heading", {name: "Unlock expired"}).waitFor();
+      assert(await button("Finish").isHidden() && await verify.isHidden());
+      stage = "cancelling only the expired setup session by keyboard";
+      await button("Cancel setup").press("Enter");
+      await status.filter({hasText: /cancelled/}).waitFor();
+      const deletes = requests.filter(r => r.method() === "DELETE");
+      assert.equal(deletes.length, 1);
+      assert.equal(deletes[0].url(), origin + "/api/v1/admin/setup-sessions/" + (await verified.json()).id);
+      assert.equal(deletes[0].headers()["if-match"], verified.headers().etag);
+      assert.equal(posts("/finish").length, 0);
+    } else {
+      await button("Finish").press("Enter");
+      await status.filter({hasText: /simulation complete/i}).waitFor();
+    }
     assert.equal(posts("/unlocks").length, 1);
     stage = "checking the handoff count and redirect policy";
     assert.equal(pairCount, 1);
