@@ -128,7 +128,7 @@ domain and match it.
       The registry is `STANDARD_TOOL_NAMES` in `src/moneybin/mcp/surface.py`.
     - **Admission record.** The governing spec is
       [`mcp-tool-surface-scaling.md`](docs/specs/mcp-tool-surface-scaling.md).
-      Your PR answers the seven questions under
+      Your PR answers every question of the record under
       [Surface change discipline](.claude/rules/mcp.md#surface-change-discipline).
 4. **Return a `ResponseEnvelope`.** Use the helpers in
    `src/moneybin/protocol/envelope.py`. Never return a bare dict.
