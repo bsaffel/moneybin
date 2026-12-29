@@ -59,7 +59,15 @@ $ uv run moneybin import confirm brokerage-cash.csv --accept --new-account Broke
 ✓ Import complete
 File:         brokerage-cash.csv
 Saved:        2 rows
+Account:      Brokerage (ec363a17c16f), no currency, so not in your totals
+Dates:        2024-01-05 to 2024-07-01
+Outcome:      imported, 2 transactions
 Import:       7f595b80-31cd-4a33-937e-e854a5910be3
+Derived data: Refreshed
+› See cash flow for these dates: moneybin reports cash-flow --by account --from-month 2024-01 --to-month 2024-07
+› Undo this import: moneybin import revert 7f595b80-31cd-4a33-937e-e854a5910be3
+› Set the currency of Brokerage: moneybin accounts set ec363a17c16f --currency '<CODE>'
+› Your accounts use USD, and some have none, so totals stay separate. Choose a home currency to convert to: moneybin profile set home_currency '<CODE>'
 ! Created account: Brokerage (ec363a17c16f), no currency, so not in your totals
    Rename with 'moneybin accounts set <account> --account-name <name>', or set its currency with 'moneybin accounts set <account> --currency <code>'; if it duplicates an account you already have, 'moneybin accounts links run' proposes the merge — and if that proposes nothing, the pair shares no signal, so name it yourself with 'moneybin accounts links run <account> <candidate_account>'.
 ! Sign convention assumed: negative_is_expense (all amounts appear positive). If expense amounts look wrong, revert it with 'moneybin import revert 7f595b80-31cd-4a33-937e-e854a5910be3' and re-import the file with --sign negative_is_income.
@@ -721,4 +729,4 @@ For background, the [investments overview](../specs/investments-overview.md) and
 
 ## About these transcripts
 
-The table and receipt excerpts come from the family demo persona, trimmed only by whole lines. The net-worth report's next-step lines were refreshed separately at 100 columns with the current renderer and report actions. That refresh did not reopen the profile. Retained tables and receipts are from the original capture.
+The table and receipt excerpts come from the family demo persona, trimmed only by whole lines. The net-worth report's next-step lines were refreshed separately at 100 columns with the current renderer and report actions. That refresh did not reopen the profile. The brokerage import's receipt was captured again on 2026-12-29; its ids are the original ones. Other retained tables and receipts are from the original capture.

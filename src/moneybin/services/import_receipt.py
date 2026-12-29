@@ -14,6 +14,7 @@ from moneybin.repositories.profile_settings_repo import ProfileSettingsRepo
 from moneybin.services.account_resolver import fetch_account_names
 from moneybin.tables import (
     ACCOUNT_LINKS,
+    ACCOUNT_SETTINGS,
     DIM_ACCOUNTS,
     IMPORT_LOG,
     OFX_TRANSACTIONS,
@@ -24,6 +25,29 @@ from moneybin.tables import (
 if TYPE_CHECKING:
     from moneybin.database import Database
     from moneybin.services.import_service import CreatedAccount
+
+
+# Every imported transaction with the account its accepted link names.
+_LOADED_ROWS = f"""
+WITH source_rows AS (
+    SELECT import_id, 'ofx' AS source_type, source_origin, source_account_key,
+           date_posted_source_date AS transaction_date,
+           UPPER(NULLIF(TRIM(currency_code), '')) AS currency
+    FROM {OFX_TRANSACTIONS.full_name}
+    UNION ALL
+    SELECT import_id, source_type, source_origin, source_account_key,
+           transaction_date, UPPER(NULLIF(TRIM(currency), ''))
+    FROM {TABULAR_TRANSACTIONS.full_name}
+), loaded AS (
+    SELECT source_rows.*, links.account_id
+    FROM source_rows
+    JOIN {ACCOUNT_LINKS.full_name} AS links
+      ON links.status = 'accepted' AND links.ref_kind = 'source_native'
+     AND links.source_type = source_rows.source_type
+     AND links.source_origin = source_rows.source_origin
+     AND links.ref_value = source_rows.source_account_key
+)
+"""  # TableRef constants
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,7 +114,7 @@ class ImportReceipt:
     files: dict[str, ImportFacts]
     """By import id."""
     home_currency_choice: HomeCurrencyChoice | None = None
-    """None once the profile has a home currency, or while no account has one."""
+    """None once the profile has a home currency, or while there is no account."""
 
 
 def read_import_receipt(
@@ -110,15 +134,46 @@ def read_import_receipt(
     currencies: dict[str, str | None] = {a.account_id: a.currency_code for a in created}
     currencies |= _account_currencies(db)
     files = _facts(db, ids, currencies)
+    return ImportReceipt(
+        files=files, home_currency_choice=_home_currency_choice(db, currencies)
+    )
+
+
+def _home_currency_choice(
+    db: Database, currencies: dict[str, str | None]
+) -> HomeCurrencyChoice | None:
+    """Read the loaded rows too: a refresh may not have reached every account."""
+    archived = {
+        str(row[0])
+        for row in db.execute(
+            f"SELECT account_id FROM {ACCOUNT_SETTINGS.full_name} WHERE archived"  # TableRef constant
+        ).fetchall()
+    }
+    rows = db.execute(
+        f"""
+        {_LOADED_ROWS}
+        SELECT account_id, LIST(DISTINCT currency) FILTER (currency IS NOT NULL),
+               COUNT(*) FILTER (currency IS NULL)
+        FROM loaded GROUP BY account_id
+        """  # TableRef constants
+    ).fetchall()
+    stated = {
+        account_id: (codes or (), unstated)
+        for account_id, codes, unstated in rows
+        if account_id not in archived
+    }
     in_use = {code for code in currencies.values() if code}
-    in_use |= {c for f in files.values() for a in f.accounts for c in a.currencies}
-    choice = None
-    if in_use and ProfileSettingsRepo(db).get_home_currency() is None:
-        choice = HomeCurrencyChoice(
-            currencies=tuple(sorted(in_use)),
-            some_unknown=None in currencies.values(),
-        )
-    return ImportReceipt(files=files, home_currency_choice=choice)
+    in_use |= {code for codes, _ in stated.values() for code in codes}
+    unknown = [
+        account_id
+        for account_id in currencies.keys() | stated.keys()
+        if not currencies.get(account_id) and stated.get(account_id, ((), 1))[1]
+    ]
+    if not in_use and not unknown:
+        return None
+    if ProfileSettingsRepo(db).get_home_currency() is not None:
+        return None
+    return HomeCurrencyChoice(tuple(sorted(in_use)), some_unknown=bool(unknown))
 
 
 def _account_currencies(db: Database) -> dict[str, str | None]:
@@ -138,27 +193,13 @@ def _facts(
     placeholders = ", ".join("?" for _ in ids)
     loaded = db.execute(
         f"""
-        WITH loaded AS (
-            SELECT import_id, 'ofx' AS source_type, source_origin, source_account_key,
-                   date_posted_source_date AS transaction_date,
-                   UPPER(NULLIF(TRIM(currency_code), '')) AS currency
-            FROM {OFX_TRANSACTIONS.full_name}
-            UNION ALL
-            SELECT import_id, source_type, source_origin, source_account_key,
-                   transaction_date, UPPER(NULLIF(TRIM(currency), ''))
-            FROM {TABULAR_TRANSACTIONS.full_name}
-        )
-        SELECT loaded.import_id, links.account_id,
-               MIN(loaded.transaction_date), MAX(loaded.transaction_date),
-               LIST(DISTINCT loaded.currency) FILTER (loaded.currency IS NOT NULL),
-               COUNT(*) FILTER (loaded.currency IS NULL)
+        {_LOADED_ROWS}
+        SELECT import_id, account_id,
+               MIN(transaction_date), MAX(transaction_date),
+               LIST(DISTINCT currency) FILTER (currency IS NOT NULL),
+               COUNT(*) FILTER (currency IS NULL)
         FROM loaded
-        JOIN {ACCOUNT_LINKS.full_name} AS links
-          ON links.status = 'accepted' AND links.ref_kind = 'source_native'
-         AND links.source_type = loaded.source_type
-         AND links.source_origin = loaded.source_origin
-         AND links.ref_value = loaded.source_account_key
-        WHERE loaded.import_id IN ({placeholders})
+        WHERE import_id IN ({placeholders})
         GROUP BY ALL
         """,  # TableRef constants and placeholders; values parameterized
         ids,

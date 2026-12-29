@@ -752,7 +752,11 @@ def import_files_command(
                         import_receipt,
                         landed,
                         rebuilt=batch_result.transforms_applied
-                        or (refresh and not batch_result.imported_count),
+                        or (
+                            refresh
+                            and not batch_result.imported_count
+                            and not batch_result.transforms_error
+                        ),
                         refresh_steps=refresh_steps,
                     )
     except Exception as _exc:  # dispatch on type below
@@ -1528,6 +1532,11 @@ def _review_steps(receipt: ImportReceipt) -> list[str]:
             steps.append(
                 f"All your accounts use {code}. Make it your home currency: "
                 + generated_cli_command(*set_home, code)
+            )
+        elif not choice.currencies:
+            steps.append(
+                "None of your accounts has a currency yet. Choose a home currency: "
+                + generated_cli_command(*set_home, "<CODE>")
             )
         else:
             known = " and ".join(choice.currencies)

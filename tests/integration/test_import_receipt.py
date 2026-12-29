@@ -147,6 +147,12 @@ def test_a_saved_file_whose_refresh_failed_says_what_landed_and_how_to_go_on(
     steps = _steps(result)
     assert steps["Rebuild your reports; do not import again"] == ["refresh"]
     assert "Then see cash flow for these dates" in steps
+
+    # Trying the file again, as the failure invites, must not read as rebuilt.
+    again = _import(qfx)
+    assert again.exit_code == 1
+    assert "Rebuild your reports; do not import again" in _steps(again)
+
     assert _run(*steps["Undo this import"], "--yes").exit_code == 0
     assert _raw_rows() == 0
 
@@ -178,6 +184,32 @@ def test_mixed_and_missing_currencies_leave_the_code_to_the_person(
     ]
     assert "use USD, and some have none, so totals stay separate" in label
     assert command[-1] == "<CODE>"
+
+
+def test_an_account_no_refresh_has_read_still_counts_as_missing_a_currency(
+    qfx: Path, csv: Path
+) -> None:
+    _import(csv, "--no-refresh")
+
+    [label] = [x for x in _steps(_import(qfx, "--no-refresh")) if "home currency" in x]
+
+    assert "use USD, and some have none" in label
+
+
+def test_rows_that_all_state_a_currency_leave_none_missing(tmp_path: Path) -> None:
+    path = tmp_path / "trip.csv"
+    path.write_text(
+        "Date,Amount,Description,Currency\n"
+        "2026-01-05,-4.50,Coffee,EUR\n2026-01-06,-3.00,Tea,USD\n"
+    )
+
+    result = _run(
+        *("import", "confirm", path, "--accept", "--no-refresh"),
+        *("--new-account", "Trip"),
+    )
+
+    [label] = [x for x in _steps(result) if "home currency" in x]
+    assert "use EUR and USD, so totals stay separate" in label
 
 
 def test_quiet_keeps_the_receipt_and_drops_the_next_steps(qfx: Path) -> None:
@@ -230,5 +262,7 @@ def test_import_confirm_ends_the_same_way(tmp_path: Path) -> None:
     assert "2026-01-05 to 2026-01-05" in result.stdout
     steps = _steps(result)
     assert "Then see cash flow for these dates" in steps
+    choose = steps["None of your accounts has a currency yet. Choose a home currency"]
+    assert choose == ["profile", "set", "home_currency", "<CODE>"]
     assert _run(*steps["Undo this import"], "--yes").exit_code == 0
     assert _raw_rows() == 0

@@ -266,7 +266,7 @@ For each file, the receipt shows:
 - **`Skipped`**: rows MoneyBin could not read, numbered from the first row under the header, and lines after the last transaction. It appears only when a file had some.
 - **`Signs`**: the sign convention saved with a PDF statement's layout, when the file was read with one.
 
-The `›` lines are commands to run next; `--quiet` leaves them out. A profile with no home currency also gets the command that sets one. It names the currency only when every account uses the same one.
+The `›` lines are commands to run next; `--quiet` leaves them out. A profile with no home currency also gets the command that sets one. It names the currency only when every account uses the same one; otherwise you choose the code.
 
 To defer the SQLMesh apply when chaining many imports, pass `--no-refresh`. Finish with one `moneybin transform apply`, which rebuilds the SQLMesh models but skips transaction matching and categorization. To run those too, finish with `moneybin refresh` instead.
 
@@ -435,11 +435,18 @@ $ moneybin import confirm checking.csv --accept --new-account "Everyday Checking
 ✓ Import complete
 File:         checking.csv
 Saved:        7 rows
-Import:       86971a69-17c6-4004-bbe2-6df8705d4363
+Account:      Everyday Checking (fce9e56f433a), no currency, so not in your totals
+Dates:        2026-01-02 to 2026-01-20
+Outcome:      imported, 7 transactions
+Import:       3b07a1b0-a63f-4d86-a007-8148fe589be0
 Derived data: Refreshed
+› See cash flow for these dates: moneybin reports cash-flow --by account --from-month 2026-01 --to-month 2026-01
+› Undo this import: moneybin import revert 3b07a1b0-a63f-4d86-a007-8148fe589be0
+› Set the currency of Everyday Checking: moneybin accounts set fce9e56f433a --currency '<CODE>'
+› None of your accounts has a currency yet. Choose a home currency: moneybin profile set home_currency '<CODE>'
 ```
 
-The last line says the derived tables are current: `import confirm` runs the same refresh `import files` runs. When confirming several files, pass `--no-refresh` and finish with one `moneybin refresh`.
+`Derived data` says the derived tables are current: `import confirm` runs the same refresh `import files` runs. When confirming several files, pass `--no-refresh` and finish with one `moneybin refresh`.
 
 When a proposal is wrong, name the right column with `--mapping`, once per field: `--mapping description="Memo"`. A correction resolves on first contact too.
 
@@ -1518,5 +1525,5 @@ Commands ran from the fixture directory at 100 columns, with color disabled and 
 
 - **`import files checking.csv --format maybe`:** nothing is trimmed. The last line is the only one on stderr.
 - **The first `import files savings.ofx`:** only stdout is shown. Stderr contained the created-account notice with its rename hint. The capture harness measured the elapsed time, outside the command output. The rows from `Account` down were captured again on 2026-12-29 from an equivalent synthetic file, as was the repeat import.
-- **`import confirm checking.csv`:** only stdout is shown. Stderr contains the created-account notice and rename hint.
+- **`import confirm checking.csv`:** only stdout is shown. Stderr contains the created-account notice and rename hint. It was captured again on 2026-12-29 from an equivalent synthetic file.
 - **`import history`:** captured before the forced re-import under [For scripts and agents](#for-scripts-and-agents).
