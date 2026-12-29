@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, cast
 from unittest.mock import MagicMock
 
+import duckdb
 import pytest
 import typer
 from typer.testing import CliRunner
@@ -182,7 +183,10 @@ class TestDuckDBCLIInitialization:
         )
         mocker.patch(
             "moneybin.cli.commands.db.subprocess.run",
-            side_effect=subprocess.CalledProcessError(1, ["duckdb", "-c", "SELECT 42"]),
+            side_effect=[
+                subprocess.CalledProcessError(1, ["duckdb", "-c", "SELECT 42"]),
+                subprocess.CompletedProcess(["duckdb", "--version"], 0, stdout=""),
+            ],
         )
 
         with caplog.at_level("ERROR"), pytest.raises(typer.Exit) as exit_info:
@@ -193,6 +197,56 @@ class TestDuckDBCLIInitialization:
         assert exit_info.value.exit_code == 1
         assert "Query failed (exit status 1)" in caplog.text
         assert "SELECT 42" not in caplog.text
+
+    @pytest.mark.parametrize(
+        ("cli_version", "attaches", "diagnosed"),
+        [
+            pytest.param("0.0.1", False, True, id="old-cli-cannot-attach"),
+            pytest.param("0.0.1", True, False, id="old-cli-attached-so-sql-failed"),
+            pytest.param(duckdb.__version__, False, False, id="same-version"),
+        ],
+    )
+    def test_failure_names_an_outdated_cli_and_offers_built_in_sql(
+        self,
+        mocker: Any,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        cli_version: str,
+        attaches: bool,
+        diagnosed: bool,
+    ) -> None:
+        """Only an old CLI that cannot open the file is told to update."""
+        database = tmp_path / "test.duckdb"
+        database.touch()
+        fake_cli = tmp_path / "duckdb"
+        fake_cli.write_text(
+            "#!/bin/sh\n"
+            f'[ "$1" = --version ] && echo "v{cli_version} (Fake) abc" && exit 0\n'
+            f'case "$*" in *"SELECT 42"*) exit 1;; *) exit {0 if attaches else 1};; esac\n'
+        )
+        fake_cli.chmod(0o755)
+        mocker.patch(
+            "moneybin.cli.commands.db.shutil.which", return_value=str(fake_cli)
+        )
+        mocker.patch(
+            "moneybin.cli.commands.db._duckdb_cli_environment",
+            return_value=os.environ.copy(),
+        )
+
+        with pytest.raises(typer.Exit) as exit_info:
+            db_commands._run_duckdb_cli(  # pyright: ignore[reportPrivateUsage]
+                database,
+                extra_args=["-c", "SELECT 42"],
+                start_msg="",
+                hint_msg="",
+                error_noun="Query",
+            )
+
+        assert exit_info.value.exit_code == 1
+        stderr = capsys.readouterr().err
+        assert (f"{fake_cli} is DuckDB {cli_version}" in stderr) is diagnosed
+        assert (duckdb.__version__ in stderr) is diagnosed
+        assert ("moneybin sql query" in stderr) is diagnosed
 
     @pytest.mark.integration
     def test_duckdb_cli_supports_environment_lookup(self) -> None:
@@ -486,6 +540,7 @@ class TestShellCommand:
 
         result = runner.invoke(app, ["shell"])
         assert result.exit_code == 1
+        assert "moneybin sql query" in result.stderr.split("Install from")[1]
 
     def test_shell_locked_database_exits_1(
         self,

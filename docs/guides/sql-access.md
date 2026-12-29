@@ -49,7 +49,7 @@ Use `moneybin sql query` for privacy-safe reads, `db query` for raw one-shot out
 
 DBeaver, your own Python `duckdb` client, and anything else that speaks DuckDB can read the file too. They require the encryption key; see [Connect an external client](#connect-an-external-client).
 
-`db query`, `db shell`, and `db ui` require the DuckDB CLI binary on `PATH`. Install it from [duckdb.org/docs/installation](https://duckdb.org/docs/installation/). `sql query` does not need it.
+`db query`, `db shell`, and `db ui` require the DuckDB CLI binary on `PATH`. Install version 2.0.1 or newer from [duckdb.org/docs/installation](https://duckdb.org/docs/installation/). If the CLI is missing or too old, the command says so. `sql query` does not need it.
 
 All four assume the database is **unlocked**, meaning the encryption key is in the OS keychain:
 
@@ -187,7 +187,7 @@ The same command writes a security warning to stderr. That is intentional and un
 
 ### Get the database path
 
-A typical install puts the file at `~/.moneybin/profiles/default/moneybin.duckdb`. The general form is `<base>/profiles/<profile>/moneybin.duckdb`, where `<base>` is the first of these that applies:
+`moneybin db info` prints the path on its `Database:` line. A typical install puts the file at `~/.moneybin/profiles/default/moneybin.duckdb`. The general form is `<base>/profiles/<profile>/moneybin.duckdb`, where `<base>` is the first of these that applies:
 
 1. `--home` or `$MONEYBIN_HOME`, if either is given.
 2. In development mode, `<repo-root>/.moneybin` inside a MoneyBin checkout or `<cwd>/.moneybin` outside one.
@@ -198,9 +198,16 @@ See [`database-security.md`](database-security.md) for the full resolution order
 
 ### DuckDB version compatibility
 
-Use a DuckDB release with the same major.minor as MoneyBin's, or one with documented forward-compatibility. The encrypted file format is versioned with DuckDB itself, so the version that wrote the file must be compatible with the version reading it.
+MoneyBin currently bundles **DuckDB 2.0.1** and requires `duckdb>=2.0.1`. Use the same version or a newer one. This covers the DuckDB CLI, the Python package, and the driver inside a tool such as DBeaver.
 
-MoneyBin currently bundles **DuckDB 2.0.1**. That version is pinned in `uv.lock`; `pyproject.toml` only sets a floor, `duckdb>=2.0.1`. A version mismatch typically surfaces as an opaque `IO Error` or `Serialization Error` on ATTACH.
+An older client cannot open a database that 2.0.1 created, even from the same 2.0 series. Its error names storage numbers instead of the version to install:
+
+| Client | Error on `ATTACH` |
+|---|---|
+| 2.0.0 | `cannot initialize database with storage version 68 - which is lower than what the database itself uses (69)` |
+| 1.5.5 | `Trying to read a database file with version number 999, but we can only read versions between 64 and 68` |
+
+Update the client to fix either one. Until then, `moneybin sql query` reads the same data with no client at all.
 
 `moneybin db info` prints the DuckDB version *currently running*, from `SELECT version()`. Match your external client against that number.
 
@@ -208,12 +215,10 @@ It is not a record of what wrote the file, because DuckDB persists no writer-ver
 
 ### DuckDB CLI
 
-The DuckDB prompt does not expand `$KEY`, so step 2 needs the key as text. Run `moneybin db key show` first and copy the key it prints.
-
-1. Capture the key and open DuckDB:
+1. Print the key and copy it, then open DuckDB:
 
     ```bash
-    KEY=$(moneybin db key show -q)
+    moneybin db key show
     duckdb
     ```
 
@@ -234,7 +239,9 @@ What each option does:
 
 ### Python
 
-Open an in-memory `connect()` first, then `ATTACH` the encrypted file. DuckDB's Python bindings don't accept `ENCRYPTION_KEY` as a `connect()` config option.
+Open an in-memory `connect()` first, then `ATTACH` the encrypted file. DuckDB's Python bindings don't accept the key as a `connect()` config option.
+
+This runs as a script or as one notebook cell. It needs `pip install "duckdb>=2.0.1" pandas`, and your own database path in `DB`:
 
 ```python
 import duckdb
@@ -255,21 +262,41 @@ conn.execute(
 conn.execute("USE moneybin")
 
 df = conn.sql(
-    "SELECT * FROM core.fct_transactions WHERE account_id = ? LIMIT 100",
-    params=["acc_abc123"],
+    """
+    SELECT year_month, currency_code, total_spend
+    FROM reports.spending_trend
+    WHERE category = ?
+    ORDER BY year_month DESC
+    """,
+    params=["Food & Drink"],
 ).df()
+conn.close()  # an open connection blocks MoneyBin's writes
 ```
 
 Once attached, `conn.execute(sql, [params])` supports proper `?` placeholder binding. Use it for any value that didn't come from your own source code.
 
 ### DBeaver
 
-1. Install the DuckDB driver from DBeaver's driver manager (or [duckdb.org/docs/clients/dbeaver](https://duckdb.org/docs/clients/dbeaver)).
-2. Choose New Connection → DuckDB and point it at `moneybin.duckdb`. The JDBC URL is `jdbc:duckdb:/Users/you/.moneybin/profiles/default/moneybin.duckdb`.
-3. In the connection's *Driver properties*, add `encryption_key` with the hex value from `moneybin db key show`.
-4. Optional but recommended: set `access_mode=read_only` in the same panel.
+DuckDB's JDBC driver, which DBeaver uses, refuses the key as a connection property. Connect to an empty in-memory database and attach the encrypted file from there:
 
-DBeaver hands these properties to the JDBC driver, which then issues an encrypted ATTACH on connect.
+1. Install the DuckDB driver, version 2.0.1 or newer, from DBeaver's driver manager (or [duckdb.org/docs/clients/dbeaver](https://duckdb.org/docs/clients/dbeaver)).
+2. Create a DuckDB connection with `:memory:` as the path. Its JDBC URL is `jdbc:duckdb::memory:`.
+3. Open one SQL editor and run the [`ATTACH` and `USE` statements](#duckdb-cli) there, with your own path and key. Keep `READ_ONLY`.
+4. Run your queries in that same editor. Another connection starts empty and needs its own `ATTACH`.
+
+### Match a report's numbers
+
+A `reports.*` view holds every row the report can draw on. The matching `moneybin reports` command runs its own SQL over that view, so the two can differ.
+
+`reports spending-trend` shows only the last 12 calendar months unless you pass `--from-month` and `--to-month`. On the demo profile, whose data ends in December 2025, the command run in December 2026 returns no rows. The view returns 288, from 2023-01 to 2025-12.
+
+To see what a report adds, print its SQL:
+
+```bash
+moneybin reports explain core:spending_trend
+```
+
+The `SQL:` block shows the view it reads and the filters and ordering around it. Copy it into your tool and replace each `?` with a quoted value. For this report, those are the first and last dates, such as `'2025-01-01'` and `'2025-12-31'`.
 
 ### Other tools (Datasette, Metabase, etc.)
 
@@ -290,14 +317,14 @@ Each path reports errors in its own place. Of the CLI paths below, only `sql que
 | Path | Where the error appears | Exit code |
 |---|---|---|
 | `sql query` | JSON envelope on stdout with `--output json`; otherwise a `×`-prefixed message on stderr | `1` either way |
-| `db query` | DuckDB error to stderr; no JSON envelope on the error path | `1` |
+| `db query` | DuckDB error to stderr, plus what to update if the DuckDB CLI is too old; no JSON envelope | `1` |
 | `db shell` / `db ui` | DuckDB error printed inline in the shell | Subprocess exit `1` on hard failure |
 | External `duckdb` Python | Raises `duckdb.Error` or a subclass | — |
 | MCP `sql_query` | Response envelope | — |
 
 **`sql query`.** Rejected, unparseable, out-of-scope, unknown-table, and failed queries all raise a classified error (`error_codes.SQL_*`). The JSON form is a structured error envelope.
 
-**External `duckdb` Python.** Specific subclasses include `duckdb.IOException`, `duckdb.InvalidInputException`, `duckdb.CatalogException`, and `duckdb.BinderException`. A wrong `ENCRYPTION_KEY` surfaces as a generic decryption / IO error, because DuckDB doesn't distinguish bad-key from corrupt-file.
+**External `duckdb` Python.** Specific subclasses include `duckdb.IOException`, `duckdb.InvalidInputException`, `duckdb.CatalogException`, and `duckdb.BinderException`. A wrong `ENCRYPTION_KEY` raises `InvalidInputException` with `Wrong encryption key used to open the database file`.
 
 **MCP `sql_query`.** Errors use the standard response envelope with `status: "error"` and `error: {code, message, hint?}`. Validation rejections (writes, file access, URL literals) return `status: "ok"` with `data.error` set. The tool itself succeeded; the query was just not allowed.
 

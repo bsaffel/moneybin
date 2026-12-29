@@ -7,6 +7,7 @@ managing the encryption lifecycle of the MoneyBin DuckDB database.
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess  # noqa: S404  # subprocess used with static args for DuckDB CLI invocation and lsof/ps process inspection
 import sys
@@ -152,6 +153,50 @@ def _check_duckdb_cli() -> str | None:
         str | None: Path to DuckDB CLI executable, or None if not found.
     """
     return shutil.which("duckdb")
+
+
+_BUILT_IN_SQL_HINT = (
+    'To query this profile without the DuckDB CLI: moneybin sql query "<your SQL>"'
+)
+
+
+def _report_outdated_duckdb_cli(
+    duckdb_path: str, db_path: Path, environment: dict[str, str]
+) -> None:
+    """After a failure, say so when the CLI is too old to open the database.
+
+    DuckDB's own message names internal storage numbers, not the program to
+    update. Even a patch release can refuse a newer one's file: 2.0.0 cannot
+    open what 2.0.1 creates.
+    """
+    import duckdb
+
+    reported = subprocess.run(  # noqa: S603  # resolved CLI path and a static flag
+        [duckdb_path, "--version"], check=False, capture_output=True, text=True
+    ).stdout
+    cli = re.search(r"v(\d+)\.(\d+)\.(\d+)", reported)
+    engine = re.match(r"(\d+)\.(\d+)\.(\d+)", duckdb.__version__)
+    if cli is None or engine is None:
+        return
+    if tuple(map(int, cli.groups())) >= tuple(map(int, engine.groups())):
+        return
+    # An old CLI can still open a file no newer engine has upgraded, so a
+    # failure there is the caller's SQL, not the version.
+    attach = subprocess.run(  # noqa: S603  # same static setup the failed command ran
+        [duckdb_path, "-no-init", "-c", _attach_sql(db_path)],
+        check=False,
+        capture_output=True,
+        env=environment,
+    )
+    if attach.returncode == 0:
+        return
+    typer.echo(
+        f"{duckdb_path} is DuckDB {'.'.join(cli.groups())}, older than the "
+        f"{duckdb.__version__} MoneyBin uses, and cannot open this database.\n"
+        "Update it: https://duckdb.org/docs/installation/\n"
+        f"{_BUILT_IN_SQL_HINT}",
+        err=True,
+    )
 
 
 def _attach_sql(db_path: Path) -> str:
@@ -346,6 +391,7 @@ def _run_duckdb_cli(
     if duckdb_path is None:
         logger.error(format_cli_failure("DuckDB CLI not found in PATH"))
         typer.echo("Install from: https://duckdb.org/docs/installation/", err=True)
+        typer.echo(_BUILT_IN_SQL_HINT, err=True)
         raise typer.Exit(1)
 
     from moneybin.database import database_key_error_hint
@@ -377,15 +423,17 @@ def _run_duckdb_cli(
         cmd = [duckdb_path, "-no-init", "-cmd", _attach_sql(db_path)]
         if extra_args:
             cmd.extend(extra_args)
-        subprocess.run(  # noqa: S603  # cmd built from static args and validated flags
-            cmd, check=True, env=child_environment
-        )
-    except subprocess.CalledProcessError as e:
-        # Never str(e): it quotes the whole command line, the caller's SQL included.
-        logger.error(
-            format_cli_failure(f"{error_noun} failed (exit status {e.returncode})")
-        )
-        raise typer.Exit(1) from e
+        try:
+            subprocess.run(  # noqa: S603  # cmd built from static args and validated flags
+                cmd, check=True, env=child_environment
+            )
+        except subprocess.CalledProcessError as e:
+            # Never str(e): it quotes the whole command line, the caller's SQL included.
+            logger.error(
+                format_cli_failure(f"{error_noun} failed (exit status {e.returncode})")
+            )
+            _report_outdated_duckdb_cli(duckdb_path, db_path, child_environment)
+            raise typer.Exit(1) from e
     except KeyboardInterrupt:
         if exit_msg:
             emit_cli_outcome(exit_msg)
