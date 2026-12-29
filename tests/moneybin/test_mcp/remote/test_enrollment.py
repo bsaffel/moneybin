@@ -363,7 +363,8 @@ def test_resume_cannot_replace_missing_enrollment(bootstrap: ProfileBootstrap) -
 
 
 @pytest.mark.parametrize(
-    "case", ["create", "resume", "missing", "bad-owner", "bad-timeout"]
+    "case",
+    ["create", "resume", "verify", "verify-new", "missing", "bad-owner", "bad-timeout"],
 )
 async def test_provision_uses_verified_enrollment(
     bootstrap: ProfileBootstrap, case: str
@@ -395,7 +396,7 @@ async def test_provision_uses_verified_enrollment(
             owner,
             _wire(_metadata(config=recipe.ingress.expected_private_bootstrap_config())),
         )
-        if case == "resume":
+        if case in {"resume", "verify"}:
             setup.prepare_enrolled_identity(
                 prepared, owner, recipe, store, new_node_id="node-a"
             )
@@ -408,7 +409,10 @@ async def test_provision_uses_verified_enrollment(
                 owner,
                 recipe,
                 store=store,
-                new_node_id=None if case in {"resume", "missing"} else "node-a",
+                new_node_id=None
+                if case in {"resume", "verify", "missing"}
+                else "node-a",
+                verify_receipt=receipt if case in {"verify", "verify-new"} else None,
                 owner_spec=PocketOwnerSpec(
                     owner_id=CLIENT if case == "bad-owner" else OWNER,
                     username="synthetic",
@@ -420,7 +424,7 @@ async def test_provision_uses_verified_enrollment(
                 ),
                 startup_timeout=0 if case == "bad-timeout" else 3,
             )
-            if case in {"bad-owner", "bad-timeout", "missing"}:
+            if case in {"bad-owner", "bad-timeout", "missing", "verify-new"}:
                 with pytest.raises((IdentitySetupError, EnrollmentError)):
                     await operation
                 run.assert_not_called()
@@ -428,6 +432,8 @@ async def test_provision_uses_verified_enrollment(
                 return
             assert await operation == receipt
             assert run.await_args is not None
+            if case == "verify":
+                assert run.await_args.kwargs["verify_receipt"] == receipt
             assert (
                 run.await_args.kwargs["encryption_key"]
                 == load_enrollment(store, prepared.journal).encryption_key

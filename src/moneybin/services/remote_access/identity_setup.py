@@ -58,6 +58,14 @@ class IdentitySetupReceipt:
     secret_id: str
 
 
+@dataclass(frozen=True)
+class VerifiedOwnerEnrollment:
+    """Registered passkeys observed during setup. Fresh login is still required."""
+
+    identity: IdentitySetupReceipt
+    credential_count: int
+
+
 def pocket_bootstrap(bootstrap: ProfileBootstrap) -> ProfileBootstrap:
     """Canonicalize setup inputs only. Persisted journals must still match exactly."""
     validated = ProfileBootstrap.model_validate(bootstrap.model_dump())
@@ -230,8 +238,9 @@ class PreparedIdentitySetup:
         api_key: SecretStr,
         config: RemoteMCPConfig,
         store: SecretStore,
-    ) -> IdentitySetupReceipt:
-        """Persist new credentials once, or verify an existing exact binding read-only."""
+        verify_receipt: IdentitySetupReceipt | None = None,
+    ) -> IdentitySetupReceipt | VerifiedOwnerEnrollment:
+        """Provision once, or check passkeys read-only against a prior receipt."""
         try:
             self._assert_owned()
             self.validate_binding(owner_spec, config)
@@ -246,6 +255,14 @@ class PreparedIdentitySetup:
             except SecretNotFoundError:
                 credential = None
             self._assert_owned()
+            if verify_receipt is not None and (
+                credential is None
+                or verify_receipt
+                != IdentitySetupReceipt(
+                    self.journal.owner_id, client_id, credential.secret_id
+                )
+            ):
+                raise IdentitySetupError(_RECOVERY)
             callback = self.journal.bootstrap.resource_url.removesuffix("/mcp")
             callback += "/auth/callback"
             async with PocketProvisioner(
@@ -304,6 +321,10 @@ class PreparedIdentitySetup:
                 ):
                     raise IdentitySetupError(_RECOVERY)
                 self._assert_owned()
+                if verify_receipt is not None:
+                    count = await provider.verify_owner_credentials(owner_spec)
+                    self._assert_owned()
+                    return VerifiedOwnerEnrollment(verify_receipt, count)
                 return IdentitySetupReceipt(
                     self.journal.owner_id, client_id, credential.secret_id
                 )
