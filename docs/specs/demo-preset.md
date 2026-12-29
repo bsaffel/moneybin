@@ -348,7 +348,7 @@ prose menu.
 ### Error handling
 
 - `handle_cli_errors()` plus a `DatabaseKeyError` catch (with the
-  `moneybin db unlock` hint), per `cli.md`.
+  key-recovery hint), per `cli.md`.
 - A **non-clean doctor is a non-zero exit** with the failing invariants
   surfaced. A demo that boots dirty is a real signal, not a warning to swallow.
 - Refresh / SQLMesh hard-failures propagate (unlike `synthetic generate`, which

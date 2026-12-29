@@ -60,7 +60,6 @@ moneybin --profile example export report --help
 
 - **MoneyBin installed.** Follow [Getting started](getting-started.md) for a source checkout. [Homebrew](installing-with-homebrew.md) becomes available with the first release. From a source checkout, type `uv run moneybin …` wherever this page shows `moneybin …`.
 - **A MoneyBin profile.** Run `moneybin profile create <name>` if you have none.
-- **An unlocked database.** If a passphrase-mode database is locked, run `moneybin db unlock` before launching the client. A locked auto-key database needs its saved key instead; see [Server doesn't start](#server-doesnt-start).
 - **A decision about your data.** Your client sends what it reads to its model provider. Read [What the AI Provider Sees](what-the-ai-sees.md) before you connect real data.
 
 ## Install into a client
@@ -520,12 +519,9 @@ Find the symptom you see and read only that section.
 
 ### Server doesn't start
 
-Unlock the database; a locked one is the most common cause. The fix depends on the key mode, which `moneybin db info` reports without unlocking:
+Check that MoneyBin can read the encryption key. `moneybin db info` shows `Key: available` when it can.
 
-- **Passphrase mode.** Run `moneybin db unlock` to unlock the active profile's database before launching the client.
-- **Auto-key mode (the default).** `db unlock` re-derives a key only on a passphrase-mode database. To reopen an auto-key profile that was locked, supply its saved key through `MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY` ([Database security](database-security.md#lifecycle-commands)).
-
-If the unlock prompt errors out, check that you've created a profile (`moneybin profile create <name>`) and that the profile passphrase is set up.
+If it shows `missing`, unlock your OS keychain and run `moneybin db info` again. If it still says `missing`, the entry is gone: [supply your saved key](database-security.md#keychain-wiped-os-reinstall-profile-reset-new-machine). If there is no profile yet, create one with `moneybin profile create <name>`.
 
 ### Client doesn't see any tools
 

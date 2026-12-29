@@ -410,7 +410,7 @@ with handle_cli_errors():
 
 Read-only commands: `reports *`, `accounts list/show/balance history/balance list`, `transactions list/search`, `categories list`, `merchants list`, `system status`, `db ps`.
 
-Write commands: all imports, categorize, curation, transform, `db init/lock/unlock/migrate`, `db query` (accepts arbitrary SQL — same reasoning as `sql.py` at line 303).
+Write commands: all imports, categorize, curation, transform, `db init/migrate`, `db query` (accepts arbitrary SQL — same reasoning as `sql.py` at line 303).
 
 **`sqlmesh_command()` in `cli/utils.py`**
 

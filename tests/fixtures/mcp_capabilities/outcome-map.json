@@ -1190,7 +1190,6 @@
     "mcp_tools": [],
     "cli_commands": [
       "db init",
-      "db unlock",
       "db key show",
       "db key rotate",
       "db key verify",
@@ -1226,7 +1225,6 @@
       "db info",
       "db backup",
       "db restore",
-      "db lock",
       "db ps",
       "db kill",
       "db migrate apply",

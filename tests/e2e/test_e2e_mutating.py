@@ -14,14 +14,12 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-import pexpect
 import pytest
 
 from tests.e2e.conftest import (
-    FAST_ARGON2_ENV,
     FIXTURES_DIR,
+    SUBPROCESS_ENV,
     TEST_ENCRYPTION_KEY,
-    TEST_PASSPHRASE,
     base_env,
     make_workflow_env,
     make_workflow_env_fast,
@@ -29,7 +27,6 @@ from tests.e2e.conftest import (
     run_cli,
     seed_pending_match,
 )
-from tests.pty_support import spawn_python_pty
 
 pytestmark = pytest.mark.e2e
 
@@ -126,7 +123,7 @@ class TestProfileLifecycle:
 
 
 class TestDBInit:
-    """Database initialization with different key modes.
+    """Database initialization.
 
     With null keyring (E2E default), db init stores the generated key
     as a no-op. The Database constructor falls through to the env var
@@ -135,7 +132,7 @@ class TestDBInit:
     system keychain.
     """
 
-    def test_db_init_auto_key(self, tmp_path: Path) -> None:
+    def test_db_init(self, tmp_path: Path) -> None:
         env = {
             "MONEYBIN_HOME": str(tmp_path),
             "MONEYBIN_PROFILE": "initauto",
@@ -145,95 +142,9 @@ class TestDBInit:
         result = run_cli("db", "init", "--yes", env=env)
         result.assert_success()
 
-    def test_db_init_passphrase(
-        self, tmp_path: Path, request: pytest.FixtureRequest
-    ) -> None:
-        db_path = tmp_path / "passphrase-e2e.duckdb"
-        program = """
-import os
-from pathlib import Path
-from unittest.mock import patch
-
-from moneybin.cli.commands.db import app
-from moneybin.config import DatabaseConfig, MoneyBinSettings
-from moneybin.database import Database
-from moneybin.secrets import SecretNotFoundError
-
-db_path = Path(os.environ["MONEYBIN_TEST_DB_PATH"])
-settings = MoneyBinSettings(
-    # No profile of this name is registered under the test home, so `db init`
-    # records no key mode; that path is covered by the db-command unit tests.
-    profile="passphrase-e2e",
-    database=DatabaseConfig(
-        path=db_path,
-        encryption_key_mode="passphrase",
-        backup_path=db_path.parent / "backups",
-        argon2_time_cost=1,
-        argon2_memory_cost=8192,
-        argon2_parallelism=1,
-        argon2_hash_len=32,
-    ),
-)
-
-class Store:
-    values = {}
-    def get_key(self, name):
-        if name not in self.values:
-            raise SecretNotFoundError(name)
-        return self.values[name]
-    def set_key(self, name, value):
-        self.values[name] = value
-    def delete_key(self, name):
-        if name not in self.values:
-            raise SecretNotFoundError(name)
-        del self.values[name]
-
-def invoke(args):
-    app(args=args, prog_name="moneybin db", standalone_mode=False)
-
-with patch("moneybin.config._current_settings", settings), patch(
-    "moneybin.secrets.SecretStore", Store
-):
-    invoke(["init", "--passphrase", "--yes"])
-    with Database(
-        db_path, secret_store=Store(), read_only=False, no_auto_upgrade=True
-    ) as db:
-        db.execute("CREATE TABLE raw.test_data (id INTEGER, val VARCHAR)")
-        db.execute("INSERT INTO raw.test_data VALUES (1, 'hello')")
-    invoke(["lock"])
-    assert "DATABASE__ENCRYPTION_KEY" not in Store.values
-    invoke(["unlock"])
-    with Database(
-        db_path, secret_store=Store(), read_only=False, no_auto_upgrade=True
-    ) as db:
-        row = db.execute("SELECT val FROM raw.test_data WHERE id = 1").fetchone()
-    assert row == ("hello",)
-print("roundtrip sentinel: hello")
-"""
-        process = spawn_python_pty(
-            program,
-            request=request,
-            env={
-                "MONEYBIN_HOME": str(tmp_path),
-                "MONEYBIN_TEST_DB_PATH": str(db_path),
-            },
-        )
-        process.child.expect("Enter passphrase")
-        process.child.sendline(TEST_PASSPHRASE)
-        process.child.expect("Confirm passphrase")
-        process.child.sendline(TEST_PASSPHRASE)
-        process.child.expect("Enter passphrase")
-        process.child.sendline(TEST_PASSPHRASE)
-        process.child.expect("roundtrip sentinel: hello")
-        process.child.expect(pexpect.EOF)
-        process.child.close()
-
-        assert process.child.exitstatus == 0
-        assert TEST_PASSPHRASE not in process.transcript.getvalue()
-
 
 class TestDBOperations:
-    """Backup, restore, lock/unlock, and key rotation."""
+    """Backup, restore, and key rotation."""
 
     def test_db_backup_and_restore(
         self, _mutating_profile_template: Path, tmp_path: Path
@@ -253,21 +164,6 @@ class TestDBOperations:
         assert backup_file is not None, "Backup file was not created"
         result = run_cli("db", "restore", "--from", str(backup_file), "--yes", env=env)
         result.assert_success()
-
-    def test_db_lock(self, _mutating_profile_template: Path, tmp_path: Path) -> None:
-        env = make_workflow_env_fast(tmp_path, "locktest", _mutating_profile_template)
-        result = run_cli("db", "lock", env=env)
-        result.assert_success()
-
-    def test_db_unlock_no_salt(
-        self, _mutating_profile_template: Path, tmp_path: Path
-    ) -> None:
-        """Unlock without a passphrase salt should fail gracefully."""
-        env = make_workflow_env_fast(tmp_path, "unlocktest", _mutating_profile_template)
-        result = run_cli("db", "unlock", env=env, input_text=f"{TEST_PASSPHRASE}\n")
-        # With null keyring, no passphrase salt is stored → exit 1
-        assert result.exit_code == 1
-        assert "Traceback (most recent call last)" not in result.output
 
     def test_db_rotate_key(
         self, _mutating_profile_template: Path, tmp_path: Path
@@ -1915,7 +1811,7 @@ class TestDemo:
         """Pasted back into a shell set to another profile, each opens the demo."""
         env = {
             **os.environ,
-            **FAST_ARGON2_ENV,
+            **SUBPROCESS_ENV,
             **base_env(tmp_path, "demo"),
             "MONEYBIN_PROFILE": "personal",
             "MONEYBIN_IMPORT___INBOX_ROOT": str(tmp_path / "inbox-root"),

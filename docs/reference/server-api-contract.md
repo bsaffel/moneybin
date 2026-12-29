@@ -780,7 +780,7 @@ either:
 | Plaid `public_token` | Briefly (in URL fragment during redirect) | Yes — exchanged for `access_token` | Short-lived, single-use. |
 | Plaid `access_token` | Never | Yes — encrypted at rest | Long-lived bearer that lets the server pull data from Plaid on your behalf. |
 | Bank transaction data (amounts, descriptions, merchants) | Yes — in your encrypted DuckDB profile | Yes — during sync and in retained results decryptable with the server's key | The client acknowledges a durable local load (`POST /sync/ack`). Expiry checks on reads cannot guarantee removal of untouched rows or backup copies. |
-| DuckDB encryption key | Yes — OS keychain or passphrase | Never | The server has no way to read your local database. |
+| DuckDB encryption key | Yes — OS keychain | Never | The server has no way to read your local database. |
 | OFX / CSV / PDF imports | Yes | Never | The bank-direct sync server is irrelevant to file-based imports. |
 
 The planned encrypted protocol limits access to retained deliveries. The

@@ -265,10 +265,7 @@ Four options, ranked from strongest guarantee to smallest change:
     - See [the threat model on Plaid](threat-model.md#plaid-itself-when-you-use-bank-direct-sync).
     - This alone does **not** keep the data off the model provider. When you query it through an agent, it reaches the provider like any other tool result.
     - Pair it with the CLI or a local model (options 1–2) to close that path too.
-4. **Lock the profile when you're not actively using the agent.**
-    - On an auto-key profile (the default, with no passphrase), save the key with `db key show` first. `db unlock` re-derives a key only from a passphrase ([Database security](database-security.md#lifecycle-commands)).
-    - Run `moneybin db lock`. After that, a new MCP session can't open the profile at all.
-    - Quit the AI app too. A session already running can still open the profile until it exits (see the `db lock` section of the [threat model](threat-model.md)).
+4. **Turn off or remove the AI app's MoneyBin server when you're not using it.** Then quit the app: a session already running can still open the profile until it exits.
 
 ---
 

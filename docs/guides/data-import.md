@@ -25,7 +25,6 @@ You need MoneyBin [installed](getting-started.md#1-install-from-source), a profi
 ```bash
 moneybin profile create main          # one-time per identity (work vs personal)
 moneybin db init                      # one-time per profile
-moneybin db unlock                    # each session
 moneybin system doctor                # exits 0 when ready to import
 ```
 

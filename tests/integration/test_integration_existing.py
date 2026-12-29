@@ -51,21 +51,22 @@ def encrypted_db(tmp_path: Path, mock_store: MagicMock) -> Database:
 
 
 # ---------------------------------------------------------------------------
-# 1. Passphrase round-trip: init → lock → unlock → verify DB opens
+# 1. Restore a backup made before a key rotation, typing its key at the prompt
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.integration
-class TestPassphraseRoundTrip:
-    """init --passphrase → lock → unlock → verify data is still there."""
+class TestRestoreOlderKeyBackup:
+    """back up → rotate → restore, entering the old key at a real terminal."""
 
-    def test_passphrase_init_lock_unlock_preserves_data(
+    def test_restore_prompts_for_the_old_key_and_keeps_the_new_one(
         self,
         tmp_path: Path,
         request: pytest.FixtureRequest,
     ) -> None:
-        """Data survives a lock/unlock cycle via passphrase derivation."""
-        db_path = tmp_path / "pp_test.duckdb"
+        """The old data returns under the new key, and the typed key is not shown."""
+        db_path = tmp_path / "older_key.duckdb"
+        old_key = "ab" * 32
         program = """
 import os
 from pathlib import Path
@@ -77,33 +78,24 @@ from moneybin.database import Database
 from moneybin.secrets import SecretNotFoundError
 
 db_path = Path(os.environ["MONEYBIN_TEST_DB_PATH"])
+backup = db_path.parent / "before_rotation.duckdb"
+KEY = "DATABASE__ENCRYPTION_KEY"
 settings = MoneyBinSettings(
-    # No profile of this name is registered under the test home, so `db init`
-    # records no key mode; that path is covered by the db-command unit tests.
-    profile="pp-test",
-    database=DatabaseConfig(
-        path=db_path,
-        encryption_key_mode="passphrase",
-        backup_path=db_path.parent / "backups",
-        argon2_time_cost=1,
-        argon2_memory_cost=8192,
-        argon2_parallelism=1,
-        argon2_hash_len=32,
-    ),
+    profile="older-key",
+    database=DatabaseConfig(path=db_path, backup_path=db_path.parent / "backups"),
 )
 
 class Store:
-    values = {}
+    profile = "older-key"
+    values = {KEY: os.environ["MONEYBIN_TEST_OLD_KEY"]}
     def get_key(self, name):
         if name not in self.values:
             raise SecretNotFoundError(name)
         return self.values[name]
+    def has_keychain_entry(self, name):
+        return name in self.values
     def set_key(self, name, value):
         self.values[name] = value
-    def delete_key(self, name):
-        if name not in self.values:
-            raise SecretNotFoundError(name)
-        del self.values[name]
 
 def invoke(args):
     app(args=args, prog_name="moneybin db", standalone_mode=False)
@@ -111,18 +103,19 @@ def invoke(args):
 with patch("moneybin.config._current_settings", settings), patch(
     "moneybin.secrets.SecretStore", Store
 ):
-    invoke(["init", "--passphrase", "--yes"])
+    invoke(["init", "--yes"])
     with Database(
         db_path, secret_store=Store(), read_only=False, no_auto_upgrade=True
     ) as db:
         db.execute("CREATE TABLE raw.test_data (id INTEGER, val VARCHAR)")
         db.execute("INSERT INTO raw.test_data VALUES (1, 'hello')")
-    invoke(["lock"])
-    assert "DATABASE__ENCRYPTION_KEY" not in Store.values
-    invoke(["unlock"])
-    with Database(
-        db_path, secret_store=Store(), read_only=False, no_auto_upgrade=True
-    ) as db:
+    invoke(["backup", "--output", str(backup)])
+    invoke(["key", "rotate", "--yes"])
+    new_key = Store.values[KEY]
+    assert new_key != os.environ["MONEYBIN_TEST_OLD_KEY"]
+    invoke(["restore", "--from", str(backup), "--yes"])
+    assert Store.values[KEY] == new_key
+    with Database(db_path, secret_store=Store(), read_only=True) as db:
         row = db.execute("SELECT val FROM raw.test_data WHERE id = 1").fetchone()
     assert row == ("hello",)
 print("roundtrip sentinel: hello")
@@ -133,20 +126,17 @@ print("roundtrip sentinel: hello")
             env={
                 "MONEYBIN_HOME": str(tmp_path),
                 "MONEYBIN_TEST_DB_PATH": str(db_path),
+                "MONEYBIN_TEST_OLD_KEY": old_key,
             },
         )
-        process.child.expect("Enter passphrase")
-        process.child.sendline("testpass123")
-        process.child.expect("Confirm passphrase")
-        process.child.sendline("testpass123")
-        process.child.expect("Enter passphrase")
-        process.child.sendline("testpass123")
+        process.child.expect("Key this backup was made with")
+        process.child.sendline(old_key)
         process.child.expect("roundtrip sentinel: hello")
         process.child.expect(pexpect.EOF)
         process.child.close()
 
         assert process.child.exitstatus == 0
-        assert "testpass123" not in process.transcript.getvalue()
+        assert old_key not in process.transcript.getvalue()
 
 
 # ---------------------------------------------------------------------------

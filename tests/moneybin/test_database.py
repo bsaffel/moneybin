@@ -271,12 +271,12 @@ class TestDatabaseKeyErrorHint:
         hint = database_key_error_hint()
 
         assert "db init" in hint
-        assert "db unlock" not in hint
+        assert "keychain" not in hint
 
-    def test_existing_database_hints_both_unlock_and_env_var_never_db_init(
+    def test_existing_database_hints_both_keychain_and_env_var_never_db_init(
         self, tmp_path: Path, mocker: MockerFixture
     ) -> None:
-        """File exists — ambiguous: offer db unlock AND the keychain-free env var.
+        """File exists — ambiguous: offer the keychain AND the keychain-free env var.
 
         Never leads with db init against a database that already holds data
         (the dangerous suggestion #419 was filed about), and always includes a
@@ -293,7 +293,7 @@ class TestDatabaseKeyErrorHint:
 
         hint = database_key_error_hint()
 
-        assert "db unlock" in hint
+        assert "Unlock the OS keychain" in hint
         assert "MONEYBIN_PROFILE__TEST__DATABASE__ENCRYPTION_KEY" in hint
         assert "db init" not in hint
 
@@ -329,69 +329,14 @@ class TestDatabaseKeyErrorHint:
 
         hint = database_key_error_hint(selected)
 
-        assert "db unlock" in hint
+        assert "Unlock the OS keychain" in hint
         assert "db init" not in hint
 
 
 class TestInitDb:
     """init_db() — refuses to overwrite an ambiguously-unreadable secret (see #419)."""
 
-    def test_passphrase_mode_refuses_when_prev_key_read_denied(
-        self, db_dir: Path
-    ) -> None:
-        """A denied prev_key read must not be treated as "no previous key".
-
-        Proceeding would overwrite the real key with a freshly-derived one,
-        then delete it on rollback if the (now-mismatched) database fails to
-        open — permanently losing access.
-        """
-        from moneybin.database import init_db
-        from moneybin.secrets import SecretUnavailableError
-
-        store = MagicMock()
-        store.get_key.side_effect = SecretUnavailableError("denied")
-        db_path = db_dir / "moneybin.duckdb"
-        db_path.write_bytes(b"pre-existing-encrypted-content")
-
-        with pytest.raises(DatabaseKeyError, match="denied"):
-            init_db(
-                db_path,
-                passphrase="test-passphrase",  # noqa: S106  # test fixture, not a real credential
-                secret_store=store,
-            )
-
-        store.set_key.assert_not_called()
-        store.delete_key.assert_not_called()
-
-    def test_passphrase_mode_refuses_when_prev_salt_read_denied(
-        self, db_dir: Path
-    ) -> None:
-        """Same refusal for the salt read, which is checked separately."""
-        from moneybin.database import SALT_NAME, init_db
-        from moneybin.secrets import SecretNotFoundError, SecretUnavailableError
-
-        def get_key(name: str) -> str:
-            if name == SALT_NAME:
-                raise SecretUnavailableError("denied")
-            raise SecretNotFoundError("no prior key")
-
-        store = MagicMock()
-        store.get_key.side_effect = get_key
-        db_path = db_dir / "moneybin.duckdb"
-        db_path.write_bytes(b"pre-existing-encrypted-content")
-
-        with pytest.raises(DatabaseKeyError, match="denied"):
-            init_db(
-                db_path,
-                passphrase="test-passphrase",  # noqa: S106  # test fixture, not a real credential
-                secret_store=store,
-            )
-
-        store.set_key.assert_not_called()
-
-    def test_auto_key_mode_refuses_when_existence_check_denied(
-        self, db_dir: Path
-    ) -> None:
+    def test_refuses_when_existence_check_denied(self, db_dir: Path) -> None:
         """has_keychain_entry() reporting denial must not read as "absent".
 
         Proceeding would mint and persist a fresh random key over one that
@@ -410,7 +355,7 @@ class TestInitDb:
 
         store.set_key.assert_not_called()
 
-    def test_auto_key_mode_refuses_when_key_read_denied_after_absent_check(
+    def test_refuses_when_key_read_denied_after_absent_check(
         self, db_dir: Path
     ) -> None:
         """A denial surfacing only on the get_key() fallback still refuses."""

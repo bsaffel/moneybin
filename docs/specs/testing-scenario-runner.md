@@ -100,7 +100,7 @@ The SQLMesh-catalog bug is one symptom, not the thesis. The runner exists for th
 
 ### Database isolation
 
-13. Each run creates a fresh `tempfile.mkdtemp()` directory, sets `MONEYBIN_HOME` to that path, creates a profile, and initializes an encrypted `Database` with a generated passphrase.
+13. Each run creates a fresh `tempfile.mkdtemp()` directory, sets `MONEYBIN_HOME` to that path, creates a profile, and initializes an encrypted `Database` with a generated key.
 14. All pipeline steps go through `get_database()` and `sqlmesh_context()` — the same primitives the CLI and MCP use. The runner never calls `duckdb.connect()` directly and never instantiates raw `sqlmesh.Context()`.
 15. The temp directory is cleaned up at run end unless `--keep-tmpdir` is set, in which case the path is logged for post-mortem.
 16. Subprocess assertions inherit `MONEYBIN_HOME` and the secret-store env vars so the child process sees the same profile.
@@ -522,7 +522,7 @@ def run_scenario(scenario: Scenario) -> ScenarioResult:
             create_profile("scenario")
             db = Database(
                 path=Path(tmpdir) / "profiles/scenario/data/moneybin.duckdb",
-                secret_store=GeneratedPassphraseSecretStore(),
+                secret_store=GeneratedKeySecretStore(),
             )
             assert_sqlmesh_catalog_matches(db).raise_if_failed()
             for step in scenario.pipeline:

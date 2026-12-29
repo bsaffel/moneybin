@@ -103,7 +103,7 @@ MoneyBin imports your bank's OFX files without Plaid and stores the data in an e
 - OFX/QFX/QBO import has full parity with tabular — re-import detection, batch revert, institution auto-resolution. No Plaid required.
 - LLM-assisted categorization strips amounts, dates, and account identifiers before any prompt leaves your machine. Structural signals only — the model sees the shape of the description, not your money.
 - That reduction covers [categorization assist](guides/what-the-ai-sees.md#categorization-assist-sends-a-reduced-payload) only. When you ask an assistant about your finances, the model sees the rows it reads. Only the fields MoneyBin classifies as account or routing numbers are masked.
-- The [threat model](guides/threat-model.md) is documented — what encryption protects against, what it doesn't (forgotten passphrase, malware on your machine, the AI vendor's data flow).
+- The [threat model](guides/threat-model.md) is documented — what encryption protects against, what it doesn't (a lost key, malware on your machine, the AI vendor's data flow).
 
 **What's still rough:** Categorization assist still routes through whatever model your AI client is using. You choose the model, but you also accept its data-flow terms. The redaction layer narrows that exposure; it doesn't eliminate it.
 

@@ -70,11 +70,11 @@ Design: [`smart-import-pdf.md`](specs/smart-import-pdf.md).
 Guide: [Database and security](guides/database-security.md).
 
 - **Encrypted DuckDB at rest** — AES-256-GCM by default, in one encrypted file per profile under `~/.moneybin/profiles/<name>/`.
-    - Auto-key mode keeps the key in the OS keychain. Passphrase mode derives it with Argon2id.
-- **Threat model** — What encryption protects against, and what it doesn't (forgotten passphrase, malware on your machine, AI-vendor data flow). -> [Threat model](guides/threat-model.md)
-- **Key management** — `moneybin db init / lock / unlock / backup / restore` and `moneybin db key show / rotate`.
+    - The key is random and kept in the OS keychain.
+- **Threat model** — What encryption protects against, and what it doesn't (a lost key, malware on your machine, AI-vendor data flow). -> [Threat model](guides/threat-model.md)
+- **Key management** — `moneybin db init / backup / restore` and `moneybin db key show / rotate`.
 - **Encryption key verification** — `moneybin db key verify` checks the selected profile’s effective credential against its database without changing the database, credentials, or profile configuration. -> [Key management](guides/database-security.md#key-management)
-- **Backup and restore** — `moneybin db backup` produces a portable encrypted snapshot; `db restore` recovers it.
+- **Backup and restore** — `moneybin db backup` produces a portable encrypted snapshot; `db restore` recovers it, including one made under an older key.
     - Automated schedules are not yet built; use cron or your platform's scheduler.
 - **Schema migrations** — Auto-upgrade on first invocation.
 - **Capacity** — Supports years of multi-account history on a single laptop (DuckDB columnar storage).
@@ -283,9 +283,8 @@ Guide: [MCP server](guides/mcp-server.md). Every tool's definition, generated fr
     - Elicitation-capable clients (e.g. Claude Desktop) are prompted for a profile name, and the encrypted profile is created in place. No terminal step, no restart.
     - Tools-only clients get one clear message pointing at `moneybin profile create`.
 - **Transport** — stdio today. Streamable HTTP ships with the [web UI](#whats-planned).
-- **Session access** — Each MCP session inherits the profile unlocked by `moneybin db unlock`.
-    - `moneybin db lock` clears the stored key so no new session can open the profile. Sessions already running keep their in-memory key until they exit.
-    - `moneybin db kill` is the confirmation-gated command that terminates them.
+- **Session access** — Each MCP session reads its profile's key from the OS keychain and keeps it until it exits.
+    - `moneybin db kill` is the confirmation-gated command that terminates sessions.
 - **Concurrency** — Two agents can read concurrently; only one can mutate a profile at a time.
 
 ### What an agent gets

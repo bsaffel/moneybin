@@ -11,7 +11,7 @@ into stderr — every contention path produces a classified envelope.
 Workers are stand-alone scripts (no test-helper imports) so they accurately
 model what an unrelated subprocess does. The test process's autouse fixtures
 in ``conftest.py`` apply only to itself; the subprocess receives the
-encryption key, fast-Argon2 params, and PYTHONPATH explicitly via ``env=...``.
+encryption key and PYTHONPATH explicitly via ``env=...``.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from typing import IO, Any
 
 import pytest
 
-from tests.e2e.conftest import FAST_ARGON2_ENV
+from tests.e2e.conftest import SUBPROCESS_ENV
 
 pytestmark = pytest.mark.scenarios
 
@@ -47,10 +47,10 @@ _FINAL_WAIT_TIMEOUT = 20.0
 
 
 def _worker_env() -> dict[str, str]:
-    """Subprocess env: real env + encryption key + fast-Argon2 + memory keyring."""
+    """Subprocess env: real env + encryption key + memory keyring."""
     return {
         **os.environ,
-        **FAST_ARGON2_ENV,
+        **SUBPROCESS_ENV,
     }
 
 

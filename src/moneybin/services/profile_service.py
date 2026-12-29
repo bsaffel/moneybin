@@ -311,20 +311,6 @@ class ProfileService:
         service.ensure_layout()
         return service.root
 
-    def recorded_key_mode(self, name: str) -> str | None:
-        """The ``database.encryption_key_mode`` the profile's config.yaml records."""
-        try:
-            config = _read_yaml(self._profile_dir(name) / "config.yaml")
-        except ValueError:
-            return None
-        database = config.get("database")
-        if not isinstance(database, dict):
-            return None
-        mode = cast(dict[str, object], database).get("encryption_key_mode")
-        return (
-            mode if isinstance(mode, str) and mode in ("auto", "passphrase") else None
-        )
-
     def _init_database(
         self,
         profile_dir: Path,
@@ -475,15 +461,13 @@ class ProfileService:
                     shutil.rmtree(entry)
                 else:
                     entry.unlink()
-            from moneybin.crypto_constants import KEY_NAME, SALT_NAME
+            from moneybin.crypto_constants import KEY_NAME
             from moneybin.secrets import SecretNotFoundError, SecretStore
 
-            store = SecretStore(profile=normalized)
-            for key_name in (KEY_NAME, SALT_NAME):
-                try:
-                    store.delete_key(key_name)
-                except SecretNotFoundError:
-                    pass
+            try:
+                SecretStore(profile=normalized).delete_key(KEY_NAME)
+            except SecretNotFoundError:
+                pass
             target.rmdir()
         logger.debug(f"Deleted profile directory: {normalized}")
 

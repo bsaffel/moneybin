@@ -108,7 +108,7 @@ Two of the four rows are trimmed above. Every row carries the same columns — o
 Six commands are the exceptions, and each is one on purpose:
 
 - `db query` extends `--output` to `text|json|csv|markdown|box` (DuckDB's native formats); its `json` is raw row data, **not** the envelope shape. It is the operator-bypass surface, so no privacy middleware applies either — use `sql query` when you need envelope parity and masking.
-- `db info` and `db ps` report the database *file* rather than its contents — path, size, encryption and lock state, per-table row counts, and the PIDs holding it open — and stay on their own JSON shapes. `db info` also has to keep answering while the database is locked, which is the one state a typed payload cannot be read in.
+- `db info` and `db ps` report the database *file* rather than its contents — path, size, encryption, whether the key is available, per-table row counts, and the PIDs holding it open — and stay on their own JSON shapes. `db info` also has to keep answering without the key, which is the one state a typed payload cannot be read in.
 - `stats`, `logs`, and `migrate status` emit operations metadata — metric values, log lines, schema versions — rather than ledger data, and stay on their own JSON shapes. `logs` in particular cannot gain masking from the envelope: its content is already-written free text, and the control that governs it is the no-PII log policy at write time.
 
 Every other command's `--output json` is the envelope.
@@ -603,14 +603,14 @@ debugging the redactor. Commands:
 ### `db`
 
 Lifecycle, exploration, and key management on the encrypted database. `db
-init` creates the active profile's database with an auto-generated key or, with
-`--passphrase`, one derived from a passphrase; `db info` reports size, tables,
-encryption status, and the SQLMesh and migration versions. `db shell` and `db
+init` creates the active profile's database with an auto-generated key; `db
+info` reports size, tables, encryption status, and the SQLMesh and migration
+versions. `db shell` and `db
 ui` open DuckDB directly, with no privacy middleware. `db query <sql>` runs one
 statement with `text`, `json`, `csv`, `markdown`, or `box` output; its JSON is
-raw rows, not the envelope. `db lock` purges the cached key and `db unlock`
-rebuilds it from the passphrase. `db backup` writes a timestamped encrypted
-backup and `db restore --from <backup-path>` (or `--latest`) restores one. `db
+raw rows, not the envelope. `db backup` writes a timestamped encrypted backup
+and `db restore --from <backup-path>` (or `--latest`) restores one, asking for
+its key if it was made under a different one. `db
 ps` lists the processes holding the database file and `db kill` ends them. `db
 key show` prints the key to stdout and `db key rotate` re-encrypts under a new
 one. `db key verify` checks the effective credential against the existing

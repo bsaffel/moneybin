@@ -1,1 +1,1 @@
-The database guide no longer tells you to write encryption keys to temporary files. Its machine-transfer and older-backup steps now keep the key in a password manager and the keychain, and it no longer offers a key-mode switch that left data without passphrase protection.
+The database guide no longer tells you to write encryption keys to temporary files. Its machine-transfer and older-backup steps now keep the key in a password manager and the keychain.

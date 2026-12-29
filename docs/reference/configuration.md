@@ -21,12 +21,7 @@ Database configuration settings.
 |---|---|---|---|
 | `MONEYBIN_DATABASE__PATH` | Path | `<profile dir>/moneybin.duckdb` | Path to DuckDB database file |
 | `MONEYBIN_DATABASE__BACKUP_PATH` | Path (optional) | `<profile dir>/backups` | Path to database backup directory |
-| `MONEYBIN_DATABASE__ENCRYPTION_KEY_MODE` | one of `auto`, `passphrase` | `auto` | How the encryption key is managed: auto-generated or user passphrase |
 | `MONEYBIN_DATABASE__TEMP_DIRECTORY` | Path (optional) | `<profile dir>/temp` | DuckDB temp spill directory. Defaults to data/\<profile>/temp/ |
-| `MONEYBIN_DATABASE__ARGON2_TIME_COST` | int (≥ 1) | `3` | Argon2id time cost (iterations) |
-| `MONEYBIN_DATABASE__ARGON2_MEMORY_COST` | int (≥ 8192) | `65536` | Argon2id memory cost in KiB |
-| `MONEYBIN_DATABASE__ARGON2_PARALLELISM` | int (≥ 1) | `4` | Argon2id degree of parallelism |
-| `MONEYBIN_DATABASE__ARGON2_HASH_LEN` | int (≥ 16) | `32` | Argon2id output hash length in bytes |
 | `MONEYBIN_DATABASE__NO_AUTO_UPGRADE` | bool | `false` | Skip versioned migrations, SQLMesh migrate, and the rebuild of calculated tables after an update. Encryption and schema init still run. |
 
 ## data

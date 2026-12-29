@@ -421,7 +421,7 @@ Run it once per stream: `mcp` for the server, `cli` for command-line runs. `mone
 
 ## Headless and container deployment
 
-The CLI assumes operator presence for unlock and recovery flows; everything else is scriptable. For the encryption-key injection contract and recovery flow when the headless host loses its key, see [`database-security.md`](database-security.md).
+The CLI assumes operator presence for recovery flows; everything else is scriptable. For the encryption-key injection contract and recovery flow when the headless host loses its key, see [`database-security.md`](database-security.md).
 
 ### systemd unit
 
@@ -465,7 +465,7 @@ HEALTHCHECK --interval=5m --timeout=30s --start-period=1m \
 - **Account numbers, descriptions, merchant names.** Log statements leave them out. They live in DuckDB tables because that is where they have to live, and the database is encrypted at rest.
 - **Dollar amounts in log lines.** Log statements leave them out.
 - **PII in error messages.** CLI and MCP error envelopes return generic messages. Stack traces with financial data in locals are caught at the boundary (see `.claude/rules/security.md`).
-- **User-supplied passphrases.** Read via keyring or env var, never written to logs.
+- **Encryption keys.** Read via keyring, env var or a hidden prompt, never written to logs.
 - **Telemetry, analytics, update checks.** None — the MoneyBin client is silent on the network unless you explicitly invoke `moneybin sync`. See the network-boundary section in [`threat-model.md`](threat-model.md#network-boundary).
 
 ## Next steps

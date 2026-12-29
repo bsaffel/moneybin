@@ -210,10 +210,7 @@ def test_empty_database_file_is_refused_and_stays_empty(
         ]
 
 
-@pytest.mark.parametrize("passphrase", [None, "a test passphrase"])
-def test_refused_init_leaves_no_file_and_no_key(
-    tmp_path: Path, ladder: Path, passphrase: str | None
-) -> None:
+def test_refused_init_leaves_no_file_and_no_key(tmp_path: Path, ladder: Path) -> None:
     keys: dict[str, str] = {}
 
     def get_key(name: str) -> str:
@@ -230,7 +227,7 @@ def test_refused_init_leaves_no_file_and_no_key(
     path = tmp_path / "new" / "moneybin.duckdb"
 
     with pytest.raises(MigrationRestartRequiredError):
-        init_db(path, secret_store=store, passphrase=passphrase)
+        init_db(path, secret_store=store)
 
     store.set_key.assert_called()
     assert keys == {}

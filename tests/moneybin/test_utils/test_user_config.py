@@ -241,7 +241,6 @@ class TestProfileConfigYaml:
         import yaml
 
         data = yaml.safe_load(config_path.read_text())
-        assert data["database"]["encryption_key_mode"] == "auto"
         assert data["logging"]["level"] == "INFO"
         # No vestigial sync block: SyncSettings.enabled was never read (gating is
         # server-side per the sync auth model), so the template no longer seeds it.

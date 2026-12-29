@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.e2e.conftest import FAST_ARGON2_ENV, FIXTURES_DIR, make_workflow_env
+from tests.e2e.conftest import FIXTURES_DIR, SUBPROCESS_ENV, make_workflow_env
 
 pytestmark = pytest.mark.e2e
 
@@ -56,7 +56,7 @@ class TestInboxWorkflow:
         drop_dir.mkdir(parents=True)
         shutil.copy(fixture, drop_dir / "march.csv")
 
-        full_env = {**os.environ, **FAST_ARGON2_ENV, **env}
+        full_env = {**os.environ, **SUBPROCESS_ENV, **env}
         result = subprocess.run(  # controlled test command, not user input
             ["uv", "run", "moneybin", "import", "inbox"],  # noqa: S607  # uv is on PATH in dev
             env=full_env,

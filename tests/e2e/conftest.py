@@ -60,10 +60,7 @@ class CLIResult:
 # CLI runner
 # ---------------------------------------------------------------------------
 
-FAST_ARGON2_ENV = {
-    "MONEYBIN_DATABASE__ARGON2_TIME_COST": "1",
-    "MONEYBIN_DATABASE__ARGON2_MEMORY_COST": "8192",
-    "MONEYBIN_DATABASE__ARGON2_PARALLELISM": "1",
+SUBPROCESS_ENV = {
     # Use in-memory keyring backend so E2E subprocess tests don't touch the
     # real system keychain but set_key/get_key round-trips still work.
     # PYTHONPATH ensures the subprocess can import tests.e2e.memory_keyring.
@@ -78,8 +75,6 @@ FAST_ARGON2_ENV = {
 }
 
 TEST_ENCRYPTION_KEY = "e2e-test-key-0123456789abcdef0123456789abcdef0123456789abcdef0123456789ab"  # test-only key, not a real secret
-
-TEST_PASSPHRASE = "e2e-test-passphrase-1234"  # noqa: S105  # test-only passphrase, not a real secret
 
 # Fallback MONEYBIN_HOME for tests that don't provide their own env.
 # Prevents the first-run setup wizard from intercepting CLI commands.
@@ -138,7 +133,7 @@ def run_cli(
             "MONEYBIN_HOME": _FALLBACK_HOME,
             "MONEYBIN_PROFILE": _FALLBACK_PROFILE,
         }
-    full_env = {**os.environ, **FAST_ARGON2_ENV, **env}
+    full_env = {**os.environ, **SUBPROCESS_ENV, **env}
 
     result = subprocess.run(  # noqa: S603  # input is controlled test commands, not user input
         cmd,
@@ -251,8 +246,8 @@ def _mutating_profile_template(  # pyright: ignore[reportUnusedFunction]  # pyte
     """One-shot MONEYBIN_HOME with `e2e-template` profile created and DB initialized.
 
     `make_workflow_env_fast` then copies this tree into each mutating test's
-    tmp_path — skipping the per-test `profile create` cost (Argon2 key
-    derivation + encrypted DB init + profile config write).
+    tmp_path — skipping the per-test `profile create` cost (key
+    generation + encrypted DB init + profile config write).
     """
     template_home = tmp_path_factory.mktemp("e2e_profile_template")
     env = base_env(template_home, _TEMPLATE_PROFILE_NAME)

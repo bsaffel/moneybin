@@ -833,7 +833,7 @@ def test_the_catalog_serves_the_packaged_tiers_when_no_database_exists() -> None
     An agent calling ``reports()`` with no arguments to orient itself used to
     receive the built-in catalog with no database touched. Adding the user tier
     turned that into a database-not-initialized error on a fresh profile, and
-    turned a mistyped ``export report`` id into advice to run ``db unlock``.
+    turned a mistyped ``export report`` id into advice about the database key.
     """
     with patch(
         "moneybin.reports._framework.catalog.get_database",
