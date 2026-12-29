@@ -41,6 +41,8 @@ TRANSACTION = {
     "transaction_date": "2026-01-02",
     "amount": "12.3400",
     "pending": False,
+    "transaction_datetime": None,
+    "unofficial_currency_code": None,
     "iso_currency_code": "CAD",
 }
 
@@ -644,3 +646,58 @@ def test_unconfirmed_delivery_does_not_use_legacy_recovery(
     resumed = service.import_delivery(JOB, secrets=store, refresh=False)
     assert resumed.ack_state == "confirmed" and resumed.ack_error_code is None
     assert len(broker.acks) == 1
+
+
+@pytest.mark.parametrize(
+    ("kind", "record"),
+    [
+        ("accounts", dict(ACCOUNT, apy=0)),
+        ("accounts", dict(ACCOUNT, holder_category="personal")),
+        (
+            "transactions",
+            dict(TRANSACTION, transaction_datetime="2026-01-02T10:00:00Z"),
+        ),
+        ("transactions", dict(TRANSACTION, authorized_datetime="2026-01-01T10:00:00Z")),
+        ("transactions", dict(TRANSACTION, merchant_category_code="0000")),
+        ("transactions", dict(TRANSACTION, location_store_number="0001")),
+        ("securities", {"security_id": "s", "figi": "synthetic"}),
+        ("securities", {"security_id": "s", "proxy_security_id": "other"}),
+        ("securities", {"security_id": "s", "subtype": "stock"}),
+        ("securities", {"security_id": "s", "update_datetime": "2026-01-01T10:00:00Z"}),
+        (
+            "investment_holdings",
+            {
+                "account_id": "native",
+                "security_id": "s",
+                "tax_lots": [],
+                "institution_price_datetime": "2026-01-01T10:00:00Z",
+            },
+        ),
+    ],
+)
+def test_no_ack_when_raw_would_discard_populated_broker_fields(
+    delivery: tuple[SyncService, MemoryStore, DeliveryBroker],
+    kind: str,
+    record: dict[str, Any],
+) -> None:
+    service, store, broker = delivery
+    broker.investments.update(
+        state="complete",
+        holdings_fetched=True,
+        error=None,
+        transactions_window_start="2025-01-01",
+    )
+    broker.add(
+        kind, record, "cash" if kind in {"accounts", "transactions"} else "investments"
+    )
+    broker.seal()
+    with (
+        patch.object(service.loader, "handle_removed_transactions") as remove,
+        patch.object(service.loader, "load") as load,
+        pytest.raises(SyncAPIError, match="cannot preserve"),
+    ):
+        service.import_delivery(JOB, secrets=store, refresh=False)
+    remove.assert_not_called()
+    load.assert_not_called()
+    assert not broker.acks
+    assert SyncJobStateRepo(service.db).get(JOB, PROFILE) is None

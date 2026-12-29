@@ -42,15 +42,21 @@ class _ValidatedDelivery(NamedTuple):
     receipt: EncryptedDeliveryReceipt
 
 
-def _decoded_bytes(value: object) -> int:
-    """Charge retained model storage separately from bounded wire bytes."""
+def _check_decoded(value: object) -> int:
+    """Check for lossy projections and charge decoded model storage."""
     size = sys.getsizeof(value)
     if isinstance(value, BaseModel):
-        size += sys.getsizeof(value.model_fields_set) + _decoded_bytes(vars(value))
+        # Provider extensions are valid wire data, but ACK would discard their
+        # only copy if the current Raw loader cannot represent a supplied value.
+        if value.model_extra and any(v is not None for v in value.model_extra.values()):
+            raise SyncAPIError(
+                "This client cannot preserve all delivered provider fields."
+            )
+        size += sys.getsizeof(value.model_fields_set) + _check_decoded(vars(value))
     elif isinstance(value, dict):
-        size += sum(_decoded_bytes(v) for v in cast(dict[str, object], value).values())
+        size += sum(_check_decoded(v) for v in cast(dict[str, object], value).values())
     elif isinstance(value, list):
-        size += sum(_decoded_bytes(v) for v in cast(list[object], value))
+        size += sum(_check_decoded(v) for v in cast(list[object], value))
     return size
 
 
@@ -83,14 +89,8 @@ class _Item:
                 ):
                     raise ValueError
                 row["provider_item_id"] = institution.provider_item_id
-            if kind == "transactions":
-                # Raw cash has only an ISO column. Do not ACK a lost denomination.
-                currency = row.get("unofficial_currency_code")
-                if "pending" not in row or (
-                    currency is not None
-                    and (not isinstance(currency, str) or currency.strip())
-                ):
-                    raise ValueError
+            if kind == "transactions" and "pending" not in row:
+                raise ValueError
             if kind == "investment_holdings" and "tax_lots" not in row:
                 raise ValueError
             for key in (
@@ -116,7 +116,9 @@ class _Item:
                 allow_nan=False,
             ),
             strict=True,
+            extra="allow",
         )
+        decoded = _check_decoded(page)
         for account in page.accounts:
             if fragment.domain == "cash":
                 self.accounts[account.account_id] = account
@@ -133,7 +135,7 @@ class _Item:
         self.data.removed_transactions.extend(page.removed_transactions)
         self.data.investment_transactions.extend(page.investment_transactions)
         self.data.investment_holdings.extend(page.investment_holdings)
-        return _decoded_bytes(page)
+        return decoded
 
     def finish(self, loader: PlaidExtractor) -> PlaidSyncDataResponse:
         self.data.accounts = list(self.accounts.values())
