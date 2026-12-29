@@ -235,21 +235,6 @@ class TestResponseEnvelope:
         assert build_envelope(data=payload).summary.returned_count == 5
 
     @pytest.mark.unit
-    def test_rules_create_counts_rule_ids_not_its_conflict_diagnostics(self) -> None:
-        """Same root cause with three lists: `rule_ids` is the written set."""
-        from moneybin.privacy.payloads.categorize import RulesCreatePayload
-
-        payload = RulesCreatePayload(
-            created=3,
-            existing=0,
-            skipped=0,
-            rule_ids=["rule_111122223333", "rule_444455556666", "rule_777788889999"],
-            error_details=[],
-        )
-
-        assert build_envelope(data=payload).summary.returned_count == 3
-
-    @pytest.mark.unit
     def test_to_json_includes_status(self) -> None:
         import json
 

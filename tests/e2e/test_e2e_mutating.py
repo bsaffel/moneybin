@@ -1198,10 +1198,10 @@ class TestCategorizeRulesCreateCLI:
         assert "mutually exclusive" in result.stderr
         assert "--pattern" in result.stderr
 
-    def test_create_exits_nonzero_when_rows_skipped(
+    def test_one_unreadable_row_saves_nothing(
         self, _mutating_profile_template: Path, tmp_path: Path
     ) -> None:
-        """Batch with at least one malformed row exits 1 even though good rows are created."""
+        """One malformed row refuses the batch, names the row, and exits 1."""
         env = make_workflow_env_fast(
             tmp_path, "rulescreate-partial", _mutating_profile_template
         )
@@ -1231,6 +1231,8 @@ class TestCategorizeRulesCreateCLI:
         # Text mode surfaces per-row failure reason so the user knows what failed.
         assert "bad-rule" in result.stderr
         assert "Attention:" in result.stderr
+        listed = run_cli("transactions", "categorize", "rules", "list", env=env)
+        assert "good-rule" not in listed.stdout
 
     def test_create_from_file_directory_path_errors_cleanly(
         self, _mutating_profile_template: Path, tmp_path: Path

@@ -278,9 +278,8 @@ $ moneybin transactions categorize rules create "Target department store" \
     --pattern "TARGET" --category "Shopping" --subcategory "Department Stores" --reapply
 ✓ Rules created
 Created:       1
+Updated:       0
 Existing:      0
-Skipped:       0
-Conflicts:     0
 Recategorized: 79 rows (every active rule, not just this one)
 $ moneybin transactions categorize stats
 Categorization coverage
@@ -308,16 +307,28 @@ The specificity floor refuses a short `contains`. Exit code 1, nothing written:
 
 ```console
 $ moneybin transactions categorize rules create "Store" --pattern "TO" --category "Shopping"
-× No rules created
-Created:   0
-Existing:  0
-Skipped:   1
-Conflicts: 0
-Attention: Store: Pattern 'TO' is too short to be a 'contains' rule — it would match unrelated merchants (e.g. a 2-char pattern like 'TO' matches STORE, AUTO, TOTAL). Use an exact match for a short pattern, or allow a broad match explicitly to accept the risk.
+× No rules saved
+Submitted: 1
+Refused:   1
+Attention: Store: This pattern is too short for a 'contains' rule: it would match unrelated merchants, as 'TO' matches STORE, AUTO and TOTAL. Use an exact match for a short pattern.
 › Rerun with an exact match: moneybin transactions categorize rules create Store --pattern TO --category Shopping --match-type exact
 ```
 
 The `›` line is the same command with `--match-type exact` appended, so the exact-match rule can be created without retyping it. `--allow-broad` is the other way out and is not offered as a command: taking the risk is a decision, not a rerun.
+
+### One refused rule stops the whole batch
+
+`rules create --from-file` saves every rule in the file or none of them. If any rule is refused, the command exits 1 and names each refused rule with its reason. Fix the file and run the same command again.
+
+These refuse a rule:
+
+- a row MoneyBin can't read, such as one without a category
+- an account it doesn't know
+- a `contains` pattern that is too short
+- a rule that repeats or contradicts another one in the file
+- a [conflict](#rule-conflicts) with an active rule, which also waits in the review queue
+
+With `--output json`, the error's `details.problems` lists each refused rule and `details.conflict_ids` lists each conflict. The MCP tool `transactions_categorize_rules_set` follows the same rule.
 
 ### Delete a rule
 
@@ -329,12 +340,12 @@ The `›` line is the same command with `--match-type exact` appended, so the ex
 
 MoneyBin refuses a rule whose matcher an active rule already owns under a different category. Two rules whose canonical matcher is equal fire on exactly the same transactions. If they also disagreed about the category, priority and creation order would silently pick the winner. The other rule would have no effect, while creation reported success.
 
-- **Same matcher, same category** → idempotent. You get the existing `rule_id` back and nothing is written.
+- **Same matcher, same category** → the same rule. It keeps its `rule_id` and takes the new name and priority. If nothing differs, nothing is written.
 - **Same matcher, different category or subcategory** → a conflict. No rule is activated, and the refused proposal is recorded in `app.rule_conflicts`.
 
 On a conflict, the CLI prints an `Attention:` line naming the existing rule and both categories. One runnable `review decide` command per resolution follows, and the command exits 1.
 
-In JSON and over MCP, a call that activated nothing fails with `taxonomy_rule_conflict`. Its `details.conflict_ids` names each refusal.
+In JSON and over MCP, the call fails with `taxonomy_rule_conflict`, or with `mutation_invalid_input` if other rules in the batch were refused too. Either way, `details.conflict_ids` names each conflict.
 
 ### What counts as the same matcher
 
@@ -349,11 +360,9 @@ With the `TARGET` rule above already active, proposing the lower-case same match
 ```console
 $ moneybin transactions categorize rules create "Target groceries" \
     --pattern "target" --category "Food & Drink" --subcategory "Groceries"
-× No rules created
-Created:   0
-Existing:  0
-Skipped:   0
-Conflicts: 1
+× No rules saved
+Submitted: 1
+Refused:   1
 Attention: Target groceries: Rule be7f29711a4a already matches this pattern and assigns Shopping / Department Stores; the proposal assigns Food & Drink / Groceries.
 › Decide it: moneybin review decide --type rule-conflicts conf_3aca9c43698066b7 replace
 › Or: moneybin review decide --type rule-conflicts conf_3aca9c43698066b7 reprioritize --priority <N>
@@ -780,12 +789,12 @@ If a rule or `user` write covered a row between the two runs, the second `ai` wr
 
 ### Re-run `rules create`
 
-Retrying the same payload returns the existing `rule_id` and creates no new rows. Active rules are deduped by these fields:
+Retrying the same payload returns the existing `rule_id` and writes nothing. A rule is the same rule when these fields match:
 
 - their *canonical matcher*: `merchant_pattern`, `match_type`, `min_amount`, `max_amount`, `account_id`
 - `category` and `subcategory`
 
-`name` and `priority` are metadata. The same matcher with a *different* category is a conflict, not a second rule — see [Rule conflicts](#rule-conflicts).
+`name` and `priority` are metadata, so a rerun with new values updates the stored rule. A rule you deleted becomes active again under its old `rule_id`. The same matcher with a *different* category is a conflict, not a second rule — see [Rule conflicts](#rule-conflicts).
 
 The matcher is canonical, not literal:
 
@@ -793,10 +802,7 @@ The matcher is canonical, not literal:
 - **Amount bounds** compare at the stored `DECIMAL(18,2)` grain.
 - **A `regex` pattern** compares verbatim.
 
-The result envelope reports `created`, `existing`, `skipped`, and `conflicts` separately:
-
-- **Partial batch.** A batch that creates one rule and refuses another reports both counts, keeps `status="ok"`, and exits 1 from the CLI.
-- **Nothing written.** The batch fails with `taxonomy_rule_conflict` instead.
+The result envelope reports `created`, `updated`, and `existing` separately. A batch is saved whole or not at all, so a refused one is an error instead. See [One refused rule stops the whole batch](#one-refused-rule-stops-the-whole-batch).
 
 ### Re-run `run` or `rules apply`
 

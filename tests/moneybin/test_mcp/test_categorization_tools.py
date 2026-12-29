@@ -28,12 +28,11 @@ from moneybin.mcp.tools.transactions_categorize import (
 from moneybin.mcp.tools.transactions_categorize_assist import (
     register_transactions_categorize_assist_tools,
 )
-from moneybin.privacy.introspection import derive_tier, extract_data_classes
+from moneybin.privacy.introspection import derive_tier
 from moneybin.privacy.payloads.categorize import (
     CategorizationRulesCoarsePayload,
-    RulesCreatePayload,
 )
-from moneybin.privacy.taxonomy import DataClass, Tier
+from moneybin.privacy.taxonomy import Tier
 from moneybin.protocol.write_contracts import (
     CategorizationRuleMatch,
     CategorizationRuleTarget,
@@ -410,6 +409,28 @@ class TestCategorizationRulesTargetState:
             ).fetchone() == (0,)
 
     @pytest.mark.unit
+    async def test_every_refused_target_is_reported_at_once(self, mcp_db: Path) -> None:
+        missing = CategorizationRuleTarget.model_validate({
+            "kind": "rule",
+            "state": "absent",
+            "rule_id": "no-such-rule",
+        })
+        inactive = CategorizationRuleTarget.model_validate({
+            "kind": "rule",
+            "state": "inactive",
+            "rule_id": "no-such-rule",
+        })
+        target = _rule_target(state="present")
+
+        response = await transactions_categorize_rules_set(
+            rules=[missing, inactive, target, target]
+        )
+
+        error = response.to_dict()["error"]
+        assert error["code"] == error_codes.MUTATION_INVALID_INPUT
+        assert [problem["rule"] for problem in error["details"]["problems"]] == [2, 4]
+
+    @pytest.mark.unit
     async def test_conflicting_target_fails_and_queues_the_refusal(
         self, mcp_db: Path
     ) -> None:
@@ -582,15 +603,3 @@ class TestCategorizationRulesCoarseReads:
     @pytest.mark.unit
     def test_rule_reads_are_high_sensitivity(self) -> None:
         assert derive_tier(CategorizationRulesCoarsePayload) is Tier.HIGH
-
-
-class TestRuleConflictPayloadPrivacy:
-    """A refused proposal carries the name its author wrote."""
-
-    @pytest.mark.unit
-    def test_conflict_detail_names_are_user_notes(self) -> None:
-        """`RuleRow.name` is USER_NOTE; the same text here cannot be CATEGORY."""
-        classes = extract_data_classes(RulesCreatePayload)
-
-        assert DataClass.USER_NOTE in classes
-        assert derive_tier(RulesCreatePayload) is Tier.MEDIUM
