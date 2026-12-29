@@ -201,7 +201,7 @@ def test_missing_reordered_or_replayed_fragment_imports_nothing(
                 TRANSACTION,
                 transaction_id="other",
                 iso_currency_code=None,
-                unofficial_currency_code="BTC",
+                unofficial_currency_code=42,
             ),
         )
     if fault in {"lots", "ambiguous_item"}:
@@ -675,7 +675,7 @@ def test_unconfirmed_delivery_does_not_use_legacy_recovery(
         ),
     ],
 )
-def test_no_ack_when_raw_would_discard_populated_broker_fields(
+def test_no_ack_for_unknown_fields_alongside_supported_broker_fields(
     delivery: tuple[SyncService, MemoryStore, DeliveryBroker],
     kind: str,
     record: dict[str, Any],
@@ -688,7 +688,9 @@ def test_no_ack_when_raw_would_discard_populated_broker_fields(
         transactions_window_start="2025-01-01",
     )
     broker.add(
-        kind, record, "cash" if kind in {"accounts", "transactions"} else "investments"
+        kind,
+        dict(record, unknown_field="populated"),
+        "cash" if kind in {"accounts", "transactions"} else "investments",
     )
     broker.seal()
     with (
@@ -715,6 +717,7 @@ def test_no_ack_when_raw_would_discard_populated_broker_fields(
                 "iso_currency_code": "USD",
             },
         ),
+        ("accounts", dict(ACCOUNT, apy="4.000000001")),
         ("balances", {"account_id": "native", "current_balance": "12.341"}),
         (
             "transactions",
@@ -743,7 +746,9 @@ def test_unrepresentable_decimal_refuses_entire_delivery(
         transactions_window_start="2025-01-01",
     )
     broker.add(
-        kind, row, "cash" if kind in {"balances", "transactions"} else "investments"
+        kind,
+        row,
+        "cash" if kind in {"accounts", "balances", "transactions"} else "investments",
     )
     broker.seal()
     with (
@@ -760,3 +765,92 @@ def test_unrepresentable_decimal_refuses_entire_delivery(
     load.assert_not_called()
     assert not broker.acks
     assert SyncJobStateRepo(service.db).get(JOB, PROFILE) is None
+
+
+def test_preserve_provider_fields_before_ack_and_on_replay(
+    delivery: tuple[SyncService, MemoryStore, DeliveryBroker],
+) -> None:
+    service, store, broker = delivery
+    broker.entries.clear()
+    broker.parts.clear()
+    broker.investments.update(
+        state="complete",
+        holdings_fetched=True,
+        error=None,
+        transactions_window_start="2025-01-01",
+    )
+    broker.add("accounts", dict(ACCOUNT, apy=4.25, holder_category="personal"))
+    broker.add(
+        "transactions",
+        dict(
+            TRANSACTION,
+            transaction_datetime="2026-01-02T01:00:00.123456-05:00",
+            authorized_datetime="2026-01-01T22:00:00Z",
+            merchant_category_code="0001",
+            location_store_number="0050",
+            iso_currency_code=None,
+            unofficial_currency_code="BTC",
+        ),
+    )
+    broker.add(
+        "securities",
+        {
+            "security_id": "s",
+            "subtype": "stock",
+            "figi": "synthetic",
+            "proxy_security_id": "other",
+            "update_datetime": "2026-01-01T21:00:00Z",
+        },
+        "investments",
+    )
+    broker.add(
+        "investment_holdings",
+        {
+            "account_id": "native",
+            "security_id": "s",
+            "tax_lots": [],
+            "institution_price_datetime": "2026-01-02T21:00:00Z",
+        },
+        "investments",
+    )
+    broker.seal()
+    with (
+        patch.object(service.client, "ack_delivery", side_effect=KeyboardInterrupt),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        service.import_delivery(JOB, secrets=store, refresh=False)
+    assert not broker.acks
+    assert service.db.execute(
+        """SELECT apy, holder_category FROM raw.plaid_accounts"""
+    ).fetchall() == [(Decimal("4.25"), "personal")]
+    assert service.db.execute("""SELECT transaction_datetime, authorized_datetime,
+        merchant_category_code, location_store_number, unofficial_currency_code
+        FROM raw.plaid_transactions""").fetchall() == [
+        (
+            datetime(2026, 1, 2, 6, 0, 0, 123456, tzinfo=UTC),
+            datetime(2026, 1, 1, 22, tzinfo=UTC),
+            "0001",
+            "0050",
+            "BTC",
+        )
+    ]
+    assert service.db.execute("""SELECT security_subtype, figi, proxy_security_id, update_datetime
+        FROM raw.plaid_securities""").fetchall() == [
+        (
+            "stock",
+            "synthetic",
+            "other",
+            datetime(2026, 1, 1, 21, tzinfo=UTC),
+        )
+    ]
+    assert service.db.execute("""SELECT institution_price_datetime
+        FROM raw.plaid_investment_holdings""").fetchall() == [
+        (datetime(2026, 1, 2, 21, tzinfo=UTC),)
+    ]
+    with patch.object(service.loader, "load") as load:
+        assert (
+            service.import_delivery(JOB, secrets=store, refresh=False).ack_state
+            == "confirmed"
+        )
+        load.assert_not_called()
+    assert len(broker.acks) == 1

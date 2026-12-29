@@ -31,5 +31,10 @@ CREATE TABLE IF NOT EXISTS raw.plaid_transactions (
     loaded_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     to_amount DECIMAL(18, 2),           -- Received-leg amount for a source-provided single-row currency conversion; NULL when absent
     to_currency VARCHAR,                -- Received-leg currency for a source-provided single-row currency conversion; NULL when absent
+    transaction_datetime TIMESTAMPTZ,   -- Posting instant when reported
+    unofficial_currency_code VARCHAR,   -- Non-ISO denomination when supplied instead of iso_currency_code
+    authorized_datetime TIMESTAMPTZ,    -- Authorization instant when reported
+    merchant_category_code VARCHAR,     -- Merchant category code, retaining leading zeros
+    location_store_number VARCHAR,      -- Merchant store identifier, retaining leading zeros
     PRIMARY KEY (transaction_id, source_origin)
 );

@@ -190,6 +190,8 @@ class PlaidSyncAccount(BaseModel):
     name: BlankToNone = None
     official_name: BlankToNone = None
     mask: str | None = Field(default=None, max_length=8)
+    apy: Decimal | None = None
+    holder_category: str | None = None
 
 
 class PlaidSyncTransaction(BaseModel):
@@ -205,6 +207,7 @@ class PlaidSyncTransaction(BaseModel):
     transaction_id: str
     account_id: str
     transaction_date: date
+    transaction_datetime: UTCInstant | None = None
     amount: Decimal
     description: str | None = None
     merchant_name: str | None = None
@@ -212,11 +215,14 @@ class PlaidSyncTransaction(BaseModel):
     pending: bool = False
     original_description: str | None = None
     iso_currency_code: CurrencyCode = None
+    unofficial_currency_code: CurrencyCode = None
     authorized_date: date | None = None
+    authorized_datetime: UTCInstant | None = None
     pending_transaction_id: str | None = None
     payment_channel: str | None = None
     check_number: str | None = None
     merchant_entity_id: str | None = None
+    merchant_category_code: str | None = None
     location_address: str | None = None
     location_city: str | None = None
     location_region: str | None = None
@@ -224,6 +230,7 @@ class PlaidSyncTransaction(BaseModel):
     location_country: str | None = None
     location_latitude: float | None = None
     location_longitude: float | None = None
+    location_store_number: str | None = None
     category_detailed: str | None = None
     category_confidence: str | None = None
 
@@ -273,12 +280,16 @@ class SyncSecurity(BaseModel):
     market_identifier_code: str | None = None
     security_name: str | None = Field(default=None, alias="name")
     security_type: str | None = Field(default=None, alias="type")
+    security_subtype: str | None = Field(default=None, alias="subtype")
     close_price: Decimal | None = None
     close_price_as_of: date | None = None
+    update_datetime: UTCInstant | None = None
     iso_currency_code: CurrencyCode = None
     unofficial_currency_code: CurrencyCode = None
     cusip: str | None = None
     isin: str | None = None
+    figi: str | None = None
+    proxy_security_id: str | None = None
     is_cash_equivalent: bool | None = None
 
 
@@ -332,6 +343,7 @@ class SyncHolding(BaseModel):
     security_id: str
     institution_price: Decimal | None = None
     institution_price_as_of: date | None = None
+    institution_price_datetime: UTCInstant | None = None
     institution_value: Decimal | None = None
     cost_basis: Decimal | None = None
     quantity: Decimal | None = None
