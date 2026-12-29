@@ -269,6 +269,27 @@ async def test_changed_worker_does_not_start_or_cancel_pairing() -> None:
         assert setup.cancelled == []
 
 
+async def test_ambiguous_pairing_recheck_abandons_the_attempt() -> None:
+    setup = OfflineSetup()
+    setup.identity = setup.enrolled = setup.published = setup.running = True
+    async with open_tab(setup.routes()) as tab:
+        client = tab.client
+        path = (await tab.create(mode="live")).headers["location"]
+        ready = await client.post(path + "/checks", headers=CHECK)
+        assert ready.json()["phase"] == "ready_to_pair"
+        setup.ambiguous = True
+        denied = await client.post(path + "/pairings", headers=FINISH)
+        setup.ambiguous = False
+        retry = await client.post(path + "/pairings", headers=headers(2, "retry"))
+        assert retry.status_code == 410
+        assert (
+            denied.status_code == 403
+            and denied.json()["next_action"] == "restart_setup"
+        )
+        assert (await client.get(path)).status_code == 410
+        assert setup.pair is None and not setup.cancelled
+
+
 async def test_interrupted_pairing_cancels_only_the_started_attempt() -> None:
     issued = asyncio.Event()
 

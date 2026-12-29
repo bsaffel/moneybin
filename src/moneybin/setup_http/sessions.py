@@ -11,6 +11,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 
 from moneybin.services.assistant_setup.connection import (
+    AmbiguousPairingError,
     ConnectionAttempt,
     ConnectionCheck,
     ConnectionSession,
@@ -412,6 +413,9 @@ class Sessions:
                 checked, proof = task.result()
             except StalePreflightError:
                 return error("stale_revision")
+            except AmbiguousPairingError:
+                launch.close("blocked")
+                return error("denied")
             except GuidedStepError:
                 return error("denied")
             except (OSError, RuntimeError, ValueError):

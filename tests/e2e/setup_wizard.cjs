@@ -78,15 +78,29 @@ async function exercise(browser) {
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   if (mode === "guided") {
     await live.press("Space");
-    for (const name of ["Check profile", "Prepare identity", "Simulate publication", "Check runtime"]) {
-      stage = "selecting " + name;
-      if (name === "Simulate publication") {
-        await page.getByText("https://moneybin.example.invalid/mcp", {exact: true}).waitFor();
-        assert(await button("Copy MCP URL").isHidden());
-        assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-      }
-      await button(name).press("Enter");
-    }
+    await button("Check profile").press("Enter");
+    stage = "holding Enter through identity preparation";
+    await button("Prepare identity").focus();
+    await page.keyboard.down("Enter");
+    const publish = button("Simulate publication");
+    await publish.waitFor();
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    stage = "checking that repeated Enter did not submit publication";
+    const publications = () => requests.filter(r => r.url().endsWith("/publication-requests"));
+    assert.equal(publications().length, 0);
+    stage = "checking that publication requires fresh focus";
+    assert(await publish.evaluate(node => document.activeElement !== node));
+    await page.getByText("https://moneybin.example.invalid/mcp", {exact: true}).waitFor();
+    assert.match(await page.getByRole("status").innerText(), /example/);
+    assert(await button("Copy MCP URL").isHidden());
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    stage = "confirming the reviewed publication by keyboard";
+    await key("Tab");
+    assert(await publish.evaluate(node => document.activeElement === node));
+    await key("Enter");
+    await button("Check runtime").press("Enter");
+    assert.equal(publications().length, 1);
     stage = "submitting a one-use proof from the handoff window";
     const [request] = await Promise.all([
       context.waitForEvent("request", request => request.url() === pairURL),

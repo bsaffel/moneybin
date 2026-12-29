@@ -4,6 +4,7 @@
   const byId = id => document.getElementById(id);
   const status = byId("status");
   const next = byId("next");
+  const publish = byId("publish");
   const cancel = byId("cancel");
   const root = "/api/v1/admin/setup-sessions";
   const options = {
@@ -74,7 +75,7 @@
         blocked: ["Check this Mac", "Retry check", "Resolve the blocked or unknown checks in the selected environment, then retry."],
         prepare_identity: ["Prepare private sign-in", "Prepare identity", "Verify Tailscale access and any required administrator approval. Set up Pocket ID privately before publication."],
         waiting_for_passkey: ["Register a passkey", "Check enrollment", "Pocket ID is configured. Register a passkey in Pocket ID before continuing."],
-        review_publication: ["Review public address", "Simulate publication", `Publishing would expose this address for ${profile}. Protected operations still require approval.`],
+        review_publication: ["Review public address", "", `Publishing would expose this address for ${profile}. Protected operations still require approval.`],
         waiting_for_runtime: ["Wait for the owner", "Check runtime", `Start or reconnect ${desktop} or the foreground command for ${profile}. Setup cannot start it.`],
         ready_to_pair: ["Pair this browser", "Pair browser", `The runtime is ready. Keep this tab open and use this browser for ${recipient} sign-in.`],
         pairing_pending: ["Check pairing", "Check progress", `Exchange unverified. Use the MCP URL in ${recipient} and return here after sign-in. No access granted.`],
@@ -107,6 +108,8 @@
       byId("address").textContent = result.address;
       show("guide", action);
       next.hidden = !action;
+      // A held Enter on the preceding step must never activate publication.
+      publish.hidden = phase !== "review_publication";
       status.textContent = instruction;
     }
 
@@ -139,13 +142,15 @@
         };
         return;
       }
-      const publish = action === "confirm_publication";
-      const suffix = publish ? "/publication-requests" :
-        action === "prepare_identity" ? "/preparations" : "/checks";
-      const response = await request(path + suffix, "POST",
-        publish ? {profile, address: revision.preflight.address} : undefined);
+      await postStep(action === "prepare_identity" ? "/preparations" : "/checks");
+    }
+
+    async function postStep(suffix, selection) {
+      const response = await request(path + suffix, "POST", selection);
       if (!response.ok) {
         status.textContent = "Setup could not verify progress. Check again or cancel setup.";
+        publish.hidden = true;
+        next.hidden = false;
         next.textContent = "Check again";
         revision = null;
         return;
@@ -234,6 +239,11 @@
       }
     });
     onClick("again", check);
+    onClick("publish", async () => {
+      if (revision?.next_action === "confirm_publication") {
+        await postStep("/publication-requests", {profile, address: revision.preflight.address});
+      }
+    });
     onClick("copy", async () => {
       try {
         await navigator.clipboard.writeText(byId("address").textContent);

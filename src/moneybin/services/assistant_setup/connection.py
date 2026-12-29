@@ -146,6 +146,10 @@ class GuidedStepError(ValueError):
     """The requested operation is unavailable at this step."""
 
 
+class AmbiguousPairingError(GuidedStepError):
+    """A second matching connection invalidates the attempt permanently."""
+
+
 @dataclass(frozen=True)
 class ConnectionSummary:
     """Only these fields may appear in a page. IDs expire at the next check."""
@@ -242,6 +246,8 @@ class ConnectionSession:
         if self.phase != "ready_to_pair" or self.generation is None:
             raise GuidedStepError
         checked = await self.inspect(setup)
+        if checked.phase == "ambiguous":
+            raise AmbiguousPairingError
         if (
             checked.preflight != self.preflight
             or checked.phase != self.phase
