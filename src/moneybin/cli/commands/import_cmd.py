@@ -74,6 +74,7 @@ if TYPE_CHECKING:
         SignConventionProposal,
     )
     from moneybin.services.import_diagnosis import ImportChoice, ImportDiagnosis
+    from moneybin.services.import_receipt import ImportReceipt
     from moneybin.services.import_request import ImportRequest
     from moneybin.services.import_service import (
         BatchImportResult,
@@ -428,6 +429,7 @@ def import_files_command(
     from moneybin.cli.utils import handle_cli_errors
     from moneybin.protocol.envelope import build_envelope
     from moneybin.protocol.import_envelope import mark_total_failure
+    from moneybin.services.import_receipt import read_import_receipt
     from moneybin.services.import_request import ImportRequest
     from moneybin.services.import_service import (
         ImportService,
@@ -527,6 +529,7 @@ def import_files_command(
     # gives both paths the same counts, files[] rows, status, and exit code.
     batch_result: BatchImportResult | None = None
     refresh_steps: RefreshStepOutcome | None = None
+    next_steps: list[str] = []
     try:
         with (
             handle_cli_errors(cli_actor="import_files_command"),
@@ -731,6 +734,32 @@ def import_files_command(
                             )
                         files_list, data = _batch_payload(batch_result)
                         refresh_steps = batch_result.refresh_steps
+                    landed = [
+                        r
+                        for r in batch_result.per_file
+                        if r.status in ("imported", "already_imported")
+                    ]
+                    import_receipt = read_import_receipt(
+                        db,
+                        (r.import_id for r in landed),
+                        created=[a for r in landed for a in r.accounts_created],
+                    )
+                    for r, row in zip(batch_result.per_file, files_list, strict=True):
+                        if r in landed and (
+                            facts := import_receipt.files.get(r.import_id or "")
+                        ):
+                            row.update(facts.as_fields())
+                    next_steps = _receipt_steps(
+                        import_receipt,
+                        landed,
+                        rebuilt=batch_result.transforms_applied
+                        or (
+                            refresh
+                            and not batch_result.imported_count
+                            and not batch_result.transforms_error
+                        ),
+                        refresh_steps=refresh_steps,
+                    )
     except Exception as _exc:  # dispatch on type below
         from moneybin.services.import_confirmation import (
             ImportConfirmationRequiredError,
@@ -835,6 +864,7 @@ def import_files_command(
             or f.get("message")
             or f.get("hint")
             or f.get("accounts_created")
+            or f.get("accounts")
             # A retried file's account names and `message` rank the same.
             or f.get("bound_account")
             for f in (*files_list, *data.get("retried_files", ()))
@@ -884,6 +914,7 @@ def import_files_command(
             *retry_steps,
             *(line for q, steps in sign_questions for line in (q, *steps)),
             *refresh_investment_hints(refresh_steps),
+            *next_steps,
         ],
         recovery_actions=refresh_step_actions(
             refresh_steps, apply_failed=bool(data.get("transforms_error"))
@@ -933,6 +964,7 @@ def import_files_command(
                 *(file_result.get("accounts_created") or []),
                 *_retried_accounts(data),
             ])
+        _echo_receipt_steps(next_steps, quiet=quiet)
 
     # The import's refresh runs the matcher, so folding a duplicate can reverse
     # a transfer the user accepted. Same helper and sentence as the matcher
@@ -1353,6 +1385,7 @@ def _batch_receipt(data: Mapping[str, Any]) -> object:
                 file_result.get("error_code") != error_codes.IMPORT_PDF_NEEDS_HELP
             ):
                 details.append(("Recovery", str(hint)))
+        details.extend(_loaded_rows(file_result))
         details.append(("Outcome", phrase))
 
     details.extend(_retried_rows(data))
@@ -1374,6 +1407,156 @@ def _batch_receipt(data: Mapping[str, Any]) -> object:
     return compose_human_result((
         build_summary(details, title=title, min_label_width=_RECEIPT_LABEL_WIDTH),
     ))
+
+
+_SKIPPED_ROWS_SHOWN = 5
+
+
+def _loaded_rows(fields: Mapping[str, Any]) -> list[tuple[str, str | int]]:
+    """Receipt rows for the accounts, dates, skipped rows and saved signs of a file."""
+    rows: list[tuple[str, str | int]] = []
+    for account in fields.get("accounts") or ():
+        counts_in = " and ".join(account["currencies"])
+        if missing := account["rows_without_currency"]:
+            gap = "no currency, so not in your totals"
+            counts_in = (
+                f"{counts_in}; {_count_rows(missing)} with {gap}" if counts_in else gap
+            )
+        name = f"{account['account_name']} ({account['account_id']})"
+        rows.append((
+            "Account",
+            terminal_safe_line(f"{name}, {counts_in}" if counts_in else name),
+        ))
+    if fields.get("date_from"):
+        rows.append(("Dates", f"{fields['date_from']} to {fields['date_to']}"))
+    if rejected := fields.get("rows_rejected"):
+        numbers = fields["rejected_row_numbers"]
+        more = ", …" if len(numbers) > _SKIPPED_ROWS_SHOWN else ""
+        shown = ", ".join(numbers[:_SKIPPED_ROWS_SHOWN]) + more
+        rows.append((
+            "Skipped",
+            f"{_count_rows(rejected)} MoneyBin could not read (data row {shown})",
+        ))
+    if trailing := fields.get("rows_skipped_trailing"):
+        rows.append((
+            "Skipped",
+            f"{_count_rows(trailing)} after the last transaction, such as a total",
+        ))
+    if fields.get("saved_pdf_format"):
+        rows.append((
+            "Signs",
+            f"Saved with this statement's layout: {fields['saved_sign_convention']}",
+        ))
+    return rows
+
+
+def _count_rows(count: int) -> str:
+    return f"{count:,} row{'' if count == 1 else 's'}"
+
+
+def _receipt_steps(
+    receipt: ImportReceipt,
+    landed: Sequence[PerFileResult],
+    *,
+    rebuilt: bool,
+    refresh_steps: RefreshStepOutcome | None,
+) -> list[str]:
+    """What a finished import offers next, each ending in the command that does it."""
+    steps: list[str] = []
+    blocked = refresh_steps is not None and refresh_steps.transform_blocked
+    if landed and not rebuilt and not blocked:
+        steps.append(
+            "Rebuild your reports; do not import again: "
+            + generated_cli_command("refresh")
+        )
+    if not blocked:
+        steps.extend(_report_step(receipt, rebuilt=rebuilt))
+    imported = [r for r in landed if r.status == "imported" and r.import_id]
+    for r in imported:
+        what = "this import" if len(landed) == 1 else Path(r.path).name
+        steps.append(_undo_step(what, cast("str", r.import_id)))
+    steps.extend(_review_steps(receipt))
+    return steps
+
+
+def _undo_step(what: str, import_id: str) -> str:
+    return (
+        f"Undo {terminal_safe_line(what)}: "
+        f"{generated_cli_command('import', 'revert', import_id)}"
+    )
+
+
+def _report_step(receipt: ImportReceipt, *, rebuilt: bool) -> list[str]:
+    """The cash flow of the months the files cover."""
+    first = [f.date_from for f in receipt.files.values() if f.date_from]
+    last = [f.date_to for f in receipt.files.values() if f.date_to]
+    if not first or not last:
+        return []
+    command = generated_cli_command(
+        "reports",
+        "cash-flow",
+        "--by",
+        "account",
+        "--from-month",
+        f"{min(first):%Y-%m}",
+        "--to-month",
+        f"{max(last):%Y-%m}",
+    )
+    return [f"{'See' if rebuilt else 'Then see'} cash flow for these dates: {command}"]
+
+
+def _review_steps(receipt: ImportReceipt) -> list[str]:
+    """Saved signs to check, and the currencies still to choose."""
+    steps: list[str] = []
+    for name in sorted({
+        f.saved_pdf_format for f in receipt.files.values() if f.saved_pdf_format
+    }):
+        steps.append(
+            "Review the saved signs: "
+            + generated_cli_command("import", "formats", "show", name)
+        )
+    steps.extend(
+        dict.fromkeys(
+            f"Set the currency of {terminal_safe_line(a.account_name)}: "
+            + generated_cli_command(
+                "accounts", "set", a.account_id, "--currency", "<CODE>"
+            )
+            for f in receipt.files.values()
+            for a in f.accounts
+            if a.rows_without_currency
+        )
+    )
+    if choice := receipt.home_currency_choice:
+        set_home = ("profile", "set", "home_currency")
+        if len(choice.currencies) == 1 and not choice.some_unknown:
+            code = choice.currencies[0]
+            steps.append(
+                f"All your accounts use {code}. Make it your home currency: "
+                + generated_cli_command(*set_home, code)
+            )
+        elif not choice.currencies:
+            steps.append(
+                "None of your accounts has a currency yet. Choose a home currency: "
+                + generated_cli_command(*set_home, "<CODE>")
+            )
+        else:
+            known = " and ".join(choice.currencies)
+            some = ", and some have none" if choice.some_unknown else ""
+            steps.append(
+                f"Your accounts use {known}{some}, so totals stay separate. "
+                "Choose a home currency to convert to: "
+                + generated_cli_command(*set_home, "<CODE>")
+            )
+    return steps
+
+
+def _echo_receipt_steps(steps: Sequence[str], *, quiet: bool) -> None:
+    """Print next steps raw, so a long command stays on one copyable line."""
+    if quiet:
+        return
+    symbol = get_terminal_policy().symbols.action
+    for step in steps:
+        typer.echo(f"{symbol} {step}")
 
 
 def _confirm_receipt(title: str, pairs: Sequence[tuple[str, str | int]]) -> None:
@@ -2342,6 +2525,7 @@ def _complete_import_confirmation(
         TabularReadOptions,
     )
     from moneybin.services.import_diagnosis import diagnose
+    from moneybin.services.import_receipt import read_import_receipt
     from moneybin.services.import_service import (
         ImportService,
         needs_help_choices,
@@ -2812,6 +2996,12 @@ def _complete_import_confirmation(
         inbox.archive_confirmed_file(file_path)
     data.update(_retried_fields(finished))
     retry_steps = _retry_steps(finished, inbox.root)
+    with get_database(read_only=True) as db:
+        import_receipt = read_import_receipt(
+            db, [loaded.import_id], created=loaded.accounts_created
+        )
+    if facts := import_receipt.files.get(loaded.import_id or ""):
+        data.update(facts.as_fields())
 
     # Named exactly as `import files` names them: the same refresh ran.
     data.update({
@@ -2843,6 +3033,14 @@ def _complete_import_confirmation(
     recovery_actions = refresh_step_actions(
         loaded.refresh_steps, apply_failed=refresh_failed
     )
+    report_step = (
+        []
+        if transform_blocked
+        else _report_step(
+            import_receipt, rebuilt=loaded.core_tables_rebuilt or up_to_date
+        )
+    )
+    next_steps = [*report_step, *_review_steps(import_receipt)]
 
     if output == OutputFormat.JSON:
         actions: list[str] = [*retry_steps]
@@ -2865,6 +3063,7 @@ def _complete_import_confirmation(
             actions.extend(refresh_investment_hints(loaded.refresh_steps))
         elif not loaded.core_tables_rebuilt and not up_to_date:
             actions.append(_REFRESH_DEFERRED_HINT)
+        actions.extend(next_steps)
         actions.append("Run 'moneybin import status' to confirm imported counts.")
         render_or_json(
             build_envelope(
@@ -2888,9 +3087,12 @@ def _complete_import_confirmation(
             if loaded.already_imported
             else ("Saved", f"{rows_loaded:,} rows")
         ),
+        *_loaded_rows(data),
         _outcome_fact(outcome_facts),
         ("Import", str(loaded.import_id)),
     ]
+    if not loaded.already_imported and loaded.import_id:
+        next_steps.insert(len(report_step), _undo_step("this import", loaded.import_id))
     saved = "Already imported" if loaded.already_imported else "Import saved"
     if refresh_failed:
         title = f"{symbols.attention} {saved}; refresh failed"
@@ -2945,6 +3147,7 @@ def _complete_import_confirmation(
             ),
             err=True,
         )
+    _echo_receipt_steps(next_steps, quiet=quiet)
     if refresh_failed or transform_blocked:
         raise typer.Exit(1)
 

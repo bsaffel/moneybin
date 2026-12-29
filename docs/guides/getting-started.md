@@ -135,6 +135,8 @@ uv run moneybin import files checking.qfx
 ✓ Import complete
 Files:        1 of 1 imported
 Saved:        checking.qfx — 20 rows loaded (import f17bfebb-1fc1-4146-b015-ad2c91e259be)
+Account:      Example Bank Checking (b640f08f4bdc), USD
+Dates:        2026-01-02 to 2026-01-31
 Derived data: Core tables rebuilt
 ! Created account: Example Bank Checking (b640f08f4bdc), USD
    Rename with 'moneybin accounts set <account> --account-name <name>', or set its currency with 'moneybin accounts set <account> --currency <code>'; if it duplicates an account you already have, 'moneybin accounts links run' proposes the merge — and if that proposes nothing, the pair shares no signal, so name it yourself with 'moneybin accounts links run <account> <candidate_account>'.
@@ -143,6 +145,8 @@ Derived data: Core tables rebuilt
 *Two lines trimmed; see [About these transcripts](#about-these-transcripts).*
 
 `Saved` counts the 20 transactions and carries the import id in parentheses. The `!` marks attention, not failure: a new account needs a name. [Step 5](#5-check-what-landed) shows how to give it one.
+
+The receipt ends with commands to see the cash flow for those dates and to undo this import.
 
 Imports are idempotent. The import log refuses a file it has already seen (`--force` overrides), and source ids plus content matching keep an overlapping month from double-counting. `import revert` undoes one batch, using that import id.
 
@@ -397,7 +401,7 @@ The [what the AI provider sees](what-the-ai-sees.md#not-masked-stated-plainly) g
 
 The tables and receipts come from a fresh profile holding one synthetic 20-transaction January statement. They were captured at 100 columns with color off. Both streams were redirected to a file, so the capture merges stdout and stderr and nothing pages or prompts.
 
-The affected next-step lines were refreshed separately with the current renderer, using the report actions and doctor recipe without reopening the profile. The `Profile:` line in the status table was added later from the current renderer. The retained tables and receipts are from the original capture.
+The affected next-step lines were refreshed separately with the current renderer, using the report actions and doctor recipe without reopening the profile. The `Profile:` line in the status table and the `Account:` and `Dates:` lines in the import receipt were added later to match the current renderer. The retained tables and receipts are from the original capture.
 
 Ten lines are trimmed:
 
