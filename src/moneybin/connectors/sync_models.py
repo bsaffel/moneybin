@@ -19,9 +19,13 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    PrivateAttr,
     SecretStr,
+    field_serializer,
     model_validator,
 )
+
+from moneybin.connectors.sync_encryption_models import DeliveryDescriptor, DomainOutcome
 
 # Runtime import, not TYPE_CHECKING: Pydantic resolves field types at class
 # construction. Safe on the CLI's cold path because that module is stdlib-only
@@ -769,6 +773,8 @@ class PullResult(BaseModel):
     inspection_error_code: Literal["local_inspection_failed"] | None = None
     refresh_state: Literal["pending", "deferred", "complete", "failed"] = "pending"
     source_results: list[ProviderSourceResult] = Field(default_factory=list)
+    # Only the service reading the protected v1 receipt can establish this.
+    _delivery_verified: bool = PrivateAttr(default=False)
     sources: list[SyncSourceView] = Field(default_factory=list)
     transactions_loaded: int
     accounts_loaded: int
@@ -800,11 +806,15 @@ class PullResult(BaseModel):
     security_resolution: dict[str, int] = Field(default_factory=dict)
     security_resolution_error: str | None = None
 
+    def bind_delivery(self, receipt: EncryptedDeliveryReceipt | None) -> None:
+        """Use durable v1 evidence without inventing a v2 credential generation."""
+        self._delivery_verified = bool(receipt and receipt.outcomes)
+
     @property
     def complete(self) -> bool:
         """Whether retrieval, acknowledgement and requested local work are complete."""
         return (
-            bool(self.source_results)
+            (bool(self.source_results) or self._delivery_verified)
             and all(source.outcomes for source in self.source_results)
             and self.inspection_error_code is None
             and self.job_status == "completed"
@@ -1005,12 +1015,34 @@ class SyncJobSource(BaseModel):
     batch_digests: dict[UUID, str] = Field(default_factory=dict)
 
 
+class EncryptedDeliveryReceipt(BaseModel):
+    """Durable evidence for a v1 ACK, independent of v2 provider batches."""
+
+    server_url: str
+    descriptor: DeliveryDescriptor
+    recipient: str
+    outcomes: list[DomainOutcome]
+
+    @field_serializer("outcomes")
+    def _encode_outcomes(
+        self, outcomes: list[DomainOutcome]
+    ) -> list[dict[str, object]]:
+        # A missing outcome field and an explicit null have different wire meanings.
+        return [outcome.model_dump(exclude_unset=True) for outcome in outcomes]
+
+
 class SyncJobDetails(BaseModel):
     """Protected local operational evidence; source-native records stay in Raw."""
 
     sources: list[SyncJobSource]
     result: PullResult
     acknowledgement: SyncAckV2Response | None = None
+    delivery: EncryptedDeliveryReceipt | None = None
+
+    @model_validator(mode="after")
+    def _bind_delivery(self) -> Self:
+        self.result.bind_delivery(self.delivery)
+        return self
 
 
 PullResult.model_rebuild()
