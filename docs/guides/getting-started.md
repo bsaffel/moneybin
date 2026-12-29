@@ -105,7 +105,7 @@ On Linux the keychain is Secret Service (GNOME Keyring or KWallet). A headless b
 Decide now, while the database is empty. `profile create` has no passphrase option, so the switch replaces the database file:
 
 > [!WARNING]
-> Delete the file only while it is empty. Once data has landed there is no in-place conversion; [Switching modes](database-security.md#switching-modes-auto-key--passphrase) wraps this sequence in a backup and a restore.
+> Delete the file only while it is empty. Once data has landed, [no command converts it to a passphrase](database-security.md#key-mode-is-fixed-at-creation).
 
 1. Delete the profile's database file.
 2. Run `moneybin db init --passphrase`. It records `passphrase` as the profile's key mode for `profile show` and `db info`.

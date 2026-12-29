@@ -261,7 +261,7 @@ done
 
 To rename or copy a profile, back it up and restore it into a new one. There is no `profile copy`, `profile rename`, or clone command; backup and restore is the supported migration path.
 
-The encrypted snapshot is re-encrypted under the new profile's key on restore. The `app.audit_log` and `app.metrics` rows ride along inside the database file unchanged. Before the first command, read [restore verification](database-security.md#restore-verification-without-clobbering-live-data) for how to supply the source profile's key and check the result.
+A restore does not re-encrypt the snapshot, so the new profile must hold the source profile's key. The `app.audit_log` and `app.metrics` rows ride along inside the database file unchanged. Before the first command, read [restore verification](database-security.md#restore-verification-without-clobbering-live-data) for how to supply the source profile's key and check the result.
 
 > [!WARNING]
 > The last command deletes the source profile permanently and skips the prompt. Run it only after you've verified the target.
@@ -298,8 +298,10 @@ Copy the database file, then transfer the key out of band:
 1. Copy `<base>/profiles/<name>/moneybin.duckdb` (and any backups you want to keep) to the same path under the second machine's `<base>`.
 2. On the source, run `moneybin --profile <name> db key show`.
 3. On the target, supply the key in one of two ways:
-    - Run `db init` with `MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY=<hex>` set. This re-persists the key into the local keychain.
+    - Set `MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY` and run `db init --yes`. This re-persists the key into the local keychain.
     - Keep the env var set for every invocation.
+
+    Enter the key [without writing it to a file or shell history](database-security.md#cross-machine-restore-walkthrough) (step 4).
 
 `DEFAULT` in the variable stands for the profile name: for `alice-work`, write `ALICE_WORK`. Pass `--profile <name>` on the target so each command opens the copied profile.
 
@@ -321,7 +323,7 @@ Sync cursor state is tracked per local profile in `app.*` tables. Two machines s
 
 Creating a profile stores its key, deleting it clears the key, and switching leaves keys alone. Every profile has its own key, stored under its own keychain service name:
 
-- `profile create` generates a fresh key (auto-key mode) or derives one from your passphrase (passphrase mode) and stores it under `moneybin-<name>`.
+- `profile create` generates a random key and stores it under `moneybin-<name>`. If the profile's key variable is set, it stores that key instead.
 - `profile switch` does not touch keys — the next command that opens the database re-attaches with the new profile's key.
 - `profile delete` clears the keychain entries along with the profile; [the delete section](#moneybin-profile-delete-name) gives the order and the retry path.
 
@@ -359,9 +361,9 @@ See [Headless and cron deployments](database-security.md#headless-and-cron-deplo
 
 ### Passphrase mode on a headless host
 
-Passphrase mode sidesteps the auto-key trap, where a random key has no keyring to persist in. The passphrase is the input, and the derived key is held in memory for the command's lifetime. Today, enable it with `db init --passphrase` on a freshly created profile; `profile create --passphrase` has not landed yet.
+Passphrase mode needs a keyring too. `db init --passphrase` and `db unlock` both store the derived key there, and both fail without one. On a host with no keyring, supply the key through `MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY`, as for [any headless host](#set-up-a-headless-host).
 
-An env-var fallback is still available via `MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY` after `db unlock`, which [prompts for the passphrase and re-derives the key](database-security.md#passphrase-mode). `db init` records the mode it used as `database.encryption_key_mode` in the profile's `config.yaml`, which is where `profile show` and `db info` read it.
+Enable passphrase mode with `db init --passphrase`, [while the profile is empty](getting-started.md#use-a-passphrase-instead). `db init` records the mode it used as `database.encryption_key_mode` in the profile's `config.yaml`, which is where `profile show` and `db info` read it.
 
 ### Sync login needs a keychain
 

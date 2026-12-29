@@ -54,7 +54,7 @@ DBeaver, your own Python `duckdb` client, and anything else that speaks DuckDB c
 All four assume the database is **unlocked**, meaning the encryption key is in the OS keychain:
 
 - **Auto-key profiles** unlock automatically on first use.
-- **Passphrase-mode profiles** need an unlock each boot. Until then you see `Database is locked — run 'moneybin db unlock' first`.
+- **Passphrase-mode profiles** need `db unlock` after each `db lock`. Until then you see `Database is locked — run 'moneybin db unlock' first`.
 
 Details are in [`database-security.md`](database-security.md).
 
@@ -165,6 +165,8 @@ moneybin db ui
 ```
 
 It is the same DuckDB CLI, launched with the `-ui` flag. Press Ctrl+C to stop the local server.
+
+The shell and the web UI attach the database read-write. A write you run is saved, and other `moneybin` commands cannot open the database until you close the session. [Day-to-day operational commands](database-security.md#day-to-day-operational-commands) has the details.
 
 ## Connect an external client
 
@@ -347,7 +349,7 @@ Close your client when you finish: an open read-only attach lets MoneyBin read b
 
 ## Read-only invariant
 
-Read with raw SQL; write through MoneyBin. `db query` and `db shell` open the database with default permissions for the unlocked profile, so **you can technically `INSERT`/`UPDATE`/`DELETE` from them**. MoneyBin's service/repository write paths are the enforcement boundary for application mutations, and raw SQL is outside that boundary.
+Read with raw SQL; write through MoneyBin. `db query`, `db shell`, and `db ui` open the database with default permissions for the unlocked profile, so **you can technically `INSERT`/`UPDATE`/`DELETE` from them**. MoneyBin's service/repository write paths are the enforcement boundary for application mutations, and raw SQL is outside that boundary.
 
 > [!WARNING]
 > Don't write to `core.*` or `reports.*` from raw SQL. You'll bypass audit logging, and SQLMesh's view contracts will undo your changes on the next `moneybin refresh`.
