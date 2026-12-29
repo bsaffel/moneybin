@@ -33,7 +33,6 @@ from moneybin.privacy.payloads.categorize import (
 )
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
 from moneybin.protocol.write_contracts import CategorizationRuleTarget
-from moneybin.services.account_service import AccountService
 from moneybin.services.categorization import (
     CategorizationResult,
     CategorizationService,
@@ -76,12 +75,9 @@ _RULE_CONFLICT_RECOVERY = [
 ]
 
 
-def _to_rule_state_target(
-    target: CategorizationRuleTarget, accounts: AccountService
-) -> RuleStateTarget:
+def _to_rule_state_target(target: CategorizationRuleTarget) -> RuleStateTarget:
     """Translate the strict MCP target contract into the service-owned type."""
     matcher = target.matcher
-    account = matcher.account if matcher is not None else None
     return RuleStateTarget(
         rule_id=target.rule_id,
         state=target.state,
@@ -89,7 +85,7 @@ def _to_rule_state_target(
         match_type=matcher.type if matcher is not None else None,
         min_amount=matcher.min_amount if matcher is not None else None,
         max_amount=matcher.max_amount if matcher is not None else None,
-        account_id=accounts.resolve_account(account) if account is not None else None,
+        account=matcher.account if matcher is not None else None,
         category=target.category,
         subcategory=target.subcategory,
         priority=target.priority,
@@ -128,10 +124,9 @@ def _rule_targets_binding(
 def _preview_rule_targets(rules: list[CategorizationRuleTarget]) -> RuleTargetPlan:
     """Validate target-state resolution without opening a mutation transaction."""
     with get_database(read_only=True) as db:
-        accounts = AccountService(db)
-        return CategorizationService(db).applier.plan_rule_targets([
-            _to_rule_state_target(rule, accounts) for rule in rules
-        ])
+        return CategorizationService(db).applier.plan_rule_targets(
+            [_to_rule_state_target(rule) for rule in rules], created_by="mcp"
+        )
 
 
 def _apply_rule_targets(
@@ -158,22 +153,19 @@ def _apply_rule_targets(
         return service.applier.apply_rule_targets(plan, actor="mcp", verify=verify)
 
 
-def _refuse_rule_conflicts(plan: RuleTargetPlan) -> NoReturn:
-    """Queue the refused targets for review, then refuse the batch.
+def _refuse_rule_targets(plan: RuleTargetPlan) -> NoReturn:
+    """Queue any conflicts for review, then refuse the batch.
 
     The write lands before the raise — and outside it, so the committed
     conflict rows survive — because the refusal is only actionable if
     ``reviews(kind='rule_conflicts')`` can name what was refused.
     """
-    with get_database(read_only=False) as db:
-        record_conflicts(db, plan.conflicts, actor="mcp")
-    raise UserError(
-        "A rule in this batch matches the same transactions as an "
-        "active rule and assigns a different category.",
-        code=error_codes.TAXONOMY_RULE_CONFLICT,
-        details={"conflict_ids": [c.conflict_id for c in plan.conflicts]},
-        recovery_actions=_RULE_CONFLICT_RECOVERY,
-    )
+    error = plan.refusal_error()
+    if plan.conflicts:
+        with get_database(read_only=False) as db:
+            record_conflicts(db, plan.conflicts, actor="mcp")
+        error.recovery_actions = _RULE_CONFLICT_RECOVERY
+    raise error
 
 
 @mcp_tool(domain="categorize", read_only=False, destructive=True, idempotent=True)
@@ -188,12 +180,12 @@ async def transactions_categorize_rules_set(
             code=error_codes.MUTATION_INVALID_INPUT,
         )
     plan = await asyncio.to_thread(_preview_rule_targets, rules)
-    if plan.conflicts:
-        # Refuse the batch whole and record the conflicts for review. Dropping
-        # only the conflicting member would report a target state that was
+    if plan.refused:
+        # Refuse the batch whole and record any conflicts for review. Dropping
+        # only the refused member would report a target state that was
         # never applied, and this tool's contract is atomic.
         require_no_pending_input()
-        await asyncio.to_thread(_refuse_rule_conflicts, plan)
+        await asyncio.to_thread(_refuse_rule_targets, plan)
     expected_binding = _rule_targets_binding(rules, plan)
     if confirmation_token is not None and not plan.destructive:
         raise UserError(

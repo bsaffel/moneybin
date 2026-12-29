@@ -7,8 +7,7 @@ was told was created has no effect. This module refuses that: creation records
 the refused proposal in ``app.rule_conflicts`` and hands the user an explicit
 decision.
 
-It sits at the package leaves beside ``_shared`` so both creation paths — the
-batch ``create_rules_core`` and the declarative ``plan_rule_targets`` — can
+It sits at the package leaves beside ``_shared`` so ``plan_rule_targets`` can
 import it without a cycle through the applier.
 """
 

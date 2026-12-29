@@ -1170,7 +1170,7 @@ class AutoRuleService:
 
         Delegates the floor check to ``_shared.is_unselective_contains`` — the
         same predicate gates direct rule creation in
-        ``MatchApplier.create_rules_core`` — so there is exactly one
+        ``MatchApplier.plan_rule_targets`` — so there is exactly one
         definition of "too short to be a contains rule".
         """
         if is_unselective_contains(pattern, "contains"):

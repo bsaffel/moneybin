@@ -140,7 +140,7 @@ To guard against this, the description/memo fallback path checks the invented pa
 
 This floor applies **only to machine-invented patterns** from the description/memo fallback. A user-authored `app.user_merchants.raw_pattern` is never touched — the guard protects the inference, not the human's own judgment.
 
-The floor is implemented once (`_shared.is_unselective_contains`) and shared by two call sites: this pattern-extraction step (`AutoRuleService._invented_match_type`) and direct rule authoring through `transactions_categorize_rules_set(rules=[...])` / `moneybin transactions categorize rules create` (`MatchApplier.create_rules_core`). An agent or user creating a rule directly is refused the same short `contains` pattern. The MCP item declares `kind="rule"`, `state="present"`, a `matcher`, category, and priority.
+The floor is implemented once (`_shared.is_unselective_contains`) and shared by two call sites: this pattern-extraction step (`AutoRuleService._invented_match_type`) and direct rule authoring through `transactions_categorize_rules_set(rules=[...])` / `moneybin transactions categorize rules create` (both through `MatchApplier.plan_rule_targets`). An agent or user creating a rule directly is refused the same short `contains` pattern. The MCP item declares `kind="rule"`, `state="present"`, a `matcher`, category, and priority.
 
 ### Deduplication
 
