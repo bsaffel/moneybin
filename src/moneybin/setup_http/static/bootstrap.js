@@ -6,6 +6,8 @@
   const next = byId("next");
   const publish = byId("publish");
   const cancel = byId("cancel");
+  const consent = byId("consent");
+  const seconds = byId("seconds");
   const root = "/api/v1/admin/setup-sessions";
   const options = {
     mode: "same-origin", redirect: "error", cache: "no-store",
@@ -14,6 +16,7 @@
   };
 
   function close(message) {
+    if (consent.open) consent.close();
     byId("wizard").hidden = byId("actions").hidden = true;
     status.textContent = message;
   }
@@ -67,8 +70,28 @@
     }
     show("assistant", "Continue");
 
+    const localTime = value => new Date(value).toLocaleString(undefined, {
+      dateStyle: "medium", timeStyle: "long",
+    });
+    function reviewAccess(terms) {
+      byId("review-title").textContent = `Review ${terms.recipient} access to ${terms.profile}`;
+      byId("verified").textContent = "Your passkey identifies you. " +
+        (revision.assistant === "chatgpt" ? "The signed exchange verifies ChatGPT." : "The exchange verifies Claude.");
+      byId("operation").textContent = `${terms.purpose} · Read only (${terms.operations.join(", ")}). No writes or SQL.`;
+      const labels = {aggregate: "aggregates", balance: "balances", txn_amount: "transaction amounts", income_amount: "income amounts"};
+      byId("classes").textContent = "Allow covers " + terms.classes.map(name => labels[name]).join(", ") + ".";
+      for (const [id, date] of [["connection-end", terms.expires_at], ["review-end", terms.review_expires_at]]) {
+        byId(id).dateTime = date;
+        byId(id).textContent = localTime(date);
+      }
+      byId("standing").textContent = (terms.standing_consent ? "Already remembered. " : "No permission saved yet. ") +
+        `Allow remembers sharing with ${terms.recipient} on the local profile ${terms.profile} until revoked, even after this connection expires. Each connection has its own limits.`;
+      byId("disclosure").textContent = terms.disclosure;
+      consent.showModal();
+    }
+
     function guide() {
-      const { phase, preflight: result } = revision;
+      const { phase, preflight: result, decision_status: observed } = revision;
       const recipient = byId("recipient").textContent;
       const desktop = recipient === "Claude" ? "Claude Desktop" : "ChatGPT desktop";
       const steps = {
@@ -79,6 +102,12 @@
         waiting_for_runtime: ["Wait for the owner", "Check runtime", `Start or reconnect ${desktop} or the foreground command for ${profile}. Setup cannot start it.`],
         ready_to_pair: ["Pair this browser", "Pair browser", `The runtime is ready. Keep this tab open and use this browser for ${recipient} sign-in.`],
         pairing_pending: ["Check pairing", "Check progress", `Exchange unverified. Use the MCP URL in ${recipient} and return here after sign-in. No access granted.`],
+        review_access: ["Review access", "", "Choose Allow or Decline, or cancel without deciding."],
+        decision_unconfirmed: ["Decision unconfirmed", "Check sharing status", observed
+          ? `Connection approval ${observed.connection_approved ? "present" : "absent"}. Remembered sharing permission ${observed.standing_consent ? "present" : "absent"}. Cancel setup before starting a fresh review.`
+          : "Check connection approval and remembered sharing permission. Setup will not repeat the decision or unlock the profile."],
+        review_unlock: [`Unlock ${profile}`, "", "Choose a duration or cancel setup. Cancelling keeps the decision."],
+        unlock_confirmed: ["Timed unlock", "", `Unlock confirmed until ${localTime(revision.unlock_expires_at)}. Assistant access remains unverified. Cancelling setup does not lock the profile.`],
         ambiguous: ["Connection unclear", "", "More than one connection matches. Cancel and restart setup."],
       };
       const [title, action, instruction] = steps[phase];
@@ -89,6 +118,7 @@
         ? "Simulated publication only. No live access."
         : "Private setup. No public address enabled.";
       const findings = byId("findings");
+      findings.hidden = byId("sign-in").hidden = ["review_access", "decision_unconfirmed", "review_unlock", "unlock_confirmed"].includes(phase);
       findings.replaceChildren();
       for (const [label, value] of [
         ["Profile", result.profile], ["Required helpers", result.helpers],
@@ -110,7 +140,16 @@
       next.hidden = !action;
       // A held Enter on the preceding step must never activate publication.
       publish.hidden = phase !== "review_publication";
+      byId("unlock").hidden = byId("lease").hidden = phase !== "review_unlock";
+      if (phase === "review_unlock") {
+        byId("decision").textContent = revision.choice === "allow"
+          ? `Sharing permission remembered for ${recipient} on ${profile} until revoked.`
+          : "Low aggregate reports only if otherwise permitted. Existing sharing permission is unchanged.";
+        seconds.max = revision.unlock_lease_seconds;
+        byId("limit").textContent = `Profile maximum · ${seconds.max} seconds`;
+      }
       status.textContent = instruction;
+      if (phase === "review_access") reviewAccess(revision.terms);
     }
 
     async function advance() {
@@ -239,6 +278,21 @@
       }
     });
     onClick("again", check);
+    for (const choice of ["allow", "decline"]) {
+      onClick(choice, async () => {
+        if (revision?.next_action !== "decide") return;
+        consent.close();
+        await postStep("/decisions", {revision: revision.terms.revision, choice});
+      });
+    }
+    onClick("unlock", async () => {
+      if (revision?.next_action !== "unlock" || !seconds.reportValidity()) return;
+      try {
+        await postStep("/unlocks", {duration_seconds: seconds.valueAsNumber});
+      } catch {
+        close("Unlock unconfirmed. Check the profile’s lock status before starting setup again.");
+      }
+    });
     onClick("publish", async () => {
       if (revision?.next_action === "confirm_publication") {
         await postStep("/publication-requests", {profile, address: revision.preflight.address});
@@ -256,11 +310,17 @@
       if (step === "review") show("checks", "Review next steps", "checked");
       else show("assistant", "Continue", "choose");
     });
-    onClick("cancel", async () => {
+    async function cancelSetup() {
       status.textContent = "Cancelling setup…";
       const response = await request(path, "DELETE");
       if (!response.ok) return restart();
       close("Setup cancelled. You can close this tab.");
+    }
+    onClick("cancel", cancelSetup);
+    onClick("cancel-review", cancelSetup);
+    consent.addEventListener("cancel", event => {
+      event.preventDefault();
+      byId("cancel-review").click();
     });
   } catch {
     restart();
