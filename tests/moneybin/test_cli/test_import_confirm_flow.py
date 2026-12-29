@@ -2154,6 +2154,9 @@ class TestImportFilesConfirmFlow:
 
     @pytest.fixture
     def mock_db(self, mocker: Any) -> MagicMock:
+        mocker.patch(
+            "moneybin.services.import_receipt.ProfileSettingsRepo"
+        ).return_value.get_home_currency.return_value = "USD"
         return mocker.patch(
             "moneybin.database.get_database",
             return_value=MagicMock(),
@@ -3841,6 +3844,9 @@ class TestImportConfirmCommand:
 
     @pytest.fixture
     def mock_db(self, mocker: Any) -> MagicMock:
+        mocker.patch(
+            "moneybin.services.import_receipt.ProfileSettingsRepo"
+        ).return_value.get_home_currency.return_value = "USD"
         return mocker.patch(
             "moneybin.database.get_database",
             return_value=MagicMock(),
