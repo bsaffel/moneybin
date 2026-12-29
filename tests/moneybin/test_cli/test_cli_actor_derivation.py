@@ -263,10 +263,9 @@ def test_failure_and_success_audit_one_command_under_one_name() -> None:
     disguises it, because the derived failure row looks authoritative where
     `cli.unknown` was visibly unattributed. A command whose success path uses a
     name the derivation cannot produce must therefore pass that same name to
-    `handle_cli_errors` — including the ones that reach it through an alias
-    (`sync connect` running `sync_link`'s body) or a shared helper
-    (`review`), which is why this walks helpers rather than
-    reading each callback alone.
+    `handle_cli_errors` — including the ones that reach it through a shared
+    helper (`review`), which is why this walks helpers rather than reading each
+    callback alone.
     """
     split: set[tuple[str, str]] = set()
     compared = 0

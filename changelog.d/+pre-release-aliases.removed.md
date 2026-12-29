@@ -1,0 +1,1 @@
+The hidden `sync connect` and `sync connect-status` commands are gone; use `sync link` and `sync link-status`. The MCP settings `MONEYBIN_MCP__MAX_CHARS` and `MONEYBIN_MCP__ALLOWED_TABLES`, which had no effect, are removed too, and MoneyBin now refuses to start while an environment variable or `.env` line sets an MCP setting it does not know.
