@@ -522,11 +522,22 @@ class BaseRepo:
         """An audit image in today's columns, not those it was captured with."""
         if image is None:
             return None
-        return {
+        current = {
             self.renamed_columns.get(key, key): value
             for key, value in image.items()
             if key not in self.dropped_columns
         }
+        # Before V093 a row could name a category without holding its id. A name
+        # that finds none stays in the id's place, for _require_category to refuse.
+        name = image.get("category")
+        if self.references_category and name and current.get("category_id") is None:
+            row = self._db.execute(
+                f"SELECT category_id FROM {CATEGORIES.full_name} "  # noqa: S608  # TableRef constant
+                "WHERE category = ? AND subcategory IS NOT DISTINCT FROM ?",
+                [name, image.get("subcategory")],
+            ).fetchone()
+            current["category_id"] = row[0] if row else name
+        return current
 
     def _not_null_columns(self) -> set[str]:
         """Column names of ``table_ref`` that reject NULL, from the live catalog.

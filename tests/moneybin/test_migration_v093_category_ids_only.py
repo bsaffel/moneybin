@@ -10,7 +10,9 @@ import duckdb
 import pytest
 
 from moneybin.database import Database
+from moneybin.errors import UserError
 from moneybin.repositories.budgets_repo import BudgetsRepo
+from moneybin.repositories.transaction_splits_repo import TransactionSplitsRepo
 from moneybin.services.audit_service import AuditService
 from tests.moneybin.db_helpers import ensure_category
 from tests.moneybin.migration_helpers import (
@@ -230,3 +232,38 @@ def test_an_older_change_can_still_be_undone(old: Database) -> None:
     BudgetsRepo(old).undo_event(event, actor="cli")
 
     assert _category_ids(old, "budgets") == {"b": groceries}
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_undo_finds_the_category_of_an_older_row_by_name(
+    old: Database, known: bool
+) -> None:
+    """An older image can name a category without an id; it must not vanish."""
+    AuditService(old).record_audit_event(
+        action="split.remove",
+        target=("app", "transaction_splits", "s"),
+        before={
+            "split_id": "s",
+            "transaction_id": "t",
+            "amount": "-5.00",
+            "category": "Legacy",
+            "subcategory": "Old",
+            "category_id": None,
+            "note": None,
+            "ord": 0,
+            "created_at": "2026-01-01T00:00:00.000000Z",
+            "created_by": "cli",
+        },
+        after=None,
+        actor="cli",
+    )
+    run_migration(old, _V093.migrate)
+    category_id = ensure_category(old, "Legacy", "Old") if known else None
+
+    [event] = AuditService(old).list_events(action_pattern="split.remove")
+    if known:
+        TransactionSplitsRepo(old).undo_event(event, actor="cli")
+        assert _category_ids(old, "transaction_splits") == {"s": category_id}
+    else:
+        with pytest.raises(UserError, match="no longer exists"):
+            TransactionSplitsRepo(old).undo_event(event, actor="cli")
