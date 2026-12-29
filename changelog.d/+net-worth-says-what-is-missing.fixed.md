@@ -1,0 +1,1 @@
+`reports net-worth` now says why it has no total: which accounts lack a balance or a currency, that no home currency is set, or which exchange rates are missing. It also lists the known balances per currency, marked as not a total, and the command that settles each gap.

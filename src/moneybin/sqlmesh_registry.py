@@ -22,10 +22,11 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import duckdb
 import yaml
 
 from moneybin import error_codes
-from moneybin.errors import UserError, exception_origin
+from moneybin.errors import RecoveryAction, UserError, exception_origin
 from moneybin.seeds import INIT_CREATED_MODELS
 
 if TYPE_CHECKING:
@@ -57,6 +58,8 @@ _SQL_MODEL_NAME = re.compile(
     r"\bMODEL\s*\(.*?\bname\s+([a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*)",
     re.IGNORECASE | re.DOTALL,
 )
+# DuckDB names the missing table bare, or qualified when its schema is missing too.
+_MISSING_TABLE = re.compile(r'Table with name "?([\w.]+)"? does not exist', re.I)
 # `@model("<schema>.<model>", ...)` decorator in Python models.
 _PY_MODEL_NAME = re.compile(
     r"@model\(\s*[\"']([a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*)[\"']",
@@ -381,3 +384,70 @@ def model_presence(db: Database) -> ModelPresence:
         missing=tuple(sorted(registered - built)),
         built_beyond_init_count=len((registered & built) - INIT_CREATED_MODELS),
     )
+
+
+def unbuilt_error(db: Database) -> UserError | None:
+    """The answer to a read of a never-built warehouse; ``None`` once it is built."""
+    if not model_presence(db).never_built:
+        return None
+    filled = db.execute(
+        """
+        SELECT LOWER(table_name)
+        FROM duckdb_tables()
+        WHERE schema_name = 'raw' AND estimated_size > 0
+        """
+    ).fetchall()
+    # Not every raw table: `import_preview` stages a file before any import.
+    if raw_tables_read_by_models().intersection(name for (name,) in filled):
+        return UserError(
+            "This profile's imported data has not been processed yet.",
+            code=error_codes.INFRA_DATABASE_NOT_BUILT,
+            hint="Run 'moneybin refresh' to process it.",
+            recovery_actions=[
+                RecoveryAction(
+                    tool="refresh_run",
+                    rationale="Builds the accounts, transactions and reports from the imported data.",
+                    confidence="certain",
+                    idempotent=True,
+                )
+            ],
+        )
+    return UserError(
+        "This profile has no financial data yet.",
+        code=error_codes.INFRA_DATABASE_NOT_BUILT,
+        hint=(
+            "Run 'moneybin import files <path>' to import a statement, or "
+            "'moneybin demo' to explore sample data in a separate demo profile."
+        ),
+        recovery_actions=[
+            RecoveryAction(
+                tool="import_files",
+                rationale="Imports the user's statements; ask them for the file paths to pass as `paths`.",
+                confidence="suggested",
+                idempotent=True,
+            ),
+            RecoveryAction(
+                tool="import_inbox_sync",
+                rationale="Imports any files the user has already put in this profile's import inbox.",
+                confidence="suggested",
+                idempotent=True,
+            ),
+        ],
+    )
+
+
+def unbuilt_read_error(db: Database, exc: BaseException) -> UserError | None:
+    """``unbuilt_error`` when ``exc`` came from reading a model not built yet.
+
+    A name no model declares (a typo, a lost raw or app table) is a real fault.
+    """
+    if not isinstance(exc, duckdb.CatalogException):
+        return None
+    match = _MISSING_TABLE.search(str(exc))
+    if match is None:
+        return None
+    missing = match.group(1).lower()
+    buildable = registered_model_names() - INIT_CREATED_MODELS
+    if not any(missing in (name, name.split(".")[1]) for name in buildable):
+        return None
+    return unbuilt_error(db)

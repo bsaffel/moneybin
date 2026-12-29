@@ -4,6 +4,7 @@
   const byId = id => document.getElementById(id);
   const status = byId("status");
   const next = byId("next");
+  const publish = byId("publish");
   const cancel = byId("cancel");
   const root = "/api/v1/admin/setup-sessions";
   const options = {
@@ -44,16 +45,20 @@
     }
     const context = await request("/context", "GET");
     if (!context.ok) return restart();
-    const { profile, launch_context } = await context.json();
+    const { profile, launch_context, guided } = await context.json();
+    if (guided) {
+      byId("live").disabled = false;
+      byId("availability").textContent = "Offline simulation. Nothing will be published or shared.";
+    }
     byId("profile").textContent = profile;
     byId("environment").textContent = launch_context === "cli" ? "command line" : "assistant environment";
     byId("identity").hidden = byId("wizard").hidden = byId("actions").hidden = false;
 
-    const pages = ["assistant", "goal", "checks", "review"];
+    const pages = ["assistant", "goal", "checks", "review", "guide"];
     function show(page, action, heading) {
       step = page;
       for (const id of pages) byId(id).hidden = page !== id;
-      byId("step").textContent = `Step ${pages.indexOf(page) + 1} of 4`;
+      byId("step").textContent = page === "guide" ? "Offline simulation" : `Step ${pages.indexOf(page) + 1} of 4`;
       byId("back").hidden = page !== "goal" && page !== "review";
       byId("again").hidden = page !== "checks" || revision?.phase !== "ready";
       next.textContent = action;
@@ -61,6 +66,99 @@
       if (heading) byId(heading).focus();
     }
     show("assistant", "Continue");
+
+    function guide() {
+      const { phase, preflight: result } = revision;
+      const recipient = byId("recipient").textContent;
+      const desktop = recipient === "Claude" ? "Claude Desktop" : "ChatGPT desktop";
+      const steps = {
+        blocked: ["Check this Mac", "Retry check", "Resolve the blocked or unknown checks in the selected environment, then retry."],
+        prepare_identity: ["Prepare private sign-in", "Prepare identity", "Verify Tailscale access and any required administrator approval. Set up Pocket ID privately before publication."],
+        waiting_for_passkey: ["Register a passkey", "Check enrollment", "Pocket ID is configured. Register a passkey in Pocket ID before continuing."],
+        review_publication: ["Review public address", "", `Publishing would expose this address for ${profile}. Protected operations still require approval.`],
+        waiting_for_runtime: ["Wait for the owner", "Check runtime", `Start or reconnect ${desktop} or the foreground command for ${profile}. Setup cannot start it.`],
+        ready_to_pair: ["Pair this browser", "Pair browser", `The runtime is ready. Keep this tab open and use this browser for ${recipient} sign-in.`],
+        pairing_pending: ["Check pairing", "Check progress", `Exchange unverified. Use the MCP URL in ${recipient} and return here after sign-in. No access granted.`],
+        ambiguous: ["Connection unclear", "", "More than one connection matches. Cancel and restart setup."],
+      };
+      const [title, action, instruction] = steps[phase];
+      byId("stage").textContent = title;
+      byId("scope").textContent = `${recipient} · Checked from the ${byId("environment").textContent}` +
+        (launch_context === "cli" ? ". Assistant environment unknown." : ".");
+      byId("exposure").textContent = result.published
+        ? "Simulated publication only. No live access."
+        : "Private setup. No public address enabled.";
+      const findings = byId("findings");
+      findings.replaceChildren();
+      for (const [label, value] of [
+        ["Profile", result.profile], ["Required helpers", result.helpers],
+        ["Private storage", result.storage], ["Owner session", result.owner],
+        ["Local communication", result.communication],
+        ["Pocket ID", result.identity ? "configured" : "unverified"],
+        ["Registered passkey", result.passkey ? "verified" : "unverified"],
+      ]) {
+        const term = document.createElement("dt");
+        const detail = document.createElement("dd");
+        term.textContent = label;
+        detail.textContent = value;
+        findings.append(term, detail);
+      }
+      byId("copy").hidden = !["ready_to_pair", "pairing_pending"].includes(phase);
+      byId("address").hidden = byId("copy").hidden && phase !== "review_publication";
+      byId("address").textContent = result.address;
+      show("guide", action);
+      next.hidden = !action;
+      // A held Enter on the preceding step must never activate publication.
+      publish.hidden = phase !== "review_publication";
+      status.textContent = instruction;
+    }
+
+    async function advance() {
+      const action = revision?.next_action;
+      if (action === "pair_browser") {
+        const popup = window.open("/handoff", "_blank");
+        if (!popup) {
+          status.textContent = "Allow the pairing tab for this local page, then retry.";
+          return;
+        }
+        next.hidden = true;
+        window.pairBrowser = async source => {
+          if (source !== popup || source.origin !== location.origin) throw new Error();
+          delete window.pairBrowser;
+          try {
+            const response = await request(path + "/pairings", "POST");
+            if (!response.ok) throw new Error();
+            tag = response.headers.get("ETag");
+            const target = new URL("/setup/pair", revision.preflight.address).href;
+            const current = await request(path, "GET");
+            if (current.headers.get("ETag") !== tag) throw new Error();
+            revision = await current.json();
+            guide();
+            return {target, proof: (await response.json()).proof};
+          } catch {
+            restart();
+            throw new Error();
+          }
+        };
+        return;
+      }
+      await postStep(action === "prepare_identity" ? "/preparations" : "/checks");
+    }
+
+    async function postStep(suffix, selection) {
+      const response = await request(path + suffix, "POST", selection);
+      if (!response.ok) {
+        status.textContent = "Setup could not verify progress. Check again or cancel setup.";
+        publish.hidden = true;
+        next.hidden = false;
+        next.textContent = "Check again";
+        revision = null;
+        return;
+      }
+      tag = response.headers.get("ETag");
+      revision = await response.json();
+      guide();
+    }
 
     async function check() {
       status.textContent = "Checking registration… Cancel setup is unavailable during the check.";
@@ -119,13 +217,17 @@
         const mode = choice("goal");
         byId("selection").textContent = byId("recipient").textContent +
           (mode === "local" ? " · Local assistant" : " · Snapshot export");
-        show("checks", "Checking…", "checked");
+        if (mode === "live") show("guide", "Checking…", "stage");
+        else show("checks", "Checking…", "checked");
         status.textContent = "Starting the profile check…";
         const created = await request(root, "POST", {assistant, mode});
         if (created.status !== 201) return restart();
         path = created.headers.get("Location");
         tag = created.headers.get("ETag");
-        await check();
+        if (mode === "live") await advance();
+        else await check();
+      } else if (step === "guide") {
+        await advance();
       } else if (step === "checks") {
         if (revision?.phase === "ready") await review();
         else await check();
@@ -137,6 +239,19 @@
       }
     });
     onClick("again", check);
+    onClick("publish", async () => {
+      if (revision?.next_action === "confirm_publication") {
+        await postStep("/publication-requests", {profile, address: revision.preflight.address});
+      }
+    });
+    onClick("copy", async () => {
+      try {
+        await navigator.clipboard.writeText(byId("address").textContent);
+        status.textContent = "MCP URL copied.";
+      } catch {
+        status.textContent = "Select the MCP URL above to copy it.";
+      }
+    });
     onClick("back", () => {
       if (step === "review") show("checks", "Review next steps", "checked");
       else show("assistant", "Continue", "choose");

@@ -83,6 +83,8 @@ async def launch_setup(
                 except Exception:
                     # Keep server details private and let owner cancellation propagate.
                     result = "blocked"
+                if launch.cleanup is not None:
+                    await launch.cleanup
             return result
     except OSError:
         return "blocked"

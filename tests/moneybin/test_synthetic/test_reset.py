@@ -11,6 +11,7 @@ from moneybin.synthetic.reset import (
     RESET_DELETIONS,
     has_any_user_content,
     has_non_synthetic_data,
+    profile_kind,
     reset_synthetic_rows,
 )
 from moneybin.tables import AUDIT_LOG, UTC_UPGRADE_PROVENANCE
@@ -406,3 +407,51 @@ def test_generator_written_tables_forbid_null_source_file(db: Database) -> None:
     ).fetchall()
     nullable = {f"raw.{r[0]}" for r in rows}
     assert nullable.isdisjoint(GENERATOR_WRITTEN_TABLES)
+
+
+def _insert_transaction(db: Database, transaction_id: str, source_file: str) -> None:
+    db.execute(
+        _INSERT,
+        [transaction_id, "k", "2025-01-01", "-5.00", source_file, "csv", "o", "i"],
+    )
+
+
+def test_profile_kind_of_an_empty_profile_is_personal(db: Database) -> None:
+    assert profile_kind(db) == "personal"
+
+
+def test_profile_kind_follows_where_the_records_came_from(db: Database) -> None:
+    _insert_transaction(db, "s1", "synthetic://basic/42/checking")
+    assert profile_kind(db) == "sample"
+
+    _insert_transaction(db, "r1", "/statements/checking.csv")
+    assert profile_kind(db) == "mixed"
+
+    reset_synthetic_rows(db)
+    assert profile_kind(db) == "personal"
+
+
+def test_profile_kind_counts_records_outside_the_generator_tables(
+    db: Database,
+) -> None:
+    _insert_transaction(db, "s1", "synthetic://basic/42/checking")
+    db.execute(
+        "INSERT INTO raw.manual_transactions "
+        "(source_transaction_id, import_id, account_id, transaction_date, "
+        "amount, description, created_by) "
+        "VALUES ('manual_1', 'i', 'a', DATE '2025-01-01', -5.00, 'Coffee', 'cli')"
+    )
+    assert profile_kind(db) == "mixed"
+
+
+def test_settings_and_market_quotes_leave_a_sample_profile_sample(
+    db: Database,
+) -> None:
+    _insert_transaction(db, "s1", "synthetic://basic/42/checking")
+    ProfileSettingsRepo(db).set_home_currency("USD", actor="cli")
+    db.execute(
+        "INSERT INTO raw.exchange_rates "
+        "(from_currency, to_currency, rate_date, rate, source_type, loaded_at) "
+        "VALUES ('EUR', 'USD', DATE '2025-01-02', 1.10, 'frankfurter', NOW())"
+    )
+    assert profile_kind(db) == "sample"

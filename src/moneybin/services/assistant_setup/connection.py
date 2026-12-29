@@ -1,0 +1,290 @@
+"""Connection evidence and guided preparation for one setup attempt."""
+
+import secrets
+from collections.abc import Callable, Coroutine
+from contextlib import AbstractContextManager
+from dataclasses import dataclass, field, replace
+from typing import Any, Literal, Protocol
+
+from moneybin.config import validate_remote_url
+from moneybin.services.assistant_setup.models import Assistant, LaunchContext
+
+ConnectionPhase = Literal[
+    "pending",
+    "waiting_for_runtime",
+    "waiting_for_connection",
+    "ambiguous",
+    "connection_observed",
+    "blocked",
+    "prepare_identity",
+    "waiting_for_passkey",
+    "review_publication",
+    "ready_to_pair",
+    "pairing_pending",
+]
+Result = Literal["pass", "blocked", "unknown"]
+
+
+@dataclass(frozen=True)
+class ConnectionAttempt:
+    """Private correlation independent of the browser's session ID."""
+
+    profile: str
+    assistant: Assistant
+    launch_context: LaunchContext
+    attempt: str = field(default_factory=lambda: secrets.token_urlsafe(32), repr=False)
+
+
+@dataclass(frozen=True)
+class ObservedConnection:
+    """Evidence supplied by the checker, never by the browser."""
+
+    binding: ConnectionAttempt
+    generation: str = field(repr=False)
+    connection_id: str = field(repr=False)
+    approved: bool = False
+    revoked: bool = False
+    expired: bool = False
+
+
+@dataclass(frozen=True)
+class ConnectionEvidence:
+    """A single observation of the runtime and its connection catalog."""
+
+    binding: ConnectionAttempt
+    generation: str | None = field(repr=False)
+    available: bool
+    locked: bool | None
+    connections: tuple[ObservedConnection, ...] = ()
+    resource_url: str | None = None
+
+
+ConnectionCheck = Callable[[ConnectionAttempt], Coroutine[Any, Any, ConnectionEvidence]]
+
+
+@dataclass(frozen=True)
+class Readiness:
+    """Only the verified public address and bounded observations reach the tab."""
+
+    address: str
+    profile: Result
+    helpers: Result
+    storage: Result
+    owner: Result
+    communication: Result
+    identity: bool
+    passkey: bool
+    published: bool
+
+    def phase(self) -> ConnectionPhase:
+        """An identity receipt alone never proves passkey enrollment."""
+        validate_remote_url(self.address)
+        checks = (
+            self.profile,
+            self.helpers,
+            self.storage,
+            self.owner,
+            self.communication,
+        )
+        if any(check != "pass" for check in checks):
+            return "blocked"
+        if not self.identity:
+            return "prepare_identity"
+        if not self.passkey:
+            return "waiting_for_passkey"
+        if not self.published:
+            return "review_publication"
+        return "waiting_for_runtime"
+
+
+@dataclass(frozen=True)
+class Preflight:
+    """The configuration revision remains private even when the address is stable."""
+
+    binding: ConnectionAttempt
+    config_revision: str = field(repr=False)
+    readiness: Readiness
+
+
+class GuidedSetup(Protocol):
+    """Injected offline dependencies. The installed launcher supplies none."""
+
+    async def inspect(self, binding: ConnectionAttempt) -> Preflight:
+        """Read current prerequisites and configuration together."""
+        ...
+
+    def ownership(self, binding: ConnectionAttempt) -> AbstractContextManager[None]:
+        """Scope provisioning ownership to one reviewed change."""
+        ...
+
+    async def prepare(self, binding: ConnectionAttempt) -> None:
+        """Prepare private identity without certifying enrollment."""
+        ...
+
+    async def publish(self, binding: ConnectionAttempt, address: str) -> None:
+        """Simulate publication of the exact reviewed address."""
+        ...
+
+    async def runtime(self, binding: ConnectionAttempt) -> ConnectionEvidence:
+        """Observe a separately owned runtime."""
+        ...
+
+    async def begin_pairing(self, *, attempt: str, generation: str, origin: str) -> str:
+        """Issue one proof bound to the browser origin."""
+        ...
+
+    async def cancel_pairing(self, *, attempt: str, generation: str) -> None:
+        """Abandon only the initiating worker's attempt."""
+        ...
+
+
+class StalePreflightError(ValueError):
+    """The reviewed configuration changed before the owner acted."""
+
+
+class GuidedStepError(ValueError):
+    """The requested operation is unavailable at this step."""
+
+
+class AmbiguousPairingError(GuidedStepError):
+    """A second matching connection invalidates the attempt permanently."""
+
+
+@dataclass(frozen=True)
+class ConnectionSummary:
+    """Only these fields may appear in a page. IDs expire at the next check."""
+
+    approved: bool
+    revoked: bool
+    expired: bool
+    id: str = field(default_factory=lambda: secrets.token_urlsafe(24))
+
+
+@dataclass(frozen=True)
+class ConnectionSession:
+    """An observation never makes a live session eligible to finish."""
+
+    binding: ConnectionAttempt
+    id: str = field(default_factory=lambda: secrets.token_urlsafe(24))
+    revision: int = 1
+    phase: ConnectionPhase = "pending"
+    generation: str | None = field(default=None, repr=False)
+    available: bool = False
+    locked: bool | None = None
+    connections: tuple[ConnectionSummary, ...] = ()
+    preflight: Preflight | None = None
+
+    async def _inspect(self, setup: GuidedSetup) -> Preflight:
+        current = await setup.inspect(self.binding)
+        if current.binding != self.binding or not current.config_revision:
+            raise ValueError("Unbound setup evidence.")
+        return current
+
+    async def prepare(
+        self,
+        setup: GuidedSetup,
+        *,
+        publication: tuple[str, str] | None,
+        check_active: Callable[[], None],
+    ) -> "ConnectionSession":
+        """Revalidate the reviewed intent under ownership. Release before waiting."""
+        if self.preflight is None:
+            raise GuidedStepError
+        address = self.preflight.readiness.address
+        if publication is None:
+            if self.phase != "prepare_identity":
+                raise GuidedStepError
+        elif self.phase != "review_publication" or publication != (
+            self.binding.profile,
+            address,
+        ):
+            raise GuidedStepError
+        with setup.ownership(self.binding):
+            if await self._inspect(setup) != self.preflight:
+                raise StalePreflightError
+            check_active()
+            if publication is None:
+                await setup.prepare(self.binding)
+            else:
+                await setup.publish(self.binding, address)
+            current = await self._inspect(setup)
+            if current.readiness.address != address:
+                raise StalePreflightError
+        return replace(
+            self,
+            revision=self.revision + 1,
+            preflight=current,
+            phase=current.readiness.phase(),
+        )
+
+    async def inspect(self, setup: GuidedSetup) -> "ConnectionSession":
+        """Check the separate runtime only after publication has been verified."""
+        current = await self._inspect(setup)
+        phase = current.readiness.phase()
+        if self.phase == "pairing_pending" and self.preflight != current:
+            raise StalePreflightError
+        if phase != "waiting_for_runtime":
+            return ConnectionSession(
+                self.binding, self.id, self.revision + 1, phase, preflight=current
+            )
+        runtime = await setup.runtime(self.binding)
+        if runtime.available and runtime.resource_url != current.readiness.address:
+            raise StalePreflightError
+        observed = self.checked(runtime)
+        if self.phase == "pairing_pending":
+            if not observed.available or observed.generation != self.generation:
+                raise StalePreflightError
+            phase = "pairing_pending"
+        elif observed.available:
+            phase = "ready_to_pair"
+        if observed.phase == "ambiguous":
+            phase = "ambiguous"
+        return replace(observed, preflight=current, phase=phase)
+
+    async def pairing_target(self, setup: GuidedSetup) -> tuple[str, str]:
+        """Bind pairing to the reviewed configuration and current worker."""
+        if self.phase != "ready_to_pair" or self.generation is None:
+            raise GuidedStepError
+        checked = await self.inspect(setup)
+        if checked.phase == "ambiguous":
+            raise AmbiguousPairingError
+        if (
+            checked.preflight != self.preflight
+            or checked.phase != self.phase
+            or checked.generation != self.generation
+        ):
+            raise StalePreflightError
+        return self.binding.attempt, self.generation
+
+    def checked(self, evidence: ConnectionEvidence) -> "ConnectionSession":
+        """Replace the entire observation, dropping unrelated and stale rows."""
+        if evidence.binding != self.binding or (
+            evidence.available and not evidence.generation
+        ):
+            raise ValueError("Unbound connection evidence.")
+        summaries = tuple(
+            ConnectionSummary(item.approved, item.revoked, item.expired)
+            for item in evidence.connections
+            if evidence.available
+            and item.binding == self.binding
+            and item.generation == evidence.generation
+        )
+        active = sum(not item.revoked and not item.expired for item in summaries)
+        phase: ConnectionPhase
+        if not evidence.available:
+            phase = "waiting_for_runtime"
+        elif not active:
+            phase = "waiting_for_connection"
+        elif active == 1:
+            phase = "connection_observed"
+        else:
+            phase = "ambiguous"
+        return replace(
+            self,
+            revision=self.revision + 1,
+            phase=phase,
+            generation=evidence.generation,
+            available=evidence.available,
+            locked=evidence.locked if evidence.available else None,
+            connections=summaries,
+        )

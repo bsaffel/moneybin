@@ -83,6 +83,67 @@ When `next_action` is `retry`, send a new POST to `/checks` with a fresh
 `Idempotency-Key` and the current ETag in `If-Match`. Repeating the original
 request with the same key only replays the 503.
 
+### Offline connection checks
+
+Tests can inject either an asynchronous `connection_check` or a
+`guided_setup` dependency into `setup_routes`. Only injected routes accept
+`mode: live`. The installed launcher supplies neither dependency. Its
+[OpenAPI contract](../reference/localhost-setup.openapi.json) stays unchanged.
+`connection_openapi()` describes the checker alone.
+
+Creation starts a pending session. Only a POST to `/checks` calls the
+checker. It receives the profile, assistant, launch context and a private
+attempt value. A successful check replaces the previous observation.
+The session waits for a runtime or connection until it sees one active
+connection for that attempt and runtime generation. Multiple matches
+produce `ambiguous`. No observation grants access or allows finish.
+
+The check reserves its key and one of the 128 receipt slots before waiting.
+Concurrent checks return 409 (`check_in_progress`). Cancellation remains
+available. The server stops waiting after 5 seconds and returns 503. A late
+result cannot change the revision. A checker still stopping holds the slot
+for active work until it exits.
+
+Two authenticated reads return the last checked revision and its ETag.
+Both return 404 before the first successful check. Neither runs a check or
+resets the idle deadline.
+
+- GET `/api/v1/remote-access/status` reports availability and lock state.
+- GET `/api/v1/connections` returns up to 5 matching summaries. Set `limit`
+  from 1 to 5. Pass `next_cursor` as `after` for the next page. A null cursor
+  ends the list. Browser IDs and cursors expire on the next successful check.
+
+### Offline guided setup
+
+`guided_openapi()` describes the simulated workflow. It starts with an
+explicit POST to `/checks`. The response identifies the environment and
+reports profile registration, helpers, private storage, the owner session
+and local communication. A blocked or unknown prerequisite stops preparation.
+Checking from the command line leaves the assistant environment unverified.
+
+POST to `/preparations` for private identity setup. Reuse verified settings.
+Pocket ID configuration and a registered passkey require separate evidence.
+POST to `/publication-requests` only after review, with the exact `profile`
+and `address` from the current revision. Both operations recheck configuration
+under ownership and return 202 with the session location. Ownership ends
+before waiting for the separate runtime. Only a new check can observe that
+runtime at the reviewed address.
+
+After readiness, the wizard opens an empty local form in a separate tab.
+POST to `/pairings` rechecks the runtime and returns a proof once. Replaying
+the key returns 409. The handoff document uses `strict-origin` and pins
+`form-action` to the reviewed origin's `/setup/pair`. The main page keeps
+`no-referrer` and disallows form submission. Browser tests intercept the
+[top-level form POST](authenticated-remote-mcp.md#automatic-browser-handoff-to-the-localhost-wizard)
+and block unexpected destinations.
+
+The wizard keeps the attempt and generation private. Cancellation, expiry
+and owner shutdown request cancellation of only that pairing. A 204,
+redirect or catalog match leaves the exchange unverified. Ambiguity requires
+a new launch. The guided workflow stops before review, approval and unlock.
+
+## Proposed workflow
+
 The sections below describe the full design. Live provisioning, publication,
 authorization, unlock and verification are deferred. Future live examples
 describe proposed behavior and confer no authority in the first milestone.

@@ -8,18 +8,32 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
+from moneybin.services.assistant_setup.connection import ConnectionCheck, GuidedSetup
 from moneybin.services.assistant_setup.models import LaunchContext
-from moneybin.setup_http.errors import ERRORS, SetupError, error
+from moneybin.setup_http.errors import ERRORS, CheckInProgress, SetupError, error
 from moneybin.setup_http.schemas import (
+    CONNECTIONS,
     ETAG_PATTERN,
     KEY_PATTERN,
     ROOT,
+    STATUS,
+    ConnectionPage,
+    ConnectionSessionStatus,
+    CreateConnectionSession,
     CreateSession,
+    PageRequest,
+    PairingProof,
+    Publication,
+    RuntimeStatus,
     SessionStatus,
 )
 from moneybin.setup_http.sessions import Sessions
 
 _RESOURCE = ROOT + "/{id}"
+_GUIDED = tuple(
+    _RESOURCE + "/" + suffix
+    for suffix in ("preparations", "publication-requests", "pairings")
+)
 _ROUTES = {
     ROOT: ("POST",),
     _RESOURCE: ("GET", "DELETE"),
@@ -34,9 +48,15 @@ class _UnknownAPI:
         await error("not_found")(scope, receive, send)
 
 
-def setup_routes(*, profile: str, launch_context: LaunchContext) -> list[Route]:
+def setup_routes(
+    *,
+    profile: str,
+    launch_context: LaunchContext,
+    connection_check: ConnectionCheck | None = None,
+    guided_setup: GuidedSetup | None = None,
+) -> list[Route]:
     """Build the local workflow routes for one trusted invocation."""
-    sessions = Sessions(profile, launch_context)
+    sessions = Sessions(profile, launch_context, connection_check, guided_setup)
 
     async def context(request: Request) -> Response:
         if request.scope["query_string"]:
@@ -44,35 +64,46 @@ def setup_routes(*, profile: str, launch_context: LaunchContext) -> list[Route]:
         return JSONResponse({
             "profile": sessions.profile,
             "launch_context": sessions.context,
+            **({"guided": True} if guided_setup is not None else {}),
         })
 
     routes = [
         Route(path, sessions.handle, methods=methods)
         for path, methods in _ROUTES.items()
     ]
+    if guided_setup is not None:
+        routes.extend(
+            Route(path, sessions.handle, methods=["POST"]) for path in _GUIDED
+        )
+    if connection_check is not None or guided_setup is not None:
+        routes.extend(
+            Route(path, sessions.handle, methods=["GET"])
+            for path in (STATUS, CONNECTIONS)
+        )
     routes.append(Route("/context", context, methods=["GET"], include_in_schema=False))
     routes.append(Route("/api/{path:path}", _UnknownAPI(), include_in_schema=False))
     return routes
 
 
-def _content(name: str) -> dict[str, Any]:
-    return {
-        "content": {
-            "application/json": {"schema": {"$ref": f"#/components/schemas/{name}"}}
-        }
-    }
+def _content(*names: str) -> dict[str, Any]:
+    refs = [{"$ref": f"#/components/schemas/{name}"} for name in names]
+    schema = refs[0] if len(refs) == 1 else {"oneOf": refs}
+    return {"content": {"application/json": {"schema": schema}}}
 
 
-def _operation(path: str, method: str) -> dict[str, Any]:
+def _operation(path: str, method: str, *, injected: bool = False) -> dict[str, Any]:
     create = path == ROOT
     parameters: list[dict[str, Any]] = []
-    if not create:
+    if "{id}" in path:
         parameters.append({
             "in": "path",
             "name": "id",
             "required": True,
             "schema": {"type": "string"},
         })
+    if path == CONNECTIONS:
+        for name, schema in PageRequest.model_json_schema()["properties"].items():
+            parameters.append({"in": "query", "name": name, "schema": schema})
     for header, pattern, required in (
         ("Origin", None, method != "GET"),
         ("If-Match", ETAG_PATTERN, not create and method != "GET"),
@@ -108,12 +139,27 @@ def _operation(path: str, method: str) -> dict[str, Any]:
             }
         }
         if create:
-            operation["requestBody"] = {"required": True, **_content("CreateSession")}
+            body = (
+                _content("CreateSession", "CreateConnectionSession")
+                if injected
+                else _content("CreateSession")
+            )
+            operation["requestBody"] = {"required": True, **body}
             headers["Location"] = {"required": True, "schema": {"type": "string"}}
+        if path == STATUS:
+            content = _content("RuntimeStatus")
+        elif path == CONNECTIONS:
+            content = _content("ConnectionPage")
+        elif injected and not path.endswith("/finish"):
+            content = _content("SessionStatus", "ConnectionSessionStatus")
+        else:
+            content = _content("SessionStatus")
         responses["201" if create else "200"] = {
-            "description": "The requested session revision.",
+            "description": "The last checked revision."
+            if path in (STATUS, CONNECTIONS)
+            else "The requested session revision.",
             "headers": headers,
-            **_content("SessionStatus"),
+            **content,
         }
     return operation
 
@@ -196,3 +242,82 @@ def openapi() -> dict[str, Any]:
             for path, methods in _ROUTES.items()
         },
     }
+
+
+def connection_openapi() -> dict[str, Any]:
+    """Describe the injected checker contract without changing installed routes."""
+    spec = openapi()
+    spec["info"].update(
+        title="MoneyBin setup with an injected connection checker",
+        description=(
+            "Test dependencies only. The launch cookie and tab proof are required. "
+            "Only creation accepts a body. Only connections accepts query parameters. "
+            "An explicit check replaces both projections and invalidates prior cursors. "
+            "Live sessions cannot finish. No access is granted."
+        ),
+    )
+    _, definitions = models_json_schema(
+        [
+            (CreateConnectionSession, "validation"),
+            (ConnectionSessionStatus, "serialization"),
+            (RuntimeStatus, "serialization"),
+            (ConnectionPage, "serialization"),
+            (CheckInProgress, "serialization"),
+        ],
+        ref_template="#/components/schemas/{model}",
+    )
+    spec["components"]["schemas"].update(definitions["$defs"])
+    spec["components"]["responses"]["Error409"].update(
+        _content("SetupError", "CheckInProgress"),
+        description=_error_description(409) + ", check_in_progress",
+    )
+    spec["paths"] = {
+        path: {
+            method.lower(): _operation(path, method, injected=True)
+            for method in methods
+        }
+        for path, methods in {
+            **_ROUTES,
+            STATUS: ("GET",),
+            CONNECTIONS: ("GET",),
+        }.items()
+    }
+    return spec
+
+
+def guided_openapi() -> dict[str, Any]:
+    """Describe the extra operations available only with offline guidance."""
+    spec = connection_openapi()
+    spec["info"].update(
+        title="MoneyBin offline guided setup",
+        description=(
+            "Test dependencies only. Require the launch cookie and tab proof. "
+            "Only creation and publication accept JSON. Only connections accepts "
+            "query parameters. The pairing proof is delivered once. A duplicate "
+            "returns 409. No live session can finish or grant access."
+        ),
+    )
+    _, definitions = models_json_schema(
+        [(Publication, "validation"), (PairingProof, "serialization")],
+        ref_template="#/components/schemas/{model}",
+    )
+    spec["components"]["schemas"].update(definitions["$defs"])
+    for path in _GUIDED:
+        operation = _operation(path, "POST", injected=True)
+        responses = operation["responses"]
+        responses["503"] = {"$ref": "#/components/responses/Error503"}
+        if path.endswith("/publication-requests"):
+            operation["requestBody"] = {"required": True, **_content("Publication")}
+        if path.endswith("/pairings"):
+            responses["200"].update(
+                _content("PairingProof"), description="One-use form proof."
+            )
+        else:
+            accepted = responses["202"] = responses.pop("200")
+            accepted.update(_content("ConnectionSessionStatus"))
+            accepted["headers"]["Location"] = {
+                "required": True,
+                "schema": {"type": "string"},
+            }
+        spec["paths"][path] = {"post": operation}
+    return spec

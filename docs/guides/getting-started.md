@@ -105,7 +105,7 @@ On Linux the keychain is Secret Service (GNOME Keyring or KWallet). A headless b
 Decide now, while the database is empty. `profile create` has no passphrase option, so the switch replaces the database file:
 
 > [!WARNING]
-> Delete the file only while it is empty. Once data has landed there is no in-place conversion; [Switching modes](database-security.md#switching-modes-auto-key--passphrase) wraps this sequence in a backup and a restore.
+> Delete the file only while it is empty. Once data has landed, [no command converts it to a passphrase](database-security.md#key-mode-is-fixed-at-creation).
 
 1. Delete the profile's database file.
 2. Run `moneybin db init --passphrase`. It records `passphrase` as the profile's key mode for `profile show` and `db info`.
@@ -185,6 +185,7 @@ uv run moneybin system status
 
 ```text
 System status
+Profile:              personal (personal data)
 Accounts:             1
 Transactions:         20 (2026-01-02 – 2026-01-31)
 Last import:          2026-09-27
@@ -396,7 +397,7 @@ The [what the AI provider sees](what-the-ai-sees.md#not-masked-stated-plainly) g
 
 The tables and receipts come from a fresh profile holding one synthetic 20-transaction January statement. They were captured at 100 columns with color off. Both streams were redirected to a file, so the capture merges stdout and stderr and nothing pages or prompts.
 
-The affected next-step lines were refreshed separately with the current renderer, using the report actions and doctor recipe without reopening the profile. The retained tables and receipts are from the original capture.
+The affected next-step lines were refreshed separately with the current renderer, using the report actions and doctor recipe without reopening the profile. The `Profile:` line in the status table was added later from the current renderer. The retained tables and receipts are from the original capture.
 
 Ten lines are trimmed:
 

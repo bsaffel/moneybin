@@ -35,9 +35,21 @@
         <fieldset aria-labelledby="purpose">
           <label><input type="radio" name="goal" value="local" checked><span>Local assistant<small>Review a desktop installation on this Mac.</small></span></label>
           <label><input type="radio" name="goal" value="snapshot"><span>Snapshot export<small>Review one redacted report. No upload or live refresh.</small></span></label>
-          <label><input type="radio" name="goal" disabled><span>Live access<small>Unavailable. This wizard cannot publish a server or grant access.</small></span></label>
+          <label><input type="radio" name="goal" id="live" value="live" disabled><span>Live access<small id="availability">Unavailable. This wizard cannot publish a server or grant access.</small></span></label>
         </fieldset>
         <p>Checking fixes your choices for this launch. To change them afterward, cancel and restart.</p>
+      </section>
+      <section id="guide" hidden>
+        <h1 id="stage" tabindex="-1">Check this Mac</h1>
+        <p id="scope"></p>
+        <dl id="findings"></dl>
+        <p id="exposure"></p>
+        <pre id="address" hidden></pre>
+        <button id="copy" hidden>Copy MCP URL</button>
+        <details>
+          <summary>Protect your sign-in</summary>
+          <p>Complete private enrollment in Pocket ID. Add a backup passkey on a second device. Never paste a password, secret or client ID here.</p>
+        </details>
       </section>
       <section id="checks" hidden>
         <h1 id="checked" tabindex="-1">Check this profile</h1>
@@ -70,6 +82,7 @@
       <button id="back" hidden>Back</button>
       <button id="again" hidden>Check again</button>
       <button id="next"></button>
+      <button id="publish" aria-describedby="status address" hidden>Simulate publication</button>
       <button id="cancel">Cancel setup</button>
     </nav>
   </main>

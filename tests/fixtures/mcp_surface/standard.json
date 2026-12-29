@@ -1,5 +1,5 @@
 {
-  "sha256": "37702333939fd43f0ea2fc4f02f92d95bb30a9484578af4d7d662da072bc5a11",
+  "sha256": "86e9a6fea67ee8c8775ef2bb81c54c623ed6e082504092e49c1e3ebb8a22367f",
   "tool_count": 50,
   "tools": [
     {
@@ -4042,7 +4042,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Return selected operator status sections. Sections cover overview inventory, integrity doctor checks, categorization coverage, and export readiness. detail='full' deepens the doctor scan and includes auto-categorization health. overview.build names the version and commit this server is running; cite it before concluding that live behavior contradicts the code, because a long-lived process can predate the checkout.",
+        "description": "Return selected operator status sections. Sections cover overview inventory, integrity doctor checks, categorization coverage, and export readiness. detail='full' deepens the doctor scan and includes auto-categorization health. overview.profile names the profile this server is bound to and whether it holds sample, mixed or personal data; check it before writing or comparing with the CLI, whose active profile can differ. overview.build names the version and commit this server is running; cite it before concluding that live behavior contradicts the code, because a long-lived process can predate the checkout.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -4080,12 +4080,12 @@
         "name": "system_status",
         "title": "System Status"
       },
-      "description_bytes": 417,
+      "description_bytes": 613,
       "input_schema_bytes": 287,
       "name": "system_status",
       "other_bytes": 80,
       "output_schema_bytes": 0,
-      "total_bytes": 921
+      "total_bytes": 1117
     },
     {
       "annotation_bytes": 89,
@@ -5822,5 +5822,5 @@
       "total_bytes": 642
     }
   ],
-  "total_bytes": 72064
+  "total_bytes": 72260
 }

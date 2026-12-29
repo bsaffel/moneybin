@@ -30,6 +30,7 @@ from collections.abc import Callable, Generator, Mapping
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
+from types import TracebackType
 from typing import Any, Literal
 
 import duckdb
@@ -61,6 +62,7 @@ from moneybin.crypto_constants import (
 from moneybin.crypto_constants import (
     KEY_NAME as _KEY_NAME,
 )
+from moneybin.errors import UserError
 
 # Module-level on purpose: importing it records the migrations present at startup.
 from moneybin.migrations import MigrationRunner
@@ -1466,8 +1468,30 @@ class Database:
     def __enter__(self) -> "Database":  # noqa: D105
         return self
 
-    def __exit__(self, *_: object) -> None:  # noqa: D105
-        self.close()
+    def __exit__(  # noqa: D105
+        self,
+        _exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        _tb: TracebackType | None,
+    ) -> None:
+        try:
+            unbuilt = self._unbuilt_read_error(exc) if exc is not None else None
+        finally:
+            self.close()
+        if unbuilt is not None:
+            raise unbuilt from exc
+
+    def _unbuilt_read_error(self, exc: BaseException) -> UserError | None:
+        """Reword a failed read of a brand-new profile while its catalog is open."""
+        from moneybin.sqlmesh_registry import (  # avoids an import cycle
+            unbuilt_read_error,
+        )
+
+        try:
+            return unbuilt_read_error(self, exc)
+        except Exception as check_error:  # the original error must win
+            logger.debug(f"unbuilt-profile check failed: {type(check_error).__name__}")
+            return None
 
     def close(self) -> None:
         """Close the database connection and release resources.
