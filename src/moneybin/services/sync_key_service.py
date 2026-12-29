@@ -278,6 +278,28 @@ class SyncKeyService:
             raise SyncAPIError("Sync key authorization changed. Activation refused.")
         return status
 
+    def status(self) -> LocalKeyReadiness:
+        """Read status without enrolling a pin or reconciling remote state."""
+        record, readiness = self._entry(enroll=False)
+        action = None
+        if record and record.pending:
+            action = "A retained key operation needs local resumption."
+        # Completed local actions belong to the original pairing. A new pairing
+        # can verify current key custody but cannot read the old approval.
+        if (
+            record
+            and record.last_action
+            and record.last_action.authorization_method != "local_admin"
+        ):
+            remote = self._action_status(record.last_action, record.owner)
+            if remote.ordinary_access_blocked:
+                action = (
+                    "Key activated; ordinary access remains blocked. Session revocation is "
+                    + remote.session_revocation.state
+                    + "."
+                )
+        return self._local(record, readiness, action=action)
+
     def delivery_owner(self) -> Subject:
         """Require the pinned personal profile. The broker verifies sole ownership."""
         record = self._read()
@@ -309,28 +331,6 @@ class SyncKeyService:
         if recipient_for(identity) != committed_recipient:
             raise SyncAPIError("Local sync key does not match the active recipient.")
         return identity
-
-    def status(self) -> LocalKeyReadiness:
-        """Read status without enrolling a pin or reconciling remote state."""
-        record, readiness = self._entry(enroll=False)
-        action = None
-        if record and record.pending:
-            action = "A retained key operation needs local resumption."
-        # Completed local actions belong to the original pairing. A new pairing
-        # can verify current key custody but cannot read the old approval.
-        if (
-            record
-            and record.last_action
-            and record.last_action.authorization_method != "local_admin"
-        ):
-            remote = self._action_status(record.last_action, record.owner)
-            if remote.ordinary_access_blocked:
-                action = (
-                    "Key activated; ordinary access remains blocked. Session revocation is "
-                    + remote.session_revocation.state
-                    + "."
-                )
-        return self._local(record, readiness, action=action)
 
     def recover(self, interaction: KeyInteraction) -> LocalKeyReadiness:
         """Recover only the independently authenticated active owner tuple."""
