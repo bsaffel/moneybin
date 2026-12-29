@@ -12,6 +12,11 @@ import pytest
 from jsonschema import Draft202012Validator, validate
 from starlette.routing import Route
 
+from moneybin.services.assistant_setup.connection import (
+    ConnectionAttempt,
+    ConnectionEvidence,
+    ObservedConnection,
+)
 from moneybin.setup_http import app
 from moneybin.setup_http.security import SetupLaunch
 from moneybin.utils.user_config import generate_profile_config
@@ -22,6 +27,8 @@ CREATE = {"Idempotency-Key": "start"}
 CHECK = {"Idempotency-Key": "inspect", "If-Match": '"1"'}
 FINISH = {"Idempotency-Key": "done", "If-Match": '"2"'}
 CONTRACT = Path("docs/reference/localhost-setup.openapi.json")
+STATUS = "/api/v1/remote-access/status"
+CONNECTIONS = "/api/v1/connections"
 
 
 @dataclass
@@ -82,6 +89,250 @@ async def test_profile_visible_only_to_authenticated_tab(tab: Browser) -> None:
     assert (await tab.client.get("/context?profile=other")).status_code == 400
     del tab.client.headers["X-MoneyBin-Proof"]
     assert (await tab.client.get("/context")).status_code == 401
+
+
+async def test_live_creation_and_polling_do_not_check_or_extend_idle() -> None:
+    async def unexpected_check(binding: ConnectionAttempt) -> ConnectionEvidence:
+        pytest.fail("Only explicit checks may inspect connection evidence")
+
+    routes = app.setup_routes(
+        profile="Example", launch_context="cli", connection_check=unexpected_check
+    )
+    async with open_tab(routes) as tab:
+        created = await tab.create(mode="live")
+        location = created.headers["location"]
+        assert created.json()["phase"] == "pending"
+        tab.now = 599
+        assert (await tab.client.get(location)).json() == created.json()
+        for path in (STATUS, CONNECTIONS):
+            assert (await tab.client.get(path)).status_code == 404
+        tab.now = 600
+        assert (await tab.client.get(location)).status_code == 410
+
+
+@pytest.mark.parametrize("assistant", ["claude", "chatgpt"])
+async def test_only_explicit_checks_replace_private_evidence(assistant: str) -> None:
+    calls: list[ConnectionAttempt] = []
+
+    async def inspect(binding: ConnectionAttempt) -> ConnectionEvidence:
+        calls.append(binding)
+        rows = tuple(
+            ObservedConnection(binding, "private-generation", f"raw-{i}", expired=i > 0)
+            for i in range(6)
+        )
+        return ConnectionEvidence(binding, "private-generation", True, True, rows)
+
+    routes = app.setup_routes(
+        profile="Test Profile", launch_context="harness", connection_check=inspect
+    )
+    async with open_tab(routes) as tab:
+        created = await tab.create(mode="live", assistant=assistant)
+        location = created.headers["location"]
+        client = tab.client
+        checked = await client.post(location + "/checks", headers=CHECK)
+        assert checked.status_code == 200 and checked.headers["etag"] == '"2"'
+        assert checked.json()["phase"] == "connection_observed"
+        (binding,) = calls
+        assert binding.profile == "test-profile" and binding.assistant == assistant
+        assert binding.launch_context == "harness"
+        assert (
+            await client.post(location + "/finish", headers=FINISH)
+        ).status_code == 403
+        tab.now = 599
+        status = await client.get(STATUS)
+        assert status.json() == {"revision": 2, "available": True, "locked": True}
+        first = await client.get(CONNECTIONS)
+        assert len(first.json()["items"]) == 5
+        cursor = first.json()["next_cursor"]
+        second = await client.get(CONNECTIONS, params={"after": cursor, "limit": 1})
+        assert second.json()["next_cursor"] is None
+        assert len(second.json()["items"]) == 1
+        ids = {row["id"] for row in first.json()["items"] + second.json()["items"]}
+        assert len(ids) == 6
+        for response in (checked, status, first, second):
+            assert response.headers["etag"] == '"2"'
+            assert binding.attempt not in response.text
+            assert (
+                "private-generation" not in response.text
+                and "raw-" not in response.text
+            )
+        for path in (STATUS, CONNECTIONS):
+            assert (await client.get(path + "?profile=other")).status_code == 400
+            assert (await client.request("GET", path, content=b"x")).status_code == 400
+            assert (await client.post(path)).status_code == 404
+        for query in ("limit=0", "limit=6", "limit=1&limit=2", "after=bogus"):
+            assert (await client.get(CONNECTIONS + "?" + query)).status_code == 400
+        async with open_tab(routes) as other:
+            for path in (STATUS, CONNECTIONS):
+                assert (await other.client.get(path)).status_code == 404
+        assert (await client.get(location)).json() == checked.json()
+        assert len(calls) == 1
+        del client.headers["X-MoneyBin-Proof"]
+        for path in (STATUS, CONNECTIONS):
+            assert (await client.get(path)).status_code == 401
+        tab.now = 600
+        assert tab.launch.outcome == "expired"
+
+
+async def test_check_reserves_key_and_last_slot_without_blocking_cancel() -> None:
+    entered = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def inspect(binding: ConnectionAttempt) -> ConnectionEvidence:
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+        return ConnectionEvidence(binding, "private", True, True)
+
+    routes = app.setup_routes(
+        profile="example", launch_context="cli", connection_check=inspect
+    )
+    async with open_tab(routes) as tab, asyncio.timeout(5):
+        client = tab.client
+        location = (await tab.create(mode="live")).headers["location"]
+        checks = location + "/checks"
+        task = asyncio.create_task(client.post(checks, headers=CHECK))
+        await entered.wait()
+        assert (await client.get(location)).json()["revision"] == 1
+        assert (await client.post(checks, headers=CHECK)).json()[
+            "code"
+        ] == "check_in_progress"
+        assert (await client.post(location + "/finish", headers=CHECK)).json()[
+            "code"
+        ] == "key_conflict"
+        for key in range(126):
+            conflict = await client.post(
+                checks, headers={**CHECK, "Idempotency-Key": str(key)}
+            )
+            assert (
+                conflict.status_code == 409
+                and conflict.json()["code"] == "check_in_progress"
+            )
+        full = await client.post(
+            checks, headers={**CHECK, "Idempotency-Key": "overflow"}
+        )
+        assert full.json()["code"] == "retry_limit"
+        assert (await client.delete(location, headers=CHECK)).status_code == 204
+        await cancelled.wait()
+        assert (await task).status_code == 410
+        assert tab.launch.outcome == "cancelled"
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_timeout_replays_without_accepting_late_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+    cancel: bool,
+) -> None:
+    release = asyncio.Event()
+    returned = asyncio.Event()
+    calls = 0
+
+    async def inspect(binding: ConnectionAttempt) -> ConnectionEvidence:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                try:
+                    await release.wait()
+                finally:
+                    returned.set()
+        return ConnectionEvidence(binding, "private", True, True)
+
+    routes = app.setup_routes(
+        profile="example", launch_context="cli", connection_check=inspect
+    )
+    async with open_tab(routes) as tab, asyncio.timeout(5):
+        client = tab.client
+        location = (await tab.create(mode="live")).headers["location"]
+        checks = location + "/checks"
+        with monkeypatch.context() as patch:
+            patch.setattr("moneybin.setup_http.sessions._CHECK_SECONDS", 0.01)
+            failed = await client.post(checks, headers=CHECK)
+        assert failed.status_code == 503
+        assert failed.json() == {"code": "unavailable", "next_action": "retry"}
+        assert (await client.post(checks, headers=CHECK)).status_code == 503
+        busy = await client.post(checks, headers={**CHECK, "Idempotency-Key": "busy"})
+        assert busy.status_code == 409
+        if cancel:
+            assert (await client.delete(location, headers=CHECK)).status_code == 204
+            await asyncio.wait_for(returned.wait(), timeout=0.5)
+            return
+        release.set()
+        await returned.wait()
+        assert (await client.get(location)).json()["revision"] == 1
+        assert (await client.get(STATUS)).status_code == 404
+        retry_headers = {**CHECK, "Idempotency-Key": "retry"}
+        retry = await client.post(checks, headers=retry_headers)
+        assert retry.status_code == 200 and retry.json()["revision"] == 2
+        assert (await client.post(checks, headers=retry_headers)).json() == retry.json()
+        stale = await client.post(checks, headers={**CHECK, "Idempotency-Key": "stale"})
+        assert stale.status_code == 412
+        assert calls == 2
+
+
+async def test_expired_launch_discards_result_at_commit() -> None:
+    async def inspect(binding: ConnectionAttempt) -> ConnectionEvidence:
+        tab.now = 600
+        return ConnectionEvidence(binding, "private", True, True)
+
+    routes = app.setup_routes(
+        profile="example", launch_context="cli", connection_check=inspect
+    )
+    async with open_tab(routes) as tab:
+        location = (await tab.create(mode="live")).headers["location"]
+        response = await tab.client.post(location + "/checks", headers=CHECK)
+        assert response.status_code == 410 and tab.launch.outcome == "expired"
+
+
+async def test_injected_contract_is_distinct_and_cursors_expire() -> None:
+    async def inspect(binding: ConnectionAttempt) -> ConnectionEvidence:
+        rows = tuple(ObservedConnection(binding, "private", str(i)) for i in range(2))
+        return ConnectionEvidence(binding, "private", True, True, rows)
+
+    routes = app.setup_routes(
+        profile="example", launch_context="cli", connection_check=inspect
+    )
+    spec = app.connection_openapi()
+    assert set(spec["paths"]) == {*app.openapi()["paths"], STATUS, CONNECTIONS}
+    installed = app.openapi()["components"]["schemas"]
+    assert installed["CreateSession"]["properties"]["mode"]["enum"] == [
+        "local",
+        "snapshot",
+    ]
+    assert "CreateConnectionSession" not in installed
+    async with open_tab(routes) as tab:
+        client = tab.client
+        created = await tab.create(mode="live")
+        location = created.headers["location"]
+        checked = await client.post(location + "/checks", headers=CHECK)
+        assert checked.json()["phase"] == "ambiguous"
+        first = await client.get(CONNECTIONS + "?limit=1")
+        cursor = first.json()["next_cursor"]
+        assert (
+            await client.post(location + "/checks", headers=FINISH)
+        ).status_code == 200
+        stale = await client.get(CONNECTIONS, params={"after": cursor})
+        assert stale.status_code == 404
+        for reply in (created, checked, first, stale, await client.get(STATUS)):
+            path = reply.request.url.path.replace(location, ROOT + "/{id}")
+            operation = spec["paths"][path][reply.request.method.lower()]
+            response = operation["responses"][str(reply.status_code)]
+            if "$ref" in response:
+                response = spec["components"]["responses"][
+                    response["$ref"].rsplit("/", 1)[1]
+                ]
+            validate(
+                reply.json(),
+                {
+                    "components": spec["components"],
+                    **response["content"]["application/json"]["schema"],
+                },
+                cls=Draft202012Validator,
+            )
 
 
 @pytest.mark.parametrize(

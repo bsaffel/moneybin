@@ -83,6 +83,37 @@ When `next_action` is `retry`, send a new POST to `/checks` with a fresh
 `Idempotency-Key` and the current ETag in `If-Match`. Repeating the original
 request with the same key only replays the 503.
 
+### Offline connection checks
+
+Tests can pass an asynchronous `connection_check` to `setup_routes`.
+Only those routes accept `mode: live`. The installed launcher supplies no
+checker. Its [OpenAPI contract](../reference/localhost-setup.openapi.json)
+stays unchanged. `connection_openapi()` describes the injected routes.
+
+Creation starts a pending session. Only a POST to `/checks` calls the
+checker. It receives the profile, assistant, launch context and a private
+attempt value. A successful check replaces the previous observation.
+The session waits for a runtime or connection until it sees one active
+connection for that attempt and runtime generation. Multiple matches
+produce `ambiguous`. No observation grants access or allows finish.
+
+The check reserves its key and one of the 128 receipt slots before waiting.
+Concurrent checks return 409 (`check_in_progress`). Cancellation remains
+available. The server stops waiting after 5 seconds and returns 503. A late
+result cannot change the revision. A checker still stopping holds the slot
+for active work until it exits.
+
+Two authenticated reads return the last checked revision and its ETag.
+Both return 404 before the first successful check. Neither runs a check or
+resets the idle deadline.
+
+- GET `/api/v1/remote-access/status` reports availability and lock state.
+- GET `/api/v1/connections` returns up to 5 matching summaries. Set `limit`
+  from 1 to 5. Pass `next_cursor` as `after` for the next page. A null cursor
+  ends the list. Browser IDs and cursors expire on the next successful check.
+
+## Proposed workflow
+
 The sections below describe the full design. Live provisioning, publication,
 authorization, unlock and verification are deferred. Future live examples
 describe proposed behavior and confer no authority in the first milestone.
