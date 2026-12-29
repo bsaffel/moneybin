@@ -610,14 +610,13 @@ async def test_mcp_cannot_receive_recovery_secret(
     from uuid import uuid4
 
     from moneybin.connectors.sync_encryption_models import LocalKeyReadiness
+    from moneybin.connectors.sync_errors import SyncAPIError
 
     srv = FastMCP("test")
     register_sync_tools(srv)
     tool = next(t for t in await srv._list_tools() if t.name == "sync_status")  # pyright: ignore[reportPrivateUsage]  # Inspect registered schema.
     assert set(tool.parameters["properties"]) == {"session_id", "auth_session_id"}
     service = mock_build.return_value.__enter__.return_value
-    from moneybin.connectors.sync_errors import SyncAPIError
-
     service.list_connections.return_value = []
     if paired:
         service.list_connections.side_effect = SyncAPIError(
@@ -637,6 +636,8 @@ async def test_mcp_cannot_receive_recovery_secret(
     assert result.data.encryption.pending_generation == str(generation)
     assert not result.data.encryption.ready
     assert "synthetic-private-value" not in repr(result)
+    assert "cannot receive deliveries" in " ".join(result.actions)
+    assert "sync key status" not in " ".join(result.actions)
     assert any("local terminal" in action for action in result.actions)
 
 

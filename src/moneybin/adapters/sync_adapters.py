@@ -284,7 +284,7 @@ def sync_key_actions(readiness: LocalKeyReadiness | None) -> list[str]:
         return []
     if readiness.generation and not readiness.recovery_ready:
         return [
-            "The recipient was revoked. Check moneybin sync key status in a local terminal."
+            "This recipient was revoked and cannot receive deliveries. Keep recovery secrets in your local terminal."
         ]
     command = (
         "status" if readiness.ready else "recover" if readiness.generation else "setup"

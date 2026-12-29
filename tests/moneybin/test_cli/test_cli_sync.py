@@ -2673,11 +2673,10 @@ def test_sync_status_encryption_in_text_and_json(
     from uuid import uuid4
 
     from moneybin.connectors.sync_encryption_models import LocalKeyReadiness
+    from moneybin.connectors.sync_errors import SyncAPIError
 
     generation = uuid4()
     service = mock_build.return_value.__enter__.return_value
-    from moneybin.connectors.sync_errors import SyncAPIError
-
     service.list_connections.return_value = []
     if paired:
         service.list_connections.side_effect = SyncAPIError(
@@ -2704,3 +2703,34 @@ def test_sync_status_encryption_in_text_and_json(
         if paired:
             assert "Connection list unavailable" in text.stdout
             assert "No connected institutions" not in text.stdout
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("revoked", [False, True])
+@patch("moneybin.cli.commands.sync._build_sync_service")
+def test_paired_status_never_suggests_pull_without_a_usable_key(
+    mock_build: MagicMock, revoked: bool
+) -> None:
+    from uuid import uuid4
+
+    from moneybin.connectors.sync_encryption_models import LocalKeyReadiness
+    from moneybin.connectors.sync_errors import SyncAPIError
+
+    service = mock_build.return_value.__enter__.return_value
+    service.list_connections.side_effect = SyncAPIError(
+        "Access denied", status_code=403
+    )
+    service.recovery_jobs.return_value = []
+    readiness = LocalKeyReadiness(False, uuid4(), not revoked, None)
+    with patch(
+        "moneybin.services.sync_key_service.read_delivery_status",
+        return_value=readiness,
+    ):
+        result = runner.invoke(app, ["sync", "status", "--output", "json"])
+    assert result.exit_code == 0, result.output
+    hints = " ".join(json.loads(result.stdout)["actions"])
+    assert "sync pull" not in hints
+    if revoked:
+        assert "cannot receive deliveries" in hints and "sync key" not in hints
+    else:
+        assert "sync key recover" in hints

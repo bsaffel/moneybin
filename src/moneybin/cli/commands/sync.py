@@ -1389,7 +1389,9 @@ def sync_status(
             recovery_jobs=recovery_jobs,
             readiness=readiness,
             cli=True,
-            actions=["Use 'moneybin sync pull' to fetch new transactions"],
+            actions=["Use 'moneybin sync pull' to fetch new transactions"]
+            if readiness is None or readiness.ready
+            else [],
         ),
         output,
         json_fields=json_fields,
