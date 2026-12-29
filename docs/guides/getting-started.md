@@ -41,7 +41,7 @@ Before touching real data, build the demo profile. It holds three years of deter
 uv run moneybin demo
 ```
 
-The demo never touches a real profile. It does make `demo` the active profile and, when another profile was active, prints the command to switch back.
+The demo never touches a real profile. It does make `demo` the active profile and, when another profile was active, prints the command to switch back. The sample ends last December, so the commands it suggests name that month, and `system doctor` may warn that its balances are old.
 
 The [top-level README](../../README.md#try-it) shows a SQL query and example output against it. `--persona family`, `--persona freelancer`, and `--persona international` change its shape; the [reports guide](reports.md) runs every report against the family persona.
 

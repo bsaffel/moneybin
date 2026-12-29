@@ -319,13 +319,27 @@ On success the CLI prints:
 1. The **net-worth headline** (from `DemoResult`) and a one-line doctor status:
    `Clean`, or the names of the checks that failed or warned. A warning leaves the
    run successful; the receipt still names it, because `system doctor` will.
-2. A short **next-steps menu** — a few CLI commands (`moneybin reports
-   spending-trend`, `reports cash-flow`, `review`) and a few example MCP prompts
-   (e.g. *"What did I spend on dining last month?"*, *"Show my net-worth
-   trend."*).
+2. The date the sample ends, and, when `net_worth_stale_balance` warned, that the
+   warning is expected. History is whole calendar years ending last December, so
+   the same seed gives the same figures all year; the warning is the honest cost
+   of keeping it deterministic (MB-285).
+3. A short **next-steps menu** — commands for spending, cash flow, net worth per
+   currency, and the review queue, plus two example questions for an AI
+   assistant.
 
-The numbers come from the service; the menu and example prompts are static
-presentation in the CLI layer. `--output json` routes the `DemoResult` through
+Every suggested command must run as printed in the shell that launched the demo
+and return an answer:
+
+- It names `--profile demo`, because a `MONEYBIN_PROFILE` in that shell outranks
+  the saved default.
+- It names the sample's last month, because a report's default window is the last
+  12 months, which holds no sample data by December.
+- It starts with `uv run` when `uv run` launched the demo.
+- Net worth uses `reports net-worth-currencies`. The demo sets no home currency
+  and never guesses one, so `reports net-worth` has no total to show.
+
+The numbers and dates come from the service; the wording is presentation in the
+CLI layer. `--output json` routes the `DemoResult` through
 the project's standard `render_or_json(build_envelope(...), cli_actor="demo")`
 path — same `{status, summary, data, actions}` envelope every other JSON-emitting
 command returns, and the same `privacy.log.jsonl` audit entry — and omits the

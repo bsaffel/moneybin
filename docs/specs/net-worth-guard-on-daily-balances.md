@@ -613,10 +613,9 @@ merged.
   envisioned. Today they are excluded on every date. That is a follow-up.
   `account_archive_intent_ambiguous` covers a different set of accounts (the
   retired cascade's `include_in_net_worth` flips).
-- **Demo stale-balance warning.** Whether `moneybin demo` and the
-  getting-started profile should raise `net_worth_stale_balance` is the
-  remaining open question from the net-worth correctness work, and it is
-  decided separately.
+- **Demo stale-balance warning.** Decided in MB-285: the demo keeps its fixed
+  history and the warning, and its receipt explains both. See
+  [`demo-preset.md`](demo-preset.md#the-closing-answer).
 - **Audit of the other `core` relations.** An audit of the other `core` tables
   and views is planned. It reviews each one against the core-schema rule and
   records whether it could become a filterable attribute on an existing table,

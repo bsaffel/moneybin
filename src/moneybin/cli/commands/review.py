@@ -191,6 +191,7 @@ def _print_status(
     ]
     if type_ == "all":
         pairs.append(("Total", s.total))
+    interactive = generated_cli_command("review", "--interactive")
     if not any(s.counts[queue.kind] for queue in selected):
         if type_ == "matches":
             action = "Run 'moneybin transactions matches run' to find new matches."
@@ -201,10 +202,10 @@ def _print_status(
     elif type_ != "all":
         action = f"Next: moneybin review list --type {type_}"
     elif s.total:
-        action = "Next: run 'moneybin review --interactive' to decide them."
+        action = f"Next: run '{interactive}' to decide them."
     else:
         action = (
-            "Nothing needs a decision. Run 'moneybin review --interactive' to go "
+            f"Nothing needs a decision. Run '{interactive}' to go "
             "through the optional suggestions."
         )
     policy = get_terminal_policy(no_pager=no_pager)

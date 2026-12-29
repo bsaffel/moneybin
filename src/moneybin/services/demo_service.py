@@ -79,9 +79,9 @@ class DemoResult:
     # None when no default was set (or it was already `demo`).
     previous_default: str | None
     # Text-only receipt context. JSON retains its established envelope shape.
+    start_date: date
+    end_date: date
     reporting_timezone: str = "UTC"
-    start_date: date | None = None
-    end_date: date | None = None
     inbox_dir: Path | None = None
 
 
