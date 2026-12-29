@@ -1191,7 +1191,7 @@ class TestCategorizeRulesCreateCLI:
 
 
 class TestCategorizeRulesDeleteCLI:
-    """`moneybin transactions categorize rules delete` — soft-delete by ID."""
+    """`moneybin transactions categorize rules delete` — delete for good by ID."""
 
     def test_delete_existing_rule(
         self, _mutating_profile_template: Path, tmp_path: Path
@@ -1218,11 +1218,23 @@ class TestCategorizeRulesDeleteCLI:
         assert rule_ids, "create did not return any rule_ids"
         rule_id = rule_ids[0]
 
+        off_result = run_cli(
+            "transactions",
+            "categorize",
+            "rules",
+            "set",
+            rule_id,
+            "--inactive",
+            env=env,
+        )
+        off_result.assert_success()
+        assert "Rule switched off" in off_result.output
+
         delete_result = run_cli(
-            "transactions", "categorize", "rules", "delete", rule_id, env=env
+            "transactions", "categorize", "rules", "delete", rule_id, "--yes", env=env
         )
         delete_result.assert_success()
-        assert "deactivated" in delete_result.output.lower()
+        assert "Rule deleted" in delete_result.output
 
     def test_delete_existing_rule_json_output(
         self, _mutating_profile_template: Path, tmp_path: Path
@@ -1253,14 +1265,16 @@ class TestCategorizeRulesDeleteCLI:
             "rules",
             "delete",
             rule_id,
+            "--yes",
             "--output",
             "json",
             env=env,
         )
         delete_result.assert_success()
         payload = json.loads(delete_result.stdout)
-        assert payload["data"]["rule_id"] == rule_id
-        assert payload["data"]["action"] == "deactivated"
+        assert payload["data"]["results"] == [
+            {"rule_id": rule_id, "state": "absent", "changed": True}
+        ]
 
     def test_delete_nonexistent_rule_errors(
         self, _mutating_profile_template: Path, tmp_path: Path

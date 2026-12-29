@@ -650,6 +650,10 @@ def test_check_overrides_matches_memo_when_description_is_empty(
     ).fetchone()
     assert active == (False,)
 
+    # Someone turns it back on: the corrections that switched it off are spent.
+    CategorizationService(real_db).set_rule_state("r1", "present")
+    assert AutoRuleService(real_db).check_overrides() == 0
+
 
 def test_reject_marks_proposal_rejected_without_creating_rule(
     real_db: Database,

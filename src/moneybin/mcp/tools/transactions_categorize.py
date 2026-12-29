@@ -197,7 +197,7 @@ async def transactions_categorize_rules_set(
         grant = await grant_confirmation_or_raise(
             binding=expected_binding if confirmation_token is None else None,
             message=(
-                "Remove the selected categorization rule(s)? Their full prior "
+                "Delete the selected categorization rule(s) for good? Their full prior "
                 "state is retained in the audit log and can be restored with "
                 "system_audit_undo(operation_id)."
             ),
@@ -382,7 +382,8 @@ def register_transactions_categorize_tools(mcp: FastMCP) -> None:
         mcp,
         transactions_categorize_rules_set,
         "transactions_categorize_rules_set",
-        "Atomically declare categorization rules present, inactive, or absent. "
+        "Atomically declare categorization rules present, inactive (switched off "
+        "but kept), or absent (deleted for good). "
         "Present requires matcher, category, and priority; inactive and absent "
         "require rule_id and forbid replacement fields. The tool advertises its "
         "maximum destructive risk, but asks for exact payload-bound confirmation "

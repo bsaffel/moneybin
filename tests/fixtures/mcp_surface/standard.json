@@ -1,5 +1,5 @@
 {
-  "sha256": "60f67bdd1217bd464e9d61f7668e2c120bfeaea8f87f8c39f6755f9860d5468f",
+  "sha256": "4e6f4b3d4f10d1f8160d8abce288a2ea0ea5df7db40f54cdf6eaf69c539e6ca9",
   "tool_count": 50,
   "tools": [
     {
@@ -5444,7 +5444,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Atomically declare categorization rules present, inactive, or absent. Present requires matcher, category, and priority; inactive and absent require rule_id and forbid replacement fields. The tool advertises its maximum destructive risk, but asks for exact payload-bound confirmation only before a present rule is hard-deleted. Rule removal is recoverable with system_audit_undo(operation_id=...). A target matching the same transactions as an active rule under a different category fails the whole batch with taxonomy_rule_conflict: nothing is written, and error.details.conflict_ids names each refusal for reviews(kind='rule_conflicts').",
+        "description": "Atomically declare categorization rules present, inactive (switched off but kept), or absent (deleted for good). Present requires matcher, category, and priority; inactive and absent require rule_id and forbid replacement fields. The tool advertises its maximum destructive risk, but asks for exact payload-bound confirmation only before a present rule is hard-deleted. Rule removal is recoverable with system_audit_undo(operation_id=...). A target matching the same transactions as an active rule under a different category fails the whole batch with taxonomy_rule_conflict: nothing is written, and error.details.conflict_ids names each refusal for reviews(kind='rule_conflicts').",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -5753,12 +5753,12 @@
         "name": "transactions_categorize_rules_set",
         "title": "Transactions Categorize Rules Set"
       },
-      "description_bytes": 638,
+      "description_bytes": 681,
       "input_schema_bytes": 2426,
       "name": "transactions_categorize_rules_set",
       "other_bytes": 132,
       "output_schema_bytes": 0,
-      "total_bytes": 3332
+      "total_bytes": 3375
     },
     {
       "annotation_bytes": 90,
@@ -5863,5 +5863,5 @@
       "total_bytes": 642
     }
   ],
-  "total_bytes": 72605
+  "total_bytes": 72648
 }

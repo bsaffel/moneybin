@@ -1,0 +1,1 @@
+`moneybin transactions categorize rules set <rule> --inactive` switches a categorization rule off without deleting it, and `--active` turns it back on. `rules list --include-inactive` shows the switched-off ones.

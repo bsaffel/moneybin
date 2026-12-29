@@ -1,4 +1,4 @@
-"""Rule management for categorization (list, apply, create, delete, resolve)."""
+"""Rule management for categorization (list, apply, create, set, delete)."""
 
 import json
 from enum import StrEnum
@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING
 
 import typer
 
-from moneybin import error_codes
 from moneybin.cli.output import (
     OutputFormat,
     emit_human_result,
@@ -28,13 +27,17 @@ from moneybin.cli.utils import (
     get_terminal_policy,
     handle_cli_errors,
     parse_cli_decimal,
+    require_confirmation,
 )
 from moneybin.database import get_database
-from moneybin.errors import UserError
+from moneybin.privacy.payloads.categorize import (
+    CategorizationRulesSetPayload,
+)
 from moneybin.protocol.envelope import build_envelope
+from moneybin.services.mutation_context import current_operation_id
 
 if TYPE_CHECKING:
-    from moneybin.services.categorization import RuleCreationResult
+    from moneybin.services.categorization import RuleCreationResult, RuleStateChange
 
 
 class MatchTypeChoice(StrEnum):
@@ -46,7 +49,7 @@ class MatchTypeChoice(StrEnum):
 
 
 app = typer.Typer(
-    help="Rule management (list, apply, create, delete, resolve conflicts)",
+    help="Rule management (list, apply, create, switch on or off, delete)",
     no_args_is_help=True,
 )
 
@@ -58,20 +61,21 @@ def _label(category: object, subcategory: object) -> str:
 
 @app.command("list")
 def rules_list(
+    include_inactive: bool = typer.Option(
+        False, "--include-inactive", help="Include rules that are switched off."
+    ),
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,
     no_pager: bool = no_pager_option,
 ) -> None:
-    """Display all active categorization rules."""
+    """Display active categorization rules, and switched-off ones on request."""
     from moneybin.services.categorization import CategorizationService
 
     with handle_cli_errors(cli_actor="rules_list"):
         with get_database(read_only=True) as db:
-            rows = [
-                row
-                for row in CategorizationService(db).queries.list_rules().rules
-                if row.is_active
-            ]
+            rows = CategorizationService(db).queries.list_rule_snapshots(
+                active=None if include_inactive else True
+            )
 
     rules = [
         {
@@ -82,6 +86,7 @@ def rules_list(
             "category": row.category,
             "subcategory": row.subcategory,
             "priority": row.priority,
+            "is_active": row.is_active,
         }
         for row in rows
     ]
@@ -95,17 +100,26 @@ def rules_list(
 
     policy = get_terminal_policy(no_pager=no_pager)
     if not rows:
-        parts = [build_summary([("Result", "No active categorization rules.")])]
+        empty = (
+            "categorization rules."
+            if include_inactive
+            else "active categorization rules."
+        )
+        parts = [build_summary([("Result", f"No {empty}")])]
         disclosures = (
             "Next: moneybin transactions categorize rules create <name> --pattern <pattern> --category <category>",
         )
     else:
+        active_count = sum(bool(row.is_active) for row in rows)
+        counts = [("Active rules", f"{active_count:,}")]
+        columns = ["rule id", "name", "pattern", "match", "category", "priority"]
+        if include_inactive:
+            counts.append(("Inactive rules", f"{len(rows) - active_count:,}"))
+            columns.append("status")
         parts = [
-            build_summary(
-                [("Active rules", f"{len(rows):,}")], title="Categorization rules"
-            ),
+            build_summary(counts, title="Categorization rules"),
             build_rows(
-                ["rule id", "name", "pattern", "match", "category", "priority"],
+                columns,
                 [
                     (
                         row.rule_id,
@@ -114,6 +128,11 @@ def rules_list(
                         row.match_type,
                         _label(row.category, row.subcategory),
                         row.priority,
+                        *(
+                            ["active" if row.is_active else "inactive"]
+                            if include_inactive
+                            else []
+                        ),
                     )
                     for row in rows
                 ],
@@ -410,55 +429,149 @@ def rules_create(
     raise typer.Exit(1)
 
 
-@app.command("delete")
-def rules_delete(
-    rule_id: str = typer.Argument(..., help="Rule ID to deactivate (soft-delete)"),
+@app.command("set")
+def rules_set(
+    rule_id: str = typer.Argument(..., help="Rule ID or name"),
+    is_active: bool = typer.Option(
+        ..., "--active/--inactive", help="Switch the rule on or off"
+    ),
     reapply: bool = typer.Option(
         False,
         "--reapply",
-        help="Re-evaluate transactions previously categorized by this rule",
+        help=(
+            "Categorize again right away: with --inactive, clear what this rule "
+            "categorized and run the remaining rules"
+        ),
     ),
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,
 ) -> None:
-    """Soft-delete (deactivate) a categorization rule by ID.
+    """Switch a categorization rule on or off. The rule is kept either way.
 
-    The rule remains in the database with is_active=false. Use --reapply to
-    strip categorizations written by this rule and re-evaluate those rows
-    against remaining active matchers.
+    Transactions the rule already categorized keep their category unless you
+    pass --reapply. To remove a rule for good, use `rules delete`.
     """
-    # defer import; CLI cold-start hygiene
-    from moneybin.services.categorization import (
-        CategorizationService,
+    from moneybin.services.categorization import CategorizationService
+
+    with handle_cli_errors(
+        cli_actor="rules_set", payload_type=CategorizationRulesSetPayload
+    ):
+        with get_database(read_only=False) as db:
+            change = CategorizationService(db).set_rule_state(
+                rule_id,
+                "present" if is_active else "inactive",
+                reapply=reapply,
+                actor="cli",
+            )
+        operation_id = current_operation_id()
+
+    switched = "on" if is_active else "off"
+    _render_rule_state(
+        change,
+        operation_id,
+        output,
+        cli_actor="rules_set",
+        title=f"Rule switched {switched}"
+        if change.result.changed
+        else f"Rule already {switched}",
+        status="active" if is_active else "inactive",
     )
 
-    with handle_cli_errors(cli_actor="rules_delete"):
-        with get_database(read_only=False) as db:
-            deactivated = CategorizationService(db).deactivate_rule(
-                rule_id, reapply=reapply, actor="cli"
-            )
-        if not deactivated:
-            raise UserError(
-                f"Rule {rule_id} not found", code=error_codes.TAXONOMY_RULE_NOT_FOUND
-            )
 
-    if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(
-                data={"rule_id": rule_id, "action": "deactivated"},
-                sensitivity="low",
-            ),
-            output,
-            cli_actor="rules_delete",
+@app.command("delete")
+def rules_delete(
+    rule_id: str = typer.Argument(..., help="Rule ID or name"),
+    reapply: bool = typer.Option(
+        False,
+        "--reapply",
+        help=(
+            "Categorize again right away: clear what this rule categorized and "
+            "run the remaining rules"
+        ),
+    ),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation"),
+    output: OutputFormat = output_option,
+    quiet: bool = quiet_option,
+) -> None:
+    """Delete a categorization rule for good, after asking.
+
+    Transactions the rule already categorized keep their category unless you
+    pass --reapply. The receipt names the command that undoes the deletion. To
+    stop a rule but keep it, use `rules set --inactive`.
+    """
+    from moneybin.services.categorization import CategorizationService
+
+    with handle_cli_errors(
+        cli_actor="rules_delete", payload_type=CategorizationRulesSetPayload
+    ):
+        # Ask with the database closed: a write connection held through the
+        # prompt would block every other writer.
+        with get_database(read_only=True) as db:
+            rule = CategorizationService(db).find_rule(rule_id)
+        effect = (
+            "Transactions it categorized will be categorized again by the "
+            "remaining rules."
+            if reapply
+            else "Transactions it categorized keep their category."
         )
-        return
-
-    emit_human_result(
-        compose_human_result([
-            build_summary(
-                [("Rule ID", rule_id), ("Action", "Deactivated")], title="Rule deleted"
+        if not require_confirmation(
+            yes=yes,
+            output=output,
+            prompt=f"Delete rule {rule.name} ({rule.rule_id}) for good? {effect}",
+        ):
+            typer.echo("Delete cancelled.", err=True)
+            raise typer.Exit(0)
+        with get_database(read_only=False) as db:
+            change = CategorizationService(db).set_rule_state(
+                rule.rule_id, "absent", reapply=reapply, actor="cli"
             )
-        ]),
+        operation_id = current_operation_id()
+
+    _render_rule_state(
+        change,
+        operation_id,
+        output,
+        cli_actor="rules_delete",
+        title="Rule deleted",
+        status="deleted for good",
+    )
+
+
+def _render_rule_state(
+    change: "RuleStateChange",
+    operation_id: str,
+    output: OutputFormat,
+    *,
+    cli_actor: str,
+    title: str,
+    status: str,
+) -> None:
+    """Render one rule-state receipt, with the undo command if anything changed."""
+    undo = (
+        [f"Undo with: moneybin system audit undo {operation_id}"]
+        if change.result.changed or change.recategorized
+        else []
+    )
+    summary = [("Rule ID", str(change.result.rule_id)), ("Status", status)]
+    if change.recategorized:
+        summary.append(("Transactions", "categorized again"))
+    render_or_json(
+        build_envelope(
+            data=CategorizationRulesSetPayload(
+                results=[change.result], operation_id=operation_id
+            ),
+            actions=undo,
+        ),
+        output,
+        cli_actor=cli_actor,
+    )
+    if output == OutputFormat.JSON:
+        return
+    emit_human_result(
+        compose_human_result(
+            [build_summary(summary, title=title)],
+            disclosures=undo,
+        ),
         policy=get_terminal_policy(),
         finite_read=False,
         receipt=True,

@@ -7,9 +7,12 @@ A higher-priority source can never be overwritten by a lower-priority source.
 
 from __future__ import annotations
 
+from typing import Literal
+
 import pytest
 
 from moneybin.database import Database
+from moneybin.orchestration.account_mutations import undo_operation
 from moneybin.services.auto_rule_service import AutoRuleService
 from moneybin.services.categorization import (
     SOURCE_PRIORITY as _PRIORITY,
@@ -19,6 +22,7 @@ from moneybin.services.categorization import (
     CategorizationRuleInput,
     CategorizationService,
 )
+from moneybin.services.mutation_context import operation
 from tests.moneybin.db_helpers import (
     add_user_categories,
     create_core_tables,
@@ -457,12 +461,19 @@ def test_write_categorization_rejects_unknown_categorized_by(
         )
 
 
-def test_deactivate_rule_with_reapply_re_evaluates_categorized_rows(
-    real_db: Database, fresh_txn: str
+@pytest.mark.parametrize(
+    ("state", "already_off"),
+    [("inactive", False), ("absent", False), ("inactive", True)],
+)
+def test_rule_state_with_reapply_re_evaluates_categorized_rows(
+    real_db: Database,
+    fresh_txn: str,
+    state: Literal["inactive", "absent"],
+    already_off: bool,
 ) -> None:
-    """``deactivate_rule(reapply=True)`` strips and re-evaluates the rule's writes.
+    """``set_rule_state(reapply=True)`` strips and re-evaluates the rule's writes.
 
-    Setup: a rule categorizes the transaction. Deactivating the rule with
+    Setup: a rule categorizes the transaction. Switching the rule off with
     ``reapply=True`` should DELETE the rule's categorization (so the row
     becomes pending) and then run ``categorize_pending`` — since the rule was
     the only matcher, the row should remain uncategorized afterward.
@@ -496,8 +507,12 @@ def test_deactivate_rule_with_reapply_re_evaluates_categorized_rows(
     assert row[1] == "rule"
     assert row[2] == rule_id
 
-    deactivated = cat_svc.deactivate_rule(rule_id, reapply=True)
-    assert deactivated is True
+    if already_off:
+        cat_svc.set_rule_state(rule_id, "inactive")
+    with operation() as operation_id:
+        change = cat_svc.set_rule_state(rule_id, state, reapply=True)
+    assert change.result.changed is not already_off
+    assert change.recategorized
 
     # No remaining matcher → the row is uncategorized.
     after = real_db.execute(
@@ -506,13 +521,22 @@ def test_deactivate_rule_with_reapply_re_evaluates_categorized_rows(
     ).fetchone()
     assert after is None
 
+    # One undo brings back both the rule and the category it had written.
+    undo_operation(real_db, operation_id, actor="cli")
+    assert cat_svc.find_rule(rule_id).is_active is not already_off
+    restored = real_db.execute(
+        "SELECT rule_id FROM app.transaction_categories WHERE transaction_id = ?",
+        [fresh_txn],
+    ).fetchone()
+    assert restored == (rule_id,)
 
-def test_deactivate_rule_with_reapply_preserves_user_writes(
+
+def test_rule_state_with_reapply_preserves_user_writes(
     real_db: Database, fresh_txn: str
 ) -> None:
-    """User edits on a rule-categorized row survive ``deactivate_rule(reapply=True)``.
+    """User edits on a rule-categorized row survive ``set_rule_state(reapply=True)``.
 
-    The DELETE inside ``deactivate_rule`` is scoped to
+    The DELETE inside ``set_rule_state`` is scoped to
     ``categorized_by IN ('rule', 'auto_rule')``, so a higher-priority user
     write that happens to reference this ``rule_id`` is left intact.
     """
@@ -544,7 +568,7 @@ def test_deactivate_rule_with_reapply_preserves_user_writes(
         rule_id=rule_id,
     )
 
-    cat_svc.deactivate_rule(rule_id, reapply=True)
+    cat_svc.set_rule_state(rule_id, "inactive", reapply=True)
 
     row = real_db.execute(
         "SELECT category, categorized_by FROM app.transaction_categories JOIN core.dim_categories USING (category_id) "

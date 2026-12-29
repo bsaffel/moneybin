@@ -103,9 +103,9 @@ class CategorizationRulesRepo(BaseRepo):
         parent_audit_id: str | None = None,
         in_outer_txn: bool = False,
     ) -> AuditEvent | None:
-        """Soft-delete a rule (``is_active=false``); capture full before/after.
+        """Switch a rule off (``is_active=false``); capture full before/after.
 
-        The single deactivation path for both manual deletes and the auto-rule
+        The single deactivation path for both a manual switch-off and the auto-rule
         override path. Callers distinguish *why* via ``context`` (e.g.
         ``{"reason": "override_threshold", "override_count": N}``) rather than a
         separate action name, so the audit taxonomy stays

@@ -165,7 +165,7 @@ A `pending` proposal categorizes nothing until you accept it. You accept or reje
 | Promote every pending proposal (expands to a list) | `review decide --all accept --type auto-rules` | None (CLI-only convenience) | Write | Yes |
 | Active auto-rules, pending proposals, and auto-categorized transaction count | `transactions categorize auto stats` | `system_status(sections=["categorization"], detail="full")` | None | Yes |
 | List active auto-rules | `transactions categorize auto rules` | — | None | Yes |
-| Soft-delete a rule and re-categorize affected rows | `transactions categorize rules delete <id> --reapply` | — | Write | Yes |
+| Switch a rule off and re-categorize affected rows | `transactions categorize rules set <id> --inactive --reapply` | — | Write | Yes |
 
 A dash marks an operation with no MCP call listed here. Two MCP tools work on categorization rules in general, not only auto-rules:
 
@@ -279,7 +279,7 @@ Re-proposal, which automatically staged a replacement proposal shaped by the ove
 
 An override is any `app.transaction_categories` row that:
 
-- Was written *after* the rule's `created_at` (legacy rows that predate the rule do not count).
+- Was written *after* the rule last changed (`updated_at`). Rows that predate the rule do not count, and neither do corrections from before you switched it back on.
 - Has `categorized_by IN ('user', 'ai')`. Machine-applied rows (`'rule'`, `'auto_rule'`) are excluded, because counting them would let the auto-rule's own writes deactivate it.
 - Has `(category, subcategory)` different from the rule's.
 - Matches the rule's `(pattern, match_type)` under the matcher. Manual rows (`source_type='manual'`) are filtered out at the SQL level.
@@ -288,7 +288,7 @@ An override is any `app.transaction_categories` row that:
 
 ### Deactivation audit trail
 
-Every deactivation emits one `categorization_rule.deactivate` event to `app.audit_log` ([Invariant 10](../specs/architecture-shared-primitives.md#architecture-invariants)). Both the override path and a manual `rules delete` route through `CategorizationRulesRepo.deactivate`, which also sets `is_active=false` (`src/moneybin/repositories/categorization_rules_repo.py:111-151`). For the override path, the event carries `context={"reason": "override_threshold", "override_count": N, "sample_ids": [...]}`.
+Every deactivation emits one `categorization_rule.deactivate` event to `app.audit_log` ([Invariant 10](../specs/architecture-shared-primitives.md#architecture-invariants)). Both the override path and a manual `rules set --inactive` route through `CategorizationRulesRepo.deactivate`, which also sets `is_active=false` (`src/moneybin/repositories/categorization_rules_repo.py:111-151`). For the override path, the event carries `context={"reason": "override_threshold", "override_count": N, "sample_ids": [...]}`.
 
 There is no separate `app.rule_deactivations` table. Migration V018 dropped it when re-proposal, and the "winning bucket" metadata it needed, was removed (`src/moneybin/sql/migrations/V018__drop_rule_deactivations.py`). Deactivation events live in the general audit log instead.
 
@@ -417,17 +417,17 @@ To preview before accepting:
 
 ### Rollback
 
-To remove a recently accepted auto-rule and re-categorize the affected rows, you need its rule ID, which is not the proposal ID. The first of the [audit recipes](#audit-recipes) returns it as `rule_id`. Then run:
+To switch off a recently accepted auto-rule and re-categorize the affected rows, you need its rule ID, which is not the proposal ID. The first of the [audit recipes](#audit-recipes) returns it as `rule_id`. Then run:
 
 ```bash
-moneybin transactions categorize rules delete <rule_id> --reapply
+moneybin transactions categorize rules set <rule_id> --inactive --reapply
 ```
 
-`--reapply` strips the categorizations that this rule wrote and re-evaluates those rows against remaining active matchers. The rule is *soft*-deleted (`is_active=false`); its row stays in `app.categorization_rules` for audit.
+`--reapply` strips the categorizations that this rule wrote and re-evaluates those rows against remaining active matchers. The rule stays in `app.categorization_rules` with `is_active=false`. To remove it for good, use `rules delete` instead, which records `categorization_rule.delete`.
 
-`app.audit_log` carries a paired `categorization_rule.deactivate` event for both a manual `rules delete` and an override-driven deactivation. Two fields distinguish them:
+`app.audit_log` carries a paired `categorization_rule.deactivate` event for both a manual `rules set --inactive` and an override-driven deactivation. Two fields distinguish them:
 
-- **`actor`:** `'cli'`/`'mcp'` for a manual delete, `'auto_rule_service'` for an override-driven one.
+- **`actor`:** `'cli'`/`'mcp'` for a manual change, `'auto_rule_service'` for an override-driven one.
 - **`context_json`:** carries `reason='override_threshold'` only for an override-driven one.
 
 Rejected proposals cannot be un-rejected, but they aren't sticky either. A future observation matching the same pattern can create a fresh proposal, because the in-progress lookup only considers `status IN ('pending', 'tracking')`.
@@ -565,7 +565,7 @@ For a hard block, author a user rule for the desired `(category, subcategory)`. 
 
 ### Pattern after an override deactivation
 
-The rule stays deactivated; no path re-activates an `is_active=false` auto-rule. `check_overrides` does not stage a replacement proposal (see [Stage 5](#stage-5--override-detection)), so the corrected category is not surfaced automatically.
+The rule stays off until you switch it back on with `transactions categorize rules set <rule_id> --active`. `check_overrides` does not stage a replacement proposal (see [Stage 5](#stage-5--override-detection)), so the corrected category is not surfaced automatically.
 
 A deactivated rule is no longer `is_active`, so it no longer satisfies the Stage 3 active-rule coverage gate. Future categorizations matching the same pattern are free to accumulate a brand-new proposal through the normal Stage 1–3 path.
 

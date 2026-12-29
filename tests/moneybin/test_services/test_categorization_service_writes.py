@@ -1,6 +1,6 @@
 """Tests for CategorizationService write methods extracted from MCP tools.
 
-Covers create_rules, deactivate_rule, create_category, toggle_category, and
+Covers create_rules, set_rule_state, create_category, toggle_category, and
 the validate_rule_items boundary helper. The MCP-tool tests in
 test_categorization_tools.py exercise the wiring; these tests pin the
 service-layer behavior independently.
@@ -8,7 +8,8 @@ service-layer behavior independently.
 
 from __future__ import annotations
 
-from typing import Any
+from dataclasses import replace
+from typing import Any, Literal
 
 import pytest
 
@@ -24,6 +25,7 @@ from moneybin.services.categorization import (
     CategorizationService,
     CategoryStateTarget,
     MerchantStateTarget,
+    RuleConflictsService,
     RuleStateTarget,
     validate_rule_items,
 )
@@ -607,8 +609,8 @@ class TestCreateRules:
         assert row == (1,)
 
     @pytest.mark.unit
-    def test_a_deleted_rule_is_brought_back(self, db: Database) -> None:
-        """Creating a soft-deleted rule again reactivates the same rule."""
+    def test_a_switched_off_rule_is_brought_back(self, db: Database) -> None:
+        """Creating a switched-off rule again reactivates the same rule."""
         svc = CategorizationService(db)
         first = svc.create_rules(
             [
@@ -620,7 +622,7 @@ class TestCreateRules:
             ],
             created_by="user",
         )
-        svc.deactivate_rule(first.rule_ids[0])
+        svc.set_rule_state(first.rule_ids[0], "inactive")
 
         second = svc.create_rules(
             [
@@ -887,67 +889,102 @@ class TestCreateRulesRecategorizedCount:
         assert payload.recategorized == result.recategorized == 1
 
 
-class TestDeactivateRule:
-    """CategorizationService.deactivate_rule — soft-delete a rule."""
+class TestSetRuleState:
+    """CategorizationService.set_rule_state — switch off, switch on, delete."""
 
-    @pytest.mark.unit
-    def test_returns_true_and_sets_inactive(self, db: Database) -> None:
-        # Seed an active rule
-        svc = CategorizationService(db)
-        items = [
-            CategorizationRuleInput(
-                name="R1",
-                merchant_pattern="PATTERN1",
-                category="C",
+    @staticmethod
+    def _rules(db: Database, *patterns: str) -> list[str]:
+        return (
+            CategorizationService(db)
+            .create_rules(
+                [
+                    CategorizationRuleInput(
+                        name=f"Rule {pattern}",
+                        merchant_pattern=pattern,
+                        category="C",
+                        min_amount=1.5,
+                    )
+                    for pattern in patterns
+                ],
+                created_by="user",
             )
-        ]
-        rule_id = svc.create_rules(items, created_by="user").rule_ids[0]
+            .rule_ids
+        )
 
-        result = svc.deactivate_rule(rule_id)
-        assert result is True
-
-        row = db.execute(
-            "SELECT is_active FROM app.categorization_rules WHERE rule_id = ?",
-            [rule_id],
-        ).fetchone()
-        assert row == (False,)
+    @staticmethod
+    def _states(db: Database) -> dict[str, bool]:
+        return dict(
+            db.execute(
+                "SELECT rule_id, is_active FROM app.categorization_rules"
+            ).fetchall()
+        )
 
     @pytest.mark.unit
-    def test_returns_false_for_missing_rule(self, db: Database) -> None:
-        # Ensure table exists by creating one rule, then ask for a different id.
+    def test_each_state_changes_only_the_named_rule(self, db: Database) -> None:
         svc = CategorizationService(db)
-        svc.create_rules(
+        first, second = self._rules(db, "PATTERN1", "PATTERN2")
+
+        off = svc.set_rule_state(first, "inactive").result
+        assert (off.rule_id, off.state, off.changed) == (first, "inactive", True)
+        assert self._states(db) == {first: False, second: True}
+
+        svc.set_rule_state(first, "absent")
+        assert self._states(db) == {second: True}
+
+    @pytest.mark.unit
+    def test_switching_on_keeps_the_whole_rule(self, db: Database) -> None:
+        svc = CategorizationService(db)
+        [rule_id] = self._rules(db, "PATTERN1")
+        before = svc.find_rule(rule_id)
+        svc.set_rule_state(rule_id, "inactive")
+
+        assert svc.set_rule_state(rule_id, "present").result.changed
+        after = svc.find_rule(rule_id)
+        assert replace(after, updated_at=before.updated_at) == before
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("state", ["present", "inactive"])
+    def test_a_repeat_changes_nothing(
+        self, db: Database, state: Literal["present", "inactive"]
+    ) -> None:
+        svc = CategorizationService(db)
+        [rule_id] = self._rules(db, "PATTERN1")
+        svc.set_rule_state(rule_id, state)
+        assert not svc.set_rule_state(rule_id, state).result.changed
+
+    @pytest.mark.unit
+    def test_missing_rule_is_refused(self, db: Database) -> None:
+        with pytest.raises(UserError, match="not found") as error:
+            CategorizationService(db).set_rule_state("does-not-exist", "absent")
+        assert error.value.code == error_codes.TAXONOMY_RULE_NOT_FOUND
+
+    @pytest.mark.unit
+    def test_switching_on_beside_a_conflicting_rule_names_that_rule(
+        self, db: Database
+    ) -> None:
+        svc = CategorizationService(db)
+        [rule_id] = self._rules(db, "PATTERN1")
+        svc.set_rule_state(rule_id, "inactive")
+        other = svc.create_rules(
             [
                 CategorizationRuleInput(
-                    name="x", merchant_pattern="xxxx", category="x"
-                ),
+                    name="Other",
+                    merchant_pattern="PATTERN1",
+                    category="x",
+                    min_amount=1.5,
+                )
             ],
             created_by="user",
         )
-        assert svc.deactivate_rule("does-not-exist") is False
 
-    @pytest.mark.unit
-    def test_does_not_affect_other_rules(self, db: Database) -> None:
-        svc = CategorizationService(db)
-        items = [
-            CategorizationRuleInput(
-                name=f"R{i}",
-                merchant_pattern=f"PATTERN{i}",
-                category="C",
-            )
-            for i in range(3)
-        ]
-        ids = svc.create_rules(items, created_by="user").rule_ids
+        with pytest.raises(UserError) as error:
+            svc.set_rule_state(rule_id, "present")
 
-        svc.deactivate_rule(ids[1])
-
-        rows = db.execute(
-            "SELECT rule_id, is_active FROM app.categorization_rules ORDER BY rule_id"
-        ).fetchall()
-        active_states = dict(rows)
-        assert active_states[ids[0]] is True
-        assert active_states[ids[1]] is False
-        assert active_states[ids[2]] is True
+        assert error.value.code == error_codes.TAXONOMY_RULE_CONFLICT
+        assert self._states(db)[rule_id] is False
+        assert other.rule_ids[0] in error.value.message
+        assert f"rules set {other.rule_ids[0]} --inactive" in str(error.value.hint)
+        assert RuleConflictsService(db).count_pending() == 0
 
 
 class TestCreateCategory:

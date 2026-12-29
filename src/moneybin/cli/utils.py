@@ -700,6 +700,19 @@ def get_terminal_policy(
     )
 
 
+def require_confirmation(*, yes: bool, output: OutputFormat, prompt: str) -> bool:
+    """Return a deliberate terminal choice, refusing unaskable mutations."""
+    if yes:
+        return True
+    if output == OutputFormat.JSON or not get_terminal_policy().interactive:
+        raise UserError(
+            "Explicit confirmation is required.",
+            code=error_codes.MUTATION_CONFIRMATION_REQUIRED,
+            hint="Re-run with --yes after reviewing the requested change.",
+        )
+    return typer.confirm(prompt, default=False, err=True)
+
+
 def rebuild_outdated_models_hook() -> None:
     """Load the rebuild check only once a command opens a database."""
     from moneybin.orchestration.model_rebuild import rebuild_outdated_models

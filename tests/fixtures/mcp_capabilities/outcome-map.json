@@ -600,7 +600,6 @@
       "transactions categorize auto stats"
     ],
     "service_methods": [
-      "moneybin.services.categorization.queries.CategorizationQueries.list_rules",
       "moneybin.services.categorization.queries.CategorizationQueries.list_rule_snapshots",
       "moneybin.services.categorization.CategorizationService.list_rule_history",
       "moneybin.services.auto_rule_service.AutoRuleService.list_active_rules",
@@ -618,9 +617,11 @@
     ],
     "cli_commands": [
       "transactions categorize rules create",
+      "transactions categorize rules set",
       "transactions categorize rules delete"
     ],
     "service_methods": [
+      "moneybin.services.categorization.CategorizationService.set_rule_state",
       "moneybin.services.categorization.applier.MatchApplier.plan_rule_targets",
       "moneybin.services.categorization.applier.MatchApplier.apply_rule_targets"
     ],
