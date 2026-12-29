@@ -63,6 +63,9 @@ def transactions_categorize_assist(
         redacted = svc.assist.categorize_assist(
             limit=effective_limit, account_filter=account_ids, date_range=date_tuple
         )
+        total = svc.assist.count_assistable(
+            account_filter=account_ids, date_range=date_tuple
+        )
 
     audit_log(
         tool="transactions_categorize_assist",
@@ -83,12 +86,22 @@ def transactions_categorize_assist(
         if possible
         else []
     )
+    remaining = (
+        [
+            f"This is {len(redacted)} of {total} transactions; commit these, "
+            "then call again for more"
+        ]
+        if total > len(redacted)
+        else []
+    )
     return build_envelope(
         data=payload,
+        total_count=total,
         actions=[
             "Propose (category, subcategory, canonical_merchant_name) per item",
             *possible_transfers,
             "Use transactions_categorize_commit to commit user-accepted proposals",
+            *remaining,
             "Scrubbing: description + memo have embedded PII masked, merchant text preserved; structural fields exposed for matcher and LLM signal",
         ],
     )

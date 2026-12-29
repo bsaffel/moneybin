@@ -1032,19 +1032,18 @@ class AccountService:
             )
         return self._load_or_default(account_id), warnings
 
-    def resolve(self, query: str, limit: int | None = 5) -> AccountResolvePayload:
+    def resolve(self, query: str) -> AccountResolvePayload:
         """Find accounts by a free-text name or by an account number.
 
         A query holding four or more digits is tried as an account number first
         (see :meth:`_match_number`); one made only of digits is never compared
         with names. Otherwise scores each account against account_name,
         account_subtype, and institution_name using difflib.SequenceMatcher.
-        Returns the top-`limit` matches sorted by confidence descending, then
-        stable account ID.
-        ``limit=None`` returns every match; ``limit < 1`` returns an empty payload.
+        Returns every match sorted by confidence descending, then stable
+        account ID; a caller that shows fewer still knows the total.
         """
         query_clean = query.lower().strip()
-        if not query_clean or (limit is not None and limit < 1):
+        if not query_clean:
             return AccountResolvePayload(matches=[])
 
         rows = self._db.execute(
@@ -1077,9 +1076,7 @@ class AccountService:
                 if account_id in account_ids
             ]
             logger.info(f"Resolved number query: {len(found)} accounts")
-            return AccountResolvePayload(
-                matches=found if limit is None else found[:limit]
-            )
+            return AccountResolvePayload(matches=found)
 
         scored: list[AccountResolutionItem] = []
         for account_id, account_name, account_subtype, institution_name in rows:
@@ -1115,12 +1112,10 @@ class AccountService:
                 )
 
         scored.sort(key=lambda row: (-row.confidence, row.account_id))
-        top = scored if limit is None else scored[:limit]
         logger.info(
-            f"Resolved query (len={len(query_clean)}): "
-            f"{len(scored)} candidates, returning {len(top)}"
+            f"Resolved query (len={len(query_clean)}): {len(scored)} candidates"
         )
-        return AccountResolvePayload(matches=top)
+        return AccountResolvePayload(matches=scored)
 
     def _match_number(
         self, query: str

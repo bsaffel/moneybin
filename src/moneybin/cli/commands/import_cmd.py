@@ -3207,9 +3207,13 @@ def import_history(
 
     with handle_cli_errors():
         with get_database(read_only=True) as db:
-            records = ImportService(db).get_import_history(
-                limit=limit, import_id=import_id
-            )
+            service = ImportService(db)
+            if import_id:
+                records = service.get_import_history(import_id=import_id)
+                total = len(records)
+            else:
+                page = service.get_import_history_page(limit=limit)
+                records, total = page.records, page.total_count
 
     from moneybin.privacy.payloads.imports import ImportStatusPayload
 
@@ -3219,6 +3223,7 @@ def import_history(
     render_or_json(
         build_envelope(
             data=ImportStatusPayload(records=records),
+            total_count=total,
             actions=[
                 "Use 'moneybin import revert <import_id>' to undo one batch",
             ],
@@ -3278,7 +3283,7 @@ def import_history(
             build_summary([
                 (
                     "Scope",
-                    f"Latest {len(records):,} import(s); total beyond --limit is unknown",
+                    f"Latest {len(records):,} of {total:,} import(s)",
                 ),
                 ("Next", "Use 'moneybin import revert <import_id>' to undo one batch."),
             ])

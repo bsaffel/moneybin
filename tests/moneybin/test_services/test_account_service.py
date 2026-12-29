@@ -1364,43 +1364,20 @@ class TestAccountServiceResolve:
         assert payload.matches == []
 
     @pytest.mark.unit
-    def test_limit_caps_results(self, extended_db: Database) -> None:
-        """Limit caps the number of results."""
-        _insert_dim_account(extended_db, "a1", account_name="Account One")
-        _insert_dim_account(extended_db, "a2", account_name="Account Two")
-        _insert_dim_account(extended_db, "a3", account_name="Account Three")
-        _insert_dim_account(extended_db, "a4", account_name="Account Four")
-        payload = AccountService(extended_db).resolve("account", limit=2)
-        assert len(payload.matches) == 2
-
-    @pytest.mark.unit
-    def test_unlimited_results_have_stable_account_id_tiebreak(
+    def test_results_have_stable_account_id_tiebreak(
         self, extended_db: Database
     ) -> None:
         """Equal-confidence matches are complete and ordered by stable ID."""
         for account_id in ("tie_c", "tie_a", "tie_b"):
             _insert_dim_account(extended_db, account_id, account_name="zzzz")
 
-        payload = AccountService(extended_db).resolve("zzzz", limit=None)
+        payload = AccountService(extended_db).resolve("zzzz")
 
         assert [match.account_id for match in payload.matches] == [
             "tie_a",
             "tie_b",
             "tie_c",
         ]
-
-    @pytest.mark.unit
-    def test_negative_limit_returns_empty(self, extended_db: Database) -> None:
-        """Negative limit returns empty payload.
-
-        Never the Python slice semantics ('all but the last N') that callers
-        would not expect from a max-candidates parameter.
-        """
-        _insert_dim_account(extended_db, "a1", account_name="Account One")
-        _insert_dim_account(extended_db, "a2", account_name="Account Two")
-        _insert_dim_account(extended_db, "a3", account_name="Account Three")
-        assert AccountService(extended_db).resolve("account", limit=-1).matches == []
-        assert AccountService(extended_db).resolve("account", limit=0).matches == []
 
     @pytest.mark.unit
     def test_matches_against_subtype(self, extended_db: Database) -> None:

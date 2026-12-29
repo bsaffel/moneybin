@@ -815,23 +815,25 @@ async def test_owner_loss_during_approval_storage_cannot_acknowledge_success(
     )
     with pytest.raises(RemoteAccessDeniedError):
         await authority.approve(grant.approval)
-    from moneybin.privacy.log import read_privacy_events
+    from moneybin.privacy.log import read_privacy_events_page
 
-    assert [event["action"] for event in read_privacy_events({}, max_rows=10)] == [
-        "remote.approved"
-    ]
+    assert [
+        event["action"] for event in read_privacy_events_page({}, limit=10).events
+    ] == ["remote.approved"]
 
 
 async def test_successful_owner_decisions_are_audited(
     authority: RemoteAuthority, state: RemoteStateStore, grant: RemoteGrant
 ) -> None:
-    from moneybin.privacy.log import read_privacy_events
+    from moneybin.privacy.log import read_privacy_events_page
 
     state.put_grant = AsyncMock(return_value=grant)
     activate(authority)
     await authority.approve(grant.approval)
     await authority.lock()
-    assert [event["action"] for event in read_privacy_events({}, max_rows=10)] == [
+    assert [
+        event["action"] for event in read_privacy_events_page({}, limit=10).events
+    ] == [
         "remote.locked",
         "remote.approved",
         "remote.unlocked",
@@ -841,14 +843,14 @@ async def test_successful_owner_decisions_are_audited(
 async def test_failed_approval_is_not_audited_as_approved(
     authority: RemoteAuthority, state: RemoteStateStore, grant: RemoteGrant
 ) -> None:
-    from moneybin.privacy.log import read_privacy_events
+    from moneybin.privacy.log import read_privacy_events_page
 
     state.put_grant = AsyncMock(side_effect=RemoteStateError("synthetic"))
     with pytest.raises(RemoteStateError):
         await authority.approve(grant.approval)
     assert all(
         event["action"] != "remote.approved"
-        for event in read_privacy_events({}, max_rows=10)
+        for event in read_privacy_events_page({}, limit=10).events
     )
 
 

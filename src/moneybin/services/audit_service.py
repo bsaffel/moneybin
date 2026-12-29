@@ -29,6 +29,13 @@ from moneybin.temporal import format_utc
 
 logger = logging.getLogger(__name__)
 
+# Takes the transaction id three times.
+_TRANSACTION_EVENTS = """(
+    target_id = ?
+    OR json_extract_string(before_value, '$.transaction_id') = ?
+    OR json_extract_string(after_value, '$.transaction_id') = ?
+)"""
+
 
 @dataclass(frozen=True)
 class AuditEvent:
@@ -240,20 +247,18 @@ class AuditService:
         logger.debug(f"audit_events count={len(events)} action={action} actor={actor}")
         return events
 
-    def list_events(
-        self,
+    @staticmethod
+    def _event_filters(
         *,
-        actor: str | None = None,
-        action_pattern: str | None = None,
-        target_table: str | None = None,
-        target_id: str | None = None,
-        from_ts: str | None = None,
-        to_ts: str | None = None,
-        limit: int | None = 100,
-        snapshot: tuple[str, str] | None = None,
-        after: tuple[str, str] | None = None,
-    ) -> list[AuditEvent]:
-        """Return filtered events in stable newest-first order."""
+        actor: str | None,
+        action_pattern: str | None,
+        target_table: str | None,
+        target_id: str | None,
+        from_ts: str | None,
+        to_ts: str | None,
+        snapshot: tuple[str, str] | None,
+    ) -> tuple[list[str], list[Any]]:
+        """Return the predicates ``list_events`` and ``count_events`` share."""
         clauses: list[str] = []
         params: list[Any] = []
         if actor is not None:
@@ -280,6 +285,31 @@ class AuditService:
                 "(occurred_at = CAST(? AS TIMESTAMPTZ) AND audit_id <= ?))"
             )
             params.extend([snapshot[0], snapshot[0], snapshot[1]])
+        return clauses, params
+
+    def list_events(
+        self,
+        *,
+        actor: str | None = None,
+        action_pattern: str | None = None,
+        target_table: str | None = None,
+        target_id: str | None = None,
+        from_ts: str | None = None,
+        to_ts: str | None = None,
+        limit: int | None = 100,
+        snapshot: tuple[str, str] | None = None,
+        after: tuple[str, str] | None = None,
+    ) -> list[AuditEvent]:
+        """Return filtered events in stable newest-first order."""
+        clauses, params = self._event_filters(
+            actor=actor,
+            action_pattern=action_pattern,
+            target_table=target_table,
+            target_id=target_id,
+            from_ts=from_ts,
+            to_ts=to_ts,
+            snapshot=snapshot,
+        )
         if after is not None:
             clauses.append(
                 "(occurred_at < CAST(? AS TIMESTAMPTZ) OR "
@@ -309,19 +339,27 @@ class AuditService:
     def count_events(
         self,
         *,
+        actor: str | None = None,
+        action_pattern: str | None = None,
+        target_table: str | None = None,
+        target_id: str | None = None,
+        from_ts: str | None = None,
+        to_ts: str | None = None,
         snapshot: tuple[str, str] | None = None,
     ) -> int:
-        """Count events at or below an optional newest-first snapshot key."""
-        where = ""
-        params: list[str] = []
-        if snapshot is not None:
-            where = (
-                "WHERE occurred_at < CAST(? AS TIMESTAMPTZ) OR "
-                "(occurred_at = CAST(? AS TIMESTAMPTZ) AND audit_id <= ?)"
-            )
-            params.extend([snapshot[0], snapshot[0], snapshot[1]])
+        """Count every event the same filters match in ``list_events``."""
+        clauses, params = self._event_filters(
+            actor=actor,
+            action_pattern=action_pattern,
+            target_table=target_table,
+            target_id=target_id,
+            from_ts=from_ts,
+            to_ts=to_ts,
+            snapshot=snapshot,
+        )
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         row = self._db.conn.execute(
-            f"SELECT COUNT(*) FROM {AUDIT_LOG.full_name} {where}",  # fixed predicate fragment
+            f"SELECT COUNT(*) FROM {AUDIT_LOG.full_name} {where}",  # controlled fragments + parameterized filters
             params,
         ).fetchone()
         return int(row[0]) if row is not None else 0
@@ -344,15 +382,25 @@ class AuditService:
                    before_value, after_value, parent_audit_id,
                    operation_id, context_json, is_undo, undoes_operation_id
               FROM {AUDIT_LOG.full_name}
-             WHERE target_id = ?
-                OR json_extract_string(before_value, '$.transaction_id') = ?
-                OR json_extract_string(after_value, '$.transaction_id') = ?
+             WHERE {_TRANSACTION_EVENTS}
              ORDER BY occurred_at DESC, rowid DESC
              LIMIT ?
             """,  # undo-columns fragment is a controlled literal
             [transaction_id, transaction_id, transaction_id, limit],
         ).fetchall()
         return [self._row_to_event(r) for r in rows]
+
+    def count_events_for_transaction(self, transaction_id: str) -> int:
+        """Count every audit row ``events_for_transaction`` can return."""
+        row = self._db.conn.execute(
+            f"""
+            SELECT COUNT(*)
+              FROM {AUDIT_LOG.full_name}
+             WHERE {_TRANSACTION_EVENTS}
+            """,  # controlled predicate fragment
+            [transaction_id, transaction_id, transaction_id],
+        ).fetchone()
+        return int(row[0]) if row is not None else 0
 
     def events_for_operation(self, operation_id: str) -> list[AuditEvent]:
         """Return every audit row written under one ``operation_id``, oldest first.

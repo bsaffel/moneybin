@@ -153,6 +153,25 @@ class TestCategorizeAssistMCPTool:
 
         assert any("transactions_categorize_commit" in a for a in response.actions)
 
+    async def test_a_cut_batch_reports_the_true_total(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An agent can tell a full batch from the last one."""
+        db, _store = _make_db(tmp_path)
+        _seed_uncategorized_transactions(db, count=5)
+        _wire_db_to_assist(monkeypatch, db)
+
+        cut = await transactions_categorize_assist(limit=2)
+        whole = await transactions_categorize_assist(limit=5)
+
+        assert cut.summary.total_count == 5
+        assert cut.summary.returned_count == 2
+        assert cut.summary.has_more is True
+        assert any("2 of 5" in action for action in cut.actions)
+        assert whole.summary.total_count == 5
+        assert whole.summary.has_more is False
+        assert not any("5 of 5" in action for action in whole.actions)
+
     async def test_account_filter_does_not_crash(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

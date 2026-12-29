@@ -1087,7 +1087,7 @@ $ moneybin import history
 │ 86971a69-17c6-4004-bbe2-6df8705d4363 │ complete │        7 │        0 │
 └──────────────────────────────────────┴──────────┴──────────┴──────────┘
 4 of 5 columns shown — --wide for all
-Scope: Latest 2 import(s); total beyond --limit is unknown
+Scope: Latest 2 of 2 import(s)
 Next:  Use 'moneybin import revert <import_id>' to undo one batch.
 ```
 
