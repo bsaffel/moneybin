@@ -1,4 +1,4 @@
-<!-- Last reviewed: 2026-12-26 -->
+<!-- Last reviewed: 2026-12-29 -->
 # Direct SQL access
 
 MoneyBin stores your finances in an encrypted DuckDB file. Any DuckDB client that supplies the encryption key on `ATTACH` reads that file with ordinary SQL, with no MoneyBin process in the path.
@@ -490,9 +490,29 @@ A one-time approval covers one import and never opens these rows. An app MoneyBi
 
 ### Row and time caps
 
-- **Row cap:** `mcp.max_rows` from `MoneyBinSettings` (default **1000**), shared by both surfaces. Results are buffered, not streamed.
+- **Row cap:** `mcp.max_rows` from `MoneyBinSettings` (default **1000**), shared by both surfaces. Results are buffered, not streamed. [Read past the row cap](#read-past-the-row-cap) says how to get the rest.
 - **Time cap, MCP:** `mcp.tool_timeout_seconds` (default **30 s**), applied by the MCP tool decorator only. On timeout the active DuckDB statement is interrupted.
 - **Time cap, CLI:** `moneybin sql query` has no wall-clock cap. A long query runs until DuckDB finishes it; cap the work yourself with a `LIMIT` or a narrower date filter.
+
+### Read past the row cap
+
+A capped `moneybin sql query` says so under the table, and in `actions` with `--output json`. To read the next page, sort by a unique column and add an `OFFSET`:
+
+```bash
+uv run moneybin sql query "SELECT transaction_id, amount FROM core.fct_transactions ORDER BY transaction_id OFFSET 1000"
+```
+
+Then use `OFFSET 2000`, and so on, until the notice stops. Without a unique sort, rows can repeat or go missing between pages. Don't sort by a hidden account number, because its stand-in changes on each run.
+
+To get every row in one file, export it. The row cap does not apply to exports:
+
+| You want | Run | Rows |
+|---|---|---|
+| The main tables | [`moneybin export bundle`](cli-reference.md#export) | All |
+| Your own query | [`moneybin reports create`](reports.md#save-your-own-report), then [`moneybin export report`](reports.md#export-a-report) | All |
+| A saved query in the terminal | `moneybin reports run` | Up to 1,000,000 |
+
+Exported files are plain, unencrypted copies. A redacted export of a saved report renames its columns but [leaves its rows as written](reports.md#export-a-report).
 
 ### Sensitivity tier and privacy log
 

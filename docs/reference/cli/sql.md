@@ -30,6 +30,11 @@ every schema, is shown as stored.
 
 Amounts use the accounting convention: negative = expense, positive = income.
 
+One run returns at most 1,000 rows by default (``mcp.max_rows``). To read
+further, add ORDER BY a unique column and OFFSET 1000, then 2000, and so on.
+For every row in a file, use ``moneybin export bundle`` or save the query with
+``moneybin reports create`` and run ``moneybin export report``.
+
 ``--json-fields`` filters ``--output json`` to a subset of the SELECT list's
 column names (the available fields depend on the query).
 

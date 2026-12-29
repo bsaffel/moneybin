@@ -70,6 +70,11 @@ def sql_query_command(
 
     Amounts use the accounting convention: negative = expense, positive = income.
 
+    One run returns at most 1,000 rows by default (``mcp.max_rows``). To read
+    further, add ORDER BY a unique column and OFFSET 1000, then 2000, and so on.
+    For every row in a file, use ``moneybin export bundle`` or save the query with
+    ``moneybin reports create`` and run ``moneybin export report``.
+
     ``--json-fields`` filters ``--output json`` to a subset of the SELECT list's
     column names (the available fields depend on the query).
     """
@@ -103,13 +108,23 @@ def sql_query_command(
             f"{STAND_IN_NOTE} To find an account by its number, run "
             "'moneybin accounts resolve <number>'."
         )
+        shown = len(result.records)
+        # Re-running with OFFSET is the only way past the cap: this command has
+        # no --limit, and the framing line is all a text reader gets.
+        next_page = (
+            f"{shown:,} rows shown, more exist; add ORDER BY a unique column and "
+            f"OFFSET {shown}, then {shown * 2} and so on"
+        )
         envelope: ResponseEnvelope[Any] = build_envelope(
             data=result.records,
             sensitivity=tier_to_sensitivity(result.tier).value,
             total_count=result.total_count,
-            returned_count=len(result.records),
+            returned_count=shown,
             classes_returned=result.classes_returned,
-            actions=[hint] if result.reads_stand_ins else None,
+            actions=[
+                *([next_page] if result.truncated else []),
+                *([hint] if result.reads_stand_ins else []),
+            ],
         )
 
         render_or_json(
@@ -135,16 +150,11 @@ def sql_query_command(
             money=inferred.money,
             numeric=inferred.numeric,
             grouped=inferred.grouped,
-            framing=inferred.framing,
-            # SQL's cap returns `limit + 1` as a lower-bound sentinel, never
-            # an exact total. Only frame an exact count when no continuation
-            # exists; otherwise the visible --limit remedy is the truth.
-            total_rows=(
-                result.total_count
-                if result.total_count <= len(result.records)
-                else None
+            framing=(
+                (next_page, *inferred.framing) if result.truncated else inferred.framing
             ),
-            has_more=result.total_count > len(result.records),
+            # The cap reports `limit + 1` as a lower bound, never an exact total.
+            total_rows=None if result.truncated else result.total_count,
             terminal=get_terminal_policy(no_pager=no_pager),
         )
         emit_human_result(
