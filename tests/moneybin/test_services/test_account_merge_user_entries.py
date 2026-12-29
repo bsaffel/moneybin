@@ -7,6 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from pytest_mock import MockerFixture
 
 from moneybin.database import SQLMESH_ROOT, Database
 from moneybin.mcp.tools.accounts import (
@@ -369,6 +370,30 @@ def test_deleting_a_balance_shows_and_removes_the_ones_behind_it(
     assert merged_balances.execute(
         "SELECT account_id FROM app.balance_assertions ORDER BY ALL"
     ).fetchall() == [("far",), ("near",)]
+
+
+def test_correcting_a_merged_balance_keeps_its_note(
+    merged_balances: Database, mocker: MockerFixture
+) -> None:
+    mocker.patch("moneybin.services.balance_service.assert_account_exists")
+    mocker.patch("moneybin.services.restate.restate_after_write")
+    day = date(2026, 3, 5)
+    merged_balances.execute(
+        "INSERT INTO app.balance_assertions "
+        "(account_id, assertion_date, balance, notes) VALUES ('far', ?, 1, 'typed')",
+        [day],
+    )
+    service = BalanceService(merged_balances)
+    with operation() as correction:
+        service.assert_balance("kept", day, Decimal("2"), actor="cli")
+    corrected = service.get_assertion_snapshot("kept", day)
+    assert corrected is not None
+    assert (corrected.stored_account_id, corrected.notes) == ("kept", "typed")
+
+    UndoService(merged_balances).undo(correction, actor="cli")
+    restored = service.get_assertion_snapshot("kept", day)
+    assert restored is not None
+    assert (restored.stored_account_id, restored.notes) == ("far", "typed")
 
 
 def test_an_edit_to_a_hidden_balance_stales_an_approved_delete(

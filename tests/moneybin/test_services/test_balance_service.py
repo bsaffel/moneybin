@@ -16,6 +16,8 @@ from moneybin.privacy.payloads.balances import (
     BalanceObservationListPayload,
 )
 from moneybin.services.balance_service import BalanceAssertionSnapshot, BalanceService
+from moneybin.services.mutation_context import operation
+from moneybin.services.undo_service import UndoService
 from tests.moneybin.db_helpers import (
     CORE_FCT_BALANCES_DAILY_DDL,
     create_core_tables,
@@ -136,6 +138,48 @@ class TestAssertionsCRUD:
         assert isinstance(listed, BalanceAssertionListPayload)
         assert len(listed.assertions) == 1
         assert listed.assertions[0].balance == Decimal("200.00")
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        "notes,stored",
+        [(None, "old note"), ("new note", "new note"), ("", None), ("  ", None)],
+    )
+    def test_correction_resolves_the_note_and_undo_restores_it(
+        self, assertion_db: Database, notes: str | None, stored: str | None
+    ) -> None:
+        svc = BalanceService(assertion_db)
+        day = date(2026, 1, 31)
+        svc.assert_balance("acct_a", day, Decimal("100"), notes="old note", actor="cli")
+        with operation() as correction:
+            result = svc.assert_balance(
+                "acct_a", day, Decimal("200"), notes=notes, actor="cli"
+            )
+        assert result.assertion.balance == Decimal("200.00")
+        assert result.assertion.notes == stored
+
+        UndoService(assertion_db).undo(correction, actor="cli")
+        restored = svc.get_assertion("acct_a", day)
+        assert restored is not None
+        assert (restored.balance, restored.notes) == (Decimal("100.00"), "old note")
+
+    @pytest.mark.unit
+    def test_blank_note_on_a_new_assertion_stores_none(
+        self, assertion_db: Database
+    ) -> None:
+        result = BalanceService(assertion_db).assert_balance(
+            "acct_a", date(2026, 1, 31), Decimal("100"), notes=" ", actor="cli"
+        )
+        assert result.assertion.notes is None
+
+    @pytest.mark.unit
+    def test_overlong_note_writes_nothing(self, assertion_db: Database) -> None:
+        svc = BalanceService(assertion_db)
+        day = date(2026, 1, 31)
+        with pytest.raises(ValueError, match="exceeds"):
+            svc.assert_balance(
+                "acct_a", day, Decimal("100"), notes="x" * 2001, actor="cli"
+            )
+        assert svc.get_assertion("acct_a", day) is None
 
     @pytest.mark.unit
     def test_delete_removes(self, assertion_db: Database) -> None:

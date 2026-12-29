@@ -253,6 +253,56 @@ def test_notes_only_change_requires_confirmation(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("yes", [True, False])
+@pytest.mark.parametrize("args,stored", [([], "keep"), (["--notes", ""], None)])
+def test_corrected_amount_keeps_or_clears_the_note(
+    runner: CliRunner,
+    balance_cli: BalanceCLI,
+    args: list[str],
+    stored: str | None,
+    yes: bool,
+) -> None:
+    service, _ = balance_cli
+    day = date(2026, 1, 31)
+    service.assert_balance("acct_a", day, Decimal("100"), notes="keep", actor="cli")
+    with (
+        patch(
+            "moneybin.cli.commands.accounts.balance.get_terminal_policy",
+            return_value=replace(get_terminal_policy(), interactive=True),
+        ),
+        patch("typer.confirm", return_value=True),
+    ):
+        result = invoke(
+            runner,
+            *["assert", "acct_a", "2026-01-31", "200", *args],
+            *(["--yes"] if yes else []),
+        )
+    assert result.exit_code == 0, result.output
+    if not yes:
+        after = next(
+            line for line in result.output.splitlines() if "After notes" in line
+        )
+        assert repr(stored) in after
+    row = service.get_assertion("acct_a", day)
+    assert row is not None and row.balance == Decimal("200")
+    assert row.notes == stored
+
+
+@pytest.mark.unit
+def test_repeating_an_amount_without_its_note_does_not_prompt(
+    runner: CliRunner, balance_cli: BalanceCLI
+) -> None:
+    service, _ = balance_cli
+    day = date(2026, 1, 31)
+    service.assert_balance("acct_a", day, Decimal("100"), notes="keep", actor="cli")
+    with patch("typer.confirm", side_effect=AssertionError("unexpected prompt")):
+        result = invoke(runner, "assert", "acct_a", "2026-01-31", "100")
+    assert result.exit_code == 0, result.output
+    row = service.get_assertion("acct_a", day)
+    assert row is not None and row.notes == "keep"
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("operation", ["assert", "assertion-delete"])
 def test_yes_skips_prompt_and_preserves_validation(
     runner: CliRunner, balance_cli: BalanceCLI, operation: str

@@ -1,5 +1,5 @@
 {
-  "sha256": "86e9a6fea67ee8c8775ef2bb81c54c623ed6e082504092e49c1e3ebb8a22367f",
+  "sha256": "eece2ae5225338b35bebb41683e698f460738e11e27200023bd8bf21272ddb3f",
   "tool_count": 50,
   "tools": [
     {
@@ -99,7 +99,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Declare a manual balance assertion present or absent for one resolved account and date. Present requires amount and upserts app.balance_assertions; absent forbids amount, requires exact payload-bound confirmation, and hard-deletes the assertion. Repeat an unchanged target state returns mutation_nothing_to_do. Reverse a mutation with system_audit_undo(operation_id=...). Amounts are positions in the currency named by summary.display_currency.",
+        "description": "Declare a manual balance assertion present or absent for one resolved account and date. Present requires amount and upserts app.balance_assertions; omitted notes keep the existing note and \"\" clears it. Absent forbids amount and notes, requires exact payload-bound confirmation, and hard-deletes the assertion. Repeat an unchanged target state returns mutation_nothing_to_do. Reverse a mutation with system_audit_undo(operation_id=...). Amounts are positions in the currency named by summary.display_currency.",
         "inputSchema": {
           "additionalProperties": false,
           "allOf": [
@@ -141,6 +141,11 @@
                     {
                       "required": [
                         "amount"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "notes"
                       ]
                     }
                   ]
@@ -189,6 +194,17 @@
               ],
               "default": null
             },
+            "notes": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "state": {
               "default": "present",
               "enum": [
@@ -207,12 +223,12 @@
         "name": "accounts_balance_assert",
         "title": "Accounts Balance Assert"
       },
-      "description_bytes": 444,
-      "input_schema_bytes": 775,
+      "description_bytes": 509,
+      "input_schema_bytes": 867,
       "name": "accounts_balance_assert",
       "other_bytes": 100,
       "output_schema_bytes": 0,
-      "total_bytes": 1455
+      "total_bytes": 1614
     },
     {
       "annotation_bytes": 89,
@@ -5822,5 +5838,5 @@
       "total_bytes": 642
     }
   ],
-  "total_bytes": 72260
+  "total_bytes": 72419
 }

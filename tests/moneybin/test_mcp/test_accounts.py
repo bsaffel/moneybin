@@ -21,6 +21,9 @@ import pytest
 from fastmcp import FastMCP
 from pytest_mock import MockerFixture
 
+from moneybin.cli.commands.accounts.balance import (
+    accounts_balance_assert as accounts_balance_assert_command,
+)
 from moneybin.database import get_database
 from moneybin.mcp.tools.accounts import (
     accounts,
@@ -952,6 +955,79 @@ class TestStandardCoarseBalanceAssertionWrite:
                 ["ACC001|2026-07-01"],
             ).fetchall()
         assert audits == [("balance_assertion.set",)]
+
+    @pytest.mark.unit
+    async def test_absent_forbids_notes(self, mcp_db: Path) -> None:
+        response = await accounts_balance_assert(
+            account="ACC001", as_of=date(2026, 7, 1), state="absent", notes="typed"
+        )
+
+        assert response.error is not None
+        assert response.error.code == "mutation_invalid_input"
+
+    @pytest.mark.unit
+    async def test_notes_only_change_writes_and_a_full_repeat_does_not(
+        self, mcp_db: Path
+    ) -> None:
+        async def record(notes: str | None) -> str | None:
+            response = await accounts_balance_assert(
+                account="ACC001",
+                as_of=date(2026, 7, 1),
+                amount=Decimal("1250.00"),
+                notes=notes,
+            )
+            return response.error.code if response.error else None
+
+        def stored() -> str | None:
+            with get_database(read_only=True) as db:
+                row = BalanceService(db).get_assertion("ACC001", date(2026, 7, 1))
+            assert row is not None
+            return row.notes
+
+        assert await record("first") is None
+        assert stored() == "first"
+        assert await record("second") is None
+        assert stored() == "second"
+        assert await record("second") == "mutation_nothing_to_do"
+        assert await record(None) == "mutation_nothing_to_do"
+        assert await record("") is None
+        assert stored() is None
+        assert await record("") == "mutation_nothing_to_do"
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        "notes,expected", [(None, "old"), ("new", "new"), ("", None)]
+    )
+    async def test_correction_leaves_the_same_note_as_the_terminal(
+        self, mcp_db: Path, notes: str | None, expected: str | None
+    ) -> None:
+        day = date(2026, 7, 1)
+        with get_database(read_only=False) as db:
+            for account_id in ("ACC001", "ACC002"):
+                BalanceService(db).assert_balance(
+                    account_id, day, Decimal("1"), notes="old", actor="cli"
+                )
+
+        response = await accounts_balance_assert(
+            account="ACC001", as_of=day, amount=Decimal("2"), notes=notes
+        )
+        assert response.error is None
+        accounts_balance_assert_command(
+            account="ACC002",
+            assertion_date=day.isoformat(),
+            amount="2",
+            notes=notes,
+            yes=True,
+        )
+
+        with get_database(read_only=True) as db:
+            rows = [
+                BalanceService(db).get_assertion(account_id, day)
+                for account_id in ("ACC001", "ACC002")
+            ]
+        assert [row and (row.balance, row.notes) for row in rows] == [
+            (Decimal("2.00"), expected)
+        ] * 2
 
     @pytest.mark.unit
     async def test_absent_already_satisfied_is_noop_without_confirmation(

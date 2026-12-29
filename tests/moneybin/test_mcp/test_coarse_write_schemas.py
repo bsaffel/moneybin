@@ -676,6 +676,7 @@ async def test_balance_assertion_coarse_schema_and_annotations() -> None:
             "state": "present",
             "amount": 1250,
         },
+        {"account": "ACC001", "as_of": "2026-07-01", "amount": 1250, "notes": ""},
         {"account": "ACC001", "as_of": "2026-07-01", "state": "absent"},
         {
             "account": "ACC001",
@@ -692,6 +693,12 @@ async def test_balance_assertion_coarse_schema_and_annotations() -> None:
     ]
     invalid_payloads = [
         {"account": "ACC001", "as_of": "2026-07-01"},
+        {
+            "account": "ACC001",
+            "as_of": "2026-07-01",
+            "state": "absent",
+            "notes": "typed",
+        },
         {
             "account": "ACC001",
             "as_of": "2026-07-01",
@@ -1079,7 +1086,7 @@ async def test_live_standard_write_conditions_render_exactly() -> None:
     balance = await listed_tool(mcp, "accounts_balance_assert")
     absent = _conditional_then(balance.input_schema, "state", "absent")
     present = _conditional_else(balance.input_schema, "state", "absent")
-    assert _forbidden_fields(absent) == {"amount"}
+    assert _forbidden_fields(absent) == {"amount", "notes"}
     assert set(present["required"]) == {"amount"}
     assert present["properties"]["amount"] == {"not": {"type": "null"}}
     assert _forbidden_fields(present) == {"confirmation_token"}

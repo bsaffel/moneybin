@@ -181,7 +181,9 @@ _CANONICAL_CARRYING_WEIGHT_BYTES = {
     # (`system_audit_undo(operation_id=...)`): the docs scanner requires keyword
     # arguments in every public call example, and the generated MCP reference
     # makes each description public text.
-    "accounts_balance_assert": (1_455, 1_681),
+    # Plus `notes`: how to keep, replace and clear a note, which the replaced
+    # tools could not do without erasing it silently.
+    "accounts_balance_assert": (1_614, 1_681),
     "transactions_annotate": (3_490, 3_659),
     # Plus the conflict refusal: a target claiming an active rule's matcher
     # under a different category fails the *whole* batch with

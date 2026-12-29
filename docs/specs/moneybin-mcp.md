@@ -75,7 +75,7 @@ safety family without duplicating FastMCP's drifting JSON schema.
 | `accounts` | `account`, `cursor`, `include_closed`, `limit`, `query`, `view` | Account collection | Read / dynamic / up to critical / view-derived |
 | `accounts_set` | `account`, `account_name`, `account_subtype`, `account_type`, `clear_fields`, `confirmation_token`, `credit_limit`, `currency_code`, `default_cost_basis_method`, `holder_category`, `include_in_net_worth`, `investment_source_type`, `is_archived`, `last_four`, `official_name` | Account target state | Audited write / at least critical |
 | `accounts_balances` | `account`, `as_of`, `cursor`, `end`, `limit`, `start`, `threshold`, `view` | Balance projection and reconciliation | Read / dynamic / up to high / balance-derived |
-| `accounts_balance_assert` | `account`, `amount`, `as_of`, `confirmation_token`, `state` | Record a balance assertion | Audited write / at least medium |
+| `accounts_balance_assert` | `account`, `amount`, `as_of`, `confirmation_token`, `notes`, `state` | Record a balance assertion | Audited write / at least medium |
 | `accounts_links_run` | `account`, `candidate_account` | Propose account merges — sweep, or one named pair | Audited write / at least low |
 | `investments` | `account`, `cursor`, `end`, `limit`, `open_only`, `security`, `start`, `view` | Holdings and ledger projection | Read / dynamic / up to high / view-derived |
 | `investments_record` | `events` | Record an investment event | Audited write / at least low |

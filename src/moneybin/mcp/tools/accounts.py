@@ -99,6 +99,7 @@ from moneybin.services.balance_service import (
     BalanceAssertionSnapshot,
     BalanceService,
     balances_display_currency,
+    resolve_assertion_notes,
 )
 from moneybin.services.mutation_context import current_operation_id
 from moneybin.services.withheld_accounts import withheld_accounts_or_none
@@ -1069,12 +1070,17 @@ def _assert_balance_present(
     account_id: str,
     as_of: _date,
     amount: Decimal,
+    notes: str | None,
 ) -> Literal["present", "absent"]:
-    """Upsert an assertion unless its amount already matches the target."""
+    """Upsert an assertion unless its amount and note already match the target."""
     with get_database(read_only=False) as db:
         service = BalanceService(db)
         prior = service.get_assertion(account_id, as_of)
-        if prior is not None and prior.balance == amount:
+        if (
+            prior is not None
+            and prior.balance == amount
+            and prior.notes == resolve_assertion_notes(notes, prior.notes)
+        ):
             raise UserError(
                 "The balance assertion already matches the requested state.",
                 code=error_codes.MUTATION_NOTHING_TO_DO,
@@ -1083,7 +1089,7 @@ def _assert_balance_present(
             account_id=account_id,
             assertion_date=as_of,
             balance=amount,
-            notes=prior.notes if prior is not None else None,
+            notes=notes,
             actor="mcp",
         )
     return "present" if prior is not None else "absent"
@@ -1119,6 +1125,7 @@ async def accounts_balance_assert(
     as_of: _date,
     state: Literal["present", "absent"] = "present",
     amount: BalanceAmount | None = None,
+    notes: str | None = None,
     confirmation_token: str | None = None,
 ) -> ResponseEnvelope[BalanceAssertionStatePayload]:
     """Declare one resolved account's balance assertion present or absent."""
@@ -1130,6 +1137,11 @@ async def accounts_balance_assert(
     if state == "absent" and amount is not None:
         raise UserError(
             "amount is only valid with state='present'.",
+            code=error_codes.MUTATION_INVALID_INPUT,
+        )
+    if state == "absent" and notes is not None:
+        raise UserError(
+            "notes is only valid with state='present'.",
             code=error_codes.MUTATION_INVALID_INPUT,
         )
     if state == "present" and confirmation_token is not None:
@@ -1145,6 +1157,7 @@ async def accounts_balance_assert(
             account_id,
             as_of,
             cast(Decimal, amount),
+            notes,
         )
     else:
         if confirmation_token is None:
@@ -1275,7 +1288,8 @@ def register_accounts_tools(mcp: FastMCP) -> None:
         "accounts_balance_assert",
         "Declare a manual balance assertion present or absent for one resolved "
         "account and date. Present requires amount and upserts "
-        "app.balance_assertions; absent forbids amount, requires exact "
+        'app.balance_assertions; omitted notes keep the existing note and "" '
+        "clears it. Absent forbids amount and notes, requires exact "
         "payload-bound confirmation, and hard-deletes the assertion. Repeat an "
         "unchanged target state returns mutation_nothing_to_do. Reverse a "
         "mutation with system_audit_undo(operation_id=...). Amounts are positions "
@@ -1288,7 +1302,12 @@ def register_accounts_tools(mcp: FastMCP) -> None:
                         "required": ["state"],
                     },
                     "then": {
-                        "not": {"anyOf": [{"required": ["amount"]}]},
+                        "not": {
+                            "anyOf": [
+                                {"required": ["amount"]},
+                                {"required": ["notes"]},
+                            ]
+                        },
                     },
                     "else": {
                         "required": ["amount"],

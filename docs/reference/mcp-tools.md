@@ -75,7 +75,7 @@ Access: read-only, idempotent. Sensitivity: up to `critical`.
 
 ### accounts_balance_assert
 
-Declare a manual balance assertion present or absent for one resolved account and date. Present requires amount and upserts app.balance_assertions; absent forbids amount, requires exact payload-bound confirmation, and hard-deletes the assertion. Repeat an unchanged target state returns mutation_nothing_to_do. Reverse a mutation with system_audit_undo(operation_id=...). Amounts are positions in the currency named by summary.display_currency.
+Declare a manual balance assertion present or absent for one resolved account and date. Present requires amount and upserts app.balance_assertions; omitted notes keep the existing note and "" clears it. Absent forbids amount and notes, requires exact payload-bound confirmation, and hard-deletes the assertion. Repeat an unchanged target state returns mutation_nothing_to_do. Reverse a mutation with system_audit_undo(operation_id=...). Amounts are positions in the currency named by summary.display_currency.
 
 Access: write, destructive, idempotent. Sensitivity: at least `medium`.
 
@@ -85,6 +85,7 @@ Access: write, destructive, idempotent. Sensitivity: at least `medium`.
 | `as_of` | string |  | required; format date |
 | `state` | one of `present`, `absent` | `present` |  |
 | `amount` | integer or number |  |  |
+| `notes` | string |  |  |
 | `confirmation_token` | string |  |  |
 
 ### accounts_balances
