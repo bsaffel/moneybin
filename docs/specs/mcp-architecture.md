@@ -152,7 +152,7 @@ into user-facing domains: 17 prefixes compose 13 domain groups.
 2. **Read and write in the same namespace.** `transactions_categorize_commit` (write) lives alongside the read paths in the same `transactions_*` taxonomy. The verb in the tool name distinguishes intent.
 3. **No CRUD naming.** Tools are named for what the user wants to accomplish, not the database operation. `transactions_categorize_commit` not `create_transaction_categories`; `accounts_set` not `update_account`.
 4. **New domains require admission.** A new prefix is a public-contract change;
-   it must pass the seven-question admission record. Multi-currency remains a
+   it must pass the admission record. Multi-currency remains a
    crosscutting service concern, not a separate namespace.
 
 ### Naming conventions
@@ -205,9 +205,9 @@ For the consuming agent there is one surface, governed by one set of rules. Path
 Generic clients receive every tool. Capable hosts may optionally defer schemas
 from that same registry without reconnect, packs, or profiles; names,
 annotations, approvals, allowlists, and audit identity do not change. Reports
-are catalog entries behind `reports`, never tool slots. The deterministic
-contract passes, but promotion remains unready while context-budget and
-host-deferral evidence are `not_observed`.
+are catalog entries behind `reports`, never tool slots. Promotion
+remains unready while context-budget and host-deferral evidence are not
+observed.
 
 Server-driven progressive disclosure is not part of the operating contract.
 The full registered surface is visible at connect. Orientation uses the

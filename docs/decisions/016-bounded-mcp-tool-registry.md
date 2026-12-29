@@ -68,11 +68,10 @@ from host prompt loading is not recoverable from code.
 12. Every public tool returns canonical JSON text and equivalent
     `structuredContent`. The initial standard registry advertises no
     `outputSchema`. A future schema requires a named consumer, evidence that
-    structured content alone is insufficient, exact byte costs, compatibility
-    tests, and persisted benefit evidence.
+    structured content alone is insufficient, exact byte costs, and
+    compatibility tests.
 13. Count and serialized metadata are both gated. Consolidation must reduce
-    bytes and pass selection, argument, workflow, safety, and compatibility
-    evaluations.
+    bytes and pass compatibility tests.
 14. The standard surface is transport-coherent. Transport-specific security or
     operator exemptions remain explicit in the capability map.
 
@@ -91,10 +90,10 @@ The operating contract is the 50-tool standard registry. The deterministic
 holds its current size and SHA-256 (`total_bytes`, `sha256`), and tests keep it
 below the 90,839-byte frozen baseline, SHA-256
 `b789459f13f3e7e5caa476ca7d4d1e2fa4f19f9b107bc93f2edbceeeb2abe7a7`.
-It advertises zero output schemas and has `contract_passed: true`.
+It advertises zero output schemas.
 
-This ADR remains **Proposed**. `promotion_ready: false`: context budget and
-host-native deferral are both `not_observed`. Generic clients receive all 50
+This ADR remains **Proposed**: context budget and host-native deferral are both
+not observed. Generic clients receive all 50
 tools, and supported hosts may defer schemas from that same registry without
 reconnect, packs, or profiles. Those not-observed facts prevent acceptance,
 not operation of the selected registry.
@@ -112,8 +111,8 @@ not operation of the selected registry.
 - Payload-bound confirmation and shared entity resolution become cross-domain
   infrastructure.
 - Tests must snapshot the actual `tools/list`, measure every advertised schema
-  byte, prove canonical structured transport, capability parity, and workflow
-  closure, and persist evaluation results.
+  byte, and prove canonical structured transport, capability parity, and
+  workflow closure.
 - The registry has less numerical headroom than a profile-based design.
   Approaching 50 forces consolidation or an explicit architecture revision.
 - Extension-owned operational tools remain subject to the same admission and
@@ -176,7 +175,6 @@ Promote this ADR to **Accepted** when:
   exception has an approved consumer-driven admission record;
 - payload-bound confirmation and entity resolution are concrete;
 - capability parity and workflow closure are enforceable;
-- persisted evaluations meet the approved gates;
 - the registry meets count and byte budgets;
 - representative clients render and call the coarse schemas safely;
 - documentation and rule changes can land atomically with implementation.

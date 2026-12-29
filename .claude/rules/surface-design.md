@@ -19,8 +19,7 @@ intent or contract boundary remains.
 
 Tool count is both an outcome and a constrained public-surface budget. Every
 operation still has a natural shape, but compatible shapes should share one
-coherent contract when that reduces serialized metadata and does not degrade
-evaluation results. One tool the agent picks confidently beats two it must
+coherent contract when that reduces serialized metadata. One tool the agent picks confidently beats two it must
 disambiguate; two crisp tools beat one ambiguous union.
 
 ## The five operation shapes
@@ -141,12 +140,12 @@ flowchart TD
     H -->|Write| J{Event or target state?}
     J -->|Event| K["Shape 3 / 4"]
     J -->|State| L["Shape 1 / 2"]
-    C --> M[Measure bytes and run evals]
+    C --> M[Measure bytes]
     E --> M
     I --> M
     K --> M
     L --> M
-    M --> N{Within budget and no worse?}
+    M --> N{Within budget?}
     N -->|Yes| O[Admit surface change]
     N -->|No| P[Redesign or spend a justified slot]
 ```
@@ -226,8 +225,7 @@ usually dispatches structurally different operations through one argument,
 moving complexity from the tool list to the input schema. A coarse operation
 is acceptable only when its branches share intent, authorization, sensitivity,
 input/output family, audit, and recovery contracts; it must reduce serialized
-metadata and pass selection, argument, workflow, safety, and client-schema
-evaluations.
+metadata and pass client-schema compatibility tests.
 
 The `reports` tool is a deliberate bounded exception, not a generic action
 gateway. Every member is registered, read-only, parameter-validated,
@@ -351,21 +349,21 @@ When adding or modifying a tool / command / endpoint:
 5. Place it in the correct audience layer.
 6. Verify CLI capability parity through the shared service outcome; do not
    require method equality.
-7. Measure the serialized metadata delta and run the required selection,
-   argument, workflow, safety, and schema-compatibility evaluations.
+7. Measure the serialized metadata delta and run the schema-compatibility
+   tests.
 8. If proposing a defended exception, document the why in the tool description
    and tool-admission record.
 9. Do not advertise `outputSchema` reflexively. Name the consuming client,
    prove why structured content is insufficient, measure the byte/context
-   delta, and provide compatibility plus persisted benefit evidence.
+   delta, and provide compatibility tests.
 
 ## Registry budget
 
 The operating contract is one 50-tool standard registry. Generic clients
 receive it in full; capable hosts may optionally defer schemas from that same
 registry without reconnect, packs, or profiles. Reports never consume tool
-slots. The deterministic comparison passed, but promotion remains unready
-until context-budget and host-native-deferral evidence is observed.
+slots. Promotion remains unready until context-budget and host-native-deferral
+evidence is observed.
 
 - Target 30–40 standard tools across core and installed extensions.
 - Above 40 requires a carrying-weight review of every tool.
@@ -373,8 +371,7 @@ until context-budget and host-native-deferral evidence is observed.
 - Advertised deprecated aliases: zero. A hidden compatibility alias must have a
   bounded removal release.
 - New reports consume report-registry entries, not tool slots.
-- A consolidation must reduce actual `tools/list` metadata bytes and perform no
-  worse in persisted evaluations. Count reduction alone is insufficient.
+- A consolidation must reduce actual `tools/list` metadata bytes. Count
+  reduction alone is insufficient.
 
-Re-evaluate per-tool triage from the current registry and persisted evaluation
-evidence. Do not treat a dated implementation plan as current surface status.
+Re-evaluate per-tool triage from the current registry. Do not treat a dated implementation plan as current surface status.

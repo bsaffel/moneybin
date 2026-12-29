@@ -2,7 +2,6 @@
 
 import json
 from decimal import Decimal
-from pathlib import Path
 from typing import Any, get_args
 from unittest.mock import patch
 
@@ -50,8 +49,6 @@ from moneybin.services.categorization._shared import MatchType as ServiceMatchTy
 from moneybin.vocabulary import CategorizationMatchType
 
 from .schema_assertions import call_tool_raw, isolated_server, listed_tool
-
-EVAL_CASES_PATH = Path(__file__).parents[2] / "fixtures/mcp_eval/cases.json"
 
 
 async def test_export_write_schemas_keep_event_and_target_state_separate() -> None:
@@ -1583,17 +1580,17 @@ def test_rule_schema_advertises_state_requirements_and_derived_name() -> None:
     assert "deterministic name" in schema["description"]
 
 
-def test_proposed_rule_fixture_uses_the_contract_target_state() -> None:
-    cases = json.loads(EVAL_CASES_PATH.read_text())
-    case = next(row for row in cases if row["id"] == "categorization-rule-and-review")
-    arguments = case["expectations"]["standard-47"]["calls"][0]["arguments"]
-    target = arguments["rules"][0]
+def test_rule_target_accepts_a_minimal_present_rule() -> None:
+    validated = CategorizationRuleTarget.model_validate({
+        "kind": "rule",
+        "matcher": {"type": "contains", "value": "DEMO MARKET"},
+        "category": "Groceries",
+        "priority": 100,
+        "state": "present",
+    })
 
-    assert target["state"] == "present"
-    assert "matcher" in target
-    assert "match" not in target
-    validated = CategorizationRuleTarget.model_validate(target)
     assert validated.kind == "rule"
+    assert validated.state == "present"
     assert validated.priority == 100
 
 

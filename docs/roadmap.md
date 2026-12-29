@@ -754,7 +754,7 @@ MoneyBin-hosted sync ships in Early Access; v1 is General Availability.
 - one bounded, capability-complete registry of 50 intent-shaped tools;
 - a generic report runner;
 - consumer-driven output-schema admission;
-- count/metadata/evaluation gates.
+- count/metadata gates.
 
 Capable hosts may defer schemas from that same registry; generic clients receive it in full.
 
