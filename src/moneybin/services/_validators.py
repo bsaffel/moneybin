@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 
+from moneybin.errors import AuthoredValueError
 from moneybin.limits import CATEGORY_NAME_MAX_LEN, NOTE_MAX_LEN, SLUG_MAX_LEN
 
 _SLUG_RE = re.compile(r"^[a-z0-9_-]+(:[a-z0-9_-]+)?$")
@@ -84,4 +85,4 @@ def validate_category_hierarchy(
 def validate_currency_code(value: str) -> None:
     """Enforce ISO 4217 shape: exactly 3 uppercase letters."""
     if not _CURRENCY_RE.fullmatch(value):
-        raise ValueError("currency_code must be exactly 3 uppercase letters")
+        raise AuthoredValueError("currency_code must be exactly 3 uppercase letters")

@@ -82,6 +82,17 @@ def _alias_to_category() -> dict[str, str]:
     }
 
 
+@lru_cache(maxsize=1)
+def _subtype_to_type() -> dict[str, str]:
+    """Registered account subtype → the canonical type it belongs to."""
+    raw = resources.files("moneybin").joinpath(_TYPE_MAP_RESOURCE).read_text()
+    return {
+        subtype: row["account_type"]
+        for row in csv.DictReader(io.StringIO(raw))
+        if (subtype := (row["account_subtype"] or "").strip())
+    }
+
+
 def _stated(value: str | None) -> str | None:
     """``NULLIF(TRIM(value), '')`` — whitespace is silence, not a value."""
     return (value or "").strip() or None
@@ -99,6 +110,18 @@ def account_category(source_account_type: str | None) -> str | None:
     if stated is None:
         return None
     return _alias_to_category().get(stated.upper(), stated.lower())
+
+
+def account_categories_conflict(left: str | None, right: str | None) -> bool:
+    """Whether two ``account_category`` values cannot describe one account.
+
+    An unstated one never conflicts, nor does a generic type with its own
+    subtype: ``credit`` and ``credit card`` can be the same account.
+    """
+    if left is None or right is None or left == right:
+        return False
+    parents = _subtype_to_type()
+    return parents.get(left) != right and parents.get(right) != left
 
 
 MAX_ACCOUNT_NAME_LENGTH = 80

@@ -164,6 +164,18 @@ def _pull_actions(result: PullResult) -> list[str]:
     return actions
 
 
+def _login_instruction(result: SyncAuthResult) -> str:
+    if result.verification_url:
+        return "Present verification_url and user_code to the user."
+    return (
+        "Ask the user to run moneybin-sync approve-device on their broker "
+        "and enter the temporary user_code. Before approving, compare the "
+        "broker's profile ID with the profile_id file in the directory shown "
+        "by moneybin profile show <name> on the client. Use the profile name "
+        "configured for this MCP connection. Pairing lasts until revoked."
+    )
+
+
 def _initiate_link(
     institution: str | None, provider: str | None, connection_id: str | None
 ) -> LinkInitiateResponse:
@@ -196,8 +208,8 @@ def sync_status(
         data: SyncStatusCoarsePayload = sync_auth_view(result)
         if result.status == "pending":
             actions = [
-                "Ask the user to complete the verification URL, then call "
-                f"sync_status(auth_session_id='{result.auth_session_id}') again."
+                _login_instruction(result),
+                f"Then call sync_status(auth_session_id='{result.auth_session_id}') again.",
             ]
         elif result.status == "authenticated":
             actions = ["Use sync_link to connect an institution."]
@@ -365,7 +377,7 @@ async def sync_link(
         return build_envelope(
             data=data,
             actions=[
-                "Present verification_url and user_code to the user.",
+                _login_instruction(result),
                 f"Then call sync_status(auth_session_id='{result.auth_session_id}') "
                 "after the user completes authorization.",
             ],

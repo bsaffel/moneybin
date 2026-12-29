@@ -57,14 +57,20 @@ from moneybin.services.inbox_service import (
 )
 from moneybin.services.ledger_overlap import LedgerOverlap
 from tests.import_helpers import sent_options
+from tests.moneybin.db_helpers import create_core_tables
 from tests.moneybin.import_stops import import_stop
 from tests.moneybin.pdf_disclosure_helpers import (
+    ask_for_account_instead,
     drain_cards_into_pending,
+    leave_a_asking_its_account,
     make_inbox_settings,
     name_card_institution,
     statement_account,
 )
-from tests.moneybin.pdf_statement_fixtures import credits_first_card_bridge_response
+from tests.moneybin.pdf_statement_fixtures import (
+    credits_first_card_bridge_response,
+    write_credits_first_card_statement_pdf,
+)
 
 runner = CliRunner()
 
@@ -767,7 +773,9 @@ class TestImportFilesConfirmFlow:
         )
         mocker.patch(
             "moneybin.services.inbox_service.InboxService.for_active_profile_no_db",
-            return_value=MagicMock(),
+            return_value=MagicMock(
+                retried_by_sign_answer=MagicMock(return_value=([], 0))
+            ),
         )
         mapping_answers = iter(["edit", "remove:status", "confirm"])
         observed: list[str] = []
@@ -907,7 +915,9 @@ class TestImportFilesConfirmFlow:
         )
         mocker.patch(
             "moneybin.services.inbox_service.InboxService.for_active_profile_no_db",
-            return_value=MagicMock(),
+            return_value=MagicMock(
+                retried_by_sign_answer=MagicMock(return_value=([], 0))
+            ),
         )
         answers = iter(["edit", "remove:status", "confirm"])
 
@@ -5713,6 +5723,170 @@ class TestAnsweringOneFileRetriesTheRest:
         said = "1 of them prints the same institution and account ending"
         assert (said in text) is stated
         assert ("same institution" in text) is stated
+
+    @pytest.mark.integration
+    @pytest.mark.parametrize("output", ["text", "json"])
+    @pytest.mark.parametrize(
+        ("flags", "counted"),
+        [((), "2 other files"), (("--no-save-format",), "1 other file")],
+    )
+    def test_the_question_counts_the_files_asking_for_its_account(
+        self,
+        same_card: InboxService,
+        output: str,
+        flags: tuple[str, ...],
+        counted: str,
+    ) -> None:
+        """``b`` asks which account the card is, so the answer retries it either way."""
+        asked_of = self._file(same_card, "a")
+        ask_for_account_instead(Path(asked_of).with_name("b.pdf"))
+
+        asked = runner.invoke(app, ["files", asked_of, *flags, "--output", output])
+
+        text = " ".join(
+            asked.stdout.split()
+            if output == "text"
+            else json.loads(asked.stdout)["actions"]
+        )
+        assert f"{counted} in the inbox's pending folder" in text
+
+    @pytest.mark.integration
+    @pytest.mark.parametrize("output", ["text", "json"])
+    @pytest.mark.parametrize(
+        ("flags", "c_asks", "counted"),
+        [
+            ((), "account", True),
+            ((), "sign", True),
+            (("--no-save-format",), "account", True),
+            # Without a saved layout, an answer retries no sign question.
+            (("--no-save-format",), "sign", False),
+        ],
+    )
+    def test_the_account_question_counts_the_files_its_answer_retries(
+        self,
+        same_card: InboxService,
+        db: Database,
+        output: str,
+        flags: tuple[str, ...],
+        c_asks: str,
+        counted: bool,
+    ) -> None:
+        folder = same_card.pending_dir / "2026-05"
+        asked_of = leave_a_asking_its_account(db, folder, c_asks=c_asks)
+
+        asked = runner.invoke(app, ["files", str(asked_of), *flags, "--output", output])
+
+        if output == "text":
+            assert "Account binding required" in asked.stdout
+            text = " ".join(asked.stdout.split())
+        else:
+            envelope = json.loads(asked.stdout)
+            assert envelope["data"]["reason"] == "account_confirmation"
+            text = " ".join(envelope["actions"])
+        assert ("1 other file in the inbox's pending folder" in text) is counted
+        assert "c.pdf" not in text
+
+    @pytest.mark.integration
+    @pytest.mark.parametrize(
+        ("flags", "counted"), [((), True), (("--no-save-format",), False)]
+    )
+    def test_the_account_question_counts_sign_questions_from_outside_the_inbox(
+        self,
+        same_card: InboxService,
+        db: Database,
+        tmp_path: Path,
+        flags: tuple[str, ...],
+        counted: bool,
+    ) -> None:
+        folder = same_card.pending_dir / "2026-05"
+        waiting = leave_a_asking_its_account(db, folder, c_asks="sign")
+        # Leave c.pdf as the only file waiting in the inbox.
+        waiting.with_name("a.pdf.pending.yml").unlink()
+        waiting.unlink()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        asked_of = write_credits_first_card_statement_pdf(outside, month="05")
+
+        asked = runner.invoke(app, ["files", str(asked_of), *flags, "--output", "json"])
+
+        envelope = json.loads(asked.stdout)
+        assert envelope["data"]["reason"] == "account_confirmation"
+        text = " ".join(envelope["actions"])
+        assert ("1 other file in the inbox's pending folder" in text) is counted
+
+    @pytest.mark.integration
+    def test_the_interactive_account_prompt_counts_the_files_first(
+        self, same_card: InboxService, db: Database, mocker: Any
+    ) -> None:
+        folder = same_card.pending_dir / "2026-05"
+        asked_of = leave_a_asking_its_account(db, folder, c_asks="account")
+        module = "moneybin.cli.commands.import_cmd"
+        mocker.patch(
+            f"{module}.get_terminal_policy",
+            return_value=replace(get_terminal_policy(), interactive=True),
+        )
+
+        def choose(*_args: Any, **_kwargs: Any) -> str:
+            typer.echo("PROMPTED")
+            raise typer.Exit(1)
+
+        mocker.patch(f"{module}.choose_required", side_effect=choose)
+
+        asked = runner.invoke(app, ["confirm", str(asked_of), "--accept"])
+
+        before, prompted, _ = asked.stdout.partition("PROMPTED")
+        assert prompted, asked.output
+        assert "1 other file in the inbox's pending folder" in " ".join(before.split())
+
+    @pytest.mark.integration
+    def test_a_bridge_recipes_account_question_counts_the_waiting_files(
+        self, same_card: InboxService, db: Database, tmp_path: Path
+    ) -> None:
+        folder = same_card.pending_dir / "2026-05"
+        asked_of = leave_a_asking_its_account(db, folder, c_asks="account")
+        # A bridge recipe is compared only with accounts a refresh has built.
+        create_core_tables(db)
+        db.execute(
+            "INSERT INTO core.dim_accounts "
+            "(account_id, account_name, institution_slug, last_four) "
+            "VALUES (?, 'Fernhollow Card', 'fernhollow', '1234')",
+            [statement_account(db, "b.pdf")],
+        )
+        response = tmp_path / "response.json"
+        response.write_text(json.dumps(credits_first_card_bridge_response()))
+
+        asked = runner.invoke(
+            app,
+            [
+                "confirm",
+                str(asked_of),
+                "--bridge-response",
+                str(response),
+                "--confirm",
+                "--output",
+                "json",
+            ],
+        )
+
+        envelope = json.loads(asked.stdout)
+        assert envelope["data"]["reason"] == "account_confirmation"
+        text = " ".join(envelope["actions"])
+        assert "1 other file in the inbox's pending folder" in text
+
+    @pytest.mark.integration
+    def test_the_account_question_leaves_out_another_card(
+        self, same_card: InboxService, db: Database
+    ) -> None:
+        folder = same_card.pending_dir / "2026-05"
+        asked_of = leave_a_asking_its_account(
+            db, folder, c_asks="account", c_last_four="5678"
+        )
+
+        asked = runner.invoke(app, ["files", str(asked_of), "--output", "json"])
+
+        envelope = json.loads(asked.stdout)
+        assert envelope["data"]["reason"] == "account_confirmation"
+        assert not [a for a in envelope["actions"] if "other file" in a]
 
     @pytest.mark.integration
     def test_one_answer_loads_the_same_card_into_one_account(

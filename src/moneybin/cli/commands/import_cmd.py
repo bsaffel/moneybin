@@ -428,7 +428,10 @@ def import_files_command(
     from moneybin.protocol.envelope import build_envelope
     from moneybin.protocol.import_envelope import mark_total_failure
     from moneybin.services.import_request import ImportRequest
-    from moneybin.services.import_service import ImportService
+    from moneybin.services.import_service import (
+        ImportService,
+        repeating_no_file_text,
+    )
 
     # --mapping is an alias for --override; merge both into one dict.
     combined_override = list(override or []) + list(mapping or [])
@@ -524,7 +527,10 @@ def import_files_command(
     batch_result: BatchImportResult | None = None
     refresh_steps: RefreshStepOutcome | None = None
     try:
-        with handle_cli_errors(cli_actor="import_files_command"):
+        with (
+            handle_cli_errors(cli_actor="import_files_command"),
+            repeating_no_file_text(),
+        ):
             # Single-file invocations keep fast-fail on missing paths (typo
             # detection), before the database is opened. Multi-file batches
             # defer to ImportService.import_files(), which records a per-file
@@ -906,7 +912,7 @@ def import_files_command(
             receipt=True,
         )
         for r in batch_result.per_file:
-            _echo_needs_help(r.path, r.diagnosis, r.choices)
+            echo_needs_help(r.path, r.diagnosis, r.choices)
         if finished is not None:
             from moneybin.config import get_settings
 
@@ -968,7 +974,7 @@ def _choice_command(choice: ImportChoice) -> str | None:
     return generated_cli_command(*argv)
 
 
-def _diagnosis_fields(
+def diagnosis_fields(
     diagnosis: ImportDiagnosis | None, choices: Sequence[ImportChoice]
 ) -> dict[str, Any]:
     """The JSON fields of a file that needs help; nothing for any other file."""
@@ -983,7 +989,7 @@ def _diagnosis_fields(
     }
 
 
-def _echo_needs_help(
+def echo_needs_help(
     path: str,
     diagnosis: ImportDiagnosis | None,
     choices: Sequence[ImportChoice],
@@ -1072,7 +1078,7 @@ def _batch_payload(
             # protected_root). `hint` says it in prose; this is what a script
             # branches on without matching that prose.
             **({"details": r.details} if r.details else {}),
-            **_diagnosis_fields(r.diagnosis, r.choices),
+            **diagnosis_fields(r.diagnosis, r.choices),
             **(
                 {"confirmation_payload": r.confirmation_payload}
                 if r.confirmation_payload
@@ -1197,7 +1203,7 @@ def _retried_fields(finished: FinishedImport | None) -> dict[str, Any]:
         return {}
     return {
         "retried_files": [
-            {**f.wire_fields(), **_diagnosis_fields(f.diagnosis, f.choices)}
+            {**f.wire_fields(), **diagnosis_fields(f.diagnosis, f.choices)}
             for f in finished.files
         ],
         "files_still_waiting": finished.still_waiting,
@@ -1207,7 +1213,7 @@ def _retried_fields(finished: FinishedImport | None) -> dict[str, Any]:
 def _echo_retried_needs_help(finished: FinishedImport | None, inbox_root: Path) -> None:
     """Print why each retried file needs help and its numbered choices."""
     for f in finished.files if finished is not None else ():
-        _echo_needs_help(str(inbox_root / f.moved_to), f.diagnosis, f.choices)
+        echo_needs_help(str(inbox_root / f.moved_to), f.diagnosis, f.choices)
 
 
 def _retry_steps(finished: FinishedImport | None, inbox_root: Path) -> list[str]:
@@ -1255,24 +1261,22 @@ def _retried_accounts(data: Mapping[str, Any]) -> list[dict[str, str]]:
 
 def _also_waiting(file_path_str: str, request: ImportRequest, proposed: object) -> str:
     """How many inbox files answering this PDF's sign question also covers."""
-    layout_key = getattr(proposed, "layout_key", None)
-    if not request.save_format or not isinstance(layout_key, str):
-        return ""
     # defer imports to keep CLI cold-start light
     from moneybin.services.import_confirmation import (
+        SignConventionProposal,
         also_waiting_sentence,
         sign_question_card,
     )
     from moneybin.services.inbox_service import InboxService
 
-    inbox = InboxService.for_active_profile_no_db()
-    path = Path(file_path_str)
-    return also_waiting_sentence(
-        len(inbox.waiting_files(layout_key, exclude=path)),
-        same_card=inbox.count_waiting_same_card(
-            layout_key, path, card=sign_question_card(proposed)
-        ),
+    if not isinstance(proposed, SignConventionProposal):
+        return ""
+    files, same_card = InboxService.for_active_profile_no_db().retried_by_sign_answer(
+        Path(file_path_str),
+        proposed.layout_key if request.save_format else None,
+        card=sign_question_card(proposed),
     )
+    return also_waiting_sentence(len(files), same_card=same_card)
 
 
 def _batch_receipt(data: Mapping[str, Any]) -> object:
@@ -1731,10 +1735,16 @@ def _confirmation_actions(
     bridge_response: Path | None = None,
 ) -> list[str]:
     """The ``actions[]`` of a confirmation envelope: what went wrong, then steps."""
+    from moneybin.services.import_confirmation import account_question_waiting_sentence
+
     problem = outcome.error_message
     if problem and outcome.reason != "sign_convention":
         problem = f"Validation failed: {problem}"
-    waiting = _also_waiting(file_path_str, request, outcome.proposed)
+    waiting = _also_waiting(
+        file_path_str, request, outcome.proposed
+    ) or account_question_waiting_sentence(
+        outcome, Path(file_path_str), save_format=request.save_format
+    )
     return [line for line in (problem, waiting) if line] + _next_step_lines(
         outcome, file_path_str, request, bridge_response=bridge_response
     )
@@ -1996,6 +2006,7 @@ def _render_confirmation_prompt(
     from moneybin.services.import_confirmation import (
         ProposedMapping,
         SignConventionProposal,
+        account_question_waiting_sentence,
     )
 
     # defer import to keep CLI cold-start light
@@ -2080,6 +2091,10 @@ def _render_confirmation_prompt(
     # this, an interactive user has no visible path to complete the binding).
     if outcome.reason == "account_confirmation":
         _echo_account_proposals(outcome, err=False)
+        if waiting := account_question_waiting_sentence(
+            outcome, Path(file_path_str), save_format=request.save_format
+        ):
+            typer.echo(f"\n   {waiting}")
 
     _echo_next_steps(steps)
 
@@ -2661,6 +2676,14 @@ def _complete_import_confirmation(
                 or not policy.interactive
             ):
                 raise
+            from moneybin.services.import_confirmation import (
+                account_question_waiting_sentence,
+            )
+
+            if waiting := account_question_waiting_sentence(
+                initial_error.outcome, file_path, save_format=request.save_format
+            ):
+                typer.echo(f"\n   {waiting}")
             selected_bindings = _choose_account_bindings(
                 initial_error.outcome, request, policy=policy
             )
@@ -2719,7 +2742,7 @@ def _complete_import_confirmation(
             )
             data = {
                 **unread,
-                **_diagnosis_fields(diagnosis, choices),
+                **diagnosis_fields(diagnosis, choices),
                 "status": "invalid",
                 "reject_reason": bridge_result.reject_reason,
                 "expected_row_count": bridge_result.expected_row_count,
@@ -2745,7 +2768,7 @@ def _complete_import_confirmation(
                         _outcome_fact(unread),
                     ],
                 )
-                _echo_needs_help(str(file_path), diagnosis, choices)
+                echo_needs_help(str(file_path), diagnosis, choices)
             raise typer.Exit(1)
 
         if bridge_result.import_result is None:
@@ -3396,7 +3419,7 @@ def import_diagnose(
                 **({"error": row.error} if row.error else {}),
                 **({"error_code": row.error_code} if row.error_code else {}),
                 **({"hint": row.hint} if row.hint else {}),
-                **_diagnosis_fields(row.diagnosis, row.choices),
+                **diagnosis_fields(row.diagnosis, row.choices),
             },
         ),
         output,
@@ -3410,7 +3433,7 @@ def import_diagnose(
                 get_terminal_policy().interactive
                 and not host_from_environment(os.environ).identified
             )
-            _echo_needs_help(
+            echo_needs_help(
                 row.path,
                 row.diagnosis,
                 row.choices,

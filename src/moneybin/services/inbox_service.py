@@ -17,8 +17,9 @@ import logging
 import os
 import platform
 import re
+import shlex
 import time
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -33,7 +34,12 @@ from moneybin.config import MoneyBinSettings
 from moneybin.database import Database
 from moneybin.errors import UserError, permission_advice
 from moneybin.extractors.account_identity import account_handle
+from moneybin.extractors.institution_resolution import InstitutionResolutionError
 from moneybin.extractors.pdf.fingerprint import layout_key
+from moneybin.extractors.tabular.format_detector import (
+    TabularRowLimitError,
+    TabularSizeLimitError,
+)
 from moneybin.privacy.payloads.imports import ImportInboxPendingPayload
 from moneybin.repositories.account_names_repo import AccountNamesRepo
 from moneybin.repositories.import_log_repo import ImportOutcome
@@ -47,6 +53,7 @@ from moneybin.services.import_service import (
     BoundAccount,
     ConfirmedCard,
     CreatedAccount,
+    EarlierImportError,
     ImportAttempt,
     ImportRefreshError,
     ImportResult,
@@ -61,7 +68,6 @@ from moneybin.services.import_service import (
     imported_file_result,
     needs_help_choices,
     no_rows_reason,
-    per_file_failure,
     rekey_bare_proposals_for_path,
     row_kind_for,
 )
@@ -100,12 +106,49 @@ _EXHAUSTED_ERRNOS = frozenset({
     errno.ENFILE,
     errno.ENOMEM,
 })
-# Cap exception message length in sidecars so unfiltered exception text can't
-# leak large amounts of PII (paths, parsed rows).
-_SIDECAR_MESSAGE_MAX = 200
+# An exception's message can quote the file, so none is repeated: a failed entry
+# says one of these, a diagnosis, or a message built only from closed lists.
+_FAILURE_MESSAGES: dict[str, str] = {
+    "unsupported_file_type": "MoneyBin cannot read this file type.",
+    "file_not_found": "The file was not there to open.",
+    "permission_error": "MoneyBin does not have permission to open this file.",
+    "schema_mismatch": "The database schema is not the one this import expects.",
+}
 # Defensive cap on filename collision suffixes (-1, -2, ...). Practical
 # imports never reach this; the bound just makes the loop terminate.
 _MAX_FILENAME_COLLISIONS = 9999
+
+
+def _refusal_recovery(error: Exception) -> str | None:
+    """The way past a refusal whose message, never repeated here, named it.
+
+    Chosen by class or code alone; the message can quote the file.
+    """
+    again = "moneybin import files <file>"
+    if isinstance(error, TabularRowLimitError):
+        return f"The file is over the row limit. Run '{again} --no-row-limit'."
+    if isinstance(error, TabularSizeLimitError):
+        return f"The file is over the size limit. Run '{again} --no-size-limit'."
+    if isinstance(error, EarlierImportError):
+        return (
+            "An earlier import of this file may be incomplete. Run "
+            f"'{again} --force' to import it again."
+        )
+    # The OFX path raises ValueError from it.
+    if isinstance(error.__cause__, InstitutionResolutionError):
+        return (
+            "The file does not name its institution. Run "
+            f"'{again} --institution <name>'."
+        )
+    if (
+        isinstance(error, UserError)
+        and error.code == error_codes.IMPORT_INVALID_DATE_FORMAT
+    ):
+        return (
+            "The date format could not read the dates. Run "
+            f"'{again} --date-format <format>'."
+        )
+    return None
 
 
 def _row_fields(outcome: ResultOutcome, row_count: int) -> dict[str, object]:
@@ -155,6 +198,11 @@ class InboxSyncResult:
     pending: list[dict[str, object]] = field(default_factory=list)
     # By ``pending`` filename, for a surface that says how to answer. Not payload.
     stops: dict[str, InboxStop] = field(default_factory=dict[str, InboxStop])
+    # By ``failed`` filename, for a file that needs help. Not payload: each
+    # surface words the choices.
+    explanations: dict[str, tuple[ImportDiagnosis, tuple[ImportChoice, ...]]] = field(
+        default_factory=dict[str, tuple[ImportDiagnosis, tuple[ImportChoice, ...]]]
+    )
     skipped: list[dict[str, object]] = field(default_factory=list)
     ignored: list[dict[str, object]] = field(default_factory=list)
     transforms_applied: bool = False
@@ -176,7 +224,7 @@ WaitReason = Literal["inbox_busy", "time_limit", "error"]
 
 @dataclass(frozen=True)
 class RetriedFile:
-    """One file that was waiting on a confirmed layout, and what became of it."""
+    """One file a confirmed import was holding up, and what became of it."""
 
     filename: str
     status: Literal[
@@ -189,6 +237,8 @@ class RetriedFile:
     """The file's pending or error sidecar, relative to the inbox root."""
     reason: str | None = None
     """The question it now asks, or the :data:`WaitReason` when ``waiting``."""
+    needs_account: bool = False
+    """A ``waiting`` file on the account question. Not in ``wire_fields``."""
     error_code: str | None = None
     message: str | None = None
     row_count: int = 0
@@ -268,12 +318,21 @@ class FinishedImport:
             return [f for f in self.files if f.status == status]
 
         steps: list[str] = []
-        if left := of("waiting"):
-            cause = _WAIT_CAUSES.get(left[0].reason or "", _WAIT_CAUSES["error"])
+        waiting = of("waiting")
+        # One run stops for one reason, so every waiting file carries the same one.
+        stopped = waiting[0].reason if waiting else None
+        cause = _WAIT_CAUSES.get(stopped or "", _WAIT_CAUSES["error"])
+        if left := [f for f in waiting if not f.needs_account]:
             steps.append(
                 f"Files still waiting: {len(left)}, because {cause}. The sign "
                 "answer is saved, so importing any one of them retries the rest. A "
                 f"file can still ask which account it belongs to{example(left)}"
+            )
+        if left := [f for f in waiting if f.needs_account]:
+            steps.append(
+                f"Files still waiting for an account: {len(left)}, because {cause}. "
+                "Answering for any one of them retries the rest. Import one to "
+                f"see what it asks{example(left)}"
             )
         if asking := of("confirmation_required"):
             steps.append(
@@ -306,7 +365,7 @@ def _stops_the_run(error: Exception, src: Path) -> bool:
 
 
 def _sidecar_card(question: dict[str, object] | None) -> tuple[str, str] | None:
-    """The institution key and last four a sign question's sidecar recorded."""
+    """The institution key and last four a PDF question's sidecar recorded."""
     if question is None:
         return None
     institution, last_four = (
@@ -561,10 +620,15 @@ class InboxService:
             )
         return moved
 
-    def _sign_question(self, data_file: Path) -> dict[str, object] | None:
-        """The sidecar of a PDF waiting on a layout's sign question, else None.
+    def _pdf_question(
+        self,
+        data_file: Path,
+        reason: Literal["sign_convention", "account_confirmation"],
+    ) -> dict[str, object] | None:
+        """The sidecar of a PDF waiting on this kind of question, else None.
 
-        A sidecar without a ``layout_key`` names no layout, so it never matches.
+        A sign question without a ``layout_key`` names no layout, so it never
+        matches.
         """
         sidecar = data_file.with_name(data_file.name + ".pending.yml")
         try:
@@ -578,17 +642,31 @@ class InboxService:
         if not isinstance(payload, dict):
             return None
         question = cast(dict[str, object], payload)
-        waits = (
-            question.get("channel") == "pdf"
-            and question.get("reason") == "sign_convention"
-            and isinstance(question.get("layout_key"), str)
-        )
-        return question if waits else None
+        if question.get("channel") != "pdf" or question.get("reason") != reason:
+            return None
+        if reason == "sign_convention" and not isinstance(
+            question.get("layout_key"), str
+        ):
+            return None
+        return question
 
     def pending_layout_key(self, path: Path) -> str | None:
         """The layout whose sign question a pending PDF waits on, if any."""
-        question = self._sign_question(path) if self._is_pending(path) else None
+        if not self._is_pending(path):
+            return None
+        question = self._pdf_question(path, "sign_convention")
         return str(question["layout_key"]) if question else None
+
+    def _pending_files(self, exclude: Path | None) -> Iterator[Path]:
+        """Every pending file that has a sidecar, sorted by path."""
+        skip = exclude.resolve() if exclude is not None else None
+        for sidecar in sorted(self.pending_dir.rglob("*.pending.yml")):
+            data_file = sidecar.with_name(sidecar.name.removesuffix(".pending.yml"))
+            # A symlink is refused here as in the drain.
+            if data_file.is_symlink() or not data_file.exists():
+                continue
+            if data_file.resolve() != skip:
+                yield data_file
 
     def waiting_files(
         self, layout_key: str, *, exclude: Path | None = None
@@ -599,19 +677,29 @@ class InboxService:
         surface can name the count before the person answers. ``exclude`` leaves
         out the file being answered.
         """
-        skip = exclude.resolve() if exclude is not None else None
-        waiting: list[Path] = []
-        for sidecar in sorted(self.pending_dir.rglob("*.pending.yml")):
-            data_file = sidecar.with_name(sidecar.name.removesuffix(".pending.yml"))
-            # A symlink is refused here as in the drain.
-            if data_file.is_symlink() or not data_file.exists():
-                continue
-            if data_file.resolve() == skip:
-                continue
-            question = self._sign_question(data_file)
-            if question is not None and question["layout_key"] == layout_key:
-                waiting.append(data_file)
-        return waiting
+        return [
+            data_file
+            for data_file in self._pending_files(exclude)
+            if (question := self._pdf_question(data_file, "sign_convention"))
+            and question["layout_key"] == layout_key
+        ]
+
+    def waiting_on_account(
+        self, card: tuple[str, str], *, exclude: Path | None = None
+    ) -> list[Path]:
+        """Pending PDFs asking which account one card belongs to, sorted by path.
+
+        Read-only, like :meth:`waiting_files`. ``card`` is the institution key and
+        last four, as ``ConfirmationRequired.card`` holds them. A file whose card
+        is unknown matches nothing. An upper bound on the files an answer binds,
+        for the reason :meth:`count_waiting_same_card` gives.
+        """
+        return [
+            data_file
+            for data_file in self._pending_files(exclude)
+            if _sidecar_card(self._pdf_question(data_file, "account_confirmation"))
+            == card
+        ]
 
     def count_waiting_same_card(
         self,
@@ -630,13 +718,36 @@ class InboxService:
         than the last four, so a file is counted even when the longer number or
         account name it prints means it keeps its question.
         """
-        card = card or _sidecar_card(self._sign_question(path))
+        card = card or _sidecar_card(self._pdf_question(path, "sign_convention"))
         if card is None:
             return 0
         return sum(
-            _sidecar_card(self._sign_question(waiting)) == card
+            _sidecar_card(self._pdf_question(waiting, "sign_convention")) == card
             for waiting in self.waiting_files(layout_key, exclude=path)
         )
+
+    def retried_by_sign_answer(
+        self,
+        path: Path,
+        layout_key: str | None,
+        *,
+        card: tuple[str, str] | None = None,
+    ) -> tuple[list[Path], int]:
+        """The files answering ``path``'s sign question also retries, and how many share its card.
+
+        Read-only, and what :meth:`finish_confirmed_import` will retry: the files
+        waiting on the layout, plus those asking which account the card belongs
+        to. ``layout_key`` is None when the answer saves no layout. ``card`` is
+        as in :meth:`count_waiting_same_card`.
+        """
+        card = card or _sidecar_card(self._pdf_question(path, "sign_convention"))
+        # A sidecar asks one question, so no file is in both lists.
+        on_account = self.waiting_on_account(card, exclude=path) if card else []
+        if layout_key is None:
+            return on_account, len(on_account)
+        on_sign = self.waiting_files(layout_key, exclude=path)
+        same_card = self.count_waiting_same_card(layout_key, path, card=card)
+        return sorted(on_sign + on_account), same_card + len(on_account)
 
     def finish_confirmed_import(
         self,
@@ -647,11 +758,15 @@ class InboxService:
         time_limit: float | None = None,
         refresh: bool = True,
     ) -> FinishedImport:
-        """Archive a confirmed PDF, then retry the files its layout was holding up.
+        """Archive a confirmed PDF, then retry the files its answers were holding up.
 
-        When a person's answer came with that import, a retried file printing the
-        confirmed statement's card loads into the same account, unless it could
-        belong to another one. Any other account question is still asked.
+        Those are the files waiting on its layout's sign question, once that
+        layout is saved. When a person's answer came with that import, they are
+        also the files asking which account the same card belongs to.
+
+        With such an answer, a retried file printing the confirmed statement's
+        card loads into the same account, unless it could belong to another one.
+        Any other account question is still asked.
 
         Call it once the import of ``path`` has committed, and run that import
         with ``refresh=False``: the one refresh here covers it and every retry.
@@ -660,15 +775,16 @@ class InboxService:
         a caller that must fail on a failed refresh reads
         ``result.transforms_error``.
 
-        The retries act on "this layout is now saved", not on who answered, so
-        importing any one of the waiting files retries the rest of a run that
-        stopped early. Imported with no answer, it settles no other file's account.
+        The sign retries act on "this layout is now saved", not on who answered,
+        so importing any one of those files retries the rest of a run that stopped
+        early. Imported with no answer, it settles no other file's account.
         Only a successful PDF import is handled; anything else is left untouched.
 
         Args:
             path: The confirmed file. Archived only if it is in pending/.
             result: What importing it returned.
-            save_format: The caller's answer to that import; False retries nothing.
+            save_format: The caller's answer to that import; False retries no file
+                waiting on the sign question, and saves no layout from the rest.
             time_limit: Seconds for the retries, checked before each file. The
                 refresh runs afterwards and is not counted.
             refresh: Run the closing refresh when anything loaded needs it.
@@ -682,13 +798,14 @@ class InboxService:
         own_key = self.pending_layout_key(path)
         finished.archived = self.archive_confirmed_file(path)
         finished.needs_refresh = result.needs_refresh
-        key = result.layout_key or own_key
-        if save_format and key is not None:
+        key = (result.layout_key or own_key) if save_format else None
+        if key is not None or result.confirmed_card is not None:
             deadline = None if time_limit is None else started + time_limit
             self._retry_waiting(
                 key,
                 path,
                 confirmed_card=result.confirmed_card,
+                save_format=save_format,
                 deadline=deadline,
                 finished=finished,
             )
@@ -699,30 +816,49 @@ class InboxService:
                 pass  # refresh_import recorded the outcome on `result`
             except Exception as e:  # the imports committed; report, don't lose them
                 logger.warning(f"Refresh failed after import: {type(e).__name__}")
-                result.transforms_error = per_file_failure(e)[0]
+                result.transforms_error = type(e).__name__
         return finished
 
     def _retry_waiting(
         self,
-        key: str,
+        key: str | None,
         confirmed: Path,
         *,
         confirmed_card: ConfirmedCard | None,
+        save_format: bool,
         deadline: float | None,
         finished: FinishedImport,
     ) -> None:
-        """Import every file waiting on a saved layout, recording each one."""
+        """Import every file the confirmed one was holding up, recording each one.
+
+        ``key`` is the layout whose sign question may now be settled, if any. The
+        list is built once, so a file that comes back with another question is
+        not tried again.
+        """
+
+        def held_up(key: str | None) -> list[Path]:
+            files = self.waiting_files(key, exclude=confirmed) if key else []
+            if confirmed_card is not None:
+                card = confirmed_card.card
+                files += self.waiting_on_account(
+                    (card.institution, card.last_four), exclude=confirmed
+                )
+            return files
+
         # Before the lock: taking it creates the inbox folders, which a file
         # imported from elsewhere has no use for.
-        waiting = self.waiting_files(key, exclude=confirmed)
+        waiting = held_up(key)
         if not waiting:
             return
         stop: WaitReason = "error"
         try:
-            if not self._layout_is_saved(key):
-                return
+            if key is not None and not self._layout_is_saved(key):
+                key = None
+                waiting = held_up(key)
+                if not waiting:
+                    return
             with self.acquire_lock():
-                waiting = self.waiting_files(key, exclude=confirmed)
+                waiting = held_up(key)
                 assert self._db is not None  # noqa: S101  # the caller refuses a db-less service
                 importer = ImportService(self._db)
                 try:
@@ -736,11 +872,17 @@ class InboxService:
                                 importer,
                                 finished,
                                 confirmed_card=confirmed_card,
+                                save_format=save_format,
                             )
                         )
                         waiting.pop(0)
                 finally:
-                    self._recount_waiting(key, confirmed)
+                    # A retried file can come back asking about another layout.
+                    asked = {
+                        self.pending_layout_key(self.root / f.moved_to)
+                        for f in finished.files
+                    }
+                    self._recount_waiting({key, *asked}, confirmed)
         except InboxBusyError:
             stop = "inbox_busy"
         except Exception as e:  # the confirmed file committed; list what is left
@@ -753,6 +895,8 @@ class InboxService:
                 outcome="needs_decision",
                 sidecar=str(left.relative_to(self.root)) + ".pending.yml",
                 reason=stop,
+                needs_account=self._pdf_question(left, "account_confirmation")
+                is not None,
             )
             for left in waiting
         )
@@ -764,15 +908,17 @@ class InboxService:
             for saved in PdfFormatsRepo(self._db).list_all()
         )
 
-    def _recount_waiting(self, key: str, confirmed: Path) -> None:
-        """Correct the count on every sidecar still asking this layout's question."""
+    def _recount_waiting(self, keys: set[str | None], confirmed: Path) -> None:
+        """Correct the count on every sidecar still asking these layouts' questions."""
         self._record_files_waiting([
             {
                 **question,
                 "sidecar": str(left.relative_to(self.root)) + ".pending.yml",
             }
+            for key in keys
+            if key is not None
             for left in self.waiting_files(key, exclude=confirmed)
-            if (question := self._sign_question(left)) is not None
+            if (question := self._pdf_question(left, "sign_convention")) is not None
         ])
 
     def _retry_one(
@@ -782,8 +928,13 @@ class InboxService:
         finished: FinishedImport,
         *,
         confirmed_card: ConfirmedCard | None,
+        save_format: bool,
     ) -> RetriedFile:
-        """Import one pending file with no new answers, and file it by its outcome."""
+        """Import one pending file with no new answers, and file it by its outcome.
+
+        ``save_format`` is the confirmed file's: a layout the person declined to
+        save there is not saved here either.
+        """
         from moneybin.services.import_confirmation import (
             ImportConfirmationRequiredError,
         )
@@ -792,11 +943,10 @@ class InboxService:
         year_month = self._bucket_month(src)
         attempt = ImportAttempt(self._db, src)
         filed = InboxSyncResult()
-        diagnosis: ImportDiagnosis | None = None
         try:
             loaded = importer.import_file(
                 src,
-                ImportRequest(),
+                ImportRequest(save_format=save_format),
                 refresh=False,
                 actor_kind="human",
                 unattended=True,
@@ -804,12 +954,13 @@ class InboxService:
                 confirmed_card=confirmed_card,
             )
         except ImportConfirmationRequiredError as e:
-            self._handle_pending(src, src.name, e, year_month, filed)
+            self._handle_pending(
+                src, src.name, e, year_month, filed, save_format=save_format
+            )
         except Exception as e:  # surfaced as a structured failure entry
             if _stops_the_run(e, src):
                 raise  # not this file's fault: leave it waiting
             logged = attempt.logged()
-            diagnosis = failed_file_result(str(src), e, logged).diagnosis
             self._handle_failure(src, src.name, e, year_month, filed, logged=logged)
         else:
             finished.needs_refresh |= loaded.needs_refresh
@@ -829,17 +980,16 @@ class InboxService:
                     sign_correction_suggested=loaded.sign_correction_suggested,
                     sign_override_replayed=loaded.sign_override_replayed,
                 )
-            diagnosis = imported_file_result(str(src), loaded).diagnosis
             self._handle_no_rows(src, src.name, loaded, outcome, year_month, filed)
         entry = (filed.pending or filed.failed)[0]
         moved_to = str(entry.get("moved_to", src.relative_to(self.root)))
-        now_at = str(self.root / moved_to)
+        diagnosis, choices = filed.explanations.get(src.name, (None, ()))
         return RetriedFile(
             filename=src.name,
             status="confirmation_required" if filed.pending else "failed",
             moved_to=moved_to,
             diagnosis=diagnosis,
-            choices=needs_help_choices(now_at, diagnosis),
+            choices=choices,
             outcome=cast(ResultOutcome, entry["outcome"]),
             sidecar=cast("str | None", entry.get("sidecar")),
             reason=cast("str | None", entry.get("reason")),
@@ -1106,7 +1256,8 @@ class InboxService:
                 error_code=self._classify_error(e)[0],
                 stage="move_file",
                 error_class=type(e).__name__,
-                message=str(e)[:_SIDECAR_MESSAGE_MAX],
+                message="The rows were imported, but the file could not be moved "
+                "out of the inbox.",
                 fields={
                     **_row_fields(outcome, import_result.row_count),
                     **_created_accounts_field(import_result),
@@ -1165,6 +1316,7 @@ class InboxService:
                 **_row_fields(outcome, import_result.row_count),
                 **_created_accounts_field(import_result),
             },
+            diagnosis=imported_file_result(str(src), import_result).diagnosis,
         )
 
     def _handle_failure(
@@ -1180,6 +1332,7 @@ class InboxService:
         """File an import that raised; ``logged`` is its import_log row, if any."""
         error_code, stage = self._classify_error(error)
         outcome, row_count = logged or (failed_outcome(error_code), 0)
+        diagnosis = failed_file_result(str(src), error, logged).diagnosis
         self._file_failure(
             src,
             rel_filename,
@@ -1188,7 +1341,8 @@ class InboxService:
             error_code=error_code,
             stage=stage,
             error_class=type(error).__name__,
-            message=str(error)[:_SIDECAR_MESSAGE_MAX],
+            message=self._failure_message(error, error_code, diagnosis),
+            diagnosis=diagnosis,
             suggestion=self._suggestion_for(error_code, error),
             extra=(
                 {"route_reason": error.reason}
@@ -1213,6 +1367,7 @@ class InboxService:
         suggestion: str | None = None,
         extra: dict[str, object] | None = None,
         move: bool = True,
+        diagnosis: ImportDiagnosis | None = None,
     ) -> None:
         """Move the file to failed/, write its sidecar and record the entry."""
         # The bare name: rel_filename can carry the user's account folder.
@@ -1232,9 +1387,30 @@ class InboxService:
                 entry["suggestion"] = suggestion
             return entry
 
+        def _explain(path: Path) -> dict[str, object]:
+            """Record why the file at ``path`` needs help; its sidecar fields."""
+            if diagnosis is None:
+                return {}
+            choices = needs_help_choices(str(path), diagnosis)
+            result.explanations[rel_filename] = (diagnosis, choices)
+            return {
+                "diagnosis": diagnosis.to_dict(),
+                "choices": [
+                    {
+                        "kind": c.kind,
+                        "text": c.step.text,
+                        "command": shlex.join(("moneybin", *c.step.argv))
+                        if c.step.argv
+                        else None,
+                    }
+                    for c in choices
+                ],
+            }
+
         if not move or not src.exists():
             # File vanished between enumerate() and import — nothing to move.
             # Record the failure but continue draining remaining files.
+            _explain(src)
             result.failed.append(_base_entry())
             logger.warning(log_line)
             return
@@ -1244,6 +1420,7 @@ class InboxService:
             # Disk full, cross-device, permission, etc. Don't let a failed
             # move-to-failed/ abort the whole drain — record what we know and
             # continue to the next file.
+            _explain(src)
             result.failed.append(_base_entry())
             logger.warning(
                 f"{log_line} (could not move to failed/: {move_err.__class__.__name__})"
@@ -1255,7 +1432,7 @@ class InboxService:
             stage=stage,
             message=message,
             suggestion=suggestion,
-            extra=extra,
+            extra={**(extra or {}), **_explain(moved)},
         )
         entry = _base_entry()
         entry["moved_to"] = str(moved.relative_to(self.root))
@@ -1272,6 +1449,7 @@ class InboxService:
         result: InboxSyncResult,
         *,
         account_hint: str | None = None,
+        save_format: bool = True,
     ) -> None:
         """Move surfaced file to pending/ and write a proposal sidecar.
 
@@ -1339,7 +1517,11 @@ class InboxService:
         stop = InboxStop(
             moved,
             replace(outcome_obj, account_proposals=pending_proposals),
-            self._confirm_request(outcome_obj, account_hint),
+            # A layout the person declined stays declined in the printed commands.
+            replace(
+                self._confirm_request(outcome_obj, account_hint),
+                save_format=save_format,
+            ),
         )
 
         # Computed once, used for BOTH the persisted sidecar and the transient
@@ -1422,6 +1604,23 @@ class InboxService:
         return ("import_error", "import")
 
     @staticmethod
+    def _failure_message(
+        error: Exception, error_code: str, diagnosis: ImportDiagnosis | None
+    ) -> str:
+        """What a failed entry says; never an arbitrary exception's message."""
+        # These three build their message from closed lists only.
+        if isinstance(error, PDFNeedsExtractionError | PDFNoTablesError) or (
+            isinstance(error, UserError)
+            and error.code == error_codes.IMPORT_PDF_NO_TEXT_LAYER
+        ):
+            return error.message
+        if diagnosis is not None:
+            return f"{diagnosis.summary} {diagnosis.saved}"
+        return _FAILURE_MESSAGES.get(
+            error_code, f"The import failed ({type(error).__name__})."
+        )
+
+    @staticmethod
     def _suggestion_for(error_code: str, error: Exception) -> str | None:
         """User-facing hint for known error codes.
 
@@ -1440,6 +1639,8 @@ class InboxService:
             return error.hint
         if isinstance(error, UserError) and error.hint:
             return error.hint
+        if recovery := _refusal_recovery(error):
+            return recovery
         if error_code == "permission_error" and isinstance(error, PermissionError):
             # None, not cwd: cwd is not the path that failed, and guessing from
             # it could aim Full-Disk-Access advice at an unrelated EPERM.
@@ -1565,6 +1766,8 @@ class InboxService:
                     for p in stop.account_proposals
                 ],
             }
+            if stop.card is not None:
+                payload["card_institution"], payload["card_last_four"] = stop.card
         payload["actions"] = [
             step.line()
             for step in import_next_steps(

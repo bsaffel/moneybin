@@ -16,6 +16,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal
 
+from moneybin.errors import AuthoredValueError
 from moneybin.extractors.confidence import Confidence, Tier
 from moneybin.extractors.tabular.formats import (
     DATE_TYPED_TABULAR_FIELDS,
@@ -26,6 +27,8 @@ from moneybin.privacy.disclosure import AIHost
 from moneybin.services.account_resolution_types import AccountProposalDict
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from moneybin.services.import_diagnosis import ImportDiagnosis
     from moneybin.services.import_service import TabularRead
 
@@ -257,6 +260,12 @@ class ConfirmationRequired:
     samples: dict[str, list[str]] = field(default_factory=dict)
     error_message: str = ""
     account_proposals: list[AccountProposalDict] = field(default_factory=list)
+    # A PDF account question's card, as `SignConventionProposal.card`: it finds
+    # the card's other waiting files, and confirmation_payload_dict omits it.
+    card: tuple[str, str] | None = field(default=None, repr=False)
+    # The layout this answer would save, so its waiting sign questions count even
+    # when the file is not in the inbox. Omitted from the payload, as `card` is.
+    layout_key: str | None = field(default=None, repr=False)
     # Keys are refs and values are MoneyBin's own account ids (or "new"), so
     # unlike a source-keyed map this is safe on an unredacted surface. It is
     # deliberately absent from confirmation_payload_dict: no transport consumer
@@ -421,7 +430,7 @@ def files_waiting_sentence(count: object, *, in_inbox: bool) -> str:
 def also_waiting_sentence(
     count: int, *, same_card: int = 0, names: Sequence[str] = ()
 ) -> str:
-    """What answering for one file does to the inbox files asking the same thing.
+    """What answering for one file does to the inbox files its answer also retries.
 
     ``same_card`` of them print this file's card. It is an upper bound: such a
     file can still ask its own question, so the wording must not promise.
@@ -430,8 +439,8 @@ def also_waiting_sentence(
         return ""
     files = "1 other file" if count == 1 else f"{count} other files"
     sentence = (
-        f"Also waiting on this question: {files} in the inbox's pending folder. "
-        "Answering here retries them too."
+        f"Also waiting on an answer: {files} in the inbox's pending folder. "
+        "Answering here retries them, and may load them too."
     )
     if names:
         sentence += f" Files: {', '.join(names)}."
@@ -444,6 +453,27 @@ def also_waiting_sentence(
             "answer or cannot be loaded."
         )
     return sentence
+
+
+def account_question_waiting_sentence(
+    stop: ConfirmationRequired, path: Path, *, save_format: bool
+) -> str:
+    """What answering an account question does to the inbox files it also retries.
+
+    Counts only: the other files' names are not part of this file's question.
+    """
+    if stop.reason != "account_confirmation" or not stop.card:
+        return ""
+    # Imported here because inbox_service imports this module.
+    from moneybin.services.inbox_service import InboxService
+
+    inbox = InboxService.for_active_profile_no_db()
+    files, same_card = inbox.retried_by_sign_answer(
+        path,
+        stop.layout_key if save_format else None,
+        card=stop.card,
+    )
+    return also_waiting_sentence(len(files), same_card=same_card)
 
 
 def sign_question_card(proposed: object) -> tuple[str, str] | None:
@@ -691,7 +721,7 @@ class ImportConfirmationRequiredError(Exception):
         self.held_read = held_read
 
 
-class MappingValidationError(ValueError):
+class MappingValidationError(AuthoredValueError):
     """A merged mapping is missing required fields or names unknown columns."""
 
 
@@ -873,9 +903,9 @@ def validate_omitted_fields(
     if omitted_fields.difference(FIELD_ALIASES) or omitted_fields.intersection(
         protected
     ):
-        raise ValueError("Only optional destination fields may be omitted.")
+        raise AuthoredValueError("Only optional destination fields may be omitted.")
     if omitted_fields.intersection(overrides or {}):
-        raise ValueError("An omitted destination cannot also have an override.")
+        raise AuthoredValueError("An omitted destination cannot also have an override.")
     return omitted_fields
 
 
@@ -981,9 +1011,15 @@ def validate_partial_mapping(
     available_set = set(available_columns)
     unknown = [src for src in merged.values() if src not in available_set]
     if unknown:
+        # The available columns are the file's headers, so only a terminal gets
+        # them; elsewhere the refusal names what the caller sent.
+        sent = [src for src in override.values() if src in unknown]
+        named = f": {sent}" if sent else ""
         raise MappingValidationError(
             f"Mapping references source column(s) not in the source: "
-            f"{unknown}. Available columns: {list(available_columns)}."
+            f"{unknown}. Available columns: {list(available_columns)}.",
+            public_message=f"Mapping references source column(s) not in the "
+            f"source{named}. Preview the file to see its columns.",
         )
     return merged
 
@@ -1041,7 +1077,7 @@ def resolve_or_confirm(
                 proposed=proposed,
                 reason="validation_failure",
                 samples=dict(proposed.sample_values),
-                error_message=str(e),
+                error_message=e.public_message,
             )
         return Resolved(field_mapping=merged, format_ref=None, self_accepted=False)
 
@@ -1077,7 +1113,7 @@ def resolve_or_confirm(
                 proposed=proposed,
                 reason="validation_failure",
                 samples=dict(proposed.sample_values),
-                error_message=str(e),
+                error_message=e.public_message,
             )
         return Resolved(field_mapping=merged, format_ref=None, self_accepted=False)
 
@@ -1102,7 +1138,7 @@ def resolve_or_confirm(
                 proposed=proposed,
                 reason="validation_failure",
                 samples=dict(proposed.sample_values),
-                error_message=str(e),
+                error_message=e.public_message,
             )
         return Resolved(field_mapping=merged, format_ref=None, self_accepted=True)
 

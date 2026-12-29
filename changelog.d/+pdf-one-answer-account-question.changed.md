@@ -1,0 +1,1 @@
+Answering for one PDF statement now also imports the other statements of the same card in `pending/` that were waiting only on which account they belong to, whatever their layout and even when the layout is not saved. Statements that could belong to another account still ask, and files put in `pending/` by an earlier version are still answered one at a time.

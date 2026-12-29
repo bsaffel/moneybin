@@ -5,6 +5,7 @@ data, load to raw tables, and run SQLMesh transforms. Both CLI commands and
 MCP tools call this same service — no duplication.
 """
 
+import codecs
 import dataclasses
 import hashlib
 import json
@@ -56,11 +57,18 @@ from moneybin.database import (
     get_database,
     require_current_schema,
 )
-from moneybin.errors import UserError, classify_user_error, exception_origin
+from moneybin.errors import (
+    AuthoredValueError,
+    UserError,
+    classify_file_error,
+    classify_user_error,
+    exception_origin,
+)
 from moneybin.extractors.account_identity import (
     AccountNameFacts,
     IncomingTransaction,
     SourceAccount,
+    account_category,
     account_handle,
     first_name_for,
     written_label,
@@ -219,6 +227,11 @@ RowKind = Literal["transactions", "table_rows"]
 # ``already_imported`` for a repeat file, which writes no row.
 ResultOutcome = ImportOutcome | Literal["already_imported"]
 
+
+class EarlierImportError(AuthoredValueError):
+    """An earlier batch may or may not hold this file; only ``--force`` settles it."""
+
+
 # Outcomes that leave the file's rows where the user wants them.
 SUCCESS_OUTCOMES: frozenset[ResultOutcome] = frozenset({
     "imported",
@@ -301,6 +314,33 @@ def would_import(outcome: ImportOutcome, row_count: int = 0) -> str:
     return f"{text}. {REPEAT_NOT_CHECKED}" if outcome in SUCCESS_OUTCOMES else text
 
 
+def unrepeated_failure(exc: BaseException, diagnosis: ImportDiagnosis | None) -> str:
+    """What a failed import says where the error's own message cannot be repeated."""
+    if diagnosis is not None:
+        return f"{diagnosis.summary} {diagnosis.saved}"
+    return f"The import failed ({type(exc).__name__})."
+
+
+def import_error(
+    exc: BaseException, diagnosis: ImportDiagnosis | None = None
+) -> UserError | None:
+    """``exc`` as an import reports it: classified, with no text from the file."""
+    diagnosis = diagnosis or attached_diagnosis(exc)
+    return classify_file_error(exc, instead=unrepeated_failure(exc, diagnosis))
+
+
+@contextmanager
+def repeating_no_file_text() -> Generator[None]:
+    """Reword any classified error whose message could quote the file."""
+    try:
+        yield
+    except Exception as exc:
+        error = import_error(exc)
+        if error is None or error is exc:
+            raise
+        raise error from exc
+
+
 def outcome_error(
     exc: Exception,
     *,
@@ -312,7 +352,7 @@ def outcome_error(
 
     ``hint`` adds the outcome's wording after the error's own hint.
     """
-    classified = classify_user_error(exc)
+    classified = import_error(exc)
     if classified is None:
         return None
     if classified.details and "outcome" in classified.details:
@@ -890,6 +930,16 @@ def _pdf_diagnosis(doc: "PdfDocument", decision: "RouteDecision") -> ImportDiagn
     )
 
 
+def _option_error(exc: Exception, encoding: str | None) -> Exception:
+    """``exc`` from a read the caller's options broke, naming an unknown encoding."""
+    if isinstance(exc, LookupError) and encoding:
+        try:
+            codecs.lookup(encoding)
+        except LookupError:
+            return AuthoredValueError(f"Unknown encoding: {encoding!r}.")
+    return exc
+
+
 def _unreadable_error(
     exc: Exception, reason: ReasonCode = "file_unreadable"
 ) -> Exception:
@@ -909,8 +959,10 @@ def _unreadable_error(
         attach_diagnosis(exc, diagnose("no_rows", rows_read=0))
         return exc
     error: Exception = exc
-    if isinstance(exc, (ValueError, LookupError, InvalidOperation)):
-        error = ValueError(f"Could not read this file: {type(exc).__name__}")
+    if isinstance(exc, (ValueError, LookupError, InvalidOperation)) and not isinstance(
+        exc, AuthoredValueError
+    ):
+        error = AuthoredValueError(f"Could not read this file: {type(exc).__name__}")
     attach_diagnosis(error, diagnose(reason))
     return error
 
@@ -928,14 +980,16 @@ def _unfinished_pdf_error(exc: Exception) -> Exception:
     """A PDF routing could not finish reading."""
     error: Exception = exc
     if isinstance(exc, ValueError):  # printed as is, and it can quote a row
-        error = ValueError(f"Could not finish reading this PDF: {type(exc).__name__}")
+        error = AuthoredValueError(
+            f"Could not finish reading this PDF: {type(exc).__name__}"
+        )
     attach_diagnosis(error, diagnose("unrecognized"))
     return error
 
 
 def _invalid_ofx_error(exc: Exception) -> ValueError:
     """An OFX file that does not parse; type name only, as messages quote rows."""
-    error = ValueError(f"Invalid OFX file format: {type(exc).__name__}")
+    error = AuthoredValueError(f"Invalid OFX file format: {type(exc).__name__}")
     attach_diagnosis(error, diagnose("file_unreadable"))
     return error
 
@@ -1104,7 +1158,6 @@ class PDFNeedsExtractionError(UserError):
                 "institution and import that instead."
             )
         super().__init__(
-            # The rows come first: the inbox sidecar cuts a message at 200 characters.
             f"{unplaced}. This PDF looks like a statement, and nothing was "
             f"imported (reason: {reason})."
             if unplaced
@@ -1521,7 +1574,7 @@ def _open_tabular(
 
         validate_omitted_fields(request.omitted_fields, request.overrides)
         if reviewed_plan is not None:
-            raise ValueError(
+            raise AuthoredValueError(
                 "Optional omissions require a fresh tabular mapping, not a saved format or reviewed plan."
             )
 
@@ -1625,7 +1678,7 @@ def _read_tabular(
 
 def _require_rows(source: TabularSource, read: TabularRead) -> None:
     if len(read.result.df) == 0:
-        error = ValueError(f"No data rows found in {source.file_path.name}")
+        error = AuthoredValueError(f"No data rows found in {source.file_path.name}")
         attach_diagnosis(error, diagnose("no_rows", rows_read=0))
         raise error
 
@@ -1655,7 +1708,7 @@ def _propose_tabular(source: TabularSource, read: TabularRead) -> TabularProposa
             None,
         )
     if request.omitted_fields and matched_format is not None:
-        raise ValueError(
+        raise AuthoredValueError(
             "Optional omissions require a fresh tabular mapping, not a saved format or reviewed plan."
         )
 
@@ -1861,7 +1914,10 @@ def _preview_tabular(
             request.encoding,
             request.date_format,
         )):
-            raise
+            error = _option_error(exc, request.encoding)
+            if error is exc:
+                raise
+            raise error from exc
         error = _unreadable_error(exc)
         if error is exc:
             raise
@@ -2167,15 +2223,16 @@ def reject_unhonored_account_signals(
 
 
 def per_file_failure(
-    exc: Exception,
+    exc: Exception, diagnosis: ImportDiagnosis | None = None
 ) -> tuple[str, str | None, str | None, dict[str, Any] | None]:
     """Return (error_message, error_code, hint, details) for a PerFileResult.
 
     Public because the single-file MCP path builds its own PerFileResult and
     must reach the same verdict this module's batch loop does.
 
-    Classified errors carry their sanitized message, code, recovery hint, and
-    structured `details`. Unclassified ones fall back to the class name with
+    Classified errors carry their code, recovery hint, and
+    structured `details`, and a message with no text from the file (``diagnosis``
+    words it where the error's own could). Unclassified ones fall back to the class name with
     nothing else — raw str(e) may embed PII (see extractors/ofx/extractor.py),
     and there is no advice to give for an exception we didn't recognize.
 
@@ -2185,7 +2242,7 @@ def per_file_failure(
     callers to string-match prose to recover facts the classifier already knew
     — the exact pattern `error_code` exists to replace.
     """
-    classified = classify_user_error(exc)
+    classified = import_error(exc, diagnosis)
     if classified is None:
         return type(exc).__name__, None, None, None
     code = classified.code
@@ -2366,13 +2423,13 @@ def failed_file_result(
     logged: tuple[ImportOutcome, int] | None,
 ) -> PerFileResult:
     """The per-file row for an import that raised; ``logged`` wins when present."""
-    error, error_code, hint, details = per_file_failure(exc)
     outcome, row_count = logged or (failed_outcome(failure_code(exc)), 0)
     diagnosis = (
         _failure_diagnosis(exc, logged=logged is not None)
         if outcome == "needs_help"
         else None
     )
+    error, error_code, hint, details = per_file_failure(exc, diagnosis)
     return PerFileResult(
         path=path,
         status="failed",
@@ -2516,7 +2573,7 @@ def _read_ofx(canonical: Path, raw: bytes) -> tuple[Any, str]:
             parsed, file_path=canonical, cli_override=None, interactive=False
         )
     except InstitutionResolutionError as e:
-        raise ValueError(str(e)) from e
+        raise AuthoredValueError(str(e)) from e
     return parsed, origin
 
 
@@ -2627,7 +2684,7 @@ def _transform_rows(
         )
     except Exception as e:  # classified like the load path's failure
         # Type name only: Polars errors quote the offending cell.
-        error = ValueError(f"Transform failed: {type(e).__name__}")
+        error = AuthoredValueError(f"Transform failed: {type(e).__name__}")
         attach_diagnosis(error, diagnose("transform_failed", rows_read=len(df)))
         raise error from e
 
@@ -2839,7 +2896,7 @@ def _detect_file_type(file_path: Path) -> str:
     if suffix in TABULAR_EXTENSIONS:
         return "tabular"
 
-    raise ValueError(
+    raise AuthoredValueError(
         f"Unsupported file type: {suffix}. "
         f"Supported: .ofx, .qfx, .qbo, .pdf, .csv, .tsv, .xlsx, .parquet, .feather"
     )
@@ -2856,7 +2913,7 @@ def _selected_tabular_format(
     if not format_name:
         return None
     if format_name not in all_formats:
-        raise ValueError(
+        raise AuthoredValueError(
             f"Unknown format {format_name!r}. Available: {sorted(all_formats)}"
         )
     return all_formats[format_name]
@@ -2951,7 +3008,7 @@ def _validate_account_metadata(metadata: dict[str, dict[str, str]] | None) -> No
     for meta in metadata.values():
         unknown = set(meta) - _NEW_ACCOUNT_META_KEYS
         if unknown:
-            raise ValueError(
+            raise AuthoredValueError(
                 f"Unknown account_metadata field(s): {sorted(unknown)}. "
                 f"Valid: {sorted(_NEW_ACCOUNT_META_KEYS)}."
             )
@@ -3001,7 +3058,7 @@ def _resolve_binding_targets(
     valid = set(positions)
     if isinstance(bindings, ProposalBindings):
         if bindings.by_ref.keys() - valid:
-            raise ValueError(
+            raise AuthoredValueError(
                 "account_bindings_by_path references an unknown proposal_ref. "
                 f"Use this file's proposal refs ({', '.join(positions) or 'none'})."
             )
@@ -3017,7 +3074,7 @@ def _resolve_binding_targets(
     for index, src in enumerate(source_accounts):
         key = src.source_account_key
         if key in bindings and key in valid and key != proposal_ref(index):
-            raise ValueError(
+            raise AuthoredValueError(
                 f"account_bindings key {key!r} is ambiguous for this file: it is "
                 f"the source key for {proposal_ref(index)} and the positional ref "
                 f"for {key}. Bind {proposal_ref(index)} by its own ref, and the "
@@ -3039,7 +3096,7 @@ def _resolve_binding_targets(
         ref = proposal_ref(index)
         by_ref = None if ref in known else bindings.get(ref)
         if by_key is not None and by_ref is not None and by_key != by_ref:
-            raise ValueError(
+            raise AuthoredValueError(
                 f"account_bindings has conflicting values for the same account: "
                 f"{proposal_ref(index)} and its source key name different "
                 "accounts. Send one."
@@ -3160,7 +3217,7 @@ def _apply_account_bindings(
             # value would otherwise be truthy and bind a bogus account_id.
             # Checked before the pin conflict below so a blank value is reported
             # as blank rather than as a contradiction of some other id.
-            raise ValueError(
+            raise AuthoredValueError(
                 f"account_bindings entry for {proposal_ref(index)} has an empty "
                 'value; name an existing account, or use "new".'
             )
@@ -3172,7 +3229,7 @@ def _apply_account_bindings(
             # space into the keyword instead would be a guess: an account_id is
             # opaque, so "New" cannot be proven to be the keyword rather than
             # an id ("magic stays visible"). Name the near miss and stop.
-            raise ValueError(
+            raise AuthoredValueError(
                 f"account_bindings entry for {proposal_ref(index)} is {target!r}; "
                 'the mint keyword is exactly "new" (lowercase, no surrounding '
                 "spaces). Every other value is read as an existing account."
@@ -3185,7 +3242,7 @@ def _apply_account_bindings(
             # arriving through two parameters instead of one. Restating the same
             # id is agreement, not conflict: an agent answering a gate re-sends
             # what it already had.
-            raise ValueError(
+            raise AuthoredValueError(
                 f"account_bindings and account name different accounts for "
                 f"{proposal_ref(index)}. Send one."
             )
@@ -3248,6 +3305,25 @@ def _refuse_contradicted_bindings(
         )
 
 
+def _asks_sign_question(decision: "RouteDecision") -> bool:
+    """Whether the statement's amount signs need a person's answer.
+
+    Read it before the sign gate, which returns an answered decision.
+    """
+    if decision.recipe is None or decision.outcome != "transactions":
+        return False
+    return decision.rederived_from_sign is not None or (
+        decision.recipe.sign_convention == "negative_is_income"
+        and decision.matched_format_name is None
+    )
+
+
+def _request_answers(request: ImportRequest, decision: "RouteDecision") -> bool:
+    """Whether the request answers this statement; a bare confirm needs a question."""
+    confirm = request.confirm and _asks_sign_question(decision)
+    return dataclasses.replace(request, confirm=confirm).carries_answer
+
+
 def _printed_card(decision: "RouteDecision", doc: "PdfDocument") -> PrintedCard | None:
     """The card a statement prints; None unless both its parts are known."""
     issuer = (decision.fp or {}).get("issuer")
@@ -3264,6 +3340,10 @@ def _printed_card(decision: "RouteDecision", doc: "PdfDocument") -> PrintedCard 
         last_four=last_four,
         identifier=printed_identifier(decision.metadata.account_id),
         label=printed_label_key(decision.metadata.account_label),
+        # The printed type first: an inverting recipe reads as "credit" even on
+        # a statement that prints another type.
+        category=account_category(decision.metadata.account_type)
+        or account_category(pdf_account_type(decision)),
     )
 
 
@@ -3630,7 +3710,7 @@ class ImportService:
             return None
         existing_id, existing_status = existing
         if existing_status == "importing":
-            raise ValueError(
+            raise EarlierImportError(
                 f"A prior import of this file is in-progress or was "
                 f"interrupted (import_id {existing_id[:8]}..., "
                 f"status=importing). If the previous run crashed, pass "
@@ -3638,7 +3718,7 @@ class ImportService:
             )
         # An empty path matches no row, so this asks about the content alone.
         if self._import_log.find_existing_import("", file_sha256=digest) is None:
-            raise ValueError(
+            raise EarlierImportError(
                 f"An earlier import from this path (import_id "
                 f"{existing_id[:8]}...) recorded no fingerprint, so MoneyBin "
                 f"cannot tell whether this is the same file. Pass --force to "
@@ -3747,7 +3827,7 @@ class ImportService:
             raise
         except OSError as e:
             IMPORT_ERRORS_TOTAL.labels(source_type="ofx", error_type="read").inc()
-            raise ValueError(f"Could not read OFX file: {e}") from e
+            raise AuthoredValueError(f"Could not read OFX file: {e}") from e
         # Hash the raw bytes, not anything decoded from them — decoding is
         # lossy on non-UTF-8 content, so a digest taken after it would disagree
         # with every other channel's digest for the same file, and they all
@@ -3794,7 +3874,7 @@ class ImportService:
             IMPORT_ERRORS_TOTAL.labels(
                 source_type="ofx", error_type="institution_unresolved"
             ).inc()
-            raise ValueError(str(e)) from e
+            raise AuthoredValueError(str(e)) from e
 
         # Enumerate the account identities this file presents and gate on any
         # that aren't ratified yet — BEFORE begin_import, so a gated import opens
@@ -4085,6 +4165,8 @@ class ImportService:
         fallback_keys: Collection[str] = (),
         incoming_transactions: Mapping[str, Sequence[IncomingTransaction]]
         | None = None,
+        printed_card: PrintedCard | None = None,
+        pdf_layout_key: str | None = None,
     ) -> list[SourceAccount]:
         """Fold in the caller's answers, then stop on any identity still open.
 
@@ -4212,6 +4294,10 @@ class ImportService:
                 ),
                 reason="account_confirmation",
                 account_proposals=proposals,
+                card=(printed_card.institution, printed_card.last_four)
+                if printed_card
+                else None,
+                layout_key=pdf_layout_key,
                 ratified_bindings=ratified,
             )
         )
@@ -4542,7 +4628,11 @@ class ImportService:
                 no_row_limit=request.no_row_limit,
                 no_size_limit=request.no_size_limit,
             )
-            error = _unreadable_error(exc) if file_at_fault else exc
+            error = (
+                _unreadable_error(exc)
+                if file_at_fault
+                else _option_error(exc, request.encoding)
+            )
             if error is exc:
                 raise
             raise error from exc
@@ -5303,7 +5393,7 @@ class ImportService:
             # 'SAFEWAY #123'"), and this message now reaches the wire through
             # `per_file_failure`. The rejection row recorded above keeps the
             # diagnostic detail on the operator's side of the boundary.
-            error = ValueError(f"Transform failed: {type(e).__name__}")
+            error = AuthoredValueError(f"Transform failed: {type(e).__name__}")
             attach_diagnosis(error, diagnose("transform_failed", rows_read=len(df)))
             raise error from e
 
@@ -5964,6 +6054,7 @@ class ImportService:
         # The bridge response is agent-authored, not a human ratification. A
         # recipe that inverts every amount therefore follows the same gate as
         # deterministic PDFs before it can persist or load any rows.
+        answered = _request_answers(request, decision)
         decision = self._gate_pdf_sign_convention(
             decision,
             doc=doc,
@@ -6010,6 +6101,7 @@ class ImportService:
         metadata = _resolve_metadata_keys(
             [identity.source], request.account_metadata or {}
         )
+        fp = decision.fp
         gated = self._gate_account_proposals(
             pdf_resolver,
             [identity.source],
@@ -6019,6 +6111,10 @@ class ImportService:
             incoming_transactions={
                 identity.source.source_account_key: incoming_pdf_transactions(decision)
             },
+            printed_card=_printed_card(decision, doc),
+            pdf_layout_key=layout_key(fp)
+            if fp is not None and is_saveable_layout(doc, fp)
+            else None,
         )
         gated = self._with_given_names(pdf_resolver, gated, metadata)
 
@@ -6047,7 +6143,7 @@ class ImportService:
             bound_source=gated[0],
             account_metadata=metadata.get(gated[0].source_account_key, {}),
             rung="bridge",
-            answered=request.carries_answer,
+            answered=answered,
             in_outer_txn=in_outer_txn,
             observations=observations,
         )
@@ -6227,8 +6323,7 @@ class ImportService:
                 )
             )
 
-        is_auto_derived = decision.matched_format_name is None
-        if recipe.sign_convention != "negative_is_income" or not is_auto_derived:
+        if not _asks_sign_question(decision):
             return decision
 
         if confirm:
@@ -6716,6 +6811,7 @@ class ImportService:
         # `sign=` overrules the detector. Sits OUTSIDE the extract/route
         # try/except above: a confirmation is not a failed import. Raises before begin_import: nothing loads, and no
         # import_log row is stranded in "importing".
+        answered = _request_answers(request, decision)
         decision = self._gate_pdf_sign_convention(
             decision,
             doc=doc,
@@ -6790,6 +6886,7 @@ class ImportService:
                         account_id=confirmed_card.account_id,
                         account_name=account_name,
                     )
+            fp = decision.fp
             gated = self._gate_account_proposals(
                 pdf_resolver,
                 [identity.source],
@@ -6801,6 +6898,10 @@ class ImportService:
                         decision
                     )
                 },
+                printed_card=_printed_card(decision, doc),
+                pdf_layout_key=layout_key(fp)
+                if fp is not None and is_saveable_layout(doc, fp)
+                else None,
             )
             pdf_bound = self._with_given_names(pdf_resolver, gated, metadata)[0]
             pdf_metadata = metadata.get(pdf_bound.source_account_key, {})
@@ -6837,7 +6938,7 @@ class ImportService:
                 bound_source=pdf_bound,
                 account_metadata=pdf_metadata,
                 sign_override=request.sign,
-                answered=request.carries_answer,
+                answered=answered,
                 in_outer_txn=in_outer_txn,
                 observations=observations,
             )
@@ -6950,8 +7051,9 @@ class ImportService:
         recipe — see ``_persist_replayed_sign_override`` — and ``save_format``
         gates that write too, not just the first-contact save.
 
-        ``answered`` is ``ImportRequest.carries_answer``. Without it the result
-        carries no ``confirmed_card``, so nobody's silence covers another file.
+        ``answered`` is whether the request answered something this statement
+        asked (``_request_answers``). Without it the result carries no
+        ``confirmed_card``, so nobody's silence covers another file.
         """
         import polars as pl
 
@@ -7784,7 +7886,7 @@ class ImportService:
 
         file_type = _detect_file_type(path)
         if request.omitted_fields and file_type != "tabular":
-            raise ValueError("Optional omissions require a tabular import.")
+            raise AuthoredValueError("Optional omissions require a tabular import.")
         reject_unhonored_account_signals(
             file_type,
             account=request.account,
@@ -7843,7 +7945,7 @@ class ImportService:
                     labels={"source_type": "pdf"},
                 )
             return result
-        raise ValueError(f"Unsupported file type: {file_type}")
+        raise AuthoredValueError(f"Unsupported file type: {file_type}")
 
     def import_files(
         self,

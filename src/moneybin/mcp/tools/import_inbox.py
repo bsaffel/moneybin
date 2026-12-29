@@ -134,12 +134,26 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
                 "beside it."
             )
         actions = steps + actions
+    from moneybin.mcp.tools.import_tools import choose_action, explanation
+
     if sync_result.failed:
         actions.insert(
             0,
             "Some files failed — see each .error.yml sidecar's `suggestion` "
             "field for the recovery step",
         )
+    # Leaving the file alone is not worth asking about.
+    if any(len(choices) > 1 for _, choices in sync_result.explanations.values()):
+        actions.insert(0, choose_action("data.failed[]"))
+    failed = [
+        {
+            **entry,
+            **explanation(
+                *sync_result.explanations.get(str(entry["filename"]), (None, ()))
+            ),
+        }
+        for entry in sync_result.failed
+    ]
 
     actions.extend(refresh_rate_gap_hints(sync_result.refresh_steps))
     if sync_result.refresh_steps is not None:
@@ -170,7 +184,7 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
                 "list[ImportInboxProcessedEntry]",
                 sync_result.processed,
             ),
-            failed=cast("list[ImportInboxFailedEntry]", sync_result.failed),
+            failed=cast("list[ImportInboxFailedEntry]", failed),
             pending=cast("list[ImportInboxPendingEntry]", sync_result.pending),
             skipped=sync_result.skipped,
             ignored=sync_result.ignored,

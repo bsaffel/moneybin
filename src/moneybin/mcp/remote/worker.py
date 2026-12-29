@@ -314,6 +314,7 @@ async def run_worker(
                 state,
                 authority,
                 approved_redirect_uris=spec.approved_redirect_uris,
+                signed_chatgpt=True,
                 metadata_client=metadata,
                 upstream_transport_factory=lambda: PrivateIdentityTransport(
                     deployment=spec.deployment,

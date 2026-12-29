@@ -1234,7 +1234,7 @@ class TestExcelReader:
         path = tmp_path / "basic.xlsx"
         wb.save(path)
 
-        with pytest.raises(ValueError, match="no matching sheet"):
+        with pytest.raises(ValueError, match="No sheet named"):
             read_file(path, FormatInfo(file_type="excel"), sheet="NoSuchSheet")
 
     def test_blank_rows_above_header_match_between_xls_and_xlsx(

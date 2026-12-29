@@ -18,14 +18,14 @@ import polars as pl
 import polars.selectors as cs
 
 from moneybin import error_codes
-from moneybin.errors import UserError
+from moneybin.errors import AuthoredValueError, UserError
 from moneybin.extractors.tabular.date_detection import (
     detect_date_format,
     parse_amount_str,
 )
 from moneybin.extractors.tabular.format_detector import (
     FormatInfo,
-    TabularLimitError,
+    TabularRowLimitError,
     _read_sample_lines,  # pyright: ignore[reportPrivateUsage]  # shared package helper
 )
 from moneybin.extractors.tabular.formats import DATE_TYPED_TABULAR_FIELDS
@@ -155,15 +155,22 @@ def read_file(
             declared_date_format=declared_date_format,
         )
     elif info.file_type == "excel":
-        result = _read_excel(
-            path,
-            info,
-            skip_rows=skip_rows,
-            sheet=sheet,
-            source_bytes=source_bytes,
-            has_header=has_header,
-            declared_date_format=declared_date_format,
-        )
+        try:
+            result = _read_excel(
+                path,
+                info,
+                skip_rows=skip_rows,
+                sheet=sheet,
+                source_bytes=source_bytes,
+                has_header=has_header,
+                declared_date_format=declared_date_format,
+            )
+        except ValueError as exc:
+            if sheet is None or "no matching sheet" not in str(exc):
+                raise
+            raise AuthoredValueError(
+                f"No sheet named {sheet!r} in this workbook."
+            ) from None
     elif info.file_type == "parquet":
         result = _read_parquet(path, source_bytes=source_bytes)
     elif info.file_type == "feather":
@@ -176,7 +183,7 @@ def read_file(
     tabular_cfg = get_settings().providers.tabular
     row_count = len(result.df)
     if row_count > tabular_cfg.row_refuse_threshold and not no_row_limit:
-        raise TabularLimitError(
+        raise TabularRowLimitError(
             f"File has {row_count:,} rows, exceeding the "
             f"{tabular_cfg.row_refuse_threshold:,} row limit. "
             f"Use --no-row-limit to override."

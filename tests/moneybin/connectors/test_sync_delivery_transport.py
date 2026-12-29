@@ -32,8 +32,9 @@ def readiness(owner: Subject = OWNER) -> dict[str, object]:
 
 
 def client_for(handle: object) -> SyncClient:
-    client = SyncClient("https://broker.test/api", secret_store=MemoryStore())
-    client._read_token = lambda: "captured-token"  # type: ignore[method-assign]
+    store = MemoryStore()
+    store.values.update({"server": "https://broker.test/api", "jwt": "captured-token"})
+    client = SyncClient(store.values["server"], secret_store=store)
     client._client = httpx.Client(transport=httpx.MockTransport(handle))  # type: ignore[arg-type]
     return client
 
@@ -247,27 +248,36 @@ def test_half_specified_or_invalid_encrypted_ack_refused_before_network(
 
 def test_refresh_rechecks_owner_before_delivery_request() -> None:
     requested: list[str] = []
-    token = ["old"]
 
     def handle(request: httpx.Request) -> httpx.Response:
         requested.append(request.url.path)
-        if request.headers["Authorization"] == "Bearer old":
+        if request.url.path == "/api/auth/refresh":
+            assert "Authorization" not in request.headers
+            assert request.headers["Accept-Encoding"] == "identity"
+            assert json.loads(request.content) == {"refresh_token": "opaque-refresh"}
+            return httpx.Response(
+                200,
+                json={
+                    "access_token": "new",
+                    "refresh_token": "rotated",
+                    "expires_in": 3600,
+                },
+            )
+        if request.headers["Authorization"] == "Bearer captured-token":
             return httpx.Response(401)
+        assert request.headers["Authorization"] == "Bearer new"
         return httpx.Response(
             200, json=readiness(Subject(issuer=OWNER.issuer, subject="other-owner"))
         )
 
     client = client_for(handle)
-    client._read_token = lambda: token[0]  # type: ignore[method-assign]
-
-    def refresh(*, key_transport: bool = False) -> None:
-        assert key_transport
-        token[0] = "new"
-
-    client._refresh = refresh  # type: ignore[method-assign]
     with pytest.raises(SyncAPIError, match="identity changed"):
         client.get_delivery(JOB, expected=OWNER)
-    assert requested == ["/api/sync/keys/readiness", "/api/sync/keys/readiness"]
+    assert requested == [
+        "/api/sync/keys/readiness",
+        "/api/auth/refresh",
+        "/api/sync/keys/readiness",
+    ]
 
 
 @pytest.mark.parametrize(

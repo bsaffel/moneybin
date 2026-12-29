@@ -52,16 +52,29 @@ class KeyModel(BaseModel):
 
 
 class KeyActionStart(KeyModel):
-    """Broker-selected browser authority, without bearer or recovery material."""
+    """One local administrator action or one Cloud browser destination."""
 
     version: Literal[1]
     action_id: UUIDText
     action_digest: Digest
-    authorization_url: Annotated[str, Field(min_length=1, max_length=4096)]
+    authorization_url: Annotated[str, Field(min_length=1, max_length=4096)] | None = (
+        None
+    )
+    authorization_method: Literal["local_admin"] | None = None
     expires_at: SafeInt
 
     @model_validator(mode="after")
-    def _browser_destination(self) -> Self:
+    def _authority(self) -> Self:
+        if (
+            self.authorization_method == "local_admin"
+            and "authorization_url" not in self.model_fields_set
+        ):
+            return self
+        if (
+            self.authorization_url is None
+            or "authorization_method" in self.model_fields_set
+        ):
+            raise ValueError("Invalid key authorization method")
         try:
             url = httpx.URL(self.authorization_url)
         except httpx.InvalidURL:

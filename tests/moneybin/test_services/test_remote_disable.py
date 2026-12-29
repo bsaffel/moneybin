@@ -544,6 +544,7 @@ async def test_old_profile_owner_blocks_disable_after_binding_changes(
         before = (profile / "config.yaml").read_bytes()
         with pytest.raises(RemoteDisableError) as failure:
             await disable_remote_access("alpha")
-        assert failure.value.stage == "shutdown"
+        # The raise is `from None`, so name the hidden cause for a CI-only failure.
+        assert failure.value.stage == "shutdown", repr(failure.value.__context__)
         assert not failure.value.receipt.stopped_verified
         assert (profile / "config.yaml").read_bytes() == before

@@ -86,7 +86,7 @@ _REASONS: dict[ReasonCode, tuple[Stage | None, str]] = {
     "load_failed": (None, "The file was read, but saving its rows failed"),
     "import_refused": (
         None,
-        "MoneyBin stopped before loading this file; the error says why",
+        "MoneyBin stopped before loading this file",
     ),
     "unrecognized": (None, "MoneyBin could not read this file"),
 }

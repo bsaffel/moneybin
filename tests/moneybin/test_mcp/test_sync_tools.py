@@ -121,6 +121,25 @@ async def test_sync_link_login_begins_nonblocking_safe_session(
 
 
 @pytest.mark.unit
+@patch("moneybin.mcp.tools.sync._build_sync_auth_service")
+async def test_local_login_directs_user_to_broker_console(
+    mock_build: MagicMock,
+) -> None:
+    mock_build.return_value.begin.return_value = SyncAuthResult(
+        auth_session_id="syncauth_abc",
+        status="pending",
+        user_code="a" * 32,
+        verification_url=None,
+        expiration="2026-07-19T00:15:00+00:00",
+    )
+    result = await sync_module.sync_link(mode="login")
+    assert "moneybin-sync approve-device" in result.actions[0]
+    assert "profile_id" in result.actions[0]
+    assert "moneybin profile show <name>" in result.actions[0]
+    assert "sync_status" in result.actions[1]
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize(
     "expiration", ["2026-07-19T00:15:00+00:00", "2026-07-18T20:15:00-04:00"]
 )

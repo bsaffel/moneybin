@@ -17,9 +17,11 @@ Per design — no per-endpoint configuration knobs unless evidence demands them.
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import logging
+import re
 import sys
 import time
 import webbrowser
@@ -30,6 +32,7 @@ from urllib.parse import unquote_to_bytes, urlsplit
 from uuid import UUID
 
 import httpx
+from filelock import FileLock, Timeout
 from pydantic import BaseModel, ValidationError
 
 from moneybin import error_codes
@@ -92,6 +95,7 @@ _PENDING_KEY = "pending"
 _KEYRING_SERVER_KEY = "server"
 
 _DEFAULT_TIMEOUT = httpx.Timeout(15.0, connect=10.0)
+_REFRESH_WAIT = 5.0
 _LONG_TIMEOUT = httpx.Timeout(120.0, connect=10.0)
 _LINK_POLL_INTERVAL = 3.0
 # How long the CLI waits for the user to finish the browser link flow before
@@ -135,6 +139,39 @@ def validate_server_url_transport(
     ) from None
 
 
+def _credential_lock() -> FileLock:
+    """Keep pair comparisons and multi-slot keychain changes indivisible."""
+    from moneybin.config import get_base_dir
+
+    return FileLock(
+        get_base_dir() / ".sync-credentials.lock",
+        mode=0o600,
+        preserve_lock_file=True,
+        fallback_to_soft=False,
+    )
+
+
+def prepare_login(
+    client: SyncClient, challenge: DeviceAuthorizationChallenge
+) -> str | None:
+    """Bind a local profile before disclosing its code, or return the Cloud URL."""
+    uri = challenge.verification_uri_complete or challenge.verification_uri
+    if not uri:
+        raise SyncAPIError("Missing device authorization destination.")
+    # The broker advertises its bind address, which may differ from our API
+    # origin. Use the route only to choose instructions, never as a target.
+    try:
+        destination = urlsplit(uri)
+    except ValueError:
+        raise SyncAPIError("Invalid device authorization destination.") from None
+    if destination.path != "/auth/device/pending":
+        return uri
+    if not re.fullmatch("[0-9a-f]{32}", challenge.user_code):
+        raise SyncAPIError("Invalid local device pairing request.")
+    client.poll_login(challenge.device_code.get_secret_value(), bind_profile=True)
+    return None
+
+
 class SyncClient:
     """HTTP client using profile-scoped SecretStore credentials."""
 
@@ -167,7 +204,19 @@ class SyncClient:
         except SecretNotFoundError:
             return None
 
-    def _store_tokens(self, *, access_token: str, refresh_token: str) -> None:
+    def _store_tokens(
+        self,
+        *,
+        access_token: str,
+        refresh_token: str,
+        expected: tuple[str, str] | None = None,
+    ) -> None:
+        with _credential_lock():
+            if expected is not None and self._stored_pair() != expected:
+                raise SyncAuthError("Sync login changed. Retry the retained operation.")
+            self._publish_tokens(access_token, refresh_token)
+
+    def _publish_tokens(self, access_token: str, refresh_token: str) -> None:
         """Publish a verified pair; interrupted writes remain unavailable."""
         if not access_token.strip() or not refresh_token.strip():
             raise SecretStorageUnavailableError("Sync credential pair is incomplete.")
@@ -232,6 +281,10 @@ class SyncClient:
             )
 
     def _read_pair(self) -> tuple[str, str] | None:
+        with _credential_lock():
+            return self._stored_pair()
+
+    def _stored_pair(self) -> tuple[str, str] | None:
         if self._optional_key(_PENDING_KEY) is not None:
             raise SecretStorageUnavailableError(
                 "Sync credential storage was interrupted. Run `moneybin sync login` again."
@@ -281,11 +334,15 @@ class SyncClient:
     @classmethod
     def clear_tokens_for_profile(cls, profile_id: str) -> None:
         """Remove only the named broker identity's credentials and legacy file."""
-        cls._delete_pair(SecretStore.for_sync(profile_id))
+        with _credential_lock():
+            cls._delete_pair(SecretStore.for_sync(profile_id))
         cls._legacy_token_path(profile_id).unlink(missing_ok=True)
 
-    def _clear_tokens(self) -> None:
-        self._delete_pair(self._store)
+    def _clear_tokens(self, *, expected: tuple[str, str] | None = None) -> None:
+        with _credential_lock():
+            if expected is not None and self._stored_pair() != expected:
+                return
+            self._delete_pair(self._store)
         self._legacy_token_path(self._profile_id).unlink(missing_ok=True)
 
     # ------------------------------ Login ------------------------------
@@ -301,17 +358,31 @@ class SyncClient:
         code_resp.raise_for_status()
         return DeviceAuthorizationChallenge.model_validate(code_resp.json())
 
-    def poll_login(self, device_code: str) -> LoginPollResult:
+    def poll_login(
+        self, device_code: str, *, bind_profile: bool = False
+    ) -> LoginPollResult:
         """Poll device authorization once and persist tokens only on completion."""
         token_body: dict[str, str] = {"device_code": device_code}
         if self._profile_id:
             token_body["profile_id"] = self._profile_id
+        elif bind_profile:
+            raise SyncAPIError("Local device pairing requires a profile.")
         try:
             poll = self._client.post("/auth/device/token", json=token_body)
-        except httpx.RequestError as e:
+        except httpx.RequestError:
             raise SyncAPIError(
-                f"sync server unreachable at {self._server_url}: {e}"
-            ) from e
+                "Device authorization unavailable. Please retry."
+            ) from None
+        if bind_profile:
+            try:
+                pending = poll.status_code == 202 and parse_key_json(poll.content) == {
+                    "status": "pending"
+                }
+            except (ValueError, RecursionError):
+                pending = False
+            if not pending:
+                raise SyncAPIError("Local administrator approval was not requested.")
+            return LoginPollResult(status="pending")
         if poll.status_code == 200:
             token = AuthToken.model_validate(poll.json())
             self._store_tokens(
@@ -341,12 +412,18 @@ class SyncClient:
         """Run the blocking CLI wrapper over the nonblocking device flow."""
         if challenge is None:
             challenge = self.begin_login()
-        uri = challenge.verification_uri_complete or challenge.verification_uri
-        if uri is None:  # pragma: no cover — validated by the response model
-            raise SyncAPIError("device authorization response omitted verification URI")
-        print(f"To sign in, visit: {uri}", file=sys.stderr)  # noqa: T201
+        uri = prepare_login(self, challenge)
+        if uri is None:
+            print(  # noqa: T201  # temporary login instructions belong on stderr
+                "On your broker, run moneybin-sync approve-device and enter this "
+                "temporary code. Approve only if the broker shows profile ID "
+                f"{self.consumer_id!r}. Pairing lasts until revoked.",
+                file=sys.stderr,
+            )
+        else:
+            print(f"To sign in, visit: {uri}", file=sys.stderr)  # noqa: T201
         print(f"Code: {challenge.user_code}", file=sys.stderr)  # noqa: T201
-        if open_browser:
+        if uri is not None and open_browser:
             try:
                 webbrowser.open(uri)
             except webbrowser.Error:
@@ -373,10 +450,10 @@ class SyncClient:
         params: dict[str, str] | None = None,
         timeout: httpx.Timeout = _DEFAULT_TIMEOUT,
     ) -> httpx.Response:
-        token = self._read_token()
-        if token is None:
+        pair = self._read_pair()
+        if pair is None:
             raise SyncAuthError("not authenticated — run `moneybin sync login`")
-        headers = {"Authorization": f"Bearer {token}"}
+        headers = {"Authorization": f"Bearer {pair[0]}"}
         try:
             resp = self._client.request(
                 method,
@@ -387,9 +464,8 @@ class SyncClient:
                 timeout=timeout,
             )
             if resp.status_code == 401:
-                self._refresh()  # raises SyncAuthError on failure
-                token = self._read_token()
-                headers["Authorization"] = f"Bearer {token}"
+                pair = self._refresh(expected=pair)
+                headers["Authorization"] = f"Bearer {pair[0]}"
                 resp = self._client.request(
                     method,
                     path,
@@ -403,7 +479,7 @@ class SyncClient:
                     # drift, server-side revocation, or the refresh issued a
                     # token the resource server rejects. Treat as auth (run
                     # sync login), not generic API.
-                    self._clear_tokens()
+                    self._clear_tokens(expected=pair)
                     raise SyncAuthError(
                         "session expired after refresh — run `moneybin sync login`"
                     )
@@ -421,16 +497,38 @@ class SyncClient:
             )
         return resp
 
-    def _refresh(self, *, key_transport: bool = False) -> None:
-        """Exchange refresh token for a new access token (rotating refresh tokens)."""
+    def _refresh(
+        self, *, expected: tuple[str, str] | None = None, key_transport: bool = False
+    ) -> tuple[str, str]:
+        """Serialize single-use exchanges without blocking login or logout."""
+        from moneybin.config import get_base_dir
+
+        scope = hashlib.sha256((self._profile_id or "").encode()).hexdigest()
+        try:
+            with FileLock(
+                get_base_dir() / f".sync-refresh-{scope}.lock",
+                timeout=_REFRESH_WAIT,
+                mode=0o600,
+                preserve_lock_file=True,
+                fallback_to_soft=False,
+            ):
+                return self._exchange_refresh(expected, key_transport=key_transport)
+        except Timeout:
+            raise SyncAPIError(
+                "Sync refresh is already running. Please retry."
+            ) from None
+
+    def _exchange_refresh(
+        self, expected: tuple[str, str] | None, *, key_transport: bool
+    ) -> tuple[str, str]:
         pair = self._read_pair()
+        if expected is not None and pair != expected:
+            raise SyncAuthError("Sync login changed. Retry the retained operation.")
         if pair is None:
-            if not key_transport:
-                self._clear_tokens()
             raise SyncAuthError("no refresh token stored — run `moneybin sync login`")
         refresh = pair[1]
-        if key_transport:
-            try:
+        try:
+            if key_transport:
                 body = self._bounded_key_http(
                     "POST",
                     "/auth/refresh",
@@ -438,34 +536,32 @@ class SyncClient:
                     content=json.dumps({"refresh_token": refresh}).encode(),
                     maximum=16384,
                 )
-            except SyncAuthError:
-                # A login may have replaced the rejected pair during the request.
-                if self._read_pair() == pair:
-                    self._clear_tokens()
-                raise SyncAuthError(
-                    "session expired — run `moneybin sync login`"
-                ) from None
-            token = self._key_model(AuthToken, body)
-            if self._read_pair() != pair:
-                raise SyncAuthError("Sync login changed. Retry the retained operation.")
-            self._store_tokens(
-                access_token=token.access_token, refresh_token=token.refresh_token
-            )
-            return
-        try:
-            resp = self._client.post("/auth/refresh", json={"refresh_token": refresh})
-        except httpx.RequestError as e:
+                token = self._key_model(AuthToken, body)
+            else:
+                resp = self._client.post(
+                    "/auth/refresh", json={"refresh_token": refresh}
+                )
+                if resp.status_code == 401:
+                    raise SyncAuthError("Refresh rejected.")
+                if resp.status_code != 200:
+                    raise SyncAPIError(
+                        "Sync session could not be refreshed. Please retry.",
+                        status_code=resp.status_code,
+                    )
+                token = AuthToken.model_validate_json(resp.content)
+        except (httpx.RequestError, ValidationError):
             raise SyncAPIError(
-                f"sync server unreachable at {self._server_url}: {e}"
-            ) from e
-        if resp.status_code != 200:
-            self._clear_tokens()
-            raise SyncAuthError("session expired — run `moneybin sync login`")
-        token = AuthToken.model_validate(resp.json())
+                "Sync session could not be refreshed. Please retry."
+            ) from None
+        except SyncAuthError:
+            self._clear_tokens(expected=pair)
+            raise SyncAuthError("session expired — run `moneybin sync login`") from None
         self._store_tokens(
             access_token=token.access_token,
             refresh_token=token.refresh_token,
+            expected=pair,
         )
+        return token.access_token, token.refresh_token
 
     def key_origin(self) -> str:
         """Require encrypted transport and explicitly derive the bare AAD origin."""
@@ -589,10 +685,11 @@ class SyncClient:
         if expected is None and (method != "GET" or path != _READINESS_PATH):
             raise SyncAPIError("A trusted sync identity is required.")
         self.key_origin()
-        token = self._read_token()
-        if token is None:
+        pair = self._read_pair()
+        if pair is None:
             raise SyncAuthError("Not authenticated; run `moneybin sync login`.")
         for attempt in range(2):
+            token = pair[0]
             try:
                 if expected is not None:
                     # A concurrent login must not swap the bearer after this check.
@@ -616,21 +713,12 @@ class SyncClient:
                     octets=octets,
                 )
             except SyncAuthError:
-                if self._read_token() != token:
-                    raise SyncAuthError(
-                        "Sync login changed. Retry the retained operation."
-                    ) from None
                 if attempt == 1:
-                    self._clear_tokens()
+                    self._clear_tokens(expected=pair)
                     raise SyncAuthError(
                         "Sync key session expired after refresh."
                     ) from None
-                self._refresh(key_transport=True)
-                token = self._read_token()
-                if token is None:
-                    raise SyncAuthError(
-                        "Sync key authentication unavailable."
-                    ) from None
+                pair = self._refresh(expected=pair, key_transport=True)
         raise SyncAuthError("Sync key authentication unavailable.")
 
     @staticmethod
@@ -686,7 +774,7 @@ class SyncClient:
         )
 
     def key_action_start(self, body: bytes, *, expected: Subject) -> KeyActionStart:
-        """Start an immutable broker-mediated browser action."""
+        """Start an immutable broker-mediated key action."""
         return self._key_model(
             KeyActionStart,
             self._key_request(

@@ -118,16 +118,24 @@ unexplained lines separately, and why the sign confirmation stays.
    `pending/`. Files named on a command line from outside `pending/` are not
    retried. A sign question names the direction to choose and is never offered
    as `--accept` alone.
-9. **Finish the rest.** After a PDF imports and its layout is saved, MoneyBin
-   retries the files in `pending/` whose sidecar asks the sign question for
-   that `layout_key`. One refresh then covers the imported file and every retry.
+9. **Finish the rest.** After a PDF imports, MoneyBin retries two sets of files
+   in `pending/`. One refresh then covers the imported file and every retry.
+   - **Same layout.** Files whose sidecar asks the sign question for the imported
+     file's `layout_key`, once that layout is saved.
+   - **Same card.** Files whose sidecar asks the account question and records the
+     same institution and last four, when the import carried a person's answer.
+     The layout does not matter, nor does whether it was saved: `save_format` is
+     not a choice about the account. A file of the same card waiting on another
+     layout's sign question keeps waiting.
    - **Where.** `import confirm`, `import files` with one path, and the MCP
      tools `import_confirm` and `import_files` with one path. A call with
      several paths retries nothing.
-   - **Trigger.** The saved layout, not the answer. If a run stops early,
-     because the inbox is locked, the time limit passed or an error occurred,
-     importing any one of the waiting files retries the rest. That import
-     settles their accounts only if it carries an answer (see Accounts).
+   - **Trigger.** The saved layout for the first set, the person's answer for the
+     second. A run can stop early because the inbox is locked, the time limit
+     passed or an error occurred. The files it did not reach stay in `pending/`.
+     Importing any one of a layout's files retries the rest of that layout, and
+     answering any one of a card's files retries the rest of that card. Accounts
+     are settled only by an answer (see Accounts).
    - **Each file.** Every check in requirement 5 still runs. A success moves to
      `processed/`. A file that raises a different question, such as which
      account it belongs to, stays in `pending/` with that question. A failure
@@ -137,7 +145,9 @@ unexplained lines separately, and why the sign confirmation stays.
      into the imported file's account. A waiting statement joins it only when:
      - the import carried a person's answer: a confirmed or chosen sign, or an
        account. A plain import of a waiting file binds no other file, and neither
-       does an AI recipe that nobody confirmed;
+       does an AI recipe that nobody confirmed. A bare `--accept` counts only
+       when the statement had asked a question; accepting one that asked nothing
+       loads no other file;
      - both print the same last four and the same institution, and the PDF
        issuer detector recognizes that institution as a whole word (an unknown
        issuer never matches, and "Purchases" is not Chase);
@@ -146,6 +156,12 @@ unexplained lines separately, and why the sign confirmation stays.
        imported file did not print, such as `SAV-1234` after `1234`, could be
        another account with that ending, so it asks, whatever order the files
        run in;
+     - its account type is not known to differ from the imported file's. A
+       printed type MoneyBin does not recognize counts as different from any
+       other type. A
+       savings statement does not join a credit card with the same institution
+       and last four; it keeps asking. A statement that prints no type still
+       matches on institution and last four;
      - any account name it prints is one the imported file also prints, or the
        confirmed account's own name. Names
        are cleaned of account numbers and compared without case or punctuation.
@@ -160,8 +176,15 @@ unexplained lines separately, and why the sign confirmation stays.
      statement with an account question stays in `pending/` with it. A different
      last four is not covered: another card's first statement can load as its own
      new account, and the retry never adds it to the confirmed one.
-   - **Not retried.** Nothing is retried with `--no-save-format`, for a layout
-     requirement 11 will not save, or from a sidecar with no `layout_key`.
+
+     The account question itself, in the CLI and over MCP, says how many other
+     files the answer may load.
+   - **Not retried.** With `--no-save-format`, or for a layout requirement 11 will
+     not save, no file is retried for its layout; files of the same card still
+     are. Under `--no-save-format` (`save_format=false`), those retries save no
+     layout either. A sidecar with no `layout_key` is never retried for its layout. One that
+     records no card, as those written before this rule do, is never retried for
+     its card and is answered on its own.
    - **Result.** It lists every file retried and every file still waiting. A
      file bound under the approval names the account it went into.
 
@@ -433,6 +456,18 @@ has a `kind` (`unlock`, `download`, `ai_help` or `leave`), a `text` and a
 `command`, which is null for `leave`. A file retried after a confirmed layout
 carries both on its `retried_files` entry.
 
+An inbox drain carries both on each `failed` entry that needs help and in that file's `.error.yml` sidecar. A failed entry's `message` is the diagnosis, a fixed sentence for its `error_code`, or the error's class name. It is never an exception's own message, which can quote the file.
+
+The same holds for `import files`, `import preview`, `import confirm`, the MCP import tools and the error of a refresh step. Their error text is one of:
+
+- a message MoneyBin wrote, which holds no text from the file;
+- the diagnosis, or "The import failed (ClassName)." where there is none;
+- "<Step> failed — the cause is in the local log" for a refresh step.
+
+A parser's or library's own message is never repeated. In code, `AuthoredValueError` marks the messages that are safe, and every other `ValueError`, `LookupError` or bare `OSError` is reworded by `classify_file_error`.
+
+A confirmation still shows the file's column names and sample rows, as the proposal to decide on. A column-mapping refusal names only the columns the caller sent.
+
 One new command:
 
 ```bash
@@ -466,7 +501,7 @@ No new tool. `import_files`, `import_preview`, `import_confirm` and
 content-free `diagnosis` and the ordered `choices`. Both have the CLI's shape,
 except that a choice names the tool call that does it in `call`, and fills
 `command` only when no tool can. They sit beside `outcome`: on the file's
-`files[]` entry, in `data`, or in `error.details` when the call is refused. One
+`files[]` entry, on the inbox drain's `failed[]` entry, in `data`, or in `error.details` when the call is refused. One
 line in `actions[]`, or in `error.hint`, tells the agent to show them to the
 person and not to pick. The request for consent to AI help states each file's
 reason, and the diagnosis stays on the result after consent.
@@ -481,7 +516,8 @@ how many files are waiting on it.
 `import_confirm` and single-path `import_files` return `retried_files` and
 `files_still_waiting` (requirement 9), with `bound_account` on each file bound
 under the approval. The sign approval states how many files
-in `pending/` it also covers, names up to ten and, when any do, states how many
+in `pending/` it also covers, same-card files waiting on the account question
+included. It names up to ten and, when any do, states how many
 print the same institution and last four. The approval is bound to those files
 and that count, so a change to either before the import refuses the approval and
 the person is asked again. No retry starts more than 60 seconds into the call,
@@ -509,7 +545,8 @@ Access.
    Delivered on `import files`, `preview`, `confirm` and `inbox`.
 2. **Reasons and choices.** Requirements 7 and 12 to 16. Delivered on
    `import files`, `import diagnose`, on `import confirm` for a rejected AI
-   layout, and on MCP `import_files`, `import_preview` and `import_confirm`.
+   layout, on MCP `import_files`, `import_preview` and `import_confirm`, and on
+   inbox drains and their error sidecars.
 3. **One question per layout.** Requirements 8 to 11.
 4. **More local strategies.** Requirements 4 to 6.
 5. **Problem reports.** Requirements 17 to 21, 25 and 26.
@@ -575,7 +612,8 @@ them. A new one must name the question it answers; see
    would be easier to predict but would add a step. The question states how many
    files the answer covers, so the person sees the effect before agreeing. The
    same approval puts waiting statements that print the same institution and last
-   four into the same account.
+   four into the same account, including those that wait only on the account
+   question.
 3. **A text PDF with no tables is judged by whether it looks like a statement.**
    With card disclosures or a transaction header it is `needs_help`, so the
    person gets the reason and the choices. Without either, or without a text
