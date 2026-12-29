@@ -486,8 +486,7 @@ secret material and hands-on operator territory; see
 `register_core_tools()` must exactly equal `STANDARD_TOOL_NAMES`; no hidden
 FastMCP aliases are allowed. Tests inventory the actual `tools/list` response,
 render coarse schemas, enforce description and metadata budgets, prove parity,
-and compare the deterministic 50-tool capture against the frozen baseline.
+and keep the 50-tool snapshot smaller than the frozen baseline.
 
-The deterministic comparison passed, but `promotion_ready: false`: the context
-budget and host-native deferral are not observed. The governing spec and
+The context budget and host-native deferral are not observed. The governing spec and
 ADR-016 therefore remain in-progress and Proposed respectively.

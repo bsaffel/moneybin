@@ -429,12 +429,11 @@ not sit a second dispatcher beside it.
 **The MCP registry remains the operating 50-tool contract.** This draft does
 not reserve identities or count them against the hard maximum of 50. The
 implementing PR must first try an existing projection, method, batch, target
-state, report entry, or workflow umbrella, then complete the seven-question
+state, report entry, or workflow umbrella, then complete the
 admission record in `mcp-tool-surface-scaling.md` for each capability that still
 requires a distinct identity. Because the registry is already above 40, that PR
 also owes the full carrying-weight review, exact serialized metadata delta, and
-persisted selection, argument, workflow, safety, and schema-compatibility
-evidence. Until those gates pass, the capabilities remain unnamed and the only
+schema-compatibility evidence. Until those gates pass, the capabilities remain unnamed and the only
 MCP report contract is the shipped `reports` catalog/runner.
 
 The capability boundaries follow `surface-design.md`, not a desired tool count.
@@ -832,9 +831,8 @@ remains the only MCP identity this draft assumes.
   not reserved tool names. Fitting `surface-design.md`'s shapes is not the
   admission test: the implementing PR must first try an existing projection,
   method, batch, target state, report entry, or workflow umbrella, then supply
-  the seven-question record, serialized byte delta, and evaluation evidence for
-  every remaining identity. The 50-tool standard registry does not grow until
-  that evidence passes; the fallback is an existing admitted operation or
+  the admission record and serialized byte delta for every remaining identity. The 50-tool standard registry does not grow until
+  that record passes; the fallback is an existing admitted operation or
   CLI-only operator control, not a speculative alias or an override of
   ADR-016's hard maximum.
 
