@@ -40,6 +40,7 @@ _GUIDED = tuple(
         "pairings",
         "decisions",
         "unlocks",
+        "verifications",
     )
 )
 _ROUTES = {
@@ -301,9 +302,11 @@ def guided_openapi() -> dict[str, Any]:
         description=(
             "Test dependencies only. Require the launch cookie and tab proof. "
             "Creation, publication, decisions and unlocks accept JSON. Only connections "
-            "accepts query parameters. Pairings, decisions and unlocks are single use. "
+            "accepts query parameters. Pairings, decisions, unlocks and verifications "
+            "are single use. "
             "Replaying a successful POST to one of these endpoints returns 409. "
-            "No live session can finish or grant access."
+            "Verification requires fresh client evidence. Finish rechecks that evidence "
+            "and closes only a completed simulation. No live access is granted."
         ),
     )
     _, definitions = models_json_schema(
@@ -316,6 +319,8 @@ def guided_openapi() -> dict[str, Any]:
         ref_template="#/components/schemas/{model}",
     )
     spec["components"]["schemas"].update(definitions["$defs"])
+    finish = spec["paths"][_RESOURCE + "/finish"]["post"]["responses"]
+    finish["200"].update(_content("SessionStatus", "ConnectionSessionStatus"))
     for path in _GUIDED:
         operation = _operation(path, "POST", injected=True)
         responses = operation["responses"]
@@ -326,6 +331,9 @@ def guided_openapi() -> dict[str, Any]:
             responses["200"].update(
                 _content("PairingProof"), description="One-use form proof."
             )
+        elif path.endswith("/verifications"):
+            responses.pop("503")
+            responses["200"].update(_content("ConnectionSessionStatus"))
         elif path.endswith(("/decisions", "/unlocks")):
             name = "Decision" if path.endswith("/decisions") else "Unlock"
             operation["requestBody"] = {"required": True, **_content(name)}

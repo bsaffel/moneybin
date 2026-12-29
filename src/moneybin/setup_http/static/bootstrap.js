@@ -8,6 +8,7 @@
   const cancel = byId("cancel");
   const consent = byId("consent");
   const seconds = byId("seconds");
+  let expiryTimer;
   const root = "/api/v1/admin/setup-sessions";
   const options = {
     mode: "same-origin", redirect: "error", cache: "no-store",
@@ -16,6 +17,7 @@
   };
 
   function close(message) {
+    if (expiryTimer) clearTimeout(expiryTimer);
     if (consent.open) consent.close();
     byId("wizard").hidden = byId("actions").hidden = true;
     status.textContent = message;
@@ -94,6 +96,7 @@
       const { phase, preflight: result, decision_status: observed } = revision;
       const recipient = byId("recipient").textContent;
       const desktop = recipient === "Claude" ? "Claude Desktop" : "ChatGPT desktop";
+      const leaseEnd = localTime(revision.unlock_expires_at);
       const steps = {
         blocked: ["Check this Mac", "Retry check", "Resolve the blocked or unknown checks in the selected environment, then retry."],
         prepare_identity: ["Prepare private sign-in", "Prepare identity", "Verify Tailscale access and any required administrator approval. Set up Pocket ID privately before publication."],
@@ -107,7 +110,11 @@
           ? `Connection approval ${observed.connection_approved ? "present" : "absent"}. Remembered sharing permission ${observed.standing_consent ? "present" : "absent"}. Cancel setup before starting a fresh review.`
           : "Check connection approval and remembered sharing permission. Setup will not repeat the decision or unlock the profile."],
         review_unlock: [`Unlock ${profile}`, "", "Choose a duration or cancel setup. Cancelling keeps the decision."],
-        unlock_confirmed: ["Timed unlock", "", `Unlock confirmed until ${localTime(revision.unlock_expires_at)}. Assistant access remains unverified. Cancelling setup does not lock the profile.`],
+        unlock_confirmed: ["Verify the connection", "Verify connection", `Unlock confirmed until ${leaseEnd}. Check for a nonfinancial request from ${recipient} and current report permission.`],
+        verification_pending: ["Verify the connection", "Verify connection", `Waiting for a client probe and current permission. Ask ${recipient} to check the connection without reading financial data, then verify again.`],
+        verified: ["Review the connection", "", "Connection verified. Finish checks access again and closes this simulation."],
+        approval_expired: ["Approval expired", "", "Cancel and start a fresh review. Check the lock separately with the status command."],
+        unlock_expired: ["Unlock expired", "", "Cancel and start setup again. A fresh unlock is required."],
         ambiguous: ["Connection unclear", "", "More than one connection matches. Cancel and restart setup."],
       };
       const [title, action, instruction] = steps[phase];
@@ -118,9 +125,16 @@
         ? "Simulated publication only. No live access."
         : "Private setup. No public address enabled.";
       const findings = byId("findings");
-      findings.hidden = byId("sign-in").hidden = ["review_access", "decision_unconfirmed", "review_unlock", "unlock_confirmed"].includes(phase);
+      const unlocked = ["unlock_confirmed", "verification_pending", "verified"].includes(phase);
+      byId("sign-in").hidden = Boolean(revision.unlock_expires_at || revision.terms || revision.choice || phase === "decision_unconfirmed");
+      findings.hidden = !unlocked && byId("sign-in").hidden;
       findings.replaceChildren();
-      for (const [label, value] of [
+      for (const [label, value] of unlocked ? [
+        ["Configured", profile], ["Reachable", "Yes"], ["Signed in", recipient],
+        ["Approved", revision.choice === "allow" ? "Reviewed reports" : "Low aggregates"],
+        ["Unlocked", "Until " + leaseEnd],
+        ["Verified", revision.verified_at ? localTime(revision.verified_at) : "Pending"],
+      ] : [
         ["Profile", result.profile], ["Required helpers", result.helpers],
         ["Private storage", result.storage], ["Owner session", result.owner],
         ["Local communication", result.communication],
@@ -141,6 +155,20 @@
       // A held Enter on the preceding step must never activate publication.
       publish.hidden = phase !== "review_publication";
       byId("unlock").hidden = byId("lease").hidden = phase !== "review_unlock";
+      byId("finish").hidden = phase !== "verified";
+      byId("recovery").hidden = !result.published;
+      byId("operator").textContent = `moneybin --profile ${profile} mcp remote`;
+      clearTimeout(expiryTimer);
+      if (unlocked || phase === "review_unlock") {
+        if (unlocked) byId("exposure").textContent += " Dashboard creation and refresh remain unverified.";
+        const grant = Date.parse(revision.approval_expires_at);
+        const lease = unlocked ? Date.parse(revision.unlock_expires_at) : Infinity;
+        expiryTimer = setTimeout(() => {
+          revision.phase = grant < lease ? "approval_expired" : "unlock_expired";
+          revision.next_action = "restart_setup";
+          guide();
+        }, Math.max(0, Math.min(grant, lease) - Date.now()));
+      }
       if (phase === "review_unlock") {
         byId("decision").textContent = revision.choice === "allow"
           ? `Sharing permission remembered for ${recipient} on ${profile} until revoked.`
@@ -154,6 +182,10 @@
 
     async function advance() {
       const action = revision?.next_action;
+      if (action === "verify") {
+        status.textContent = "Checking client activity and current permission…";
+        return postStep("/verifications");
+      }
       if (action === "pair_browser") {
         const popup = window.open("/handoff", "_blank");
         if (!popup) {
@@ -187,6 +219,7 @@
     async function postStep(suffix, selection) {
       const response = await request(path + suffix, "POST", selection);
       if (!response.ok) {
+        if (suffix === "/finish" || suffix === "/verifications") return restart();
         status.textContent = "Setup could not verify progress. Check again or cancel setup.";
         publish.hidden = true;
         next.hidden = false;
@@ -196,6 +229,9 @@
       }
       tag = response.headers.get("ETag");
       revision = await response.json();
+      if (revision.phase === "completed") {
+        return close("Offline simulation complete. No live access. You can close this tab.");
+      }
       guide();
     }
 
@@ -278,6 +314,11 @@
       }
     });
     onClick("again", check);
+    onClick("finish", async () => {
+      if (revision?.next_action !== "finish") return;
+      status.textContent = "Rechecking client activity and current permission…";
+      await postStep("/finish");
+    });
     for (const choice of ["allow", "decline"]) {
       onClick(choice, async () => {
         if (revision?.next_action !== "decide") return;

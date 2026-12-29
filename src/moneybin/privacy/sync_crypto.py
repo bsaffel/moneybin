@@ -8,6 +8,7 @@ import json
 import re
 import secrets
 from dataclasses import dataclass
+from time import monotonic
 from typing import Protocol, cast
 from uuid import UUID
 
@@ -218,15 +219,28 @@ def decrypt_fragment(
     ciphertext: bytes, identity: SecretStr, limits: DeliveryLimits
 ) -> bytes:
     """Return bytes only after native whole-message authentication succeeds."""
+    from moneybin.metrics.registry import (
+        SYNC_DECRYPTION_DURATION_SECONDS,
+        SYNC_DECRYPTION_OUTCOMES_TOTAL,
+    )
+
+    start = monotonic()
+    outcome = "failed"
     try:
         _preflight(ciphertext, limits)
         key = _identity(identity)
         plaintext = _age.decrypt(ciphertext, [key])
         if len(plaintext) > limits.plaintext_fragment_bytes:
             raise ValueError
+        outcome = "success"
         return plaintext
     except (ValueError, _age.DecryptError):
         raise SyncCryptoError("Encrypted delivery refused") from None
+    finally:
+        SYNC_DECRYPTION_DURATION_SECONDS.labels(outcome=outcome).observe(
+            monotonic() - start
+        )
+        SYNC_DECRYPTION_OUTCOMES_TOTAL.labels(outcome=outcome).inc()
 
 
 def generate_recovery_secret() -> SecretStr:

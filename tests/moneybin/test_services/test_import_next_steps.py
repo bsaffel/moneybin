@@ -11,7 +11,11 @@ import typer.main
 
 from moneybin.cli.main import app
 from moneybin.services.import_confirmation import ConfirmationRequired
-from moneybin.services.import_next_steps import ImportSurface, import_next_steps
+from moneybin.services.import_next_steps import (
+    ImportSurface,
+    import_next_steps,
+    resume_steps,
+)
 from moneybin.services.import_request import ImportRequest
 from tests.moneybin.import_stops import account_proposal, import_stop
 
@@ -319,3 +323,24 @@ def test_a_failed_date_format_is_not_suggested_again() -> None:
     )
 
     assert "%Y" not in lines[1]
+
+
+def test_resuming_never_prints_an_account_number_given_as_a_key() -> None:
+    request = ImportRequest(
+        confirm=True,
+        institution="Example Bank",
+        account_bindings={"@0": "Joint", "@1": "new"},
+        account_metadata={"000123456789": {"currency_code": "USD"}},
+    )
+    stop = import_stop(
+        "account_confirmation", channel="ofx", proposals=[account_proposal("@1")]
+    )
+
+    assert [step.line() for step in resume_steps(_FILE, request, stop)] == [
+        "To pick up where you stopped, with every answer you gave: "
+        f"{_CONFIRM} --accept --institution 'Example Bank' "
+        "--account-binding @0=Joint --account-binding @1=new "
+        "--account-meta '@1:account_name=Everyday Checking'`",
+        "Add your 1 account answer(s) again as @N refs, because the keys you gave "
+        "can hold account numbers and are left out above.",
+    ]

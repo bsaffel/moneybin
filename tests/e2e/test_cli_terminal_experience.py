@@ -168,11 +168,9 @@ def test_registration_inventory_keeps_generated_reports_aliases_and_no_assets_le
     root = get_command(app)
     leaves = set(_leaves(root))
 
-    assert len(leaves) == 203
+    assert len(leaves) == 201
     assert ("assets",) not in leaves
     assert {
-        ("sync", "connect"),
-        ("sync", "connect-status"),
         ("sync", "schedule", "set"),
         ("sync", "schedule", "show"),
         ("sync", "schedule", "remove"),
@@ -266,7 +264,6 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
         ("import", "labels", "list"),
         ("sync", "status"),
         ("sync", "link-status"),
-        ("sync", "connect-status"),
         ("gsheet", "list"),
         ("gsheet", "status"),
         ("logs",),
@@ -395,7 +392,6 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
             reports delete
             reports set
             review decide
-            sync connect
             sync disconnect
             sync link
             sync login
@@ -785,10 +781,55 @@ def test_escape_cancels_the_real_inline_selector_and_restores_the_shell() -> Non
         columns=120,
     )
 
-    child.expect("Choose --account:")
+    child.expect("Type a number or a choice:")
     child.send("\x1b")
     child.expect("CANCELLED")
     child.expect("SHELL_RESTORED")
+    child.expect(pexpect.EOF)
+    _assert_clean_exit(child)
+
+
+def test_the_real_selector_explains_enter_then_takes_a_number_or_a_name() -> None:
+    """Enter alone picks nothing; a number and a typed name both work."""
+    child = _spawn_terminal_child(
+        """
+        import sys
+        from moneybin.cli.prompts import Choice, choose_required
+        from moneybin.cli.terminal import resolve_terminal_policy
+        from moneybin.config import CLISettings
+
+        policy = resolve_terminal_policy(
+            stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr, output="text",
+            quiet=False, no_pager=True, settings=CLISettings(),
+        )
+        for _ in range(2):
+            picked = choose_required(
+                None,
+                choices=(
+                    Choice("account_1", "Everyday Checking"),
+                    Choice("new", "Create a separate account"),
+                ),
+                flag="--account-binding",
+                question="Which account is this?",
+                policy=policy,
+            )
+            print("PICKED", picked)
+        """,
+        rows=24,
+        columns=120,
+    )
+
+    child.expect("Which account is this\\?")
+    child.expect("2. Create a separate account")
+    child.expect("Type a number or a choice:")
+    child.send("\r")
+    child.expect("Nothing chosen")
+    child.expect("Type a number or a choice:")
+    child.send("2\r")
+    child.expect("PICKED new")
+    child.expect("Type a number or a choice:")
+    child.send("create a separate account\r")
+    child.expect("PICKED new")
     child.expect(pexpect.EOF)
     _assert_clean_exit(child)
 
@@ -831,7 +872,7 @@ def test_actual_shell_recovers_termios_after_prompt_escape() -> None:
         """,
     )
 
-    child.expect("Choose --account:")
+    child.expect("Type a number or a choice:")
     child.send("\x1b")
     _assert_shell_recovered(child, before=before, expected_status=1)
     child.sendline("exit")

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import shlex
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
@@ -77,13 +77,7 @@ def import_next_steps(
         preview_id=preview_id,
         bridge_response=bridge_response,
     )
-    if dropped:
-        steps.append(
-            ImportStep(
-                f"Add your {dropped} account answer(s) again as @N refs, because "
-                "the keys you gave can hold account numbers and are left out above"
-            )
-        )
+    steps.extend(_dropped_answers(dropped))
     asks_consent = stop.reason == "ai_assistance_required"
     looks_like_columns = stop.channel == "tabular" and stop.reason != "sign_convention"
     if surface != "mcp" and not inspected and (asks_consent or looks_like_columns):
@@ -102,6 +96,67 @@ def import_next_steps(
             )
         )
     return steps
+
+
+def resume_steps(
+    file_path: str,
+    request: ImportRequest,
+    stop: ConfirmationRequired | None,
+    *,
+    bridge_response: Path | None = None,
+) -> list[ImportStep]:
+    """The command that picks up a review its person stopped, answers included.
+
+    ``stop`` is the question left unanswered, or None when there was none.
+    """
+    dropped = 0
+    if stop is not None:
+        request, dropped = _without_account_numbers(request, stop)
+        # A new account not named yet takes its suggestion, shown for editing:
+        # the import would otherwise use it without saying so.
+        created = [
+            proposal
+            for proposal in stop.account_proposals
+            if request.bindings_by_key.get(proposal["proposal_ref"]) == "new"
+        ]
+        request = _suggest_names(created, request)
+    return [
+        ImportStep(
+            "To pick up where you stopped, with every answer you gave",
+            tuple(
+                request.confirm_command_args(file_path, bridge_response=bridge_response)
+            ),
+        ),
+        *_dropped_answers(dropped),
+    ]
+
+
+def _suggest_names(
+    proposals: Sequence[AccountProposalDict],
+    request: ImportRequest,
+    *,
+    placeholder: str | None = None,
+) -> ImportRequest:
+    """Fill in each account's suggested name where none was given."""
+    if request.new_account is not None:
+        return request
+    metadata = {k: dict(v) for k, v in (request.account_metadata or {}).items()}
+    for proposal in proposals:
+        metadata.setdefault(metadata_key(proposal, metadata), {}).setdefault(
+            "account_name", placeholder or proposal["suggested_name"]
+        )
+    return replace(request, account_metadata=metadata)
+
+
+def _dropped_answers(dropped: int) -> list[ImportStep]:
+    if not dropped:
+        return []
+    return [
+        ImportStep(
+            f"Add your {dropped} account answer(s) again as @N refs, because "
+            "the keys you gave can hold account numbers and are left out above"
+        )
+    ]
 
 
 def _without_account_numbers(
@@ -316,19 +371,13 @@ def _account_answers(
                 f"account_bindings={bindings!r})",
             )
         ]
-    metadata = {k: dict(v) for k, v in (request.account_metadata or {}).items()}
-    if request.new_account is None:
-        for proposal in proposals:
-            metadata.setdefault(metadata_key(proposal, metadata), {}).setdefault(
-                "account_name",
-                # It can hold a last four, which nothing masks in MCP actions.
-                "<suggested_name>" if surface == "mcp" else proposal["suggested_name"],
-            )
-    steps = [
-        confirm(
-            text, replace(request, account_bindings=bindings, account_metadata=metadata)
-        )
-    ]
+    named = _suggest_names(
+        proposals,
+        request,
+        # It can hold a last four, which nothing masks in MCP actions.
+        placeholder="<suggested_name>" if surface == "mcp" else None,
+    )
+    steps = [confirm(text, replace(named, account_bindings=bindings))]
     # Only a spreadsheet takes its account's name from its folder.
     if surface != "cli" and stop.channel == "tabular":
         steps.append(

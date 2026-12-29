@@ -14,6 +14,7 @@ import re
 import shlex
 from dataclasses import replace
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, ClassVar, cast
 from unittest.mock import MagicMock
@@ -879,6 +880,114 @@ class TestImportFilesConfirmFlow:
         else:
             assert rows == []
             assert formats == {}
+
+    @pytest.mark.parametrize("stop_at", ["nothing", "account", "name", "import"])
+    def test_a_stopped_review_prints_a_command_that_finishes_the_same_import(
+        self, db: Database, mocker: Any, tmp_path: Path, stop_at: str
+    ) -> None:
+        """Each answer given before the stop is in the command, and none is asked again."""
+        from collections.abc import Generator
+        from contextlib import contextmanager
+
+        from tests.moneybin.db_helpers import create_core_tables, link_dim_accounts
+
+        create_core_tables(db)
+        db.conn.execute(
+            "INSERT INTO core.dim_accounts (account_id, account_name) "
+            "VALUES ('existing1234', 'Checking')"
+        )
+        link_dim_accounts(db)
+        path = tmp_path / "two accounts.csv"
+        path.write_text(
+            "Date,Transaction Credit,Description,Account Name\n"
+            "2026-01-15,12.50,Coffee,Checking\n"
+            "2026-01-17,-85.30,Refund,Savings\n"
+        )
+
+        @contextmanager
+        def connect(**kwargs: Any) -> Generator[Database, None, None]:
+            yield db
+
+        module = "moneybin.cli.commands.import_cmd"
+        mocker.patch("moneybin.database.get_database", side_effect=connect)
+        mocker.patch(
+            f"{module}.get_terminal_policy",
+            return_value=replace(get_terminal_policy(), interactive=True, width=4000),
+        )
+        mocker.patch(
+            "moneybin.services.inbox_service.InboxService.for_active_profile_no_db",
+            return_value=MagicMock(
+                retried_by_sign_answer=MagicMock(return_value=([], 0))
+            ),
+        )
+        stopping = stop_at
+        asked: list[str] = []
+
+        def choose(*args: Any, **kwargs: Any) -> str:
+            question = kwargs["question"]
+            asked.append(question)
+            answer = {
+                "Are these columns right?": "accept",
+                "Is this a credit card?": "negative_is_income",
+                "Which account is 'Checking' in this file?": "existing1234",
+                "Which account is 'Savings' in this file?": (
+                    "cancel" if stopping == "account" else "new"
+                ),
+                "Import this file?": "cancel" if stopping == "import" else "confirm",
+            }[question]
+            assert answer in [choice.value for choice in kwargs["choices"]]
+            return answer
+
+        def name(*args: Any, **kwargs: Any) -> str:
+            asked.append("name")
+            if stopping == "name":
+                raise typer.Abort()
+            return "Rainy Day"
+
+        mocker.patch(f"{module}.choose_required", side_effect=choose)
+        mocker.patch(f"{module}.typer.prompt", side_effect=name)
+
+        result = runner.invoke(app, ["files", str(path), "--no-refresh"])
+        if stop_at != "nothing":
+            assert result.exit_code == 1, result.output
+            assert "Stopped. Nothing was imported." in result.output
+            assert db.execute(
+                "SELECT count(*) FROM raw.tabular_transactions"
+            ).fetchone() == (0,)
+            resume = _printed_command(
+                result.output.partition("Stopped.")[2], "import confirm"
+            )
+            stopping, before = "", list(asked)
+            asked.clear()
+            result = runner.invoke(app, resume[1:])
+            assert (
+                asked
+                == {
+                    "account": [before[-1], "name"],
+                    "name": [],  # the printed command shows the suggested name
+                    "import": [],
+                }[stop_at]
+            )
+
+        assert result.exit_code == 0, result.output
+        assert db.execute(
+            "SELECT t.description, t.amount, "
+            "coalesce(n.account_name, d.account_name) "
+            "FROM raw.tabular_transactions AS t "
+            "JOIN app.account_links AS l ON l.ref_value = t.source_account_key "
+            "AND l.source_type <> 'seed' AND l.ref_kind = 'source_native' "
+            "LEFT JOIN app.account_names AS n "
+            "ON n.account_id = l.account_id AND n.is_current "
+            "LEFT JOIN core.dim_accounts AS d ON d.account_id = l.account_id "
+            "ORDER BY 1"
+        ).fetchall() == [
+            ("Coffee", Decimal("-12.50"), "Checking"),
+            (
+                "Refund",
+                Decimal("85.30"),
+                "Savings" if stop_at == "name" else "Rainy Day",
+            ),
+        ]
 
     @pytest.mark.parametrize("gate", ["sign", "account"])
     def test_optional_omission_survives_fresh_recovery_command(
@@ -1752,6 +1861,11 @@ class TestImportFilesConfirmFlow:
         csv_file = tmp_path / "test.csv"
         csv_file.write_text("Date,Amount,Memo\n2025-01-01,-50,Coffee\n")
         gate = _make_confirmation_error(reason=reason)
+        asks_account = reason == "account_confirmation"
+        if asks_account:
+            gate = ImportConfirmationRequiredError(
+                replace(gate.outcome, account_proposals=[_account_proposal_dict("key")])
+            )
         mock_import_file.side_effect = [
             _make_confirmation_error(
                 field_mapping={
@@ -1776,7 +1890,7 @@ class TestImportFilesConfirmFlow:
         )
         choose = mocker.patch(
             "moneybin.cli.commands.import_cmd.choose_required",
-            side_effect=["accept", "confirm"],
+            side_effect=["accept", "confirm", "cancel"],
         )
         inbox = mocker.patch(
             "moneybin.services.inbox_service.InboxService.for_active_profile_no_db"
@@ -1784,7 +1898,7 @@ class TestImportFilesConfirmFlow:
         result = runner.invoke(app, ["files", str(csv_file), "--no-refresh"])
         assert result.exit_code == 1, result.output
         assert mock_import_file.call_count == 2
-        assert choose.call_count == 2
+        assert choose.call_count == (3 if asks_account else 2)
         inbox.archive_confirmed_file.assert_not_called()
 
     def test_interactive_mapping_replaces_split_shape_at_service_gate(
@@ -4982,7 +5096,7 @@ class TestImportConfirmCommand:
             f"{module}.get_terminal_policy",
             return_value=replace(get_terminal_policy(), interactive=True),
         )
-        mocker.patch(f"{module}._choose_account_bindings", return_value={"@0": "new"})
+        mocker.patch(f"{module}.choose_required", return_value="new")
         mocker.patch(
             "moneybin.services.account_service.AccountService.check_new_account_name",
             side_effect=lambda name, **_: name.strip(),  # pyright: ignore[reportUnknownLambdaType, reportUnknownMemberType]
@@ -4990,12 +5104,57 @@ class TestImportConfirmCommand:
 
         result = runner.invoke(app, ["confirm", str(ofx_file), "--accept"], input="\n")
 
-        assert "Name for the new account [Example Checking]" in result.output
+        assert (
+            "Name for the new account (Enter keeps the suggestion) [Example Checking]"
+            in result.output
+        )
         retried = sent_options(service.call_args_list[1])
         assert retried["account_bindings"] == {"@0": "new"}
         assert retried["account_metadata"] == {
             "@0": {"account_name": "Example Checking"}
         }
+
+    def test_a_question_after_the_accounts_repeats_the_accounts(
+        self, mock_db: MagicMock, mocker: Any, tmp_path: Path
+    ) -> None:
+        """The retry's own question keeps the institution, account and name given."""
+        pdf_file = tmp_path / "statement.pdf"
+        pdf_file.write_text("synthetic")
+        account = import_stop(
+            "account_confirmation",
+            channel="pdf",
+            proposals=[_account_proposal_dict("example-key")],
+        )
+        mocker.patch(
+            "moneybin.services.import_service.ImportService.import_file",
+            side_effect=[
+                ImportConfirmationRequiredError(account),
+                ImportConfirmationRequiredError(
+                    import_stop("sign_convention", channel="pdf")
+                ),
+            ],
+        )
+        module = "moneybin.cli.commands.import_cmd"
+        mocker.patch(
+            f"{module}.get_terminal_policy",
+            return_value=replace(get_terminal_policy(), interactive=True),
+        )
+        mocker.patch(f"{module}.choose_required", return_value="new")
+        mocker.patch(
+            "moneybin.services.account_service.AccountService.check_new_account_name",
+            return_value="Road Trips",
+        )
+
+        result = runner.invoke(
+            app,
+            ["confirm", str(pdf_file), "--accept", "--institution", "Example Bank"],
+            input="Road Trips\n",
+        )
+
+        command = " ".join(_printed_command(result.output, "--sign"))
+        assert "--institution Example Bank" in command
+        assert "--account-binding @0=new" in command
+        assert "--account-meta @0:account_name=Road Trips" in command
 
     def test_a_name_given_twice_in_one_file_is_asked_again(
         self, mock_db: MagicMock, mocker: Any, tmp_path: Path
@@ -5029,10 +5188,7 @@ class TestImportConfirmCommand:
             f"{module}.get_terminal_policy",
             return_value=replace(get_terminal_policy(), interactive=True),
         )
-        mocker.patch(
-            f"{module}._choose_account_bindings",
-            return_value={"@0": "new", "@1": "new"},
-        )
+        mocker.patch(f"{module}.choose_required", return_value="new")
         # The stored-name lookups find nothing, so only the sibling check refuses.
         mocker.patch(
             "moneybin.services.account_resolver.AccountResolver.knows_account_id",

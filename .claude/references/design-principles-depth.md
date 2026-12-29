@@ -5,7 +5,12 @@ which stays always-loaded. Read this when you are actually evolving a locked
 public contract, addressing a milestone, checking what the principle does NOT
 mean, wanting the worked example, or deciding whether a decision earns an ADR.
 
-## Evolving a public contract post-launch
+## Evolving a public contract
+
+**Before Early Access**, a rename or removal replaces the old name outright, in
+the same change, with no deprecation alias or inert setting left behind. Record
+it in the CHANGELOG under `Changed` or `Removed`. The rules below apply only
+once contracts lock at Early Access.
 
 Locked contracts still need to change sometimes. By surface:
 

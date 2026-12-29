@@ -14,7 +14,7 @@ import sys
 from dataclasses import replace
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 import typer
 
@@ -67,6 +67,7 @@ if TYPE_CHECKING:
     from moneybin.privacy.payloads.imports import CLIConfirmationRequiredPayload
     from moneybin.repositories.import_log_repo import ImportOutcome
     from moneybin.repositories.pdf_formats_repo import PdfFormat
+    from moneybin.services.account_resolution_types import AccountProposalDict
     from moneybin.services.import_confirmation import (
         ConfirmationRequired,
         DisclosureConsent,
@@ -1815,75 +1816,68 @@ def _echo_account_proposals(outcome: ConfirmationRequired, *, err: bool) -> None
             typer.echo(f"       candidate: {candidate}", err=err)
 
 
-def _choose_account_bindings(
-    outcome: ConfirmationRequired,
-    request: ImportRequest,
-    *,
-    policy: Any,
-) -> dict[str, str] | None:
-    """Ask which account each proposal belongs to; ``None`` when cancelled."""
-    selected = dict(request.bindings_by_key)
-    added = False
-    for proposal in outcome.account_proposals:
-        choices = tuple(
-            Choice(
-                str(candidate["account_id"]),
-                f"{candidate['account_name']} · {candidate['account_id']}",
-            )
-            for candidate in proposal["candidates"]
-        ) + (
+def _ask_account(
+    proposal: AccountProposalDict, request: ImportRequest, *, policy: Any
+) -> ImportRequest:
+    """Ask which account ``proposal`` is; raises ``typer.Abort`` when cancelled."""
+    answer = choose_required(
+        None,
+        choices=(
+            *(
+                Choice(
+                    str(candidate["account_id"]),
+                    f"{candidate['account_name']} · {candidate['account_id']}",
+                )
+                for candidate in proposal["candidates"]
+            ),
             Choice("new", "Create a separate account"),
             Choice("cancel", "Cancel"),
-        )
-        answer = choose_required(
-            None,
-            choices=choices,
-            flag="--account-binding",
-            policy=policy,
-        )
-        if answer == "cancel":
-            return None
-        selected[proposal["proposal_ref"]] = answer
-        added = True
-    return selected if added else None
+        ),
+        flag="--account-binding",
+        question=f"Which account is {proposal['suggested_name']!r} in this file?",
+        policy=policy,
+    )
+    if answer == "cancel":
+        raise typer.Abort()
+    return replace(
+        request,
+        account_bindings={**request.bindings_by_key, proposal["proposal_ref"]: answer},
+    )
 
 
-def _ask_new_account_names(
-    outcome: ConfirmationRequired,
-    bindings: dict[str, str],
-    metadata: dict[str, dict[str, str]] | None,
-) -> dict[str, dict[str, str]] | None:
-    """Ask for the name of each account being created, offering the suggestion.
+def _ask_new_account_name(
+    proposal: AccountProposalDict, request: ImportRequest
+) -> ImportRequest:
+    """Ask for a new account's name, offering the suggestion.
 
-    Returns the metadata with the answers added. A name the caller already gave
-    is not asked for again.
+    A name the caller already gave is not asked for again.
     """
     from moneybin.database import get_database
     from moneybin.services.account_service import AccountService
     from moneybin.services.import_next_steps import metadata_key
 
-    named = {key: dict(fields) for key, fields in (metadata or {}).items()}
-    for proposal in outcome.account_proposals:
-        if bindings.get(proposal["proposal_ref"]) != "new":
-            continue
-        fields = named.setdefault(metadata_key(proposal, named), {})
-        siblings = [
-            other["account_name"]
-            for other in named.values()
-            if other is not fields and "account_name" in other
-        ]
-        while "account_name" not in fields:
-            answer = typer.prompt(
-                "Name for the new account", default=proposal["suggested_name"]
-            )
-            try:
-                with get_database(read_only=True) as db:
-                    fields["account_name"] = AccountService(db).check_new_account_name(
-                        answer, siblings=siblings
-                    )
-            except UserError as exc:
-                typer.echo(format_cli_attention(exc.message), err=True)
-    return named or None
+    named = {
+        key: dict(fields) for key, fields in (request.account_metadata or {}).items()
+    }
+    fields = named.setdefault(metadata_key(proposal, named), {})
+    siblings = [
+        other["account_name"]
+        for other in named.values()
+        if other is not fields and "account_name" in other
+    ]
+    while "account_name" not in fields:
+        answer = typer.prompt(
+            "Name for the new account (Enter keeps the suggestion)",
+            default=proposal["suggested_name"],
+        )
+        try:
+            with get_database(read_only=True) as db:
+                fields["account_name"] = AccountService(db).check_new_account_name(
+                    answer, siblings=siblings
+                )
+        except UserError as exc:
+            typer.echo(format_cli_attention(exc.message), err=True)
+    return replace(request, account_metadata=named)
 
 
 def _next_step_lines(
@@ -2020,9 +2014,12 @@ def _review_import_mapping(
     actions = [Choice("edit", "Edit fields"), cancel]
     if outcome.confidence.tier != "low" and not initial_mapping:
         actions.insert(0, Choice("accept", "Accept proposed mapping"))
-    typer.echo("Choices: " + " / ".join(choice.label for choice in actions))
     action = choose_required(
-        None, choices=actions, flag="mapping review", policy=policy
+        None,
+        choices=actions,
+        flag="mapping review",
+        question="Are these columns right?",
+        policy=policy,
     )
     if action == "cancel":
         return None
@@ -2055,12 +2052,6 @@ def _review_import_mapping(
                 *FIELD_ALIASES,
             ])
         )
-        typer.echo(
-            "Fields: "
-            + ", ".join(destinations)
-            + " / "
-            + " / ".join([*(choice.label for choice in removal_choices), "Cancel"])
-        )
         dest = choose_required(
             None,
             choices=[
@@ -2073,6 +2064,7 @@ def _review_import_mapping(
                 cancel,
             ],
             flag="destination field",
+            question="Which field do you want to change?",
             policy=policy,
         )
         if dest == "cancel":
@@ -2084,11 +2076,6 @@ def _review_import_mapping(
             if removed_field in FIELD_ALIASES:
                 omitted.add(removed_field)
         else:
-            typer.echo(
-                "Columns: "
-                + " / ".join(f"Column: {column}" for column in columns)
-                + " / Cancel"
-            )
             source = choose_required(
                 None,
                 choices=[
@@ -2099,6 +2086,7 @@ def _review_import_mapping(
                     cancel,
                 ],
                 flag="source column",
+                question=f"Which column holds {dest}?",
                 policy=policy,
             )
             if source == "cancel":
@@ -2118,11 +2106,11 @@ def _review_import_mapping(
                 move = Choice(
                     "reassign", f"Move {source!r} from {', '.join(owners)} to {dest}"
                 )
-                typer.echo(f"Choices: {move.label} / Cancel")
                 action = choose_required(
                     None,
                     choices=[move, cancel],
                     flag="source reassignment",
+                    question=f"{source!r} is already used. Move it?",
                     policy=policy,
                 )
                 if action == "cancel":
@@ -2158,7 +2146,6 @@ def _review_import_mapping(
             samples = samples_by_source.get(column, [])[:3]
             suffix = f"  (e.g. {', '.join(samples)})" if samples else ""
             typer.echo(f"  {field} ← {column}{suffix}")
-        typer.echo("Choices: Confirm corrected mapping / Edit another field / Cancel")
         action = choose_required(
             None,
             choices=[
@@ -2167,6 +2154,7 @@ def _review_import_mapping(
                 cancel,
             ],
             flag="mapping confirmation",
+            question="Use the corrected columns?",
             policy=policy,
         )
         if action == "confirm":
@@ -2752,6 +2740,34 @@ def _complete_import_confirmation(
                     )
                 return imported, None
 
+    def answer_accounts(outcome: ConfirmationRequired) -> None:
+        """Ask about each account, keeping every answer as soon as it is given."""
+        nonlocal request
+        _render_confirmation_prompt(
+            outcome, str(file_path), request, bridge_response=bridge_response
+        )
+        # The answers so far, keyed by ref: a source key can be an account number.
+        request = replace(request, account_bindings=dict(outcome.ratified_bindings))
+        for proposal in outcome.account_proposals:
+            request = _ask_account(proposal, request, policy=get_terminal_policy())
+            if (
+                request.new_account is None
+                and request.bindings_by_key[proposal["proposal_ref"]] == "new"
+            ):
+                request = _ask_new_account_name(proposal, request)
+
+    def stop_review(outcome: ConfirmationRequired | None) -> NoReturn:
+        """Say nothing was imported and how to pick up with the answers given."""
+        from moneybin.services.import_next_steps import resume_steps
+
+        typer.echo("\nStopped. Nothing was imported.")
+        for step in resume_steps(
+            str(file_path), request, outcome, bridge_response=bridge_response
+        ):
+            typer.echo(terminal_safe_step(step.line(generated_cli_command)))
+        raise typer.Exit(1)
+
+    pending: ConfirmationRequired | None = None
     try:
         if reviewed and get_terminal_policy().interactive:
             from moneybin.services.import_service import PreparedTabularImport
@@ -2766,91 +2782,87 @@ def _complete_import_confirmation(
                     "The file changed after review. Preview and confirm it again.",
                     code=error_codes.IMPORT_PREVIEW_CHANGED,
                 )
-            while True:
-                # Close the read connection before every human question.
-                with get_database(read_only=True) as preview_db:
-                    prepared: PreparedTabularImport = ImportService(
-                        preview_db
-                    ).prepare_tabular_import(
-                        file_path,
-                        # The first pass turns the mapping into a plan.
-                        request
-                        if prepared_plan is None
-                        else replace(
-                            request, overrides=None, omitted_fields=frozenset()
-                        ),
-                        source_bytes=prepared_source,
-                        reviewed_plan=prepared_plan,
-                        held_read=prepared_read,
-                    )
-                prepared_plan = prepared.plan
-                prepared_read = prepared.read
-                pending = prepared.confirmation
-                if pending is None:
-                    break
-                if pending.reason == "sign_convention":
-                    _render_confirmation_prompt(pending, str(file_path), request)
-                    selected_sign = choose_required(
-                        None,
-                        choices=(
-                            Choice(
-                                "negative_is_income",
-                                "Invert the printed signs (credit-card convention)",
+            try:
+                while True:
+                    # Close the read connection before every human question.
+                    with get_database(read_only=True) as preview_db:
+                        prepared: PreparedTabularImport = ImportService(
+                            preview_db
+                        ).prepare_tabular_import(
+                            file_path,
+                            # The first pass turns the mapping into a plan.
+                            request
+                            if prepared_plan is None
+                            else replace(
+                                request, overrides=None, omitted_fields=frozenset()
                             ),
-                            Choice("negative_is_expense", "Keep the printed signs"),
-                            Choice("cancel", "Cancel"),
-                        ),
-                        flag="sign convention",
-                        policy=get_terminal_policy(),
-                    )
-                    if selected_sign == "cancel":
-                        raise typer.Exit(1)
-                    request = replace(request, sign=selected_sign)
-                elif pending.reason == "account_confirmation":
-                    _render_confirmation_prompt(pending, str(file_path), request)
-                    selected_bindings = _choose_account_bindings(
-                        pending, request, policy=get_terminal_policy()
-                    )
-                    if selected_bindings is None:
-                        raise typer.Exit(1)
-                    request = replace(request, account_bindings=selected_bindings)
-                    if request.new_account is None:
-                        request = replace(
-                            request,
-                            account_metadata=_ask_new_account_names(
-                                pending, selected_bindings, request.account_metadata
-                            ),
+                            source_bytes=prepared_source,
+                            reviewed_plan=prepared_plan,
+                            held_read=prepared_read,
                         )
-                else:
-                    raise ImportConfirmationRequiredError(pending)
+                    prepared_plan = prepared.plan
+                    prepared_read = prepared.read
+                    pending = prepared.confirmation
+                    if pending is None:
+                        break
+                    if pending.reason == "sign_convention":
+                        _render_confirmation_prompt(pending, str(file_path), request)
+                        selected_sign = choose_required(
+                            None,
+                            choices=(
+                                Choice(
+                                    "negative_is_income",
+                                    "Credit card: record charges as expenses and "
+                                    "payments as credits",
+                                ),
+                                Choice(
+                                    "negative_is_expense",
+                                    "Not a credit card: record amounts exactly as printed",
+                                ),
+                                Choice("cancel", "Cancel"),
+                            ),
+                            flag="sign convention",
+                            question="Is this a credit card?",
+                            policy=get_terminal_policy(),
+                        )
+                        if selected_sign == "cancel":
+                            raise typer.Abort()
+                        request = replace(request, sign=selected_sign)
+                    elif pending.reason == "account_confirmation":
+                        answer_accounts(pending)
+                    else:
+                        raise ImportConfirmationRequiredError(pending)
 
-            review_facts = [
-                (f"Mapping: {destination}", source)
-                for destination, source in prepared_plan.field_mapping.items()
-            ]
-            if omitted_fields:
-                review_facts.append((
-                    "Omitted fields",
-                    ", ".join(sorted(omitted_fields)),
-                ))
-            review_facts.append(("Sign convention", prepared_plan.sign_convention))
-            for ref, binding in request.bindings_by_key.items():
-                review_facts.append((f"Account {ref}", binding))
-            for ref, fields in (request.account_metadata or {}).items():
-                if name := fields.get("account_name"):
-                    review_facts.append((f"Name {ref}", name))
-            _confirm_receipt("Prepared import", review_facts)
-            answer = choose_required(
-                None,
-                choices=(
-                    Choice("confirm", "Import this prepared file"),
-                    Choice("cancel", "Cancel"),
-                ),
-                flag="import confirmation",
-                policy=get_terminal_policy(),
-            )
-            if answer != "confirm":
-                raise typer.Exit(1)
+                review_facts = [
+                    (f"Mapping: {destination}", source)
+                    for destination, source in prepared_plan.field_mapping.items()
+                ]
+                if omitted_fields:
+                    review_facts.append((
+                        "Omitted fields",
+                        ", ".join(sorted(omitted_fields)),
+                    ))
+                review_facts.append(("Sign convention", prepared_plan.sign_convention))
+                for ref, binding in request.bindings_by_key.items():
+                    review_facts.append((f"Account {ref}", binding))
+                for ref, fields in (request.account_metadata or {}).items():
+                    if name := fields.get("account_name"):
+                        review_facts.append((f"Name {ref}", name))
+                _confirm_receipt("Prepared import", review_facts)
+                answer = choose_required(
+                    None,
+                    choices=(
+                        Choice("confirm", "Import this prepared file"),
+                        Choice("cancel", "Cancel"),
+                    ),
+                    flag="import confirmation",
+                    question="Import this file?",
+                    policy=get_terminal_policy(),
+                )
+                if answer != "confirm":
+                    raise typer.Abort()
+            except typer.Abort:
+                stop_review(pending)
         try:
             result, bridge_result = run_confirmation(request)
         except ImportConfirmationRequiredError as initial_error:
@@ -2860,34 +2872,14 @@ def _complete_import_confirmation(
                 or not policy.interactive
             ):
                 raise
-            from moneybin.services.import_confirmation import (
-                account_question_waiting_sentence,
-            )
-
-            if waiting := account_question_waiting_sentence(
-                initial_error.outcome, file_path, save_format=request.save_format
-            ):
-                typer.echo(f"\n   {waiting}")
-            selected_bindings = _choose_account_bindings(
-                initial_error.outcome, request, policy=policy
-            )
-            if selected_bindings is None:
-                raise
             # One explicit answer gets one retry through the same service API.
             # If the target has gone stale or another confirmation remains, its
             # exception reaches the normal recovery renderer below; do not loop.
-            if request.new_account is None:
-                request = replace(
-                    request,
-                    account_metadata=_ask_new_account_names(
-                        initial_error.outcome,
-                        selected_bindings,
-                        request.account_metadata,
-                    ),
-                )
-            result, bridge_result = run_confirmation(
-                replace(request, account_bindings=selected_bindings)
-            )
+            try:
+                answer_accounts(initial_error.outcome)
+            except typer.Abort:
+                stop_review(initial_error.outcome)
+            result, bridge_result = run_confirmation(request)
     except ImportConfirmationRequiredError as e:
         # The confirm attempt itself can re-surface ConfirmationRequired —
         # e.g. an override that names an unknown source column, or a

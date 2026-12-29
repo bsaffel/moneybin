@@ -1,6 +1,5 @@
 """Data synchronization commands for MoneyBin CLI."""
 
-import logging
 import re
 import webbrowser
 from collections.abc import Callable, Generator, Sequence
@@ -73,7 +72,6 @@ key_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(key_app, name="key", hidden=True)
-logger = logging.getLogger(__name__)
 
 
 def _sync_pull_has_incomplete_work(result: PullResult) -> bool:
@@ -635,7 +633,7 @@ def sync_link_status(
     quiet: bool = quiet_option,  # result framing remains essential under quiet
     no_pager: bool = no_pager_option,
 ) -> None:
-    """Poll a sync link session for completion (formerly: sync connect-status).
+    """Poll a sync link session for completion.
 
     Check the session once. In MCP, use `sync_status(session_id=...)`.
     """
@@ -675,67 +673,6 @@ def sync_link_status(
         ]),
         policy=policy,
         finite_read=True,
-        no_pager=no_pager,
-    )
-
-
-@app.command("connect", hidden=True)
-def sync_connect_alias(  # Typer-registered alias; referenced by decorator
-    institution: str | None = typer.Option(
-        None,
-        "--institution",
-        help="Re-authenticate this connected institution, or a label for a new one.",
-    ),
-    no_pull: bool = typer.Option(
-        False,
-        "--no-pull",
-        help="Skip the auto-pull after connecting.",
-    ),
-    no_browser: bool = typer.Option(
-        False,
-        "--no-browser",
-        help="Print URL only; don't try to open a browser.",
-    ),
-    yes: bool = typer.Option(
-        False,
-        "--yes",
-        "-y",
-        help="Skip re-auth confirmation prompt.",
-    ),
-    output: OutputFormat = output_option,
-) -> None:
-    """Deprecated alias for `sync link`. Will be removed in the next minor release."""
-    logger.warning(
-        "`moneybin sync connect` is deprecated; use `moneybin sync link`. "
-        "The alias will be removed in the next minor release."
-    )
-    sync_link(
-        institution=institution,
-        provider=None,
-        connection_id=None,
-        no_pull=no_pull,
-        no_browser=no_browser,
-        yes=yes,
-        output=output,
-    )
-
-
-@app.command("connect-status", hidden=True)
-def sync_connect_status_alias(  # Typer-registered alias; referenced by decorator
-    session_id: str = typer.Option(..., "--session-id", help="Session ID from link."),
-    output: OutputFormat = output_option,
-    quiet: bool = quiet_option,
-    no_pager: bool = no_pager_option,
-) -> None:
-    """Deprecated alias for `sync link-status`. Will be removed in the next minor release."""
-    logger.warning(
-        "`moneybin sync connect-status` is deprecated; use `moneybin sync link-status`. "
-        "The alias will be removed in the next minor release."
-    )
-    sync_link_status(
-        session_id=session_id,
-        output=output,
-        quiet=quiet,
         no_pager=no_pager,
     )
 
@@ -1358,11 +1295,13 @@ def sync_status(
         ),
     ),
 ) -> None:
-    """Show connected institutions, last sync times, and health."""
+    """Show connection health, encrypted delivery and local key readiness."""
+    from moneybin.services.sync_key_service import read_sync_status
+
     reporting_timezone: str | None = None
     with handle_cli_errors():
         with _build_sync_service() as service:
-            connections = service.list_connections()
+            connections, readiness = read_sync_status(service)
             recovery_jobs = service.recovery_jobs()
             if output != OutputFormat.JSON:
                 from moneybin.repositories.profile_settings_repo import (
@@ -1374,6 +1313,7 @@ def sync_status(
                 ).get_reporting_timezone()
 
     from moneybin.adapters.sync_adapters import (
+        sync_key_actions,
         sync_status_envelope,
     )
 
@@ -1384,8 +1324,11 @@ def sync_status(
         sync_status_envelope(
             connections,
             recovery_jobs=recovery_jobs,
+            readiness=readiness,
             cli=True,
-            actions=["Use 'moneybin sync pull' to fetch new transactions"],
+            actions=["Use 'moneybin sync pull' to fetch new transactions"]
+            if readiness is None or readiness.ready
+            else [],
         ),
         output,
         json_fields=json_fields,
@@ -1402,7 +1345,13 @@ def sync_status(
             [("Scope", "connected institutions")], title="Connected institutions"
         )
     ]
-    if not connections:
+    if connections is None:
+        parts.append(
+            build_summary([
+                ("Result", "Connection list unavailable for this paired profile.")
+            ])
+        )
+    elif not connections:
         parts.append(
             build_summary([
                 (
@@ -1487,6 +1436,16 @@ def sync_status(
         ]
         if guidance:
             parts.append(build_summary(guidance, title="Needs attention"))
+    encryption: list[tuple[str, str]] = [("Local key", "Unavailable")]
+    if readiness is not None:
+        encryption = [
+            ("Local key", "Ready" if readiness.ready else "Not ready"),
+            ("Recipient generation", str(readiness.generation or "None")),
+            ("Recovery", "Ready" if readiness.recovery_ready else "Not ready"),
+            ("Pending delivery", str(readiness.pending_generation or "None")),
+        ]
+    encryption.extend(("Next action", hint) for hint in sync_key_actions(readiness))
+    parts.append(build_summary(encryption, title="Encrypted sync"))
     if recovery_jobs:
         from moneybin.adapters.sync_adapters import sync_job_recovery_actions
 
