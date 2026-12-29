@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import threading
-from collections.abc import Generator
+from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from urllib.parse import quote
 
 from pydantic import SecretStr
 
@@ -43,6 +45,9 @@ from moneybin.services.remote_access.supervisor import (
 _ERROR = "Private identity setup is unavailable."
 _RECOVERY = "Local identity credentials require explicit recovery."
 _STORE_UNAVAILABLE = "Local identity credential storage is unavailable."
+
+
+EnrollmentLauncher = Callable[[SecretStr], Awaitable[None]]
 
 
 class IdentitySetupError(RuntimeError):
@@ -112,7 +117,11 @@ def _identity_setup_ownership(
 
 @contextmanager
 def create_identity_setup(
-    *, bootstrap: ProfileBootstrap, owner_id: str, client_id: str
+    *,
+    bootstrap: ProfileBootstrap,
+    owner_id: str,
+    client_id: str,
+    preflight: Callable[[ProfileOwnership], None] | None = None,
 ) -> Generator[tuple[ProfileOwnership, PreparedIdentitySetup]]:
     """Create intentions and retain ownership until caller-owned children are reaped.
 
@@ -120,6 +129,8 @@ def create_identity_setup(
     while holding yielded ownership. This helper does not write configuration.
     """
     with _identity_setup_ownership(bootstrap, create=True) as (validated, ownership):
+        if preflight is not None:
+            preflight(ownership)
         created = SetupJournal.create(
             bootstrap=validated,
             ownership=ownership,
@@ -239,10 +250,13 @@ class PreparedIdentitySetup:
         config: RemoteMCPConfig,
         store: SecretStore,
         verify_receipt: IdentitySetupReceipt | None = None,
+        enroll: EnrollmentLauncher | None = None,
     ) -> IdentitySetupReceipt | VerifiedOwnerEnrollment:
         """Provision once, or check passkeys read-only against a prior receipt."""
         try:
             self._assert_owned()
+            if enroll is not None and verify_receipt is None:
+                raise IdentitySetupError(_ERROR)
             self.validate_binding(owner_spec, config)
             profile = self.journal.bootstrap.profile_id
             client_id = self.journal.client_id
@@ -322,6 +336,22 @@ class PreparedIdentitySetup:
                     raise IdentitySetupError(_RECOVERY)
                 self._assert_owned()
                 if verify_receipt is not None:
+                    if enroll is not None and not await provider.owner_credential_count(
+                        owner_spec
+                    ):
+                        self.require_owned_lifetime(self._ownership)
+                        token = await provider.mint_enrollment_token(owner_spec)
+                        self.require_owned_lifetime(self._ownership)
+                        issuer = self.journal.bootstrap.identity_issuer
+                        link = SecretStr(
+                            f"{issuer}/lc/{quote(token.get_secret_value(), safe='')}"
+                        )
+                        try:
+                            async with asyncio.timeout(300):
+                                await enroll(link)
+                        except Exception:
+                            raise IdentitySetupError(_ERROR) from None
+                        self.require_owned_lifetime(self._ownership)
                     count = await provider.verify_owner_credentials(owner_spec)
                     self._assert_owned()
                     return VerifiedOwnerEnrollment(verify_receipt, count)

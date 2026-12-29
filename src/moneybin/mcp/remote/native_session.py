@@ -44,7 +44,7 @@ from moneybin.services.remote_access.launch_gate import (
     ProfileLaunch,
     process_launch_fields,
 )
-from moneybin.services.remote_access.models import ProfileDeployment
+from moneybin.services.remote_access.models import ProfileBootstrap, ProfileDeployment
 from moneybin.services.remote_access.supervisor import ProfileOwnership
 from moneybin.utils.user_config import normalize_profile_name
 
@@ -161,16 +161,15 @@ def verified_companion(name: str) -> Path:
     )
 
 
-def resolve_runtime(owner: ProfileOwnership, spec: WorkerSpec) -> NativeRuntime:
-    """Resolve pinned release assets and the admitted profile's enrollment."""
+def verified_recipe(
+    owner: ProfileOwnership, deployment: ProfileBootstrap | ProfileDeployment
+) -> NativeIdentityRecipe:
+    """Use the same pinned programs and asset inventory for setup and startup."""
     owner.require_cleanup_ownership()
     binaries = {name: verified_companion(name) for name in COMPANION_NAMES}
     NativeIdentityRecipe.validate_assets(POCKET_ASSETS)
-    client_id = spec.config.upstream_client_id
-    if not client_id:
-        raise HandoffError("Verified runtime inputs are unavailable.")
     ingress = TailscaleIngress(
-        deployment=spec.deployment,
+        deployment=deployment,
         generation=owner.generation,
         cli_path=binaries["tailscale"],
         daemon_path=binaries["tailscaled"],
@@ -180,13 +179,21 @@ def resolve_runtime(owner: ProfileOwnership, spec: WorkerSpec) -> NativeRuntime:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as actor:
         actor.bind(("127.0.0.1", 0))
         port = actor.getsockname()[1]
-    recipe = NativeIdentityRecipe(
+    return NativeIdentityRecipe(
         ingress=ingress,
         pocket_path=binaries["pocket-id"],
         caddy_path=binaries["caddy"],
         actor_port=port,
         static_assets=POCKET_ASSETS,
     )
+
+
+def resolve_runtime(owner: ProfileOwnership, spec: WorkerSpec) -> NativeRuntime:
+    """Resolve pinned release assets and the admitted profile's enrollment."""
+    client_id = spec.config.upstream_client_id
+    if not client_id:
+        raise HandoffError("Verified runtime inputs are unavailable.")
+    recipe = verified_recipe(owner, spec.deployment)
     return NativeRuntime.from_enrollment(owner, recipe, client_id)
 
 

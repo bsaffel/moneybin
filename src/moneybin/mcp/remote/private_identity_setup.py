@@ -25,6 +25,7 @@ from moneybin.services.remote_access.enrollment import (
     save_enrollment,
 )
 from moneybin.services.remote_access.identity_setup import (
+    EnrollmentLauncher,
     IdentitySetupError,
     IdentitySetupReceipt,
     PreparedIdentitySetup,
@@ -192,8 +193,11 @@ async def provision_enrolled_identity(
     startup_timeout: float,
     new_node_id: str | None = None,
     verify_receipt: IdentitySetupReceipt | None = None,
+    enroll: EnrollmentLauncher | None = None,
 ) -> IdentitySetupReceipt | VerifiedOwnerEnrollment:
-    """Use the original enrollment for a read-only passkey check on resume."""
+    """Resume against the original enrollment. Only explicit enrollment can mint a link."""
+    if enroll is not None and verify_receipt is None:
+        raise IdentitySetupError(_ERROR)
     if verify_receipt is not None and new_node_id is not None:
         raise IdentitySetupError(_ERROR)
     if not math.isfinite(startup_timeout) or startup_timeout <= 0:
@@ -214,6 +218,7 @@ async def provision_enrolled_identity(
         store=store,
         startup_timeout=startup_timeout,
         verify_receipt=verify_receipt,
+        enroll=enroll,
     )
 
 
@@ -229,6 +234,7 @@ async def provision_private_identity(
     store: SecretStore,
     startup_timeout: float,
     verify_receipt: IdentitySetupReceipt | None = None,
+    enroll: EnrollmentLauncher | None = None,
 ) -> IdentitySetupReceipt | VerifiedOwnerEnrollment:
     """Run private provisioning once; caller retains socket cleanup and ownership."""
     child: OwnedProcess | None = None
@@ -273,6 +279,7 @@ async def provision_private_identity(
                 config=config,
                 store=store,
                 verify_receipt=verify_receipt,
+                enroll=enroll,
             )
         )
         while not provision.done():

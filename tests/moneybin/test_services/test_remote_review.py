@@ -124,6 +124,9 @@ async def test_chatgpt_review_uses_verified_remote_recipient(
     assert session
     terms = await session.review()
     assert terms.recipient == "ChatGPT"
+    assert terms.profile == operator.deployment.profile_id
+    operator.approve.assert_not_awaited()
+    ledger.grant_host_consent.assert_not_called()
     assert host_for_recipient_name("chatgpt") is None
     await session.decide(attempt="a" * 43, revision=terms.revision, choice="allow")
     host = ledger.grant_host_consent.call_args.kwargs["host"]
@@ -138,6 +141,14 @@ async def test_one_browser_decision_no_automatic_unlock(
     session, operator, ledger = wizard
     terms = await session.review()
     assert terms.recipient == "Claude" and terms.operations == ("reports.read",)
+    assert terms.profile == operator.deployment.profile_id
+    assert terms.purpose == "Read financial reports"
+    assert terms.expires_at > datetime.now(UTC)
+    assert not terms.standing_consent
+    assert terms.disclosure == "Cloud disclosure"
+    assert operator.deployment.owner_subject not in repr(terms)
+    assert operator.deployment.resource_url not in repr(terms)
+    assert operator.deployment.identity_issuer not in repr(terms)
     assert DataClass.BALANCE in terms.classes
     operator.approve.assert_not_awaited()
     ledger.grant_host_consent.assert_not_called()
@@ -170,6 +181,8 @@ async def test_decline_does_not_touch_other_connections(
     session, operator, ledger = wizard
     ledger.active_host_grant.return_value = Mock(grant_id="standing")
     terms = await session.review()
+    assert terms.standing_consent
+    assert terms.profile == operator.deployment.profile_id
     await session.decide(
         attempt="trusted-attempt", revision=terms.revision, choice="decline"
     )

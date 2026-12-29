@@ -56,6 +56,11 @@ class PersistentBackend(SetupBackend):
             return 204, None
         if Path("fail-provider").exists():
             return 500, {}
+        if (
+            path.endswith("/webauthn-credentials")
+            and (DIAGNOSTICS / "no-passkey").exists()
+        ):
+            return 200, []
         result = super().respond(method, path, body)
         Path("identity-data/provider.json").write_text(
             json.dumps({
