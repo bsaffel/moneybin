@@ -11,7 +11,7 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal, Self
+from typing import TYPE_CHECKING, Literal, Self
 from uuid import UUID, uuid4
 
 from pydantic import Field, SecretStr, ValidationError, model_validator
@@ -51,6 +51,11 @@ from moneybin.secrets import (
     SecretStore,
     SecretUnavailableError,
 )
+
+if TYPE_CHECKING:
+    from moneybin.connectors.sync_models import SyncConnectionView
+    from moneybin.services.sync_service import SyncService
+
 
 _RECORD_KEY = "key_lifecycle:v1"
 _RECORD_MAX_BYTES = 160000
@@ -111,6 +116,22 @@ class _Record(KeyModel):
     owner: Subject = Field(repr=False)
     pending: _Pending | None
     last_action: KeyActionStart | None
+
+
+def read_sync_status(
+    service: SyncService,
+) -> tuple[list[SyncConnectionView] | None, LocalKeyReadiness | None]:
+    """Paired devices can check custody but cannot use legacy inventory."""
+    try:
+        connections = service.list_connections()
+    except SyncAPIError as error:
+        if error.status_code != 403:
+            raise
+        readiness = read_delivery_status(service.client)
+        if readiness is None:
+            raise
+        return None, readiness
+    return connections, read_delivery_status(service.client)
 
 
 def read_delivery_status(client: SyncClient) -> LocalKeyReadiness | None:

@@ -221,17 +221,19 @@ def sync_status(
                 "auth_session_id; terminal states are idempotent."
             ]
     elif session_id is None:
-        from moneybin.services.sync_key_service import read_delivery_status
+        from moneybin.services.sync_key_service import read_sync_status
 
         with _build_sync_service() as service:
+            connections, readiness = read_sync_status(service)
             status = sync_status_envelope(
-                service.list_connections(),
-                readiness=read_delivery_status(service.client),
+                connections,
+                readiness=readiness,
                 actions=[],
                 recovery_jobs=service.recovery_jobs(),
             )
         data = SyncGlobalStatusView(
             connections=status.data.connections,
+            connections_available=status.data.connections_available,
             recovery_jobs=status.data.recovery_jobs,
             encryption=status.data.encryption,
         )

@@ -2665,15 +2665,24 @@ def test_sync_status_human_boundary_keeps_json_utc(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("paired", [False, True])
 @patch("moneybin.cli.commands.sync._build_sync_service")
-def test_sync_status_encryption_in_text_and_json(mock_build: MagicMock) -> None:
+def test_sync_status_encryption_in_text_and_json(
+    mock_build: MagicMock, paired: bool
+) -> None:
     from uuid import uuid4
 
     from moneybin.connectors.sync_encryption_models import LocalKeyReadiness
 
     generation = uuid4()
     service = mock_build.return_value.__enter__.return_value
+    from moneybin.connectors.sync_errors import SyncAPIError
+
     service.list_connections.return_value = []
+    if paired:
+        service.list_connections.side_effect = SyncAPIError(
+            "Access denied", status_code=403
+        )
     service.recovery_jobs.return_value = []
     readiness = LocalKeyReadiness(True, generation, True, None, generation)
     with patch(
@@ -2682,6 +2691,7 @@ def test_sync_status_encryption_in_text_and_json(mock_build: MagicMock) -> None:
     ):
         result = runner.invoke(app, ["sync", "status", "--output", "json"])
         assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["data"]["connections_available"] is not paired
         assert json.loads(result.stdout)["data"]["encryption"] == {
             "ready": True,
             "generation": str(generation),
@@ -2691,3 +2701,6 @@ def test_sync_status_encryption_in_text_and_json(mock_build: MagicMock) -> None:
         text = runner.invoke(app, ["sync", "status", "--no-pager"])
         assert text.exit_code == 0, text.output
         assert "Pending delivery" in text.stdout and "Ready" in text.stdout
+        if paired:
+            assert "Connection list unavailable" in text.stdout
+            assert "No connected institutions" not in text.stdout

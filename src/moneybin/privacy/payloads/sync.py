@@ -250,6 +250,7 @@ class SyncStatusPayload:
     connections: list[SyncConnectionRow]
     recovery_jobs: list[SyncRecoveryJobRow] = field(default_factory=list)
     encryption: SyncEncryptionStatus | None = None
+    connections_available: Annotated[bool, DataClass.TXN_TYPE] = True
 
 
 # ---------------------------------------------------------------------------
@@ -341,6 +342,7 @@ class SyncGlobalStatusView(BaseModel):
     connections: list[SyncConnectionRow]
     recovery_jobs: list[SyncRecoveryJobRow] = Field(default_factory=list)
     encryption: SyncEncryptionStatus | None = None
+    connections_available: Annotated[bool, DataClass.TXN_TYPE] = True
 
 
 class SyncSessionStatusView(BaseModel):

@@ -295,7 +295,7 @@ def sync_key_actions(readiness: LocalKeyReadiness | None) -> list[str]:
 
 
 def sync_status_envelope(
-    connections: Sequence[SyncConnectionView],
+    connections: Sequence[SyncConnectionView] | None,
     *,
     actions: list[str],
     recovery_jobs: Sequence[PullResult] = (),
@@ -315,7 +315,8 @@ def sync_status_envelope(
             )
             if readiness
             else None,
-            connections=[sync_connection_row(c) for c in connections],
+            connections_available=connections is not None,
+            connections=[sync_connection_row(c) for c in connections or ()],
             recovery_jobs=[
                 SyncRecoveryJobRow(
                     job_id=job.job_id,

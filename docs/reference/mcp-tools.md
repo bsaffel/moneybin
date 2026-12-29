@@ -43,7 +43,7 @@ The standard registry exposes 50 tools. Each entry below is the tool's client-vi
 | [`sync_disconnect`](#sync_disconnect) | Disconnect one institution connection or clear profile-scoped sync credentials. | write, destructive, not idempotent, open world | at least `medium` |
 | [`sync_link`](#sync_link) | Start a hosted institution-link or nonblocking device-login session. | write, not idempotent, open world | at least `medium` |
 | [`sync_pull`](#sync_pull) | Pull connected financial data. | write, not idempotent, open world | at least `medium` |
-| [`sync_status`](#sync_status) | Read global health, one link session, or advance one device-login session. | write, idempotent, open world | up to `medium` |
+| [`sync_status`](#sync_status) | Read connection and encrypted delivery readiness, inspect one link session, or advance one device-login session. | write, idempotent, open world | up to `medium` |
 | [`system_audit`](#system_audit) | List recent audit events or operation history, or inspect one operation or parent audit event in detail. | read-only, idempotent | up to `high` |
 | [`system_audit_undo`](#system_audit_undo) | Undo one complete audited operation by operation_id. | write, idempotent | at least `low` |
 | [`system_status`](#system_status) | Return selected operator status sections. | write, idempotent | up to `critical` |
@@ -707,7 +707,7 @@ Access: write, not idempotent, open world. Sensitivity: at least `medium`.
 
 ### sync_status
 
-Read global health, one link session, or advance one device-login session.
+Read connection and encrypted delivery readiness, inspect one link session, or advance one device-login session.
 
 Access: write, idempotent, open world. Sensitivity: up to `medium`.
 

@@ -1359,14 +1359,13 @@ def sync_status(
     ),
 ) -> None:
     """Show connection health, encrypted delivery and local key readiness."""
-    from moneybin.services.sync_key_service import read_delivery_status
+    from moneybin.services.sync_key_service import read_sync_status
 
     reporting_timezone: str | None = None
     with handle_cli_errors():
         with _build_sync_service() as service:
-            connections = service.list_connections()
+            connections, readiness = read_sync_status(service)
             recovery_jobs = service.recovery_jobs()
-            readiness = read_delivery_status(service.client)
             if output != OutputFormat.JSON:
                 from moneybin.repositories.profile_settings_repo import (
                     ProfileSettingsRepo,
@@ -1407,7 +1406,13 @@ def sync_status(
             [("Scope", "connected institutions")], title="Connected institutions"
         )
     ]
-    if not connections:
+    if connections is None:
+        parts.append(
+            build_summary([
+                ("Result", "Connection list unavailable for this paired profile.")
+            ])
+        )
+    elif not connections:
         parts.append(
             build_summary([
                 (
