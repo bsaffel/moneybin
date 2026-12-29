@@ -27,6 +27,7 @@ from moneybin.privacy.payloads.sync import (
     SyncConnectionRow,
     SyncCoverageInterval,
     SyncDisconnectPayload,
+    SyncEncryptionStatus,
     SyncHistoryAccountRow,
     SyncHistoryPayload,
     SyncLinkPayload,
@@ -45,6 +46,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from moneybin.connectors.sync_auth import SyncAuthResult
+    from moneybin.connectors.sync_encryption_models import LocalKeyReadiness
     from moneybin.connectors.sync_models import (
         LinkInitiateResponse,
         LinkStatusResponse,
@@ -272,16 +274,47 @@ def sync_connection_row(connection: SyncConnectionView) -> SyncConnectionRow:
     )
 
 
+def sync_key_actions(readiness: LocalKeyReadiness | None) -> list[str]:
+    """Never reflect broker messages or secret-entry prompts into agent output."""
+    if readiness is None:
+        return [
+            "Encryption status unavailable. Check moneybin sync key status in a local terminal."
+        ]
+    if readiness.ready and not readiness.action:
+        return []
+    if readiness.generation and not readiness.recovery_ready:
+        return [
+            "The recipient was revoked. Check moneybin sync key status in a local terminal."
+        ]
+    command = (
+        "status" if readiness.ready else "recover" if readiness.generation else "setup"
+    )
+    return [
+        f"Run moneybin sync key {command} in a local terminal. Keep recovery secrets out of chat."
+    ]
+
+
 def sync_status_envelope(
     connections: Sequence[SyncConnectionView],
     *,
     actions: list[str],
     recovery_jobs: Sequence[PullResult] = (),
+    readiness: LocalKeyReadiness | None = None,
     cli: bool = False,
 ) -> ResponseEnvelope[SyncStatusPayload]:
     """Wrap current grants and independent durable local recovery obligations."""
     return build_envelope(
         data=SyncStatusPayload(
+            encryption=SyncEncryptionStatus(
+                ready=readiness.ready,
+                generation=str(readiness.generation) if readiness.generation else None,
+                recovery_ready=readiness.recovery_ready,
+                pending_generation=str(readiness.pending_generation)
+                if readiness.pending_generation
+                else None,
+            )
+            if readiness
+            else None,
             connections=[sync_connection_row(c) for c in connections],
             recovery_jobs=[
                 SyncRecoveryJobRow(
@@ -297,6 +330,7 @@ def sync_status_envelope(
         ),
         actions=[
             *actions,
+            *sync_key_actions(readiness),
             *(
                 action
                 for job in recovery_jobs

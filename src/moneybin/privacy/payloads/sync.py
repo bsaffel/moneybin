@@ -232,6 +232,16 @@ class SyncRecoveryJobRow:
     inspection_error_code: Annotated[str | None, DataClass.TXN_TYPE]
 
 
+@dataclass(frozen=True, slots=True)
+class SyncEncryptionStatus:
+    """Only public generation references and local custody checks."""
+
+    ready: Annotated[bool, DataClass.TXN_TYPE]
+    generation: Annotated[str | None, DataClass.RECORD_ID]
+    recovery_ready: Annotated[bool, DataClass.TXN_TYPE]
+    pending_generation: Annotated[str | None, DataClass.RECORD_ID]
+
+
 @row_set("connections")
 @dataclass(frozen=True, slots=True)
 class SyncStatusPayload:
@@ -239,6 +249,7 @@ class SyncStatusPayload:
 
     connections: list[SyncConnectionRow]
     recovery_jobs: list[SyncRecoveryJobRow] = field(default_factory=list)
+    encryption: SyncEncryptionStatus | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -329,6 +340,7 @@ class SyncGlobalStatusView(BaseModel):
     kind: Annotated[Literal["global"], DataClass.TXN_TYPE] = "global"
     connections: list[SyncConnectionRow]
     recovery_jobs: list[SyncRecoveryJobRow] = Field(default_factory=list)
+    encryption: SyncEncryptionStatus | None = None
 
 
 class SyncSessionStatusView(BaseModel):

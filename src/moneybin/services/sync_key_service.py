@@ -9,7 +9,7 @@ import json
 import os
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, Self
 from uuid import UUID, uuid4
@@ -26,7 +26,7 @@ from moneybin.connectors.sync_encryption_models import (
     RegistrationRequest,
     Subject,
 )
-from moneybin.connectors.sync_errors import SyncAPIError
+from moneybin.connectors.sync_errors import SyncAPIError, SyncError
 from moneybin.connectors.sync_key_models import (
     KeyActionStart,
     KeyActionStatus,
@@ -34,6 +34,7 @@ from moneybin.connectors.sync_key_models import (
     parse_key_json,
 )
 from moneybin.privacy.sync_crypto import (
+    SyncCryptoError,
     SyncKeyBinding,
     decrypt_fragment,
     generate_identity,
@@ -110,6 +111,26 @@ class _Record(KeyModel):
     owner: Subject = Field(repr=False)
     pending: _Pending | None
     last_action: KeyActionStart | None
+
+
+def read_delivery_status(client: SyncClient) -> LocalKeyReadiness | None:
+    """Keep connection status available when custody cannot be verified."""
+    try:
+        profile = client.consumer_id
+        if type(profile) is not str or not profile:
+            return None
+        try:
+            store = SecretStore.for_sync(profile)
+        except ValueError:
+            return None
+        return SyncKeyService(client, secrets=store).delivery_status()
+    except (
+        SyncError,
+        SecretNotFoundError,
+        SecretStorageUnavailableError,
+        SyncCryptoError,
+    ):
+        return None
 
 
 class SyncKeyService:
@@ -277,6 +298,29 @@ class SyncKeyService:
         ):
             raise SyncAPIError("Sync key authorization changed. Activation refused.")
         return status
+
+    def delivery_status(self) -> LocalKeyReadiness:
+        """Inspect current custody and outstanding delivery without enrolling."""
+        self._client.key_origin()
+        record = self._read()
+        state = self._client.delivery_readiness(
+            expected=record.owner if record else None
+        )
+        local = self._local(
+            record,
+            state,
+            action="Resume local setup." if record and record.pending else None,
+        )
+        return replace(
+            local,
+            generation=UUID(state.current_generation)
+            if state.current_generation
+            else None,
+            recovery_ready=state.recovery_ready,
+            pending_generation=UUID(state.pending_generations[0])
+            if state.pending_generations
+            else None,
+        )
 
     def status(self) -> LocalKeyReadiness:
         """Read status without enrolling a pin or reconciling remote state."""

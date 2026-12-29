@@ -2662,3 +2662,32 @@ def test_sync_status_human_boundary_keeps_json_utc(
     machine = runner.invoke(app, ["sync", "status", "--output", "json"])
     assert machine.exit_code == 0, machine.output
     assert "2026-03-01T00:30:00.000000Z" in machine.stdout
+
+
+@pytest.mark.unit
+@patch("moneybin.cli.commands.sync._build_sync_service")
+def test_sync_status_encryption_in_text_and_json(mock_build: MagicMock) -> None:
+    from uuid import uuid4
+
+    from moneybin.connectors.sync_encryption_models import LocalKeyReadiness
+
+    generation = uuid4()
+    service = mock_build.return_value.__enter__.return_value
+    service.list_connections.return_value = []
+    service.recovery_jobs.return_value = []
+    readiness = LocalKeyReadiness(True, generation, True, None, generation)
+    with patch(
+        "moneybin.services.sync_key_service.read_delivery_status",
+        return_value=readiness,
+    ):
+        result = runner.invoke(app, ["sync", "status", "--output", "json"])
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["data"]["encryption"] == {
+            "ready": True,
+            "generation": str(generation),
+            "recovery_ready": True,
+            "pending_generation": str(generation),
+        }
+        text = runner.invoke(app, ["sync", "status", "--no-pager"])
+        assert text.exit_code == 0, text.output
+        assert "Pending delivery" in text.stdout and "Ready" in text.stdout

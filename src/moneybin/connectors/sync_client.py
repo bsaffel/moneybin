@@ -43,6 +43,7 @@ from moneybin.connectors.sync_encryption_models import (
     DeliveryAdmission,
     DeliveryDescriptor,
     DeliveryLimits,
+    DeliveryReadiness,
     DeliveryStatus,
     KeyReadiness,
     RegistrationChallenge,
@@ -732,6 +733,11 @@ class SyncClient:
 
     def _checked_readiness(self, body: bytes, expected: Subject | None) -> KeyReadiness:
         result = self._key_model(KeyReadiness, body)
+        self._verify_readiness(result, expected)
+        return result
+
+    @staticmethod
+    def _verify_readiness(result: KeyReadiness, expected: Subject | None) -> None:
         if expected is not None and result.subject != expected:
             raise SyncAPIError(
                 "Sync identity changed; the retained key operation was refused."
@@ -740,6 +746,18 @@ class SyncClient:
             raise SyncAPIError(
                 "Active sync recipient is outside the current generation."
             )
+
+    def delivery_readiness(self, *, expected: Subject | None) -> DeliveryReadiness:
+        """Require explicit delivery status from the paired broker."""
+        body = self._key_request(
+            "GET",
+            _READINESS_PATH,
+            params={"include_delivery": "true"},
+            expected=None,
+            maximum=_READINESS_BYTES,
+        )
+        result = self._key_model(DeliveryReadiness, body)
+        self._verify_readiness(result, expected)
         return result
 
     def key_readiness(self, *, expected: Subject | None = None) -> KeyReadiness:
