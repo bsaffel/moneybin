@@ -8,7 +8,7 @@ appears here.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Annotated
+from typing import Annotated, Literal
 
 from moneybin.privacy.taxonomy import DataClass
 
@@ -45,3 +45,46 @@ class ProfileSetPayload:
     # the id here the caller would have to search audit history and guess which
     # operation was theirs.
     operation_id: Annotated[str, DataClass.RECORD_ID]
+
+
+@dataclass(frozen=True, slots=True)
+class ProfileConfigSetPayload:
+    """One ``config.yaml`` value saved by ``moneybin profile set``.
+
+    Names the key only: the value may be a credential.
+    """
+
+    name: Annotated[str, DataClass.RECORD_ID]
+    key: Annotated[str, DataClass.RECORD_ID]
+
+
+@dataclass(frozen=True, slots=True)
+class ProfileCreatePayload:
+    """Result of ``moneybin profile create``."""
+
+    name: Annotated[str, DataClass.RECORD_ID]
+    path: Annotated[str, DataClass.RECORD_ID]
+    previous_profile: Annotated[str | None, DataClass.RECORD_ID]
+    """The active profile before this one replaced it."""
+    reporting_timezone: Annotated[str, DataClass.RECORD_ID]
+    home_currency: Annotated[str | None, DataClass.CURRENCY]
+    completed_existing: Annotated[bool, DataClass.TXN_TYPE]
+    """Whether an unfinished profile was completed instead of a new one made."""
+    database_preserved: Annotated[bool, DataClass.TXN_TYPE]
+    inbox_path: Annotated[str | None, DataClass.RECORD_ID]
+
+
+@dataclass(frozen=True, slots=True)
+class ProfileSwitchPayload:
+    """Result of ``moneybin profile switch``."""
+
+    name: Annotated[str, DataClass.RECORD_ID]
+    previous_profile: Annotated[str | None, DataClass.RECORD_ID]
+
+
+@dataclass(frozen=True, slots=True)
+class ProfileDeletePayload:
+    """Result of ``moneybin profile delete``."""
+
+    name: Annotated[str, DataClass.RECORD_ID]
+    status: Annotated[Literal["deleted"], DataClass.TXN_TYPE]

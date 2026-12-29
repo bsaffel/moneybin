@@ -3298,6 +3298,7 @@ def import_history(
 def import_revert(
     import_id: str = typer.Argument(..., help="Import batch ID to revert"),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation"),
+    output: OutputFormat = output_option,
 ) -> None:
     """Revert an import — deletes all rows from that batch.
 
@@ -3308,8 +3309,12 @@ def import_revert(
         moneybin import revert abc123-...
         moneybin import revert abc123-... --yes
     """
+    from moneybin.adapters.imports_adapters import import_revert_error
+    from moneybin.cli.output import render_or_json
     from moneybin.cli.utils import handle_cli_errors
     from moneybin.database import get_database
+    from moneybin.privacy.payloads.imports import ImportRevertPayload
+    from moneybin.protocol.envelope import build_envelope
     from moneybin.services.import_service import ImportRevertPlan, ImportService
 
     with handle_cli_errors():
@@ -3348,21 +3353,27 @@ def import_revert(
             result = ImportService(db).revert_confirmed(
                 import_id, verify=_verify, actor="cli"
             )
+        status = str(result["status"])
+        if status not in ("reverted", "already_reverted"):
+            raise import_revert_error(result)
 
-    status = result.get("status")
-    if status == "not_found":
-        logger.error(format_cli_failure(result.get("reason", "Import not found")))
-        raise typer.Exit(1)
-    elif status == "superseded":
-        logger.error(format_cli_failure(result.get("reason", "Import was superseded")))
-        raise typer.Exit(1)
-    elif status == "already_reverted":
+    rows_deleted = int(result.get("rows_deleted", 0))
+    render_or_json(
+        build_envelope(
+            data=ImportRevertPayload(
+                import_id=import_id, status=status, rows_deleted=rows_deleted
+            )
+        ),
+        output,
+    )
+    if output == OutputFormat.JSON:
+        return
+    if status == "already_reverted":
         _confirm_receipt(
             "Import already reverted",
             [("Import", import_id), ("Result", "No rows were deleted")],
         )
     else:
-        rows_deleted = result.get("rows_deleted", 0)
         _confirm_receipt(
             "Import reverted",
             [("Import", import_id), ("Rows deleted", rows_deleted)],
@@ -4384,6 +4395,7 @@ def formats_show(
 def formats_delete(
     name: str = typer.Argument(..., help="Format name to delete"),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation"),
+    output: OutputFormat = output_option,
 ) -> None:
     """Delete a user-saved format.
 
@@ -4395,17 +4407,13 @@ def formats_delete(
         moneybin import formats delete my_custom_format --yes
     """
     from moneybin import error_codes
+    from moneybin.cli.output import render_or_json
     from moneybin.cli.utils import handle_cli_errors
     from moneybin.database import get_database
     from moneybin.errors import UserError
-    from moneybin.extractors.tabular.formats import load_builtin_formats
+    from moneybin.privacy.payloads.imports import ImportSavedFormatDeletePayload
+    from moneybin.protocol.envelope import build_envelope
     from moneybin.services.import_service import ImportService
-
-    if name in load_builtin_formats():
-        logger.error(
-            format_cli_failure(f"{name!r} is a built-in format and cannot be deleted")
-        )
-        raise typer.Exit(1)
 
     with handle_cli_errors():
         with get_database(read_only=True) as db:
@@ -4433,12 +4441,23 @@ def formats_delete(
                 )
 
         with get_database(read_only=False) as db:
-            ImportService(db).delete_saved_format_confirmed(
+            operation_id = ImportService(db).delete_saved_format_confirmed(
                 name,
                 actor="cli",
                 verify=verify,
             )
 
+    render_or_json(
+        build_envelope(
+            data=ImportSavedFormatDeletePayload(
+                format_name=name, status="deleted", operation_id=operation_id
+            ),
+            actions=[f"Undo with: moneybin system audit undo {operation_id}"],
+        ),
+        output,
+    )
+    if output == OutputFormat.JSON:
+        return
     _confirm_receipt("Format deleted", [("Format", name), ("Result", "Deleted")])
 
 

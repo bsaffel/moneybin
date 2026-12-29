@@ -6,6 +6,7 @@ write `config.yaml`, undotted managed keys write `app.profile_settings`.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -289,3 +290,27 @@ def test_reporting_timezone_writes_database_not_yaml(
     assert "reporting_timezone" not in yaml.safe_load(
         (profile_home / "config.yaml").read_text()
     )
+
+
+def test_managed_key_json_returns_the_settings_and_their_undo(
+    profile_home: Path, db: Database
+) -> None:
+    """The same fields as the `profile_set` AI tool."""
+    result = runner.invoke(app, ["set", "home_currency", "eur", "-o", "json"])
+
+    assert result.exit_code == 0, result.output
+    document = json.loads(result.stdout)
+    operation_id = document["data"].pop("operation_id")
+    assert document["data"]["home_currency"] == "EUR"
+    assert set(document["data"]) == {
+        "home_currency",
+        "reporting_timezone",
+        "display_currency_targets",
+    }
+    assert document["actions"] == [
+        f"Undo with: moneybin system audit undo {operation_id}"
+    ]
+    recorded = db.execute(
+        "SELECT COUNT(*) FROM app.audit_log WHERE operation_id = ?", [operation_id]
+    ).fetchone()
+    assert recorded is not None and recorded[0] > 0

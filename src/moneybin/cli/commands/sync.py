@@ -4,7 +4,7 @@ import re
 import webbrowser
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, cast
 
 import typer
 
@@ -307,10 +307,18 @@ def sync_login(
             "the first time or to change servers."
         ),
     ),
+    output: OutputFormat = output_option,
 ) -> None:
-    """Authenticate with moneybin-sync via Device Authorization Flow."""
+    """Authenticate with moneybin-sync via Device Authorization Flow.
+
+    Waits until you finish signing in. The address and code to use go to stderr.
+    """
+    from moneybin.privacy.payloads.sync import SyncLoginPayload
+    from moneybin.protocol.envelope import build_envelope
+
     pairs = [("Outcome", "Logged in")]
-    with handle_cli_errors():
+    address: Literal["unchanged", "saved", "replaced"] = "unchanged"
+    with handle_cli_errors(payload_type=SyncLoginPayload):
         from moneybin.services import sync_server_address
 
         client = None
@@ -330,8 +338,9 @@ def sync_login(
                 )
         if client is not None:
             client.login(open_browser=not no_browser)
-        elif server is not None:
-            plan = sync_server_address.plan_server_address(server)
+        else:
+            # Only a server address, given or prompted for, skips the client above.
+            plan = sync_server_address.plan_server_address(cast(str, server))
             if plan.unencrypted and plan.change != "unchanged":
                 render_note(
                     f"The connection to {plan.url} is not encrypted. "
@@ -339,20 +348,47 @@ def sync_login(
                     warn=True,
                 )
             start = sync_server_address.start_login(plan)
-            start.client.login(open_browser=not no_browser, challenge=start.challenge)
-            if start.outcome != "unchanged":
-                pairs.append(("Server", f"{plan.url} ({start.outcome})"))
+            client = start.client
+            client.login(open_browser=not no_browser, challenge=start.challenge)
+            address = start.outcome
+            if address != "unchanged":
+                pairs.append(("Server", f"{plan.url} ({address})"))
+    render_or_json(
+        build_envelope(
+            data=SyncLoginPayload(
+                status="authenticated",
+                server_url=client.server_url,
+                server_address=address,
+            )
+        ),
+        output,
+    )
+    if output == OutputFormat.JSON:
+        return
     _emit_sync_receipt("Login complete", pairs)
 
 
 @app.command("logout")
-def sync_logout() -> None:
+def sync_logout(output: OutputFormat = output_option) -> None:
     """Clear stored JWTs and any in-progress device authorization sessions."""
     from moneybin.connectors.sync_auth import SyncAuthService
+    from moneybin.privacy.payloads.sync import SyncLogoutView
+    from moneybin.protocol.envelope import build_envelope
 
-    with handle_cli_errors():
+    with handle_cli_errors(payload_type=SyncLogoutView):
         client = _build_sync_client()
-        SyncAuthService(client=client).logout()
+        result = SyncAuthService(client=client).logout()
+    render_or_json(
+        build_envelope(
+            data=SyncLogoutView(
+                status=result.status,
+                cleared_auth_sessions=result.cleared_auth_sessions,
+            )
+        ),
+        output,
+    )
+    if output == OutputFormat.JSON:
+        return
     _emit_sync_receipt("Logout complete", [("Outcome", "Logged out")])
 
 

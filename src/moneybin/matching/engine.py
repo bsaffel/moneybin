@@ -86,6 +86,15 @@ class MatchResult:
         """
         return self.has_matches or self.transfers_retired > 0
 
+    @property
+    def stage_counts(self) -> dict[str, int]:
+        """The match step's counts, as every refresh result reports them."""
+        return {
+            "auto_merged": self.auto_merged,
+            "pending_review": self.pending_review,
+            "pending_transfers": self.pending_transfers,
+        }
+
     def summary(self) -> str:
         """Return a human-readable summary of the matching run."""
         parts: list[str] = []

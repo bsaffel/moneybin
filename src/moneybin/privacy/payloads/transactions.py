@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.row_set import NO_ROW_SET, row_set
@@ -322,6 +322,15 @@ class MatchPendingRow:
 # ---------------------------------------------------------------------------
 # Match history / transactions_matches_run
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class MatchUndoPayload:
+    """Result of ``moneybin transactions matches undo``."""
+
+    match_id: Annotated[str, DataClass.RECORD_ID]
+    status: Annotated[Literal["reversed"], DataClass.TXN_TYPE]
+    undo_operation_id: Annotated[str, DataClass.RECORD_ID]
 
 
 @dataclass(frozen=True, slots=True)

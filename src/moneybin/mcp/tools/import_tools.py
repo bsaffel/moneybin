@@ -53,6 +53,7 @@ if TYPE_CHECKING:
 
 from moneybin.adapters.imports_adapters import (
     created_account_rows,
+    import_revert_error,
     pdf_format_row,
     tabular_format_row,
 )
@@ -1693,27 +1694,11 @@ def _stage_preview(
 # invisible to TestWireCodes (an f-string is an ast.JoinedStr, not a literal),
 # so four undeclared codes reached agents unnoticed. An unknown status falls
 # back to a declared code rather than minting one.
-_REVERT_FAILURE_CODES = {
-    "not_found": error_codes.IMPORT_REVERT_NOT_FOUND,
-    "already_reverted": error_codes.IMPORT_REVERT_ALREADY_REVERTED,
-    "unsupported": error_codes.IMPORT_REVERT_UNSUPPORTED,
-    "superseded": error_codes.IMPORT_REVERT_SUPERSEDED,
-}
-
-
 def _revert_failure_envelope(
     result: dict[str, str | int],
 ) -> ResponseEnvelope[ImportRevertPayload]:
     """Return the error envelope for one non-revertable outcome."""
-    status = result.get("status")
-    return build_error_envelope(
-        error=UserError(
-            str(result.get("reason") or f"Cannot revert (status={status})"),
-            code=_REVERT_FAILURE_CODES.get(
-                str(status), error_codes.IMPORT_REVERT_UNSUPPORTED
-            ),
-        )
-    )
+    return build_error_envelope(error=import_revert_error(result))
 
 
 def _import_revert_binding(plan: ImportRevertPlan) -> ConfirmationBinding:

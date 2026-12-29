@@ -128,6 +128,7 @@ Usage: `moneybin accounts set [OPTIONS] {account}`
 | `--clear-default-cost-basis-method` | flag |  |  |
 | `--clear-investment-source-type` | flag |  |  |
 | `--yes, -y` | flag |  | Approve the displayed source-switch impact and skip soft-validation prompts |
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 
 ## moneybin accounts resolve
 
@@ -230,6 +231,7 @@ Usage: `moneybin accounts balance assert [OPTIONS] {account} {assertion_date} {a
 |---|---|---|---|
 | `--notes` | text |  |  |
 | `--yes, -y` | flag |  | Skip confirmation when replacing an existing assertion |
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 
 ## moneybin accounts balance list
 
@@ -265,6 +267,7 @@ Usage: `moneybin accounts balance assertion-delete [OPTIONS] {account} {assertio
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `--yes, -y` | flag |  | Skip confirmation when deleting an existing assertion |
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 
 ## moneybin accounts balance reconcile
 

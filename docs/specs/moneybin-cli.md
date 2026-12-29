@@ -80,7 +80,7 @@ All commands support these flags (per `mcp-architecture.md` CLI symmetry). `--pr
 |---|---|---|
 | `--profile NAME` / `-p` | root | Specify active profile (ephemeral, does not change default) |
 | `--verbose` / `-v` | root | Enable debug logging |
-| `--output text\|json` (`-o`) | subcommand | Output format (default: `text` for humans, `json` for AI/script consumers). `db query` extends this to `text\|json\|csv\|markdown\|box`. |
+| `--output text\|json` (`-o`) | subcommand | Output format (default: `text` for humans, `json` for AI/script consumers). Every everyday command has it, changes included; `tests/moneybin/test_cli/test_json_option_coverage.py` names the exceptions. `db query` extends this to `text\|json\|csv\|markdown\|box`. |
 | `--quiet` / `-q` | subcommand | Suppress informational chatter on read-only commands (result data is never suppressed) |
 | `--json-fields FIELDS` | subcommand | Comma-separated field projection for `--output json` (read-only commands only). Available fields documented per-command in `--help`. |
 | `--yes` / `-y` | subcommand | Non-interactive mode — auto-accept confirmations. `import files` is the exception: there it only stops questions (see below) |

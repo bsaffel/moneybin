@@ -16,6 +16,7 @@ from moneybin import error_codes
 from moneybin.cli.main import app
 from moneybin.cli.output import OutputFormat
 from moneybin.cli.terminal import TerminalPolicy, TerminalSymbols
+from moneybin.connectors.sync_auth import SyncLogoutResult
 from moneybin.connectors.sync_models import (
     InstitutionResult,
     LinkResult,
@@ -175,6 +176,16 @@ def test_sync_logout_clears_tokens(mock_build: MagicMock) -> None:
     assert result.exit_code == 0, result.output
     mock_client.logout.assert_called_once()
     assert "Logged out" in result.stdout
+
+
+@pytest.mark.unit
+@patch("moneybin.cli.commands.sync._build_sync_client")
+def test_sync_logout_json_reports_what_it_cleared(mock_build: MagicMock) -> None:
+    result = runner.invoke(app, ["sync", "logout", "--output", "json"])
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)["data"]
+    assert data["status"] == "logged_out"
+    assert data["cleared_auth_sessions"] >= 0
 
 
 @pytest.mark.unit
@@ -2104,7 +2115,10 @@ def test_sync_action_receipts_never_invoke_the_pager(
     with (
         patch("moneybin.cli.commands.sync._build_sync_client", return_value=client),
         patch("moneybin.cli.commands.sync._build_sync_service") as mock_build,
-        patch("moneybin.connectors.sync_auth.SyncAuthService.logout"),
+        patch(
+            "moneybin.connectors.sync_auth.SyncAuthService.logout",
+            return_value=SyncLogoutResult("logged_out", 0),
+        ),
     ):
         mock_build.return_value.__enter__.return_value = service
         login = runner.invoke(app, ["sync", "login"])
@@ -2354,6 +2368,39 @@ def test_sync_login_server_flag_saves_and_reuses_the_challenge(
         open_browser=False, challenge=start.challenge
     )
     assert _SERVER in result.stdout
+
+
+@pytest.mark.unit
+@patch(f"{_ADDRESS}.start_login")
+@patch(f"{_ADDRESS}.plan_server_address")
+def test_sync_login_json_names_the_server_and_what_was_saved(
+    mock_plan: MagicMock, mock_start: MagicMock
+) -> None:
+    mock_plan.return_value, start = _login_start()
+    start.client.server_url = _SERVER  # type: ignore[misc]  # MagicMock client
+    mock_start.return_value = start
+
+    result = runner.invoke(
+        app, ["sync", "login", "--server", _SERVER, "--no-browser", "-o", "json"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["data"] == {
+        "status": "authenticated",
+        "server_url": _SERVER,
+        "server_address": "saved",
+        "kind": "auth",
+    }
+
+
+@pytest.mark.unit
+@patch("moneybin.cli.commands.sync._build_sync_client")
+def test_sync_login_json_without_a_server_is_one_error(mock_build: MagicMock) -> None:
+    mock_build.side_effect = _not_configured()
+    result = runner.invoke(app, ["sync", "login", "-o", "json"])
+    assert result.exit_code == 1
+    error = json.loads(result.stdout)["error"]
+    assert error["code"] == error_codes.SYNC_SERVER_NOT_CONFIGURED
 
 
 @pytest.mark.unit

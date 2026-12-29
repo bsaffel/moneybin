@@ -80,7 +80,7 @@ import duckdb
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError, classify_file_error, exception_origin
-from moneybin.matching.engine import MatchRunError
+from moneybin.matching.engine import MatchResult, MatchRunError
 from moneybin.progress import ProgressEvent
 from moneybin.services.matching_service import PENDING_MATCHES_HINT, MatchingService
 from moneybin.services.refresh_outcome import (
@@ -377,10 +377,7 @@ def refresh(
 
     matching_error: str | None = None
     identity_errors: tuple[str, ...] = ()
-    auto_merged = 0
-    pending_review = 0
-    pending_transfers = 0
-    transfers_retired = 0
+    match_result = MatchResult()
     matching_skipped = False
     if "match" in requested:
         if progress is not None:
@@ -390,10 +387,6 @@ def refresh(
             match_result = MatchingService(db).run(
                 actor=actor, restate="transform" not in requested
             )
-            auto_merged = match_result.auto_merged
-            pending_review = match_result.pending_review
-            pending_transfers = match_result.pending_transfers
-            transfers_retired = match_result.transfers_retired
             if match_result.has_matches:
                 logger.info(f"Matching: {match_result.summary()}")
                 if match_result.has_pending:
@@ -408,10 +401,7 @@ def refresh(
             # and calling it a skipped step would claim nothing was examined
             # after the tiers had already written decisions.
             matching_error = _step_error(exc, step="Matching")
-            auto_merged = exc.partial.auto_merged
-            pending_review = exc.partial.pending_review
-            pending_transfers = exc.partial.pending_transfers
-            transfers_retired = exc.partial.transfers_retired
+            match_result = exc.partial
         except (duckdb.CatalogException, duckdb.BinderException) as e:
             # Views not built yet (first load precedes SQLMesh apply) — an
             # expected precondition, not a crash. Stay quiet; no error surfaced
@@ -439,13 +429,7 @@ def refresh(
             StageOutcome(
                 step="match",
                 ran=not matching_skipped,
-                counts={}
-                if matching_skipped
-                else {
-                    "auto_merged": auto_merged,
-                    "pending_review": pending_review,
-                    "pending_transfers": pending_transfers,
-                },
+                counts={} if matching_skipped else match_result.stage_counts,
                 error=matching_error,
             )
         )
@@ -480,7 +464,7 @@ def refresh(
             duration_seconds=None,
             identity_errors=identity_errors,
             rate_backfill=rate_backfill,
-            transfers_retired=transfers_retired,
+            transfers_retired=match_result.transfers_retired,
             stages=tuple(stages),
             requested_steps=requested_steps,
         )
@@ -496,7 +480,7 @@ def refresh(
             return RefreshResult(
                 applied=False,
                 duration_seconds=None,
-                transfers_retired=transfers_retired,
+                transfers_retired=match_result.transfers_retired,
                 stages=tuple(stages),
                 requested_steps=requested_steps,
             )
@@ -519,7 +503,7 @@ def refresh(
             applied=False,
             duration_seconds=apply_result.duration_seconds,
             error=apply_result.error,
-            transfers_retired=transfers_retired,
+            transfers_retired=match_result.transfers_retired,
             stages=tuple(stages),
             requested_steps=requested_steps,
         )
@@ -558,7 +542,7 @@ def refresh(
                 error=rate_apply_result.error,
                 identity_errors=identity_errors,
                 rate_backfill=rate_backfill,
-                transfers_retired=transfers_retired,
+                transfers_retired=match_result.transfers_retired,
                 stages=tuple(stages),
                 requested_steps=requested_steps,
             )
@@ -568,7 +552,7 @@ def refresh(
         duration_seconds=duration_seconds,
         identity_errors=identity_errors,
         rate_backfill=rate_backfill,
-        transfers_retired=transfers_retired,
+        transfers_retired=match_result.transfers_retired,
         stages=tuple(stages),
         requested_steps=requested_steps,
         withheld=withheld_accounts_or_none(db),

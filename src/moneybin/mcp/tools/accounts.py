@@ -313,25 +313,7 @@ async def accounts_set(
 
     require_no_pending_input()
     settings, warnings, confirmation = await asyncio.to_thread(apply_settings)
-    d = settings.to_dict()
-    payload = AccountSettingsPayload(
-        account_id=str(d["account_id"]),
-        account_name=d.get("account_name"),  # type: ignore[arg-type]
-        official_name=d.get("official_name"),  # type: ignore[arg-type]
-        last_four=d.get("last_four"),  # type: ignore[arg-type]
-        account_subtype=d.get("account_subtype"),  # type: ignore[arg-type]
-        account_type=d.get("account_type"),  # type: ignore[arg-type]
-        holder_category=d.get("holder_category"),  # type: ignore[arg-type]
-        currency_code=d.get("currency_code"),  # type: ignore[arg-type]
-        credit_limit=d.get("credit_limit"),  # type: ignore[arg-type]
-        default_cost_basis_method=d.get("default_cost_basis_method"),  # type: ignore[arg-type]
-        investment_source_type=d.get("investment_source_type"),  # type: ignore[arg-type]
-        include_in_net_worth=bool(d["include_in_net_worth"]),
-        archived=bool(d["archived"]),
-        archived_at=d.get("archived_at"),  # type: ignore[arg-type]
-        handle=settings.handle,
-        warnings=[w.get("message", str(w)) for w in warnings] if warnings else [],
-    )
+    payload = AccountSettingsPayload.from_settings(settings, warnings)
     return build_envelope(
         data=payload, actions=[confirmation] if confirmation else None
     )

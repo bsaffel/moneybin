@@ -24,6 +24,8 @@ Usage: `moneybin sync [OPTIONS] COMMAND [ARGS]...`
 
 Authenticate with moneybin-sync via Device Authorization Flow.
 
+Waits until you finish signing in. The address and code to use go to stderr.
+
 Usage: `moneybin sync login [OPTIONS]`
 
 **Options**
@@ -32,12 +34,19 @@ Usage: `moneybin sync login [OPTIONS]`
 |---|---|---|---|
 | `--no-browser` | flag |  | Print URL only; don't try to open a browser. |
 | `--server` | text |  | Address of your moneybin-sync server, e.g. https://sync.example.com. Saved to the active profile once the server answers; needed only the first time or to change servers. |
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 
 ## moneybin sync logout
 
 Clear stored JWTs and any in-progress device authorization sessions.
 
 Usage: `moneybin sync logout [OPTIONS]`
+
+**Options**
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 
 ## moneybin sync link
 

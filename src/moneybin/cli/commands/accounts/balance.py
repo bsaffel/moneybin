@@ -40,6 +40,7 @@ from moneybin.cli.utils import (
 )
 from moneybin.database import Database, get_database
 from moneybin.errors import UserError, error_codes
+from moneybin.privacy.payloads.accounts import BalanceAssertionStatePayload
 from moneybin.privacy.payloads.balances import (
     BalanceAssertionListPayload,
     BalanceAssertionRow,
@@ -55,6 +56,7 @@ from moneybin.services.balance_service import (
     BalanceService,
     balances_display_currency,
 )
+from moneybin.services.mutation_context import current_operation_id
 
 logger = logging.getLogger(__name__)
 
@@ -91,12 +93,11 @@ def _confirm_assertion_change(
     """Preview replacement or removal after releasing the read connection."""
     policy = get_terminal_policy()
     if not policy.interactive:
-        typer.echo(
+        raise UserError(
             "Changing an existing balance assertion requires an interactive "
             "terminal. Use --yes after reviewing the assertion.",
-            err=True,
+            code=error_codes.MUTATION_CONFIRMATION_REQUIRED,
         )
-        raise typer.Exit(1)
     currency = currency_label(currency_code)
     pairs = [
         ("Account", name),
@@ -132,6 +133,10 @@ def _confirm_assertion_change(
     if not typer.confirm(question, default=False, err=True):
         typer.echo("Cancelled — nothing was changed.", err=True)
         raise typer.Exit(0)
+
+
+def _undo_step(operation_id: str) -> str:
+    return f"Undo with: moneybin system audit undo {operation_id}"
 
 
 def _account_id(db: Database, account: str | None) -> str | None:
@@ -288,10 +293,11 @@ def accounts_balance_assert(
         "-y",
         help="Skip confirmation when replacing an existing assertion",
     ),
+    output: OutputFormat = output_option,
 ) -> None:
     """Assert a balance for an account on a specific date."""
     parsed_date: _date
-    with handle_cli_errors():
+    with handle_cli_errors(payload_type=BalanceAssertionStatePayload):
         parsed_date = parse_cli_date(assertion_date, "ASSERTION_DATE")
         parsed_amount = parse_cli_decimal(amount, "AMOUNT")
         verify = None
@@ -316,7 +322,9 @@ def accounts_balance_assert(
                 )
             verify = _assertion_drift_check(before)
         with get_database(read_only=False) as db:
-            result = BalanceService(db).assert_balance(
+            service = BalanceService(db)
+            existed = service.get_assertion(account_id, parsed_date) is not None
+            result = service.assert_balance(
                 account_id=account_id,
                 assertion_date=parsed_date,
                 balance=parsed_amount,
@@ -324,6 +332,22 @@ def accounts_balance_assert(
                 actor="cli",
                 verify=verify,
             )
+        operation_id = current_operation_id()
+    render_or_json(
+        build_envelope(
+            data=BalanceAssertionStatePayload(
+                account_id=account_id,
+                as_of=parsed_date,
+                prior_state="present" if existed else "absent",
+                state="present",
+                operation_id=operation_id,
+            ),
+            actions=[_undo_step(operation_id)],
+        ),
+        output,
+    )
+    if output == OutputFormat.JSON:
+        return
     policy = get_terminal_policy()
     emit_human_result(
         compose_human_result([
@@ -413,10 +437,11 @@ def accounts_balance_assertion_delete(
         "-y",
         help="Skip confirmation when deleting an existing assertion",
     ),
+    output: OutputFormat = output_option,
 ) -> None:
     """Delete a balance assertion. Silent no-op if no row exists."""
     parsed_date: _date
-    with handle_cli_errors():
+    with handle_cli_errors(payload_type=BalanceAssertionStatePayload):
         parsed_date = parse_cli_date(assertion_date, "ASSERTION_DATE")
         verify = None
         with get_database(read_only=True) as db:
@@ -440,6 +465,22 @@ def accounts_balance_assertion_delete(
             deleted = BalanceService(db).delete_assertion(
                 account_id, parsed_date, actor="cli", verify=verify
             )
+        operation_id = current_operation_id()
+    render_or_json(
+        build_envelope(
+            data=BalanceAssertionStatePayload(
+                account_id=account_id,
+                as_of=parsed_date,
+                prior_state="present" if deleted else "absent",
+                state="absent",
+                operation_id=operation_id,
+            ),
+            actions=[_undo_step(operation_id)] if deleted else [],
+        ),
+        output,
+    )
+    if output == OutputFormat.JSON:
+        return
     emit_human_result(
         compose_human_result([
             build_summary(

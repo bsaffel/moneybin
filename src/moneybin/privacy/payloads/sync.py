@@ -427,6 +427,21 @@ class SyncInstitutionDisconnectView(BaseModel):
     account_links_reversed: Annotated[int, DataClass.AGGREGATE] = 0
 
 
+@dataclass(frozen=True, slots=True)
+class SyncLoginPayload:
+    """Result of ``moneybin sync login``, which waits until sign-in completes.
+
+    ``kind`` and ``status`` match ``SyncAuthView``, what an AI tool polls instead.
+    """
+
+    status: Annotated[Literal["authenticated"], DataClass.TXN_TYPE]
+    server_url: Annotated[str, DataClass.DESCRIPTION]
+    server_address: Annotated[
+        Literal["unchanged", "saved", "replaced"], DataClass.TXN_TYPE
+    ]
+    kind: Annotated[Literal["auth"], DataClass.TXN_TYPE] = "auth"
+
+
 class SyncLogoutView(BaseModel):
     """Confirmation that scoped broker credentials were cleared."""
 

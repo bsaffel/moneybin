@@ -1,13 +1,18 @@
 """Tests for matches CLI commands."""
 
+import json
 import logging
+from dataclasses import fields
 from unittest.mock import MagicMock, patch
 
+import duckdb
 import pytest
 import typer
 from typer.testing import CliRunner
 
+from moneybin import error_codes
 from moneybin.cli.commands.transactions.matches import app, matches_undo
+from moneybin.services.matching_service import PENDING_MATCHES_HINT
 
 runner = CliRunner()
 
@@ -412,3 +417,71 @@ class TestMatchesUndo:
         result = runner.invoke(app, ["undo", "abc123", "--yes"])
         assert result.exit_code == 0
         mock_undo.assert_called_once()
+
+
+@pytest.mark.parametrize("command", ["run", "backfill"])
+@patch("moneybin.cli.commands.transactions.matches.get_database")
+@patch("moneybin.services.matching_service.MatchingService.run")
+def test_matching_json_has_the_fields_a_refresh_returns(
+    mock_run: MagicMock, mock_get_db: MagicMock, command: str
+) -> None:
+    from moneybin.matching.engine import MatchResult
+    from moneybin.privacy.payloads.system import RefreshRunPayload
+
+    db = mock_get_db.return_value.__enter__.return_value
+    db.execute.return_value.fetchone.return_value = (5,)
+    mock_run.return_value = MatchResult(auto_merged=3, pending_review=1)
+
+    result = runner.invoke(app, [command, "--skip-transform", "--output", "json"])
+
+    assert result.exit_code == 0, result.output
+    document = json.loads(result.stdout)
+    assert set(document["data"]) == {f.name for f in fields(RefreshRunPayload)}
+    (stage,) = document["data"]["stages"]
+    assert stage["step"] == "match"
+    assert stage["counts"]["auto_merged"] == 3
+    assert stage["counts"]["pending_review"] == 1
+    assert document["actions"] == [PENDING_MATCHES_HINT]
+
+
+@pytest.mark.parametrize("command", ["run", "backfill"])
+@patch("moneybin.cli.commands.transactions.matches.get_database")
+@patch("moneybin.services.matching_service.MatchingService.run")
+def test_matching_json_without_built_tables_is_one_error(
+    mock_run: MagicMock, mock_get_db: MagicMock, command: str
+) -> None:
+    db = mock_get_db.return_value.__enter__.return_value
+    db.execute.return_value.fetchone.return_value = (5,)
+    mock_get_db.return_value.__exit__.return_value = False
+    mock_run.side_effect = duckdb.CatalogException("no table")
+
+    result = runner.invoke(app, [command, "--skip-transform", "--output", "json"])
+
+    assert result.exit_code == 1, result.output
+    error = json.loads(result.stdout)["error"]
+    assert error["code"] == error_codes.INFRA_SETUP_REQUIRED
+    assert "moneybin transform apply" in error["message"]
+
+
+@patch("moneybin.cli.commands.transactions.matches.get_database")
+@patch("moneybin.services.matching_service.MatchingService.undo")
+def test_undo_json_reports_the_match_and_how_to_undo_it(
+    mock_undo: MagicMock, mock_get_db: MagicMock
+) -> None:
+    mock_get_db.return_value.__exit__.return_value = False
+    command = ["undo", "match_123", "--output", "json"]
+
+    refused = runner.invoke(app, command)
+    assert refused.exit_code == 2, refused.output
+    code = json.loads(refused.stdout)["error"]["code"]
+    assert code == error_codes.MUTATION_CONFIRMATION_REQUIRED
+    mock_undo.assert_not_called()
+
+    result = runner.invoke(app, [*command, "--yes"])
+    assert result.exit_code == 0, result.output
+    document = json.loads(result.stdout)
+    operation_id = document["data"].pop("undo_operation_id")
+    assert document["data"] == {"match_id": "match_123", "status": "reversed"}
+    assert document["actions"] == [
+        f"Undo with: moneybin system audit undo {operation_id}"
+    ]

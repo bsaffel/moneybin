@@ -7,8 +7,10 @@ import json
 from unittest.mock import MagicMock, patch
 
 import pytest
+import typer
 from typer.testing import CliRunner
 
+from moneybin import error_codes
 from moneybin.cli.main import app
 from moneybin.cli.terminal import TerminalPolicy, TerminalSymbols
 from moneybin.extractors.account_identity import UNNAMED_ACCOUNT_LABEL
@@ -18,10 +20,15 @@ from moneybin.privacy.payloads.accounts import (
     AccountListPayload,
     AccountResolutionItem,
     AccountResolvePayload,
+    AccountSettingsPayload,
     AccountSummary,
     AccountSummaryStats,
 )
-from moneybin.services.account_service import CLEAR, AccountNotFoundError
+from moneybin.services.account_service import (
+    CLEAR,
+    AccountNotFoundError,
+    AccountSettings,
+)
 
 
 def _terminal(
@@ -535,6 +542,58 @@ class TestAccountsSetBehavioralFlags:
         assert result.exit_code == 0, result.stderr
         kwargs = mock_service.call_args.kwargs
         assert kwargs["account_name"] == "Checking"
+
+    @pytest.mark.unit
+    @patch("moneybin.cli.commands.accounts.get_database")
+    @patch("moneybin.cli.commands.accounts.update_account_settings")
+    def test_set_json_has_the_fields_the_ai_tool_returns(
+        self,
+        mock_update: MagicMock,
+        mock_get_db: MagicMock,
+        runner: CliRunner,
+    ) -> None:
+        mock_get_db.return_value = MagicMock()
+        mock_update.return_value = (
+            AccountSettings(account_id="acct_a", account_name="Joint Checking"),
+            [{"message": "Check the name"}],
+        )
+        result = runner.invoke(
+            app,
+            ["accounts", "set", "acct_a", "--account-name", "Joint Checking"]
+            + ["--output", "json"],
+        )
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.stdout)["data"]
+        assert set(data) == {f.name for f in dataclasses.fields(AccountSettingsPayload)}
+        assert data["account_name"] == "Joint Checking"
+        assert data["handle"] == "joint-checking"
+        assert data["warnings"] == ["Check the name"]
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        ("flags", "code"),
+        [
+            ([], error_codes.MUTATION_INVALID_INPUT),
+            (["--subtype", "chequing"], error_codes.MUTATION_CONFIRMATION_REQUIRED),
+        ],
+    )
+    @patch("moneybin.cli.commands.accounts.get_database")
+    @patch("moneybin.cli.commands.accounts.update_account_settings")
+    def test_set_json_refusals_are_one_error(
+        self,
+        mock_update: MagicMock,
+        mock_get_db: MagicMock,
+        runner: CliRunner,
+        flags: list[str],
+        code: str,
+    ) -> None:
+        mock_get_db.return_value = MagicMock()
+        result = runner.invoke(
+            app, ["accounts", "set", "acct_a", *flags, "--output", "json"]
+        )
+        assert result.exit_code == 2, result.output
+        assert json.loads(result.stdout)["error"]["code"] == code
+        mock_update.assert_not_called()
 
     @pytest.mark.unit
     @patch("moneybin.cli.commands.accounts.get_database")
@@ -1141,8 +1200,9 @@ class TestAccountsSet:
             patch(
                 "moneybin.cli.commands.accounts.typer.confirm", return_value=True
             ) as confirm,
+            pytest.raises(typer.Exit) as refused,
         ):
-            approved = _maybe_prompt_soft_validation(
+            _maybe_prompt_soft_validation(
                 "Plaid subtype",
                 "chequing",
                 is_canonical=False,
@@ -1150,7 +1210,7 @@ class TestAccountsSet:
                 yes=False,
             )
 
-        assert not approved
+        assert refused.value.exit_code == 2
         confirm.assert_not_called()
 
 
