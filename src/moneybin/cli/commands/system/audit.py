@@ -150,6 +150,7 @@ def system_audit_list(
         data=[e.to_dict() for e in events],
         sensitivity="high",
         total_count=total,
+        returned_count=len(events),
     )
     render_or_json(envelope, output, cli_actor="system_audit_list")
     if output == OutputFormat.JSON:
@@ -382,6 +383,7 @@ def system_audit_history(
         data=[dataclasses.asdict(o) for o in operations],
         sensitivity="low",
         total_count=total,
+        returned_count=len(operations),
     )
     render_or_json(envelope, output, cli_actor="system_audit_history")
     if output == OutputFormat.JSON:

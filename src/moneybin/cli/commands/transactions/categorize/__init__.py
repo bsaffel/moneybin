@@ -211,7 +211,9 @@ def categorize_pending(
             for r in records
         ]
     )
-    envelope = build_envelope(data=payload, total_count=total)
+    envelope = build_envelope(
+        data=payload, total_count=total, returned_count=len(records)
+    )
 
     def _render_table(_: object) -> None:
         policy = get_terminal_policy(no_pager=no_pager)
@@ -696,7 +698,12 @@ def categorize_assist(
     )
 
     payload = CatAssistPayload(transactions=redacted)
-    envelope = build_envelope(data=payload, sensitivity="medium", total_count=total)
+    envelope = build_envelope(
+        data=payload,
+        sensitivity="medium",
+        total_count=total,
+        returned_count=len(redacted),
+    )
 
     def _render_table(_: object) -> None:
         policy = get_terminal_policy(no_pager=no_pager)

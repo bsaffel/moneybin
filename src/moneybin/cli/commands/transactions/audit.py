@@ -51,6 +51,7 @@ def transactions_audit(
         data=[e.to_dict() for e in events],
         sensitivity="high",
         total_count=total,
+        returned_count=len(events),
     )
     render_or_json(envelope, output, cli_actor="transactions_audit")
     if output == OutputFormat.JSON:

@@ -571,7 +571,9 @@ def accounts_resolve(
     # tier via derive_log_sensitivity. A literal "low" here understates it
     # at the call site even though the emitted value is corrected.
     render_or_json(
-        build_envelope(data=payload, total_count=len(ranked)),
+        build_envelope(
+            data=payload, total_count=len(ranked), returned_count=len(payload.matches)
+        ),
         output,
         cli_actor="accounts_resolve",
     )

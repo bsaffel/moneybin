@@ -40,7 +40,11 @@ def privacy_log(
         events=[PrivacyLogRow.from_event(e) for e in page.events]
     )
     render_or_json(
-        build_envelope(data=payload, total_count=page.total_count),
+        build_envelope(
+            data=payload,
+            total_count=page.total_count,
+            returned_count=len(payload.events),
+        ),
         output,
         cli_actor="privacy_log",
     )

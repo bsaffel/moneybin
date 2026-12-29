@@ -97,6 +97,7 @@ def transactions_categorize_assist(
     return build_envelope(
         data=payload,
         total_count=total,
+        returned_count=len(redacted),
         actions=[
             "Propose (category, subcategory, canonical_merchant_name) per item",
             *possible_transfers,

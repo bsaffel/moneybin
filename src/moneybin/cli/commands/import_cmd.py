@@ -3224,6 +3224,7 @@ def import_history(
         build_envelope(
             data=ImportStatusPayload(records=records),
             total_count=total,
+            returned_count=len(records),
             actions=[
                 "Use 'moneybin import revert <import_id>' to undo one batch",
             ],
