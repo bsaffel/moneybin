@@ -79,7 +79,7 @@ import duckdb
 
 from moneybin import error_codes
 from moneybin.database import Database
-from moneybin.errors import UserError, classify_user_error, exception_origin
+from moneybin.errors import UserError, classify_file_error, exception_origin
 from moneybin.matching.engine import MatchRunError
 from moneybin.progress import ProgressEvent
 from moneybin.services.matching_service import PENDING_MATCHES_HINT, MatchingService
@@ -584,8 +584,8 @@ def _step_error(exc: Exception, *, step: str) -> str:
     raised it — DuckDB binder text, file paths, row values — and for
     ``MatchRunError`` it *is* the cause verbatim, because the carrier passes
     ``str(cause)`` to ``Exception``. So the returned string comes from
-    ``classify_user_error``, the same boundary the direct matcher surfaces use,
-    and a type it does not recognize says nothing beyond where to look.
+    ``classify_file_error``, and a type it does not recognize, or a message that
+    could quote data, says nothing beyond where to look.
 
     The log gets the frame chain rather than the message for the reason
     ``exception_origin`` documents: a traceback's last line is the message, and
@@ -594,10 +594,9 @@ def _step_error(exc: Exception, *, step: str) -> str:
     logger.error(
         f"{step} failed during refresh at {exception_origin(exc.__cause__ or exc)}"
     )
-    classified = classify_user_error(exc)
-    if classified is not None:
-        return classified.message
-    return f"{step} failed — the cause is in the local log"
+    unrepeated = f"{step} failed — the cause is in the local log"
+    classified = classify_file_error(exc, instead=unrepeated)
+    return unrepeated if classified is None else classified.message
 
 
 def _run_investment_match_step(db: Database, *, actor: str) -> StageOutcome:

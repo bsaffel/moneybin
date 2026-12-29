@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from moneybin import error_codes
 from moneybin.database import Database, has_column
-from moneybin.errors import UserError
+from moneybin.errors import AuthoredValueError, UserError
 from moneybin.extractors.account_identity import (
     account_handle,
     normalize_account_identifier,
@@ -335,34 +335,36 @@ class AccountSettings:
     def __post_init__(self) -> None:
         """Normalize free text, then validate string lengths and formats."""
         if not self.account_id:
-            raise ValueError("account_id is required")
+            raise AuthoredValueError("account_id is required")
         for field_name in _TRIMMED_SETTING_FIELDS:
             value: str | None = getattr(self, field_name)
             if value is not None:
                 object.__setattr__(self, field_name, normalize_setting_text(value))
         if self.account_name is not None:
             if not 1 <= len(self.account_name) <= 80:
-                raise ValueError("account_name must be 1-80 characters")
+                raise AuthoredValueError("account_name must be 1-80 characters")
         if self.official_name is not None:
             if not 1 <= len(self.official_name) <= 200:
-                raise ValueError("official_name must be 1-200 characters")
+                raise AuthoredValueError("official_name must be 1-200 characters")
         if self.last_four is not None and not _LAST_FOUR_RE.match(self.last_four):
-            raise ValueError("last_four must be exactly 4 digits")
+            raise AuthoredValueError("last_four must be exactly 4 digits")
         if self.account_type is not None:
             normalized_type = self.account_type.strip().lower()
             if normalized_type not in canonical_account_types():
-                raise ValueError("account_type must be a canonical registry type")
+                raise AuthoredValueError(
+                    "account_type must be a canonical registry type"
+                )
             object.__setattr__(self, "account_type", normalized_type)
         if self.account_subtype is not None:
             if not 1 <= len(self.account_subtype) <= 32:
-                raise ValueError("account_subtype must be 1-32 characters")
+                raise AuthoredValueError("account_subtype must be 1-32 characters")
         if self.holder_category is not None:
             if not 1 <= len(self.holder_category) <= 32:
-                raise ValueError("holder_category must be 1-32 characters")
+                raise AuthoredValueError("holder_category must be 1-32 characters")
         if self.currency_code is not None:
             validate_currency_code(self.currency_code)
         if self.credit_limit is not None and self.credit_limit < Decimal("0"):
-            raise ValueError("credit_limit must be non-negative")
+            raise AuthoredValueError("credit_limit must be non-negative")
 
 
 _LISTED_HANDLES_CAP = 25

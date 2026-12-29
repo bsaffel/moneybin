@@ -17,6 +17,7 @@ import logging
 import os
 import platform
 import re
+import shlex
 import time
 from collections.abc import Callable, Generator, Iterator, Sequence
 from dataclasses import dataclass, field, replace
@@ -33,7 +34,12 @@ from moneybin.config import MoneyBinSettings
 from moneybin.database import Database
 from moneybin.errors import UserError, permission_advice
 from moneybin.extractors.account_identity import account_handle
+from moneybin.extractors.institution_resolution import InstitutionResolutionError
 from moneybin.extractors.pdf.fingerprint import layout_key
+from moneybin.extractors.tabular.format_detector import (
+    TabularRowLimitError,
+    TabularSizeLimitError,
+)
 from moneybin.privacy.payloads.imports import ImportInboxPendingPayload
 from moneybin.repositories.account_names_repo import AccountNamesRepo
 from moneybin.repositories.import_log_repo import ImportOutcome
@@ -47,6 +53,7 @@ from moneybin.services.import_service import (
     BoundAccount,
     ConfirmedCard,
     CreatedAccount,
+    EarlierImportError,
     ImportAttempt,
     ImportRefreshError,
     ImportResult,
@@ -61,7 +68,6 @@ from moneybin.services.import_service import (
     imported_file_result,
     needs_help_choices,
     no_rows_reason,
-    per_file_failure,
     rekey_bare_proposals_for_path,
     row_kind_for,
 )
@@ -100,12 +106,49 @@ _EXHAUSTED_ERRNOS = frozenset({
     errno.ENFILE,
     errno.ENOMEM,
 })
-# Cap exception message length in sidecars so unfiltered exception text can't
-# leak large amounts of PII (paths, parsed rows).
-_SIDECAR_MESSAGE_MAX = 200
+# An exception's message can quote the file, so none is repeated: a failed entry
+# says one of these, a diagnosis, or a message built only from closed lists.
+_FAILURE_MESSAGES: dict[str, str] = {
+    "unsupported_file_type": "MoneyBin cannot read this file type.",
+    "file_not_found": "The file was not there to open.",
+    "permission_error": "MoneyBin does not have permission to open this file.",
+    "schema_mismatch": "The database schema is not the one this import expects.",
+}
 # Defensive cap on filename collision suffixes (-1, -2, ...). Practical
 # imports never reach this; the bound just makes the loop terminate.
 _MAX_FILENAME_COLLISIONS = 9999
+
+
+def _refusal_recovery(error: Exception) -> str | None:
+    """The way past a refusal whose message, never repeated here, named it.
+
+    Chosen by class or code alone; the message can quote the file.
+    """
+    again = "moneybin import files <file>"
+    if isinstance(error, TabularRowLimitError):
+        return f"The file is over the row limit. Run '{again} --no-row-limit'."
+    if isinstance(error, TabularSizeLimitError):
+        return f"The file is over the size limit. Run '{again} --no-size-limit'."
+    if isinstance(error, EarlierImportError):
+        return (
+            "An earlier import of this file may be incomplete. Run "
+            f"'{again} --force' to import it again."
+        )
+    # The OFX path raises ValueError from it.
+    if isinstance(error.__cause__, InstitutionResolutionError):
+        return (
+            "The file does not name its institution. Run "
+            f"'{again} --institution <name>'."
+        )
+    if (
+        isinstance(error, UserError)
+        and error.code == error_codes.IMPORT_INVALID_DATE_FORMAT
+    ):
+        return (
+            "The date format could not read the dates. Run "
+            f"'{again} --date-format <format>'."
+        )
+    return None
 
 
 def _row_fields(outcome: ResultOutcome, row_count: int) -> dict[str, object]:
@@ -155,6 +198,11 @@ class InboxSyncResult:
     pending: list[dict[str, object]] = field(default_factory=list)
     # By ``pending`` filename, for a surface that says how to answer. Not payload.
     stops: dict[str, InboxStop] = field(default_factory=dict[str, InboxStop])
+    # By ``failed`` filename, for a file that needs help. Not payload: each
+    # surface words the choices.
+    explanations: dict[str, tuple[ImportDiagnosis, tuple[ImportChoice, ...]]] = field(
+        default_factory=dict[str, tuple[ImportDiagnosis, tuple[ImportChoice, ...]]]
+    )
     skipped: list[dict[str, object]] = field(default_factory=list)
     ignored: list[dict[str, object]] = field(default_factory=list)
     transforms_applied: bool = False
@@ -768,7 +816,7 @@ class InboxService:
                 pass  # refresh_import recorded the outcome on `result`
             except Exception as e:  # the imports committed; report, don't lose them
                 logger.warning(f"Refresh failed after import: {type(e).__name__}")
-                result.transforms_error = per_file_failure(e)[0]
+                result.transforms_error = type(e).__name__
         return finished
 
     def _retry_waiting(
@@ -895,7 +943,6 @@ class InboxService:
         year_month = self._bucket_month(src)
         attempt = ImportAttempt(self._db, src)
         filed = InboxSyncResult()
-        diagnosis: ImportDiagnosis | None = None
         try:
             loaded = importer.import_file(
                 src,
@@ -914,7 +961,6 @@ class InboxService:
             if _stops_the_run(e, src):
                 raise  # not this file's fault: leave it waiting
             logged = attempt.logged()
-            diagnosis = failed_file_result(str(src), e, logged).diagnosis
             self._handle_failure(src, src.name, e, year_month, filed, logged=logged)
         else:
             finished.needs_refresh |= loaded.needs_refresh
@@ -934,17 +980,16 @@ class InboxService:
                     sign_correction_suggested=loaded.sign_correction_suggested,
                     sign_override_replayed=loaded.sign_override_replayed,
                 )
-            diagnosis = imported_file_result(str(src), loaded).diagnosis
             self._handle_no_rows(src, src.name, loaded, outcome, year_month, filed)
         entry = (filed.pending or filed.failed)[0]
         moved_to = str(entry.get("moved_to", src.relative_to(self.root)))
-        now_at = str(self.root / moved_to)
+        diagnosis, choices = filed.explanations.get(src.name, (None, ()))
         return RetriedFile(
             filename=src.name,
             status="confirmation_required" if filed.pending else "failed",
             moved_to=moved_to,
             diagnosis=diagnosis,
-            choices=needs_help_choices(now_at, diagnosis),
+            choices=choices,
             outcome=cast(ResultOutcome, entry["outcome"]),
             sidecar=cast("str | None", entry.get("sidecar")),
             reason=cast("str | None", entry.get("reason")),
@@ -1211,7 +1256,8 @@ class InboxService:
                 error_code=self._classify_error(e)[0],
                 stage="move_file",
                 error_class=type(e).__name__,
-                message=str(e)[:_SIDECAR_MESSAGE_MAX],
+                message="The rows were imported, but the file could not be moved "
+                "out of the inbox.",
                 fields={
                     **_row_fields(outcome, import_result.row_count),
                     **_created_accounts_field(import_result),
@@ -1270,6 +1316,7 @@ class InboxService:
                 **_row_fields(outcome, import_result.row_count),
                 **_created_accounts_field(import_result),
             },
+            diagnosis=imported_file_result(str(src), import_result).diagnosis,
         )
 
     def _handle_failure(
@@ -1285,6 +1332,7 @@ class InboxService:
         """File an import that raised; ``logged`` is its import_log row, if any."""
         error_code, stage = self._classify_error(error)
         outcome, row_count = logged or (failed_outcome(error_code), 0)
+        diagnosis = failed_file_result(str(src), error, logged).diagnosis
         self._file_failure(
             src,
             rel_filename,
@@ -1293,7 +1341,8 @@ class InboxService:
             error_code=error_code,
             stage=stage,
             error_class=type(error).__name__,
-            message=str(error)[:_SIDECAR_MESSAGE_MAX],
+            message=self._failure_message(error, error_code, diagnosis),
+            diagnosis=diagnosis,
             suggestion=self._suggestion_for(error_code, error),
             extra=(
                 {"route_reason": error.reason}
@@ -1318,6 +1367,7 @@ class InboxService:
         suggestion: str | None = None,
         extra: dict[str, object] | None = None,
         move: bool = True,
+        diagnosis: ImportDiagnosis | None = None,
     ) -> None:
         """Move the file to failed/, write its sidecar and record the entry."""
         # The bare name: rel_filename can carry the user's account folder.
@@ -1337,9 +1387,30 @@ class InboxService:
                 entry["suggestion"] = suggestion
             return entry
 
+        def _explain(path: Path) -> dict[str, object]:
+            """Record why the file at ``path`` needs help; its sidecar fields."""
+            if diagnosis is None:
+                return {}
+            choices = needs_help_choices(str(path), diagnosis)
+            result.explanations[rel_filename] = (diagnosis, choices)
+            return {
+                "diagnosis": diagnosis.to_dict(),
+                "choices": [
+                    {
+                        "kind": c.kind,
+                        "text": c.step.text,
+                        "command": shlex.join(("moneybin", *c.step.argv))
+                        if c.step.argv
+                        else None,
+                    }
+                    for c in choices
+                ],
+            }
+
         if not move or not src.exists():
             # File vanished between enumerate() and import — nothing to move.
             # Record the failure but continue draining remaining files.
+            _explain(src)
             result.failed.append(_base_entry())
             logger.warning(log_line)
             return
@@ -1349,6 +1420,7 @@ class InboxService:
             # Disk full, cross-device, permission, etc. Don't let a failed
             # move-to-failed/ abort the whole drain — record what we know and
             # continue to the next file.
+            _explain(src)
             result.failed.append(_base_entry())
             logger.warning(
                 f"{log_line} (could not move to failed/: {move_err.__class__.__name__})"
@@ -1360,7 +1432,7 @@ class InboxService:
             stage=stage,
             message=message,
             suggestion=suggestion,
-            extra=extra,
+            extra={**(extra or {}), **_explain(moved)},
         )
         entry = _base_entry()
         entry["moved_to"] = str(moved.relative_to(self.root))
@@ -1532,6 +1604,23 @@ class InboxService:
         return ("import_error", "import")
 
     @staticmethod
+    def _failure_message(
+        error: Exception, error_code: str, diagnosis: ImportDiagnosis | None
+    ) -> str:
+        """What a failed entry says; never an arbitrary exception's message."""
+        # These three build their message from closed lists only.
+        if isinstance(error, PDFNeedsExtractionError | PDFNoTablesError) or (
+            isinstance(error, UserError)
+            and error.code == error_codes.IMPORT_PDF_NO_TEXT_LAYER
+        ):
+            return error.message
+        if diagnosis is not None:
+            return f"{diagnosis.summary} {diagnosis.saved}"
+        return _FAILURE_MESSAGES.get(
+            error_code, f"The import failed ({type(error).__name__})."
+        )
+
+    @staticmethod
     def _suggestion_for(error_code: str, error: Exception) -> str | None:
         """User-facing hint for known error codes.
 
@@ -1550,6 +1639,8 @@ class InboxService:
             return error.hint
         if isinstance(error, UserError) and error.hint:
             return error.hint
+        if recovery := _refusal_recovery(error):
+            return recovery
         if error_code == "permission_error" and isinstance(error, PermissionError):
             # None, not cwd: cwd is not the path that failed, and guessing from
             # it could aim Full-Disk-Access advice at an unrelated EPERM.

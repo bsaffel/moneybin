@@ -971,6 +971,8 @@ class ImportInboxFailedEntry(TypedDict, total=False):
     row_kind: Annotated[str, DataClass.TXN_TYPE]
     # A balances-only file mints accounts without importing a transaction.
     accounts_created: list[ImportCreatedAccount]
+    diagnosis: ImportDiagnosisPayload
+    choices: list[ImportChoicePayload]
 
 
 class ImportInboxPendingEntry(TypedDict, total=False):

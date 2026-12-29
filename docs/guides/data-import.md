@@ -736,6 +736,10 @@ The inbox lives at `~/Documents/MoneyBin/<profile>/inbox/`. A drain moves files 
     - Any format can ask about its account: see [Answer an account question](#answer-an-account-question).
     - One answer can settle several PDFs: see [Import the other statements waiting on a PDF layout](#import-the-other-statements-waiting-on-a-pdf-layout).
 
+For a file that needs help, the drain also gives the reason and your choices, in order: in the terminal, in the sidecar, in the JSON entry and over MCP. Nothing is picked for you, and a drain never starts AI help.
+
+Neither a sidecar nor any other import or refresh error repeats a message that could quote your file. To check the file again without importing it, run `moneybin import diagnose <path>` on it in `failed/`.
+
 Each JSON entry carries `outcome`, `row_count` and `row_kind`.
 
 The drain is one batch with one closing refresh. A folder of twelve monthly OFX downloads costs the refresh pipeline once rather than twelve times.

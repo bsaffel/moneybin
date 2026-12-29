@@ -1,0 +1,1 @@
+An inbox drain now says why a file needs help and lists your choices, in the terminal, the `.error.yml` sidecar, JSON and MCP. Errors from the inbox, `import files`, `import preview`, `import confirm`, the MCP import tools and refresh steps no longer repeat a message that could quote the file.

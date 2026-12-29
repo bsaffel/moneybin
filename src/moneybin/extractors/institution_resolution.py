@@ -41,10 +41,12 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
+from moneybin.errors import AuthoredValueError
+
 logger = logging.getLogger(__name__)
 
 
-class InstitutionResolutionError(ValueError):
+class InstitutionResolutionError(AuthoredValueError):
     """Raised when institution cannot be derived in non-interactive mode."""
 
 
@@ -283,7 +285,9 @@ def _to_slug(name: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
     if not slug:
         raise InstitutionResolutionError(
-            f"Institution name {name!r} produced an empty slug after normalization."
+            # Never `name`: it can be the file's own <ORG>.
+            "An institution name has no letters a-z or digits, so MoneyBin "
+            "cannot make an identifier from it."
         )
     return slug
 

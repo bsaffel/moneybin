@@ -69,7 +69,7 @@ from moneybin.database import (
     Database,
     get_database,
 )
-from moneybin.errors import RecoveryAction, UserError
+from moneybin.errors import RecoveryAction, UserError, classify_file_error
 from moneybin.mcp._registration import register
 from moneybin.mcp.confirmation import (
     ConfirmationBinding,
@@ -388,7 +388,7 @@ def _choice_fields(choice: ImportChoice) -> ImportChoicePayload:
     }
 
 
-def _explanation(
+def explanation(
     diagnosis: ImportDiagnosis | None, choices: Iterable[ImportChoice]
 ) -> dict[str, Any]:
     """The result fields that explain a file; nothing for one that needs no help."""
@@ -426,7 +426,7 @@ def _ai_help_calls(
     ]
 
 
-def _choose_action(where: str) -> str:
+def choose_action(where: str) -> str:
     """Send the agent to the person with the reason and the choices."""
     return (
         f"Show the person {where}.diagnosis.summary and every entry of "
@@ -443,9 +443,9 @@ def _explain_error(
     """Add why the file needs help, and the choices, to the error a call returns."""
     if diagnosis is None:
         return
-    error.details = {**(error.details or {}), **_explanation(diagnosis, choices)}
+    error.details = {**(error.details or {}), **explanation(diagnosis, choices)}
     if len(choices) > 1:  # leaving the file alone is not worth asking about
-        ask = _choose_action("error.details")
+        ask = choose_action("error.details")
         error.hint = f"{error.hint} {ask}" if error.hint else ask
 
 
@@ -567,7 +567,7 @@ def _retried_fields(finished: FinishedImport | None) -> dict[str, Any]:
                 ImportRetriedFile,
                 {
                     **retried.wire_fields(),
-                    **_explanation(retried.diagnosis, retried.choices),
+                    **explanation(retried.diagnosis, retried.choices),
                 },
             )
             for retried in finished.files
@@ -866,6 +866,7 @@ def _import_batch(
                 landed = imported_file_result(file_path, loaded)
                 failed = replace(
                     failed,
+                    error=_refresh_failure(e),
                     import_id=loaded.import_id,
                     error_code=failed.error_code or error_codes.REFRESH_MODEL_FAILED,
                     outcome=landed.outcome,
@@ -927,7 +928,7 @@ def _import_batch(
             outcome=r.outcome,
             row_count=r.row_count,
             row_kind=r.row_kind,
-            **_explanation(r.diagnosis, r.choices),
+            **explanation(r.diagnosis, r.choices),
         )
         for r in batch.per_file
     ]
@@ -1177,7 +1178,7 @@ def _import_preview_tabular(
             actor_kind="agent",  # as import_files runs it
         )
     except ValueError as e:
-        error = UserError(str(e), code=error_codes.IMPORT_PREVIEW_ERROR)
+        error = _preview_error(e)
         if (known := attached_diagnosis(e)) is not None:
             attach_diagnosis(error, known)
         raise error from e
@@ -1202,7 +1203,7 @@ def _import_preview_tabular(
         if stop is not None and stop.reason == "header_position_ambiguous":
             actions += _next_steps(stop, str(path), request, preview_id=_PENDING_ID)
     if previewed.diagnosis is not None:
-        actions.append(_choose_action("data"))
+        actions.append(choose_action("data"))
     response = build_envelope(
         data=ImportPreviewPayload(
             file=path.name,
@@ -1238,7 +1239,7 @@ def _import_preview_tabular(
                 result.header_position_ambiguous_header_cells,
                 plan.field_mapping,
             ),
-            **_explanation(*_unsaved(str(path), previewed.diagnosis)),
+            **explanation(*_unsaved(str(path), previewed.diagnosis)),
         ),
         # Consistent with the PDF branches; the @mcp_tool decorator also stamps
         # medium from ImportPreviewPayload (sample_values is row-level content).
@@ -1265,7 +1266,16 @@ def _read_tabular_preview_bytes(path: Path) -> bytes:
     try:
         return read_tabular_source(path)
     except ValueError as exc:
-        raise UserError(str(exc), code=error_codes.IMPORT_PREVIEW_ERROR) from exc
+        raise _preview_error(exc) from exc
+
+
+def _preview_error(exc: ValueError) -> UserError:
+    """A preview's refusal of a file, with no text from it."""
+    from moneybin.services.import_service import import_error
+
+    classified = import_error(exc)
+    assert classified is not None  # noqa: S101  # every ValueError classifies
+    return UserError(classified.message, code=error_codes.IMPORT_PREVIEW_ERROR)
 
 
 def _read_pdf_preview_bytes(path: Path) -> bytes:
@@ -1480,7 +1490,7 @@ async def import_preview(
                     attach_diagnosis(refused, diagnosis)
                     raise
                 except DisclosureConsentPendingError as needed:
-                    explained = _explanation(*_unsaved(str(path), diagnosis))
+                    explained = explanation(*_unsaved(str(path), diagnosis))
                     explained["choices"] = _ai_help_calls(
                         explained["choices"], needed.call
                     )
@@ -1495,7 +1505,7 @@ async def import_preview(
                             ),
                             actions=[
                                 *needed.actions,
-                                _choose_action("data"),
+                                choose_action("data"),
                                 would_import("needs_help"),
                             ],
                         ),
@@ -2500,7 +2510,7 @@ def _run_import_confirm_attempt(
             retry = (
                 f"import_confirm(preview_id={preview_id!r}, bridge_response={{...}})"
             )
-            explained = _explanation(
+            explained = explanation(
                 *_unsaved(str(path), diagnosis, ai_layout_rejected=True)
             )
             explained["choices"] = _ai_help_calls(explained["choices"], retry)
@@ -2519,7 +2529,7 @@ def _run_import_confirm_attempt(
                         **explained,
                     ),
                     actions=[
-                        _choose_action("data"),
+                        choose_action("data"),
                         "Only if they pick ai_help, revise the bridge recipe or "
                         f"extracted rows and call {retry} before it expires.",
                     ],
@@ -2577,7 +2587,6 @@ def _refresh_confirmed_import(loaded: ImportResult) -> None:
     from moneybin.services.import_service import (
         ImportRefreshError,
         ImportService,
-        per_file_failure,
     )
 
     try:
@@ -2587,7 +2596,13 @@ def _refresh_confirmed_import(loaded: ImportResult) -> None:
         pass  # refresh_import recorded the outcome on `loaded`
     except Exception as exc:  # the import committed; report, don't lose it
         logger.warning(f"Refresh failed after import: {type(exc).__name__}")
-        loaded.transforms_error = per_file_failure(exc)[0]
+        loaded.transforms_error = _refresh_failure(exc)
+
+
+def _refresh_failure(exc: Exception) -> str:
+    """Why the refresh after a saved import failed, with no text from the data."""
+    classified = classify_file_error(exc, instead=type(exc).__name__)
+    return type(exc).__name__ if classified is None else classified.message
 
 
 def _naming_the_outcome[**P, R](
@@ -3188,7 +3203,7 @@ async def import_files(
     actions = [*disclosure_actions, *response.actions]
     # Leaving the file alone is not worth asking about.
     if unread := sum(1 for row in response.data.files if len(row.choices) > 1):
-        ask = _choose_action("data.files[]")
+        ask = choose_action("data.files[]")
         actions.insert(0, f"{unread} file(s) need help. {ask}")
     pending_accounts: dict[str, dict[str, str]] = {}
     for row in response.data.files:

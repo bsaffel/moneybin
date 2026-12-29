@@ -16,6 +16,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal
 
+from moneybin.errors import AuthoredValueError
 from moneybin.extractors.confidence import Confidence, Tier
 from moneybin.extractors.tabular.formats import (
     DATE_TYPED_TABULAR_FIELDS,
@@ -720,7 +721,7 @@ class ImportConfirmationRequiredError(Exception):
         self.held_read = held_read
 
 
-class MappingValidationError(ValueError):
+class MappingValidationError(AuthoredValueError):
     """A merged mapping is missing required fields or names unknown columns."""
 
 
@@ -902,9 +903,9 @@ def validate_omitted_fields(
     if omitted_fields.difference(FIELD_ALIASES) or omitted_fields.intersection(
         protected
     ):
-        raise ValueError("Only optional destination fields may be omitted.")
+        raise AuthoredValueError("Only optional destination fields may be omitted.")
     if omitted_fields.intersection(overrides or {}):
-        raise ValueError("An omitted destination cannot also have an override.")
+        raise AuthoredValueError("An omitted destination cannot also have an override.")
     return omitted_fields
 
 
@@ -1010,9 +1011,15 @@ def validate_partial_mapping(
     available_set = set(available_columns)
     unknown = [src for src in merged.values() if src not in available_set]
     if unknown:
+        # The available columns are the file's headers, so only a terminal gets
+        # them; elsewhere the refusal names what the caller sent.
+        sent = [src for src in override.values() if src in unknown]
+        named = f": {sent}" if sent else ""
         raise MappingValidationError(
             f"Mapping references source column(s) not in the source: "
-            f"{unknown}. Available columns: {list(available_columns)}."
+            f"{unknown}. Available columns: {list(available_columns)}.",
+            public_message=f"Mapping references source column(s) not in the "
+            f"source{named}. Preview the file to see its columns.",
         )
     return merged
 
@@ -1070,7 +1077,7 @@ def resolve_or_confirm(
                 proposed=proposed,
                 reason="validation_failure",
                 samples=dict(proposed.sample_values),
-                error_message=str(e),
+                error_message=e.public_message,
             )
         return Resolved(field_mapping=merged, format_ref=None, self_accepted=False)
 
@@ -1106,7 +1113,7 @@ def resolve_or_confirm(
                 proposed=proposed,
                 reason="validation_failure",
                 samples=dict(proposed.sample_values),
-                error_message=str(e),
+                error_message=e.public_message,
             )
         return Resolved(field_mapping=merged, format_ref=None, self_accepted=False)
 
@@ -1131,7 +1138,7 @@ def resolve_or_confirm(
                 proposed=proposed,
                 reason="validation_failure",
                 samples=dict(proposed.sample_values),
-                error_message=str(e),
+                error_message=e.public_message,
             )
         return Resolved(field_mapping=merged, format_ref=None, self_accepted=True)
 

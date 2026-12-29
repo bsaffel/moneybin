@@ -459,7 +459,7 @@ class TransformService:
         session: _SQLMeshSession | None = None,
     ) -> StageOutcome:
         """Bootstrap comparison inputs and plan before any membership reconciliation."""
-        from moneybin.errors import classify_user_error
+        from moneybin.errors import classify_file_error
         from moneybin.services.investment_matching_service import (
             InvestmentMatchingService,
         )
@@ -477,13 +477,12 @@ class TransformService:
                 "Investment matching failed during refresh at "
                 f"{exception_origin(exc.__cause__ or exc)}"
             )
-            classified = classify_user_error(exc)
+            unrepeated = "Investment matching failed — the cause is in the local log"
+            classified = classify_file_error(exc, instead=unrepeated)
             return StageOutcome(
                 step="investment_match",
                 ran=True,
-                error=classified.message
-                if classified is not None
-                else "Investment matching failed — the cause is in the local log",
+                error=unrepeated if classified is None else classified.message,
                 error_code=None if classified is None else classified.code,
             )
         return StageOutcome(

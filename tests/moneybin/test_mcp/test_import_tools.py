@@ -5656,6 +5656,7 @@ class TestImportFilesConfirmationRequired:
                 }
             ],
             failed=[],
+            explanations={},
             pending=[
                 {
                     "filename": "statement.ofx",
