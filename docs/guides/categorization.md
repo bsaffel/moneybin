@@ -266,7 +266,7 @@ moneybin transactions categorize rules create "Spotify subscription" \
   --pattern "(?i)^spotify( |$)" \
   --match-type regex \
   --category "Entertainment" \
-  --subcategory "Streaming"
+  --subcategory "Music"
 ```
 
 ### Create a rule and re-read coverage
@@ -640,7 +640,8 @@ What `--help` cannot tell you:
 - **`commit` and `commit-from-file`** write `categorized_by='ai'` — rung 7 of 7. Read [Bulk commits write `ai`, not `user`](#bulk-commits-write-ai-not-user) before committing curated history.
 - **`rules apply`** is `run --methods rules`. It skips the merchant and provider-native passes.
 - **`improve-ai`** re-looks-up every `categorized_by='ai'` row against the Plaid category bridge. It upgrades the row to `provider_native` where the bridge match is MEDIUM confidence or higher. It never touches `user`, `rule`, or `auto_rule` rows.
-- **`rules create`** refuses two things:
+- **`rules create`** refuses three things:
+    - A category or subcategory that `moneybin categories list` doesn't print. The refusal names close matches.
     - A `contains` pattern shorter than 4 characters, unless you pass `--allow-broad`. See [Auto-rule safety guards](#auto-rule-safety-guards).
     - A matcher an active rule already owns under a different category. See [Rule conflicts](#rule-conflicts).
 - **`ml status`, `ml train`, and `ml apply`** (`transactions categorize ml {status,train,apply}`) are registered but hidden from `--help`. Each prints a not-implemented notice and exits 1.
@@ -711,13 +712,13 @@ Transaction notes, tags, splits, and tag renames share `transactions_annotate(re
 
 ### `proposals.json` (input to `commit-from-file`)
 
-A top-level JSON array. Category names here are examples; use the names `moneybin categories list` prints. Each item:
+A top-level JSON array. Use the names `moneybin categories list` prints. Each item:
 
 ```json
 [
   {
     "transaction_id": "csv_a1b2c3d4e5f60718",
-    "category": "Food & Dining",
+    "category": "Food & Drink",
     "subcategory": "Restaurants",
     "canonical_merchant_name": "Chipotle"
   },
@@ -739,7 +740,7 @@ Export rows from `export-uncategorized` carry additional keys for the LLM to rea
 
 ### `rules.json` (input to `rules create --from-file`)
 
-A top-level JSON array. Category names here are examples too. Each item:
+A top-level JSON array. Each item:
 
 ```json
 [
@@ -747,7 +748,7 @@ A top-level JSON array. Category names here are examples too. Each item:
     "name": "Whole Foods groceries",
     "merchant_pattern": "WHOLE FOODS",
     "match_type": "contains",
-    "category": "Food & Dining",
+    "category": "Food & Drink",
     "subcategory": "Groceries",
     "priority": 100
   },
@@ -755,7 +756,7 @@ A top-level JSON array. Category names here are examples too. Each item:
     "name": "Costco refunds only",
     "merchant_pattern": "COSTCO",
     "match_type": "contains",
-    "category": "Refunds",
+    "category": "Shopping",
     "min_amount": 0.01,
     "account_id": "acct_chase_visa",
     "priority": 50
@@ -826,6 +827,7 @@ That run followed the `--reapply` in [Create a rule and re-read coverage](#creat
 |---|---|
 | (parse error) | The row was malformed JSON or failed Pydantic validation (missing `transaction_id`, `category` too long, unknown extra keys, etc.). Surfaced first in `error_details`. |
 | `invalid_category` | `category` not in the active `core.dim_categories`. The error carries `did_you_mean` suggestions and the full `valid_categories` list. |
+| `invalid_subcategory` | The category exists but has no such subcategory, or it can only be used with one. The error carries `did_you_mean` suggestions and that category's `valid_subcategories`. |
 | `lower_priority_source` | A higher-precedence source already covers this row. The write was rejected and the existing categorization stands. |
 | (unhandled) | DuckDB raised an untyped error during the write (FK violation, constraint failure). Logged; the row is counted as an error. |
 

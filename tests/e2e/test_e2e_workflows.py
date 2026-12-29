@@ -587,7 +587,7 @@ class TestAutoRulePipeline:
                 {
                     "transaction_id": txn_id,
                     "category": "Food & Drink",
-                    "subcategory": "Coffee",
+                    "subcategory": "Coffee Shops",
                 }
             ]),
             encoding="utf-8",

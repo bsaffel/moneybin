@@ -204,39 +204,53 @@ class CategorizationOrchestrator:
         # Phase 1 — validate categories against the active taxonomy.
         # Fetch once for the whole batch so cost is O(1) in batch size.
         try:
-            valid_category_set = {
-                row[0]
+            valid_pairs = {
+                (row[0], row[1])
                 for row in self._db.execute(
-                    f"SELECT DISTINCT category FROM {CATEGORIES.full_name} WHERE is_active"  # CATEGORIES is a TableRef constant
+                    f"SELECT category, subcategory FROM {CATEGORIES.full_name} WHERE is_active"  # CATEGORIES is a TableRef constant
                 ).fetchall()
             }
         except duckdb.CatalogException:
             # View not yet materialized (e.g., seed categories not loaded); skip validation.
-            valid_category_set = None
+            valid_pairs = None
 
-        if valid_category_set:
-            valid_sorted = sorted(valid_category_set)
+        if valid_pairs:
+            valid_categories = sorted({category for category, _ in valid_pairs})
             validated_items: list[CategorizationItem] = []
             for item in items:
-                if item.category not in valid_category_set:
-                    errors += 1
-                    suggestions = did_you_mean(item.category, valid_sorted)
-                    reason = (
-                        f"Invalid category {item.category!r}; "
-                        f"did you mean: {', '.join(suggestions)}"
-                        if suggestions
-                        else f"Invalid category {item.category!r}"
-                    )
-                    error_details.append({
-                        "transaction_id": item.transaction_id,
-                        "reason": reason,
-                        "error": "invalid_category",
-                        "invalid_value": item.category,
-                        "valid_categories": valid_sorted,
-                        "did_you_mean": suggestions,
-                    })
-                else:
+                if (item.category, item.subcategory) in valid_pairs:
                     validated_items.append(item)
+                    continue
+                errors += 1
+                if item.category in valid_categories:
+                    # A category can exist only through its subcategories.
+                    field, given = "subcategory", item.subcategory
+                    valid_names = sorted(
+                        child
+                        for category, child in valid_pairs
+                        if category == item.category and child is not None
+                    )
+                else:
+                    field, given = "category", item.category
+                    valid_names = valid_categories
+                suggestions = did_you_mean(given, valid_names) if given else []
+                reason = (
+                    f"Invalid {field} {given!r}"
+                    if given
+                    else f"Category {item.category!r} needs a subcategory"
+                )
+                if suggestions:
+                    reason += f"; did you mean: {', '.join(suggestions)}"
+                error_details.append({
+                    "transaction_id": item.transaction_id,
+                    "reason": reason,
+                    "error": f"invalid_{field}",
+                    "invalid_value": given,
+                    "valid_categories"
+                    if field == "category"
+                    else "valid_subcategories": valid_names,
+                    "did_you_mean": suggestions,
+                })
             items = validated_items
 
             if not items:
@@ -553,7 +567,7 @@ class CategorizationOrchestrator:
                                 subcategory=subcategory,
                                 created_by="ai",
                                 exemplars=[match_text],
-                                category_ids=category_ids,
+                                category_id=category_ids.resolve(category, subcategory),
                             )
                             merchants_created += 1
                             # Register into context so subsequent items in this

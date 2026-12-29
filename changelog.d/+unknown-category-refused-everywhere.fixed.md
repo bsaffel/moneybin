@@ -1,0 +1,1 @@
+Saving a category rule, a merchant's default category or an AI categorization with a category or subcategory that doesn't exist is now refused with the closest matches, instead of storing the mistyped name.

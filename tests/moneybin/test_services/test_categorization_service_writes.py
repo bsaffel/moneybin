@@ -31,6 +31,7 @@ from moneybin.services.categorization._shared import RuleAuthor
 from moneybin.services.categorization.applier import MatchApplier
 from moneybin.services.undo_dispatch import repo_for
 from tests.moneybin.db_helpers import (
+    add_categories,
     create_core_tables,
     name_account,
     seed_categories_view,
@@ -40,6 +41,26 @@ from tests.moneybin.db_helpers import (
 @pytest.fixture(autouse=True)
 def _core_tables(db: Database) -> None:  # pyright: ignore[reportUnusedFunction]
     create_core_tables(db)
+    add_categories(
+        db,
+        "Food & Drink",
+        ("Food & Drink", "Coffee"),
+        ("Shopping", "Online"),
+        "Shopping",
+        "Daycare",
+        "Preschool",
+        "Travel",
+        "Entertainment",
+        "Business",
+        "Coffee",
+        "z",
+        "x",
+        "y",
+        "C",
+        "Cat",
+        "Transfer",
+        ("Transfer", "Internal Transfer"),
+    )
 
 
 @pytest.fixture()
@@ -1369,26 +1390,39 @@ class TestCreateRulesDualWrite:
         assert row == ("RulesCat", cat_id)
 
     @pytest.mark.unit
-    def test_create_rules_unresolved_text_leaves_fk_null(self, db: Database) -> None:
-        """Unresolvable category text stores the text snapshot with category_id NULL."""
-        svc = CategorizationService(db)
-        result = svc.create_rules(
-            [
-                CategorizationRuleInput(
-                    name="Orphan rule",
-                    merchant_pattern="ORPHAN-PATTERN",
-                    category="NeverDefined",
-                )
-            ],
+    def test_every_unknown_category_refuses_the_batch(self, db: Database) -> None:
+        def rule(name: str, category: str) -> CategorizationRuleInput:
+            return CategorizationRuleInput(
+                name=name, merchant_pattern=f"{name} PATTERN", category=category
+            )
+
+        result = CategorizationService(db).create_rules(
+            [rule("GOOD", "Shopping"), rule("TYPO", "Shoping"), rule("LOST", "Qqqq")],
             created_by="user",
         )
-        rule_id = result.rule_ids[0]
-        row = db.execute(
-            "SELECT category, category_id FROM app.categorization_rules "
-            "WHERE rule_id = ?",
-            [rule_id],
-        ).fetchone()
-        assert row == ("NeverDefined", None)
+
+        assert [problem["name"] for problem in result.problems] == ["TYPO", "LOST"]
+        assert "Shopping" in result.problems[0]["reason"]
+        assert db.execute(
+            "SELECT COUNT(*) FROM app.categorization_rules"
+        ).fetchone() == (0,)
+
+    @pytest.mark.unit
+    def test_a_rule_kept_from_before_can_still_be_removed(self, db: Database) -> None:
+        """Only a create or a change must name a category that exists."""
+        db.execute(
+            "INSERT INTO app.categorization_rules "
+            "(rule_id, name, merchant_pattern, match_type, category, priority, "
+            "is_active, created_by) "
+            "VALUES ('r_old', 'Old', 'OLD', 'contains', 'Gone', 100, true, 'user')"
+        )
+
+        applier = CategorizationService(db).applier
+        for state in ("inactive", "absent"):
+            plan = applier.plan_rule_targets(
+                [RuleStateTarget(rule_id="r_old", state=state)], created_by="user"
+            )
+            assert not plan.refused
 
 
 class TestCreateMerchantDualWrite:
@@ -1397,12 +1431,12 @@ class TestCreateMerchantDualWrite:
     @pytest.mark.unit
     def test_create_merchant_populates_category_id(self, db: Database) -> None:
         svc = CategorizationService(db)
-        cat_id = svc.applier.create_category("Coffee")
+        cat_id = svc.applier.create_category("Coffee Bars")
         merchant_id = svc.create_merchant(
             raw_pattern="STARBUCKS",
             canonical_name="Starbucks",
             match_type="contains",
-            category="Coffee",
+            category="Coffee Bars",
             subcategory=None,
             created_by="user",
         )
@@ -1513,33 +1547,29 @@ class TestCreateMerchantDualWrite:
         blank-parent shape and lands here as a blank ``category``.
         """
         svc = CategorizationService(db)
+        before = db.execute("SELECT COUNT(*) FROM app.user_categories").fetchone()
         with pytest.raises(UserError, match=message) as exc:
             svc.applier.create_category(category, subcategory=subcategory, actor="cli")
         assert exc.value.code == error_codes.MUTATION_INVALID_INPUT
         remaining = db.execute("SELECT COUNT(*) FROM app.user_categories").fetchone()
-        assert remaining is not None
-        assert remaining[0] == 0
+        assert remaining == before
 
     @pytest.mark.unit
-    def test_create_merchant_with_unresolved_text_leaves_fk_null(
-        self, db: Database
-    ) -> None:
-        """Unresolvable category text stores the text snapshot with category_id NULL."""
-        svc = CategorizationService(db)
-        merchant_id = svc.create_merchant(
-            raw_pattern="MYSTERY MERCHANT",
-            canonical_name="Mystery Merchant",
-            match_type="contains",
-            category="NeverDefined",
-            subcategory=None,
-            created_by="ai",
-        )
-        row = db.execute(
-            "SELECT category, category_id FROM app.user_merchants "
-            "WHERE merchant_id = ?",
-            [merchant_id],
-        ).fetchone()
-        assert row == ("NeverDefined", None)
+    def test_create_merchant_refuses_an_unknown_category(self, db: Database) -> None:
+        with pytest.raises(UserError) as exc:
+            CategorizationService(db).create_merchant(
+                raw_pattern="MYSTERY MERCHANT",
+                canonical_name="Mystery Merchant",
+                match_type="contains",
+                category="Shoping",
+                created_by="user",
+            )
+
+        assert exc.value.code == error_codes.TAXONOMY_CATEGORY_REFERENCE_NOT_FOUND
+        assert {"category": "Shopping", "subcategory": None} in (
+            exc.value.details or {}
+        )["close_matches"]
+        assert db.execute("SELECT COUNT(*) FROM app.user_merchants").fetchone() == (0,)
 
 
 class TestDeleteCategory:

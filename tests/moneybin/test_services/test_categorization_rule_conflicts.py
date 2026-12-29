@@ -35,12 +35,22 @@ from moneybin.services.categorization.conflicts import (
     detect_conflict,
     load_active_rules,
 )
-from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.db_helpers import add_categories, create_core_tables
 
 
 @pytest.fixture(autouse=True)
 def _core_tables(db: Database) -> None:  # pyright: ignore[reportUnusedFunction]
     create_core_tables(db)
+    add_categories(
+        db,
+        "Food & Drink",
+        ("Food & Drink", "Coffee Shops"),
+        ("Food & Drink", "Restaurants"),
+        "Coffee Shops",
+        "Restaurants",
+        "Shopping",
+        "Travel",
+    )
 
 
 def _rule(

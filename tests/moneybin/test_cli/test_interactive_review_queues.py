@@ -28,7 +28,7 @@ from moneybin.services.categorization import (
     CategorizationService,
 )
 from moneybin.services.review_queues import REVIEW_QUEUES
-from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.db_helpers import add_categories, create_core_tables
 
 
 @pytest.fixture
@@ -49,6 +49,7 @@ def _choosing(*answers: str):  # a patch object
 
 
 def _conflict(db: Database) -> ReviewItem:
+    add_categories(db, "Food & Drink", "Travel")
     service = CategorizationService(db)
     for category in ("Food & Drink", "Travel"):
         service.create_rules(
