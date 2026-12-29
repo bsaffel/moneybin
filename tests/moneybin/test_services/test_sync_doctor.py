@@ -78,17 +78,17 @@ def test_missing_session_does_not_login_or_make_network_requests(
     )
     get_or_create_profile_id(settings.profile_dir)
     monkeypatch.setattr(doctor_service, "get_settings", lambda: settings)
-    read_token = MagicMock(return_value=None)
+    read_pair = MagicMock(return_value=None)
     forbidden_login = MagicMock(side_effect=AssertionError("Interactive login"))
     forbidden_network = MagicMock(side_effect=AssertionError("Network request"))
-    monkeypatch.setattr(SyncClient, "_read_token", read_token)
+    monkeypatch.setattr(SyncClient, "_read_pair", read_pair)
     monkeypatch.setattr(SyncClient, "login", forbidden_login)
     monkeypatch.setattr(SyncClient, "begin_login", forbidden_login)
     monkeypatch.setattr(httpx.Client, "request", forbidden_network)
 
     result = _check(db, monkeypatch, "sync_health")
 
-    read_token.assert_called_once()
+    read_pair.assert_called_once()
     forbidden_login.assert_not_called()
     forbidden_network.assert_not_called()
     assert result.status == "warn"

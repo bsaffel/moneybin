@@ -27,7 +27,12 @@ from moneybin.connectors.sync_encryption_models import (
     Subject,
 )
 from moneybin.connectors.sync_errors import SyncAPIError
-from moneybin.connectors.sync_key_models import KeyActionStart, KeyModel, parse_key_json
+from moneybin.connectors.sync_key_models import (
+    KeyActionStart,
+    KeyActionStatus,
+    KeyModel,
+    parse_key_json,
+)
 from moneybin.privacy.sync_crypto import (
     SyncKeyBinding,
     decrypt_fragment,
@@ -50,6 +55,15 @@ _RECORD_KEY = "key_lifecycle:v1"
 _RECORD_MAX_BYTES = 160000
 
 
+@dataclass(frozen=True)
+class LocalKeyApproval:
+    """Public values the administrator can compare at the broker console."""
+
+    action_id: str
+    action_digest: str
+    recipient_fingerprint: str
+
+
 @dataclass(frozen=True, repr=False)
 class KeyInteraction:
     """Local trusted terminal capability; secrets never become return values."""
@@ -57,7 +71,7 @@ class KeyInteraction:
     interactive: bool
     show_secret: Callable[[SecretStr], None]
     read_secret: Callable[[], SecretStr]
-    authorize: Callable[[str], None]
+    authorize: Callable[[str | LocalKeyApproval], None]
     restart_unfinished: Callable[[], bool] = lambda: False
 
 
@@ -172,7 +186,8 @@ class SyncKeyService:
             ) from None
 
     def _save(self, previous: _Record | None, record: _Record) -> _Record:
-        encoded = record.model_dump_json()
+        # Keep the unused authorization branch absent, including on resume.
+        encoded = record.model_dump_json(exclude_unset=True)
         if len(encoded.encode()) > _RECORD_MAX_BYTES:
             raise SecretStorageUnavailableError(
                 "Sync key state exceeds its storage limit."
@@ -253,16 +268,30 @@ class SyncKeyService:
             True, UUID(active.generation), readiness.recovery_ready, action
         )
 
+    def _action_status(self, action: KeyActionStart, owner: Subject) -> KeyActionStatus:
+        status = self._client.key_action_status(action.action_id, expected=owner)
+        if (
+            status.action_id != action.action_id
+            or status.action_digest != action.action_digest
+            or status.expires_at != action.expires_at
+        ):
+            raise SyncAPIError("Sync key authorization changed. Activation refused.")
+        return status
+
     def status(self) -> LocalKeyReadiness:
         """Read status without enrolling a pin or reconciling remote state."""
         record, readiness = self._entry(enroll=False)
         action = None
         if record and record.pending:
             action = "A retained key operation needs local resumption."
-        if record and record.last_action:
-            remote = self._client.key_action_status(
-                record.last_action.action_id, expected=record.owner
-            )
+        # Completed local actions belong to the original pairing. A new pairing
+        # can verify current key custody but cannot read the old approval.
+        if (
+            record
+            and record.last_action
+            and record.last_action.authorization_method != "local_admin"
+        ):
+            remote = self._action_status(record.last_action, record.owner)
             if remote.ordinary_access_blocked:
                 action = (
                     "Key activated; ordinary access remains blocked. Session revocation is "
@@ -426,20 +455,34 @@ class SyncKeyService:
             pending = pending.model_copy(update={"action": action})
             record = self._save(record, record.model_copy(update={"pending": pending}))
         elif restart:
+            previous = action
             action = self._client.key_action_restart(
                 action.action_id, expected=record.owner
             )
+            if (
+                action.authorization_method != previous.authorization_method
+                or action.action_id == previous.action_id
+                or action.action_digest == previous.action_digest
+            ):
+                raise SyncAPIError("Sync key authorization changed. Restart refused.")
             pending = pending.model_copy(update={"action": action})
             record = self._save(record, record.model_copy(update={"pending": pending}))
-        interaction.authorize(action.authorization_url)
-        status = self._client.key_action_status(action.action_id, expected=record.owner)
-        if (
-            status.action_id != action.action_id
-            or status.action_digest != action.action_digest
-        ):
-            raise SyncAPIError(
-                "Sync key authorization changed; activation was refused."
+        # A resumed local approval can already be confirmed or expired.
+        status = (
+            self._action_status(action, record.owner)
+            if action.authorization_method == "local_admin"
+            else None
+        )
+        if status is None or status.state == "pending":
+            interaction.authorize(
+                action.authorization_url
+                or LocalKeyApproval(
+                    action.action_id,
+                    action.action_digest,
+                    hashlib.sha256(registration.recipient.encode()).hexdigest(),
+                )
             )
+            status = self._action_status(action, record.owner)
         if status.state != "confirmed":
             return self._local(
                 record,

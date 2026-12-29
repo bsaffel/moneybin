@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Literal, cast
 
 from moneybin import error_codes
-from moneybin.connectors.sync_client import SyncClient
+from moneybin.connectors.sync_client import SyncClient, prepare_login
 from moneybin.connectors.sync_errors import SyncAPIError, SyncAuthError
 from moneybin.connectors.sync_models import DeviceAuthorizationChallenge
 from moneybin.errors import UserError
@@ -118,10 +118,7 @@ class SyncAuthService:
             auth_session_id=auth_session_id,
             status="pending",
             user_code=challenge.user_code,
-            verification_url=cast(
-                str,
-                challenge.verification_uri_complete or challenge.verification_uri,
-            ),
+            verification_url=prepare_login(self._client, challenge),
             expiration=expiration.isoformat(),
             device_code=challenge.device_code.get_secret_value(),
             poll_interval_seconds=challenge.interval,

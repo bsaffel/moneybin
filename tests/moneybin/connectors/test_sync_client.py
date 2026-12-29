@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from unittest.mock import Mock
 
 import httpx
@@ -21,6 +23,7 @@ from moneybin.connectors.sync_client import (
     SyncClient,
 )
 from moneybin.connectors.sync_errors import (
+    SyncAPIError,
     SyncAuthError,
     SyncLinkError,
     SyncTimeoutError,
@@ -292,6 +295,164 @@ def test_poll_login_pending_then_stores_tokens_on_completion(
 
 
 @respx.mock
+def test_local_login_binds_before_showing_code(
+    sync_client: SyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    code = "a" * 32
+    challenge = DeviceAuthorizationChallenge.model_validate({
+        "device_code": "device-secret",
+        "user_code": code,
+        "verification_uri_complete": "http://localhost:9000/auth/device/pending",
+        "interval": 0,
+        "expires_in": 300,
+    })
+    monkeypatch.setattr("webbrowser.open", Mock(side_effect=AssertionError("browser")))
+    calls = 0
+
+    def poll(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        assert json.loads(request.content) == {
+            "device_code": "device-secret",
+            "profile_id": "test-consumer",
+        }
+        calls += 1
+        shown = capsys.readouterr().err
+        assert "device-secret" not in shown
+        if calls == 1:
+            assert not shown
+            return httpx.Response(202, json={"status": "pending"})
+        assert "moneybin-sync approve-device" in shown and code in shown
+        assert "test-consumer" in shown
+        return httpx.Response(200, json=_TOKENS)
+
+    respx.post("https://test.api/auth/device/token").mock(side_effect=poll)
+    sync_client.login(challenge=challenge)
+    assert calls == 2
+    assert sync_client._read_pair() == ("new-jwt", "new-refresh")  # type: ignore[reportPrivateUsage]
+
+
+_TOKENS = {
+    "access_token": "new-jwt",
+    "refresh_token": "new-refresh",
+    "expires_in": 3600,
+}
+
+
+@pytest.mark.parametrize("code", ["b" * 32, "b" * 31 + "\n"])
+@respx.mock
+def test_local_login_rejects_auto_approval_and_unsafe_code(
+    sync_client: SyncClient, capsys: pytest.CaptureFixture[str], code: str
+) -> None:
+    challenge = DeviceAuthorizationChallenge.model_validate({
+        "device_code": "device-secret",
+        "user_code": code,
+        "verification_uri_complete": "http://localhost:9000/auth/device/pending",
+        "interval": 0,
+        "expires_in": 300,
+    })
+    respx.post("https://test.api/auth/device/token").respond(200, json=_TOKENS)
+    with pytest.raises(SyncAPIError):
+        sync_client.login(challenge=challenge, open_browser=False)
+    assert sync_client._read_pair() is None  # type: ignore[reportPrivateUsage]
+    assert not capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "temporary", [httpx.Response(503), httpx.ReadTimeout("private")]
+)
+@respx.mock
+def test_temporary_refresh_preserves_pair_for_retry(
+    sync_client: SyncClient, temporary: httpx.Response | httpx.ReadTimeout
+) -> None:
+    sync_client._store_tokens(access_token="old", refresh_token="keep")  # type: ignore[reportPrivateUsage]  # noqa: S106  # synthetic pair
+    respx.get("https://test.api/institutions").mock(
+        side_effect=[
+            httpx.Response(401),
+            httpx.Response(401),
+            httpx.Response(200, json=[]),
+        ]
+    )
+    refresh = respx.post(
+        "https://test.api/auth/refresh", json={"refresh_token": "keep"}
+    ).mock(side_effect=[temporary, httpx.Response(200, json=_TOKENS)])
+    with pytest.raises(SyncAPIError, match="retry") as error:
+        sync_client.list_institutions()
+    assert "private" not in str(error.value)
+    assert sync_client._read_pair() == ("old", "keep")  # type: ignore[reportPrivateUsage]
+    assert sync_client.list_institutions() == []
+    assert refresh.call_count == 2
+    assert sync_client._read_pair() == ("new-jwt", "new-refresh")  # type: ignore[reportPrivateUsage]
+
+
+@pytest.mark.parametrize("invalid", ["url", "json", "duplicate"])
+@respx.mock
+def test_local_login_rejects_malformed_binding(
+    sync_client: SyncClient, invalid: str
+) -> None:
+    challenge = DeviceAuthorizationChallenge.model_validate({
+        "device_code": "device-secret",
+        "user_code": "b" * 32,
+        "verification_uri_complete": (
+            "http://[invalid/auth/device/pending"
+            if invalid == "url"
+            else "http://localhost:9000/auth/device/pending"
+        ),
+        "interval": 0,
+        "expires_in": 300,
+    })
+    if invalid != "url":
+        respx.post("https://test.api/auth/device/token").mock(
+            side_effect=[
+                httpx.Response(
+                    202,
+                    text="{"
+                    if invalid == "json"
+                    else '{"status":"other","status":"pending"}',
+                ),
+                httpx.Response(200, json=_TOKENS),
+            ]
+        )
+    with pytest.raises(SyncAPIError):
+        sync_client.login(challenge=challenge, open_browser=False)
+
+
+@pytest.mark.parametrize(
+    "replace_during", ["request", "refresh", "successful", "retry"]
+)
+@respx.mock
+def test_refresh_cannot_replace_or_clear_another_login(
+    sync_client: SyncClient, replace_during: str
+) -> None:
+    sync_client._store_tokens(access_token="old", refresh_token="old")  # type: ignore[reportPrivateUsage]  # noqa: S106  # synthetic pair
+
+    def replace(_: httpx.Request) -> httpx.Response:
+        sync_client._store_tokens(access_token="other", refresh_token="other")  # type: ignore[reportPrivateUsage]  # noqa: S106  # synthetic pair
+        if replace_during == "successful":
+            return httpx.Response(200, json=_TOKENS)
+        return httpx.Response(401)
+
+    def institutions(request: httpx.Request) -> httpx.Response:
+        if replace_during == "request":
+            return replace(request)
+        if request.headers["Authorization"] == "Bearer old":
+            return httpx.Response(401)
+        if replace_during == "retry":
+            return replace(request)
+        return httpx.Response(200, json=[])
+
+    respx.get("https://test.api/institutions").mock(side_effect=institutions)
+    if replace_during == "retry":
+        respx.post("https://test.api/auth/refresh").respond(200, json=_TOKENS)
+    elif replace_during != "request":
+        respx.post("https://test.api/auth/refresh").mock(side_effect=replace)
+    with pytest.raises(SyncAuthError):
+        sync_client.list_institutions()
+    assert sync_client._read_pair() == ("other", "other")  # type: ignore[reportPrivateUsage]
+
+
+@respx.mock
 def test_authed_request_refreshes_on_401_then_retries(sync_client: SyncClient) -> None:
     sync_client._store_tokens(access_token="old-jwt", refresh_token="old-refresh")  # type: ignore[reportPrivateUsage]  # noqa: S106  # test fixture, not a real credential
 
@@ -320,6 +481,54 @@ def test_authed_request_refreshes_on_401_then_retries(sync_client: SyncClient) -
     assert sync_client._read_refresh_token() == "new-refresh"  # type: ignore[reportPrivateUsage]
     assert institutions_route.call_count == 2
     assert refresh_route.call_count == 1
+
+
+def test_single_use_refresh_waiter_cannot_clear_the_winner(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("MONEYBIN_HOME", str(tmp_path))
+    monkeypatch.setattr("moneybin.connectors.sync_client._REFRESH_WAIT", 0.05)
+    store = FakeSecretStore()
+    refreshing, release = Event(), Event()
+    refresh_calls: list[bytes] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/auth/refresh":
+            refresh_calls.append(request.content)
+            if len(refresh_calls) > 1:
+                return httpx.Response(401)
+            refreshing.set()
+            assert release.wait(5)
+            return httpx.Response(200, json=_TOKENS)
+        if request.headers["Authorization"] == "Bearer old":
+            return httpx.Response(401)
+        return httpx.Response(200, json=[])
+
+    def client() -> SyncClient:
+        instance = SyncClient(
+            "https://test.api", profile_id="example", secret_store=store
+        )
+        instance._client = httpx.Client(  # type: ignore[reportPrivateUsage]
+            base_url=instance.server_url, transport=httpx.MockTransport(handle)
+        )
+        return instance
+
+    first, second = client(), client()
+    first._store_tokens(access_token="old", refresh_token="once")  # type: ignore[reportPrivateUsage]  # noqa: S106  # synthetic pair
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        winner = pool.submit(first.list_institutions)
+        try:
+            assert refreshing.wait(5)
+            with pytest.raises(SyncAPIError, match="retry"):
+                second.list_institutions()
+            assert second._read_pair() == ("old", "once")  # type: ignore[reportPrivateUsage]
+        finally:
+            release.set()
+        assert winner.result(timeout=5) == []
+    assert len(refresh_calls) == 1
+    assert second._read_pair() == ("new-jwt", "new-refresh")  # type: ignore[reportPrivateUsage]
+    assert second.list_institutions() == []
 
 
 @respx.mock

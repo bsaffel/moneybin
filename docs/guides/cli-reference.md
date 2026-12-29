@@ -234,6 +234,16 @@ https://sync.example.com`, or answer the terminal prompt. The address is saved
 to the active profile only after the server answers. Switching servers signs
 the profile out of the old one; stored credentials are bound to their issuer.
 
+On a single-owner broker with local pairing enabled, `sync login` shows a
+temporary code and a profile ID. Run `moneybin-sync approve-device` on the
+broker and enter the code. Approve only if both profile IDs match.
+The pairing survives restarts until revoked.
+
+For `sync key setup`, run the displayed approval command on the broker.
+Check the device, profile and recipient fingerprint before approving.
+Resume setup on the original device. If approval expired, use
+`sync key setup --restart`. A ready key alone does not grant access to bank data.
+
 `sync link` uses Plaid Hosted Link by default, while `--provider simplefin`
 opens the broker's SimpleFIN claim flow. Enter setup tokens only on that page.
 `--connection-id` selects one exact grant for linking, pulling or disconnecting;

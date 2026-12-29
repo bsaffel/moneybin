@@ -66,6 +66,8 @@ class Broker:
         self.action_id = str(uuid4())
         self.challenge_id = str(uuid4())
         self.action_state = "confirmed"
+        self.local_admin = False
+        self.action_digest = "d" * 64
         self.activation_bodies: list[bytes] = []
         self.receipts: dict[bytes, dict[str, Any]] = {}
         self.refuse_replay = False
@@ -166,15 +168,22 @@ class Broker:
         if path == "/sync/keys/actions" or path.endswith("/restart"):
             if path.endswith("/restart"):
                 self.action_id, self.challenge_id = str(uuid4()), str(uuid4())
-                self.action_state = "confirmed"
+                self.action_digest = "e" * 64
+                self.action_state = "pending" if self.local_admin else "confirmed"
             return httpx.Response(
                 200,
                 json={
                     "version": 1,
                     "action_id": self.action_id,
-                    "action_digest": "d" * 64,
+                    "action_digest": self.action_digest,
                     "expires_at": 4070908800,
-                    "authorization_url": f"https://authorize.example/auth/key_actions/{self.action_id}",
+                    **(
+                        {"authorization_method": "local_admin"}
+                        if self.local_admin
+                        else {
+                            "authorization_url": f"https://authorize.example/auth/key_actions/{self.action_id}",
+                        }
+                    ),
                 },
             )
         if path.endswith("/challenge"):
@@ -185,7 +194,7 @@ class Broker:
                 json={
                     "version": 1,
                     "action_id": self.action_id,
-                    "action_digest": "d" * 64,
+                    "action_digest": self.action_digest,
                     "state": self.action_state,
                     "expires_at": 4070908800,
                     "session_revocation": {
@@ -359,6 +368,31 @@ def test_explicit_restart_preserves_staged_backup(tmp_path: Path) -> None:
     assert broker.stage_bodies == [original]
 
 
+@pytest.mark.parametrize("field", ["action_id", "action_digest"])
+def test_local_approval_must_match_retained_action(tmp_path: Path, field: str) -> None:
+    service, _, broker = context(tmp_path)
+    broker.local_admin = True
+    broker.action_state = "pending"
+    assert not service.setup(terminal()).ready
+    setattr(broker, field, str(uuid4()) if field == "action_id" else "f" * 64)
+    broker.action_state = "confirmed"
+    with pytest.raises(SyncAPIError, match="authorization changed"):
+        service.setup(terminal())
+    assert not broker.activation_bodies
+
+
+def test_local_restart_cannot_switch_to_cloud(tmp_path: Path) -> None:
+    service, store, broker = context(tmp_path)
+    broker.local_admin = True
+    broker.action_state = "expired"
+    assert not service.setup(terminal()).ready
+    before = dict(store.values)
+    broker.local_admin = False
+    with pytest.raises(SyncAPIError, match="authorization changed"):
+        service.setup(terminal(), restart=True)
+    assert store.values == before and not broker.activation_bodies
+
+
 @pytest.mark.parametrize("abandon", [False, True])
 def test_restart_never_restarts_a_fresh_action(tmp_path: Path, abandon: bool) -> None:
     from dataclasses import replace
@@ -421,6 +455,62 @@ def test_new_profile_recovers_authenticated_backup(tmp_path: Path) -> None:
     assert not recovered.status().ready
     assert recovered.recover(interaction).ready
     assert any(k.startswith("delivery_identity:") for k in fresh.values)
+
+
+@pytest.mark.parametrize("recover", [False, True])
+def test_local_key_status_after_pairing_again(tmp_path: Path, recover: bool) -> None:
+    service, store, broker = context(tmp_path)
+    broker.local_admin = True
+    interaction = terminal()
+    original = service.setup(interaction)
+    assert original.ready
+    retained = store.values["key_lifecycle:v1"]
+    assert json.loads(retained)["last_action"]["action_id"] == broker.action_id
+    store.values.update({"jwt": "paired-again", "refresh_token": "new-refresh"})
+    requests: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == "Bearer paired-again"
+        requests.append(request.url.path)
+        if request.url.path.endswith(f"/actions/{broker.action_id}"):
+            return httpx.Response(409)
+        return broker.handle(request)
+
+    service._client._client = httpx.Client(transport=httpx.MockTransport(handle))
+    if recover:
+        identity = next(k for k in store.values if k.startswith("delivery_identity:"))
+        store.values.pop(identity)
+        assert service.recover(interaction).ready
+    status = service.status()
+    assert status.ready and status.recovery_ready
+    assert status.generation == original.generation
+    assert requests[-1].endswith("/readiness")
+    assert store.values["key_lifecycle:v1"] == retained
+    broker.owner = {**OWNER, "subject": "another-owner"}
+    with pytest.raises(SyncAPIError, match="identity"):
+        service.status()
+
+
+def test_cloud_key_status_retains_session_revocation_warning(tmp_path: Path) -> None:
+    service, _, broker = context(tmp_path)
+    assert service.setup(terminal()).ready
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        response = broker.handle(request)
+        if request.url.path.endswith(f"/actions/{broker.action_id}"):
+            return httpx.Response(
+                200,
+                json={
+                    **response.json(),
+                    "ordinary_access_blocked": True,
+                    "session_revocation": {"state": "pending", "final_cutoff": None},
+                },
+            )
+        return response
+
+    service._client._client = httpx.Client(transport=httpx.MockTransport(handle))
+    status = service.status()
+    assert status.action and "ordinary access remains blocked" in status.action
 
 
 def test_setup_and_recovery_lock_identity_check_write_and_readback(

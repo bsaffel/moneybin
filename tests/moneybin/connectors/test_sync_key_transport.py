@@ -231,6 +231,35 @@ def test_boolean_action_version_refused() -> None:
         })
 
 
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {},
+        {"authorization_method": "browser"},
+        {"authorization_method": "local_admin", "authorization_url": None},
+        {
+            "authorization_method": "local_admin",
+            "authorization_url": "https://authorize.example/auth/key_actions/11111111-1111-4111-8111-111111111111",
+        },
+    ],
+)
+def test_action_requires_one_unambiguous_authority(
+    extra: dict[str, str | None],
+) -> None:
+    from pydantic import ValidationError
+
+    from moneybin.connectors.sync_key_models import KeyActionStart
+
+    with pytest.raises(ValidationError):
+        KeyActionStart.model_validate({
+            "version": 1,
+            "action_id": "11111111-1111-4111-8111-111111111111",
+            "action_digest": "d" * 64,
+            "expires_at": 100,
+            **extra,
+        })
+
+
 def test_key_action_identifier_cannot_change_fixed_path() -> None:
     from moneybin.connectors.sync_encryption_models import Subject
 

@@ -173,6 +173,21 @@ and revocation state as the hosted flow. Check it and consume it once with
 the mutation. A local client login, a profile name or access to the normal
 sync API alone grants no administrative authority.
 
+After [device pairing](sync-overview.md#phase-1-authenticate), the broker
+returns `authorization_method: local_admin` for a local key action. A Cloud
+action carries an HTTPS `authorization_url` instead. The client refuses mixed
+or missing instructions. On the broker, run
+`moneybin-sync approve-key-action <action-uuid> <action-digest>` with the
+full values from `moneybin sync key setup`. Verify the profile, device,
+operation and recipient before approving.
+
+Resume setup on the initiating device. The client checks authenticated
+status against the retained UUID, digest and expiry. A confirmed action
+still requires proof of possession. A pending action cannot activate a key.
+Use `moneybin sync key setup --restart` for an expired or canceled action.
+The new UUID and digest require fresh approval. Recovery decrypts the
+backup locally and requires no browser or Cloud call on a paired installation.
+
 For hosted deployments use standard Auth0 OIDC authentication plus authenticated Cloud
 completion of the immutable broker action. Keep `reauth_proof` as an opaque
 action reference: the broker retrieves confirmed completion from its fixed

@@ -1534,7 +1534,7 @@ def _key_interaction(output: OutputFormat) -> "KeyInteraction":
     from pydantic import SecretStr
 
     from moneybin.connectors.sync_errors import SyncAPIError
-    from moneybin.services.sync_key_service import KeyInteraction
+    from moneybin.services.sync_key_service import KeyInteraction, LocalKeyApproval
 
     if output == OutputFormat.JSON or not get_terminal_policy().interactive:
         raise SyncAPIError(
@@ -1556,9 +1556,19 @@ def _key_interaction(output: OutputFormat) -> "KeyInteraction":
                     "Recovery requires a terminal that supports hidden input."
                 ) from None
 
-    def authorize(url: str) -> None:
-        typer.echo(f"Confirm the key action in your browser: {url}", err=True)
-        webbrowser.open(url)
+    def authorize(action: str | LocalKeyApproval) -> None:
+        if isinstance(action, LocalKeyApproval):
+            typer.echo(
+                "Verify the profile, device and recipient fingerprint on the "
+                f"broker before approving enrollment.\nRecipient fingerprint "
+                f"{action.recipient_fingerprint}\nRun on the broker\n"
+                f"moneybin-sync approve-key-action {action.action_id} {action.action_digest}",
+                err=True,
+            )
+            typer.confirm("Finished approving on the broker?", abort=True)
+            return
+        typer.echo(f"Confirm the key action in your browser: {action}", err=True)
+        webbrowser.open(action)
         typer.confirm("Finished confirming in the browser?", abort=True)
 
     return KeyInteraction(
