@@ -17,7 +17,7 @@ Usage: `moneybin sync [OPTIONS] COMMAND [ARGS]...`
 | [`moneybin sync link-status`](#moneybin-sync-link-status) | Poll a sync link session for completion (formerly: sync connect-status). |
 | [`moneybin sync disconnect`](#moneybin-sync-disconnect) | Remove a bank connection, keeping or purging its local rows. |
 | [`moneybin sync pull`](#moneybin-sync-pull) | Pull data from connected institutions. |
-| [`moneybin sync status`](#moneybin-sync-status) | Show connected institutions, last sync times, and health. |
+| [`moneybin sync status`](#moneybin-sync-status) | Show connection health, encrypted delivery and local key readiness. |
 | [`moneybin sync schedule`](#moneybin-sync-schedule) | Manage scheduled sync jobs |
 
 ## moneybin sync login
@@ -121,7 +121,7 @@ Usage: `moneybin sync pull [OPTIONS]`
 
 ## moneybin sync status
 
-Show connected institutions, last sync times, and health.
+Show connection health, encrypted delivery and local key readiness.
 
 Usage: `moneybin sync status [OPTIONS]`
 

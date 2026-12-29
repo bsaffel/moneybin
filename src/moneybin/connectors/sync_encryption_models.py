@@ -206,6 +206,22 @@ class KeyReadiness(WireModel):
         return self
 
 
+class DeliveryReadiness(KeyReadiness):
+    """Opt-in status projection for a verified personal profile."""
+
+    pending_generations: Annotated[
+        list[
+            Annotated[
+                str,
+                Field(
+                    pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                ),
+            ]
+        ],
+        Field(max_length=1),
+    ]
+
+
 _CHALLENGE_MAX_ENCODED = 87_384
 
 
@@ -733,3 +749,4 @@ class LocalKeyReadiness:
     generation: UUID | None
     recovery_ready: bool
     action: str | None
+    pending_generation: UUID | None = None

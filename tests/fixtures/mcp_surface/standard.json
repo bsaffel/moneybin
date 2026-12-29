@@ -1,5 +1,5 @@
 {
-  "sha256": "bd4d624ffb658dadb135834a1bb5332687823d98d012936fa439e95dbc21bc39",
+  "sha256": "86e9a6fea67ee8c8775ef2bb81c54c623ed6e082504092e49c1e3ebb8a22367f",
   "tool_count": 50,
   "tools": [
     {
@@ -3874,7 +3874,7 @@
           "openWorldHint": true,
           "readOnlyHint": false
         },
-        "description": "Read global health, one link session, or advance one device-login session.",
+        "description": "Read connection and encrypted delivery readiness, inspect one link session, or advance one device-login session.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -3906,12 +3906,12 @@
         "name": "sync_status",
         "title": "Sync Status"
       },
-      "description_bytes": 74,
+      "description_bytes": 112,
       "input_schema_bytes": 214,
       "name": "sync_status",
       "other_bytes": 76,
       "output_schema_bytes": 0,
-      "total_bytes": 500
+      "total_bytes": 538
     },
     {
       "annotation_bytes": 89,
@@ -5822,5 +5822,5 @@
       "total_bytes": 642
     }
   ],
-  "total_bytes": 72222
+  "total_bytes": 72260
 }
