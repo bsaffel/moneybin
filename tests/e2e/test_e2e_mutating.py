@@ -17,8 +17,8 @@ from typing import Any
 import pytest
 
 from tests.e2e.conftest import (
-    FAST_ARGON2_ENV,
     FIXTURES_DIR,
+    SUBPROCESS_ENV,
     TEST_ENCRYPTION_KEY,
     base_env,
     make_workflow_env,
@@ -1811,7 +1811,7 @@ class TestDemo:
         """Pasted back into a shell set to another profile, each opens the demo."""
         env = {
             **os.environ,
-            **FAST_ARGON2_ENV,
+            **SUBPROCESS_ENV,
             **base_env(tmp_path, "demo"),
             "MONEYBIN_PROFILE": "personal",
             "MONEYBIN_IMPORT___INBOX_ROOT": str(tmp_path / "inbox-root"),
