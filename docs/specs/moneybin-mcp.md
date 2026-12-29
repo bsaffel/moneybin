@@ -257,9 +257,9 @@ recovery, and confirmation contracts.
   leaves the queue, and a resolution quoting it is refused as stale. Every
   mutation is audited and reversible with `system_audit_undo`.
 - **An account merge is confirmed by prompt only.** `identity_links_decide`
-  accepting an `account_link`, and `accounts_links_set` with `action="accept"`,
-  are the one exception to the opaque-token fallback: they refuse a supplied
-  `confirmation_token` with `mutation_invalid_input`, and refuse a client that
+  accepting an `account_link` is the one exception to the opaque-token
+  fallback: it refuses a supplied
+  `confirmation_token` with `mutation_invalid_input`, and refuses a client that
   cannot elicit with `mutation_confirmation_required` naming the CLI, rather
   than issuing a token. The fallback token is returned to the *calling agent*,
   so honoring it would let that agent satisfy the merge confirmation itself —
