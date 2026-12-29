@@ -175,7 +175,7 @@ This is a `VIEW` over the materialized `prep.int_transactions__merged` joined to
 | `merchant_name` | VARCHAR | `COALESCE(core.dim_merchants.canonical_name, source value)`. Display only. |
 | `merchant_id` | VARCHAR | FK → `core.dim_merchants.merchant_id`. NULL when no canonical merchant has been resolved. GROUP/PARTITION on this, not `merchant_name` ([identifiers.md](../../.claude/rules/identifiers.md) Guard 1). |
 | `memo` | VARCHAR | Additional notes from highest-priority source. |
-| `category` | VARCHAR | Fallback order: `category_id` → `core.dim_categories.category`; else `app.transaction_categories.category` snapshot; else source text. |
+| `category` | VARCHAR | Fallback order: `category_id` → `core.dim_categories.category`; else `app.transaction_categories.category` snapshot; else NULL. Source text never reaches it. |
 | `subcategory` | VARCHAR | Same fallback chain. |
 | `categorized_by` | VARCHAR | `'rule'` \| `'ai'` \| `'user'` \| NULL. |
 | `payment_channel` | VARCHAR | `online` / `in store` / `other`. |
@@ -1006,12 +1006,14 @@ WHERE NOT a.archived
   AND t.is_pending = FALSE;
 ```
 
-The query returns one row per transaction, so its amounts are safe to sum within a `currency_code`.
+The query returns one row per transaction, so its amounts are safe to sum within a `currency_code`. It leaves out archived accounts, transfers, and pending rows. A split transaction appears once, under its parent category; for split categories use `core.fct_transaction_lines`.
 
 Never join `core.dim_categories` on `category`. Its grain is `category_id`, so several subcategories share one `category` value, and each transaction repeats once per match. To add `description` or `class`:
 
 1. Left join `app.transaction_categories` on `transaction_id`.
 2. Left join `core.dim_categories` on that table's `category_id`.
+
+These joins add no rows. Both columns are NULL when a transaction has no `category_id`.
 
 ### Transfer pair lookup
 
