@@ -198,10 +198,14 @@ class Sessions:
         self.session = None
         if self.pending is not None:
             self.pending.cancel()
+        self._abandon_pairing()
+
+    def _abandon_pairing(self) -> None:
         if self.owner and self.guided and self.pairing:
             self.owner.cleanup = asyncio.create_task(
                 self._cancel(self.guided, *self.pairing)
             )
+            self.pairing = None
 
     async def _cancel(self, setup: GuidedSetup, attempt: str, generation: str) -> None:
         try:
@@ -423,6 +427,8 @@ class Sessions:
             if launch.outcome is not None:
                 return error("expired")
             self.session = checked
+            if checked.phase == "ambiguous":
+                self._abandon_pairing()
             launch.handoff_target = (
                 checked.preflight.readiness.address.removesuffix("/mcp") + "/setup/pair"
                 if checked.phase == "ready_to_pair" and checked.preflight

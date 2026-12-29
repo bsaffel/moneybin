@@ -333,6 +333,10 @@ async def test_ambiguous_progress_requires_fresh_attempt() -> None:
         progress = await client.post(path + "/checks", headers=headers(3, "progress"))
         assert progress.json()["phase"] == "ambiguous"
         assert progress.json()["next_action"] == "restart_setup"
+        await asyncio.sleep(0)
+        assert setup.binding and setup.cancelled == [
+            (setup.binding.attempt, GENERATION)
+        ]
         setup.ambiguous = False
         assert (
             await client.post(path + "/checks", headers=headers(4, "again"))
@@ -340,6 +344,8 @@ async def test_ambiguous_progress_requires_fresh_attempt() -> None:
         assert (
             await client.delete(path, headers=headers(4, "cancel"))
         ).status_code == 204
+        await asyncio.sleep(0)
+        assert len(setup.cancelled) == 1
 
 
 @pytest.mark.parametrize("stop", ["cancel", "expire", "timeout"])
