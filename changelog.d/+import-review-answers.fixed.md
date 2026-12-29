@@ -1,0 +1,1 @@
+Stopping the terminal's import review part way now prints one `moneybin import confirm` command that repeats every answer you gave: columns, sign, institution, accounts and new account names. Before, the last printed command could leave out an account you had just chosen, so running it asked again.
