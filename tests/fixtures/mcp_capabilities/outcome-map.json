@@ -914,8 +914,7 @@
     ],
     "cli_commands": [
       "sync login",
-      "sync link",
-      "sync connect"
+      "sync link"
     ],
     "service_methods": [
       "moneybin.connectors.sync_auth.SyncAuthService.begin",
@@ -936,8 +935,7 @@
     ],
     "cli_commands": [
       "sync status",
-      "sync link-status",
-      "sync connect-status"
+      "sync link-status"
     ],
     "service_methods": [
       "moneybin.connectors.sync_auth.SyncAuthService.status",

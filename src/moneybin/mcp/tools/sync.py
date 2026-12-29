@@ -221,15 +221,21 @@ def sync_status(
                 "auth_session_id; terminal states are idempotent."
             ]
     elif session_id is None:
+        from moneybin.services.sync_key_service import read_sync_status
+
         with _build_sync_service() as service:
+            connections, readiness = read_sync_status(service)
             status = sync_status_envelope(
-                service.list_connections(),
+                connections,
+                readiness=readiness,
                 actions=[],
                 recovery_jobs=service.recovery_jobs(),
             )
         data = SyncGlobalStatusView(
             connections=status.data.connections,
+            connections_available=status.data.connections_available,
             recovery_jobs=status.data.recovery_jobs,
+            encryption=status.data.encryption,
         )
         actions = list(status.actions)
     else:
@@ -858,7 +864,7 @@ def register_sync_tools(mcp: FastMCP) -> None:
         (
             sync_status,
             "sync_status",
-            "Read global health, one link session, or advance one device-login session.",
+            "Read connection and encrypted delivery readiness, inspect one link session, or advance one device-login session.",
         ),
         (
             sync_pull,

@@ -634,8 +634,7 @@ chatgpt-desktop, vscode, cursor, windsurf, and gemini-cli, and
 `chatgpt-desktop` shares Codex's `~/.codex/config.toml` (ChatGPT on the web
 cannot reach a local stdio server). `mcp list-tools` lists every registered
 tool with its sensitivity tier and `mcp list-prompts` every prompt. `mcp
-config` shows the active server configuration and flags deprecated inert
-settings; `mcp config path` prints a client's config-file install path, which
+config` shows the active server configuration; `mcp config path` prints a client's config-file install path, which
 `make claude-mcp` and similar use. Commands:
 [`reference/cli/mcp.md`](../reference/cli/mcp.md).
 

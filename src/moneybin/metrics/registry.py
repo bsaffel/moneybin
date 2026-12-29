@@ -45,6 +45,18 @@ SYNC_PULL_DURATION_SECONDS = Histogram(
     ["provider"],
 )
 
+# Are messages being refused locally, or is delivery decryption slow?
+SYNC_DECRYPTION_DURATION_SECONDS = Histogram(
+    "moneybin_sync_decryption_duration_seconds",
+    "Time to authenticate and decrypt a sync message, by outcome.",
+    ["outcome"],
+)
+SYNC_DECRYPTION_OUTCOMES_TOTAL = Counter(
+    "moneybin_sync_decryption_outcomes_total",
+    "Authenticated sync messages and local refusals.",
+    ["outcome"],
+)
+
 # How long does rebuilding the tables take?
 SQLMESH_RUN_DURATION_SECONDS = Histogram(
     "moneybin_sqlmesh_run_duration_seconds",
@@ -123,6 +135,8 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_sync_pull_outcomes": "Sync",
     "moneybin_sync_institution_errors": "Sync",
     "moneybin_sync_pull_duration_seconds": "Sync",
+    "moneybin_sync_decryption_duration_seconds": "Sync",
+    "moneybin_sync_decryption_outcomes": "Sync",
     "moneybin_sqlmesh_run_duration_seconds": "SQLMesh transforms",
     "moneybin_dedup_matches": "Deduplication",
     "moneybin_account_link_outcomes": "Account identity resolution",

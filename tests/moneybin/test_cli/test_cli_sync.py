@@ -535,7 +535,7 @@ def test_sync_pull_json_mode_exits_nonzero_on_security_resolution_error(
 
 @pytest.mark.unit
 def test_sync_link_command_exists() -> None:
-    """`moneybin sync link` is the new canonical command (renamed from sync connect)."""
+    """`moneybin sync link` is registered."""
     result = runner.invoke(app, ["sync", "link", "--help"])
     assert result.exit_code == 0
     assert "link" in result.stdout.lower()
@@ -947,91 +947,11 @@ def test_sync_link_status_pages_complete_answer_and_no_pager_prints_same_answer(
 
 
 @pytest.mark.unit
-@patch("moneybin.cli.commands.sync.logger")
-@patch("moneybin.cli.commands.sync._build_sync_service")
-def test_sync_connect_alias_warns_and_forwards(
-    mock_build: MagicMock, mock_logger: MagicMock
-) -> None:
-    """The deprecated `sync connect` alias warns but still forwards to `sync link`."""
-    service = MagicMock()
-    service.list_connections.return_value = []
-    service.link.return_value = LinkResult(
-        provider_item_id="item_new",
-        institution_name="Chase",
-    )
-    mock_build.return_value.__enter__.return_value = service
-    result = runner.invoke(app, ["sync", "connect", "--no-pull"])
-    assert result.exit_code == 0, result.output
-    service.link.assert_called_once()
-    # Deprecation warning fires via module logger; caplog can't observe it
-    # because setup_observability reconfigures logging mid-invocation. Assert
-    # against the patched logger instead.
-    assert mock_logger.warning.called
-    assert any(
-        "deprecated" in str(call.args[0]).lower()
-        for call in mock_logger.warning.call_args_list
-    )
-
-
-@pytest.mark.unit
-@patch("moneybin.cli.commands.sync.logger")
-def test_sync_connect_status_alias_warns_and_forwards(mock_logger: MagicMock) -> None:
-    """The deprecated `sync connect-status` alias warns but still forwards."""
-    from moneybin.connectors.sync_client import SyncClient
-
-    client = MagicMock(spec=SyncClient)
-    client.get_link_status.return_value = MagicMock(
-        session_id="sess_x",
-        status="linked",
-        provider_item_id="item_new",
-        institution_name="Chase",
-        model_dump_json=lambda **k: '{"status": "linked"}',  # type: ignore[misc]
-    )
-    with patch("moneybin.cli.commands.sync._build_sync_client", return_value=client):
-        result = runner.invoke(
-            app,
-            ["sync", "connect-status", "--session-id", "sess_x", "--output", "json"],
-        )
-    assert result.exit_code == 0, result.output
-    assert "linked" in result.stdout
-    assert mock_logger.warning.called
-    assert any(
-        "deprecated" in str(call.args[0]).lower()
-        for call in mock_logger.warning.call_args_list
-    )
-
-
-@pytest.mark.unit
-@patch("moneybin.cli.commands.sync.logger")
-def test_sync_connect_status_alias_forwards_presentation_flags(
-    mock_logger: MagicMock,
-) -> None:
-    """The hidden alias delegates the same finite-result controls as link-status."""
-    from moneybin.connectors.sync_client import SyncClient
-
-    client = MagicMock(spec=SyncClient)
-    client.get_link_status.return_value = MagicMock(
-        session_id="sess_x",
-        status="linked",
-        provider_item_id="item_new",
-        institution_name="Chase",
-    )
-    with patch("moneybin.cli.commands.sync._build_sync_client", return_value=client):
-        result = runner.invoke(
-            app,
-            [
-                "sync",
-                "connect-status",
-                "--session-id",
-                "sess_x",
-                "--quiet",
-                "--no-pager",
-            ],
-        )
-
-    assert result.exit_code == 0, result.output
-    assert "Link status" in result.stdout
-    client.get_link_status.assert_called_once_with("sess_x")
+@pytest.mark.parametrize("old_name", ["connect", "connect-status"])
+def test_sync_connect_names_are_unknown_commands(old_name: str) -> None:
+    result = runner.invoke(app, ["sync", old_name])
+    assert result.exit_code == 2
+    assert f"No such command '{old_name}'" in result.stderr
 
 
 @pytest.mark.unit
@@ -2073,38 +1993,6 @@ def test_sync_link_auto_pull_partial_receipt_preserves_saved_and_remaining_scope
 
 
 @pytest.mark.unit
-@patch("moneybin.cli.commands.sync.logger")
-@patch("moneybin.cli.commands.sync._build_sync_service")
-def test_sync_link_partial_receipt_does_not_duplicate_terminal_warning(
-    mock_build: MagicMock,
-    mock_logger: MagicMock,
-) -> None:
-    """The receipt owns incomplete auto-pull facts; logging must not echo them to users."""
-    service = MagicMock()
-    service.list_connections.return_value = []
-    pull = _fake_pull_result(
-        transforms_applied=False,
-        transforms_error="SQLMesh apply failed",
-    )
-    service.link.return_value = LinkResult(
-        provider_item_id="item_new", institution_name="Chase", pull_result=pull
-    )
-    mock_build.return_value.__enter__.return_value = service
-
-    result = runner.invoke(app, ["sync", "link"])
-
-    assert result.exit_code == 1, result.output
-    assert (
-        "Core tables and reports may still reflect data before this pull"
-        in result.stdout
-    )
-    assert not any(
-        "transforms failed" in str(call.args[0])
-        for call in mock_logger.warning.call_args_list
-    )
-
-
-@pytest.mark.unit
 @patch("moneybin.cli.commands.sync._build_sync_service")
 def test_sync_link_partial_receipt_has_no_duplicate_terminal_diagnostic(
     mock_build: MagicMock,
@@ -2662,3 +2550,75 @@ def test_sync_status_human_boundary_keeps_json_utc(
     machine = runner.invoke(app, ["sync", "status", "--output", "json"])
     assert machine.exit_code == 0, machine.output
     assert "2026-03-01T00:30:00.000000Z" in machine.stdout
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("paired", [False, True])
+@patch("moneybin.cli.commands.sync._build_sync_service")
+def test_sync_status_encryption_in_text_and_json(
+    mock_build: MagicMock, paired: bool
+) -> None:
+    from uuid import uuid4
+
+    from moneybin.connectors.sync_encryption_models import LocalKeyReadiness
+    from moneybin.connectors.sync_errors import SyncAPIError
+
+    generation = uuid4()
+    service = mock_build.return_value.__enter__.return_value
+    service.list_connections.return_value = []
+    if paired:
+        service.list_connections.side_effect = SyncAPIError(
+            "Access denied", status_code=403
+        )
+    service.recovery_jobs.return_value = []
+    readiness = LocalKeyReadiness(True, generation, True, None, generation)
+    with patch(
+        "moneybin.services.sync_key_service.read_delivery_status",
+        return_value=readiness,
+    ):
+        result = runner.invoke(app, ["sync", "status", "--output", "json"])
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["data"]["connections_available"] is not paired
+        assert json.loads(result.stdout)["data"]["encryption"] == {
+            "ready": True,
+            "generation": str(generation),
+            "recovery_ready": True,
+            "pending_generation": str(generation),
+        }
+        text = runner.invoke(app, ["sync", "status", "--no-pager"])
+        assert text.exit_code == 0, text.output
+        assert "Pending delivery" in text.stdout and "Ready" in text.stdout
+        if paired:
+            assert "Connection list unavailable" in text.stdout
+            assert "No connected institutions" not in text.stdout
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("revoked", [False, True])
+@patch("moneybin.cli.commands.sync._build_sync_service")
+def test_paired_status_never_suggests_pull_without_a_usable_key(
+    mock_build: MagicMock, revoked: bool
+) -> None:
+    from uuid import uuid4
+
+    from moneybin.connectors.sync_encryption_models import LocalKeyReadiness
+    from moneybin.connectors.sync_errors import SyncAPIError
+
+    service = mock_build.return_value.__enter__.return_value
+    service.list_connections.side_effect = SyncAPIError(
+        "Access denied", status_code=403
+    )
+    service.recovery_jobs.return_value = []
+    readiness = LocalKeyReadiness(False, uuid4(), not revoked, None)
+    with patch(
+        "moneybin.services.sync_key_service.read_delivery_status",
+        return_value=readiness,
+    ):
+        result = runner.invoke(app, ["sync", "status", "--output", "json"])
+    assert result.exit_code == 0, result.output
+    hints = " ".join(json.loads(result.stdout)["actions"])
+    assert "sync pull" not in hints
+    if revoked:
+        assert "cannot receive deliveries" in hints and "sync key" not in hints
+    else:
+        assert "sync key recover" in hints

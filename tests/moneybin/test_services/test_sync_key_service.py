@@ -1037,3 +1037,65 @@ def test_malformed_saved_action_url_has_static_classified_refusal(
     classified = classify_user_error(raised.value)
     assert classified is not None and marker not in str(classified)
     assert not broker.paths and store.values == before
+
+
+def test_delivery_status_projects_only_verified_profile_without_mutation(
+    tmp_path: Path,
+) -> None:
+    service, store, broker = context(tmp_path)
+    assert service.setup(terminal()).ready
+    assert broker.active
+    generation = broker.active["generation"]
+    before = dict(store.values)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert request.url.params["include_delivery"] == "true"
+        response = broker.handle(request)
+        return httpx.Response(
+            200, json={**response.json(), "pending_generations": [generation]}
+        )
+
+    service._client._client = httpx.Client(transport=httpx.MockTransport(handle))
+    result = service.delivery_status()
+    assert result.ready and result.recovery_ready
+    assert str(result.generation) == generation == str(result.pending_generation)
+    assert broker.active["recipient"] not in repr(result)
+    assert store.values == before
+    broker.owner = {**OWNER, "subject": "other"}
+    with pytest.raises(SyncAPIError):
+        service.delivery_status()
+
+
+@pytest.mark.parametrize("revoked", [False, True])
+def test_unpinned_status_does_not_recommend_duplicate_enrollment(
+    tmp_path: Path, revoked: bool
+) -> None:
+    from moneybin.adapters.sync_adapters import sync_key_actions
+
+    service, store, broker = context(tmp_path)
+    service.setup(terminal())
+    assert broker.active
+    generation = broker.active["generation"]
+    store.values.pop("key_lifecycle:v1")
+    if revoked:
+        broker.active = None
+    before = dict(store.values)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        response = broker.handle(request)
+        return httpx.Response(
+            200,
+            json={
+                **response.json(),
+                "current_generation": generation,
+                "pending_generations": [],
+            },
+        )
+
+    service._client._client = httpx.Client(transport=httpx.MockTransport(handle))
+    result = service.delivery_status()
+    assert not result.ready and str(result.generation) == generation
+    assert result.recovery_ready == (not revoked)
+    assert ("revoked" if revoked else "key recover") in sync_key_actions(result)[0]
+    assert store.values == before

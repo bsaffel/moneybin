@@ -537,7 +537,7 @@ class RemoteMCPConfig(BaseModel):
 class MCPConfig(BaseModel):
     """MCP server runtime configuration."""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     remote: RemoteMCPConfig = Field(
         default_factory=RemoteMCPConfig,
@@ -546,20 +546,6 @@ class MCPConfig(BaseModel):
 
     max_rows: int = Field(
         default=1000, ge=1, description="Maximum rows returned by any MCP query tool"
-    )
-    max_chars: int = Field(
-        default=50000,
-        ge=1,
-        deprecated="Accepted for compatibility but no longer enforced.",
-        description="Deprecated compatibility setting. Accepted but inert.",
-    )
-    allowed_tables: list[str] | None = Field(
-        default=None,
-        deprecated="Accepted for compatibility but no longer enforced.",
-        description=(
-            "Deprecated compatibility setting. Accepted but inert; it does not "
-            "restrict query access."
-        ),
     )
     max_items: int = Field(
         default=500,

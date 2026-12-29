@@ -97,13 +97,13 @@ class TransactionAnnotationBatchPayload:
 
 
 # ---------------------------------------------------------------------------
-# transactions_review
+# review
 # ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
 class ReviewStatusPayload:
-    """Payload for `review` / `transactions_review` — aggregate queue counts only."""
+    """Payload for `review` — aggregate queue counts only."""
 
     matches_pending: Annotated[int, DataClass.AGGREGATE]
     categorize_pending: Annotated[int, DataClass.AGGREGATE]

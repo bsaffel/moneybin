@@ -599,3 +599,61 @@ async def test_unconfigured_sync_status_points_the_agent_at_sync_link() -> None:
     assert envelope.error is not None
     assert envelope.error.code == "sync_server_not_configured"
     assert "sync_link(mode='login', server_url=" in (envelope.error.hint or "")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("paired", [False, True])
+@patch("moneybin.mcp.tools.sync._build_sync_service")
+async def test_mcp_cannot_receive_recovery_secret(
+    mock_build: MagicMock, paired: bool
+) -> None:
+    from uuid import uuid4
+
+    from moneybin.connectors.sync_encryption_models import LocalKeyReadiness
+    from moneybin.connectors.sync_errors import SyncAPIError
+
+    srv = FastMCP("test")
+    register_sync_tools(srv)
+    tool = next(t for t in await srv._list_tools() if t.name == "sync_status")  # pyright: ignore[reportPrivateUsage]  # Inspect registered schema.
+    assert set(tool.parameters["properties"]) == {"session_id", "auth_session_id"}
+    service = mock_build.return_value.__enter__.return_value
+    service.list_connections.return_value = []
+    if paired:
+        service.list_connections.side_effect = SyncAPIError(
+            "Access denied", status_code=403
+        )
+    service.recovery_jobs.return_value = []
+    generation = uuid4()
+    status = LocalKeyReadiness(
+        False, generation, False, "synthetic-private-value", generation
+    )
+    with patch(
+        "moneybin.services.sync_key_service.read_delivery_status", return_value=status
+    ):
+        result = await sync_module.sync_status()
+    assert result.data.kind == "global" and result.data.encryption
+    assert result.data.connections_available is not paired
+    assert result.data.encryption.pending_generation == str(generation)
+    assert not result.data.encryption.ready
+    assert "synthetic-private-value" not in repr(result)
+    assert "cannot receive deliveries" in " ".join(result.actions)
+    assert "sync key status" not in " ".join(result.actions)
+    assert any("local terminal" in action for action in result.actions)
+
+
+@pytest.mark.unit
+@patch("moneybin.mcp.tools.sync._build_sync_service")
+async def test_denied_inventory_requires_verified_delivery_status(
+    mock_build: MagicMock,
+) -> None:
+    from moneybin.connectors.sync_errors import SyncAPIError
+
+    service = mock_build.return_value.__enter__.return_value
+    service.list_connections.side_effect = SyncAPIError(
+        "Access denied", status_code=403
+    )
+    with patch(
+        "moneybin.services.sync_key_service.read_delivery_status", return_value=None
+    ):
+        result = await sync_module.sync_status()
+    assert result.error and result.error.code == "sync_error"

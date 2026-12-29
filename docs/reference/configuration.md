@@ -86,8 +86,6 @@ MCP server runtime configuration.
 | `MONEYBIN_MCP__REMOTE__MAX_METADATA_BYTES` | int (> 0, ≤ 262144) | `262144` | Maximum OIDC or admitted client metadata response size in bytes. |
 | `MONEYBIN_MCP__REMOTE__MAX_AUTH_STORAGE_BYTES` | int (> 0, ≤ 67108864) | `67108864` | Maximum encrypted remote authentication storage size in bytes per profile. |
 | `MONEYBIN_MCP__MAX_ROWS` | int (≥ 1) | `1000` | Maximum rows returned by any MCP query tool |
-| `MONEYBIN_MCP__MAX_CHARS` | int (≥ 1) | `50000` | Deprecated compatibility setting. Accepted but inert. |
-| `MONEYBIN_MCP__ALLOWED_TABLES` | list of text (optional) | unset | Deprecated compatibility setting. Accepted but inert; it does not restrict query access. |
 | `MONEYBIN_MCP__MAX_ITEMS` | int (≥ 1) | `500` | Maximum length of any list-typed parameter accepted by an MCP tool. Validated at the decorator level for any tool whose signature includes list[X] / Sequence[X] / tuple[X, ...]. Exceeding returns a ResponseEnvelope.error with code='too_many_items'. Parallels max_rows for read responses. See docs/specs/moneybin-mcp.md §Collection size cap. |
 | `MONEYBIN_MCP__ELICITATION_WAIT_SECONDS` | float (> 0.0) | `120.0` | How long a destructive-operation confirmation prompt waits for a human before degrading to the opaque-token path. Excluded from tool_timeout_seconds, which bounds machine work only — no DuckDB connection is held across the prompt. |
 | `MONEYBIN_MCP__CONFIRMATION_TTL_SECONDS` | int (≥ 30, ≤ 900) | `300` | Lifetime of process-local destructive-mutation confirmation tokens. |
