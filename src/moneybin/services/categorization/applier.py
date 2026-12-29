@@ -215,6 +215,16 @@ class RuleStateTarget:
 
 
 @dataclass(frozen=True, slots=True)
+class RuleStateChange:
+    """What ``CategorizationService.set_rule_state`` did to one rule."""
+
+    result: CategorizationRuleStateResult
+    # Whether ``reapply`` wrote or cleared any transaction's category. It can
+    # when the rule itself already had the requested state.
+    recategorized: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class RuleTargetPlanItem:
     """One validated and resolved state change, ready for one transaction."""
 
@@ -732,17 +742,6 @@ class MatchApplier:
 
     # -- Rule management --
 
-    def deactivate_rule_core(self, rule_id: str, *, actor: str = "system") -> bool:
-        """Soft-delete a rule by setting ``is_active=false``.
-
-        Routes through :class:`CategorizationRulesRepo` so the deactivation
-        emits a paired audit row (Invariant 10). Returns ``True`` if the rule
-        existed (and is now inactive), ``False`` if no rule with that ID was
-        found. The facade's ``deactivate_rule`` handles the optional reapply
-        tail (categorization stripping + ``categorize_pending``).
-        """
-        return self._rules.deactivate(rule_id, actor=actor) is not None
-
     def plan_rule_targets(
         self,
         targets: Sequence[RuleStateTarget],
@@ -1195,20 +1194,22 @@ class MatchApplier:
 
     def delete_rule_categorizations(
         self, rule_id: str, *, actor: str = "system"
-    ) -> None:
-        """Strip categorizations a now-inactive rule had written.
+    ) -> int:
+        """Strip categorizations a switched-off or deleted rule had written.
+
+        Returns how many.
 
         Targets only ``categorized_by IN ('rule', 'auto_rule')`` rows with
         this ``rule_id``. Writes from higher-priority sources (user /
         migration / ml / plaid) that happen to reference this rule_id are
-        left intact. Run by the facade's ``deactivate_rule`` reapply tail
+        left intact. Run by the facade's ``set_rule_state`` reapply tail
         immediately before ``categorize_pending`` re-evaluates the affected
         transactions against the remaining active matchers. Routes through the
         repo so each stripped row emits a paired ``category.clear`` audit
         capturing its full prior state (Invariant 10, Req 4). ``actor`` is the
-        surface that triggered the deactivation (threaded from ``deactivate_rule``).
+        surface that changed the rule (threaded from ``set_rule_state``).
         """
-        self._tx_categories.delete_by_rule(rule_id, actor=actor)
+        return len(self._tx_categories.delete_by_rule(rule_id, actor=actor))
 
     # -- Category (taxonomy) management --
 

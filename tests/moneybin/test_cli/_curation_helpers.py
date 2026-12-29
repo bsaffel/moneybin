@@ -80,6 +80,7 @@ def patch_db(monkeypatch: pytest.MonkeyPatch, database: Database) -> None:
         "moneybin.cli.commands.transactions.matches",
         "moneybin.cli.commands.review",
         "moneybin.cli.commands.transactions.categorize.auto",
+        "moneybin.cli.commands.transactions.categorize.rules",
         "moneybin.cli.commands.system",
         "moneybin.cli.commands.privacy.grant",
         "moneybin.cli.commands.privacy.revoke",

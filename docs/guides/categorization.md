@@ -330,11 +330,20 @@ These refuse a rule:
 
 With `--output json`, the error's `details.problems` lists each refused rule and `details.conflict_ids` lists each conflict. The MCP tool `transactions_categorize_rules_set` follows the same rule.
 
-### Delete a rule
+### Switch a rule off, or delete it
 
-`rules delete` is a soft delete: it sets `is_active=false` and the row stays in the table.
+Switching a rule off keeps it for later. Deleting removes it for good.
 
-`--reapply` additionally strips categorizations the rule wrote (`categorized_by IN ('rule', 'auto_rule')` with this `rule_id`). It then re-runs the deterministic cascade so the affected rows fall back to other matchers. Higher-precedence writes (`user`, `migration`, etc.) that happen to reference this `rule_id` are left intact.
+| To | Run | An AI app declares |
+|---|---|---|
+| Switch a rule off | `rules set <rule_id> --inactive` | `state="inactive"` |
+| Switch it back on | `rules set <rule_id> --active` | `state="present"` |
+| Delete it for good | `rules delete <rule_id>` | `state="absent"` |
+| See switched-off rules | `rules list --include-inactive` | `view="inactive"` |
+
+`rules delete` asks first; pass `--yes` in a script. Each change prints the `moneybin system audit undo` command that reverses it, a deletion included. Switching on a rule that disagrees with an active one is refused. The message names the other rule and the command that switches it off.
+
+Transactions the rule already categorized keep their category. To clear them, add `--reapply` when you switch the rule off or delete it. It strips categorizations the rule wrote (`categorized_by IN ('rule', 'auto_rule')` with this `rule_id`). It then re-runs the deterministic cascade so the affected rows fall back to other matchers. Higher-precedence writes (`user`, `migration`, etc.) that happen to reference this `rule_id` are left intact.
 
 ## Rule conflicts
 
@@ -623,8 +632,10 @@ The commit path writes `ai`. If the row is still at `user`, the commit is skippe
 This is the cleanest path for "I committed a bad rule." It strips every row the rule wrote and re-evaluates against remaining matchers:
 
 ```bash
-moneybin transactions categorize rules delete <rule_id> --reapply
+moneybin transactions categorize rules set <rule_id> --inactive --reapply
 ```
+
+To remove the rule as well, use `rules delete <rule_id> --reapply`.
 
 ### Undo a `commit-from-file` batch
 

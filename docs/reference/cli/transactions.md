@@ -115,7 +115,7 @@ Usage: `moneybin transactions categorize [OPTIONS] COMMAND [ARGS]...`
 | [`moneybin transactions categorize improve-ai`](#moneybin-transactions-categorize-improve-ai) | Re-categorize AI-guessed transactions to confident Plaid provider categories. |
 | [`moneybin transactions categorize assist`](#moneybin-transactions-categorize-assist) | Return uncategorized transactions as PII-scrubbed records for LLM categorization. |
 | [`moneybin transactions categorize stats`](#moneybin-transactions-categorize-stats) | Show categorization coverage summary. |
-| [`moneybin transactions categorize rules`](#moneybin-transactions-categorize-rules) | Rule management (list, apply, create, delete, resolve conflicts) |
+| [`moneybin transactions categorize rules`](#moneybin-transactions-categorize-rules) | Rule management (list, apply, create, switch on or off, delete) |
 | [`moneybin transactions categorize auto`](#moneybin-transactions-categorize-auto) | Rules created from accepted suggestions |
 
 ## moneybin transactions categorize export-uncategorized
@@ -342,7 +342,7 @@ Usage: `moneybin transactions categorize stats [OPTIONS]`
 
 ## moneybin transactions categorize rules
 
-Rule management (list, apply, create, delete, resolve conflicts)
+Rule management (list, apply, create, switch on or off, delete)
 
 Usage: `moneybin transactions categorize rules [OPTIONS] COMMAND [ARGS]...`
 
@@ -350,14 +350,15 @@ Usage: `moneybin transactions categorize rules [OPTIONS] COMMAND [ARGS]...`
 
 | Command | Purpose |
 |---|---|
-| [`moneybin transactions categorize rules list`](#moneybin-transactions-categorize-rules-list) | Display all active categorization rules. |
+| [`moneybin transactions categorize rules list`](#moneybin-transactions-categorize-rules-list) | Display active categorization rules, and switched-off ones on request. |
 | [`moneybin transactions categorize rules apply`](#moneybin-transactions-categorize-rules-apply) | Run all active rules against uncategorized transactions. |
 | [`moneybin transactions categorize rules create`](#moneybin-transactions-categorize-rules-create) | Create one or more categorization rules. |
-| [`moneybin transactions categorize rules delete`](#moneybin-transactions-categorize-rules-delete) | Soft-delete (deactivate) a categorization rule by ID. |
+| [`moneybin transactions categorize rules set`](#moneybin-transactions-categorize-rules-set) | Switch a categorization rule on or off. |
+| [`moneybin transactions categorize rules delete`](#moneybin-transactions-categorize-rules-delete) | Delete a categorization rule for good, after asking. |
 
 ## moneybin transactions categorize rules list
 
-Display all active categorization rules.
+Display active categorization rules, and switched-off ones on request.
 
 Usage: `moneybin transactions categorize rules list [OPTIONS]`
 
@@ -365,6 +366,7 @@ Usage: `moneybin transactions categorize rules list [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
+| `--include-inactive` | flag |  | Include rules that are switched off. |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
 | `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
@@ -412,13 +414,37 @@ Usage: `moneybin transactions categorize rules create [OPTIONS] [name]`
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
 
+## moneybin transactions categorize rules set
+
+Switch a categorization rule on or off. The rule is kept either way.
+
+Transactions the rule already categorized keep their category unless you
+pass --reapply. To remove a rule for good, use `rules delete`.
+
+Usage: `moneybin transactions categorize rules set [OPTIONS] {rule_id}`
+
+**Arguments**
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `rule_id` | text | yes | Rule ID or name |
+
+**Options**
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `--active / --inactive` | flag |  | Required. Switch the rule on or off |
+| `--reapply` | flag |  | Categorize again right away: with --inactive, clear what this rule categorized and run the remaining rules |
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
+| `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
+
 ## moneybin transactions categorize rules delete
 
-Soft-delete (deactivate) a categorization rule by ID.
+Delete a categorization rule for good, after asking.
 
-The rule remains in the database with is_active=false. Use --reapply to
-strip categorizations written by this rule and re-evaluate those rows
-against remaining active matchers.
+Transactions the rule already categorized keep their category unless you
+pass --reapply. The receipt names the command that undoes the deletion. To
+stop a rule but keep it, use `rules set --inactive`.
 
 Usage: `moneybin transactions categorize rules delete [OPTIONS] {rule_id}`
 
@@ -426,13 +452,14 @@ Usage: `moneybin transactions categorize rules delete [OPTIONS] {rule_id}`
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `rule_id` | text | yes | Rule ID to deactivate (soft-delete) |
+| `rule_id` | text | yes | Rule ID or name |
 
 **Options**
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--reapply` | flag |  | Re-evaluate transactions previously categorized by this rule |
+| `--reapply` | flag |  | Categorize again right away: clear what this rule categorized and run the remaining rules |
+| `--yes, -y` | flag |  | Skip confirmation |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
 
