@@ -216,9 +216,17 @@ class _Flow:
 async def flow(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncGenerator[_Flow]:
-    deployment = make_deployment(tmp_path)
+    async with profile_flow(tmp_path, monkeypatch, "alpha") as harness:
+        yield harness
+
+
+@asynccontextmanager
+async def profile_flow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profile: str
+) -> AsyncGenerator[_Flow]:
+    deployment = make_deployment(tmp_path, profile)
     config = RemoteMCPConfig(upstream_client_id="synthetic-upstream")
-    store = MemorySecrets()
+    store = MemorySecrets(profile)
     save_remote_oidc_credential(
         store,
         profile=deployment.profile_id,
@@ -450,6 +458,50 @@ async def _probe(browser: httpx2.AsyncClient, access: str) -> httpx2.Response:
             "params": {"name": "synthetic_probe", "arguments": {}},
         },
     )
+
+
+async def _login(
+    flow: _Flow, browser: httpx2.AsyncClient, client_id: str
+) -> tuple[str, str]:
+    code = await _callback(flow, browser, client_id)
+    response = await _exchange(flow, browser, client_id, code)
+    assert response.status_code == 200
+    tokens = response.json()
+    return tokens["access_token"], tokens["refresh_token"]
+
+
+async def test_stopping_one_profile_preserves_other_login_refresh_and_grant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with (
+        profile_flow(tmp_path, monkeypatch, "alpha") as alpha,
+        alpha.browser() as (proxy, browser),
+    ):
+        client = await _register(browser)
+        access, refresh = await _login(alpha, browser, client)
+        connection = await _connection(proxy, access)
+        await _approve(alpha, connection)
+        async with (
+            profile_flow(tmp_path, monkeypatch, "beta") as beta,
+            beta.browser() as (_, peer),
+        ):
+            other, _ = await _login(beta, peer, await _register(peer))
+            assert (await _probe(peer, other)).status_code == 200
+            assert (await _probe(peer, access)).status_code == 401
+            assert (await _probe(browser, other)).status_code == 401
+
+        renewed = await _refresh(alpha, browser, client, refresh)
+        assert renewed.status_code == 200
+        current = renewed.json()["access_token"]
+        assert await _connection(proxy, current) == connection
+        request = await alpha.authority.register_request(connection, "reports.read")
+        try:
+            alpha.authority.check(request)
+        finally:
+            await alpha.authority.finish_request(request)
+        assert (await _probe(browser, current)).status_code == 200
+        fresh, _ = await _login(alpha, browser, client)
+        assert (await _probe(browser, fresh)).status_code == 200
 
 
 async def test_unattended_workload_grant_is_not_advertised_or_dispatched(

@@ -582,6 +582,29 @@ class ProfileOwnership:
                 "Remote bootstrap state is not empty and owned."
             )
 
+    def retire_provider_socket(self) -> None:
+        """Remove only our reaped private provider's socket, retaining both locks."""
+        self.require_cleanup_ownership()
+        path = self._state_dir / "pocket.sock"
+        if (
+            path not in self._sockets
+            or self._state_fd is None
+            or any(child.poll() is None for child in self._children)
+        ):
+            raise ProfileOwnershipError("Private provider cleanup is unavailable.")
+        try:
+            info = os.stat(path.name, dir_fd=self._state_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            if (
+                not stat.S_ISSOCK(info.st_mode)
+                or _identity(info) != self._sockets[path]
+            ):
+                raise ProfileOwnershipError("Private provider endpoint changed.")
+            os.unlink(path.name, dir_fd=self._state_fd)
+        del self._sockets[path]
+
     def assert_authority_bootstrap(self) -> None:
         """Admit empty authority beside only explicitly known private provider state."""
         error = "Remote authority bootstrap state is not empty and owned."

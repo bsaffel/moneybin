@@ -386,20 +386,23 @@ class PocketProvisioner:
 
     async def verify_owner_credentials(self, spec: PocketOwnerSpec) -> int:
         """Require registered passkeys for the exact owner; no fresh UV/OIDC proof."""
+        count = await self.owner_credential_count(spec)
+        if not count:
+            raise PocketProvisioningError(_ERROR)
+        return count
+
+    async def owner_credential_count(self, spec: PocketOwnerSpec) -> int:
+        """Only a successful empty list can start first-passkey enrollment."""
         async with self._operation():
             await self._read_owner(spec)
             credentials = await self._request(
                 "GET", f"/api/admin/users/{spec.owner_id}/webauthn-credentials"
             )
-            if (
-                not isinstance(credentials, list)
-                or not credentials
-                or any(
-                    not isinstance(item, dict)
-                    or not _object(item).get("id")
-                    or not _object(item).get("credentialID")
-                    for item in credentials
-                )
+            if not isinstance(credentials, list) or any(
+                not isinstance(item, dict)
+                or not _object(item).get("id")
+                or not _object(item).get("credentialID")
+                for item in credentials
             ):
                 raise PocketProvisioningError(_ERROR)
             return sum(1 for _ in credentials)
