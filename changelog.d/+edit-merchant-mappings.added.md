@@ -1,0 +1,1 @@
+`moneybin merchants set` corrects a merchant mapping's pattern, name, match type or default category, and `moneybin merchants delete` removes one after asking. AI apps can now edit a mapping in place too, and every change can be undone.

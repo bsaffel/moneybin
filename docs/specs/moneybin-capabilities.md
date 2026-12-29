@@ -119,8 +119,8 @@ the implementation:
    mutates format state.
 
 The audit also found that category and merchant CLI names were placeholders.
-`categories list/create/set` and `merchants list/create` now execute the same
-`CategorizationService` behavior as `taxonomy` and `taxonomy_set`.
+`categories list/create/set` and `merchants list/create/set/delete` now execute
+the same `CategorizationService` behavior as `taxonomy` and `taxonomy_set`.
 
 ## Exemptions
 

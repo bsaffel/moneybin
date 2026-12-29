@@ -155,6 +155,12 @@ def _conditional_else(
     raise AssertionError(f"No conditional schema for {field}={value}")
 
 
+def _merchant_without_id(schema: dict[str, Any]) -> dict[str, Any]:
+    """What the merchant variant requires when no ``merchant_id`` is given."""
+    (branch,) = (c for c in schema["allOf"] if c["if"]["required"] == ["merchant_id"])
+    return branch["else"]
+
+
 def _forbidden_fields(then_schema: dict[str, Any]) -> set[str]:
     return {
         required
@@ -1038,8 +1044,7 @@ async def test_live_standard_write_conditions_render_exactly() -> None:
         kind="merchant",
     )
     _assert_required_non_null(
-        _conditional_then(merchant, "state", "present"),
-        {"raw_pattern", "canonical_name"},
+        _merchant_without_id(merchant), {"raw_pattern", "canonical_name"}
     )
     _assert_required_non_null(
         _conditional_then(merchant, "state", "absent"),
@@ -1425,8 +1430,15 @@ def test_merchant_states_accept_complete_targets() -> None:
         "state": "absent",
         "merchant_id": "merchant_1",
     })
+    renamed = adapter.validate_python({
+        "kind": "merchant",
+        "state": "present",
+        "merchant_id": "merchant_1",
+        "canonical_name": "Cafe",
+    })
     assert isinstance(present, MerchantStateRequest)
     assert isinstance(absent, MerchantStateRequest)
+    assert isinstance(renamed, MerchantStateRequest)
     assert present.state == "present"
     assert absent.state == "absent"
 
@@ -1436,9 +1448,11 @@ def test_merchant_schema_advertises_state_requirements() -> None:
         TypeAdapter(TaxonomyStateRequest).json_schema(),
         "merchant",
     )
-    present = _conditional_then(schema, "state", "present")
     absent = _conditional_then(schema, "state", "absent")
-    assert set(present["required"]) == {"raw_pattern", "canonical_name"}
+    assert set(_merchant_without_id(schema)["required"]) == {
+        "raw_pattern",
+        "canonical_name",
+    }
     assert set(absent["required"]) == {"merchant_id"}
     assert _forbidden_fields(absent) == {
         "raw_pattern",

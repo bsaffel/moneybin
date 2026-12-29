@@ -1,5 +1,5 @@
 {
-  "sha256": "9b85160092f4059a74c3b130bee6c16ed9f416b8d2719ee743384f8e80ac8d0a",
+  "sha256": "4e6f4b3d4f10d1f8160d8abce288a2ea0ea5df7db40f54cdf6eaf69c539e6ca9",
   "tool_count": 50,
   "tools": [
     {
@@ -4210,7 +4210,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Atomically declare category, merchant, and imported category-term target states. Categories are present, inactive, or absent; merchant mappings present or absent; imported terms (kind='source_category', listed by reviews(kind='source_categories')) present, mapped to a category that may be one the same batch creates, ignored, or absent. A changed term re-categorizes its transactions at once; results report categorized and recategorized. Terms are stored in app.category_source_map; every write is audited and undone with system_audit_undo(operation_id=...). The tool advertises maximum destructive risk and confirms only batches containing a resolved hard delete.",
+        "description": "Atomically declare category, merchant, and imported category-term target states. Categories are present, inactive, or absent; merchant mappings present (with merchant_id, edited in place: fields you omit are kept) or absent; imported terms (kind='source_category', listed by reviews(kind='source_categories')) present, mapped to a category that may be one the same batch creates, ignored, or absent. A changed term re-categorizes its transactions at once; results report categorized and recategorized. Terms are stored in app.category_source_map; every write is audited and undone with system_audit_undo(operation_id=...). The tool advertises maximum destructive risk and confirms only batches containing a resolved hard delete.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -4428,17 +4428,7 @@
                     "additionalProperties": false,
                     "allOf": [
                       {
-                        "if": {
-                          "properties": {
-                            "state": {
-                              "const": "present"
-                            }
-                          },
-                          "required": [
-                            "state"
-                          ]
-                        },
-                        "then": {
+                        "else": {
                           "properties": {
                             "canonical_name": {
                               "not": {
@@ -4454,6 +4444,18 @@
                           "required": [
                             "raw_pattern",
                             "canonical_name"
+                          ]
+                        },
+                        "if": {
+                          "properties": {
+                            "merchant_id": {
+                              "not": {
+                                "type": "null"
+                              }
+                            }
+                          },
+                          "required": [
+                            "merchant_id"
                           ]
                         }
                       },
@@ -4815,12 +4817,12 @@
         "name": "taxonomy_set",
         "title": "Taxonomy Set"
       },
-      "description_bytes": 666,
-      "input_schema_bytes": 4552,
+      "description_bytes": 728,
+      "input_schema_bytes": 4568,
       "name": "taxonomy_set",
       "other_bytes": 78,
       "output_schema_bytes": 0,
-      "total_bytes": 5432
+      "total_bytes": 5510
     },
     {
       "annotation_bytes": 89,
@@ -5861,5 +5863,5 @@
       "total_bytes": 642
     }
   ],
-  "total_bytes": 72570
+  "total_bytes": 72648
 }

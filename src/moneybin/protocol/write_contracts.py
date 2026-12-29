@@ -531,11 +531,21 @@ class MerchantStateRequest(_StrictRequest):
 
     model_config = ConfigDict(
         json_schema_extra=_conditional_schema_extra(
-            _conditional_schema_branch(
-                "state",
-                "present",
-                required=("raw_pattern", "canonical_name"),
-            ),
+            # Without an id this is a new mapping. `absent` requires the id, so
+            # the condition needs no `state` test.
+            {
+                "if": {
+                    "properties": {"merchant_id": {"not": {"type": "null"}}},
+                    "required": ["merchant_id"],
+                },
+                "else": {
+                    "required": ["raw_pattern", "canonical_name"],
+                    "properties": {
+                        "raw_pattern": {"not": {"type": "null"}},
+                        "canonical_name": {"not": {"type": "null"}},
+                    },
+                },
+            },
             _conditional_schema_branch(
                 "state",
                 "absent",
@@ -592,8 +602,12 @@ class MerchantStateRequest(_StrictRequest):
             "subcategory",
         }
         if self.state == "present":
-            if self.raw_pattern is None or self.canonical_name is None:
-                raise ValueError("Present requires raw_pattern and canonical_name")
+            if self.merchant_id is None and (
+                self.raw_pattern is None or self.canonical_name is None
+            ):
+                raise ValueError(
+                    "Present requires merchant_id, or raw_pattern and canonical_name"
+                )
             # A merchant's default mapping is the same (category, subcategory)
             # pair a split carries, so it takes the same rule SplitTarget
             # enforces above. The service refuses it too; this puts the

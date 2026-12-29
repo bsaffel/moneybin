@@ -739,7 +739,9 @@
       "categories create",
       "categories set",
       "categories delete",
-      "merchants create"
+      "merchants create",
+      "merchants set",
+      "merchants delete"
     ],
     "service_methods": [
       "moneybin.services.categorization.applier.MatchApplier.plan_taxonomy_targets",

@@ -487,11 +487,28 @@ When several rows in the same batch share a `canonical_merchant_name`, they accu
 There is no first-class "list exemplars" or "remove this exemplar from a merchant" CLI today. To surgically remove a bad exemplar, do one of:
 
 - edit `app.user_merchants` directly via `moneybin db query` (advanced)
-- hard-delete the merchant and re-categorize the affected rows
+- delete the merchant with `moneybin merchants delete <merchant_id>` and re-categorize the affected rows
 
 `moneybin transactions categorize auto stats` reports active auto-rule count, pending proposals, and transactions categorized by auto-rules. It does not report an exemplar count.
 
-No MCP route currently lists or removes exemplars or hard-deletes merchants. Merchant-specific MCP curation is not currently admitted to the standard registry. `taxonomy(view="merchants")` exposes catalog state. Any future mutation remains unnamed until admission.
+No MCP route lists or removes single exemplars. `taxonomy(view="merchants")` lists the merchants themselves, and `taxonomy_set` edits or deletes one.
+
+### Fix a wrong merchant mapping
+
+Find the mapping's id, then change only what is wrong. This corrects a misspelled pattern:
+
+```bash
+moneybin merchants list
+moneybin merchants set <merchant_id> --pattern "COFFEE"
+```
+
+`set` also takes `--canonical-name`, `--match-type`, `--default-category`, and `--default-subcategory`. `--clear-default-category` removes the category. A merchant that matches by exemplars accepts a new name or category, not a pattern.
+
+A new name shows on matched transactions at once. Other changes apply to transactions categorized from then on.
+
+To remove a mapping, run `moneybin merchants delete <merchant_id>`. It asks first; `--yes` skips the question. Matched transactions keep their category.
+
+Both commands print the `moneybin system audit undo` command that reverses them.
 
 ## LLM-assist in depth
 
@@ -715,7 +732,7 @@ Read the relevant projection first:
 Taxonomy writes follow the same target-state discipline. `taxonomy_set` accepts two kinds of item:
 
 - `kind="category"` with `state="present" | "inactive" | "absent"`
-- `kind="merchant"` with `state="present" | "absent"`
+- `kind="merchant"` with `state="present" | "absent"`; add `merchant_id` to edit that mapping in place
 
 Transaction notes, tags, splits, and tag renames share `transactions_annotate(requests=[...])`. Each request has a `kind` of `note_add`, `note_edit`, `note_delete`, `tags_set`, `splits_set`, or `tag_rename`.
 
