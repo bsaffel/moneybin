@@ -290,6 +290,53 @@ def exception_origin(exc: BaseException) -> str:
     )
 
 
+class AuthoredValueError(ValueError):
+    """A ``ValueError`` MoneyBin worded, holding no text from a file.
+
+    Imports and refresh steps repeat only these: any other ``ValueError`` can
+    quote the data it choked on. ``public_message`` is what they repeat, for a
+    refusal whose full text also serves a terminal.
+    """
+
+    def __init__(self, message: str, *, public_message: str | None = None) -> None:
+        """Keep the full message; ``public_message`` defaults to it."""
+        super().__init__(message)
+        self.public_message = public_message or message
+
+
+def classify_file_error(exc: BaseException, *, instead: str) -> UserError | None:
+    """``classify_user_error`` for a path that handles a file's contents.
+
+    Returns the same classification, saying ``instead`` where the exception's
+    own message could quote the file.
+    """
+    classified = classify_user_error(exc)
+    if classified is None or classified is exc:
+        return classified
+    if isinstance(exc, AuthoredValueError):
+        message = exc.public_message
+    elif _may_quote_data(exc, classified.code):
+        message = instead
+    else:
+        return classified
+    classified.message = message
+    classified.args = (message,)
+    return classified
+
+
+def _may_quote_data(exc: BaseException, code: str) -> bool:
+    """Whether a classified message is free text from whatever raised."""
+    if isinstance(exc, (FileNotFoundError, PermissionError)):
+        return False
+    if isinstance(exc, OSError):
+        # With a filename the message is the OS's reason and that path.
+        return not exc.filename
+    return isinstance(exc, (ValueError, LookupError, InvalidOperation)) and code in (
+        error_codes.INFRA_INVALID_INPUT,
+        error_codes.INFRA_NOT_FOUND,
+    )
+
+
 def classify_user_error(exc: BaseException) -> UserError | None:
     """Map a known exception to a ``UserError``, or ``None`` if unexpected.
 

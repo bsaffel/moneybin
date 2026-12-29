@@ -10,6 +10,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from moneybin.errors import AuthoredValueError
+
 logger = logging.getLogger(__name__)
 
 _ENCODING_SAMPLE_BYTES = 64 * 1024
@@ -145,7 +147,7 @@ def _detect_type_from_extension(path: Path) -> str:
         return _EXTENSION_MAP[suffix]
     if suffix in (".txt", ".dat"):
         return "csv"
-    raise ValueError(
+    raise AuthoredValueError(
         f"Unsupported file type: '{suffix}'. "
         f"Supported: .csv, .tsv, .tab, .txt, .dat, .xlsx, .parquet, .pq, "
         f".feather, .arrow, .ipc"
@@ -172,7 +174,7 @@ def _verify_magic_bytes(
     )
 
 
-class TabularLimitError(ValueError):
+class TabularLimitError(AuthoredValueError):
     """The file is over a size or row limit: refused, not unreadable."""
 
 

@@ -378,6 +378,16 @@ carries both on its `retried_files` entry.
 
 An inbox drain carries both on each `failed` entry that needs help and in that file's `.error.yml` sidecar. A failed entry's `message` is the diagnosis, a fixed sentence for its `error_code`, or the error's class name. It is never an exception's own message, which can quote the file.
 
+The same holds for `import files`, `import preview`, `import confirm`, the MCP import tools and the error of a refresh step. Their error text is one of:
+
+- a message MoneyBin wrote, which holds no text from the file;
+- the diagnosis, or "The import failed (ClassName)." where there is none;
+- "<Step> failed — the cause is in the local log" for a refresh step.
+
+A parser's or library's own message is never repeated. In code, `AuthoredValueError` marks the messages that are safe, and every other `ValueError`, `LookupError` or bare `OSError` is reworded by `classify_file_error`.
+
+A confirmation still shows the file's column names and sample rows, as the proposal to decide on. A column-mapping refusal names only the columns the caller sent.
+
 One new command:
 
 ```bash

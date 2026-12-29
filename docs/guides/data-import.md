@@ -734,7 +734,7 @@ The inbox lives at `~/Documents/MoneyBin/<profile>/inbox/`. After a drain, succe
 
 For a file that needs help, the drain also gives the reason and your choices, in order: in the terminal, in the sidecar, in the JSON entry and over MCP. Nothing is picked for you, and a drain never starts AI help.
 
-A sidecar never repeats an error message that could quote your file. To check the file again without importing it, run `moneybin import diagnose <path>` on it in `failed/`.
+Neither a sidecar nor any other import or refresh error repeats a message that could quote your file. To check the file again without importing it, run `moneybin import diagnose <path>` on it in `failed/`.
 
 Each JSON entry carries `outcome`, `row_count` and `row_kind`.
 

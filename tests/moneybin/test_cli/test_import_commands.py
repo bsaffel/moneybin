@@ -17,6 +17,7 @@ import pytest
 from typer.testing import CliRunner
 
 from moneybin.cli.commands.import_cmd import app
+from moneybin.errors import AuthoredValueError
 from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import (
     BatchImportResult,
@@ -222,7 +223,7 @@ class TestImportFilesCommand:
         """
         test_file = tmp_path / "test.ofx"
         test_file.touch()
-        mock_import_file.side_effect = ValueError("bad file")
+        mock_import_file.side_effect = AuthoredValueError("bad file")
 
         result = runner.invoke(app, ["files", str(test_file)])
         assert result.exit_code == 1

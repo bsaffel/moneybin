@@ -18,7 +18,7 @@ import polars as pl
 import polars.selectors as cs
 
 from moneybin import error_codes
-from moneybin.errors import UserError
+from moneybin.errors import AuthoredValueError, UserError
 from moneybin.extractors.tabular.date_detection import (
     detect_date_format,
     parse_amount_str,
@@ -155,15 +155,22 @@ def read_file(
             declared_date_format=declared_date_format,
         )
     elif info.file_type == "excel":
-        result = _read_excel(
-            path,
-            info,
-            skip_rows=skip_rows,
-            sheet=sheet,
-            source_bytes=source_bytes,
-            has_header=has_header,
-            declared_date_format=declared_date_format,
-        )
+        try:
+            result = _read_excel(
+                path,
+                info,
+                skip_rows=skip_rows,
+                sheet=sheet,
+                source_bytes=source_bytes,
+                has_header=has_header,
+                declared_date_format=declared_date_format,
+            )
+        except ValueError as exc:
+            if sheet is None or "no matching sheet" not in str(exc):
+                raise
+            raise AuthoredValueError(
+                f"No sheet named {sheet!r} in this workbook."
+            ) from None
     elif info.file_type == "parquet":
         result = _read_parquet(path, source_bytes=source_bytes)
     elif info.file_type == "feather":

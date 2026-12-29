@@ -69,7 +69,7 @@ from moneybin.database import (
     Database,
     get_database,
 )
-from moneybin.errors import RecoveryAction, UserError
+from moneybin.errors import RecoveryAction, UserError, classify_file_error
 from moneybin.mcp._registration import register
 from moneybin.mcp.confirmation import (
     ConfirmationBinding,
@@ -868,6 +868,7 @@ def _import_batch(
                 landed = imported_file_result(file_path, loaded)
                 failed = replace(
                     failed,
+                    error=_refresh_failure(e),
                     import_id=loaded.import_id,
                     error_code=failed.error_code or error_codes.REFRESH_MODEL_FAILED,
                     outcome=landed.outcome,
@@ -1174,7 +1175,7 @@ def _import_preview_tabular(
             actor_kind="agent",  # as import_files runs it
         )
     except ValueError as e:
-        error = UserError(str(e), code=error_codes.IMPORT_PREVIEW_ERROR)
+        error = _preview_error(e)
         if (known := attached_diagnosis(e)) is not None:
             attach_diagnosis(error, known)
         raise error from e
@@ -1262,7 +1263,16 @@ def _read_tabular_preview_bytes(path: Path) -> bytes:
     try:
         return read_tabular_source(path)
     except ValueError as exc:
-        raise UserError(str(exc), code=error_codes.IMPORT_PREVIEW_ERROR) from exc
+        raise _preview_error(exc) from exc
+
+
+def _preview_error(exc: ValueError) -> UserError:
+    """A preview's refusal of a file, with no text from it."""
+    from moneybin.services.import_service import import_error
+
+    classified = import_error(exc)
+    assert classified is not None  # noqa: S101  # every ValueError classifies
+    return UserError(classified.message, code=error_codes.IMPORT_PREVIEW_ERROR)
 
 
 def _read_pdf_preview_bytes(path: Path) -> bytes:
@@ -2572,7 +2582,6 @@ def _refresh_confirmed_import(loaded: ImportResult) -> None:
     from moneybin.services.import_service import (
         ImportRefreshError,
         ImportService,
-        per_file_failure,
     )
 
     try:
@@ -2582,7 +2591,13 @@ def _refresh_confirmed_import(loaded: ImportResult) -> None:
         pass  # refresh_import recorded the outcome on `loaded`
     except Exception as exc:  # the import committed; report, don't lose it
         logger.warning(f"Refresh failed after import: {type(exc).__name__}")
-        loaded.transforms_error = per_file_failure(exc)[0]
+        loaded.transforms_error = _refresh_failure(exc)
+
+
+def _refresh_failure(exc: Exception) -> str:
+    """Why the refresh after a saved import failed, with no text from the data."""
+    classified = classify_file_error(exc, instead=type(exc).__name__)
+    return type(exc).__name__ if classified is None else classified.message
 
 
 def _naming_the_outcome[**P, R](

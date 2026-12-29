@@ -428,7 +428,10 @@ def import_files_command(
     from moneybin.protocol.envelope import build_envelope
     from moneybin.protocol.import_envelope import mark_total_failure
     from moneybin.services.import_request import ImportRequest
-    from moneybin.services.import_service import ImportService
+    from moneybin.services.import_service import (
+        ImportService,
+        repeating_no_file_text,
+    )
 
     # --mapping is an alias for --override; merge both into one dict.
     combined_override = list(override or []) + list(mapping or [])
@@ -524,7 +527,10 @@ def import_files_command(
     batch_result: BatchImportResult | None = None
     refresh_steps: RefreshStepOutcome | None = None
     try:
-        with handle_cli_errors(cli_actor="import_files_command"):
+        with (
+            handle_cli_errors(cli_actor="import_files_command"),
+            repeating_no_file_text(),
+        ):
             # Single-file invocations keep fast-fail on missing paths (typo
             # detection), before the database is opened. Multi-file batches
             # defer to ImportService.import_files(), which records a per-file
