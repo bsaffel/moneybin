@@ -85,7 +85,7 @@ Usage: `moneybin transactions list [OPTIONS]`
 | `--account` | text, repeatable |  | Account name, handle or id (repeatable). |
 | `--from` | text |  | Start date YYYY-MM-DD, inclusive. |
 | `--to` | text |  | End date YYYY-MM-DD, inclusive. |
-| `--category` | text, repeatable |  | Category filter (repeatable). |
+| `--category` | text, repeatable |  | Exact top-level category name (repeatable). |
 | `--amount-min` | text |  | Minimum amount as decimal string (e.g. '-50.00'). |
 | `--amount-max` | text |  | Maximum amount as decimal string. |
 | `--description` | text |  | ILIKE pattern against description and memo. |

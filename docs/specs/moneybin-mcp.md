@@ -205,6 +205,11 @@ recovery, and confirmation contracts.
   that does not exist. Reads never fetch a rate: `refresh_run` gathers them,
   because a read holds no writer lock.
 
+  `summary.withheld_total` appears when `core:net_worth` returns a date with no
+  complete total. It covers the latest such date: the causes, the accounts and
+  currencies behind them, and the known balances per currency, which are never
+  a total.
+
   `summary.applied_rates` carries the provenance behind those figures
   (`multi-currency.md` Requirement 10): one entry per distinct pair and date,
   each with `from_currency`, `to_currency`, `rate`, `source`, `requested_date`,
@@ -437,6 +442,11 @@ sits at the 50-tool hard limit exactly — admitting another means retiring one:
   and one derived sensitivity. Only `actions` differ: MCP names tools, and
   the CLI emits none. Under a held write lock MCP degrades to a zero-filled
   overview naming the holder; the CLI returns an error envelope instead.
+- `overview.profile` names the profile the server is bound to and its `kind`:
+  `sample`, `mixed`, or `personal`, or null under a held write lock. It never
+  carries a filesystem path. Only `raw.*` records decide `kind`, so a note or
+  setting saved in the demo leaves it `sample`, as do fetched prices, exchange
+  rates, and import previews.
 
 Sheets destinations are output-only and cannot overlap an inbound `gsheet`
 connection. Publication replaces only MoneyBin-managed tabs after staging and

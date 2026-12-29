@@ -223,7 +223,7 @@
   ]
  },
  "extractors/plaid/schema/raw_plaid_accounts.sql": {
-  "sha256": "f140b6ffe721b92f82385a6eb5c706038693e7fcee0c79492fda606979bc4af8",
+  "sha256": "aaef8352013b612e5431aa759841cbc2abcbe3535d4170b2d23356fd06157e97",
   "plan": [
    {
     "schema_name": "raw",
@@ -274,6 +274,14 @@
      [
       "extracted_at",
       "From metadata.synced_at"
+     ],
+     [
+      "apy",
+      "Annual percentage yield in percentage points"
+     ],
+     [
+      "holder_category",
+      "Provider classification of the account holder"
      ]
     ]
    }
@@ -390,7 +398,7 @@
   ]
  },
  "extractors/plaid/schema/raw_plaid_investment_holdings.sql": {
-  "sha256": "1e9976dd2829e9310357408136e0147b3fdd38f794c615e22cc91b26c6934c7e",
+  "sha256": "cbde7c1a585068b1d8c20eef1a08f2cb4c545d60d8568f061e34f41321b7c03e",
   "plan": [
    {
     "schema_name": "raw",
@@ -457,6 +465,10 @@
      [
       "source_origin",
       "Plaid item_id; scopes the snapshot to the institution connection; part of the PK"
+     ],
+     [
+      "institution_price_datetime",
+      "Instant of the institution valuation"
      ]
     ]
    }
@@ -618,7 +630,7 @@
   ]
  },
  "extractors/plaid/schema/raw_plaid_securities.sql": {
-  "sha256": "13b067b50420123f9a4d71e0027559ff0523196c8619559437d2fe58d1d4cd95",
+  "sha256": "0cc80e879ab9e74877054283c12ce0691cbbc18108e7b618d9d6fd4443806d59",
   "plan": [
    {
     "schema_name": "raw",
@@ -689,13 +701,29 @@
      [
       "source_origin",
       "Plaid item_id; scopes dedup to the institution connection; part of the PK"
+     ],
+     [
+      "security_subtype",
+      "Plaid Security.subtype"
+     ],
+     [
+      "update_datetime",
+      "Instant of the reported closing price"
+     ],
+     [
+      "figi",
+      "Financial Instrument Global Identifier"
+     ],
+     [
+      "proxy_security_id",
+      "Provider security used to model this security"
      ]
     ]
    }
   ]
  },
  "extractors/plaid/schema/raw_plaid_transactions.sql": {
-  "sha256": "5a18de0f9036ada584d17ac777c0fce47c74f9f689bb37d285ff04d5846162c4",
+  "sha256": "0ba2fc433638815a0999721dfa92d4d6119c23b349afb5edd7ff986963fa1240",
   "plan": [
    {
     "schema_name": "raw",
@@ -810,6 +838,26 @@
      [
       "to_currency",
       "Received-leg currency for a source-provided single-row currency conversion; NULL when absent"
+     ],
+     [
+      "transaction_datetime",
+      "Posting instant when reported"
+     ],
+     [
+      "unofficial_currency_code",
+      "Non-ISO denomination when supplied instead of iso_currency_code"
+     ],
+     [
+      "authorized_datetime",
+      "Authorization instant when reported"
+     ],
+     [
+      "merchant_category_code",
+      "Merchant category code, retaining leading zeros"
+     ],
+     [
+      "location_store_number",
+      "Merchant store identifier, retaining leading zeros"
      ]
     ]
    }

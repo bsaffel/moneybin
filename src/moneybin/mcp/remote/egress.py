@@ -130,6 +130,7 @@ _METADATA_PATHS = frozenset({
     "summary.applied_rates",
     "summary.home_currency",
     "summary.sync_completeness",
+    "summary.withheld_total",
 })
 _WIRE_FIELDS = frozenset({
     "status",
@@ -152,6 +153,7 @@ _SUMMARY_FIELDS = frozenset({
     "applied_rates",
     "home_currency",
     "sync_completeness",
+    "withheld_total",
 })
 
 

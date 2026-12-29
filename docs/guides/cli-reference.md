@@ -63,7 +63,7 @@ Diagnostic output goes to stderr (fd 2). Data output goes to stdout (fd 1). Pipe
 }
 ```
 
-`error` is present when `status` is `"error"`; `next_cursor` is present when more rows remain. Four `summary` keys are conditional on conversion: `degraded` and `degraded_reason` when the read could not price what was asked for, `applied_rates` when at least one real rate was applied, and `home_currency` when one of those rates put a value into a home-basis column — the `_home` columns on the three net-worth reports. `home_currency` names the currency those columns are in; `display_currency` names the rest of the row. Three concrete shapes follow — every other command's `data` payload is inferable by running it with `--output json` once. `Decimal` values serialize as JSON numbers, not strings.
+`error` is present when `status` is `"error"`; `next_cursor` is present when more rows remain. Four `summary` keys are conditional on conversion: `degraded` and `degraded_reason` when the read could not price what was asked for, `applied_rates` when at least one real rate was applied, and `home_currency` when one of those rates put a value into a home-basis column — the `_home` columns on the three net-worth reports. `home_currency` names the currency those columns are in; `display_currency` names the rest of the row. `reports net-worth` also sets `degraded` when a returned date has no complete total, with `withheld_total` naming what is missing and the balances it does know. Three concrete shapes follow — every other command's `data` payload is inferable by running it with `--output json` once. `Decimal` values serialize as JSON numbers, not strings.
 
 **Read response — `transactions list`** (list payload):
 
@@ -609,10 +609,10 @@ encryption status, and the SQLMesh and migration versions. `db shell` and `db
 ui` open DuckDB directly, with no privacy middleware. `db query <sql>` runs one
 statement with `text`, `json`, `csv`, `markdown`, or `box` output; its JSON is
 raw rows, not the envelope. `db lock` purges the cached key and `db unlock`
-loads it back from the keychain. `db backup` writes a timestamped encrypted
+rebuilds it from the passphrase. `db backup` writes a timestamped encrypted
 backup and `db restore --from <backup-path>` (or `--latest`) restores one. `db
 ps` lists the processes holding the database file and `db kill` ends them. `db
-key show` prints the key to stderr and `db key rotate` re-encrypts under a new
+key show` prints the key to stdout and `db key rotate` re-encrypts under a new
 one. `db key verify` checks the effective credential against the existing
 database without changing it; `db key export` and `import` remain hidden stubs.
 `db migrate apply` runs pending schema migrations and retries failed ones

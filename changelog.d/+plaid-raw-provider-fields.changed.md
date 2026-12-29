@@ -1,0 +1,1 @@
+Raw Plaid tables now retain 12 additional fields when supplied, including account yield, transaction timestamps, merchant and store codes, non-ISO currency, security identifiers and valuation times. Existing rows keep these fields empty until the source supplies them.

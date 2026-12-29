@@ -410,9 +410,7 @@ map in `reports/definitions/` gains or keeps `unanchored_account_count` as
 - `docs/roadmap.md`: the M2B.4 entry.
 - `docs/specs/moneybin-doctor.md`: the two net-worth check rows and their
   pointer to this spec.
-- `docs/specs/document-account-binding.md` and
-  `tests/moneybin/test_architecture/test_table_reference_literals.py`: prose
-  that named the deleted `_NEWEST_HOLDINGS_SNAPSHOT_CTE`.
+- `docs/specs/document-account-binding.md`: prose that named the deleted `_NEWEST_HOLDINGS_SNAPSHOT_CTE`.
 - `docs/reference/data-model.md`: the `core.fct_balances_daily` section, and the
   `core.dim_unanchored_accounts` section removed.
 - `docs/reference/cli/reports.md` and `docs/reference/mcp-tools.md`: generated

@@ -14,7 +14,7 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from decimal import Decimal
+from decimal import Context, Decimal, Inexact, InvalidOperation
 from itertools import chain
 from pathlib import Path
 from uuid import UUID
@@ -138,6 +138,8 @@ _ACCOUNTS_SCHEMA = pl.Schema({
     "name": pl.Utf8,
     "official_name": pl.Utf8,
     "mask": pl.Utf8,
+    "apy": pl.Decimal(18, 8),
+    "holder_category": pl.Utf8,
     "source_file": pl.Utf8,
     "source_type": pl.Utf8,
     "source_origin": pl.Utf8,
@@ -149,17 +151,21 @@ _TRANSACTIONS_SCHEMA = pl.Schema({
     "transaction_id": pl.Utf8,
     "source_account_key": pl.Utf8,
     "transaction_date": pl.Date,
+    "transaction_datetime": pl.Datetime("us", time_zone="UTC"),
     "amount": pl.Decimal(18, 2),  # Plaid convention preserved; sign flip in staging
     "description": pl.Utf8,
     "merchant_name": pl.Utf8,
     "category": pl.Utf8,
     "original_description": pl.Utf8,
     "iso_currency_code": pl.Utf8,
+    "unofficial_currency_code": pl.Utf8,
     "authorized_date": pl.Date,
+    "authorized_datetime": pl.Datetime("us", time_zone="UTC"),
     "pending_transaction_id": pl.Utf8,
     "payment_channel": pl.Utf8,
     "check_number": pl.Utf8,
     "merchant_entity_id": pl.Utf8,
+    "merchant_category_code": pl.Utf8,
     "location_address": pl.Utf8,
     "location_city": pl.Utf8,
     "location_region": pl.Utf8,
@@ -167,6 +173,7 @@ _TRANSACTIONS_SCHEMA = pl.Schema({
     "location_country": pl.Utf8,
     "location_latitude": pl.Float64,
     "location_longitude": pl.Float64,
+    "location_store_number": pl.Utf8,
     "category_detailed": pl.Utf8,
     "category_confidence": pl.Utf8,
     "pending": pl.Boolean,
@@ -202,12 +209,16 @@ _SECURITIES_SCHEMA = pl.Schema({
     "market_identifier_code": pl.Utf8,
     "security_name": pl.Utf8,
     "security_type": pl.Utf8,
+    "security_subtype": pl.Utf8,
     "close_price": pl.Decimal(28, 10),
     "close_price_as_of": pl.Date,
+    "update_datetime": pl.Datetime("us", time_zone="UTC"),
     "iso_currency_code": pl.Utf8,
     "unofficial_currency_code": pl.Utf8,
     "cusip": pl.Utf8,
     "isin": pl.Utf8,
+    "figi": pl.Utf8,
+    "proxy_security_id": pl.Utf8,
     "is_cash_equivalent": pl.Boolean,
     "source_file": pl.Utf8,
     "source_type": pl.Utf8,
@@ -257,6 +268,7 @@ _INVESTMENT_HOLDINGS_SCHEMA = pl.Schema({
     "holdings_date": pl.Date,
     "institution_price": pl.Decimal(28, 10),
     "institution_price_as_of": pl.Date,
+    "institution_price_datetime": pl.Datetime("us", time_zone="UTC"),
     "institution_value": pl.Decimal(18, 2),
     "cost_basis": pl.Decimal(18, 2),
     "quantity": pl.Decimal(28, 10),
@@ -352,6 +364,35 @@ class PlaidExtractor:
         """Return paths to raw.plaid_* DDL files bundled with this package."""
         schema_dir = Path(__file__).parent / "schema"
         return sorted(schema_dir.glob("raw_plaid_*.sql"))
+
+    @staticmethod
+    def validate_delivery_precision(data: PlaidSyncDataResponse) -> None:
+        """Refuse an encrypted ACK if conversion to Raw would round or overflow."""
+
+        def check(rows: Sequence[BaseModel], schema: pl.Schema) -> None:
+            for name, dtype in schema.items():
+                if not isinstance(dtype, pl.Decimal):
+                    continue
+                quantum = Decimal(1).scaleb(-dtype.scale)
+                context = Context(
+                    prec=dtype.precision, traps=[Inexact, InvalidOperation]
+                )
+                for row in rows:
+                    value = getattr(row, name)
+                    if value is not None:
+                        value.quantize(quantum, context=context)
+
+        try:
+            check(data.accounts, _ACCOUNTS_SCHEMA)
+            check(data.transactions, _TRANSACTIONS_SCHEMA)
+            check(data.balances, _BALANCES_SCHEMA)
+            check(data.securities, _SECURITIES_SCHEMA)
+            check(data.investment_transactions, _INVESTMENT_TRANSACTIONS_SCHEMA)
+            check(data.investment_holdings, _INVESTMENT_HOLDINGS_SCHEMA)
+            for holding in data.investment_holdings:
+                check(holding.tax_lots, _INVESTMENT_HOLDING_LOTS_SCHEMA)
+        except (Inexact, InvalidOperation):
+            raise ValueError("Delivery exceeds Raw decimal precision.") from None
 
     def load(
         self,

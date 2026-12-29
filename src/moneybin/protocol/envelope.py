@@ -23,6 +23,7 @@ from pydantic import BaseModel
 
 from moneybin.errors import ErrorDetail, RecoveryAction, UserError
 from moneybin.privacy.payloads.sync_completeness import SyncCompleteness
+from moneybin.privacy.payloads.withheld_total import WithheldTotal
 from moneybin.protocol.row_set import row_set_rows
 from moneybin.temporal import format_utc
 
@@ -131,6 +132,7 @@ class SummaryMeta:
     # home currency) would otherwise leave that half unattributed.
     home_currency: str | None = None
     sync_completeness: SyncCompleteness | None = None
+    withheld_total: WithheldTotal | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dict, omitting a null ``period`` and a false ``degraded``.
@@ -161,6 +163,8 @@ class SummaryMeta:
             d["home_currency"] = self.home_currency
         if self.sync_completeness is not None:
             d["sync_completeness"] = serialize_payload(self.sync_completeness)
+        if self.withheld_total is not None:
+            d["withheld_total"] = serialize_payload(self.withheld_total)
         return d
 
 
@@ -335,6 +339,7 @@ def build_envelope(
     applied_rates: list[dict[str, Any]] | None = None,
     home_currency: str | None = None,
     sync_completeness: SyncCompleteness | None = None,
+    withheld_total: WithheldTotal | None = None,
     has_more: bool | None = None,
 ) -> ResponseEnvelope[Any]:
     """Build a ResponseEnvelope with computed metadata.
@@ -389,6 +394,8 @@ def build_envelope(
             actually holds a value in it. Omitted otherwise.
         sync_completeness: Local source coverage for the resolved report scope.
             Omitted when the report has no applicable sync evidence.
+        withheld_total: Why a returned row has no complete total, and the known
+            subtotals. Omitted when every returned total is complete.
         classes_returned: Internal observability only — DataClass value strings
             from a ``dynamic_classification`` tool whose payload type cannot say
             what this call returned (SQL rows, report rows, selected sections).
@@ -439,6 +446,7 @@ def build_envelope(
         applied_rates=applied_rates,
         home_currency=home_currency,
         sync_completeness=sync_completeness,
+        withheld_total=withheld_total,
     )
 
     return ResponseEnvelope(

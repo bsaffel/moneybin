@@ -9,6 +9,7 @@ from moneybin.privacy.introspection import PrivacyContractError
 from moneybin.privacy.metadata import ClassifiedValue, classified_value, sequence_value
 from moneybin.privacy.payloads.currency import FxRatePayload
 from moneybin.privacy.payloads.sync_completeness import SyncCompleteness
+from moneybin.privacy.payloads.withheld_total import WithheldTotal
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.envelope import PayloadEncoder, SummaryMeta
 
@@ -26,6 +27,10 @@ def summary_disclosures(summary: SummaryMeta) -> dict[str, ClassifiedValue]:
     if summary.sync_completeness is not None:
         facts["summary.sync_completeness"] = classified_value(
             summary.sync_completeness, contract_type=SyncCompleteness
+        )
+    if summary.withheld_total is not None:
+        facts["summary.withheld_total"] = classified_value(
+            summary.withheld_total, contract_type=WithheldTotal
         )
     if summary.applied_rates:
         rates: list[ClassifiedValue] = []

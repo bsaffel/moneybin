@@ -711,6 +711,9 @@ def register_system_tools(mcp: FastMCP) -> None:
         "readiness. "
         "detail='full' deepens the "
         "doctor scan and includes auto-categorization health. "
+        "overview.profile names the profile this server is bound to and whether "
+        "it holds sample, mixed or personal data; check it before writing or "
+        "comparing with the CLI, whose active profile can differ. "
         "overview.build names the version and commit this server is running; "
         "cite it before concluding that live behavior contradicts the code, "
         "because a long-lived process can predate the checkout.",

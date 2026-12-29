@@ -372,6 +372,10 @@ Both return the standard MoneyBin envelope, and `"status": "ok"` means the call 
       {
         "kind": "overview",
         "overview": {
+          "profile": {
+            "name": "demo",
+            "kind": "sample"
+          },
           "accounts": {
             "count": 4,
             "withheld": 0
@@ -450,15 +454,22 @@ Both return the standard MoneyBin envelope, and `"status": "ok"` means the call 
 
 *Indented for reading; see [About these transcripts](#about-these-transcripts).*
 
+`profile` names the profile this server is bound to, so compare it with the one you meant to connect. If it is the wrong one, see [Switching profiles](#switching-profiles). Its `kind` is one of these:
+
+- `sample` — only data that `moneybin demo` or `moneybin synthetic` generated. Notes and settings you add to it do not change this.
+- `personal` — no generated data, including a new, empty profile.
+- `mixed` — both.
+- `null` — another process was writing, so MoneyBin could not read the data to tell. Ask again when it finishes.
+
 Check that the server actually started if the response is missing `sections`, has `degraded: true` unexpectedly, or surfaces a raw error. MoneyBin's stderr is forwarded into the client's process logs. Each client writes its own log, so consult that client's documentation for log paths.
 
 ### Check from the CLI
 
-The CLI reaches the same inventory without a client in the loop:
+The CLI reaches the same inventory without a client in the loop. It reads the CLI's active profile, which can differ from the client's:
 
 ```console
 $ uv run moneybin system status --output json
-{"status": "ok", "summary": {"total_count": 2, "returned_count": 2, "has_more": false, "sensitivity": "medium", "display_currency": null}, "data": {"kind": "sections", "sections": [{"kind": "overview", "overview": {"accounts": {"count": 4, "withheld": 0}, "transactions": {"count": 2886, "date_range": ["2023-01-01", "2025-12-31"], "last_import_at": null}, "matches": {"pending_review": 108}, "account_links": {"pending_review": 0}, "merchant_links": {"pending_review": 0}, "security_links": {"pending_review": 0}, "investment_matches": {"pending_review": 0}, "account_names": {"pending_review": 4}, "auto_rules": {"pending_review": 0}, "rule_conflicts": {"pending_review": 0}, "source_categories": {"pending_review": 0}, "categorization": {"uncategorized": 413, "pending_review": 413}, "reviews": {"pending_review": 525}, "transforms": {"pending": false, "last_apply_at": "2026-12-24T23:31:25.137334Z", "missing_models": []}, "schema_drift": null, "gsheet": {"total_connections": 0, "by_status": {}, "needs_attention": []}, "database_connections": {"writers": [], "readers": []}, "build": {"version": "0.1.0", "revision": "e6c963697f9904aeef5d27eddf7a489e6ca81c1a"}}}, {"kind": "exports", "destinations": [{"name": "local:exports", "kind": "local", "ready": true, "write_capable": true, "reasons": []}]}]}, "actions": []}
+{"status": "ok", "summary": {"total_count": 2, "returned_count": 2, "has_more": false, "sensitivity": "medium", "display_currency": null}, "data": {"kind": "sections", "sections": [{"kind": "overview", "overview": {"profile": {"name": "demo", "kind": "sample"}, "accounts": {"count": 4, "withheld": 0}, "transactions": {"count": 2886, "date_range": ["2023-01-01", "2025-12-31"], "last_import_at": null}, "matches": {"pending_review": 108}, "account_links": {"pending_review": 0}, "merchant_links": {"pending_review": 0}, "security_links": {"pending_review": 0}, "investment_matches": {"pending_review": 0}, "account_names": {"pending_review": 4}, "auto_rules": {"pending_review": 0}, "rule_conflicts": {"pending_review": 0}, "source_categories": {"pending_review": 0}, "categorization": {"uncategorized": 413, "pending_review": 413}, "reviews": {"pending_review": 525}, "transforms": {"pending": false, "last_apply_at": "2026-12-24T23:31:25.137334Z", "missing_models": []}, "schema_drift": null, "gsheet": {"total_connections": 0, "by_status": {}, "needs_attention": []}, "database_connections": {"writers": [], "readers": []}, "build": {"version": "0.1.0", "revision": "e6c963697f9904aeef5d27eddf7a489e6ca81c1a"}}}, {"kind": "exports", "destinations": [{"name": "local:exports", "kind": "local", "ready": true, "write_capable": true, "reasons": []}]}]}, "actions": []}
 ```
 
 That is the `data` and `summary` of `system_status(sections=["overview", "exports"])`: the overview section above, then the exports section. What to notice:
@@ -751,4 +762,4 @@ The `env` block appears only when `MONEYBIN_HOME` is set, or when the server wou
 
 A one-line note `mcp install` writes to stderr is trimmed as well. It appears when install runs inside a linked git worktree and names the main checkout the config was anchored at. It carries no status symbol, because anchoring the config is information, not an outcome.
 
-**The `system_status` envelope.** It was captured through an in-process FastMCP client with no host in the loop. The tool returns the envelope as one line of serialized JSON; `json.dumps(indent=2)` did the indenting.
+**The `system_status` envelope.** It was captured through an in-process FastMCP client with no host in the loop. The tool returns the envelope as one line of serialized JSON; `json.dumps(indent=2)` did the indenting. The `profile` block was added later, from a new run on the demo profile.

@@ -413,6 +413,8 @@
     source_origin: TEXT
     extracted_at: TIMESTAMPTZ
     loaded_at: TIMESTAMPTZ
+    apy: DECIMAL(18, 8)
+    holder_category: TEXT
 - name: '"moneybin"."raw"."pdf_balances"'
   columns:
     source_account_key: TEXT
@@ -479,6 +481,7 @@
     source_origin: TEXT
     extracted_at: TIMESTAMPTZ
     loaded_at: TIMESTAMPTZ
+    institution_price_datetime: TIMESTAMPTZ
 - name: '"moneybin"."raw"."plaid_investment_holdings_snapshots"'
   columns:
     source_origin: TEXT
@@ -539,6 +542,10 @@
     source_origin: TEXT
     extracted_at: TIMESTAMPTZ
     loaded_at: TIMESTAMPTZ
+    security_subtype: TEXT
+    update_datetime: TIMESTAMPTZ
+    figi: TEXT
+    proxy_security_id: TEXT
 - name: '"moneybin"."raw"."plaid_transactions"'
   columns:
     transaction_id: TEXT
@@ -572,6 +579,11 @@
     loaded_at: TIMESTAMPTZ
     to_amount: DECIMAL(18, 2)
     to_currency: TEXT
+    transaction_datetime: TIMESTAMPTZ
+    unofficial_currency_code: TEXT
+    authorized_datetime: TIMESTAMPTZ
+    merchant_category_code: TEXT
+    location_store_number: TEXT
 - name: '"moneybin"."raw"."security_prices"'
   columns:
     provider_security_key: TEXT
