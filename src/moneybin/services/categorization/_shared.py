@@ -481,11 +481,12 @@ class Merchant(NamedTuple):
 
     Identity (``merchant_id``, ``canonical_name``), recognition rules
     (``raw_pattern`` + ``match_type`` + ``exemplars``), and the default
-    category mapping (``category`` + ``subcategory``) — all attributes of
+    category (``category_id`` with its ``category`` + ``subcategory`` names)
+    — all attributes of
     one entity. Backed by ``app.user_merchants``; surfaced through
     ``core.dim_merchants``. Nullability mirrors the DDL: ``raw_pattern`` is
-    None for exemplar-only merchants (``match_type='oneOf'``); ``category``
-    and ``subcategory`` are nullable when a merchant has no default mapping.
+    None for exemplar-only merchants (``match_type='oneOf'``); the category
+    fields are None when a merchant has no default category.
     ``exemplars`` is the set of exact ``match_text`` values for oneOf
     set-membership lookup.
 
@@ -498,6 +499,7 @@ class Merchant(NamedTuple):
     raw_pattern: str | None
     match_type: str
     canonical_name: str
+    category_id: str | None
     category: str | None
     subcategory: str | None
     exemplars: list[str]
@@ -515,9 +517,10 @@ class Merchant(NamedTuple):
             raw_pattern=str(row[1]) if row[1] is not None else None,
             match_type=str(row[2]),
             canonical_name=str(row[3]),
-            category=str(row[4]) if row[4] is not None else None,
-            subcategory=str(row[5]) if row[5] is not None else None,
-            exemplars=list(row[6] or []),
+            category_id=str(row[4]) if row[4] is not None else None,
+            category=str(row[5]) if row[5] is not None else None,
+            subcategory=str(row[6]) if row[6] is not None else None,
+            exemplars=list(row[7] or []),
         )
 
 
@@ -561,9 +564,7 @@ def resolve_category_id(
     unified view over seeds + ``app.user_categories``) or ``None`` when
     no match exists. ``category=None`` short-circuits to ``None`` so
     writers with optional categories (merchants, splits) can pass through
-    without a guard. Phase 1 dual-write callers must accept the ``None``
-    case — orphaned text is a real state (legacy rows pre-V014 backfill,
-    or text written before its target category was created).
+    without a guard.
 
     ``IS NOT DISTINCT FROM`` treats NULL symmetrically on the subcategory
     axis, so passing ``subcategory=None`` matches a dim row with
@@ -577,25 +578,6 @@ def resolve_category_id(
         [category, subcategory],
     ).fetchone()
     return row[0] if row else None
-
-
-class CategoryIdCache:
-    """Resolve each distinct (category, subcategory) pair once.
-
-    Lives for one batch, never longer: a category created later must resolve.
-    """
-
-    def __init__(self, db: Database) -> None:
-        """Start empty for one batch over ``db``."""
-        self._db = db
-        self._ids: dict[tuple[str | None, str | None], str | None] = {}
-
-    def resolve(self, category: str | None, subcategory: str | None) -> str | None:
-        """Return :func:`resolve_category_id`'s answer, querying once per pair."""
-        key = (category, subcategory)
-        if key not in self._ids:
-            self._ids[key] = resolve_category_id(self._db, category, subcategory)
-        return self._ids[key]
 
 
 type _CategoryPair = tuple[str, str | None]

@@ -13,10 +13,44 @@ The two tables are co-located because the service mutates them together:
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
+from moneybin import error_codes
+from moneybin.errors import UserError
 from moneybin.repositories.base import BaseRepo
 from moneybin.services.audit_service import AuditEvent
-from moneybin.tables import CATEGORY_OVERRIDES, USER_CATEGORIES
+from moneybin.tables import (
+    BUDGETS,
+    CATEGORIZATION_RULES,
+    CATEGORY_OVERRIDES,
+    CATEGORY_SOURCE_MAP,
+    PROPOSED_RULES,
+    TRANSACTION_CATEGORIES,
+    TRANSACTION_SPLITS,
+    USER_CATEGORIES,
+    USER_MERCHANTS,
+)
+
+#: Every table holding a ``category_id``: its primary key, and the noun a refusal
+#: names it by.
+CATEGORY_REFERENCES = (
+    (TRANSACTION_CATEGORIES, ("transaction_id",), "transactions"),
+    (BUDGETS, ("budget_id",), "budgets"),
+    (USER_MERCHANTS, ("merchant_id",), "merchants"),
+    (TRANSACTION_SPLITS, ("split_id",), "splits"),
+    (CATEGORIZATION_RULES, ("rule_id",), "rules"),
+    (PROPOSED_RULES, ("proposed_rule_id",), "proposed_rules"),
+    (
+        CATEGORY_SOURCE_MAP,
+        (
+            "source_type",
+            "source_origin",
+            "source_category_code",
+            "source_subcategory_code",
+        ),
+        "source_mappings",
+    ),
+)
 
 
 class UserCategoriesRepo(BaseRepo):
@@ -105,6 +139,24 @@ class UserCategoriesRepo(BaseRepo):
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
+
+    def _delete_by_pk(self, row: dict[str, Any]) -> dict[str, Any] | None:
+        """Refuse undoing the creation of a category that is in use."""
+        used_by = [
+            label.replace("_", " ")
+            for table, _pk_columns, label in CATEGORY_REFERENCES
+            if self._db.execute(
+                f"SELECT 1 FROM {table.full_name} WHERE category_id = ? LIMIT 1",  # noqa: S608  # TableRef constant
+                [row["category_id"]],
+            ).fetchone()
+        ]
+        if used_by:
+            raise UserError(
+                f"Cannot undo creating this category: it is used by "
+                f"{', '.join(used_by)}. Undo or change those first.",
+                code=error_codes.TAXONOMY_CATEGORY_HAS_REFERENCES,
+            )
+        return super()._delete_by_pk(row)
 
 
 class CategoryOverridesRepo(BaseRepo):

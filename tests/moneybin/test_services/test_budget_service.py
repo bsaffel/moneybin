@@ -20,7 +20,11 @@ from moneybin.services.budget_service import (
     BudgetSetResult,
 )
 from moneybin.services.categorization import CategorizationService
-from tests.moneybin.db_helpers import create_core_tables_raw, seed_categories_view
+from tests.moneybin.db_helpers import (
+    create_core_tables_raw,
+    ensure_category,
+    seed_categories_view,
+)
 
 
 @pytest.fixture()
@@ -52,14 +56,17 @@ def budget_db(db: Database) -> Database:
     """)  # test input, not executing SQL
 
     # Categorize transactions
-    conn.execute("""
-        INSERT INTO app.transaction_categories
-            (transaction_id, category, subcategory, categorized_at,
-             categorized_by)
-        VALUES
-        ('T1', 'Food & Drink', 'Coffee Shops', CURRENT_TIMESTAMP, 'user'),
-        ('T2', 'Food & Drink', 'Bakeries', CURRENT_TIMESTAMP, 'user')
-    """)  # test input, not executing SQL
+    conn.execute(
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_at, categorized_by)
+        VALUES ('T1', ?, CURRENT_TIMESTAMP, 'user'),
+               ('T2', ?, CURRENT_TIMESTAMP, 'user')
+        """,
+        [
+            ensure_category(db, "Food & Drink", "Coffee Shops"),
+            ensure_category(db, "Food & Drink", "Bakeries"),
+        ],
+    )  # test input, not executing SQL
 
     return db
 
@@ -138,7 +145,7 @@ class TestSetBudget:
         assert result.start_month == "2026-01"  # stored window, not the request
         # And the DB row's start_month is unchanged.
         row = budget_db.execute(
-            "SELECT start_month FROM app.budgets WHERE category = 'Food & Drink'"
+            "SELECT start_month FROM app.budgets JOIN core.dim_categories USING (category_id) WHERE category = 'Food & Drink'"
         ).fetchone()
         assert row == ("2026-01",)
 
@@ -245,7 +252,7 @@ class TestEmptyResults:
 
 
 class TestSetBudgetCategoryIdResolution:
-    """Phase 1 dual-write: set_budget INSERT populates category_id."""
+    """set_budget INSERT populates category_id."""
 
     @pytest.mark.unit
     def test_known_category_resolves_to_category_id(self, budget_db: Database) -> None:
@@ -254,7 +261,7 @@ class TestSetBudgetCategoryIdResolution:
             "Hobbies", Decimal("100.00"), start_month="2026-05", actor="cli"
         )
         row = budget_db.execute(
-            "SELECT category_id FROM app.budgets WHERE category = 'Hobbies'"
+            "SELECT category_id FROM app.budgets JOIN core.dim_categories USING (category_id) WHERE category = 'Hobbies'"
         ).fetchone()
         assert row == (cat_id,)
 

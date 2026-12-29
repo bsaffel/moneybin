@@ -364,11 +364,13 @@ class CategorizationQueries:
         try:
             rows = self._db.execute(
                 f"""
-                SELECT rule_id, name, merchant_pattern, match_type,
-                       min_amount, max_amount, account_id,
-                       category, subcategory, priority, is_active
-                FROM {CATEGORIZATION_RULES.full_name}
-                ORDER BY priority ASC, created_at ASC, rule_id ASC
+                SELECT r.rule_id, r.name, r.merchant_pattern, r.match_type,
+                       r.min_amount, r.max_amount, r.account_id,
+                       dc.category, dc.subcategory, r.priority, r.is_active
+                FROM {CATEGORIZATION_RULES.full_name} AS r
+                LEFT JOIN {CATEGORIES.full_name} AS dc
+                  ON dc.category_id = r.category_id
+                ORDER BY r.priority ASC, r.created_at ASC, r.rule_id ASC
                 """
             ).fetchall()
         except duckdb.CatalogException:
@@ -398,13 +400,15 @@ class CategorizationQueries:
         try:
             rows = self._db.execute(
                 f"""
-                SELECT rule_id, name, merchant_pattern, match_type,
-                       min_amount, max_amount, account_id,
-                       category, subcategory, category_id, priority, is_active,
-                       created_by, created_at, updated_at
-                FROM {CATEGORIZATION_RULES.full_name}
-                WHERE is_active = ?
-                ORDER BY priority ASC, created_at ASC, rule_id ASC
+                SELECT r.rule_id, r.name, r.merchant_pattern, r.match_type,
+                       r.min_amount, r.max_amount, r.account_id,
+                       dc.category, dc.subcategory, r.category_id, r.priority,
+                       r.is_active, r.created_by, r.created_at, r.updated_at
+                FROM {CATEGORIZATION_RULES.full_name} AS r
+                LEFT JOIN {CATEGORIES.full_name} AS dc
+                  ON dc.category_id = r.category_id
+                WHERE r.is_active = ?
+                ORDER BY r.priority ASC, r.created_at ASC, r.rule_id ASC
                 """,  # TableRef + parameterized value
                 [active],
             ).fetchall()

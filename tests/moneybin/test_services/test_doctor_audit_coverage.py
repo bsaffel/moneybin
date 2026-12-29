@@ -147,8 +147,6 @@ def _split(db: Database) -> None:
         split_id="s1",
         transaction_id="txn1",
         amount=Decimal("5.00"),
-        category=None,
-        subcategory=None,
         category_id=None,
         note=None,
         ord=0,

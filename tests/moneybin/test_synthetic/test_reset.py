@@ -15,7 +15,7 @@ from moneybin.synthetic.reset import (
     reset_synthetic_rows,
 )
 from moneybin.tables import AUDIT_LOG, UTC_UPGRADE_PROVENANCE
-from tests.moneybin.db_helpers import name_account
+from tests.moneybin.db_helpers import ensure_category, name_account
 
 _INSERT = (
     "INSERT INTO raw.tabular_transactions "
@@ -337,9 +337,11 @@ def test_has_non_synthetic_data_detects_budgets_on_a_demo_profile(
     # Same class as securities — the structural point is that enumerating the app
     # tables that count would go stale exactly the way the raw allowlist did.
     db.execute(
-        "INSERT INTO app.budgets (budget_id, category, monthly_amount, start_month) "
-        "VALUES (?, ?, ?, ?)",
-        ["bud_1", "Dining", "500.00", "2025-01"],
+        """
+        INSERT INTO app.budgets (budget_id, category_id, monthly_amount, start_month)
+        VALUES (?, ?, ?, ?)
+        """,
+        ["bud_1", ensure_category(db, "Dining"), "500.00", "2025-01"],
     )
     assert has_non_synthetic_data(db) is True
 
@@ -388,9 +390,11 @@ def test_has_any_user_content_detects_app_tables_with_no_raw_rows(
     # them. Enumerating the app tables that count would go stale exactly the way
     # the raw allowlist did, so the not-ours guard counts any row at all.
     db.execute(
-        "INSERT INTO app.budgets (budget_id, category, monthly_amount, start_month) "
-        "VALUES (?, ?, ?, ?)",
-        ["bud_1", "Dining", "500.00", "2025-01"],
+        """
+        INSERT INTO app.budgets (budget_id, category_id, monthly_amount, start_month)
+        VALUES (?, ?, ?, ?)
+        """,
+        ["bud_1", ensure_category(db, "Dining"), "500.00", "2025-01"],
     )
     assert has_any_user_content(db) is True
 

@@ -33,9 +33,10 @@ from moneybin.services.categorization.matcher import (
 )
 from moneybin.services.categorization.queries import CategorizationQueries
 from tests.moneybin.db_helpers import (
-    add_categories,
+    add_user_categories,
     create_core_tables,
     derive_is_categorizable,
+    ensure_category,
     seed_categories_view,
     simulate_pre_refresh_fct_transactions,
 )
@@ -138,8 +139,9 @@ def _reflect_categorizations_into_fact(db: Database) -> None:
     db.execute(
         """
         UPDATE core.fct_transactions AS t
-        SET category = c.category
+        SET category = dc.category
         FROM app.transaction_categories AS c
+        JOIN core.dim_categories AS dc USING (category_id)
         WHERE c.transaction_id = t.transaction_id AND t.category IS NULL
         """  # test input, not user data
     )
@@ -274,7 +276,7 @@ class TestMatchesPattern:
 
     @pytest.mark.unit
     def test_exact_match(self, db: Database) -> None:
-        add_categories(db, "Food & Drink")
+        add_user_categories(db, "Food & Drink")
         create_merchant(
             db,
             "starbucks",
@@ -288,7 +290,7 @@ class TestMatchesPattern:
 
     @pytest.mark.unit
     def test_exact_case_insensitive(self, db: Database) -> None:
-        add_categories(db, "Food & Drink")
+        add_user_categories(db, "Food & Drink")
         create_merchant(
             db,
             "STARBUCKS",
@@ -301,7 +303,7 @@ class TestMatchesPattern:
 
     @pytest.mark.unit
     def test_contains_match(self, db: Database) -> None:
-        add_categories(db, "Shopping")
+        add_user_categories(db, "Shopping")
         create_merchant(
             db,
             "AMZN",
@@ -315,7 +317,7 @@ class TestMatchesPattern:
 
     @pytest.mark.unit
     def test_regex_match(self, db: Database) -> None:
-        add_categories(db, "Transportation")
+        add_user_categories(db, "Transportation")
         create_merchant(
             db,
             r"UBER\s*(TRIP|EATS)",
@@ -335,7 +337,7 @@ class TestMatchesPattern:
 
     @pytest.mark.unit
     def test_exact_takes_priority_over_contains(self, db: Database) -> None:
-        add_categories(db, ("Shopping", "Online Marketplaces"))
+        add_user_categories(db, ("Shopping", "Online Marketplaces"))
         create_merchant(
             db,
             "AMZN",
@@ -377,7 +379,7 @@ class TestMatchesPattern:
         self, db: Database
     ) -> None:
         """Anchored regex on memo must hit even though description differs."""
-        add_categories(db, "Entertainment")
+        add_user_categories(db, "Entertainment")
         create_merchant(
             db,
             r"^GOOGLE\s+YOUTUBE$",
@@ -401,21 +403,20 @@ class TestApplyRules:
     @pytest.mark.unit
     def test_basic_rule(self, db_with_transactions: Database) -> None:
         db = db_with_transactions
-        db.execute("""
-            INSERT INTO app.categorization_rules
-            (rule_id, name, merchant_pattern, match_type, category, subcategory,
-             priority, is_active, created_by, created_at, updated_at)
-            VALUES ('R001', 'Starbucks -> Coffee', 'STARBUCKS', 'contains',
-                    'Food & Drink', 'Coffee Shops', 10, true, 'user',
-                    CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-        """)
+        db.execute(
+            """
+            INSERT INTO app.categorization_rules (rule_id, name, merchant_pattern, match_type, category_id, priority, is_active, created_by, created_at, updated_at)
+            VALUES ('R001', 'Starbucks -> Coffee', 'STARBUCKS', 'contains', ?, 10, true, 'user', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            """,
+            [ensure_category(db, "Food & Drink", "Coffee Shops")],
+        )
         count = apply_rules(db)
         assert count >= 1
 
         # Verify the categorization was applied
         row = db.execute("""
             SELECT category, subcategory, categorized_by, rule_id
-            FROM app.transaction_categories
+            FROM app.transaction_categories JOIN core.dim_categories USING (category_id)
             WHERE transaction_id = 'TXN001'
         """).fetchone()
         assert row is not None
@@ -428,25 +429,21 @@ class TestApplyRules:
     def test_rule_priority_ordering(self, db_with_transactions: Database) -> None:
         db = db_with_transactions
         # Two rules match TXN003 (Amazon), but lower priority wins
-        db.execute("""
-            INSERT INTO app.categorization_rules
-              (rule_id, name, merchant_pattern, match_type,
-               min_amount, max_amount, account_id,
-               category, subcategory,
-               priority, is_active, created_by,
-               created_at, updated_at)
-            VALUES
-            ('R001', 'Amazon General', 'AMZN', 'contains', NULL, NULL,
-             NULL, 'Shopping', 'Other Shopping', 100, true, 'user',
-             CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-            ('R002', 'Amazon Electronics', 'AMZN', 'contains', NULL, NULL,
-             NULL, 'Shopping', 'Electronics', 10, true, 'user',
-             CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-        """)
+        db.execute(
+            """
+            INSERT INTO app.categorization_rules (rule_id, name, merchant_pattern, match_type, min_amount, max_amount, account_id, category_id, priority, is_active, created_by, created_at, updated_at)
+            VALUES ('R001', 'Amazon General', 'AMZN', 'contains', NULL, NULL, NULL, ?, 100, true, 'user', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+                   ('R002', 'Amazon Electronics', 'AMZN', 'contains', NULL, NULL, NULL, ?, 10, true, 'user', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            """,
+            [
+                ensure_category(db, "Shopping", "Other Shopping"),
+                ensure_category(db, "Shopping", "Electronics"),
+            ],
+        )
         apply_rules(db)
 
         row = db.execute("""
-            SELECT subcategory FROM app.transaction_categories
+            SELECT subcategory FROM app.transaction_categories JOIN core.dim_categories USING (category_id)
             WHERE transaction_id = 'TXN003'
         """).fetchone()
         assert row is not None
@@ -456,29 +453,26 @@ class TestApplyRules:
     def test_amount_filter(self, db_with_transactions: Database) -> None:
         db = db_with_transactions
         # Rule only matches expenses > $100 (amount < -100)
-        db.execute("""
-            INSERT INTO app.categorization_rules
-            (rule_id, name, merchant_pattern, match_type,
-             min_amount, max_amount, category, priority, is_active,
-             created_by, created_at, updated_at)
-            VALUES ('R001', 'Large grocery', 'WHOLEFDS', 'contains',
-                    NULL, -100.00, 'Food & Drink', 10, true,
-                    'user', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-        """)
+        db.execute(
+            """
+            INSERT INTO app.categorization_rules (rule_id, name, merchant_pattern, match_type, min_amount, max_amount, category_id, priority, is_active, created_by, created_at, updated_at)
+            VALUES ('R001', 'Large grocery', 'WHOLEFDS', 'contains', NULL, -100.00, ?, 10, true, 'user', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            """,
+            [ensure_category(db, "Food & Drink")],
+        )
         count = apply_rules(db)
         assert count == 1  # Only TXN004 (-150) matches
 
     @pytest.mark.unit
     def test_account_filter(self, db_with_transactions: Database) -> None:
         db = db_with_transactions
-        db.execute("""
-            INSERT INTO app.categorization_rules
-            (rule_id, name, merchant_pattern, match_type, account_id,
-             category, priority, is_active, created_by, created_at, updated_at)
-            VALUES ('R001', 'Account-specific', 'STARBUCKS', 'contains',
-                    'ACC002', 'Food & Drink', 10, true, 'user',
-                    CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-        """)
+        db.execute(
+            """
+            INSERT INTO app.categorization_rules (rule_id, name, merchant_pattern, match_type, account_id, category_id, priority, is_active, created_by, created_at, updated_at)
+            VALUES ('R001', 'Account-specific', 'STARBUCKS', 'contains', 'ACC002', ?, 10, true, 'user', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            """,
+            [ensure_category(db, "Food & Drink")],
+        )
         count = apply_rules(db)
         # TXN001 has STARBUCKS but is in ACC001, not ACC002
         assert count == 0
@@ -486,13 +480,13 @@ class TestApplyRules:
     @pytest.mark.unit
     def test_idempotent(self, db_with_transactions: Database) -> None:
         db = db_with_transactions
-        db.execute("""
-            INSERT INTO app.categorization_rules
-            (rule_id, name, merchant_pattern, match_type, category,
-             priority, is_active, created_by, created_at, updated_at)
-            VALUES ('R001', 'Amazon', 'AMZN', 'contains', 'Shopping',
-                    10, true, 'user', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-        """)
+        db.execute(
+            """
+            INSERT INTO app.categorization_rules (rule_id, name, merchant_pattern, match_type, category_id, priority, is_active, created_by, created_at, updated_at)
+            VALUES ('R001', 'Amazon', 'AMZN', 'contains', ?, 10, true, 'user', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            """,
+            [ensure_category(db, "Shopping")],
+        )
         first = apply_rules(db)
         second = apply_rules(db)
         assert first > 0
@@ -501,13 +495,13 @@ class TestApplyRules:
     @pytest.mark.unit
     def test_inactive_rules_skipped(self, db_with_transactions: Database) -> None:
         db = db_with_transactions
-        db.execute("""
-            INSERT INTO app.categorization_rules
-            (rule_id, name, merchant_pattern, match_type, category,
-             priority, is_active, created_by, created_at, updated_at)
-            VALUES ('R001', 'Amazon', 'AMZN', 'contains', 'Shopping',
-                    10, false, 'user', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-        """)
+        db.execute(
+            """
+            INSERT INTO app.categorization_rules (rule_id, name, merchant_pattern, match_type, category_id, priority, is_active, created_by, created_at, updated_at)
+            VALUES ('R001', 'Amazon', 'AMZN', 'contains', ?, 10, false, 'user', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            """,
+            [ensure_category(db, "Shopping")],
+        )
         count = apply_rules(db)
         assert count == 0
 
@@ -522,7 +516,7 @@ class TestApplyMerchantCategories:
 
     @pytest.mark.unit
     def test_applies_merchant_category(self, db_with_transactions: Database) -> None:
-        add_categories(db_with_transactions, ("Food & Drink", "Coffee Shops"))
+        add_user_categories(db_with_transactions, ("Food & Drink", "Coffee Shops"))
         db = db_with_transactions
         create_merchant(
             db,
@@ -702,7 +696,7 @@ class TestCategorizePending:
 
     @pytest.mark.unit
     def test_rules_then_merchants(self, db_with_transactions: Database) -> None:
-        add_categories(db_with_transactions, ("Food & Drink", "Coffee Shops"))
+        add_user_categories(db_with_transactions, ("Food & Drink", "Coffee Shops"))
         db = db_with_transactions
         # Merchant matches Starbucks
         create_merchant(
@@ -714,13 +708,13 @@ class TestCategorizePending:
             subcategory="Coffee Shops",
         )
         # Rule matches Amazon
-        db.execute("""
-            INSERT INTO app.categorization_rules
-            (rule_id, name, merchant_pattern, match_type, category,
-             priority, is_active, created_by, created_at, updated_at)
-            VALUES ('R001', 'Amazon', 'AMZN', 'contains', 'Shopping',
-                    10, true, 'user', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-        """)
+        db.execute(
+            """
+            INSERT INTO app.categorization_rules (rule_id, name, merchant_pattern, match_type, category_id, priority, is_active, created_by, created_at, updated_at)
+            VALUES ('R001', 'Amazon', 'AMZN', 'contains', ?, 10, true, 'user', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            """,
+            [ensure_category(db, "Shopping")],
+        )
         stats = categorize_pending(db)
         assert stats["merchant"] >= 1
         assert stats["rule"] >= 1
@@ -734,7 +728,7 @@ class TestCategorizePending:
 
         Should receive the rule's category, not the merchant's.
         """
-        add_categories(db_with_transactions, "Shopping")
+        add_user_categories(db_with_transactions, "Shopping")
         db = db_with_transactions
         # Merchant mapping matches AMZN → Shopping
         create_merchant(
@@ -745,16 +739,16 @@ class TestCategorizePending:
             category="Shopping",
         )
         # Rule also matches AMZN → Business (higher precedence)
-        db.execute("""
-            INSERT INTO app.categorization_rules
-            (rule_id, name, merchant_pattern, match_type, category,
-             priority, is_active, created_by, created_at, updated_at)
-            VALUES ('R001', 'Amazon Business', 'AMZN', 'contains', 'Business',
-                    10, true, 'user', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-        """)
+        db.execute(
+            """
+            INSERT INTO app.categorization_rules (rule_id, name, merchant_pattern, match_type, category_id, priority, is_active, created_by, created_at, updated_at)
+            VALUES ('R001', 'Amazon Business', 'AMZN', 'contains', ?, 10, true, 'user', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            """,
+            [ensure_category(db, "Business")],
+        )
         categorize_pending(db)
         row = db.execute("""
-            SELECT category FROM app.transaction_categories
+            SELECT category FROM app.transaction_categories JOIN core.dim_categories USING (category_id)
             WHERE transaction_id = 'TXN003'
         """).fetchone()
         assert row is not None
@@ -779,11 +773,13 @@ class TestGetCategorizationStats:
     @pytest.mark.unit
     def test_with_categorized(self, db_with_transactions: Database) -> None:
         db = db_with_transactions
-        db.execute("""
-            INSERT INTO app.transaction_categories
-            (transaction_id, category, categorized_by)
-            VALUES ('TXN001', 'Food & Drink', 'user')
-        """)
+        db.execute(
+            """
+            INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_by)
+            VALUES ('TXN001', ?, 'user')
+            """,
+            [ensure_category(db, "Food & Drink")],
+        )
         _reflect_categorizations_into_fact(db)
         stats = get_categorization_stats(db)
         assert stats["total"] == 4
@@ -812,15 +808,19 @@ class TestGetCategorizationStats:
         _insert_coverage_txn(db, "t_2", account_id="acct")
         # A real rule write: rule_id set.
         db.execute(
-            "INSERT INTO app.transaction_categories "
-            "(transaction_id, category, categorized_by, rule_id, merchant_id) "
-            "VALUES ('t_1', 'Shopping', 'rule', 'r_1', NULL)"
+            """
+            INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_by, rule_id, merchant_id)
+            VALUES ('t_1', ?, 'rule', 'r_1', NULL)
+            """,
+            [ensure_category(db, "Shopping")],
         )
         # A merchant-map write: merchant_id set, no rule_id.
         db.execute(
-            "INSERT INTO app.transaction_categories "
-            "(transaction_id, category, categorized_by, rule_id, merchant_id) "
-            "VALUES ('t_2', 'Groceries', 'rule', NULL, 'm_1')"
+            """
+            INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_by, rule_id, merchant_id)
+            VALUES ('t_2', ?, 'rule', NULL, 'm_1')
+            """,
+            [ensure_category(db, "Groceries")],
         )
         _reflect_categorizations_into_fact(db)
 
@@ -901,12 +901,19 @@ def db_with_coverage_population(db: Database) -> Database:
     # T_VANISHED has no fact row, the orphan shape doctor keeps a separate
     # invariant for.
     db.execute(
-        "INSERT INTO app.transaction_categories "
-        "(transaction_id, category, categorized_by, rule_id) VALUES "
-        "('T_USER', 'Groceries', 'user', NULL), "
-        "('T_RULE', 'Shopping', 'rule', 'r_1'), "
-        "('T_MAPPED', 'Utilities', 'provider_native', NULL), "
-        "('T_VANISHED', 'Food', 'user', NULL)"
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_by, rule_id)
+        VALUES ('T_USER', ?, 'user', NULL),
+               ('T_RULE', ?, 'rule', 'r_1'),
+               ('T_MAPPED', ?, 'provider_native', NULL),
+               ('T_VANISHED', ?, 'user', NULL)
+        """,
+        [
+            ensure_category(db, "Groceries"),
+            ensure_category(db, "Shopping"),
+            ensure_category(db, "Utilities"),
+            ensure_category(db, "Food"),
+        ],
     )
     derive_is_categorizable(db)
     return db
@@ -1081,6 +1088,7 @@ def test_service_categorize_items_applies_categorization(
     real_db: Database,
 ) -> None:
     """Service.categorize_items writes a category row for the given transaction."""
+    ensure_category(real_db, "Food & Drink")
     real_db.execute(
         "INSERT INTO core.fct_transactions "
         "(transaction_id, account_id, transaction_date, amount, description, source_type) "
@@ -1099,6 +1107,7 @@ def test_categorize_items_failure_logs_omit_engine_error_text(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Engine error text can quote row values, so only the type is logged."""
+    ensure_category(real_db, "Food & Drink")
 
     def fail(_self: object) -> object:
         raise RuntimeError("Could not convert string 'SYNTHETIC CAFE ZQ7X' to INT32")
@@ -1159,7 +1168,7 @@ def test_categorize_items_returns_did_you_mean_on_invalid_category(
 def test_categorize_items_refuses_an_unknown_subcategory(
     real_db: Database, subcategory: str | None, reason: str, suggestions: list[str]
 ) -> None:
-    add_categories(real_db, ("Food & Dining", "Restaurants"), "Shopping")
+    add_user_categories(real_db, ("Food & Dining", "Restaurants"), "Shopping")
     result = CategorizationService(real_db).orchestrator.categorize_items([
         CategorizationItem(
             transaction_id="txn_sub", category="Food & Dining", subcategory=subcategory
@@ -1189,6 +1198,7 @@ def test_categorize_items_against_superseded_id_resolves_to_live_transaction(
     the live transaction, not the dead one ``upsert_guarded`` would otherwise
     insert under with no FK to catch it.
     """
+    ensure_category(real_db, "Food & Drink")
     _seed_live_transaction(real_db, "txn-live")
     real_db.execute(
         "INSERT INTO app.transaction_id_aliases "
@@ -1210,6 +1220,7 @@ def test_categorize_items_against_unresolvable_id_is_a_per_item_error(
     real_db: Database,
 ) -> None:
     """An unresolvable id fails just that item — the batch keeps going."""
+    ensure_category(real_db, "Food & Drink")
     _seed_live_transaction(real_db, "ts1")
     svc = CategorizationService(real_db)
     result = svc.orchestrator.categorize_items([
@@ -1234,6 +1245,8 @@ def test_categorize_items_rejects_two_ids_resolving_to_the_same_live_transaction
     side effects double-run — reject the collision instead of letting
     iteration order decide (issue #538).
     """
+    ensure_category(real_db, "Food & Drink")
+    ensure_category(real_db, "Shopping")
     _seed_live_transaction(real_db, "txn-live")
     real_db.execute(
         "INSERT INTO app.transaction_id_aliases "
@@ -1271,6 +1284,8 @@ def test_categorize_items_verbatim_duplicate_keeps_priority_guard_behavior(
     guard must not key on raw occurrence count, or this shape regresses into
     a hard rejection that drops both categorizations.
     """
+    ensure_category(real_db, "Food & Drink")
+    ensure_category(real_db, "Shopping")
     real_db.execute(
         "INSERT INTO core.fct_transactions "
         "(transaction_id, account_id, transaction_date, amount, description, source_type) "
@@ -1286,7 +1301,7 @@ def test_categorize_items_verbatim_duplicate_keeps_priority_guard_behavior(
     assert result.errors == 0
     assert result.error_details == []
     row = real_db.execute(
-        "SELECT category FROM app.transaction_categories WHERE transaction_id = 'txn-live'"
+        "SELECT category FROM app.transaction_categories JOIN core.dim_categories USING (category_id) WHERE transaction_id = 'txn-live'"
     ).fetchone()
     assert row == ("Shopping",), "the second same-priority write overwrites the first"
 
@@ -1300,7 +1315,7 @@ def test_categorize_items_against_superseded_id_still_resolves_merchant_and_exem
     misses the row entirely and both silently no-op for exactly the
     superseded-id case this module resolves ids to support.
     """
-    add_categories(real_db, "Food & Drink")
+    add_user_categories(real_db, "Food & Drink")
     _seed_live_transaction(real_db, "txn-live", description="STARBUCKS COFFEE")
     real_db.execute(
         "INSERT INTO app.transaction_id_aliases "
@@ -1336,12 +1351,14 @@ def test_service_auto_review_returns_pending_proposals(real_db: Database) -> Non
         "VALUES ('ts2', 'a1', DATE '2026-03-02', -3.00, 'AMAZON', 'csv')"
     )
     real_db.execute(
-        "INSERT INTO app.transaction_categories "
-        "(transaction_id, category, categorized_at, categorized_by) "
-        "VALUES ('ts2', 'Shopping', CURRENT_TIMESTAMP, 'user')"
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_at, categorized_by)
+        VALUES ('ts2', ?, CURRENT_TIMESTAMP, 'user')
+        """,
+        [ensure_category(real_db, "Shopping")],
     )
     auto = AutoRuleService(real_db)
-    auto.record_categorization("ts2", "Shopping")
+    auto.record_categorization("ts2", ensure_category(real_db, "Shopping"))
     proposals = auto.list_pending_proposals()
     patterns = {p["merchant_pattern"] for p in proposals}
     assert "AMAZON" in patterns
@@ -1405,20 +1422,22 @@ def test_service_and_its_parts_share_no_method_name(real_db: Database) -> None:
 
 
 def test_find_matching_rule_returns_first_match(real_db: Database) -> None:
-    """find_matching_rule returns (rule_id, category, subcategory, created_by) for the highest-priority match."""
+    """find_matching_rule returns (rule_id, category_id, created_by) for the highest-priority match."""
     real_db.execute(
         "INSERT INTO core.fct_transactions (transaction_id, account_id, transaction_date, amount, description, source_type) "
         "VALUES ('fm1', 'a1', DATE '2026-03-01', -10.00, 'STARBUCKS DOWNTOWN', 'csv')"
     )
     real_db.execute(
-        "INSERT INTO app.categorization_rules (rule_id, name, merchant_pattern, match_type, category, priority, is_active, created_by) "
-        "VALUES ('r1', 'sb', 'STARBUCKS', 'contains', 'Food & Drink', 100, true, 'user')"
+        """
+        INSERT INTO app.categorization_rules (rule_id, name, merchant_pattern, match_type, category_id, priority, is_active, created_by)
+        VALUES ('r1', 'sb', 'STARBUCKS', 'contains', ?, 100, true, 'user')
+        """,
+        [ensure_category(real_db, "Food & Drink")],
     )
 
     match = CategorizationService(real_db).matcher.find_matching_rule("fm1")
     assert match is not None
-    rule_id, category, _sub, created_by = match
-    assert (rule_id, category, created_by) == ("r1", "Food & Drink", "user")
+    assert match == ("r1", ensure_category(real_db, "Food & Drink"), "user")
 
 
 def test_find_matching_rule_returns_none_when_no_rule_matches(
@@ -1441,8 +1460,11 @@ def test_apply_rules_writes_auto_rule_provenance_for_auto_rules(
         "VALUES ('ar1', 'a1', DATE '2026-03-01', -5.00, 'CHIPOTLE MEXICAN', 'csv')"
     )
     real_db.execute(
-        "INSERT INTO app.categorization_rules (rule_id, name, merchant_pattern, match_type, category, priority, is_active, created_by) "
-        "VALUES ('rauto', 'auto: chipotle', 'CHIPOTLE', 'contains', 'Food & Drink', 200, true, 'auto_rule')"
+        """
+        INSERT INTO app.categorization_rules (rule_id, name, merchant_pattern, match_type, category_id, priority, is_active, created_by)
+        VALUES ('rauto', 'auto: chipotle', 'CHIPOTLE', 'contains', ?, 200, true, 'auto_rule')
+        """,
+        [ensure_category(real_db, "Food & Drink")],
     )
 
     CategorizationService(real_db).orchestrator.apply_rules()
@@ -1462,8 +1484,11 @@ def test_apply_rules_writes_rule_provenance_for_user_rules(
         "VALUES ('ar2', 'a1', DATE '2026-03-01', -5.00, 'WHOLE FOODS', 'csv')"
     )
     real_db.execute(
-        "INSERT INTO app.categorization_rules (rule_id, name, merchant_pattern, match_type, category, priority, is_active, created_by) "
-        "VALUES ('ruser', 'wf', 'WHOLE FOODS', 'contains', 'Groceries', 100, true, 'user')"
+        """
+        INSERT INTO app.categorization_rules (rule_id, name, merchant_pattern, match_type, category_id, priority, is_active, created_by)
+        VALUES ('ruser', 'wf', 'WHOLE FOODS', 'contains', ?, 100, true, 'user')
+        """,
+        [ensure_category(real_db, "Groceries")],
     )
 
     CategorizationService(real_db).orchestrator.apply_rules()
@@ -1483,7 +1508,7 @@ def test_list_auto_rules_returns_active_auto_rules(real_db: Database) -> None:
         "VALUES ('lt1', 'a1', DATE '2026-03-01', -3.00, 'CHIPOTLE', 'csv')"
     )
     auto = AutoRuleService(real_db)
-    pid = auto.record_categorization("lt1", "Food & Drink")
+    pid = auto.record_categorization("lt1", ensure_category(real_db, "Food & Drink"))
     assert pid is not None
     auto.approve([pid])
 
@@ -1493,6 +1518,7 @@ def test_list_auto_rules_returns_active_auto_rules(real_db: Database) -> None:
 
 def test_categorize_items_creates_auto_rule_proposal(real_db: Database) -> None:
     """categorize_items records a pending proposal for novel txn → category mappings."""
+    ensure_category(real_db, "Food & Drink", "Coffee")
     from moneybin.services.categorization import CategorizationService
 
     real_db.execute(
@@ -1511,7 +1537,7 @@ def test_categorize_items_creates_auto_rule_proposal(real_db: Database) -> None:
     )
 
     rows = real_db.execute(
-        "SELECT merchant_pattern, category, status FROM app.proposed_rules"
+        "SELECT merchant_pattern, category, status FROM app.proposed_rules JOIN core.dim_categories USING (category_id)"
     ).fetchall()
     assert ("STARBUCKS RESERVE", "Food & Drink", "pending") in rows
 
@@ -1534,6 +1560,7 @@ def test_categorize_items_uses_constant_number_of_db_calls(
     # core.bridge_merchant_entities, so the batched description fetch joins the
     # bridge to read merchant_entity_id (M1T rung-0). Provide an (empty) bridge so
     # this perf test exercises the real single-query production path.
+    ensure_category(db, "Food", "Coffee")
     db.execute("CREATE SCHEMA IF NOT EXISTS core")
     db.execute(
         "CREATE TABLE IF NOT EXISTS core.bridge_merchant_entities "
@@ -1589,10 +1616,10 @@ def test_categorize_items_uses_constant_number_of_db_calls(
     )
 
 
-def test_categorize_items_looks_up_each_category_once(
+def test_categorize_items_looks_categories_up_once(
     monkeypatch: pytest.MonkeyPatch, real_db: Database
 ) -> None:
-    """The write, the auto-rule proposal, and the new merchant share one lookup."""
+    """The write, the auto-rule proposal, and the new merchant share one id."""
     pairs = [("Food & Dining", "Coffee Shops"), ("Shopping", None)]
     service = CategorizationService(real_db)
     for category, subcategory in pairs:
@@ -1614,12 +1641,12 @@ def test_categorize_items_looks_up_each_category_once(
                 transaction_id=f"t{index}", category=category, subcategory=subcategory
             )
         )
-    lookups: list[list[Any]] = []
+    lookups = 0
     real_execute = real_db.execute
 
     def counting_execute(query: str, params: list[Any] | None = None) -> object:
-        if query.startswith("SELECT category_id FROM core.dim_categories"):
-            lookups.append(list(params or []))
+        nonlocal lookups
+        lookups += "FROM core.dim_categories" in query
         return real_execute(query, params)
 
     monkeypatch.setattr(real_db, "execute", counting_execute)
@@ -1627,10 +1654,10 @@ def test_categorize_items_looks_up_each_category_once(
     result = service.orchestrator.categorize_items(items)
 
     assert (result.applied, result.merchants_created) == (6, 6)
-    assert sorted(lookups, key=str) == sorted((list(p) for p in pairs), key=str)
+    assert lookups == 1
     stored = real_execute(
         "SELECT category, COUNT(*), COUNT(category_id), COUNT(DISTINCT category_id) "
-        "FROM app.transaction_categories GROUP BY category ORDER BY category"
+        "FROM app.transaction_categories JOIN core.dim_categories USING (category_id) GROUP BY category ORDER BY category"
     ).fetchall()
     assert stored == [("Food & Dining", 3, 3, 1), ("Shopping", 3, 3, 1)]
     proposals = real_execute(
@@ -1644,7 +1671,7 @@ def test_categorize_items_dedupes_merchant_creation_within_batch(
     db: Database,
 ) -> None:
     """Two items with the same description create exactly one merchant."""
-    add_categories(db, ("Food", "Coffee"))
+    add_user_categories(db, ("Food", "Coffee"))
     from moneybin.tables import FCT_TRANSACTIONS, MERCHANTS
 
     for i in range(3):
@@ -1687,7 +1714,7 @@ def test_categorize_items_snowball_fans_out_to_siblings(real_db: Database) -> No
 
     Fixes bug 4 from categorization-matching-mechanics.md.
     """
-    add_categories(real_db, ("Food & Dining", "Coffee Shops"))
+    add_user_categories(real_db, ("Food & Dining", "Coffee Shops"))
     # Seed 3 transactions with identical description+memo signatures so the
     # exemplar created from t1 matches t2 and t3 on the snowball pass.
     for txn_id in ["t1", "t2", "t3"]:
@@ -1729,7 +1756,7 @@ def test_categorize_items_snowball_fans_out_to_siblings(real_db: Database) -> No
     # invoked categorize_pending() after committing, which applied the new
     # exemplar to remaining uncategorized rows.
     rows = real_db.execute(
-        "SELECT category, categorized_by FROM app.transaction_categories "
+        "SELECT category, categorized_by FROM app.transaction_categories JOIN core.dim_categories USING (category_id) "
         "ORDER BY transaction_id"
     ).fetchall()
     assert len(rows) == 3
@@ -1761,12 +1788,10 @@ def test_find_matching_rule_uses_rules_override(real_db: Database) -> None:
     # Override rules list — nothing is in app.categorization_rules, so if the
     # method queries the DB it would return no rules and the result would be None.
     override_rules: list[tuple[Any, ...]] = [
-        ("rule_1", "STARBUCKS", "contains", None, None, None, "Food", "Coffee", "user")
+        ("rule_1", "STARBUCKS", "contains", None, None, None, "cat_food", "user")
     ]
     match = svc.matcher.find_matching_rule("csv_test", rules_override=override_rules)
-    assert match is not None
-    assert match[1] == "Food"
-    assert match[2] == "Coffee"
+    assert match == ("rule_1", "cat_food", "user")
 
 
 def test_find_matching_rule_uses_txn_row_override(real_db: Database) -> None:
@@ -1774,7 +1799,7 @@ def test_find_matching_rule_uses_txn_row_override(real_db: Database) -> None:
     svc = CategorizationService(real_db)
     # No INSERT — fct_transactions has no row for ghost_txn.
     override_rules: list[tuple[Any, ...]] = [
-        ("rule_1", "AMZN", "contains", None, None, None, "Shopping", None, "user")
+        ("rule_1", "AMZN", "contains", None, None, None, "cat_shopping", "user")
     ]
     match = svc.matcher.find_matching_rule(
         "ghost_txn",
@@ -1883,10 +1908,10 @@ class TestSetCategoryAudit:
 
     @pytest.mark.unit
     def test_set_category_emits_audit_event(self, db: Database) -> None:
-        add_categories(db, ("Food", "Coffee"))
+        add_user_categories(db, ("Food", "Coffee"))
         svc = CategorizationService(db)
         svc.applier.set_category_in_active_txn(
-            "T1", category="Food", subcategory="Coffee", actor="cli"
+            "T1", category_id=ensure_category(db, "Food", "Coffee"), actor="cli"
         )
 
         rows = db.conn.execute(
@@ -1904,13 +1929,12 @@ class TestSetCategoryAudit:
         # Full-row capture (Req 4) — the audit records the complete resulting
         # row, not just the changed column subset.
         after_decoded = _json.loads(after)
-        assert after_decoded["category"] == "Food"
-        assert after_decoded["subcategory"] == "Coffee"
+        assert after_decoded["category_id"] == ensure_category(db, "Food", "Coffee")
         assert after_decoded["categorized_by"] == "user"
         assert "transaction_id" in after_decoded  # full row, not a subset
         cat_rows = db.conn.execute(
             "SELECT category, subcategory, categorized_by "
-            "FROM app.transaction_categories WHERE transaction_id = ?",
+            "FROM app.transaction_categories JOIN core.dim_categories USING (category_id) WHERE transaction_id = ?",
             ["T1"],
         ).fetchall()
         assert cat_rows == [("Food", "Coffee", "user")]
@@ -1919,13 +1943,13 @@ class TestSetCategoryAudit:
     def test_set_category_overwrite_captures_before_and_after(
         self, db: Database
     ) -> None:
-        add_categories(db, "Food", ("Travel", "Flights"))
+        add_user_categories(db, "Food", ("Travel", "Flights"))
         svc = CategorizationService(db)
         svc.applier.set_category_in_active_txn(
-            "T1", category="Food", subcategory=None, actor="cli"
+            "T1", category_id=ensure_category(db, "Food"), actor="cli"
         )
         svc.applier.set_category_in_active_txn(
-            "T1", category="Travel", subcategory="Flights", actor="cli"
+            "T1", category_id=ensure_category(db, "Travel", "Flights"), actor="cli"
         )
 
         rows = db.conn.execute(
@@ -1940,9 +1964,8 @@ class TestSetCategoryAudit:
         # Second event: before captures the prior {Food}, after has {Travel/Flights}.
         before = _json.loads(rows[1][0])
         after = _json.loads(rows[1][1])
-        assert before["category"] == "Food"
-        assert after["category"] == "Travel"
-        assert after["subcategory"] == "Flights"
+        assert before["category_id"] == ensure_category(db, "Food")
+        assert after["category_id"] == ensure_category(db, "Travel", "Flights")
 
 
 class TestResolvedMerchantCreation:
@@ -2104,7 +2127,7 @@ class TestApplyMerchantCategoriesEntityResolution:
         that guarantee (previously the resolver was only called when a
         name-match was present and had a category).
         """
-        add_categories(db, ("Business", "Services"))
+        add_user_categories(db, ("Business", "Services"))
         from moneybin.repositories.merchant_links_repo import MerchantLinksRepo
 
         _setup_bridge_table(db)
@@ -2147,7 +2170,7 @@ class TestApplyMerchantCategoriesEntityResolution:
         assert count == 1, "entity-adopted transaction must count as categorized"
         row = db.execute(
             "SELECT category, subcategory, merchant_id "
-            "FROM app.transaction_categories WHERE transaction_id = 'TXN_R6A'"
+            "FROM app.transaction_categories JOIN core.dim_categories USING (category_id) WHERE transaction_id = 'TXN_R6A'"
         ).fetchone()
         assert row is not None, "a categorization row must be written"
         assert row[0] == "Business"
@@ -2217,7 +2240,7 @@ class TestApplyMerchantCategoriesEntityResolution:
         result (rung-1 adopt when a binding exists, or the name-matched
         merchant when no binding exists).
         """
-        add_categories(db, "Shopping")
+        add_user_categories(db, "Shopping")
         _setup_bridge_table(db)
 
         mid = create_merchant(
@@ -2242,7 +2265,7 @@ class TestApplyMerchantCategoriesEntityResolution:
 
         assert count == 1
         row = db.execute(
-            "SELECT category, merchant_id FROM app.transaction_categories "
+            "SELECT category, merchant_id FROM app.transaction_categories JOIN core.dim_categories USING (category_id) "
             "WHERE transaction_id = 'TXN_R6C'"
         ).fetchone()
         assert row is not None
@@ -2257,7 +2280,7 @@ class TestApplyMerchantCategoriesEntityResolution:
         the merchant write for a transaction already handled by the rule pass,
         regardless of whether the transaction has an entity id.
         """
-        add_categories(db, "Food & Drink")
+        add_user_categories(db, "Food & Drink")
         from moneybin.repositories.merchant_links_repo import MerchantLinksRepo
 
         _setup_bridge_table(db)
@@ -2363,7 +2386,7 @@ class TestApplyMerchantCategoriesEntityResolution:
         source of truth and A's category must win. Bug #9: previously the
         block wrote B's category with A's merchant_id (inconsistent row).
         """
-        add_categories(db, ("Business", "Services"), ("Shopping", "General"))
+        add_user_categories(db, ("Business", "Services"), ("Shopping", "General"))
         from moneybin.repositories.merchant_links_repo import MerchantLinksRepo
 
         _setup_bridge_table(db)
@@ -2416,7 +2439,7 @@ class TestApplyMerchantCategoriesEntityResolution:
         assert count == 1, "entity-adopted transaction must be categorized"
         row = db.execute(
             "SELECT category, subcategory, merchant_id "
-            "FROM app.transaction_categories WHERE transaction_id = 'TXN_R9A'"
+            "FROM app.transaction_categories JOIN core.dim_categories USING (category_id) WHERE transaction_id = 'TXN_R9A'"
         ).fetchone()
         assert row is not None, "categorization row must be written"
         assert row[0] == "Business", (
@@ -2440,7 +2463,7 @@ class TestApplyMerchantCategoriesEntityResolution:
         the name match's category must fill in as the fallback. This pins
         the fallback path in the #9 fix.
         """
-        add_categories(db, ("Food & Drink", "Restaurants"))
+        add_user_categories(db, ("Food & Drink", "Restaurants"))
         from moneybin.repositories.merchant_links_repo import MerchantLinksRepo
 
         _setup_bridge_table(db)
@@ -2490,7 +2513,7 @@ class TestApplyMerchantCategoriesEntityResolution:
         assert count == 1, "fallback-to-name-match path must categorize the transaction"
         row = db.execute(
             "SELECT category, subcategory, merchant_id "
-            "FROM app.transaction_categories WHERE transaction_id = 'TXN_R9B'"
+            "FROM app.transaction_categories JOIN core.dim_categories USING (category_id) WHERE transaction_id = 'TXN_R9B'"
         ).fetchone()
         assert row is not None
         assert row[0] == "Food & Drink", (
@@ -2591,7 +2614,7 @@ class TestApplyMerchantCategoriesStampsRule:
         self, db: Database, merchant_created_by: str
     ) -> None:
         """Whatever created the merchant, its default stamps categorized_by='rule'."""
-        add_categories(db, "Shopping")
+        add_user_categories(db, "Shopping")
         _setup_bridge_table(db)
 
         mid = create_merchant(
@@ -2666,7 +2689,7 @@ class TestResolverBindingPrecedesCategorization:
         blocked by the precedence guard), the resolver must have proposed the
         entity-id → merchant candidate in ``app.merchant_link_decisions``.
         """
-        add_categories(db, "Food & Drink")
+        add_user_categories(db, "Food & Drink")
         _setup_bridge_table(db)
 
         create_merchant(
@@ -2690,9 +2713,11 @@ class TestResolverBindingPrecedesCategorization:
         # Pre-seed a user categorization so write_categorization returns
         # written=False (user > ai in the precedence ladder).
         db.execute(
-            "INSERT INTO app.transaction_categories "
-            "(transaction_id, category, categorized_at, categorized_by) "
-            "VALUES ('TXN_R7', 'Entertainment', CURRENT_TIMESTAMP, 'user')"
+            """
+            INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_at, categorized_by)
+            VALUES ('TXN_R7', ?, CURRENT_TIMESTAMP, 'user')
+            """,
+            [ensure_category(db, "Entertainment")],
         )
 
         svc = CategorizationService(db)
@@ -2737,6 +2762,7 @@ class TestResolverBindingPrecedesCategorization:
         test locks that correct-by-design behavior so a future "fix" can't
         silently gate the mint behind ``outcome.written``.
         """
+        ensure_category(db, "Food & Drink")
         _setup_bridge_table(db)
 
         db.execute(
@@ -2753,9 +2779,11 @@ class TestResolverBindingPrecedesCategorization:
         # Pre-seed a user categorization (priority 1) so the ai write below
         # (priority 7) is blocked by the precedence guard.
         db.execute(
-            "INSERT INTO app.transaction_categories "
-            "(transaction_id, category, categorized_at, categorized_by) "
-            "VALUES ('TXN_MINT_SKIP', 'Travel', CURRENT_TIMESTAMP, 'user')"
+            """
+            INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_at, categorized_by)
+            VALUES ('TXN_MINT_SKIP', ?, CURRENT_TIMESTAMP, 'user')
+            """,
+            [ensure_category(db, "Travel")],
         )
 
         svc = CategorizationService(db)
@@ -2766,7 +2794,7 @@ class TestResolverBindingPrecedesCategorization:
         # The ai write must have been blocked; the user category stays intact.
         assert result.applied == 0, "user category must block the ai write"
         cat_row = db.execute(
-            "SELECT category, categorized_by FROM app.transaction_categories "
+            "SELECT category, categorized_by FROM app.transaction_categories JOIN core.dim_categories USING (category_id) "
             "WHERE transaction_id = 'TXN_MINT_SKIP'"
         ).fetchone()
         assert cat_row is not None
@@ -2820,6 +2848,7 @@ class TestCategorizeItemsMerchantCreated:
         binding and no name match triggers rung-4 (mint). The returned
         CategorizationResult.merchants_created must be >= 1.
         """
+        ensure_category(db, "Food & Drink")
         _setup_bridge_table(db)
 
         # Transaction with no name-matchable description — forces rung-4 mint.
@@ -2852,7 +2881,7 @@ class TestCategorizeItemsMerchantCreated:
         Control: when the entity id is already bound (rung-1 adopt),
         MerchantResolution.created is False and merchants_created must stay 0.
         """
-        add_categories(db, "Business")
+        add_user_categories(db, "Business")
         from moneybin.repositories.merchant_links_repo import MerchantLinksRepo
 
         _setup_bridge_table(db)
@@ -2916,7 +2945,7 @@ class TestMerchantNameMatchRung2:
         only, so a blank description produced no name match and rung-4 minted a
         duplicate. This test must FAIL on old code and PASS after the fix.
         """
-        add_categories(db, "Food & Drink")
+        add_user_categories(db, "Food & Drink")
         _setup_bridge_table(db)
 
         # Existing "Starbucks" merchant with an exact pattern.
@@ -2971,7 +3000,7 @@ class TestMerchantNameMatchRung2:
         (pending proposal), never rung-2 (auto-bind). Only EXACT name hits
         earn auto-bind.
         """
-        add_categories(db, "Food & Drink")
+        add_user_categories(db, "Food & Drink")
         _setup_bridge_table(db)
 
         # Merchant matched via "contains" — a fuzzy shape.
@@ -3017,7 +3046,7 @@ class TestMerchantNameMatchRung2:
         transaction's description exactly matches merchant A, the resolver
         must NOT bind to merchant B even if ``merchant_name`` would match B.
         """
-        add_categories(db, "Business", "Shopping")
+        add_user_categories(db, "Business", "Shopping")
         _setup_bridge_table(db)
 
         mid_a = create_merchant(
@@ -3548,9 +3577,7 @@ class TestApplyPlaidCategories:
         )
 
         assert len(candidates) == transaction_count
-        assert {(row[1], row[2]) for row in candidates} == {
-            ("Food & Drink", "Coffee Shops")
-        }
+        assert {row[1] for row in candidates} == {"FND-COF"}
 
 
 def _ignore_plaid_code(db: Database, code: str, *, code_level: str) -> None:
@@ -3787,8 +3814,11 @@ class TestApplySourceCategoryMap:
         )
         _seed_gold_transaction(db, "t5")
         db.execute(
-            "INSERT INTO app.transaction_categories "
-            "(transaction_id, category, categorized_by) VALUES ('t5', 'Coffee', 'user')"
+            """
+            INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_by)
+            VALUES ('t5', ?, 'user')
+            """,
+            [ensure_category(db, "Coffee")],
         )
 
         n = apply_source_category_map(db)
@@ -4029,25 +4059,29 @@ def _seed_ai_category(
     tests can assert it survives (or is lost by) the rewrite.
     """
     db.execute(
-        "INSERT INTO app.transaction_categories "
-        "(transaction_id, category, categorized_by, merchant_id) VALUES (?, ?, 'ai', ?)",
-        [transaction_id, category, merchant_id],
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_by, merchant_id)
+        VALUES (?, ?, 'ai', ?)
+        """,
+        [transaction_id, ensure_category(db, category), merchant_id],
     )
 
 
 def _seed_user_category(db: Database, transaction_id: str, *, category: str) -> None:
     """Seed a pre-existing user-categorized row (priority 1), real mechanism."""
     db.execute(
-        "INSERT INTO app.transaction_categories "
-        "(transaction_id, category, categorized_by) VALUES (?, ?, 'user')",
-        [transaction_id, category],
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_by)
+        VALUES (?, ?, 'user')
+        """,
+        [transaction_id, ensure_category(db, category)],
     )
 
 
 def _category_of(db: Database, transaction_id: str) -> tuple[str, str] | None:
     """Return ``(category, categorized_by)`` for one transaction, or ``None``."""
     row = db.execute(
-        "SELECT category, categorized_by FROM app.transaction_categories "
+        "SELECT category, categorized_by FROM app.transaction_categories JOIN core.dim_categories USING (category_id) "
         "WHERE transaction_id = ?",
         [transaction_id],
     ).fetchone()
@@ -4180,7 +4214,7 @@ class TestImproveAiCategories:
         assert n == 1
         row = db.execute(
             "SELECT category, categorized_by, merchant_id "
-            "FROM app.transaction_categories WHERE transaction_id = ?",
+            "FROM app.transaction_categories JOIN core.dim_categories USING (category_id) WHERE transaction_id = ?",
             ["t1"],
         ).fetchone()
         assert row == ("Groceries", "provider_native", "mrc_existing01")
@@ -4412,11 +4446,13 @@ class TestCategorizePendingPlaidPass:
         # t1 is already categorized by a higher-priority source (user, prio
         # 1) than plaid (provider_native, prio 6) — mirrors
         # TestGetCategorizationStats.test_with_categorized's seeding pattern.
-        db.execute("""
-            INSERT INTO app.transaction_categories
-            (transaction_id, category, categorized_by)
-            VALUES ('t1', 'Coffee', 'user')
-        """)
+        db.execute(
+            """
+            INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_by)
+            VALUES ('t1', ?, 'user')
+            """,
+            [ensure_category(db, "Coffee")],
+        )
 
         result = categorize_pending(db)
 
@@ -4551,7 +4587,7 @@ class TestCategorizePendingPlaidPass:
         )
         assert result["total"] == 1
         row = db.execute(
-            "SELECT category, categorized_by FROM app.transaction_categories "
+            "SELECT category, categorized_by FROM app.transaction_categories JOIN core.dim_categories USING (category_id) "
             "WHERE transaction_id = 't5'"
         ).fetchone()
         assert row == ("Food & Drink", "provider_native")

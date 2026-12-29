@@ -878,7 +878,7 @@ async def test_taxonomy_writes_same_category_state(
     """
     merchant_query = """
         SELECT raw_pattern, match_type, canonical_name, category, subcategory
-        FROM app.user_merchants
+        FROM app.user_merchants JOIN core.dim_categories USING (category_id)
         WHERE canonical_name = 'Parity Shop'
     """
     assert _query_rows(cli_path, category_query) == _query_rows(

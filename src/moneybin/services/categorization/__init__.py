@@ -214,8 +214,7 @@ class CategorizationService:
         self,
         transaction_id: str,
         *,
-        category: str,
-        subcategory: str | None,
+        category_id: str,
         canonical_merchant_name: str | None,
         match_text: str | None,
         existing_merchant_id: str | None,
@@ -227,8 +226,7 @@ class CategorizationService:
         if category_changed:
             self.applier.set_category_in_active_txn(
                 transaction_id,
-                category=category,
-                subcategory=subcategory,
+                category_id=category_id,
                 actor=actor,
             )
         if not merchant_changed or canonical_merchant_name is None or not match_text:
@@ -245,8 +243,7 @@ class CategorizationService:
             None,
             canonical_merchant_name,
             match_type="oneOf",
-            category=category,
-            subcategory=subcategory,
+            category_id=category_id,
             created_by="ai",
             exemplars=[match_text],
             actor=actor,

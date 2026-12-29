@@ -23,7 +23,7 @@ from moneybin.services.import_service import ImportService
 from moneybin.services.mutation_context import operation
 from moneybin.services.transaction_service import TransactionService
 from moneybin.services.undo_service import UndoService
-from tests.moneybin.db_helpers import install_prep_view
+from tests.moneybin.db_helpers import ensure_category, install_prep_view
 
 _MODEL = SQLMESH_ROOT / "models" / "prep" / "stg_manual__transactions.sql"
 _FIXTURE = Path(__file__).parents[2] / "fixtures" / "ofx" / "sample_minimal.ofx"
@@ -129,7 +129,7 @@ def accounts(db: Database, tmp_path: Path) -> tuple[str, str, str]:
     for amount in ("-7.00", "-5.00"):
         service.add_split(transaction_id, Decimal(amount), actor="cli")
     CategorizationService(db).applier.set_category_in_active_txn(
-        transaction_id, category="Food & Drink", subcategory=None, actor="cli"
+        transaction_id, category_id=ensure_category(db, "Food & Drink"), actor="cli"
     )
     _transform(db)
     curated = _curation(db)

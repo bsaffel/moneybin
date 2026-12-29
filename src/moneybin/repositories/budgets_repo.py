@@ -30,7 +30,6 @@ class BudgetsRepo(BaseRepo):
     pk_columns = ("budget_id",)
     columns = (
         "budget_id",
-        "category",
         "category_id",
         "monthly_amount",
         "start_month",
@@ -38,15 +37,13 @@ class BudgetsRepo(BaseRepo):
         "created_at",
         "updated_at",
     )
-    # #517's blank-text rule; restore-path enforcement lives in
-    # BaseRepo._require_admissible (#547). No subcategory column on this table.
-    _CATEGORY_TEXT_COLUMNS = ("category",)
+    dropped_columns = frozenset({"category"})
+    references_category = True
 
     def insert(
         self,
         *,
-        category: str,
-        category_id: str | None,
+        category_id: str,
         monthly_amount: Decimal,
         start_month: str,
         actor: str,
@@ -59,10 +56,10 @@ class BudgetsRepo(BaseRepo):
             return self._audited_write(
                 f"""
                 INSERT INTO {BUDGETS.full_name}
-                    (budget_id, category, category_id, monthly_amount, start_month)
-                VALUES (?, ?, ?, ?, ?)
+                    (budget_id, category_id, monthly_amount, start_month)
+                VALUES (?, ?, ?, ?)
                 """,  # noqa: S608  # TableRef + parameterized values
-                [budget_id, category, category_id, monthly_amount, start_month],
+                [budget_id, category_id, monthly_amount, start_month],
                 key=budget_id,
                 before=None,
                 action="budget.set",
@@ -75,16 +72,14 @@ class BudgetsRepo(BaseRepo):
         budget_id: str,
         *,
         monthly_amount: Decimal,
-        category_id: str | None,
         actor: str,
         parent_audit_id: str | None = None,
         in_outer_txn: bool = False,
     ) -> AuditEvent:
-        """Update an existing budget's amount + ``category_id`` + audit (``budget.set``).
+        """Update an existing budget's amount + audit (``budget.set``).
 
-        Re-resolving ``category_id`` on update heals NULL FKs left by V014's
-        backfill window the first time the user touches the budget. Raises
-        ``ValueError`` if no budget with this id exists (the before-image guard).
+        Raises ``ValueError`` if no budget with this id exists (the before-image
+        guard).
         """
         with self._transaction(in_outer_txn=in_outer_txn):
             # `CURRENT_TIMESTAMP` is correct in this plain UPDATE. The sibling
@@ -95,11 +90,10 @@ class BudgetsRepo(BaseRepo):
                 f"""
                 UPDATE {BUDGETS.full_name}
                 SET monthly_amount = ?,
-                    category_id = ?,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE budget_id = ?
                 """,  # noqa: S608  # TableRef + parameterized values
-                [monthly_amount, category_id, budget_id],
+                [monthly_amount, budget_id],
                 key=budget_id,
                 before=self._require_row(budget_id),
                 action="budget.set",

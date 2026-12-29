@@ -60,12 +60,14 @@ def test_ensure_pending_inserts_once_with_full_audit(db: Database) -> None:
 def test_terminal_transition_persists_outcome_and_rejects_redecision(
     db: Database,
 ) -> None:
+    db.execute(
+        "INSERT INTO app.user_categories (category_id, category) "
+        "VALUES ('cat-food', 'Food')"
+    )
     repo = CategorizationDecisionsRepo(db)
     pending = repo.ensure_pending("txn-accept", actor="mcp")
     TransactionCategoriesRepo(db).set(
         "txn-accept",
-        category="Food",
-        subcategory=None,
         category_id="cat-food",
         actor="test",
     )
@@ -132,8 +134,6 @@ def test_new_attempt_follows_categorized_then_cleared_lifecycle(
     categories = TransactionCategoriesRepo(db)
     categories.set(
         "txn-versioned",
-        category="Food",
-        subcategory=None,
         category_id="cat-food",
         actor="test",
     )
@@ -161,8 +161,6 @@ def test_stale_pending_attempt_is_superseded_not_reopened(db: Database) -> None:
     categories = TransactionCategoriesRepo(db)
     categories.set(
         "txn-stale-pending",
-        category="Food",
-        subcategory=None,
         category_id="cat-food",
         actor="test",
     )

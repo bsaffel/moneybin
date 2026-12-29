@@ -34,8 +34,6 @@ class TransactionCategoriesRepo(BaseRepo):
     pk_columns = ("transaction_id",)
     columns = (
         "transaction_id",
-        "category",
-        "subcategory",
         "category_id",
         "categorized_at",
         "categorized_by",
@@ -45,17 +43,14 @@ class TransactionCategoriesRepo(BaseRepo):
         "source_type",
     )
     watermark_columns = ("categorized_at",)
-    # #517's blank-text rule; restore-path enforcement lives in
-    # BaseRepo._require_admissible (#547).
-    _CATEGORY_TEXT_COLUMNS = ("category", "subcategory")
+    dropped_columns = frozenset({"category", "subcategory"})
+    references_category = True
 
     def set(
         self,
         transaction_id: str,
         *,
-        category: str,
-        subcategory: str | None,
-        category_id: str | None,
+        category_id: str,
         categorized_by: str = "user",
         actor: str,
         parent_audit_id: str | None = None,
@@ -76,18 +71,16 @@ class TransactionCategoriesRepo(BaseRepo):
             return self._audited_write(
                 f"""
                 INSERT INTO {TRANSACTION_CATEGORIES.full_name}
-                    (transaction_id, category, subcategory, category_id,
-                     categorized_at, categorized_by, source_type)
-                VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, ?, 'internal')
+                    (transaction_id, category_id, categorized_at, categorized_by,
+                     source_type)
+                VALUES (?, ?, CURRENT_TIMESTAMP, ?, 'internal')
                 ON CONFLICT (transaction_id) DO UPDATE SET
-                    category = EXCLUDED.category,
-                    subcategory = EXCLUDED.subcategory,
                     category_id = EXCLUDED.category_id,
                     categorized_at = EXCLUDED.categorized_at,
                     categorized_by = EXCLUDED.categorized_by,
                     source_type = EXCLUDED.source_type
                 """,  # noqa: S608  # TableRef + parameterized values
-                [transaction_id, category, subcategory, category_id, categorized_by],
+                [transaction_id, category_id, categorized_by],
                 key=transaction_id,
                 before=self._read_row(transaction_id),
                 action="category.set",
@@ -99,9 +92,7 @@ class TransactionCategoriesRepo(BaseRepo):
         self,
         transaction_id: str,
         *,
-        category: str,
-        subcategory: str | None,
-        category_id: str | None,
+        category_id: str,
         categorized_by: str,
         merchant_id: str | None,
         rule_id: str | None,
@@ -136,13 +127,10 @@ class TransactionCategoriesRepo(BaseRepo):
             wrote = self._db.execute(
                 f"""
                 INSERT INTO {TRANSACTION_CATEGORIES.full_name}
-                    (transaction_id, category, subcategory, category_id,
-                     categorized_at, categorized_by, merchant_id, rule_id,
-                     confidence, source_type)
-                VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?, ?, ?)
+                    (transaction_id, category_id, categorized_at, categorized_by,
+                     merchant_id, rule_id, confidence, source_type)
+                VALUES (?, ?, CURRENT_TIMESTAMP, ?, ?, ?, ?, ?)
                 ON CONFLICT (transaction_id) DO UPDATE SET
-                    category = EXCLUDED.category,
-                    subcategory = EXCLUDED.subcategory,
                     category_id = EXCLUDED.category_id,
                     categorized_at = EXCLUDED.categorized_at,
                     categorized_by = EXCLUDED.categorized_by,
@@ -155,8 +143,6 @@ class TransactionCategoriesRepo(BaseRepo):
                 """,  # noqa: S608  # TableRef + CASE from SOURCE_PRIORITY + parameterized values
                 [
                     transaction_id,
-                    category,
-                    subcategory,
                     category_id,
                     categorized_by,
                     merchant_id,
@@ -204,14 +190,12 @@ class TransactionCategoriesRepo(BaseRepo):
         placeholders = ", ".join("?" for _ in transaction_ids)
         columns = ", ".join(quote_ident(c) for c in self.columns)
         values = ", ".join(
-            "(?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?, ?, ?)" for _ in categorizations
+            "(?, ?, CURRENT_TIMESTAMP, ?, ?, ?, ?, ?)" for _ in categorizations
         )
         params: list[Any] = []
         for item in categorizations:
             params.extend([
                 item["transaction_id"],
-                item["category"],
-                item["subcategory"],
                 item["category_id"],
                 item["categorized_by"],
                 item["merchant_id"],
@@ -236,13 +220,10 @@ class TransactionCategoriesRepo(BaseRepo):
             wrote = self._db.execute(
                 f"""
                 INSERT INTO {TRANSACTION_CATEGORIES.full_name}
-                    (transaction_id, category, subcategory, category_id,
-                     categorized_at, categorized_by, merchant_id, rule_id,
-                     confidence, source_type)
+                    (transaction_id, category_id, categorized_at, categorized_by,
+                     merchant_id, rule_id, confidence, source_type)
                 VALUES {values}
                 ON CONFLICT (transaction_id) DO UPDATE SET
-                    category = EXCLUDED.category,
-                    subcategory = EXCLUDED.subcategory,
                     category_id = EXCLUDED.category_id,
                     categorized_at = EXCLUDED.categorized_at,
                     categorized_by = EXCLUDED.categorized_by,

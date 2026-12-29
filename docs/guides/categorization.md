@@ -130,7 +130,7 @@ Three `app` tables hold your rules, merchants, and category assignments:
 
 Categories themselves live in `core.dim_categories`: seeded defaults plus user-created entries from `app.user_categories`. Manage them through `moneybin categories ...` or the MCP `taxonomy` and `taxonomy_set` tools — outside this guide's scope.
 
-**Category renames** surface immediately on read, because `core.dim_categories` resolves through the FK. The text snapshots on writer tables aren't rewritten yet, so a rename does not cascade beyond the FK-resolved view path.
+Rules, merchants, budgets, splits and assignments store only the category's id. The name lives in one place and is looked up when you read. Saving any of them with a category that doesn't exist is refused, with the closest matches suggested.
 
 The primitives this guide builds on (`TableRef`, source-precedence, response envelope) are in [`docs/architecture.md`](../architecture.md).
 

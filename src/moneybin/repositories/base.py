@@ -32,7 +32,7 @@ from moneybin.database import Database
 from moneybin.errors import RecoveryAction, UserError
 from moneybin.services._validators import validate_category_text
 from moneybin.services.audit_service import AuditEvent, AuditService
-from moneybin.tables import TableRef
+from moneybin.tables import CATEGORIES, TableRef
 from moneybin.temporal import format_utc
 from moneybin.temporal_contract import decode_audit_row, read_audit_temporal_policy
 
@@ -108,14 +108,15 @@ class BaseRepo:
     #: sweeping every ``BaseRepo`` table's schema for such a column, not by
     #: trusting a fixed list (a fixed count in this comment is exactly the kind
     #: of claim that goes stale the next time a table is added, so none is
-    #: given): ``user_categories``, ``user_merchants``, ``transaction_splits``,
-    #: ``budgets``, ``categorization_rules``, ``proposed_rules``,
-    #: ``transaction_categories``, ``rule_conflicts``, and
+    #: given): ``user_categories``, ``rule_conflicts``, and
     #: ``categorization_decisions``. The admissibility rule itself is stated in
     #: exactly one place, ``services._validators.validate_category_text`` —
     #: this only says which of THIS table's columns that rule applies to. See
     #: :meth:`_require_admissible`.
     _CATEGORY_TEXT_COLUMNS: ClassVar[tuple[str, ...]] = ()
+
+    #: Whether ``category_id`` names a category a restored row must still find.
+    references_category: ClassVar[bool] = False
 
     #: Old column name to new, for columns a migration renamed. Audit images
     #: keep the names they were captured with, so undo translates them.
@@ -521,11 +522,22 @@ class BaseRepo:
         """An audit image in today's columns, not those it was captured with."""
         if image is None:
             return None
-        return {
+        current = {
             self.renamed_columns.get(key, key): value
             for key, value in image.items()
             if key not in self.dropped_columns
         }
+        # Before V093 a row could name a category without holding its id. A name
+        # that finds none stays in the id's place, for _require_category to refuse.
+        name = image.get("category")
+        if self.references_category and name and current.get("category_id") is None:
+            row = self._db.execute(
+                f"SELECT category_id FROM {CATEGORIES.full_name} "  # noqa: S608  # TableRef constant
+                "WHERE category = ? AND subcategory IS NOT DISTINCT FROM ?",
+                [name, image.get("subcategory")],
+            ).fetchone()
+            current["category_id"] = row[0] if row else name
+        return current
 
     def _not_null_columns(self) -> set[str]:
         """Column names of ``table_ref`` that reject NULL, from the live catalog.
@@ -584,9 +596,11 @@ class BaseRepo:
         caller reading an empty list has no way to distinguish "nothing can be
         done" from "the actionable step just isn't wired up").
 
-        Checks only ``_CATEGORY_TEXT_COLUMNS`` — empty by default, so this is a
-        no-op for every table that doesn't declare it.
+        Checks only ``_CATEGORY_TEXT_COLUMNS`` and ``references_category``, so
+        this is a no-op for every table that declares neither.
         """
+        if self.references_category:
+            self._require_category(row.get("category_id"), event)
         for column in self._CATEGORY_TEXT_COLUMNS:
             value = row.get(column)
             if value is None:
@@ -601,23 +615,38 @@ class BaseRepo:
                     "refuse — create a corrected row through the normal write "
                     "path instead.",
                     code=error_codes.UNDO_VALUE_INADMISSIBLE,
-                    recovery_actions=[
-                        RecoveryAction(
-                            tool="system_audit",
-                            arguments={
-                                "view": "detail",
-                                "operation_id": event.operation_id,
-                            },
-                            rationale=(
-                                "Inspect this operation's other captured "
-                                "fields, then recreate the entity with a "
-                                "valid value through its normal write tool."
-                            ),
-                            confidence="certain",
-                            idempotent=True,
-                        )
-                    ],
+                    recovery_actions=[self._inspect_operation(event)],
                 ) from exc
+
+    def _require_category(self, category_id: object, event: AuditEvent) -> None:
+        """Refuse to restore a row whose category has since been deleted."""
+        if category_id is None:
+            if "category_id" not in self._not_null_columns():
+                return
+        elif self._db.execute(
+            f"SELECT 1 FROM {CATEGORIES.full_name} WHERE category_id = ?",  # noqa: S608  # TableRef constant
+            [category_id],
+        ).fetchone():
+            return
+        raise UserError(
+            f"Cannot undo {event.action!r}: the category this "
+            f"{event.target_table} row used no longer exists.",
+            code=error_codes.UNDO_VALUE_INADMISSIBLE,
+            recovery_actions=[self._inspect_operation(event)],
+        )
+
+    @staticmethod
+    def _inspect_operation(event: AuditEvent) -> RecoveryAction:
+        return RecoveryAction(
+            tool="system_audit",
+            arguments={"view": "detail", "operation_id": event.operation_id},
+            rationale=(
+                "Inspect this operation's other captured fields, then recreate "
+                "the entity with a valid value through its normal write tool."
+            ),
+            confidence="certain",
+            idempotent=True,
+        )
 
     def _row_target_id(self, row: dict[str, Any]) -> str:
         """The audit ``target_id`` for ``row`` — the row's own identity (row-grain).

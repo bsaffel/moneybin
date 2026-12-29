@@ -235,7 +235,10 @@ EXAMPLES: dict[str, list[Example]] = {
         Example(
             question="Active budgets with their target amounts",
             sql="""
-                SELECT * FROM app.budgets ORDER BY category
+                SELECT dc.category, b.monthly_amount, b.start_month, b.end_month
+                FROM app.budgets AS b
+                JOIN core.dim_categories AS dc USING (category_id)
+                ORDER BY dc.category
             """,
         ),
     ],
@@ -268,10 +271,12 @@ EXAMPLES: dict[str, list[Example]] = {
             question="Split children of a parent transaction "
             "(substitute YOUR_TRANSACTION_ID)",
             sql="""
-                SELECT split_id, transaction_id, amount, category, subcategory, ord
-                FROM app.transaction_splits
-                WHERE transaction_id = 'YOUR_TRANSACTION_ID'
-                ORDER BY ord, split_id
+                SELECT s.split_id, s.transaction_id, s.amount, dc.category,
+                       dc.subcategory, s.ord
+                FROM app.transaction_splits AS s
+                LEFT JOIN core.dim_categories AS dc USING (category_id)
+                WHERE s.transaction_id = 'YOUR_TRANSACTION_ID'
+                ORDER BY s.ord, s.split_id
             """,
         ),
     ],
@@ -324,10 +329,12 @@ EXAMPLES: dict[str, list[Example]] = {
         Example(
             question="Active categorization rules",
             sql="""
-                SELECT rule_id, merchant_pattern, category, subcategory, priority
-                FROM app.categorization_rules
-                WHERE is_active
-                ORDER BY priority DESC
+                SELECT r.rule_id, r.merchant_pattern, dc.category,
+                       dc.subcategory, r.priority
+                FROM app.categorization_rules AS r
+                JOIN core.dim_categories AS dc USING (category_id)
+                WHERE r.is_active
+                ORDER BY r.priority
             """,
         ),
     ],
@@ -335,9 +342,11 @@ EXAMPLES: dict[str, list[Example]] = {
         Example(
             question="Per-transaction category assignments",
             sql="""
-                SELECT transaction_id, category, subcategory, categorized_by
-                FROM app.transaction_categories
-                ORDER BY categorized_at DESC
+                SELECT tc.transaction_id, dc.category, dc.subcategory,
+                       tc.categorized_by
+                FROM app.transaction_categories AS tc
+                JOIN core.dim_categories AS dc USING (category_id)
+                ORDER BY tc.categorized_at DESC
                 LIMIT 100
             """,
         ),

@@ -30,17 +30,14 @@ class UserMerchantsRepo(BaseRepo):
         "raw_pattern",
         "match_type",
         "canonical_name",
-        "category",
-        "subcategory",
         "category_id",
         "created_by",
         "exemplars",
         "created_at",
         "updated_at",
     )
-    # #517's blank-text rule; restore-path enforcement lives in
-    # BaseRepo._require_admissible (#547).
-    _CATEGORY_TEXT_COLUMNS = ("category", "subcategory")
+    dropped_columns = frozenset({"category", "subcategory"})
+    references_category = True
 
     def insert(
         self,
@@ -48,8 +45,6 @@ class UserMerchantsRepo(BaseRepo):
         raw_pattern: str | None,
         match_type: str,
         canonical_name: str,
-        category: str | None,
-        subcategory: str | None,
         category_id: str | None,
         created_by: str,
         exemplars: Sequence[str] | None,
@@ -67,9 +62,8 @@ class UserMerchantsRepo(BaseRepo):
                 f"""
                 INSERT INTO {USER_MERCHANTS.full_name}
                     (merchant_id, raw_pattern, match_type, canonical_name,
-                     category, subcategory, category_id, created_by, exemplars,
-                     created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?,
+                     category_id, created_by, exemplars, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?,
                         CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
                 """,  # noqa: S608  # TableRef + parameterized values
                 [
@@ -77,8 +71,6 @@ class UserMerchantsRepo(BaseRepo):
                     raw_pattern,
                     match_type,
                     canonical_name,
-                    category,
-                    subcategory,
                     category_id,
                     created_by,
                     exemplars_param,

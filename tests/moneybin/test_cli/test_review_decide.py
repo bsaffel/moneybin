@@ -41,9 +41,9 @@ from moneybin.services.categorization import (
 from moneybin.services.refresh_outcome import StageOutcome
 from moneybin.services.review_queues import REVIEW_QUEUES
 from tests.moneybin.db_helpers import (
-    add_categories,
     add_user_categories,
     create_core_tables,
+    ensure_category,
     link_dim_accounts,
     name_account,
     seed_pending_dedup_pair,
@@ -191,7 +191,7 @@ def _account_name(db: Database) -> tuple[str, ...]:
 
 
 def _rule_conflict(db: Database) -> tuple[str, ...]:
-    add_categories(db, "Food & Drink", "Travel")
+    add_user_categories(db, "Food & Drink", "Travel")
     service = CategorizationService(db)
     for category in ("Food & Drink", "Travel"):
         service.create_rules(
@@ -233,10 +233,11 @@ def _source_category(db: Database) -> tuple[str, ...]:
 
 def _auto_rule(db: Database, pattern: str = "ACME COFFEE") -> tuple[str, ...]:
     db.execute(
-        "INSERT INTO app.proposed_rules (proposed_rule_id, merchant_pattern, "
-        "match_type, category, trigger_count, sample_txn_ids) "
-        "VALUES ('proposal', ?, 'contains', 'Food & Drink', 3, ['t1'])",
-        [pattern],
+        """
+        INSERT INTO app.proposed_rules (proposed_rule_id, merchant_pattern, match_type, category_id, trigger_count, sample_txn_ids)
+        VALUES ('proposal', ?, 'contains', ?, 3, ['t1'])
+        """,
+        [pattern, ensure_category(db, "Food & Drink")],
     )
     return ("proposal", "accept")
 
@@ -316,7 +317,7 @@ def test_a_mapped_category_changes_in_one_step(review_db: Database) -> None:
     )
     assert changed["data"]["categories_withdrawn"] == 1
     assert review_db.execute(
-        "SELECT category FROM app.transaction_categories"
+        "SELECT category FROM app.transaction_categories JOIN core.dim_categories USING (category_id)"
     ).fetchall() == [("Second",)]
 
 

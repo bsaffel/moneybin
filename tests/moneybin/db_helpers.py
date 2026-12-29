@@ -22,6 +22,7 @@ from sqlglot import exp
 from moneybin import migrations
 from moneybin.database import SQLMESH_ROOT, Database
 from moneybin.protocol.write_contracts import MatchDecisionRequest
+from moneybin.services.categorization._shared import resolve_category_id
 from moneybin.services.review_decisions_service import ReviewDecisionsService
 from moneybin.tables import TableRef
 
@@ -851,20 +852,6 @@ def link_dim_accounts(
     )
 
 
-def add_user_categories(db: Database, *names: str | tuple[str, str]) -> None:
-    """Add user categories, each a name or a (category, subcategory) pair.
-
-    A raw insert, so tests that count audit events see only their own.
-    """
-    for name in names:
-        category, subcategory = (name, None) if isinstance(name, str) else name
-        db.execute(
-            "INSERT INTO app.user_categories (category_id, category, subcategory) "
-            "VALUES (?, ?, ?)",
-            [uuid.uuid4().hex[:12], category, subcategory],
-        )
-
-
 def seed_categories_view(db: Database) -> None:
     """Seed seeds.categories with a single default row + refresh dim views.
 
@@ -891,18 +878,26 @@ def seed_categories_view(db: Database) -> None:
     refresh_views(db)
 
 
-def add_categories(db: Database, *names: str | tuple[str, str]) -> None:
-    """Create user categories, for tests whose writes must name a real one.
-
-    A name is a top-level category; a pair is ``(category, subcategory)``.
-    """
-    for index, name in enumerate(names):
-        category, subcategory = (name, None) if isinstance(name, str) else name
+def ensure_category(db: Database, category: str, subcategory: str | None = None) -> str:
+    """Return the id of the category with these names, creating it if needed."""
+    category_id = resolve_category_id(db, category, subcategory)
+    if category_id is None:
+        category_id = uuid.uuid4().hex[:12]
         db.execute(
             "INSERT INTO app.user_categories (category_id, category, subcategory) "
             "VALUES (?, ?, ?)",
-            [f"test_cat_{index:02d}", category, subcategory],
+            [category_id, category, subcategory],
         )
+    return category_id
+
+
+def add_user_categories(db: Database, *names: str | tuple[str, str]) -> None:
+    """Make sure categories exist, each a name or a (category, subcategory) pair.
+
+    A raw insert, so tests that count audit events see only their own.
+    """
+    for name in names:
+        ensure_category(db, *((name,) if isinstance(name, str) else name))
 
 
 def apply_core_table_comments(database: Database) -> None:

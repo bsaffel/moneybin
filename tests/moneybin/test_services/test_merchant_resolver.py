@@ -19,6 +19,7 @@ from moneybin.services.merchant_resolver import (
 )
 from moneybin.services.mutation_context import operation
 from moneybin.services.undo_service import UndoService
+from tests.moneybin.db_helpers import ensure_category
 
 
 @pytest.fixture()
@@ -612,10 +613,12 @@ def test_harvest_conflict_not_counted_when_already_queued(db: Database) -> None:
         "('txn_c2', 'ent_conflict', 'plaid', NULL)"
     )
     db.execute(
-        "INSERT INTO app.transaction_categories "
-        "(transaction_id, category, merchant_id) VALUES "
-        "('txn_c1', 'Shopping', 'm_dominant'), "
-        "('txn_c2', 'Shopping', 'm_other')"
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, merchant_id)
+        VALUES ('txn_c1', ?, 'm_dominant'),
+               ('txn_c2', ?, 'm_other')
+        """,
+        [ensure_category(db, "Shopping"), ensure_category(db, "Shopping")],
     )
 
     # Pre-insert a pending decision for the dominant candidate (higher count).
@@ -658,10 +661,12 @@ def test_harvest_conflict_counted_when_fresh(db: Database) -> None:
         "('txn_f2', 'ent_fresh_c', 'plaid', NULL)"
     )
     db.execute(
-        "INSERT INTO app.transaction_categories "
-        "(transaction_id, category, merchant_id) VALUES "
-        "('txn_f1', 'Shopping', 'mf_a'), "
-        "('txn_f2', 'Shopping', 'mf_b')"
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, merchant_id)
+        VALUES ('txn_f1', ?, 'mf_a'),
+               ('txn_f2', ?, 'mf_b')
+        """,
+        [ensure_category(db, "Shopping"), ensure_category(db, "Shopping")],
     )
 
     result = MerchantResolver(db).harvest()
@@ -721,9 +726,11 @@ def test_harvest_skips_rejected_sole_merchant(db: Database) -> None:
         "INSERT INTO core.bridge_merchant_entities VALUES ('txn_r1', 'ent_rej', 'plaid', NULL)"
     )
     db.execute(
-        "INSERT INTO app.transaction_categories "
-        "(transaction_id, category, merchant_id) VALUES "
-        "('txn_r1', 'Shopping', 'mRej')"
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, merchant_id)
+        VALUES ('txn_r1', ?, 'mRej')
+        """,
+        [ensure_category(db, "Shopping")],
     )
     r = MerchantResolver(db)
     # Pre-seed a rejected decision for (plaid, ent_rej, mRej).
@@ -759,9 +766,11 @@ def test_harvest_binds_non_rejected_sole_merchant(db: Database) -> None:
         "INSERT INTO core.bridge_merchant_entities VALUES ('txn_nr1', 'ent_ok', 'plaid', NULL)"
     )
     db.execute(
-        "INSERT INTO app.transaction_categories "
-        "(transaction_id, category, merchant_id) VALUES "
-        "('txn_nr1', 'Shopping', 'mOk')"
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, merchant_id)
+        VALUES ('txn_nr1', ?, 'mOk')
+        """,
+        [ensure_category(db, "Shopping")],
     )
 
     result = MerchantResolver(db).harvest()
@@ -790,12 +799,19 @@ def test_harvest_proposes_non_rejected_candidate_in_conflict(db: Database) -> No
         "('txn_pr4', 'ent_prc', 'plaid', NULL)"
     )
     db.execute(
-        "INSERT INTO app.transaction_categories "
-        "(transaction_id, category, merchant_id) VALUES "
-        "('txn_pr1', 'Shopping', 'm_rejected'), "
-        "('txn_pr2', 'Shopping', 'm_rejected'), "
-        "('txn_pr3', 'Shopping', 'm_zzz'), "
-        "('txn_pr4', 'Shopping', 'm_aaa')"
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, merchant_id)
+        VALUES ('txn_pr1', ?, 'm_rejected'),
+               ('txn_pr2', ?, 'm_rejected'),
+               ('txn_pr3', ?, 'm_zzz'),
+               ('txn_pr4', ?, 'm_aaa')
+        """,
+        [
+            ensure_category(db, "Shopping"),
+            ensure_category(db, "Shopping"),
+            ensure_category(db, "Shopping"),
+            ensure_category(db, "Shopping"),
+        ],
     )
     r = MerchantResolver(db)
     r._decisions.insert(  # pyright: ignore[reportPrivateUsage]
@@ -914,9 +930,11 @@ def test_harvest_skips_entity_with_pending_decision(db: Database) -> None:
         "INSERT INTO core.bridge_merchant_entities VALUES ('txn_pend1', 'ent_pend', 'plaid', NULL)"
     )
     db.execute(
-        "INSERT INTO app.transaction_categories "
-        "(transaction_id, category, merchant_id) VALUES "
-        "('txn_pend1', 'Shopping', 'mPendMerchant')"
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, merchant_id)
+        VALUES ('txn_pend1', ?, 'mPendMerchant')
+        """,
+        [ensure_category(db, "Shopping")],
     )
     r = MerchantResolver(db)
     # Pre-seed a pending decision for (plaid, ent_pend, mPendMerchant).
@@ -955,9 +973,11 @@ def test_harvest_binds_entity_with_no_pending_or_rejected_decision(
         "('txn_ctrl1', 'ent_ctrl', 'plaid', NULL)"
     )
     db.execute(
-        "INSERT INTO app.transaction_categories "
-        "(transaction_id, category, merchant_id) VALUES "
-        "('txn_ctrl1', 'Shopping', 'mCtrlMerchant')"
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, merchant_id)
+        VALUES ('txn_ctrl1', ?, 'mCtrlMerchant')
+        """,
+        [ensure_category(db, "Shopping")],
     )
 
     result = MerchantResolver(db).harvest()
@@ -1070,10 +1090,12 @@ def test_harvest_conflict_carries_provider_name(db: Database) -> None:
         "('txn_pn2', 'ent_pn', 'plaid', 'Starbucks')"
     )
     db.execute(
-        "INSERT INTO app.transaction_categories "
-        "(transaction_id, category, merchant_id) VALUES "
-        "('txn_pn1', 'Restaurants', 'mf_x'), "
-        "('txn_pn2', 'Restaurants', 'mf_y')"
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, merchant_id)
+        VALUES ('txn_pn1', ?, 'mf_x'),
+               ('txn_pn2', ?, 'mf_y')
+        """,
+        [ensure_category(db, "Restaurants"), ensure_category(db, "Restaurants")],
     )
 
     r = MerchantResolver(db)
@@ -1292,10 +1314,12 @@ def test_harvest_binds_from_core_bridge_without_prep(db: Database) -> None:
         "('txn_core_h2', 'ent_core_h', 'plaid', 'Example Cafe')"
     )
     db.execute(
-        "INSERT INTO app.transaction_categories "
-        "(transaction_id, category, merchant_id) VALUES "
-        "('txn_core_h1', 'Shopping', 'm_core_h'), "
-        "('txn_core_h2', 'Shopping', 'm_core_h')"
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, merchant_id)
+        VALUES ('txn_core_h1', ?, 'm_core_h'),
+               ('txn_core_h2', ?, 'm_core_h')
+        """,
+        [ensure_category(db, "Shopping"), ensure_category(db, "Shopping")],
     )
 
     result = MerchantResolver(db).harvest()
@@ -1316,8 +1340,11 @@ def _seed_categorized_entity(db: Database) -> None:
         "VALUES ('txn_u', 'ent_u', 'plaid', 'Example Shop')"
     )
     db.execute(
-        "INSERT INTO app.transaction_categories (transaction_id, category, merchant_id) "
-        "VALUES ('txn_u', 'Shopping', 'mU')"
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, merchant_id)
+        VALUES ('txn_u', ?, 'mU')
+        """,
+        [ensure_category(db, "Shopping")],
     )
     db.execute(
         "INSERT INTO app.user_merchants (merchant_id, canonical_name, match_type, created_by) "

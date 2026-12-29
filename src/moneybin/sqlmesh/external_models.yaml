@@ -226,8 +226,6 @@
 - name: '"moneybin"."app"."transaction_categories"'
   columns:
     transaction_id: TEXT
-    category: TEXT
-    subcategory: TEXT
     category_id: TEXT
     categorized_at: TIMESTAMPTZ
     categorized_by: TEXT
@@ -247,8 +245,6 @@
     split_id: TEXT
     transaction_id: TEXT
     amount: DECIMAL(18, 2)
-    category: TEXT
-    subcategory: TEXT
     category_id: TEXT
     note: TEXT
     ord: INT
@@ -276,8 +272,6 @@
     raw_pattern: TEXT
     match_type: TEXT
     canonical_name: TEXT
-    category: TEXT
-    subcategory: TEXT
     category_id: TEXT
     created_by: TEXT
     exemplars: ARRAY<TEXT>

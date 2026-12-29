@@ -36,7 +36,7 @@ from moneybin.services.categorization._shared import (
     matcher_digest,
     require_category_id,
 )
-from moneybin.tables import CATEGORIZATION_RULES, RULE_CONFLICTS
+from moneybin.tables import CATEGORIES, CATEGORIZATION_RULES, RULE_CONFLICTS
 
 logger = logging.getLogger(__name__)
 
@@ -168,14 +168,16 @@ def load_active_rules(
     there and must not be re-spelled in SQL where the two could drift.
     """
     sql = (
-        "SELECT rule_id, name, merchant_pattern, match_type, min_amount, "
-        "max_amount, account_id, category, subcategory, priority, updated_at, "
-        "created_at "
-        f"FROM {CATEGORIZATION_RULES.full_name} WHERE is_active = true"  # TableRef constant
+        "SELECT r.rule_id, r.name, r.merchant_pattern, r.match_type, "
+        "r.min_amount, r.max_amount, r.account_id, dc.category, dc.subcategory, "
+        "r.priority, r.updated_at, r.created_at "
+        f"FROM {CATEGORIZATION_RULES.full_name} AS r "  # TableRef constants
+        f"JOIN {CATEGORIES.full_name} AS dc ON dc.category_id = r.category_id "
+        "WHERE r.is_active = true"
     )
     params: list[object] = []
     if match_type is not None:
-        sql += " AND match_type = ?"
+        sql += " AND r.match_type = ?"
         params.append(match_type)
     rows = db.execute(sql, params).fetchall()
     return [
@@ -508,8 +510,6 @@ class RuleConflictsService:
                 if decision.priority is not None
                 else int(live["proposed_priority"])
             )
-            category = str(live["proposed_category"])
-            subcategory = live["proposed_subcategory"]
             insert = rules_repo.insert(
                 name=str(live["proposed_name"]),
                 merchant_pattern=str(live["proposed_merchant_pattern"]),
@@ -517,9 +517,11 @@ class RuleConflictsService:
                 min_amount=live["proposed_min_amount"],
                 max_amount=live["proposed_max_amount"],
                 account_id=live["proposed_account_id"],
-                category=category,
-                subcategory=subcategory,
-                category_id=require_category_id(self._db, category, subcategory),
+                category_id=require_category_id(
+                    self._db,
+                    str(live["proposed_category"]),
+                    live["proposed_subcategory"],
+                ),
                 priority=priority,
                 created_by=str(live["proposed_created_by"]),
                 actor=actor,
