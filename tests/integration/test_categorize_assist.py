@@ -15,7 +15,7 @@ from moneybin.mcp.tools.transactions_categorize_assist import (
 )
 from moneybin.services.categorization import RedactedTransaction
 from tests.integration.conftest import make_secret_store as _make_secret_store
-from tests.moneybin.db_helpers import link_dim_accounts
+from tests.moneybin.db_helpers import ensure_category, link_dim_accounts
 
 pytestmark = pytest.mark.integration
 
@@ -47,17 +47,6 @@ def _seed_uncategorized_transactions(db: Database, count: int = 3) -> None:
             payment_channel VARCHAR,
             is_transfer     BOOLEAN,
             transfer_pair_id VARCHAR
-        )
-        """
-    )
-    # app.transaction_categories is the LEFT JOIN target; ensure it exists empty
-    db.execute(  # test input, not executing SQL
-        """
-        CREATE TABLE IF NOT EXISTS app.transaction_categories (
-            transaction_id  VARCHAR PRIMARY KEY,
-            category        VARCHAR,
-            subcategory     VARCHAR,
-            categorized_by  VARCHAR
         )
         """
     )
@@ -153,6 +142,25 @@ class TestCategorizeAssistMCPTool:
 
         assert any("transactions_categorize_commit" in a for a in response.actions)
 
+    async def test_a_cut_batch_reports_the_true_total(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An agent can tell a full batch from the last one."""
+        db, _store = _make_db(tmp_path)
+        _seed_uncategorized_transactions(db, count=5)
+        _wire_db_to_assist(monkeypatch, db)
+
+        cut = await transactions_categorize_assist(limit=2)
+        whole = await transactions_categorize_assist(limit=5)
+
+        assert cut.summary.total_count == 5
+        assert cut.summary.returned_count == 2
+        assert cut.summary.has_more is True
+        assert any("2 of 5" in action for action in cut.actions)
+        assert whole.summary.total_count == 5
+        assert whole.summary.has_more is False
+        assert not any("5 of 5" in action for action in whole.actions)
+
     async def test_account_filter_does_not_crash(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -177,11 +185,14 @@ class TestCategorizeAssistMCPTool:
         # Mark all as categorized
         db.execute(
             """
-            INSERT INTO app.transaction_categories
-            (transaction_id, category, subcategory, categorized_by)
-            VALUES ('txn_assist_000', 'Food', 'Coffee', 'user'),
-                   ('txn_assist_001', 'Food', 'Coffee', 'user')
-            """
+            INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_by)
+            VALUES ('txn_assist_000', ?, 'user'),
+                   ('txn_assist_001', ?, 'user')
+            """,
+            [
+                ensure_category(db, "Food", "Coffee"),
+                ensure_category(db, "Food", "Coffee"),
+            ],
         )
         _wire_db_to_assist(monkeypatch, db)
 

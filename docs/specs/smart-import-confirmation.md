@@ -140,6 +140,9 @@ first, implementing this shared shape rather than a PDF-only one.
    sign and account metadata are derived; required destinations and conflicting
    overrides are refused. The resolved mapping persists through the existing
    reviewed plan and saved format, without adding a mapping sentinel or schema.
+   `sheet`, `date_format`, and `number_format` follow the same rule: they are given to
+   `import_preview`, stored in the reviewed plan, and replayed by `import_confirm`.
+   Every `import_preview` call MoneyBin suggests repeats the options already given.
 9. **A known format can still fail validation and re-surface.** Reuse, not just first
    contact, is guarded: tabular's running-balance / sign checks and PDF's balance
    reconciliation can fail on a recognized layout. On failure the import does not load
@@ -314,7 +317,7 @@ shapes or verbs.** The confirm flow uses the existing import tools plus
 | Tool / command | Shape | Role |
 |---|---|---|
 | `import_files(paths=[...], ...)` | Shape 3 (discrete event) | Entry + fast-path. Known layout → load. Unknown → `confirmation_required` (no data loaded) with `actions[]` → `import_confirm`. |
-| `import_preview(file_path=..., mapping=...)` | Shape 3 (staged preview) | Persists encrypted preview state while returning the proposed mapping, `Confidence`, samples, and unmapped columns. `mapping` is an optional tabular-only partial-merge override (Requirement 8); a validated override reports `confidence="high"` only when the plan is actually confirmable, and otherwise keeps the detector's own tier — a structural red flag pins it to `low`, and an unparseable date column leaves it wherever the score bands it, because neither is a question the override answers. Its live annotation is `readOnlyHint=false` and `idempotentHint=false`. For PDF, it also emits the bridge payload (IR / page image + extraction request). |
+| `import_preview(file_path=..., mapping=..., sheet=..., date_format=..., number_format=...)` | Shape 3 (staged preview) | Persists encrypted preview state while returning the proposed mapping, `Confidence`, samples, and unmapped columns. `mapping` is an optional tabular-only partial-merge override (Requirement 8); a validated override reports `confidence="high"` only when the plan is actually confirmable, and otherwise keeps the detector's own tier — a structural red flag pins it to `low`, and an unparseable date column leaves it wherever the score bands it, because neither is a question the override answers. Its live annotation is `readOnlyHint=false` and `idempotentHint=false`. For PDF, it also emits the bridge payload (IR / page image + extraction request). |
 | `import_confirm(preview_id=..., ...)` | Shape 3, `_confirm` | Atomically consume an unchanged staged preview, import its file, then refresh derived tables (`refresh=False` defers). A person approves a proposed sign change through a native form or, when forms are unavailable, through an agent relaying the decision. |
 | `import_status(sections=["formats"])` | Shape 5 | List learned formats (tabular + pdf). |
 | `gsheet_connect` | `_connect` lifecycle | Its `connection_id` mode re-detects and reconnects a binding; its `url` mode creates one. Both retain inline `confirm_mapping` / `column_mapping` and share the confidence bands + `resolve_or_confirm` primitive underneath. |

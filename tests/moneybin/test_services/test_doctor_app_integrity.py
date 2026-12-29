@@ -52,6 +52,7 @@ from moneybin.tables import (
 from tests.moneybin.db_helpers import (
     create_core_dim_stub_views,
     create_core_tables,
+    ensure_category,
     install_prep_view,
     name_account,
 )
@@ -66,9 +67,7 @@ def _insert_rule(repo: CategorizationRulesRepo) -> str:
         min_amount=None,
         max_amount=None,
         account_id=None,
-        category="Dining",
-        subcategory=None,
-        category_id=None,
+        category_id="cat_dining",
         priority=100,
         created_by="user",
         actor="cli",
@@ -81,9 +80,7 @@ def _insert_proposal(repo: ProposedRulesRepo, *, status: str = "tracking") -> st
     event = repo.insert(
         merchant_pattern="P",
         match_type="contains",
-        category="Dining",
-        subcategory=None,
-        category_id=None,
+        category_id="cat_dining",
         status=status,
         sample_txn_ids=["t1"],
         actor="system",
@@ -97,8 +94,6 @@ def _insert_merchant(repo: UserMerchantsRepo, *, name: str) -> str:
         raw_pattern=None,
         match_type="oneOf",
         canonical_name=name,
-        category=None,
-        subcategory=None,
         category_id=None,
         created_by="ai",
         exemplars=[],
@@ -265,9 +260,11 @@ def test_audit_coverage_passes_for_repo_mutated_proposal(db: Database) -> None:
 
 def test_audit_coverage_flags_bypass_proposal(db: Database) -> None:
     db.execute(
-        "INSERT INTO app.proposed_rules "  # test input, not executing user SQL
-        "(proposed_rule_id, merchant_pattern, category, status, proposed_at) "
-        "VALUES ('bypassP', 'P', 'Dining', 'tracking', now()::TIMESTAMP)"
+        """
+        INSERT INTO app.proposed_rules (proposed_rule_id, merchant_pattern, category_id, status, proposed_at)
+        VALUES ('bypassP', 'P', ?, 'tracking', now()::TIMESTAMP)
+        """,
+        [ensure_category(db, "Dining")],
     )
     result = DoctorService(db)._run_app_audit_coverage(ProposedRulesRepo)
     assert result.status == "fail"
@@ -358,9 +355,7 @@ def test_query_failed_routing_on_real_duckdb_errors(db: Database) -> None:
 def test_audit_coverage_passes_for_repo_mutated_categorization(db: Database) -> None:
     TransactionCategoriesRepo(db).set(
         "tcov",
-        category="Dining",
-        subcategory=None,
-        category_id=None,
+        category_id=ensure_category(db, "Dining"),
         categorized_by="user",
         actor="cli",
     )
@@ -378,17 +373,13 @@ def test_transaction_categories_fk_flags_orphan(db: Database) -> None:
     repo = TransactionCategoriesRepo(db)
     repo.set(
         "t_ok",
-        category="Dining",
-        subcategory=None,
-        category_id=None,
+        category_id=ensure_category(db, "Dining"),
         categorized_by="user",
         actor="cli",
     )
     repo.set(
         "t_orphan",  # no fct_transactions row
-        category="Dining",
-        subcategory=None,
-        category_id=None,
+        category_id=ensure_category(db, "Dining"),
         categorized_by="user",
         actor="cli",
     )
@@ -406,9 +397,7 @@ def test_transaction_categories_fk_passes_when_all_resolve(db: Database) -> None
     )
     TransactionCategoriesRepo(db).set(
         "t_ok",
-        category="Dining",
-        subcategory=None,
-        category_id=None,
+        category_id=ensure_category(db, "Dining"),
         categorized_by="user",
         actor="cli",
     )
@@ -421,9 +410,7 @@ def _insert_split(repo: TransactionSplitsRepo, *, split_id: str, txn: str) -> No
         split_id=split_id,
         transaction_id=txn,
         amount=Decimal("-5.00"),
-        category="Dining",
-        subcategory=None,
-        category_id=None,
+        category_id="cat_dining",
         note=None,
         ord=0,
         actor="cli",
@@ -700,8 +687,7 @@ def test_audit_coverage_flags_bypass_balance_assertion(db: Database) -> None:
 
 def test_audit_coverage_passes_for_repo_mutated_budget(db: Database) -> None:
     BudgetsRepo(db).insert(
-        category="Dining",
-        category_id=None,
+        category_id=ensure_category(db, "Dining"),
         monthly_amount=Decimal("200.00"),
         start_month="2026-05",
         actor="cli",
@@ -803,7 +789,6 @@ def test_balance_assertions_account_fk_flags_orphan(db: Database) -> None:
 def test_budgets_category_fk_flags_dangling_reference(db: Database) -> None:
     create_core_dim_stub_views(db)  # core.dim_categories exists but empty
     BudgetsRepo(db).insert(
-        category="Dining",
         category_id="ghostcat",
         monthly_amount=Decimal("100.00"),
         start_month="2026-05",
@@ -814,24 +799,14 @@ def test_budgets_category_fk_flags_dangling_reference(db: Database) -> None:
     assert len(result.affected_ids) == 1
 
 
-def test_budgets_category_fk_passes_for_resolved_and_null(db: Database) -> None:
-    # dim_categories view carrying one known category_id; budgets reference it
-    # or leave category_id NULL (orphaned legacy row) — neither is a violation.
+def test_budgets_category_fk_passes_for_resolved(db: Database) -> None:
     db.execute(
         "CREATE OR REPLACE VIEW core.dim_categories AS SELECT 'cat_known' AS category_id"
     )
     repo = BudgetsRepo(db)
     repo.insert(
-        category="Dining",
         category_id="cat_known",
         monthly_amount=Decimal("100.00"),
-        start_month="2026-05",
-        actor="cli",
-    )
-    repo.insert(
-        category="Orphan",
-        category_id=None,  # NULL FK — not a violation
-        monthly_amount=Decimal("50.00"),
         start_month="2026-05",
         actor="cli",
     )

@@ -414,6 +414,11 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 +-- merchants                      -- Merchant mappings (reference data) and link-review
 |   +-- list
 |   +-- create <pattern> <canonical_name> [--default-category] [--output text|json]
+|   +-- set <merchant_id> [--pattern] [--canonical-name] [--match-type exact|contains|regex]
+|   |     [--default-category] [--default-subcategory] [--clear-default-category] [--output text|json]
+|   |             Edit one mapping in place; fields left out keep their values. A mapping that
+|   |             matches learned examples takes only a new name or category.
+|   +-- delete <merchant_id> [--yes] [--output text|json]
 |   +-- links                      -- Propose merchant links; `review --type merchant-links` decides them
 |       +-- run [--output json]
 |                 Harvest existing categorization facts into pending merchant-link proposals.

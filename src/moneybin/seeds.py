@@ -262,8 +262,7 @@ def refresh_views(db: Database) -> None:
         SELECT
             um.merchant_id, um.category_id,
             um.raw_pattern, um.match_type, um.canonical_name,
-            COALESCE(dc.category, um.category) AS category,
-            COALESCE(dc.subcategory, um.subcategory) AS subcategory,
+            dc.category, dc.subcategory,
             um.created_by, um.exemplars, um.created_at, um.updated_at
         FROM {USER_MERCHANTS.full_name} AS um
         LEFT JOIN {CATEGORIES.full_name} AS dc ON um.category_id = dc.category_id

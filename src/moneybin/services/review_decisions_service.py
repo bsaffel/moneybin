@@ -288,8 +288,7 @@ class ReviewDecisionsService:
         )
         row = self._db.execute(
             f"""
-            SELECT tx.transaction_id, tc.category, tc.subcategory,
-                   tx.description, tx.memo
+            SELECT tx.transaction_id, tc.category_id, tx.description, tx.memo
             FROM {FCT_TRANSACTIONS.full_name} AS tx
             LEFT JOIN {TRANSACTION_CATEGORIES.full_name} AS tc
               ON tc.transaction_id = tx.transaction_id
@@ -325,9 +324,9 @@ class ReviewDecisionsService:
                 "No pending categorization decision exists for this id.",
                 code=error_codes.MUTATION_CONSTRAINT_VIOLATION,
             )
-        current_category = cast(str | None, row[1])
+        current_category_id = cast(str | None, row[1])
         if request.decision == "reject":
-            if current_category is not None:
+            if current_category_id is not None:
                 raise UserError(
                     "The transaction was categorized after this proposal was created.",
                     code=error_codes.MUTATION_CONSTRAINT_VIOLATION,
@@ -356,7 +355,7 @@ class ReviewDecisionsService:
                 "The requested category target does not exist or is inactive.",
                 code=error_codes.MUTATION_NOT_FOUND,
             )
-        if current_category is not None:
+        if current_category_id is not None:
             raise UserError(
                 "The transaction was categorized after this proposal was created.",
                 code=error_codes.MUTATION_CONSTRAINT_VIOLATION,
@@ -367,15 +366,14 @@ class ReviewDecisionsService:
         match_text: str | None = None
         if request.canonical_merchant_name is not None:
             match_text, _description, _memo = build_match_inputs(
+                cast(str | None, row[2]),
                 cast(str | None, row[3]),
-                cast(str | None, row[4]),
             )
             if match_text:
                 categorization = CategorizationService(self._db)
                 merchant_id = categorization.applier.find_merchant_by_canonical_name(
                     request.canonical_merchant_name,
-                    category=cast(str, request.category),
-                    subcategory=request.subcategory,
+                    category_id=str(category_row[0]),
                 )
                 if merchant_id is None:
                     merchant_changed = True
@@ -664,8 +662,7 @@ class ReviewDecisionsService:
                         merchant_id = (
                             category_service.apply_review_categorization_in_active_txn(
                                 cast(str, item.transaction_id),
-                                category=cast(str, request.category),
-                                subcategory=request.subcategory,
+                                category_id=cast(str, item.category_id),
                                 canonical_merchant_name=request.canonical_merchant_name,
                                 match_text=item.match_text,
                                 existing_merchant_id=merchant_id,

@@ -148,6 +148,15 @@ def categorize_pending(
                     transaction_id: str(attempt["decision_id"])
                     for transaction_id, attempt in attempts.items()
                 }
+            total = (
+                service.queries.count_uncategorized_transactions(
+                    min_amount=min_amount_dec,
+                    account_id=account_id,
+                    pending_only=pending_only,
+                )
+                if records is not None
+                else 0
+            )
             names = fetch_account_names(
                 db,
                 (
@@ -160,7 +169,6 @@ def categorize_pending(
         typer.echo("No data — import transactions first.", err=True)
         raise typer.Exit(0)
 
-    effective_limit = min(limit, 1000)
     scope_terms = [
         "pending review attempts"
         if pending_only
@@ -203,7 +211,9 @@ def categorize_pending(
             for r in records
         ]
     )
-    envelope = build_envelope(data=payload)
+    envelope = build_envelope(
+        data=payload, total_count=total, returned_count=len(records)
+    )
 
     def _render_table(_: object) -> None:
         policy = get_terminal_policy(no_pager=no_pager)
@@ -331,7 +341,7 @@ def categorize_pending(
                 ],
                 disclosures=(
                     scope,
-                    f"Showing {len(records):,} (limit {effective_limit:,}; total unknown).",
+                    f"Showing {len(records):,} of {total:,}.",
                 ),
             ),
             policy=policy,
@@ -671,10 +681,14 @@ def categorize_assist(
         with get_database(read_only=True) as db:
             resolver = AccountService(db)
             account_ids = [resolver.resolve_account(a) for a in accounts] or None
-            redacted = CategorizationService(db).assist.categorize_assist(
+            assist = CategorizationService(db).assist
+            redacted = assist.categorize_assist(
                 limit=limit,
                 account_filter=account_ids,
                 date_range=date_tuple,
+            )
+            total = assist.count_assistable(
+                account_filter=account_ids, date_range=date_tuple
             )
 
     audit_log(
@@ -684,7 +698,12 @@ def categorize_assist(
     )
 
     payload = CatAssistPayload(transactions=redacted)
-    envelope = build_envelope(data=payload, sensitivity="medium")
+    envelope = build_envelope(
+        data=payload,
+        sensitivity="medium",
+        total_count=total,
+        returned_count=len(redacted),
+    )
 
     def _render_table(_: object) -> None:
         policy = get_terminal_policy(no_pager=no_pager)
@@ -706,7 +725,7 @@ def categorize_assist(
                 )
             ]
             disclosures = (
-                f"Showing {len(payload.transactions):,} (limit {limit:,}; total unknown).",
+                f"Showing {len(payload.transactions):,} of {total:,}.",
                 "Use --output json when sending this data to an LLM.",
             )
         emit_human_result(

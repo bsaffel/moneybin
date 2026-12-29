@@ -24,9 +24,7 @@ def _insert(repo: CategorizationRulesRepo, **overrides: Any) -> Any:
         "min_amount": None,
         "max_amount": None,
         "account_id": None,
-        "category": "Dining",
-        "subcategory": "Coffee",
-        "category_id": None,
+        "category_id": "cat_dining",
         "priority": 100,
         "created_by": "user",
         "actor": "cli",
@@ -44,11 +42,11 @@ def test_insert_writes_rule_and_audit_row(db: Database) -> None:
     assert len(rid) == 12
 
     row = db.conn.execute(
-        "SELECT merchant_pattern, category, is_active, created_by "
+        "SELECT merchant_pattern, category_id, is_active, created_by "
         "FROM app.categorization_rules WHERE rule_id = ?",
         [rid],
     ).fetchone()
-    assert row == ("STARBUCKS", "Dining", True, "user")
+    assert row == ("STARBUCKS", "cat_dining", True, "user")
 
     audit = _audit_rows_for(db, rid)
     assert len(audit) == 1
@@ -104,8 +102,6 @@ def test_set_target_replaces_full_rule_and_audits_before_after(db: Database) -> 
         min_amount=1.5,
         max_amount=25.0,
         account_id="ACC001",
-        category="Food",
-        subcategory=None,
         category_id="FOOD",
         priority=5,
         actor="mcp",
@@ -119,7 +115,7 @@ def test_set_target_replaces_full_rule_and_audits_before_after(db: Database) -> 
     after = json.loads(audit[5])
     assert after["merchant_pattern"] == "STARBUCKS COFFEE"
     assert after["match_type"] == "exact"
-    assert after["category"] == "Food"
+    assert after["category_id"] == "FOOD"
     assert after["priority"] == 5
     assert after["is_active"] is True
 

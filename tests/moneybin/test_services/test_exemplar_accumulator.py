@@ -16,13 +16,16 @@ from moneybin.services.categorization import (
     CategorizationItem,
     CategorizationService,
 )
-from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.db_helpers import add_user_categories, create_core_tables
 
 
 @pytest.fixture()
 def real_db(db: Database) -> Database:
     """Real DB with core + app schema (no SQLMesh)."""
     create_core_tables(db)
+    add_user_categories(
+        db, "Subscriptions", ("Subscriptions", "Streaming"), ("Shopping", "Online")
+    )
     return db
 
 
@@ -85,7 +88,7 @@ def test_lookup_via_oneof_exemplar_match(real_db: Database) -> None:
     # Run the deterministic matcher
     svc.orchestrator.categorize_pending()
     row = real_db.execute(
-        "SELECT category, categorized_by FROM app.transaction_categories "
+        "SELECT category, categorized_by FROM app.transaction_categories JOIN core.dim_categories USING (category_id) "
         "WHERE transaction_id = 't2'"
     ).fetchone()
     assert row is not None
@@ -183,7 +186,7 @@ def test_canonical_name_collision_with_different_category_does_not_merge(
 
     rows = real_db.execute(
         "SELECT canonical_name, category, subcategory, exemplars "
-        "FROM app.user_merchants WHERE canonical_name = 'Amazon' "
+        "FROM app.user_merchants JOIN core.dim_categories USING (category_id) WHERE canonical_name = 'Amazon' "
         "ORDER BY category"
     ).fetchall()
     # Two distinct Amazon merchants, one per category — not one merchant

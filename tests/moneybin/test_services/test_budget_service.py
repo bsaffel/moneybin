@@ -20,7 +20,11 @@ from moneybin.services.budget_service import (
     BudgetSetResult,
 )
 from moneybin.services.categorization import CategorizationService
-from tests.moneybin.db_helpers import create_core_tables_raw, seed_categories_view
+from tests.moneybin.db_helpers import (
+    create_core_tables_raw,
+    ensure_category,
+    seed_categories_view,
+)
 
 
 @pytest.fixture()
@@ -28,6 +32,7 @@ def budget_db(db: Database) -> Database:
     """Return a Database with core + app tables and test data seeded."""
     conn = db.conn
     create_core_tables_raw(conn)
+    seed_categories_view(db)
 
     # Insert transactions for budget status tests
     conn.execute("""
@@ -51,14 +56,17 @@ def budget_db(db: Database) -> Database:
     """)  # test input, not executing SQL
 
     # Categorize transactions
-    conn.execute("""
-        INSERT INTO app.transaction_categories
-            (transaction_id, category, subcategory, categorized_at,
-             categorized_by)
-        VALUES
-        ('T1', 'Food & Drink', 'Coffee Shops', CURRENT_TIMESTAMP, 'user'),
-        ('T2', 'Food & Drink', 'Bakeries', CURRENT_TIMESTAMP, 'user')
-    """)  # test input, not executing SQL
+    conn.execute(
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_at, categorized_by)
+        VALUES ('T1', ?, CURRENT_TIMESTAMP, 'user'),
+               ('T2', ?, CURRENT_TIMESTAMP, 'user')
+        """,
+        [
+            ensure_category(db, "Food & Drink", "Coffee Shops"),
+            ensure_category(db, "Food & Drink", "Bakeries"),
+        ],
+    )  # test input, not executing SQL
 
     return db
 
@@ -137,7 +145,7 @@ class TestSetBudget:
         assert result.start_month == "2026-01"  # stored window, not the request
         # And the DB row's start_month is unchanged.
         row = budget_db.execute(
-            "SELECT start_month FROM app.budgets WHERE category = 'Food & Drink'"
+            "SELECT start_month FROM app.budgets JOIN core.dim_categories USING (category_id) WHERE category = 'Food & Drink'"
         ).fetchone()
         assert row == ("2026-01",)
 
@@ -244,31 +252,31 @@ class TestEmptyResults:
 
 
 class TestSetBudgetCategoryIdResolution:
-    """Phase 1 dual-write: set_budget INSERT populates category_id."""
+    """set_budget INSERT populates category_id."""
 
     @pytest.mark.unit
     def test_known_category_resolves_to_category_id(self, budget_db: Database) -> None:
-        seed_categories_view(budget_db)
         cat_id = CategorizationService(budget_db).applier.create_category("Hobbies")
         BudgetService(budget_db).set_budget(
             "Hobbies", Decimal("100.00"), start_month="2026-05", actor="cli"
         )
         row = budget_db.execute(
-            "SELECT category_id FROM app.budgets WHERE category = 'Hobbies'"
+            "SELECT category_id FROM app.budgets JOIN core.dim_categories USING (category_id) WHERE category = 'Hobbies'"
         ).fetchone()
         assert row == (cat_id,)
 
     @pytest.mark.unit
-    def test_orphan_text_stays_null(self, budget_db: Database) -> None:
-        seed_categories_view(budget_db)
-        BudgetService(budget_db).set_budget(
-            "NeverDefined", Decimal("50.00"), start_month="2026-05", actor="cli"
-        )
-        row = budget_db.execute(
-            "SELECT category, category_id FROM app.budgets "
-            "WHERE category = 'NeverDefined'"
-        ).fetchone()
-        assert row == ("NeverDefined", None)
+    def test_unknown_category_is_refused(self, budget_db: Database) -> None:
+        with pytest.raises(UserError) as exc:
+            BudgetService(budget_db).set_budget(
+                "Food & Drinks", Decimal("50.00"), start_month="2026-05", actor="cli"
+            )
+
+        assert exc.value.code == error_codes.TAXONOMY_CATEGORY_REFERENCE_NOT_FOUND
+        assert exc.value.details == {
+            "close_matches": [{"category": "Food & Drink", "subcategory": None}]
+        }
+        assert budget_db.execute("SELECT COUNT(*) FROM app.budgets").fetchone() == (0,)
 
 
 def test_budget_defaults_use_saved_calendar(budget_db: Database) -> None:

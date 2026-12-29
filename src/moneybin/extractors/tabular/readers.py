@@ -52,6 +52,8 @@ class ReadResult:
     rows_skipped_trailing: int = 0
     row_count_warning: bool = False
     sheet_used: str | None = None
+    sheet_names: tuple[str, ...] = ()
+    """Every sheet in the workbook, in its own order. Empty for other files."""
     has_header: bool = True
     """Whether a header row was consumed. False for a detected-headerless file
     and for schema-typed formats (parquet/feather) where column names are
@@ -86,6 +88,16 @@ class ReadResult:
     guessing against ``df.columns`` (a dropped blank column, or a fastexcel
     ``__UNNAMED__`` rename, would misalign a positional guess there). Always
     empty when ``header_position_ambiguous`` is False."""
+
+    @property
+    def sheet_read(self) -> str | None:
+        """The sheet these rows came from. A legacy ``.xls`` read by default uses the first."""
+        return self.sheet_used or next(iter(self.sheet_names), None)
+
+    @property
+    def other_sheets(self) -> list[str]:
+        """The workbook's sheets that were not read."""
+        return [name for name in self.sheet_names if name != self.sheet_read]
 
     @property
     def rows_in_file(self) -> int:
@@ -1164,6 +1176,17 @@ def _classify_excel_headerless_via_fastexcel(
         return 0, True, False, (), ()
 
 
+def _excel_sheet_names(
+    path: Path, *, source_bytes: bytes | None = None
+) -> tuple[str, ...]:
+    """Every sheet name, from the reader that also opens a legacy ``.xls``."""
+    import fastexcel
+
+    return tuple(
+        fastexcel.read_excel(path if source_bytes is None else source_bytes).sheet_names
+    )
+
+
 def default_excel_sheet(path: Path, *, source_bytes: bytes | None = None) -> str | None:
     """The sheet read when the caller names none: the one with the most rows.
 
@@ -1366,6 +1389,7 @@ def _read_excel(
         df=df,
         skip_rows=skip_rows,
         sheet_used=sheet_used,
+        sheet_names=_excel_sheet_names(path, source_bytes=source_bytes),
         has_header=resolved_has_header,
         header_position_ambiguous=preamble_looks_like_data,
         header_position_ambiguous_rows=ambiguous_rows,

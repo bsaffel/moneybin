@@ -1,5 +1,5 @@
 {
-  "sha256": "eece2ae5225338b35bebb41683e698f460738e11e27200023bd8bf21272ddb3f",
+  "sha256": "570a64cf1d19d13f8f1e341e829a4ec82bdfaf25c17dbffc82e7a2001c769704",
   "tool_count": 50,
   "tools": [
     {
@@ -1928,11 +1928,22 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Persist an exact, expiring staged-import preview. For a tabular file, mapping={destination_field: source_column} corrects the detected column mapping \u2014 it merges onto the proposal rather than replacing it, so name only the fields to change. Destinations are transaction_date, description, and either amount or the debit_amount/credit_amount pair (never both shapes). A staged preview is immutable, so this is the only place to correct a mapping; import_confirm ratifies the preview unchanged. A PDF needing AI help first returns ai_assistance_required: nothing is sent until the person consents. Show them consent_request.risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Only the account numbers, routing numbers and SSNs MoneyBin identified are redacted. outcome, row_count and row_kind predict the import (in error.details on refusal).",
+        "description": "Persist an exact, expiring staged-import preview. For a tabular file, mapping={destination_field: source_column} corrects only the fields it names. Destinations are transaction_date, description, and either amount or the debit_amount/credit_amount pair (never both shapes). sheet picks a workbook's sheet (see data.other_sheets), date_format is a strptime string, and number_format says how amounts are written. import_confirm ratifies the preview unchanged, so correct any of these here. A PDF needing AI help first returns ai_assistance_required: nothing is sent until the person consents. Show them consent_request.risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Only the account numbers, routing numbers and SSNs MoneyBin identified are redacted. outcome, row_count and row_kind predict the import (in error.details on refusal).",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
             "confirmation_token": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "date_format": {
               "anyOf": [
                 {
                   "type": "string"
@@ -1960,6 +1971,23 @@
               ],
               "default": null
             },
+            "number_format": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "us",
+                    "european",
+                    "swiss_french",
+                    "zero_decimal"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "omit_fields": {
               "anyOf": [
                 {
@@ -1967,6 +1995,17 @@
                     "type": "string"
                   },
                   "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "sheet": {
+              "anyOf": [
+                {
+                  "type": "string"
                 },
                 {
                   "type": "null"
@@ -1983,12 +2022,12 @@
         "name": "import_preview",
         "title": "Import Preview"
       },
-      "description_bytes": 893,
-      "input_schema_bytes": 410,
+      "description_bytes": 887,
+      "input_schema_bytes": 686,
       "name": "import_preview",
       "other_bytes": 82,
       "output_schema_bytes": 0,
-      "total_bytes": 1526
+      "total_bytes": 1793
     },
     {
       "annotation_bytes": 90,
@@ -4187,7 +4226,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Atomically declare category, merchant, and imported category-term target states. Categories are present, inactive, or absent; merchant mappings present or absent; imported terms (kind='source_category', listed by reviews(kind='source_categories')) present, mapped to a category that may be one the same batch creates, ignored, or absent. A changed term re-categorizes its transactions at once; results report categorized and recategorized. Terms are stored in app.category_source_map; every write is audited and undone with system_audit_undo(operation_id=...). The tool advertises maximum destructive risk and confirms only batches containing a resolved hard delete.",
+        "description": "Atomically declare category, merchant, and imported category-term target states. Categories are present, inactive, or absent; merchant mappings present (with merchant_id, edited in place: fields you omit are kept) or absent; imported terms (kind='source_category', listed by reviews(kind='source_categories')) present, mapped to a category that may be one the same batch creates, ignored, or absent. A changed term re-categorizes its transactions at once; results report categorized and recategorized. Terms are stored in app.category_source_map; every write is audited and undone with system_audit_undo(operation_id=...). The tool advertises maximum destructive risk and confirms only batches containing a resolved hard delete.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -4405,17 +4444,7 @@
                     "additionalProperties": false,
                     "allOf": [
                       {
-                        "if": {
-                          "properties": {
-                            "state": {
-                              "const": "present"
-                            }
-                          },
-                          "required": [
-                            "state"
-                          ]
-                        },
-                        "then": {
+                        "else": {
                           "properties": {
                             "canonical_name": {
                               "not": {
@@ -4431,6 +4460,18 @@
                           "required": [
                             "raw_pattern",
                             "canonical_name"
+                          ]
+                        },
+                        "if": {
+                          "properties": {
+                            "merchant_id": {
+                              "not": {
+                                "type": "null"
+                              }
+                            }
+                          },
+                          "required": [
+                            "merchant_id"
                           ]
                         }
                       },
@@ -4792,12 +4833,12 @@
         "name": "taxonomy_set",
         "title": "Taxonomy Set"
       },
-      "description_bytes": 666,
-      "input_schema_bytes": 4552,
+      "description_bytes": 728,
+      "input_schema_bytes": 4568,
       "name": "taxonomy_set",
       "other_bytes": 78,
       "output_schema_bytes": 0,
-      "total_bytes": 5432
+      "total_bytes": 5510
     },
     {
       "annotation_bytes": 89,
@@ -5838,5 +5879,5 @@
       "total_bytes": 642
     }
   ],
-  "total_bytes": 72419
+  "total_bytes": 72764
 }

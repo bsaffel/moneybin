@@ -543,7 +543,8 @@ class TestSeededImportHistory:
         SyntheticWriter(db).write(self._result())
 
         history = {
-            row["source_origin"]: row for row in ImportLogRepo(db).get_import_history()
+            row["source_origin"]: row
+            for row in ImportLogRepo(db).get_import_history_page(limit=20).records
         }
         assert {
             origin: (row["source_type"], row["status"], row["rows_imported"])

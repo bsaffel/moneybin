@@ -130,7 +130,7 @@ Three `app` tables hold your rules, merchants, and category assignments:
 
 Categories themselves live in `core.dim_categories`: seeded defaults plus user-created entries from `app.user_categories`. Manage them through `moneybin categories ...` or the MCP `taxonomy` and `taxonomy_set` tools — outside this guide's scope.
 
-**Category renames** surface immediately on read, because `core.dim_categories` resolves through the FK. The text snapshots on writer tables aren't rewritten yet, so a rename does not cascade beyond the FK-resolved view path.
+Rules, merchants, budgets, splits and assignments store only the category's id. The name lives in one place and is looked up when you read. Saving any of them with a category that doesn't exist is refused, with the closest matches suggested.
 
 The primitives this guide builds on (`TableRef`, source-precedence, response envelope) are in [`docs/architecture.md`](../architecture.md).
 
@@ -266,7 +266,7 @@ moneybin transactions categorize rules create "Spotify subscription" \
   --pattern "(?i)^spotify( |$)" \
   --match-type regex \
   --category "Entertainment" \
-  --subcategory "Streaming"
+  --subcategory "Music"
 ```
 
 ### Create a rule and re-read coverage
@@ -478,11 +478,28 @@ When several rows in the same batch share a `canonical_merchant_name`, they accu
 There is no first-class "list exemplars" or "remove this exemplar from a merchant" CLI today. To surgically remove a bad exemplar, do one of:
 
 - edit `app.user_merchants` directly via `moneybin db query` (advanced)
-- hard-delete the merchant and re-categorize the affected rows
+- delete the merchant with `moneybin merchants delete <merchant_id>` and re-categorize the affected rows
 
 `moneybin transactions categorize auto stats` reports active auto-rule count, pending proposals, and transactions categorized by auto-rules. It does not report an exemplar count.
 
-No MCP route currently lists or removes exemplars or hard-deletes merchants. Merchant-specific MCP curation is not currently admitted to the standard registry. `taxonomy(view="merchants")` exposes catalog state. Any future mutation remains unnamed until admission.
+No MCP route lists or removes single exemplars. `taxonomy(view="merchants")` lists the merchants themselves, and `taxonomy_set` edits or deletes one.
+
+### Fix a wrong merchant mapping
+
+Find the mapping's id, then change only what is wrong. This corrects a misspelled pattern:
+
+```bash
+moneybin merchants list
+moneybin merchants set <merchant_id> --pattern "COFFEE"
+```
+
+`set` also takes `--canonical-name`, `--match-type`, `--default-category`, and `--default-subcategory`. `--clear-default-category` removes the category. A merchant that matches by exemplars accepts a new name or category, not a pattern.
+
+A new name shows on matched transactions at once. Other changes apply to transactions categorized from then on.
+
+To remove a mapping, run `moneybin merchants delete <merchant_id>`. It asks first; `--yes` skips the question. Matched transactions keep their category.
+
+Both commands print the `moneybin system audit undo` command that reverses them.
 
 ## LLM-assist in depth
 
@@ -515,9 +532,9 @@ $ moneybin transactions categorize assist --limit 2 --output json | jq .
 {
   "status": "ok",
   "summary": {
-    "total_count": 2,
+    "total_count": 136,
     "returned_count": 2,
-    "has_more": false,
+    "has_more": true,
     "sensitivity": "medium",
     "display_currency": null
   },
@@ -640,7 +657,8 @@ What `--help` cannot tell you:
 - **`commit` and `commit-from-file`** write `categorized_by='ai'` — rung 7 of 7. Read [Bulk commits write `ai`, not `user`](#bulk-commits-write-ai-not-user) before committing curated history.
 - **`rules apply`** is `run --methods rules`. It skips the merchant and provider-native passes.
 - **`improve-ai`** re-looks-up every `categorized_by='ai'` row against the Plaid category bridge. It upgrades the row to `provider_native` where the bridge match is MEDIUM confidence or higher. It never touches `user`, `rule`, or `auto_rule` rows.
-- **`rules create`** refuses two things:
+- **`rules create`** refuses three things:
+    - A category or subcategory that `moneybin categories list` doesn't print. The refusal names close matches.
     - A `contains` pattern shorter than 4 characters, unless you pass `--allow-broad`. See [Auto-rule safety guards](#auto-rule-safety-guards).
     - A matcher an active rule already owns under a different category. See [Rule conflicts](#rule-conflicts).
 - **`ml status`, `ml train`, and `ml apply`** (`transactions categorize ml {status,train,apply}`) are registered but hidden from `--help`. Each prints a not-implemented notice and exits 1.
@@ -703,7 +721,7 @@ Read the relevant projection first:
 Taxonomy writes follow the same target-state discipline. `taxonomy_set` accepts two kinds of item:
 
 - `kind="category"` with `state="present" | "inactive" | "absent"`
-- `kind="merchant"` with `state="present" | "absent"`
+- `kind="merchant"` with `state="present" | "absent"`; add `merchant_id` to edit that mapping in place
 
 Transaction notes, tags, splits, and tag renames share `transactions_annotate(requests=[...])`. Each request has a `kind` of `note_add`, `note_edit`, `note_delete`, `tags_set`, `splits_set`, or `tag_rename`.
 
@@ -711,13 +729,13 @@ Transaction notes, tags, splits, and tag renames share `transactions_annotate(re
 
 ### `proposals.json` (input to `commit-from-file`)
 
-A top-level JSON array. Category names here are examples; use the names `moneybin categories list` prints. Each item:
+A top-level JSON array. Use the names `moneybin categories list` prints. Each item:
 
 ```json
 [
   {
     "transaction_id": "csv_a1b2c3d4e5f60718",
-    "category": "Food & Dining",
+    "category": "Food & Drink",
     "subcategory": "Restaurants",
     "canonical_merchant_name": "Chipotle"
   },
@@ -739,7 +757,7 @@ Export rows from `export-uncategorized` carry additional keys for the LLM to rea
 
 ### `rules.json` (input to `rules create --from-file`)
 
-A top-level JSON array. Category names here are examples too. Each item:
+A top-level JSON array. Each item:
 
 ```json
 [
@@ -747,7 +765,7 @@ A top-level JSON array. Category names here are examples too. Each item:
     "name": "Whole Foods groceries",
     "merchant_pattern": "WHOLE FOODS",
     "match_type": "contains",
-    "category": "Food & Dining",
+    "category": "Food & Drink",
     "subcategory": "Groceries",
     "priority": 100
   },
@@ -755,7 +773,7 @@ A top-level JSON array. Category names here are examples too. Each item:
     "name": "Costco refunds only",
     "merchant_pattern": "COSTCO",
     "match_type": "contains",
-    "category": "Refunds",
+    "category": "Shopping",
     "min_amount": 0.01,
     "account_id": "acct_chase_visa",
     "priority": 50
@@ -826,6 +844,7 @@ That run followed the `--reapply` in [Create a rule and re-read coverage](#creat
 |---|---|
 | (parse error) | The row was malformed JSON or failed Pydantic validation (missing `transaction_id`, `category` too long, unknown extra keys, etc.). Surfaced first in `error_details`. |
 | `invalid_category` | `category` not in the active `core.dim_categories`. The error carries `did_you_mean` suggestions and the full `valid_categories` list. |
+| `invalid_subcategory` | The category exists but has no such subcategory, or it can only be used with one. The error carries `did_you_mean` suggestions and that category's `valid_subcategories`. |
 | `lower_priority_source` | A higher-precedence source already covers this row. The write was rejected and the existing categorization stands. |
 | (unhandled) | DuckDB raised an untyped error during the write (FK violation, constraint failure). Logged; the row is counted as an error. |
 

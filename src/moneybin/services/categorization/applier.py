@@ -30,7 +30,7 @@ import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 import duckdb
 
@@ -49,12 +49,14 @@ from moneybin.repositories.base import quote_ident
 from moneybin.repositories.budgets_repo import BudgetsRepo
 from moneybin.repositories.categorization_rules_repo import CategorizationRulesRepo
 from moneybin.repositories.category_source_map_repo import CategorySourceMapRepo
+from moneybin.repositories.merchant_links_repo import MerchantLinksRepo
 from moneybin.repositories.proposed_rules_repo import ProposedRulesRepo
 from moneybin.repositories.transaction_categories_repo import (
     TransactionCategoriesRepo,
 )
 from moneybin.repositories.transaction_splits_repo import TransactionSplitsRepo
 from moneybin.repositories.user_categories_repo import (
+    CATEGORY_REFERENCES,
     CategoryOverridesRepo,
     UserCategoriesRepo,
 )
@@ -62,19 +64,19 @@ from moneybin.repositories.user_merchants_repo import UserMerchantsRepo
 from moneybin.services._validators import (
     validate_category_hierarchy,
     validate_category_text,
+    validate_merchant_mapping_text,
 )
 from moneybin.services.account_service import AccountService
 from moneybin.services.audit_service import AuditService
 from moneybin.services.categorization._shared import (
     PROVIDER_SOURCE_TYPE,
     SOURCE_PRIORITY,
-    CategoryIdCache,
     InternalMatchType,
     MatcherKey,
     RuleAuthor,
     canonical_matcher_key,
     is_unselective_contains,
-    resolve_category_id,
+    require_category_id,
     source_category_bridge_match_predicate,
 )
 from moneybin.services.categorization.conflicts import (
@@ -89,14 +91,13 @@ from moneybin.services.entity_reference import (
     resolve_entity_reference,
 )
 from moneybin.tables import (
-    BUDGETS,
     CATEGORIES,
     CATEGORIZATION_RULES,
     CATEGORY_SOURCE_MAP,
     INT_TRANSACTIONS_MATCHED,
-    PROPOSED_RULES,
+    MERCHANT_LINKS,
+    MERCHANTS,
     TRANSACTION_CATEGORIES,
-    TRANSACTION_SPLITS,
     USER_CATEGORIES,
     USER_MERCHANTS,
     TableRef,
@@ -294,7 +295,12 @@ class CategoryStateTarget:
 
 @dataclass(frozen=True, slots=True)
 class MerchantStateTarget:
-    """One service-owned merchant mapping target state."""
+    """One service-owned merchant mapping target state.
+
+    ``present`` with a ``merchant_id`` edits that mapping in place. ``omitted``
+    names the fields the caller left out, which keep their stored values; a new
+    category without a subcategory drops the old subcategory.
+    """
 
     state: Literal["present", "absent"]
     merchant_id: str | None = None
@@ -303,6 +309,7 @@ class MerchantStateTarget:
     match_type: str | None = None
     category: str | None = None
     subcategory: str | None = None
+    omitted: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -542,6 +549,7 @@ class MatchApplier:
         self._user_categories = UserCategoriesRepo(db, audit=audit)
         self._category_overrides = CategoryOverridesRepo(db, audit=audit)
         self._user_merchants = UserMerchantsRepo(db, audit=audit)
+        self._merchant_links = MerchantLinksRepo(db, audit=audit)
         self._budgets = BudgetsRepo(db, audit=audit)
         self._category_source_map = CategorySourceMapRepo(db, audit=audit)
         self._proposed_rules = ProposedRulesRepo(db, audit=audit)
@@ -555,12 +563,10 @@ class MatchApplier:
         self,
         transaction_id: str,
         *,
-        category: str,
-        subcategory: str | None,
+        category_id: str,
         categorized_by: Literal["user"] = "user",
         actor: str,
         resolve_transaction_id: bool = True,
-        category_id: str | None = None,
     ) -> None:
         """Set one transaction's category inside the caller's transaction.
 
@@ -586,21 +592,13 @@ class MatchApplier:
         would be exactly the per-row cost
         :func:`resolve_curation_transaction_id`'s own docstring calls
         disqualifying at batch scale, for zero benefit.
-
-        ``category_id`` is the id the caller already resolved the names to
-        (:func:`require_category_id`). Without it the names resolve
-        permissively, so an unknown one is stored as text with no id.
         """
         if resolve_transaction_id:
             transaction_id = resolve_curation_transaction_id(self._db, transaction_id)
-        if category_id is None:
-            category_id = resolve_category_id(self._db, category, subcategory)
         # Routes through the repo (paired audit, full before/after — Req 4).
         # in_outer_txn=True: the caller already owns the transaction.
         self._tx_categories.set(
             transaction_id,
-            category=category,
-            subcategory=subcategory,
             category_id=category_id,
             categorized_by=categorized_by,
             actor=actor,
@@ -621,7 +619,7 @@ class MatchApplier:
         exemplars: list[str] | None = None,
         actor: str = "system",
         in_outer_txn: bool = False,
-        category_ids: CategoryIdCache | None = None,
+        category_id: str | None = None,
     ) -> str:
         """Insert a merchant mapping and return its ``merchant_id``.
 
@@ -639,7 +637,8 @@ class MatchApplier:
                 exemplar accumulator (categorization-matching-mechanics.md
                 §Schema changes); user-authored merchants pick 'contains' or
                 'regex' explicitly.
-            category: Optional default category for this merchant.
+            category: Optional default category for this merchant; an unknown
+                one is refused.
             subcategory: Optional default subcategory; requires ``category``.
             created_by: Who created the mapping ('user', 'ai', 'rule').
             exemplars: Initial exemplar set (exact match_text values) for
@@ -648,14 +647,8 @@ class MatchApplier:
                 (e.g. ``"cli"``, ``"mcp"``); batch-path callers use the
                 ``"system"`` default.
             in_outer_txn: Join the caller's active transaction when true.
-            category_ids: The caller's batch cache, when it has one.
+            category_id: The default category by id, in place of the names.
         """
-        # The same two rules a split's (category, subcategory) takes, because
-        # this pair is resolved against the same dim and then copied verbatim
-        # into app.transaction_categories by the categorize_pending sweep,
-        # which skips only on None. Blank text would survive that copy into
-        # core.fct_transactions.category and render as an empty cell that
-        # the queue filter's `category IS NULL` cannot see.
         try:
             if category is not None:
                 validate_category_text(category, "category")
@@ -664,17 +657,12 @@ class MatchApplier:
             validate_category_hierarchy(category, subcategory, "subcategory")
         except ValueError as exc:
             raise UserError(str(exc), code=error_codes.MUTATION_INVALID_INPUT) from exc
-        # Resolve the FK alongside the text snapshot (read; stays in the
-        # service per Req 2). The repo owns the INSERT + audit.
-        category_id = (category_ids or CategoryIdCache(self._db)).resolve(
-            category, subcategory
-        )
+        if category is not None and category_id is None:
+            category_id = require_category_id(self._db, category, subcategory)
         event = self._user_merchants.insert(
             raw_pattern=raw_pattern,
             match_type=match_type,
             canonical_name=canonical_name,
-            category=category,
-            subcategory=subcategory,
             category_id=category_id,
             created_by=created_by,
             exemplars=exemplars,
@@ -692,8 +680,7 @@ class MatchApplier:
         self,
         canonical_name: str,
         *,
-        category: str,
-        subcategory: str | None,
+        category_id: str,
     ) -> str | None:
         """Return ``merchant_id`` for the oneOf merchant with this canonical name + category, or None.
 
@@ -703,7 +690,7 @@ class MatchApplier:
         Filters on ``match_type='oneOf'`` because exemplars are only consulted
         for oneOf merchants (see :func:`matcher._match_exemplar`); appending an
         exemplar to a contains/exact/regex merchant is dead data. Also filters
-        on ``category``/``subcategory``: two ``oneOf`` merchants can legitimately
+        on ``category_id``: two ``oneOf`` merchants can legitimately
         share a canonical name (e.g. an Amazon merchant mapped to ``Shopping``
         and another mapped to ``Groceries``); merging exemplars across them
         would cross-pollinate categorization. When the canonical name collides
@@ -711,15 +698,11 @@ class MatchApplier:
         merchant alongside it — the two coexist, each doing its own job.
         """
         try:
-            # IS NOT DISTINCT FROM treats NULL = NULL as true, so both
-            # exemplar-set-only merchants (subcategory IS NULL) and ones with
-            # a specific subcategory match on a single parameterized query.
             row = self._db.execute(
                 f"SELECT merchant_id FROM {USER_MERCHANTS.full_name} "
                 "WHERE canonical_name = ? AND match_type = 'oneOf' "
-                "AND category = ? AND subcategory IS NOT DISTINCT FROM ? "
-                "LIMIT 1",  # TableRef constant
-                [canonical_name, category, subcategory],
+                "AND category_id = ? LIMIT 1",  # TableRef constant
+                [canonical_name, category_id],
             ).fetchone()
         except duckdb.CatalogException:
             return None
@@ -775,11 +758,14 @@ class MatchApplier:
         """
         rows = self._db.execute(
             f"""
-            SELECT rule_id, name, merchant_pattern, match_type, min_amount,
-                   max_amount, account_id, category, subcategory, priority, is_active,
-                   category_id, created_by, created_at, updated_at
-            FROM {CATEGORIZATION_RULES.full_name}
-            """  # TableRef constant
+            SELECT r.rule_id, r.name, r.merchant_pattern, r.match_type,
+                   r.min_amount, r.max_amount, r.account_id,
+                   dc.category, dc.subcategory, r.priority, r.is_active,
+                   r.category_id, r.created_by, r.created_at, r.updated_at
+            FROM {CATEGORIZATION_RULES.full_name} AS r
+            LEFT JOIN {CATEGORIES.full_name} AS dc
+              ON dc.category_id = r.category_id
+            """  # TableRef constants
         ).fetchall()
         by_id = {str(row[0]): row for row in rows}
         candidates = [
@@ -841,6 +827,10 @@ class MatchApplier:
                         "match unrelated merchants, as 'TO' matches STORE, AUTO and "
                         "TOTAL. Use an exact match for a short pattern.",
                         code=error_codes.MUTATION_INVALID_INPUT,
+                    )
+                if action in {"create", "set"}:
+                    require_category_id(
+                        self._db, cast(str, target.category), target.subcategory
                     )
             except UserError as error:
                 refusals.append(RuleRefusal(position, error))
@@ -1158,7 +1148,6 @@ class MatchApplier:
         self, target: RuleStateTarget, *, created_by: RuleAuthor, actor: str
     ) -> str:
         """Insert one fully validated rule target through its audited repository."""
-        category = cast(str, target.category)
         event = self._rules.insert(
             name=self._rule_target_name(target),
             merchant_pattern=cast(str, target.merchant_pattern),
@@ -1166,9 +1155,9 @@ class MatchApplier:
             min_amount=target.min_amount,
             max_amount=target.max_amount,
             account_id=target.account_id,
-            category=category,
-            subcategory=target.subcategory,
-            category_id=resolve_category_id(self._db, category, target.subcategory),
+            category_id=require_category_id(
+                self._db, cast(str, target.category), target.subcategory
+            ),
             priority=cast(int, target.priority),
             created_by=created_by,
             actor=actor,
@@ -1180,7 +1169,6 @@ class MatchApplier:
         self, target: RuleStateTarget, rule_id: str | None, *, actor: str
     ) -> None:
         """Set one existing rule's complete active target through its repository."""
-        category = cast(str, target.category)
         self._rules.set_target(
             self._require_rule_id(rule_id),
             name=self._rule_target_name(target),
@@ -1189,9 +1177,9 @@ class MatchApplier:
             min_amount=target.min_amount,
             max_amount=target.max_amount,
             account_id=target.account_id,
-            category=category,
-            subcategory=target.subcategory,
-            category_id=resolve_category_id(self._db, category, target.subcategory),
+            category_id=require_category_id(
+                self._db, cast(str, target.category), target.subcategory
+            ),
             priority=cast(int, target.priority),
             actor=actor,
             in_outer_txn=True,
@@ -1850,24 +1838,7 @@ class MatchApplier:
                     pk_columns=pk_columns,
                 ),
             )
-            for table, pk_columns, label in (
-                (TRANSACTION_CATEGORIES, ("transaction_id",), "transactions"),
-                (BUDGETS, ("budget_id",), "budgets"),
-                (USER_MERCHANTS, ("merchant_id",), "merchants"),
-                (TRANSACTION_SPLITS, ("split_id",), "splits"),
-                (CATEGORIZATION_RULES, ("rule_id",), "rules"),
-                (PROPOSED_RULES, ("proposed_rule_id",), "proposed_rules"),
-                (
-                    CATEGORY_SOURCE_MAP,
-                    (
-                        "source_type",
-                        "source_origin",
-                        "source_category_code",
-                        "source_subcategory_code",
-                    ),
-                    "source_mappings",
-                ),
-            )
+            for table, pk_columns, label in CATEGORY_REFERENCES
         )
         plan = CategoryDeletePlan(
             category_id=category_id,
@@ -1960,7 +1931,7 @@ class MatchApplier:
             SELECT merchant_id, raw_pattern, match_type, canonical_name,
                    category, subcategory, category_id, created_by,
                    exemplars, created_at, updated_at
-            FROM {USER_MERCHANTS.full_name}
+            FROM {MERCHANTS.full_name}
             """  # TableRef constant
         ).fetchall()
         category_by_id = {str(row[0]): row for row in category_rows}
@@ -1978,7 +1949,7 @@ class MatchApplier:
             (
                 _normalized_taxonomy_text(target.category),
                 _normalized_taxonomy_text(target.subcategory),
-            )
+            ): (target.category, target.subcategory)
             for target in targets
             if isinstance(target, CategoryStateTarget)
             and target.state == "present"
@@ -2029,12 +2000,17 @@ class MatchApplier:
                 _normalized_taxonomy_text(str(row[5]) if row[5] is not None else None),
             )
             merchant_candidates_by_target.setdefault(key, []).append(row)
-        planned_merchant_delete_ids = {
+        # Merchants the batch deletes or moves to another category. One that names
+        # its own category again is refused below if the batch removes it.
+        departing_merchant_ids = {
             target.merchant_id
             for target in targets
             if isinstance(target, MerchantStateTarget)
-            and target.state == "absent"
             and target.merchant_id in merchant_by_id
+            and (
+                target.state == "absent"
+                or not {"category", "subcategory"} <= target.omitted
+            )
         }
         seen: set[tuple[str, object]] = set()
         items: list[TaxonomyTargetPlanItem] = []
@@ -2102,7 +2078,7 @@ class MatchApplier:
                 seen.add(identity)
                 if target.state == "present":
                     action: Literal[
-                        "create", "activate", "deactivate", "delete", "noop"
+                        "create", "update", "activate", "deactivate", "delete", "noop"
                     ] = (
                         "create"
                         if row is None
@@ -2122,7 +2098,7 @@ class MatchApplier:
                 if action == "delete" and row is not None:
                     excluded = frozenset(
                         ("app.user_merchants", merchant_id)
-                        for merchant_id in planned_merchant_delete_ids
+                        for merchant_id in departing_merchant_ids
                         if merchant_by_id[merchant_id][6] == row[0]
                     )
                     category_delete = self.plan_category_delete(
@@ -2180,7 +2156,16 @@ class MatchApplier:
                 )
                 continue
 
+            if target.merchant_id is not None and target.state == "present":
+                row = merchant_by_id.get(target.merchant_id)
+                if row is None:
+                    raise UserError(
+                        "Merchant mapping target was not found.",
+                        code=error_codes.MUTATION_NOT_FOUND,
+                    )
+                target = self._merchant_edit_target(target, row)
             match_type = target.match_type or "contains"
+            category_row: tuple[object, ...] | None = None
             if target.category is not None:
                 category_key = (
                     _normalized_taxonomy_text(target.category),
@@ -2203,11 +2188,20 @@ class MatchApplier:
                             )
                         },
                     )
-                if not category_matches and category_key not in planned_categories:
-                    raise UserError(
-                        "Merchant mapping references a category that was not found.",
-                        code=error_codes.MUTATION_NOT_FOUND,
+                if category_matches:
+                    category_row = category_matches[0]
+                    spelling = (
+                        cast(str, category_row[1]),
+                        cast("str | None", category_row[2]),
                     )
+                elif category_key in planned_categories:
+                    spelling = planned_categories[category_key]
+                else:
+                    require_category_id(self._db, target.category, target.subcategory)
+                    spelling = (target.category, target.subcategory)
+                # Matched ignoring letter case; the id resolves from the
+                # category's own spelling.
+                target = replace(target, category=spelling[0], subcategory=spelling[1])
             natural_merchant = (
                 _normalized_taxonomy_text(target.raw_pattern),
                 match_type,
@@ -2233,31 +2227,19 @@ class MatchApplier:
                         },
                     )
                 row = merchant_matches[0] if merchant_matches else None
-            if (
-                target.merchant_id is not None
-                and row is None
-                and target.state == "present"
-            ):
-                raise UserError(
-                    "Merchant mapping target was not found.",
-                    code=error_codes.MUTATION_NOT_FOUND,
-                )
-            if (
+            edited = (
                 target.merchant_id is not None
                 and row is not None
                 and target.state == "present"
-                and (
-                    row[1] != target.raw_pattern
-                    or row[2] != match_type
-                    or row[3] != target.canonical_name
-                    or row[4] != target.category
-                    or row[5] != target.subcategory
+                and row[1:6]
+                != (
+                    target.raw_pattern,
+                    match_type,
+                    target.canonical_name,
+                    target.category,
+                    target.subcategory,
                 )
-            ):
-                raise UserError(
-                    "Explicit merchant ID does not match the requested target.",
-                    code=error_codes.MUTATION_INVALID_INPUT,
-                )
+            )
             identity = (
                 "merchant",
                 str(row[0]) if row is not None else natural_merchant,
@@ -2273,8 +2255,25 @@ class MatchApplier:
                 if target.state == "present" and row is None
                 else "delete"
                 if target.state == "absent" and row is not None
+                else "update"
+                if edited
                 else "noop"
             )
+            if (
+                action in {"create", "update"}
+                and category_row is not None
+                and (row is None or row[6] != category_row[0])
+                and batch_category_states.get(
+                    str(category_row[0]),
+                    "present" if bool(category_row[5]) else "inactive",
+                )
+                != "present"
+            ):
+                raise UserError(
+                    f"Category {category_row[0]} is inactive; "
+                    "activate it or give the merchant an active category",
+                    code=error_codes.TAXONOMY_CATEGORY_REFERENCE_NOT_FOUND,
+                )
             before = cast(
                 "dict[str, object] | None",
                 (
@@ -2313,6 +2312,92 @@ class MatchApplier:
             )
         return TaxonomyTargetPlan(items=tuple(items))
 
+    @staticmethod
+    def _merchant_edit_target(
+        target: MerchantStateTarget, row: tuple[object, ...]
+    ) -> MerchantStateTarget:
+        """Complete an edit of one stored mapping with the values it keeps."""
+        stored: dict[str, Any] = dict(
+            zip(
+                (
+                    "raw_pattern",
+                    "match_type",
+                    "canonical_name",
+                    "category",
+                    "subcategory",
+                ),
+                row[1:6],
+                strict=True,
+            )
+        )
+        kept = set(target.omitted)
+        if "category" not in kept:
+            kept.discard("subcategory")
+        target = replace(target, **{field: stored[field] for field in kept})
+        if stored["match_type"] == "oneOf" and (
+            target.raw_pattern != stored["raw_pattern"] or target.match_type != "oneOf"
+        ):
+            raise UserError(
+                "This mapping matches examples MoneyBin learned, not a pattern. "
+                "Only its name and category can change.",
+                code=error_codes.MUTATION_INVALID_INPUT,
+            )
+        return target
+
+    def _delete_merchant(self, merchant_id: str, *, actor: str) -> None:
+        """Delete a mapping and reverse its accepted provider links.
+
+        A link left behind would keep sending that provider's transactions to
+        the deleted id instead of a corrected mapping.
+        """
+        link_ids = [
+            str(row[0])
+            for row in self._db.execute(
+                f"SELECT link_id FROM {MERCHANT_LINKS.full_name} "  # TableRef constant
+                "WHERE merchant_id = ? AND status = 'accepted' ORDER BY link_id",
+                [merchant_id],
+            ).fetchall()
+        ]
+        for link_id in link_ids:
+            self._merchant_links.reverse(
+                link_id=link_id, reversed_by="user", actor=actor, in_outer_txn=True
+            )
+        self._user_merchants.delete(merchant_id, actor=actor, in_outer_txn=True)
+
+    def _update_merchant_target(
+        self, item: TaxonomyTargetPlanItem, target: MerchantStateTarget, *, actor: str
+    ) -> None:
+        """Write one planned edit, resolving its category only when that changes."""
+        before = cast("dict[str, object]", item.before_state)
+        canonical_name = cast(str, target.canonical_name)
+        try:
+            validate_merchant_mapping_text(target.raw_pattern, canonical_name)
+            validate_category_hierarchy(
+                target.category, target.subcategory, "subcategory"
+            )
+        except ValueError as exc:
+            raise UserError(str(exc), code=error_codes.MUTATION_INVALID_INPUT) from exc
+        if (target.category, target.subcategory) == (
+            before["category"],
+            before["subcategory"],
+        ):
+            category_id = cast("str | None", before["category_id"])
+        elif target.category is None:
+            category_id = None
+        else:
+            category_id = require_category_id(
+                self._db, target.category, target.subcategory
+            )
+        self._user_merchants.update(
+            cast(str, item.target_id),
+            raw_pattern=target.raw_pattern,
+            match_type=target.match_type or "contains",
+            canonical_name=canonical_name,
+            category_id=category_id,
+            actor=actor,
+            in_outer_txn=True,
+        )
+
     def _plan_source_category_target(
         self,
         target: SourceCategoryStateTarget,
@@ -2322,7 +2407,9 @@ class MatchApplier:
         category_candidates_by_name: dict[
             tuple[str | None, str | None], list[tuple[object, ...]]
         ],
-        planned_categories: set[tuple[str | None, str | None]],
+        planned_categories: Mapping[
+            tuple[str | None, str | None], tuple[str, str | None]
+        ],
         batch_category_states: dict[str, str],
     ) -> TaxonomyTargetPlanItem:
         """Validate one imported term's target state and resolve its category.
@@ -2508,14 +2595,14 @@ class MatchApplier:
                         actor=actor,
                         in_outer_txn=True,
                     )
+                elif item.action == "update" and isinstance(
+                    target, MerchantStateTarget
+                ):
+                    self._update_merchant_target(item, target, actor=actor)
                 elif item.action == "delete" and isinstance(
                     target, MerchantStateTarget
                 ):
-                    self._user_merchants.delete(
-                        cast(str, item.target_id),
-                        actor=actor,
-                        in_outer_txn=True,
-                    )
+                    self._delete_merchant(cast(str, item.target_id), actor=actor)
             source_mappings: dict[int, SourceTermMapping] = {}
             for index, item in enumerate(plan.items):
                 term = item.source_term
@@ -2639,8 +2726,7 @@ class MatchApplier:
         self,
         *,
         transaction_id: str,
-        category: str,
-        subcategory: str | None,
+        category_id: str,
         categorized_by: str,
         merchant_id: str | None = None,
         rule_id: str | None = None,
@@ -2648,7 +2734,6 @@ class MatchApplier:
         source_type: str = "internal",
         in_outer_txn: bool = False,
         resolve_transaction_id: bool = True,
-        category_ids: CategoryIdCache | None = None,
     ) -> WriteOutcome:
         """Insert or replace a categorization, respecting source precedence.
 
@@ -2669,9 +2754,6 @@ class MatchApplier:
         cost of the per-row alternative). This is an internal fast path, not
         a second resolution mechanism: it trusts the caller, it doesn't skip
         resolution's meaning.
-
-        ``category_ids`` is the same kind of fast path for the category: a loop
-        caller passes its batch cache so each category is looked up once.
 
         Returns:
             ``WriteOutcome.written=True`` if the write took effect (insert or
@@ -2699,17 +2781,11 @@ class MatchApplier:
         # ahead of time and pass resolve_transaction_id=False (see param doc).
         if resolve_transaction_id:
             transaction_id = resolve_curation_transaction_id(self._db, transaction_id)
-        # FK is paired with text on identical precedence terms. The repo owns
-        # the precedence-guarded upsert + paired audit; a precedence-skipped
+        # The repo owns the precedence-guarded upsert + paired audit; a precedence-skipped
         # write returns None (no mutation, no audit). Engine writes record their
         # source via categorized_by, so the audit actor is the batch ("system").
-        category_id = (category_ids or CategoryIdCache(self._db)).resolve(
-            category, subcategory
-        )
         event = self._tx_categories.upsert_guarded(
             transaction_id,
-            category=category,
-            subcategory=subcategory,
             category_id=category_id,
             categorized_by=categorized_by,
             merchant_id=merchant_id,
@@ -2756,7 +2832,6 @@ class MatchApplier:
             ),
         )
         prepared: list[dict[str, object]] = []
-        category_ids = CategoryIdCache(self._db)
         for categorization in categorizations:
             categorized_by = str(categorization["categorized_by"])
             if categorized_by not in SOURCE_PRIORITY:
@@ -2770,13 +2845,8 @@ class MatchApplier:
                     "The transaction reference did not match a transaction.",
                     code=error_codes.TRANSACTION_REFERENCE_NOT_FOUND,
                 )
-            transaction_id = resolved_ids[raw_transaction_id]
             prepared.append({
                 **categorization,
-                "transaction_id": transaction_id,
-                "category_id": category_ids.resolve(
-                    str(categorization["category"]),
-                    cast("str | None", categorization["subcategory"]),
-                ),
+                "transaction_id": resolved_ids[raw_transaction_id],
             })
         return self._tx_categories.upsert_guarded_many(prepared, actor="system")

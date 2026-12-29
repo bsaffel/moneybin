@@ -384,36 +384,19 @@ class ImportLogRepo:
         )
 
     def get_import_history(
-        self,
-        *,
-        limit: int = 20,
-        import_id: str | None = None,
+        self, *, import_id: str
     ) -> list[dict[str, str | int | None]]:
-        """Query the import_log. If import_id is given, returns at most one row."""
-        if import_id:
-            rows = self._db.execute(
-                f"""
-                SELECT import_id, source_file, source_type, source_origin,
-                       format_name, status, rows_imported, rows_rejected,
-                       detection_confidence, started_at, completed_at
-                FROM {IMPORT_LOG.full_name}
-                WHERE import_id = ?
-                """,
-                [import_id],
-            ).fetchall()
-        else:
-            rows = self._db.execute(
-                f"""
-                SELECT import_id, source_file, source_type, source_origin,
-                       format_name, status, rows_imported, rows_rejected,
-                       detection_confidence, started_at, completed_at
-                FROM {IMPORT_LOG.full_name}
-                ORDER BY started_at DESC
-                LIMIT ?
-                """,
-                [limit],
-            ).fetchall()
-
+        """Return the import_log row for ``import_id``, or an empty list."""
+        rows = self._db.execute(
+            f"""
+            SELECT import_id, source_file, source_type, source_origin,
+                   format_name, status, rows_imported, rows_rejected,
+                   detection_confidence, started_at, completed_at
+            FROM {IMPORT_LOG.full_name}
+            WHERE import_id = ?
+            """,
+            [import_id],
+        ).fetchall()
         return [dict(zip(_IMPORT_HISTORY_COLUMNS, row, strict=True)) for row in rows]
 
     def get_import_history_page(

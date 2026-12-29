@@ -17,7 +17,7 @@ from moneybin.privacy.disclosure import (
     remote_host_for_recipient_name,
     terms_version_for,
 )
-from moneybin.privacy.log import read_privacy_events
+from moneybin.privacy.log import read_privacy_events_page
 from moneybin.repositories.consent_repo import ConsentRepo
 from moneybin.services.consent_service import ConsentService
 
@@ -211,7 +211,7 @@ def test_service_revoke_all_emits_per_grant_privacy_events(
         actor="cli",
     )
     assert svc.revoke_all(actor="cli") == 2
-    revokes = read_privacy_events({"action": "consent.revoke"}, max_rows=10)
+    revokes = read_privacy_events_page({"action": "consent.revoke"}, limit=10).events
     pairs = {(e["feature_category"], e["backend"]) for e in revokes}
     assert pairs == {("mcp-data-sharing", "anthropic"), ("ml-categorization", "openai")}
     assert "*" not in {e["feature_category"] for e in revokes}
@@ -253,7 +253,9 @@ def test_service_revoke_all_refuses_a_stale_selected_grant_set(
     ).fetchone()
     assert audit_before_row is not None
     audit_before = audit_before_row[0]
-    events_before = read_privacy_events({"action": "consent.revoke"}, max_rows=20)
+    events_before = read_privacy_events_page(
+        {"action": "consent.revoke"}, limit=20
+    ).events
     with pytest.raises(UserError, match="Consent selection changed") as exc:
         svc.revoke_all(actor="cli", expected_grant_ids=expected_ids)
 
@@ -265,7 +267,8 @@ def test_service_revoke_all_refuses_a_stale_selected_grant_set(
     assert audit_after_row is not None
     assert audit_after_row[0] == audit_before
     assert (
-        read_privacy_events({"action": "consent.revoke"}, max_rows=20) == events_before
+        read_privacy_events_page({"action": "consent.revoke"}, limit=20).events
+        == events_before
     )
 
 
@@ -354,7 +357,7 @@ def test_consent_target_batch_rolls_back_late_failure(
     assert db.execute(
         "SELECT COUNT(*) FROM app.audit_log WHERE action = 'consent.revoke'"
     ).fetchone() == (0,)
-    assert read_privacy_events({"action": "consent.revoke"}, max_rows=10) == []
+    assert read_privacy_events_page({"action": "consent.revoke"}, limit=10).events == []
 
 
 # --- ai_host recipients (MB-59) ---
@@ -539,7 +542,7 @@ def test_stale_terms_regrant_logs_consent_revoke(
     monkeypatch.setattr("moneybin.services.consent_service.terms_version_for", _bumped)
     svc.grant_host_consent(host=_host(), approved_via="cli_prompt", actor="cli")
 
-    revokes = read_privacy_events({"action": "consent.revoke"}, max_rows=10)
+    revokes = read_privacy_events_page({"action": "consent.revoke"}, limit=10).events
     assert [(e["feature_category"], e["backend"]) for e in revokes] == [
         (_HOST_CATEGORY, "local:claude-ai")
     ]

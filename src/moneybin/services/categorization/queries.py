@@ -364,11 +364,13 @@ class CategorizationQueries:
         try:
             rows = self._db.execute(
                 f"""
-                SELECT rule_id, name, merchant_pattern, match_type,
-                       min_amount, max_amount, account_id,
-                       category, subcategory, priority, is_active
-                FROM {CATEGORIZATION_RULES.full_name}
-                ORDER BY priority ASC, created_at ASC, rule_id ASC
+                SELECT r.rule_id, r.name, r.merchant_pattern, r.match_type,
+                       r.min_amount, r.max_amount, r.account_id,
+                       dc.category, dc.subcategory, r.priority, r.is_active
+                FROM {CATEGORIZATION_RULES.full_name} AS r
+                LEFT JOIN {CATEGORIES.full_name} AS dc
+                  ON dc.category_id = r.category_id
+                ORDER BY r.priority ASC, r.created_at ASC, r.rule_id ASC
                 """
             ).fetchall()
         except duckdb.CatalogException:
@@ -398,13 +400,15 @@ class CategorizationQueries:
         try:
             rows = self._db.execute(
                 f"""
-                SELECT rule_id, name, merchant_pattern, match_type,
-                       min_amount, max_amount, account_id,
-                       category, subcategory, category_id, priority, is_active,
-                       created_by, created_at, updated_at
-                FROM {CATEGORIZATION_RULES.full_name}
-                WHERE is_active = ?
-                ORDER BY priority ASC, created_at ASC, rule_id ASC
+                SELECT r.rule_id, r.name, r.merchant_pattern, r.match_type,
+                       r.min_amount, r.max_amount, r.account_id,
+                       dc.category, dc.subcategory, r.category_id, r.priority,
+                       r.is_active, r.created_by, r.created_at, r.updated_at
+                FROM {CATEGORIZATION_RULES.full_name} AS r
+                LEFT JOIN {CATEGORIES.full_name} AS dc
+                  ON dc.category_id = r.category_id
+                WHERE r.is_active = ?
+                ORDER BY r.priority ASC, r.created_at ASC, r.rule_id ASC
                 """,  # TableRef + parameterized value
                 [active],
             ).fetchall()
@@ -461,42 +465,16 @@ class CategorizationQueries:
             ]
         )
 
-    def list_uncategorized_transactions(
+    def _uncategorized_queue(
         self,
+        columns: str,
         *,
-        limit: int | None,
-        sort: Literal["date", "impact"] = "date",
-        min_amount: Decimal = Decimal("0"),
-        account_id: str | None = None,
-        pending_only: bool = False,
+        min_amount: Decimal,
+        account_id: str | None,
+        pending_only: bool,
         transaction_id: str | None = None,
-    ) -> list[dict[str, Any]] | None:
-        """List the transactions that need a category.
-
-        A row needs one when ``core.fct_transactions.is_categorizable`` holds
-        and its ``category`` is NULL. ``age_days`` and ``priority_score`` are
-        computed here using the saved reporting calendar and serve only this sort.
-
-        ``sort`` controls the ORDER BY:
-        - ``"date"``   — ``txn_date DESC`` (most recent first, default)
-        - ``"impact"`` — ``priority_score DESC`` (ABS(amount) * age_days, largest
-          first) *within each currency*, the currencies then interleaved by rank
-          so a capped queue offers work in every one
-
-        Returns ``None`` only when the fact table doesn't exist yet
-        (pre-first-import). When it exists but predates ``is_categorizable`` —
-        upgraded code, unrefreshed database — raises
-        ``UserError(code=error_codes.INFRA_SCHEMA_DRIFT)`` so callers surface a
-        ``refresh_run`` remediation rather than misreporting "no data".
-        """
-        if sort not in {"date", "impact"}:
-            raise ValueError(f"Unknown sort: {sort!r}; expected 'date' or 'impact'")
-
-        columns = (
-            "transaction_id, account_id, account_name, txn_date, amount, "
-            "currency_code, description, merchant_id, merchant_normalized, "
-            "age_days, priority_score, source_type, source_id"
-        )
+    ) -> tuple[str, list[object]]:
+        """Select ``columns`` over the rows that need a category, unordered."""
         # LEFT JOIN: is_categorizable already requires a resolved account, so an
         # INNER JOIN would only add a second membership condition beside it.
         sql = f"""
@@ -536,6 +514,90 @@ class CategorizationQueries:
             params.append(transaction_id)
         if pending_only:
             sql += f" AND {PENDING_ATTEMPT_PREDICATE}"  # fixed internal SQL predicate
+        return sql, params
+
+    def _run_queue(
+        self, sql: str, params: list[object]
+    ) -> duckdb.DuckDBPyConnection | None:
+        """Run a queue query; ``None`` when no transactions table exists yet."""
+        try:
+            return self._db.execute(sql, params)
+        except (duckdb.CatalogException, duckdb.BinderException) as e:
+            if not self._fct_transactions_exists():
+                return None
+            raise UserError(
+                "The transactions view predates is_categorizable. The schema is "
+                "out of date — run `refresh_run` (MCP) or `moneybin refresh` "
+                "(CLI) to rebuild derived views.",
+                code=error_codes.INFRA_SCHEMA_DRIFT,
+                hint="refresh_run",
+                details={
+                    "missing_object": f"{FCT_TRANSACTIONS.full_name}.is_categorizable"
+                },
+            ) from e
+
+    def count_uncategorized_transactions(
+        self,
+        *,
+        min_amount: Decimal = Decimal("0"),
+        account_id: str | None = None,
+        pending_only: bool = False,
+    ) -> int:
+        """Count every row the same filters match in ``list_uncategorized_transactions``."""
+        result = self._run_queue(
+            *self._uncategorized_queue(
+                "COUNT(*)",
+                min_amount=min_amount,
+                account_id=account_id,
+                pending_only=pending_only,
+            )
+        )
+        row = result.fetchone() if result is not None else None
+        return int(row[0]) if row is not None else 0
+
+    def list_uncategorized_transactions(
+        self,
+        *,
+        limit: int | None,
+        sort: Literal["date", "impact"] = "date",
+        min_amount: Decimal = Decimal("0"),
+        account_id: str | None = None,
+        pending_only: bool = False,
+        transaction_id: str | None = None,
+    ) -> list[dict[str, Any]] | None:
+        """List the transactions that need a category.
+
+        A row needs one when ``core.fct_transactions.is_categorizable`` holds
+        and its ``category`` is NULL. ``age_days`` and ``priority_score`` are
+        computed here using the saved reporting calendar and serve only this sort.
+
+        ``sort`` controls the ORDER BY:
+        - ``"date"``   — ``txn_date DESC`` (most recent first, default)
+        - ``"impact"`` — ``priority_score DESC`` (ABS(amount) * age_days, largest
+          first) *within each currency*, the currencies then interleaved by rank
+          so a capped queue offers work in every one
+
+        Returns ``None`` only when the fact table doesn't exist yet
+        (pre-first-import). When it exists but predates ``is_categorizable`` —
+        upgraded code, unrefreshed database — raises
+        ``UserError(code=error_codes.INFRA_SCHEMA_DRIFT)`` so callers surface a
+        ``refresh_run`` remediation rather than misreporting "no data".
+        """
+        if sort not in {"date", "impact"}:
+            raise ValueError(f"Unknown sort: {sort!r}; expected 'date' or 'impact'")
+
+        columns = (
+            "transaction_id, account_id, account_name, txn_date, amount, "
+            "currency_code, description, merchant_id, merchant_normalized, "
+            "age_days, priority_score, source_type, source_id"
+        )
+        sql, params = self._uncategorized_queue(
+            columns,
+            min_amount=min_amount,
+            account_id=account_id,
+            pending_only=pending_only,
+            transaction_id=transaction_id,
+        )
 
         if sort == "impact":
             # priority_score is ABS(amount) * age_days — a nominal magnitude,
@@ -567,23 +629,11 @@ class CategorizationQueries:
             sql += " LIMIT ?"
             params.append(limit)
 
-        try:
-            result = self._db.execute(sql, params)
-            columns = [desc[0] for desc in result.description]
-            rows = result.fetchall()
-        except (duckdb.CatalogException, duckdb.BinderException) as e:
-            if not self._fct_transactions_exists():
-                return None
-            raise UserError(
-                "The transactions view predates is_categorizable. The schema is "
-                "out of date — run `refresh_run` (MCP) or `moneybin refresh` "
-                "(CLI) to rebuild derived views.",
-                code=error_codes.INFRA_SCHEMA_DRIFT,
-                hint="refresh_run",
-                details={
-                    "missing_object": f"{FCT_TRANSACTIONS.full_name}.is_categorizable"
-                },
-            ) from e
+        result = self._run_queue(sql, params)
+        if result is None:
+            return None
+        columns = [desc[0] for desc in result.description]
+        rows = result.fetchall()
 
         result_rows = [dict(zip(columns, row, strict=False)) for row in rows]
         pending_matches = (

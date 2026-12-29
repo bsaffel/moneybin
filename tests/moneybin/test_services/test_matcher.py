@@ -18,6 +18,7 @@ def _make_merchant(
         raw_pattern=raw_pattern,
         match_type=match_type,
         canonical_name=canonical_name,
+        category_id=None if category is None else "cat_1",
         category=category,
         subcategory=subcategory,
         exemplars=exemplars or [],

@@ -30,17 +30,14 @@ class UserMerchantsRepo(BaseRepo):
         "raw_pattern",
         "match_type",
         "canonical_name",
-        "category",
-        "subcategory",
         "category_id",
         "created_by",
         "exemplars",
         "created_at",
         "updated_at",
     )
-    # #517's blank-text rule; restore-path enforcement lives in
-    # BaseRepo._require_admissible (#547).
-    _CATEGORY_TEXT_COLUMNS = ("category", "subcategory")
+    dropped_columns = frozenset({"category", "subcategory"})
+    references_category = True
 
     def insert(
         self,
@@ -48,8 +45,6 @@ class UserMerchantsRepo(BaseRepo):
         raw_pattern: str | None,
         match_type: str,
         canonical_name: str,
-        category: str | None,
-        subcategory: str | None,
         category_id: str | None,
         created_by: str,
         exemplars: Sequence[str] | None,
@@ -67,9 +62,8 @@ class UserMerchantsRepo(BaseRepo):
                 f"""
                 INSERT INTO {USER_MERCHANTS.full_name}
                     (merchant_id, raw_pattern, match_type, canonical_name,
-                     category, subcategory, category_id, created_by, exemplars,
-                     created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?,
+                     category_id, created_by, exemplars, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?,
                         CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
                 """,  # noqa: S608  # TableRef + parameterized values
                 [
@@ -77,8 +71,6 @@ class UserMerchantsRepo(BaseRepo):
                     raw_pattern,
                     match_type,
                     canonical_name,
-                    category,
-                    subcategory,
                     category_id,
                     created_by,
                     exemplars_param,
@@ -86,6 +78,38 @@ class UserMerchantsRepo(BaseRepo):
                 key=merchant_id,
                 before=None,
                 action="user_merchant.insert",
+                actor=actor,
+                parent_audit_id=parent_audit_id,
+            )
+
+    def update(
+        self,
+        merchant_id: str,
+        *,
+        raw_pattern: str | None,
+        match_type: str,
+        canonical_name: str,
+        category_id: str | None,
+        actor: str,
+        parent_audit_id: str | None = None,
+        in_outer_txn: bool = False,
+    ) -> AuditEvent:
+        """Replace one mapping's editable fields; its id, author and exemplars stay."""
+        with self._transaction(in_outer_txn=in_outer_txn):
+            return self._audited_write(
+                f"""
+                UPDATE {USER_MERCHANTS.full_name}
+                SET raw_pattern = ?,
+                    match_type = ?,
+                    canonical_name = ?,
+                    category_id = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE merchant_id = ?
+                """,  # noqa: S608  # TableRef + parameterized values
+                [raw_pattern, match_type, canonical_name, category_id, merchant_id],
+                key=merchant_id,
+                before=self._require_row(merchant_id),
+                action="user_merchant.update",
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )

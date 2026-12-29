@@ -18,6 +18,7 @@ from moneybin.cli.commands.transactions.categorize import app as categorize_app
 from moneybin.cli.main import app as main_app
 from moneybin.database import Database
 from tests.integration.conftest import make_secret_store as _make_secret_store
+from tests.moneybin.db_helpers import add_user_categories, ensure_category
 
 pytestmark = pytest.mark.integration
 
@@ -49,18 +50,7 @@ def _make_db_with_uncategorized(
         )
         """
     )
-    db.execute(  # test input, not executing SQL
-        """
-        CREATE TABLE IF NOT EXISTS app.transaction_categories (
-            transaction_id  VARCHAR PRIMARY KEY,
-            category        VARCHAR,
-            subcategory     VARCHAR,
-            categorized_at  TIMESTAMP,
-            categorized_by  VARCHAR,
-            merchant_id     VARCHAR
-        )
-        """
-    )
+    add_user_categories(db, "Food", ("Food", "Coffee"))
     for i in range(count):
         db.execute(
             """
@@ -189,11 +179,14 @@ class TestExportApplyRoundTrip:
         # Mark all as categorized
         db.execute(
             """
-            INSERT INTO app.transaction_categories
-            (transaction_id, category, subcategory, categorized_at, categorized_by)
-            VALUES ('txn_export_000', 'Food', 'Coffee', CURRENT_TIMESTAMP, 'user'),
-                   ('txn_export_001', 'Food', 'Coffee', CURRENT_TIMESTAMP, 'user')
-            """
+            INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_at, categorized_by)
+            VALUES ('txn_export_000', ?, CURRENT_TIMESTAMP, 'user'),
+                   ('txn_export_001', ?, CURRENT_TIMESTAMP, 'user')
+            """,
+            [
+                ensure_category(db, "Food", "Coffee"),
+                ensure_category(db, "Food", "Coffee"),
+            ],
         )
 
         result = _invoke_categorize(

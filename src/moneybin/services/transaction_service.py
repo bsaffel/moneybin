@@ -65,6 +65,7 @@ from moneybin.services.categorization._shared import (
 )
 from moneybin.services.mutation_context import operation
 from moneybin.tables import (
+    CATEGORIES,
     FCT_TRANSACTIONS,
     MANUAL_TRANSACTIONS,
     TRANSACTION_NOTES,
@@ -1269,12 +1270,9 @@ class TransactionService:
                     # catalog+liveness round trips for zero benefit.
                     cat_service.applier.set_category_in_active_txn(
                         raw_result.transaction_id,
-                        category=entry["category"],
-                        subcategory=entry.get("subcategory"),
-                        categorized_by="user",
+                        category_id=entry["category_id"],
                         actor=actor,
                         resolve_transaction_id=False,
-                        category_id=entry["category_id"],
                     )
 
         # Function-local: the restate stack imports SQLMesh.
@@ -1792,8 +1790,6 @@ class TransactionService:
                 split_id=split_id,
                 transaction_id=transaction_id,
                 amount=amount,
-                category=category,
-                subcategory=subcategory,
                 category_id=category_id,
                 note=note,
                 ord=next_ord,
@@ -1802,11 +1798,9 @@ class TransactionService:
             )
         row = self._db.conn.execute(
             f"""
-            SELECT split_id, transaction_id, amount, category, subcategory,
-                   note, ord, created_at, created_by
-              FROM {TRANSACTION_SPLITS.full_name}
-             WHERE split_id = ?
-            """,  # TRANSACTION_SPLITS is a TableRef constant
+            {_SELECT_SPLITS}
+             WHERE s.split_id = ?
+            """,  # TableRef constants
             [split_id],
         ).fetchone()
         if row is None:  # defensive — insert just succeeded
@@ -1970,11 +1964,13 @@ class TransactionService:
             )
         rows = self._db.conn.execute(
             f"""
-            SELECT amount, category, subcategory, category_id, note
-              FROM {TRANSACTION_SPLITS.full_name}
-             WHERE transaction_id = ?
-             ORDER BY ord, split_id
-            """,  # TRANSACTION_SPLITS is a TableRef constant
+            SELECT s.amount, dc.category, dc.subcategory, s.category_id, s.note
+              FROM {TRANSACTION_SPLITS.full_name} AS s
+              LEFT JOIN {CATEGORIES.full_name} AS dc
+                ON dc.category_id = s.category_id
+             WHERE s.transaction_id = ?
+             ORDER BY s.ord, s.split_id
+            """,  # TableRef constants
             [transaction_id],
         ).fetchall()
         current = tuple(
@@ -2018,8 +2014,6 @@ class TransactionService:
                 split_id=uuid.uuid4().hex[:12],
                 transaction_id=prepared.transaction_id,
                 amount=split.amount,
-                category=split.category,
-                subcategory=split.subcategory,
                 category_id=split.category_id,
                 note=split.note,
                 ord=ord_idx,
@@ -2031,33 +2025,21 @@ class TransactionService:
         """Return all splits for a transaction ordered by ``ord, split_id``."""
         rows = self._db.conn.execute(
             f"""
-            SELECT split_id, transaction_id, amount, category, subcategory,
-                   note, ord, created_at, created_by
-              FROM {TRANSACTION_SPLITS.full_name}
-             WHERE transaction_id = ?
-             ORDER BY ord, split_id
-            """,  # TRANSACTION_SPLITS is a TableRef constant
+            {_SELECT_SPLITS}
+             WHERE s.transaction_id = ?
+             ORDER BY s.ord, s.split_id
+            """,  # TableRef constants
             [transaction_id],
         ).fetchall()
         return [_row_to_split(r) for r in rows]
 
     def get_split(self, split_id: str) -> Split | None:
         """Return one split by id, or None if not found."""
-        row = self._splits_repo.get(split_id)
-        if row is None:
-            return None
-        amount = row["amount"]
-        return Split(
-            split_id=row["split_id"],
-            transaction_id=row["transaction_id"],
-            amount=amount if isinstance(amount, Decimal) else Decimal(str(amount)),
-            category=row["category"],
-            subcategory=row["subcategory"],
-            note=row["note"],
-            ord=row["ord"],
-            created_at=format_utc(row["created_at"]),
-            created_by=str(row["created_by"]),
-        )
+        row = self._db.conn.execute(
+            f"{_SELECT_SPLITS} WHERE s.split_id = ?",  # TableRef constants
+            [split_id],
+        ).fetchone()
+        return _row_to_split(row) if row is not None else None
 
     def splits_balance(self, transaction_id: str) -> Decimal:
         """Return signed residual ``parent.amount - SUM(children.amount)``.
@@ -2084,6 +2066,15 @@ class TransactionService:
         # str-shaped returns from older drivers without losing precision.
         residual = row[0]
         return residual if isinstance(residual, Decimal) else Decimal(str(residual))
+
+
+_SELECT_SPLITS = f"""
+            SELECT s.split_id, s.transaction_id, s.amount, dc.category,
+                   dc.subcategory, s.note, s.ord, s.created_at, s.created_by
+              FROM {TRANSACTION_SPLITS.full_name} AS s
+              LEFT JOIN {CATEGORIES.full_name} AS dc
+                ON dc.category_id = s.category_id
+"""  # TableRef constants
 
 
 def _row_to_split(row: tuple[Any, ...]) -> Split:

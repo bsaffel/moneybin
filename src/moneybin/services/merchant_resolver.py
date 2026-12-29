@@ -24,6 +24,7 @@ from moneybin.tables import (
     BRIDGE_MERCHANT_ENTITIES,
     MERCHANT_LINK_DECISIONS,
     TRANSACTION_CATEGORIES,
+    USER_MERCHANTS,
 )
 
 logger = logging.getLogger(__name__)
@@ -311,6 +312,9 @@ class MerchantResolver:
                 FROM {BRIDGE_MERCHANT_ENTITIES.full_name} AS mt
                 JOIN {TRANSACTION_CATEGORIES.full_name} AS c
                     ON c.transaction_id = mt.transaction_id
+                -- A deleted merchant stays on the rows it categorized.
+                JOIN {USER_MERCHANTS.full_name} AS um
+                    ON um.merchant_id = c.merchant_id
                 WHERE mt.merchant_entity_id IS NOT NULL AND c.merchant_id IS NOT NULL
                 GROUP BY mt.merchant_entity_source_type, mt.merchant_entity_id,
                          c.merchant_id

@@ -6,7 +6,7 @@ this table flows through a ``*Repo`` (REC-PR3 repo-ification). PK ``split_id``.
 Full-row audit (Req 4). ``clear`` emits one ``split.remove`` per deleted row
 (DN3) rather than a single ``split.clear`` summary, so the undo consumer can
 reinsert each split individually. ``category_id`` FK resolution stays in the
-service (``resolve_category_id``); the repo receives the resolved value.
+service; the repo receives the resolved value.
 """
 
 from __future__ import annotations
@@ -31,8 +31,6 @@ class TransactionSplitsRepo(BaseRepo):
         "split_id",
         "transaction_id",
         "amount",
-        "category",
-        "subcategory",
         "category_id",
         "note",
         "ord",
@@ -41,9 +39,8 @@ class TransactionSplitsRepo(BaseRepo):
     )
     # Edits do not move this, so the doctor sees only an unaudited insert.
     watermark_columns = ("created_at",)
-    # #517's blank-text rule; restore-path enforcement lives in
-    # BaseRepo._require_admissible (#547).
-    _CATEGORY_TEXT_COLUMNS = ("category", "subcategory")
+    dropped_columns = frozenset({"category", "subcategory"})
+    references_category = True
 
     def get(self, split_id: str) -> dict[str, Any] | None:
         """Return one split row by id, or None if not found."""
@@ -55,8 +52,6 @@ class TransactionSplitsRepo(BaseRepo):
         split_id: str,
         transaction_id: str,
         amount: Decimal,
-        category: str | None,
-        subcategory: str | None,
         category_id: str | None,
         note: str | None,
         ord: int,
@@ -73,16 +68,14 @@ class TransactionSplitsRepo(BaseRepo):
             return self._audited_write(
                 f"""
                 INSERT INTO {TRANSACTION_SPLITS.full_name}
-                    (split_id, transaction_id, amount, category, subcategory,
-                     category_id, note, ord, created_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (split_id, transaction_id, amount, category_id, note, ord,
+                     created_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,  # noqa: S608  # TableRef + parameterized values
                 [
                     split_id,
                     transaction_id,
                     amount,
-                    category,
-                    subcategory,
                     category_id,
                     note,
                     ord,

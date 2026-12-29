@@ -6,7 +6,7 @@ from pathlib import Path
 
 from moneybin.mcp.remote import observability
 from moneybin.privacy.authorization import VerifiedConnection
-from moneybin.privacy.log import read_privacy_events
+from moneybin.privacy.log import read_privacy_events_page
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.services.remote_access.models import GrantApproval, ProfileDeployment
 from moneybin.services.remote_access.state import RemoteGrant
@@ -44,7 +44,7 @@ def test_approval_audit_records_safe_references_and_complete_permission_metadata
         epoch="PRIVATE-EPOCH-SENTINEL",
     )
     observability.record_approval(deployment, grant)
-    events = read_privacy_events({}, max_rows=10)
+    events = read_privacy_events_page({}, limit=10).events
     assert len(events) == 1
     event = events[0]
     assert event["action"] == "remote.approved"
@@ -57,14 +57,14 @@ def test_approval_audit_records_safe_references_and_complete_permission_metadata
         assert set(event[field]) <= set("0123456789abcdef")
     assert "SENTINEL" not in json.dumps(events).upper()
     observability.record_approval(deployment, grant)
-    assert len(read_privacy_events({}, max_rows=10)) == 2
+    assert len(read_privacy_events_page({}, limit=10).events) == 2
 
 
 def test_local_lock_and_unlock_decisions_are_not_coalesced() -> None:
     observability.record_owner_decision("remote.locked")
     observability.record_owner_decision("remote.unlocked")
     observability.record_owner_decision("remote.locked")
-    events = read_privacy_events({}, max_rows=10)
+    events = read_privacy_events_page({}, limit=10).events
     assert [event["action"] for event in events] == [
         "remote.locked",
         "remote.unlocked",

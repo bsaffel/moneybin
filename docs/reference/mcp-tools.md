@@ -389,7 +389,7 @@ Access: write, idempotent. Sensitivity: at least `medium`.
 
 ### import_preview
 
-Persist an exact, expiring staged-import preview. For a tabular file, mapping={destination_field: source_column} corrects the detected column mapping — it merges onto the proposal rather than replacing it, so name only the fields to change. Destinations are transaction_date, description, and either amount or the debit_amount/credit_amount pair (never both shapes). A staged preview is immutable, so this is the only place to correct a mapping; import_confirm ratifies the preview unchanged. A PDF needing AI help first returns ai_assistance_required: nothing is sent until the person consents. Show them consent_request.risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Only the account numbers, routing numbers and SSNs MoneyBin identified are redacted. outcome, row_count and row_kind predict the import (in error.details on refusal).
+Persist an exact, expiring staged-import preview. For a tabular file, mapping={destination_field: source_column} corrects only the fields it names. Destinations are transaction_date, description, and either amount or the debit_amount/credit_amount pair (never both shapes). sheet picks a workbook's sheet (see data.other_sheets), date_format is a strptime string, and number_format says how amounts are written. import_confirm ratifies the preview unchanged, so correct any of these here. A PDF needing AI help first returns ai_assistance_required: nothing is sent until the person consents. Show them consent_request.risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Only the account numbers, routing numbers and SSNs MoneyBin identified are redacted. outcome, row_count and row_kind predict the import (in error.details on refusal).
 
 Access: write, not idempotent. Sensitivity: up to `critical`.
 
@@ -399,6 +399,9 @@ Access: write, not idempotent. Sensitivity: up to `critical`.
 | `mapping` | object of string |  |  |
 | `omit_fields` | array of string |  |  |
 | `confirmation_token` | string |  |  |
+| `sheet` | string |  |  |
+| `date_format` | string |  |  |
+| `number_format` | one of `us`, `european`, `swiss_french`, `zero_decimal` |  |  |
 
 ### import_revert
 
@@ -768,7 +771,7 @@ Access: read-only, idempotent. Sensitivity: up to `medium`.
 
 ### taxonomy_set
 
-Atomically declare category, merchant, and imported category-term target states. Categories are present, inactive, or absent; merchant mappings present or absent; imported terms (kind='source_category', listed by reviews(kind='source_categories')) present, mapped to a category that may be one the same batch creates, ignored, or absent. A changed term re-categorizes its transactions at once; results report categorized and recategorized. Terms are stored in app.category_source_map; every write is audited and undone with system_audit_undo(operation_id=...). The tool advertises maximum destructive risk and confirms only batches containing a resolved hard delete.
+Atomically declare category, merchant, and imported category-term target states. Categories are present, inactive, or absent; merchant mappings present (with merchant_id, edited in place: fields you omit are kept) or absent; imported terms (kind='source_category', listed by reviews(kind='source_categories')) present, mapped to a category that may be one the same batch creates, ignored, or absent. A changed term re-categorizes its transactions at once; results report categorized and recategorized. Terms are stored in app.category_source_map; every write is audited and undone with system_audit_undo(operation_id=...). The tool advertises maximum destructive risk and confirms only batches containing a resolved hard delete.
 
 Access: write, destructive, idempotent. Sensitivity: at least `low`.
 
@@ -802,8 +805,8 @@ Declare one merchant mapping's target state.
 | `kind` | `merchant` |  | required |
 | `state` | one of `present`, `absent` |  | required |
 | `merchant_id` | string |  | min length 1; max length 64; required when `state` is `absent` |
-| `raw_pattern` | string |  | min length 1; max length 500; required when `state` is `present`; forbidden when `state` is `absent` |
-| `canonical_name` | string |  | min length 1; max length 200; required when `state` is `present`; forbidden when `state` is `absent` |
+| `raw_pattern` | string |  | min length 1; max length 500; required unless `merchant_id` is set; forbidden when `state` is `absent` |
+| `canonical_name` | string |  | min length 1; max length 200; required unless `merchant_id` is set; forbidden when `state` is `absent` |
 | `match_type` | one of `exact`, `contains`, `regex` |  | forbidden when `state` is `absent` |
 | `category` | string |  | min length 1; max length 100; forbidden when `state` is `absent`; required when `subcategory` is set |
 | `subcategory` | string |  | min length 1; max length 100; forbidden when `state` is `absent` |

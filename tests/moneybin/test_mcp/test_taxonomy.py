@@ -68,6 +68,60 @@ async def test_taxonomy_batch_routes_category_and_merchant_targets() -> None:
     ]
 
 
+def _cafe_merchant(category: str) -> MerchantStateRequest:
+    return MerchantStateRequest(
+        kind="merchant",
+        state="present",
+        raw_pattern="TASK 6 CAFE",
+        canonical_name="Task 6 Cafe",
+        category=category,
+    )
+
+
+async def test_taxonomy_merchant_category_ignores_letter_case() -> None:
+    """A category matched in another case is saved by its id, new or existing."""
+    new = CategoryStateRequest(
+        kind="category", state="present", category="Task 6 Dining"
+    )
+    for items in (
+        [new, _cafe_merchant("task 6 dining")],
+        [_cafe_merchant("TASK 6 DINING")],
+    ):
+        response = await taxonomy_set(items=items)
+        assert response.error is None or (
+            response.error.code == error_codes.MUTATION_NOTHING_TO_DO
+        )
+
+    (merchant,) = (await taxonomy(view="merchants")).data.rows
+    assert merchant.category == "Task 6 Dining"
+    assert merchant.category_id is not None
+
+
+async def test_taxonomy_refuses_a_merchant_for_an_unusable_category() -> None:
+    new = CategoryStateRequest(
+        kind="category", state="present", category="Task 6 Dining"
+    )
+    created = await taxonomy_set(items=[new])
+    typo = await taxonomy_set(items=[_cafe_merchant("Task 6 Dinning")])
+    inactive = await taxonomy_set(
+        items=[
+            CategoryStateRequest(
+                kind="category",
+                state="inactive",
+                category_id=created.data.results[0].target_id,
+            ),
+            _cafe_merchant("Task 6 Dining"),
+        ]
+    )
+
+    for response in (typo, inactive):
+        assert response.error is not None
+        assert response.error.code == error_codes.TAXONOMY_CATEGORY_REFERENCE_NOT_FOUND
+    assert typo.error is not None
+    assert "Task 6 Dining" in typo.error.message
+    assert (await taxonomy(view="merchants")).data.rows == []
+
+
 def _import_coffee_term() -> None:
     """One imported csv row carrying the 'Coffee Shops' term, ready to categorize."""
     from moneybin.database import get_database
@@ -272,6 +326,114 @@ async def test_taxonomy_merchant_absent_is_audited_and_undoable() -> None:
     assert merchant_id in {row.merchant_id for row in restored}
 
 
+async def test_taxonomy_merchant_id_edits_in_place_and_keeps_omitted_fields() -> None:
+    created = await taxonomy_set(
+        items=[
+            CategoryStateRequest(
+                kind="category", state="present", category="Task 6 Dining"
+            ),
+            _cafe_merchant("Task 6 Dining"),
+        ]
+    )
+    merchant_id = created.data.results[1].target_id
+
+    edited = await taxonomy_set(
+        items=[
+            MerchantStateRequest(
+                kind="merchant",
+                state="present",
+                merchant_id=merchant_id,
+                raw_pattern="TASK 6 CAFETERIA",
+                canonical_name="Task 6 Cafeteria",
+            )
+        ]
+    )
+
+    assert edited.error is None
+    (row,) = (await taxonomy(view="merchants")).data.rows
+    assert (row.merchant_id, row.raw_pattern, row.canonical_name, row.category) == (
+        merchant_id,
+        "TASK 6 CAFETERIA",
+        "Task 6 Cafeteria",
+        "Task 6 Dining",
+    )
+
+    cleared = await taxonomy_set(
+        items=[
+            MerchantStateRequest(
+                kind="merchant",
+                state="present",
+                merchant_id=merchant_id,
+                category=None,
+            )
+        ]
+    )
+    assert cleared.error is None
+    (row,) = (await taxonomy(view="merchants")).data.rows
+    assert row.category is None
+
+
+async def test_taxonomy_renames_a_learned_mapping_without_a_pattern() -> None:
+    from moneybin.database import get_database
+
+    with get_database(read_only=False) as db:
+        merchant_id = CategorizationService(db).create_merchant(
+            None, "Task 6 Learned", exemplars=["TASK 6 LEARNED 1"]
+        )
+
+    renamed = await taxonomy_set(
+        items=[
+            MerchantStateRequest(
+                kind="merchant",
+                state="present",
+                merchant_id=merchant_id,
+                canonical_name="Task 6 Renamed",
+            )
+        ]
+    )
+
+    assert renamed.error is None
+    (row,) = (await taxonomy(view="merchants")).data.rows
+    assert (row.canonical_name, row.match_type) == ("Task 6 Renamed", "oneOf")
+
+
+async def test_taxonomy_moves_a_merchant_off_a_category_the_batch_removes() -> None:
+    created = await taxonomy_set(
+        items=[
+            CategoryStateRequest(
+                kind="category", state="present", category="Task 6 Old"
+            ),
+            CategoryStateRequest(
+                kind="category", state="present", category="Task 6 New"
+            ),
+            _cafe_merchant("Task 6 Old"),
+        ]
+    )
+    old_id, _, merchant_id = (r.target_id for r in created.data.results)
+
+    def batch(**fields: Any) -> list[CategoryStateRequest | MerchantStateRequest]:
+        return [
+            MerchantStateRequest(
+                kind="merchant", state="present", merchant_id=merchant_id, **fields
+            ),
+            CategoryStateRequest(kind="category", state="absent", category_id=old_id),
+        ]
+
+    first = await taxonomy_set(items=batch(category="Task 6 New"))
+    assert first.error is not None
+    assert first.error.code == error_codes.MUTATION_CONFIRMATION_REQUIRED
+    assert first.error.details["blast_radius"]["hard_deletes"] == 1
+    token = first.error.details["confirmation_token"]
+
+    # The token covers keeping the subcategory, not an explicit null.
+    altered = await taxonomy_set(
+        items=batch(category="Task 6 New", subcategory=None),
+        confirmation_token=token,
+    )
+    assert altered.error is not None
+    assert altered.error.code == error_codes.MUTATION_CONFIRMATION_MISMATCH
+
+
 async def test_taxonomy_category_absent_is_audited_and_undoable() -> None:
     created = await taxonomy_set(
         items=[
@@ -379,33 +541,38 @@ async def test_taxonomy_force_delete_cascades_and_undoes_one_operation() -> None
 
     with get_database(read_only=False) as db:
         db.execute(
-            "INSERT INTO app.transaction_categories "
-            "(transaction_id, category, category_id, categorized_by) "
-            "VALUES ('task6-txn', 'Task 6 Cascade', ?, 'user')",
+            """
+            INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_by)
+            VALUES ('task6-txn', ?, 'user')
+            """,
             [category_id],
         )
         db.execute(
-            "INSERT INTO app.budgets "
-            "(budget_id, category, category_id, monthly_amount, start_month) "
-            "VALUES ('task6-budget', 'Task 6 Cascade', ?, 100, '2026-07')",
+            """
+            INSERT INTO app.budgets (budget_id, category_id, monthly_amount, start_month)
+            VALUES ('task6-budget', ?, 100, '2026-07')
+            """,
             [category_id],
         )
         db.execute(
-            "INSERT INTO app.transaction_splits "
-            "(split_id, transaction_id, amount, category, category_id, created_by) "
-            "VALUES ('task6-split', 'task6-txn', -10, 'Task 6 Cascade', ?, 'mcp')",
+            """
+            INSERT INTO app.transaction_splits (split_id, transaction_id, amount, category_id, created_by)
+            VALUES ('task6-split', 'task6-txn', -10, ?, 'mcp')
+            """,
             [category_id],
         )
         db.execute(
-            "INSERT INTO app.categorization_rules "
-            "(rule_id, name, merchant_pattern, category, category_id) "
-            "VALUES ('task6-rule', 'Task 6', 'TASK6', 'Task 6 Cascade', ?)",
+            """
+            INSERT INTO app.categorization_rules (rule_id, name, merchant_pattern, category_id)
+            VALUES ('task6-rule', 'Task 6', 'TASK6', ?)
+            """,
             [category_id],
         )
         db.execute(
-            "INSERT INTO app.proposed_rules "
-            "(proposed_rule_id, merchant_pattern, category, category_id) "
-            "VALUES ('task6-proposal', 'TASK6', 'Task 6 Cascade', ?)",
+            """
+            INSERT INTO app.proposed_rules (proposed_rule_id, merchant_pattern, category_id)
+            VALUES ('task6-proposal', 'TASK6', ?)
+            """,
             [category_id],
         )
         db.execute(
@@ -508,9 +675,10 @@ async def test_taxonomy_force_delete_rejects_same_count_different_row_token() ->
 
     with get_database(read_only=False) as db:
         db.execute(
-            "INSERT INTO app.transaction_categories "
-            "(transaction_id, category, category_id, categorized_by) "
-            "VALUES ('task6-snapshot-a', 'Task 6 Snapshot', ?, 'user')",
+            """
+            INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_by)
+            VALUES ('task6-snapshot-a', ?, 'user')
+            """,
             [category_id],
         )
     request = CategoryStateRequest(
@@ -528,9 +696,10 @@ async def test_taxonomy_force_delete_rejects_same_count_different_row_token() ->
             "WHERE transaction_id = 'task6-snapshot-a'"
         )
         db.execute(
-            "INSERT INTO app.transaction_categories "
-            "(transaction_id, category, category_id, categorized_by) "
-            "VALUES ('task6-snapshot-b', 'Task 6 Snapshot', ?, 'user')",
+            """
+            INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_by)
+            VALUES ('task6-snapshot-b', ?, 'user')
+            """,
             [category_id],
         )
     stale = await taxonomy_set(
@@ -564,9 +733,10 @@ async def test_taxonomy_force_delete_rejects_changed_dependent_before_image() ->
 
     with get_database(read_only=False) as db:
         db.execute(
-            "INSERT INTO app.budgets "
-            "(budget_id, category, category_id, monthly_amount, start_month) "
-            "VALUES ('task6-before-image', 'Task 6 Before Image', ?, 100, '2026-07')",
+            """
+            INSERT INTO app.budgets (budget_id, category_id, monthly_amount, start_month)
+            VALUES ('task6-before-image', ?, 100, '2026-07')
+            """,
             [category_id],
         )
     request = CategoryStateRequest(

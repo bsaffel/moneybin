@@ -382,10 +382,11 @@ class TestCategorizeMutating:
         # auto rules; how the proposal got there is irrelevant.
         insert_sql = (
             "INSERT INTO app.proposed_rules "
-            "(proposed_rule_id, merchant_pattern, match_type, category, "
-            "subcategory, status, trigger_count, source, sample_txn_ids) "
-            "VALUES ('autoe2e0001', 'COFFEE SHOP', 'contains', 'Food & Dining', "
-            "'Coffee', 'pending', 1, 'pattern_detection', ['t1'])"
+            "(proposed_rule_id, merchant_pattern, match_type, category_id, "
+            "status, trigger_count, source, sample_txn_ids) "
+            "SELECT 'autoe2e0001', 'COFFEE SHOP', 'contains', MIN(category_id), "
+            "'pending', 1, 'pattern_detection', ['t1'] "
+            "FROM core.dim_categories"
         )
         result = run_cli("db", "query", insert_sql, env=env)
         result.assert_success()
@@ -983,7 +984,7 @@ class TestCategorizeRulesCreateCLI:
             "--pattern",
             "STARBUCKS",
             "--category",
-            "Food & Dining",
+            "Food & Drink",
             "--subcategory",
             "Coffee Shops",
             "--match-type",

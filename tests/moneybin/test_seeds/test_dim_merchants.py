@@ -30,11 +30,9 @@ def test_merchant_categories_match_model(db: Database, apply_transform: bool) ->
     )
     db.execute(
         """
-        INSERT INTO app.user_merchants
-            (merchant_id, canonical_name, created_by, category_id, category, subcategory)
-        VALUES
-            ('a', 'Linked merchant', 'user', 'linked', 'Stale category', 'Stale subcategory'),
-            ('b', 'Orphaned merchant', 'user', 'missing', 'Saved category', 'Saved subcategory')
+        INSERT INTO app.user_merchants (merchant_id, canonical_name, created_by, category_id)
+        VALUES ('a', 'Linked merchant', 'user', 'linked'),
+               ('b', 'Merchant without a category', 'user', NULL)
         """
     )
     if apply_transform:
@@ -47,7 +45,7 @@ def test_merchant_categories_match_model(db: Database, apply_transform: bool) ->
         """
     ).fetchall() == [
         ("Current category", "Current subcategory"),
-        ("Saved category", "Saved subcategory"),
+        (None, None),
     ]
     model_sql = rendered_model_sql(SQLMESH_ROOT / "models/core/dim_merchants.sql")
     model = db.execute(

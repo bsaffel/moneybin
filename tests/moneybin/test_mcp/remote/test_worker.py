@@ -180,6 +180,7 @@ import time
 from pathlib import Path
 
 import httpx2
+from fastmcp import FastMCP
 from joserfc.jwk import RSAKey
 from moneybin.config import DatabaseConfig, MCPConfig, MoneyBinSettings, RemoteMCPConfig
 from moneybin.services.remote_access.control import StatusRequest, StopRequest, UnlockRequest, request_control
@@ -191,9 +192,13 @@ from moneybin.services.remote_access.state import RemoteStateStore
 from moneybin.services.remote_access.supervisor import ProfileOwnership
 from moneybin.mcp.remote.worker import WorkerSpec, run_worker
 from moneybin.mcp.remote import worker as worker_module
+from moneybin.mcp.server import register_core_tools
 from moneybin.secrets import SecretStore, SecretNotFoundError, REMOTE_MCP_OIDC_CLIENT_SECRET
 
 logging.disable(logging.CRITICAL)
+# First registration imports every tool on the worker's event loop. On a busy
+# machine that outlasts the owner limit, so load them before any heartbeat.
+register_core_tools(FastMCP("preload"))
 SERVERS = []
 original_http_factory = worker_module.create_http_server
 def capture_http_server(*args, **kwargs):

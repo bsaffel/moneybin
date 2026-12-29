@@ -23,9 +23,14 @@ from moneybin.privacy.payloads.budget import (
 from moneybin.repositories.budgets_repo import BudgetsRepo
 from moneybin.services._validators import validate_category_text
 from moneybin.services.audit_service import AuditService
-from moneybin.services.categorization._shared import resolve_category_id
+from moneybin.services.categorization._shared import require_category_id
 from moneybin.services.profile_settings_service import ProfileSettingsService
-from moneybin.tables import BUDGETS, FCT_TRANSACTIONS, TRANSACTION_CATEGORIES
+from moneybin.tables import (
+    BUDGETS,
+    CATEGORIES,
+    FCT_TRANSACTIONS,
+    TRANSACTION_CATEGORIES,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -87,14 +92,12 @@ class BudgetService:
             BudgetSetResult indicating whether the budget was created or
             updated.
         """
-        # A budget names a category, so it takes the same text rule the other
-        # writers take. resolve_category_id matches no dim row for a blank, so
-        # the budget would store the whitespace as its display snapshot beside
-        # a NULL category_id — an orphan reporting against nothing.
         try:
             validate_category_text(category, "category")
         except ValueError as exc:
             raise UserError(str(exc), code=error_codes.MUTATION_INVALID_INPUT) from exc
+        # Budgets are top-level only, so no subcategory.
+        category_id = require_category_id(self._db, category, None)
 
         if start_month is None:
             start_month = ProfileSettingsService(self._db).today().strftime("%Y-%m")
@@ -107,17 +110,14 @@ class BudgetService:
         check_sql = f"""
             SELECT budget_id, start_month
             FROM {BUDGETS.full_name}
-            WHERE category = ?
+            WHERE category_id = ?
               AND start_month <= ?
               AND (end_month IS NULL OR end_month >= ?)
             ORDER BY start_month DESC
         """
-        result = self._db.execute(check_sql, [category, start_month, start_month])
+        result = self._db.execute(check_sql, [category_id, start_month, start_month])
         existing = result.fetchone()
 
-        # Budgets are top-level only (no subcategory column), so resolve against
-        # the top-level dim row by passing None on the subcategory axis.
-        category_id = resolve_category_id(self._db, category, None)
         if existing:
             # Name the columns explicitly so a future SELECT-list change can't
             # silently shift which value lands where (check_sql selects
@@ -126,20 +126,15 @@ class BudgetService:
                 str(existing[0]),
                 str(existing[1]),
             )
-            # Re-resolve on update so a NULL FK from V014's backfill window heals
-            # the first time the user touches this budget after creating the
-            # matching user_category.
             self._budgets_repo.update(
                 existing_budget_id,
                 monthly_amount=monthly_amount,
-                category_id=category_id,
                 actor=actor,
             )
             action = "updated"
             result_start_month = existing_start_month  # the affected row's window
         else:
             self._budgets_repo.insert(
-                category=category,
                 category_id=category_id,
                 monthly_amount=monthly_amount,
                 start_month=start_month,
@@ -173,20 +168,25 @@ class BudgetService:
 
         sql = f"""
             SELECT
-                b.category,
+                bc.category,
                 b.monthly_amount AS budget,
                 COALESCE(SUM(ABS(t.amount)), 0) AS spent
             FROM {BUDGETS.full_name} b
+            JOIN {CATEGORIES.full_name} bc
+                ON bc.category_id = b.category_id
+            -- A budget also covers the subcategories of its category.
+            LEFT JOIN {CATEGORIES.full_name} sc
+                ON sc.category = bc.category
             LEFT JOIN {TRANSACTION_CATEGORIES.full_name} c
-                ON b.category = c.category
+                ON c.category_id = sc.category_id
             LEFT JOIN {FCT_TRANSACTIONS.full_name} t
                 ON c.transaction_id = t.transaction_id
                 AND t.transaction_year_month = ?
                 AND t.amount < 0
             WHERE b.start_month <= ?
               AND (b.end_month IS NULL OR b.end_month >= ?)
-            GROUP BY b.category, b.monthly_amount
-            ORDER BY b.category
+            GROUP BY bc.category, b.monthly_amount
+            ORDER BY bc.category
         """
 
         result = self._db.execute(sql, [month, month, month])

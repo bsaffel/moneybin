@@ -1871,7 +1871,7 @@
   ]
  },
  "sql/schema/app_budgets.sql": {
-  "sha256": "5862aeee9973a89fded799c3dad15aea4fa3a8b8c901d7f5464b8917179d8e8c",
+  "sha256": "96785595af886fabfebb23bd8364a660816d9bd091f8580c903bc7bfe02a1273",
   "plan": [
    {
     "schema_name": "app",
@@ -1884,12 +1884,8 @@
       "Unique identifier for this budget record"
      ],
      [
-      "category",
-      "DEPRECATED in V014 (Phase 1 dual-write): display snapshot; category_id is the canonical reference"
-     ],
-     [
       "category_id",
-      "Foreign key to core.dim_categories.category_id (top-level row, subcategory IS NULL); NULL only for orphaned legacy rows"
+      "Foreign key to core.dim_categories.category_id (top-level row, subcategory IS NULL)"
      ],
      [
       "monthly_amount",
@@ -2054,7 +2050,7 @@
   ]
  },
  "sql/schema/app_categorization_rules.sql": {
-  "sha256": "5d14595c3b75195c4d926b063499a6080e4250afc2b4fc2b5e3d93ea838f6e75",
+  "sha256": "a8eba9ded7f10dcabe2073386bf55d21fe2cf87b3430cbf0b4e604cc52369403",
   "plan": [
    {
     "schema_name": "app",
@@ -2091,16 +2087,8 @@
       "Restricts rule to a specific account; NULL means rule applies to all accounts"
      ],
      [
-      "category",
-      "DEPRECATED in V014 (Phase 1 dual-write): display snapshot; category_id is the canonical reference. NOT NULL retained until Phase 2 drops the column."
-     ],
-     [
-      "subcategory",
-      "DEPRECATED in V014 (Phase 1 dual-write): display snapshot; category_id is the canonical reference"
-     ],
-     [
       "category_id",
-      "Foreign key to core.dim_categories.category_id; NULL only for orphaned legacy rows"
+      "Foreign key to core.dim_categories.category_id"
      ],
      [
       "priority",
@@ -3116,7 +3104,7 @@
   ]
  },
  "sql/schema/app_proposed_rules.sql": {
-  "sha256": "63bef3dcbfde93dec69312e11c49235e6f90a82e8dc939fe35f7a2bdf170596f",
+  "sha256": "b63365f956a4d3576193ed3c3157c2924d03796c8ad4bfc07cf5c3e193a9b7b1",
   "plan": [
    {
     "schema_name": "app",
@@ -3137,16 +3125,8 @@
       "How merchant_pattern is matched: contains, exact, or regex"
      ],
      [
-      "category",
-      "DEPRECATED in V014 (Phase 1 dual-write): display snapshot; category_id is the canonical reference. NOT NULL retained until Phase 2 drops the column."
-     ],
-     [
-      "subcategory",
-      "DEPRECATED in V014 (Phase 1 dual-write): display snapshot; category_id is the canonical reference"
-     ],
-     [
       "category_id",
-      "Foreign key to core.dim_categories.category_id; NULL only for orphaned legacy rows"
+      "Foreign key to core.dim_categories.category_id"
      ],
      [
       "rule_id",
@@ -3678,7 +3658,7 @@
   ]
  },
  "sql/schema/app_transaction_categories.sql": {
-  "sha256": "679d78c349c965e7ed5a559df078886fb986066f6014654a07b03e1036ab2000",
+  "sha256": "04682b85651a299adb5046dca2241d579a6f507f61885e81d0a1410f2015fdfd",
   "plan": [
    {
     "schema_name": "app",
@@ -3691,16 +3671,8 @@
       "Foreign key to core.fct_transactions; one categorization record per transaction"
      ],
      [
-      "category",
-      "DEPRECATED in V014 (Phase 1 dual-write): display snapshot; category_id is the canonical reference"
-     ],
-     [
-      "subcategory",
-      "DEPRECATED in V014 (Phase 1 dual-write): display snapshot; category_id is the canonical reference"
-     ],
-     [
       "category_id",
-      "Foreign key to core.dim_categories.category_id; NULL only for orphaned legacy rows"
+      "Foreign key to core.dim_categories.category_id"
      ],
      [
       "categorized_at",
@@ -3781,7 +3753,7 @@
   ]
  },
  "sql/schema/app_transaction_splits.sql": {
-  "sha256": "410aca9968076ec522e55a28aad01691269fe19c3834f2f41d853335b132c208",
+  "sha256": "1e34be3726dda9a84ff1ce1acdb02ce9c80a008d3532364c7e3477d170c94788",
   "plan": [
    {
     "schema_name": "app",
@@ -3802,16 +3774,8 @@
       "Signed; sum across children should equal parent.amount but is not strictly enforced"
      ],
      [
-      "category",
-      "DEPRECATED in V014 (Phase 1 dual-write): display snapshot; category_id is the canonical reference"
-     ],
-     [
-      "subcategory",
-      "DEPRECATED in V014 (Phase 1 dual-write): display snapshot; category_id is the canonical reference"
-     ],
-     [
       "category_id",
-      "Foreign key to core.dim_categories.category_id; NULL only for orphaned legacy rows"
+      "Foreign key to core.dim_categories.category_id; NULL for a split without a category"
      ],
      [
       "note",
@@ -3859,7 +3823,7 @@
   ]
  },
  "sql/schema/app_user_merchants.sql": {
-  "sha256": "5773851d17fc13e152ceb687d857f363e206e68c14dc3fbb4b07333d0dce35ba",
+  "sha256": "31c41a4b3484b0d913d599b2428fe8aadd04340512c62dfa636520fdeb37cf5e",
   "plan": [
    {
     "schema_name": "app",
@@ -3884,16 +3848,8 @@
       "display name; LLM-proposed for created_by='ai'"
      ],
      [
-      "category",
-      "DEPRECATED in V014 (Phase 1 dual-write): display snapshot; category_id is the canonical reference"
-     ],
-     [
-      "subcategory",
-      "DEPRECATED in V014 (Phase 1 dual-write): display snapshot; category_id is the canonical reference"
-     ],
-     [
       "category_id",
-      "Foreign key to core.dim_categories.category_id; NULL only for orphaned legacy rows or merchants with no default category"
+      "Foreign key to core.dim_categories.category_id; NULL for merchants with no default category"
      ],
      [
       "created_by",

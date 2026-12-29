@@ -189,7 +189,7 @@ The CLI returns the same records the MCP tool does, so you can read the payload 
 
 ```console
 $ uv run moneybin transactions categorize assist --limit 2 --output json
-{"status": "ok", "summary": {"total_count": 2, "returned_count": 2, "has_more": false, "sensitivity": "medium", "display_currency": null}, "data": {"transactions": [{"transaction_id": "5bbc2331ca753a4b", "description_scrubbed": "TARGET", "memo_scrubbed": "", "source_type": "csv", "transaction_type": null, "check_number": null, "is_transfer": false, "transfer_pair_id": null, "payment_channel": null, "amount_sign": "-"}, {"transaction_id": "8621e03e0d342b35", "description_scrubbed": "ONLINE PAYMENT CHASE CARD", "memo_scrubbed": "", "source_type": "csv", "transaction_type": null, "check_number": null, "is_transfer": false, "transfer_pair_id": null, "payment_channel": null, "amount_sign": "+"}]}, "actions": []}
+{"status": "ok", "summary": {"total_count": 136, "returned_count": 2, "has_more": true, "sensitivity": "medium", "display_currency": null}, "data": {"transactions": [{"transaction_id": "5bbc2331ca753a4b", "description_scrubbed": "TARGET", "memo_scrubbed": "", "source_type": "csv", "transaction_type": null, "check_number": null, "is_transfer": false, "transfer_pair_id": null, "payment_channel": null, "amount_sign": "-"}, {"transaction_id": "8621e03e0d342b35", "description_scrubbed": "ONLINE PAYMENT CHASE CARD", "memo_scrubbed": "", "source_type": "csv", "transaction_type": null, "check_number": null, "is_transfer": false, "transfer_pair_id": null, "payment_channel": null, "amount_sign": "+"}]}, "actions": []}
 ```
 
 There is no `amount`, no `transaction_date`, and no `account_id` field in that payload, only `amount_sign`. `check_number` is present and null on these two rows. On a check it carries the number.
@@ -311,8 +311,7 @@ The two `--output json` reads earlier on this page wrote one privacy-log line ea
 
 ```console
 $ uv run moneybin privacy log --last 2
-Showing last 2 events (all actors; total matching events unknown)
-Returned: 2
+Showing last 2 of 2 events (all actors)
 
 2026-12-24T20:23:14.837048+00:00
 Action:      tool_call

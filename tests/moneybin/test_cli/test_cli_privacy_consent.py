@@ -16,7 +16,7 @@ from moneybin.config import RemoteMCPConfig, clear_settings_cache, set_current_p
 from moneybin.database import Database
 from moneybin.privacy.log import (
     build_tool_call_event,
-    read_privacy_events,
+    read_privacy_events_page,
     write_privacy_event,
 )
 from tests.moneybin.test_cli._curation_helpers import make_curation_db, patch_db
@@ -277,12 +277,11 @@ def test_cli_privacy_log_caps_limit_keeps_tool_call_details_and_names_filtered_e
     )
 
     assert detailed.exit_code == 0, detailed.output
-    assert "Showing last 1,000 events" in detailed.output
+    assert "Showing last 1 of 1 events (all actors)" in detailed.output
     words = detailed.output.replace(",", " ").split()
     assert all(name in words for name in classes)
     assert re.search(r"Sensitivity:\s+critical", detailed.output)
     assert re.search(r"Rows:\s+1,234", detailed.output)
-    assert "total matching events unknown" in detailed.output
     assert empty.exit_code == 0, empty.output
     assert "No events matched actor=no-such-actor." in empty.output
 
@@ -331,7 +330,7 @@ def test_cli_privacy_grant_cancelled_text_has_no_mutation_or_privacy_event(
 
     assert result.exit_code == 0, result.output
     assert "Consent grant cancelled" in result.output
-    assert read_privacy_events({}, max_rows=20) == []
+    assert read_privacy_events_page({}, limit=20).events == []
     assert (
         json.loads(
             runner.invoke(app, ["privacy", "status", "--output", "json"]).stdout
@@ -361,7 +360,7 @@ def test_cli_privacy_grant_noninteractive_text_refusal_has_no_mutation_or_event(
         db.execute("SELECT * FROM app.audit_log ORDER BY audit_id").fetchall()
         == before_audit
     )
-    assert read_privacy_events({}, max_rows=20) == []
+    assert read_privacy_events_page({}, limit=20).events == []
 
 
 def test_cli_one_time_grant_receipt_retains_enforcement_limitation(
@@ -422,7 +421,7 @@ def test_cli_privacy_status_and_log_accept_complete_read_presentation_controls(
     assert status.exit_code == 0, status.output
     assert "Category" in status.output
     assert log.exit_code == 0, log.output
-    assert "Showing last 1 event" in log.output
+    assert "Showing last 1 of 2 events" in log.output
 
 
 def test_cli_grant_recipient_requires_tty(runner: CliRunner, db: Database) -> None:

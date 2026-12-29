@@ -563,14 +563,17 @@ def accounts_resolve(
         cli_actor="accounts_resolve", payload_type=AccountResolvePayload
     ):
         with get_database(read_only=True) as db:
-            payload = AccountService(db).resolve(query=query, limit=limit)
+            ranked = AccountService(db).resolve(query=query).matches
+    payload = AccountResolvePayload(matches=ranked[:limit])
 
     # No explicit sensitivity: AccountResolvePayload carries
     # ACCOUNT_IDENTIFIER (CRITICAL), and render_or_json derives the real
     # tier via derive_log_sensitivity. A literal "low" here understates it
     # at the call site even though the emitted value is corrected.
     render_or_json(
-        build_envelope(data=payload),
+        build_envelope(
+            data=payload, total_count=len(ranked), returned_count=len(payload.matches)
+        ),
         output,
         cli_actor="accounts_resolve",
     )
@@ -604,12 +607,21 @@ def accounts_resolve(
         _RESOLVE_COLUMNS, payload.matches, default=_RESOLVE_DEFAULT, wide=wide
     )
     emit_human_result(
-        build_rows(
-            view.names,
-            view.rows,
-            numeric=("confidence",),
-            total_columns=view.total,
-            terminal=policy,
+        compose_human_result(
+            [
+                build_rows(
+                    view.names,
+                    view.rows,
+                    numeric=("confidence",),
+                    total_columns=view.total,
+                    terminal=policy,
+                )
+            ],
+            disclosures=(
+                [f"Showing {len(payload.matches):,} of {len(ranked):,} matches."]
+                if len(ranked) > len(payload.matches)
+                else []
+            ),
         ),
         policy=policy,
         finite_read=True,

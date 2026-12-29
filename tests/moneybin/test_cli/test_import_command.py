@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 
 from moneybin.cli.commands.import_cmd import app
 from moneybin.cli.terminal import TerminalPolicy, TerminalSymbols
+from moneybin.repositories.import_log_repo import ImportHistoryPage
 from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import (
     BatchImportResult,
@@ -454,10 +455,20 @@ _HISTORY_RECORDS = [
 ]
 
 
+def _history_page(records: list[dict[str, Any]]) -> ImportHistoryPage:
+    return ImportHistoryPage(
+        records=records,
+        total_count=57,
+        snapshot_started_at=None,
+        snapshot_import_id=None,
+        has_more=True,
+    )
+
+
 def _patched_history() -> Any:
     return patch(
-        "moneybin.services.import_service.ImportService.get_import_history",
-        return_value=_HISTORY_RECORDS,
+        "moneybin.services.import_service.ImportService.get_import_history_page",
+        return_value=_history_page(_HISTORY_RECORDS),
     )
 
 
@@ -512,8 +523,8 @@ def test_import_history_distinguishes_same_named_files(wide_terminal: None) -> N
     with (
         patch("moneybin.database.get_database", _fake_db_ctx),
         patch(
-            "moneybin.services.import_service.ImportService.get_import_history",
-            return_value=records,
+            "moneybin.services.import_service.ImportService.get_import_history_page",
+            return_value=_history_page(records),
         ),
     ):
         result = runner.invoke(app, ["history", "--wide"], catch_exceptions=False)
@@ -573,8 +584,8 @@ def test_import_history_pager_and_no_pager_receive_the_same_complete_answer(
     with (
         patch("moneybin.database.get_database", _fake_db_ctx),
         patch(
-            "moneybin.services.import_service.ImportService.get_import_history",
-            return_value=records,
+            "moneybin.services.import_service.ImportService.get_import_history_page",
+            return_value=_history_page(records),
         ),
     ):
         paged = runner.invoke(app, ["history", "--limit", "8"])
@@ -582,7 +593,7 @@ def test_import_history_pager_and_no_pager_receive_the_same_complete_answer(
 
     assert paged.exit_code == direct.exit_code == 0
     assert len(captured) == 1
-    assert "total beyond --limit is unknown" in captured[0]
+    assert "Latest 8 of 57 import(s)" in captured[0]
     assert captured[0].removesuffix("\nq return to shell\n") == direct.stdout
 
 

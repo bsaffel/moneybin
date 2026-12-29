@@ -382,6 +382,34 @@ class UndoService:
         ):
             raise refusal
 
+    @staticmethod
+    def _history_filters(
+        *,
+        domain: str | None,
+        since: str | None,
+        actor: str | None,
+        include_undone: bool,
+    ) -> tuple[str, list[object]]:
+        """Return the WHERE clause ``history`` and ``history_count`` share."""
+        clauses: list[str] = []
+        params: list[object] = []
+        if actor is not None:
+            clauses.append("actor = ?")
+            params.append(actor)
+        if since is not None:
+            clauses.append("occurred_at >= ?")
+            params.append(since)
+        if not include_undone:
+            clauses.append("is_undo = FALSE")
+        if domain is not None:
+            clauses.append(
+                f"operation_id IN (SELECT operation_id FROM {AUDIT_LOG.full_name} "  # AUDIT_LOG is a TableRef constant
+                "WHERE action LIKE ?)"
+            )
+            params.append(f"{domain}.%")
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        return where, params
+
     def history(
         self,
         *,
@@ -401,23 +429,9 @@ class UndoService:
         are hidden to reduce noise, and the originals they reversed still appear
         marked ``can_undo=False``.
         """
-        clauses: list[str] = []
-        params: list[object] = []
-        if actor is not None:
-            clauses.append("actor = ?")
-            params.append(actor)
-        if since is not None:
-            clauses.append("occurred_at >= ?")
-            params.append(since)
-        if not include_undone:
-            clauses.append("is_undo = FALSE")
-        if domain is not None:
-            clauses.append(
-                f"operation_id IN (SELECT operation_id FROM {AUDIT_LOG.full_name} "  # AUDIT_LOG is a TableRef constant
-                "WHERE action LIKE ?)"
-            )
-            params.append(f"{domain}.%")
-        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        where, params = self._history_filters(
+            domain=domain, since=since, actor=actor, include_undone=include_undone
+        )
         having_clauses: list[str] = []
         if snapshot is not None:
             having_clauses.append(
@@ -469,24 +483,10 @@ class UndoService:
         include_undone: bool = False,
         snapshot: tuple[str, str] | None = None,
     ) -> int:
-        """Count operations at or below an optional newest-first snapshot key."""
-        clauses: list[str] = []
-        params: list[object] = []
-        if actor is not None:
-            clauses.append("actor = ?")
-            params.append(actor)
-        if since is not None:
-            clauses.append("occurred_at >= ?")
-            params.append(since)
-        if not include_undone:
-            clauses.append("is_undo = FALSE")
-        if domain is not None:
-            clauses.append(
-                f"operation_id IN (SELECT operation_id FROM {AUDIT_LOG.full_name} "  # AUDIT_LOG is a TableRef constant
-                "WHERE action LIKE ?)"
-            )
-            params.append(f"{domain}.%")
-        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        """Count every operation the same filters match in ``history``."""
+        where, params = self._history_filters(
+            domain=domain, since=since, actor=actor, include_undone=include_undone
+        )
         having = ""
         if snapshot is not None:
             having = (

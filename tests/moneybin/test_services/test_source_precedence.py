@@ -19,7 +19,11 @@ from moneybin.services.categorization import (
     CategorizationRuleInput,
     CategorizationService,
 )
-from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.db_helpers import (
+    add_user_categories,
+    create_core_tables,
+    ensure_category,
+)
 
 
 @pytest.fixture()
@@ -46,11 +50,10 @@ def fresh_txn(real_db: Database) -> str:
     return txn_id
 
 
-def _write(svc: CategorizationService, txn_id: str, source: str) -> bool:
+def _write(svc: CategorizationService, db: Database, txn_id: str, source: str) -> bool:
     outcome = svc.applier.write_categorization(
         transaction_id=txn_id,
-        category="Food & Dining",
-        subcategory="Coffee Shops",
+        category_id=ensure_category(db, "Food & Dining", "Coffee Shops"),
         categorized_by=source,
     )
     return outcome.written
@@ -76,11 +79,10 @@ def test_user_overwrites_everything(real_db: Database, fresh_txn: str) -> None:
     ]:
         svc.applier.write_categorization(
             transaction_id=fresh_txn,
-            category="Initial",
-            subcategory=None,
+            category_id=ensure_category(real_db, "Initial"),
             categorized_by=predecessor,
         )
-        assert _write(svc, fresh_txn, "user") is True
+        assert _write(svc, real_db, fresh_txn, "user") is True
         assert _current_source(real_db, fresh_txn) == "user"
         real_db.execute(
             "DELETE FROM app.transaction_categories WHERE transaction_id = ?",
@@ -92,14 +94,12 @@ def test_ai_cannot_overwrite_user(real_db: Database, fresh_txn: str) -> None:
     svc = CategorizationService(real_db)
     svc.applier.write_categorization(
         transaction_id=fresh_txn,
-        category="Coffee Shops",
-        subcategory=None,
+        category_id=ensure_category(real_db, "Coffee Shops"),
         categorized_by="user",
     )
     outcome = svc.applier.write_categorization(
         transaction_id=fresh_txn,
-        category="Different Category",
-        subcategory=None,
+        category_id=ensure_category(real_db, "Different Category"),
         categorized_by="ai",
     )
     assert outcome.written is False
@@ -116,19 +116,17 @@ def test_same_source_overwrites_itself(real_db: Database, fresh_txn: str) -> Non
     svc = CategorizationService(real_db)
     svc.applier.write_categorization(
         transaction_id=fresh_txn,
-        category="First",
-        subcategory=None,
+        category_id=ensure_category(real_db, "First"),
         categorized_by="ai",
     )
     outcome = svc.applier.write_categorization(
         transaction_id=fresh_txn,
-        category="Second",
-        subcategory=None,
+        category_id=ensure_category(real_db, "Second"),
         categorized_by="ai",
     )
     assert outcome.written is True
     row = real_db.execute(
-        "SELECT category FROM app.transaction_categories WHERE transaction_id = ?",
+        "SELECT category FROM app.transaction_categories JOIN core.dim_categories USING (category_id) WHERE transaction_id = ?",
         [fresh_txn],
     ).fetchone()
     assert row is not None
@@ -147,14 +145,12 @@ def test_full_precedence_ladder(real_db: Database, fresh_txn: str) -> None:
             )
             svc.applier.write_categorization(
                 transaction_id=fresh_txn,
-                category="Initial",
-                subcategory=None,
+                category_id=ensure_category(real_db, "Initial"),
                 categorized_by=existing,
             )
             outcome = svc.applier.write_categorization(
                 transaction_id=fresh_txn,
-                category="Replacement",
-                subcategory=None,
+                category_id=ensure_category(real_db, "Replacement"),
                 categorized_by=attempted,
             )
             should_write = _PRIORITY[attempted] <= _PRIORITY[existing]
@@ -177,14 +173,14 @@ def test_rule_overrides_provider_native_across_runs(
     provider_native (6). Before the fix the row was frozen at the Plaid category
     forever — a rule created to fix it silently did nothing.
     """
+    add_user_categories(real_db, "Shopping", ("Food & Dining", "Coffee Shops"))
     svc = CategorizationService(real_db)
     # Precondition: apply_plaid_categories' output on a prior run — a
     # provider_native categorization (guarded write), tagged with the Plaid
     # source. The mechanism under test is the *later* rule override.
     svc.applier.write_categorization(
         transaction_id=fresh_txn,
-        category="Shopping",
-        subcategory=None,
+        category_id=ensure_category(real_db, "Shopping"),
         categorized_by="provider_native",
     )
     real_db.execute(
@@ -214,7 +210,7 @@ def test_rule_overrides_provider_native_across_runs(
 
     row = real_db.execute(
         "SELECT categorized_by, category, source_type "
-        "FROM app.transaction_categories WHERE transaction_id = ?",
+        "FROM app.transaction_categories JOIN core.dim_categories USING (category_id) WHERE transaction_id = ?",
         [fresh_txn],
     ).fetchone()
     assert row is not None
@@ -236,11 +232,11 @@ def test_user_edit_resets_provider_source_type(
     persists and stats grouping by ``source_type`` keeps counting the user's row
     as provider-native.
     """
+    add_user_categories(real_db, "Shopping", ("Food & Dining", "Coffee Shops"))
     svc = CategorizationService(real_db)
     svc.applier.write_categorization(
         transaction_id=fresh_txn,
-        category="Shopping",
-        subcategory=None,
+        category_id=ensure_category(real_db, "Shopping"),
         categorized_by="provider_native",
     )
     real_db.execute(
@@ -251,8 +247,7 @@ def test_user_edit_resets_provider_source_type(
 
     svc.applier.set_category_in_active_txn(
         fresh_txn,
-        category="Food & Dining",
-        subcategory="Coffee Shops",
+        category_id=ensure_category(real_db, "Food & Dining", "Coffee Shops"),
         actor="test",
     )
 
@@ -310,12 +305,17 @@ def test_auto_rule_backfill_routes_through_write_categorization(
     proposal_id = "prop_starbucks"
     real_db.execute(
         """
-        INSERT INTO app.proposed_rules
-            (proposed_rule_id, merchant_pattern, match_type, category, subcategory,
-             trigger_count, status, proposed_at, sample_txn_ids)
-        VALUES (?, ?, ?, ?, ?, ?, 'pending', CURRENT_TIMESTAMP, ?)
+        INSERT INTO app.proposed_rules (proposed_rule_id, merchant_pattern, match_type, category_id, trigger_count, status, proposed_at, sample_txn_ids)
+        VALUES (?, ?, ?, ?, ?, 'pending', CURRENT_TIMESTAMP, ?)
         """,  # test input, not executing user SQL
-        [proposal_id, "starbucks", "contains", "Coffee Shops", None, 5, []],
+        [
+            proposal_id,
+            "starbucks",
+            "contains",
+            ensure_category(real_db, "Coffee Shops"),
+            5,
+            [],
+        ],
     )
 
     result = auto_svc.approve([proposal_id])
@@ -334,8 +334,7 @@ def test_auto_rule_backfill_routes_through_write_categorization(
     # overwrite the user row.
     cat_svc.applier.write_categorization(
         transaction_id=fresh_txn,
-        category="Different Category",
-        subcategory=None,
+        category_id=ensure_category(real_db, "Different Category"),
         categorized_by="user",
     )
     assert _current_source(real_db, fresh_txn) == "user"
@@ -346,8 +345,7 @@ def test_auto_rule_backfill_routes_through_write_categorization(
     # invariant, not the SQL filter.
     outcome = real_cat.applier.write_categorization(
         transaction_id=fresh_txn,
-        category="Coffee Shops",
-        subcategory=None,
+        category_id=ensure_category(real_db, "Coffee Shops"),
         categorized_by="auto_rule",
         rule_id=result.rule_ids[0],
         confidence=1.0,
@@ -369,13 +367,13 @@ def test_blocked_write_does_not_mutate_merchant_or_proposal_state(
     refused — mutating the merchant table or proposing a rule from a rejected
     suggestion would poison future matching and learning.
     """
+    ensure_category(real_db, "Different")
     cat_svc = CategorizationService(real_db)
 
     # Pre-categorize as user (priority 1 — highest).
     cat_svc.applier.write_categorization(
         transaction_id=fresh_txn,
-        category="Coffee Shops",
-        subcategory=None,
+        category_id=ensure_category(real_db, "Coffee Shops"),
         categorized_by="user",
     )
 
@@ -410,7 +408,7 @@ def test_blocked_write_does_not_mutate_merchant_or_proposal_state(
     assert result.skipped >= 1
     # The user categorization is intact.
     row = real_db.execute(
-        "SELECT category, categorized_by FROM app.transaction_categories "
+        "SELECT category, categorized_by FROM app.transaction_categories JOIN core.dim_categories USING (category_id) "
         "WHERE transaction_id = ?",
         [fresh_txn],
     ).fetchone()
@@ -454,8 +452,7 @@ def test_write_categorization_rejects_unknown_categorized_by(
     with pytest.raises(ValueError, match="Unknown categorized_by"):
         svc.applier.write_categorization(
             transaction_id=fresh_txn,
-            category="Food & Dining",
-            subcategory=None,
+            category_id=ensure_category(real_db, "Food & Dining"),
             categorized_by="manual",  # not in _SOURCE_PRIORITY
         )
 
@@ -470,6 +467,7 @@ def test_deactivate_rule_with_reapply_re_evaluates_categorized_rows(
     becomes pending) and then run ``categorize_pending`` — since the rule was
     the only matcher, the row should remain uncategorized afterward.
     """
+    add_user_categories(real_db, ("Food & Dining", "Coffee Shops"))
     cat_svc = CategorizationService(real_db)
     creation = cat_svc.create_rules(
         [
@@ -489,7 +487,7 @@ def test_deactivate_rule_with_reapply_re_evaluates_categorized_rows(
 
     cat_svc.orchestrator.apply_rules()
     row = real_db.execute(
-        "SELECT category, categorized_by, rule_id FROM app.transaction_categories "
+        "SELECT category, categorized_by, rule_id FROM app.transaction_categories JOIN core.dim_categories USING (category_id) "
         "WHERE transaction_id = ?",
         [fresh_txn],
     ).fetchone()
@@ -518,6 +516,9 @@ def test_deactivate_rule_with_reapply_preserves_user_writes(
     ``categorized_by IN ('rule', 'auto_rule')``, so a higher-priority user
     write that happens to reference this ``rule_id`` is left intact.
     """
+    add_user_categories(
+        real_db, ("Personal", "Treats"), ("Food & Dining", "Coffee Shops")
+    )
     cat_svc = CategorizationService(real_db)
     creation = cat_svc.create_rules(
         [
@@ -538,8 +539,7 @@ def test_deactivate_rule_with_reapply_preserves_user_writes(
     # User overwrites the rule's categorization.
     cat_svc.applier.write_categorization(
         transaction_id=fresh_txn,
-        category="Personal",
-        subcategory="Treats",
+        category_id=ensure_category(real_db, "Personal", "Treats"),
         categorized_by="user",
         rule_id=rule_id,
     )
@@ -547,7 +547,7 @@ def test_deactivate_rule_with_reapply_preserves_user_writes(
     cat_svc.deactivate_rule(rule_id, reapply=True)
 
     row = real_db.execute(
-        "SELECT category, categorized_by FROM app.transaction_categories "
+        "SELECT category, categorized_by FROM app.transaction_categories JOIN core.dim_categories USING (category_id) "
         "WHERE transaction_id = ?",
         [fresh_txn],
     ).fetchone()

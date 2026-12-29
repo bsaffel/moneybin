@@ -55,9 +55,7 @@ _RULE: dict[str, Any] = {
     "min_amount": Decimal("1.00"),
     "max_amount": None,
     "account_id": None,
-    "category": "Food & Drink",
-    "subcategory": "Coffee",
-    "category_id": None,
+    "category_id": "c1",
     "priority": 10,
     "actor": "cli",
 }
@@ -67,9 +65,7 @@ def _propose(repo: ProposedRulesRepo, _: str) -> AuditEvent:
     return repo.insert(
         merchant_pattern="COFFEE",
         match_type="contains",
-        category="Food & Drink",
-        subcategory="Coffee",
-        category_id=None,
+        category_id="c1",
         status="pending",
         sample_txn_ids=["txn_1", "txn_2"],
         actor="system",
@@ -168,15 +164,12 @@ SCENARIOS: dict[str, tuple[type[BaseRepo], list[Step]]] = {
         BudgetsRepo,
         [
             lambda r, _: r.insert(
-                category="Groceries",
-                category_id=None,
+                category_id="c1",
                 monthly_amount=Decimal("400.00"),
                 start_month="2026-01",
                 actor="cli",
             ),
-            lambda r, id_: r.update(
-                id_, monthly_amount=Decimal("450.50"), category_id="c1", actor="cli"
-            ),
+            lambda r, id_: r.update(id_, monthly_amount=Decimal("450.50"), actor="cli"),
             lambda r, id_: r.delete(id_, actor="cli"),
         ],
     ),
@@ -282,7 +275,6 @@ SCENARIOS: dict[str, tuple[type[BaseRepo], list[Step]]] = {
                 trigger_count=2,
                 sample_txn_ids=["txn_3"],
                 status="pending",
-                category_id="c1",
                 actor="system",
             ),
             lambda r, id_: r.mark_approved(id_, rule_id="rule_1", actor="cli"),
@@ -363,9 +355,7 @@ SCENARIOS: dict[str, tuple[type[BaseRepo], list[Step]]] = {
         [
             lambda r, _: r.set(
                 "txn_1",
-                category="Food & Drink",
-                subcategory=None,
-                category_id=None,
+                category_id="c1",
                 categorized_by="user",
                 actor="cli",
             ),
@@ -392,9 +382,7 @@ SCENARIOS: dict[str, tuple[type[BaseRepo], list[Step]]] = {
                 split_id="split_1",
                 transaction_id="txn_1",
                 amount=Decimal("-5.00"),
-                category="Food & Drink",
-                subcategory=None,
-                category_id=None,
+                category_id="c1",
                 note=None,
                 ord=0,
                 actor="cli",
@@ -430,9 +418,7 @@ SCENARIOS: dict[str, tuple[type[BaseRepo], list[Step]]] = {
                 raw_pattern=None,
                 match_type="oneOf",
                 canonical_name="Cafe",
-                category="Food & Drink",
-                subcategory=None,
-                category_id=None,
+                category_id="c1",
                 created_by="user",
                 exemplars=["CAFE 1"],
                 actor="cli",
@@ -491,6 +477,10 @@ def _changed(old: Table, new: Table) -> tuple[Any, Any]:
 @pytest.mark.parametrize("name", SCENARIOS)
 def test_each_write_is_audited_and_undoable(db: Database, name: str) -> None:
     repo_type, steps = SCENARIOS[name]
+    # Undo restores a row only while the category it names exists.
+    db.execute(
+        "INSERT INTO app.user_categories (category_id, category) VALUES ('c1', 'Food')"
+    )
     repo = repo_type(db)
     target_id = ""
     for step in steps:

@@ -72,9 +72,7 @@ CREATE TABLE IF NOT EXISTS app.proposed_rules (
     proposed_rule_id VARCHAR PRIMARY KEY,  -- 12-char truncated UUID4 hex
     merchant_pattern VARCHAR NOT NULL,     -- Pattern to match: canonical merchant name or cleaned description
     match_type VARCHAR DEFAULT 'contains', -- How the pattern is matched: contains, exact, or regex
-    category VARCHAR NOT NULL,             -- DEPRECATED in V014 (Phase 1 dual-write): display snapshot; category_id is canonical
-    subcategory VARCHAR,                   -- DEPRECATED in V014 (Phase 1 dual-write): display snapshot; category_id is canonical
-    category_id VARCHAR,                   -- FK to core.dim_categories.category_id (added in PR #174); NULL only for orphaned legacy rows
+    category_id VARCHAR NOT NULL,          -- FK to core.dim_categories.category_id; the name is read from there
     status VARCHAR DEFAULT 'pending',      -- Lifecycle: tracking, pending, approved, rejected, superseded
     trigger_count INTEGER DEFAULT 1,       -- Number of categorizations that triggered or reinforced this proposal
     source VARCHAR DEFAULT 'pattern_detection', -- How the proposal was generated: pattern_detection or ml
@@ -84,8 +82,6 @@ CREATE TABLE IF NOT EXISTS app.proposed_rules (
     decided_by VARCHAR                     -- Who decided: 'user' or NULL if still pending
 );
 ```
-
-> **PR #174 migration note.** The category text columns are dual-write display snapshots; `category_id` is the canonical reference. Phase 2 (post-launch) drops the text columns.
 
 ### `app.categorization_rules` (existing, no schema changes)
 

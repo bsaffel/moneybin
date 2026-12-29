@@ -3207,9 +3207,13 @@ def import_history(
 
     with handle_cli_errors():
         with get_database(read_only=True) as db:
-            records = ImportService(db).get_import_history(
-                limit=limit, import_id=import_id
-            )
+            service = ImportService(db)
+            if import_id:
+                records = service.get_import_history(import_id=import_id)
+                total = len(records)
+            else:
+                page = service.get_import_history_page(limit=limit)
+                records, total = page.records, page.total_count
 
     from moneybin.privacy.payloads.imports import ImportStatusPayload
 
@@ -3219,6 +3223,8 @@ def import_history(
     render_or_json(
         build_envelope(
             data=ImportStatusPayload(records=records),
+            total_count=total,
+            returned_count=len(records),
             actions=[
                 "Use 'moneybin import revert <import_id>' to undo one batch",
             ],
@@ -3278,7 +3284,7 @@ def import_history(
             build_summary([
                 (
                     "Scope",
-                    f"Latest {len(records):,} import(s); total beyond --limit is unknown",
+                    f"Latest {len(records):,} of {total:,} import(s)",
                 ),
                 ("Next", "Use 'moneybin import revert <import_id>' to undo one batch."),
             ])
@@ -3900,6 +3906,12 @@ def import_preview(
                 repr(format_info.delimiter) if format_info.delimiter else "not set",
             ),
             ("Encoding", str(format_info.encoding)),
+            *([("Sheet", read_result.sheet_read)] if read_result.sheet_read else []),
+            *(
+                [("Other sheets", ", ".join(read_result.other_sheets))]
+                if read_result.other_sheets
+                else []
+            ),
             ("Parsed rows", f"{len(df):,}"),
             ("Trailing rows skipped", read_result.rows_skipped_trailing),
             ("Header row detected", str(read_result.has_header)),
@@ -4028,6 +4040,8 @@ def _emit_tabular_preview(
                 rows_read=len(result.df),
                 columns=list(result.df.columns),
                 mapping=dict(mapping),
+                sheet=result.sheet_read,
+                other_sheets=result.other_sheets,
                 header_position_ambiguous=result.header_position_ambiguous,
                 header_position_ambiguous_rows=disputed_row_fields(
                     result.header_position_ambiguous_rows,

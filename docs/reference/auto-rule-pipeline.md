@@ -322,7 +322,7 @@ What each one carries:
 
 - **`app.proposed_rules`:**
   - The match: `merchant_pattern`, `match_type`.
-  - The category: `category`/`subcategory` (text snapshot) + `category_id` (FK to `core.dim_categories`).
+  - The category: `category_id` (FK to `core.dim_categories`, which holds the name).
   - The evidence: `trigger_count`, `sample_txn_ids`, `source`.
   - The lifecycle: `status`, `proposed_at`, `decided_at`, `decided_by`.
 - **`app.categorization_rules`:**

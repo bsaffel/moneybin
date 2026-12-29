@@ -28,7 +28,11 @@ from moneybin.services.categorization import (
     CategorizationService,
 )
 from moneybin.services.review_queues import REVIEW_QUEUES
-from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.db_helpers import (
+    add_user_categories,
+    create_core_tables,
+    ensure_category,
+)
 
 
 @pytest.fixture
@@ -49,6 +53,7 @@ def _choosing(*answers: str):  # a patch object
 
 
 def _conflict(db: Database) -> ReviewItem:
+    add_user_categories(db, "Food & Drink", "Travel")
     service = CategorizationService(db)
     for category in ("Food & Drink", "Travel"):
         service.create_rules(
@@ -70,8 +75,8 @@ def _conflict(db: Database) -> ReviewItem:
 
 def _active_rules(db: Database) -> list[tuple[str, int]]:
     return db.execute(
-        "SELECT category, priority FROM app.categorization_rules "
-        "WHERE is_active ORDER BY priority"
+        "SELECT category, priority FROM app.categorization_rules JOIN core.dim_categories USING (category_id) "
+        "WHERE categorization_rules.is_active ORDER BY priority"
     ).fetchall()
 
 
@@ -96,10 +101,11 @@ def _term(db: Database) -> ReviewItem:
 
 def _suggested_rule(db: Database, pattern: str = "ACME COFFEE") -> ReviewItem:
     db.execute(
-        "INSERT INTO app.proposed_rules (proposed_rule_id, merchant_pattern, "
-        "match_type, category, trigger_count, sample_txn_ids) "
-        "VALUES ('proposal', ?, 'contains', 'Food & Drink', 3, ['t1'])",
-        [pattern],
+        """
+        INSERT INTO app.proposed_rules (proposed_rule_id, merchant_pattern, match_type, category_id, trigger_count, sample_txn_ids)
+        VALUES ('proposal', ?, 'contains', ?, 3, ['t1'])
+        """,
+        [pattern, ensure_category(db, "Food & Drink")],
     )
     (item,) = load_items("auto-rules")
     return item
@@ -287,7 +293,10 @@ def test_changed_item_is_not_decided(
     review_db: Database, policy: TerminalPolicy, capsys: pytest.CaptureFixture[str]
 ) -> None:
     item = _suggested_rule(review_db)
-    review_db.execute("UPDATE app.proposed_rules SET category = 'Travel'")
+    review_db.execute(
+        "UPDATE app.proposed_rules SET category_id = ?",
+        [ensure_category(review_db, "Travel")],
+    )
 
     assert not apply_decision(item, "accept", policy)
     assert "no decision saved" in capsys.readouterr().err

@@ -175,8 +175,8 @@ This is a `VIEW` over the materialized `prep.int_transactions__merged` joined to
 | `merchant_name` | VARCHAR | `COALESCE(core.dim_merchants.canonical_name, source value)`. Display only. |
 | `merchant_id` | VARCHAR | FK → `core.dim_merchants.merchant_id`. NULL when no canonical merchant has been resolved. GROUP/PARTITION on this, not `merchant_name` ([identifiers.md](../../.claude/rules/identifiers.md) Guard 1). |
 | `memo` | VARCHAR | Additional notes from highest-priority source. |
-| `category` | VARCHAR | Fallback order: `category_id` → `core.dim_categories.category`; else `app.transaction_categories.category` snapshot; else NULL. Source text never reaches it. |
-| `subcategory` | VARCHAR | Same fallback chain. |
+| `category` | VARCHAR | Looked up in `core.dim_categories` by the assigned `category_id`; NULL when uncategorized. Source text never reaches it. |
+| `subcategory` | VARCHAR | Same lookup. |
 | `categorized_by` | VARCHAR | `'rule'` \| `'ai'` \| `'user'` \| NULL. |
 | `payment_channel` | VARCHAR | `online` / `in store` / `other`. |
 | `transaction_type` | VARCHAR | Source-specific type code. |
@@ -281,7 +281,7 @@ Resolved merchant dimension. Grain: one row per `merchant_id`. `VIEW` over `app.
 | `match_type` | VARCHAR | `contains` \| `exact` \| `regex` \| `oneOf`. |
 | `canonical_name` | VARCHAR | Display name. |
 | `category_id` | VARCHAR | FK → `core.dim_categories.category_id`; NULL for merchants without a default. |
-| `category`, `subcategory` | VARCHAR | Resolved via FK with `app.user_merchants` fallback for orphaned rows. |
+| `category`, `subcategory` | VARCHAR | Looked up in `core.dim_categories` by `category_id`. |
 | `created_by` | VARCHAR | `user` \| `ai` \| `rule` \| `plaid` \| `migration`. |
 | `exemplars` | VARCHAR[] | Exact match values for `oneOf` lookup. |
 | `created_at`, `updated_at` | TIMESTAMP | UTC. |

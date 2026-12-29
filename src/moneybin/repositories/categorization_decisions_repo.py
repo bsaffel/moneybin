@@ -9,6 +9,7 @@ from moneybin.repositories.base import BaseRepo
 from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import (
     AUDIT_LOG,
+    CATEGORIES,
     CATEGORIZATION_DECISIONS,
     TRANSACTION_CATEGORIES,
 )
@@ -302,14 +303,17 @@ class CategorizationDecisionsRepo(BaseRepo):
             if status == "accepted":
                 row = self._db.execute(
                     f"""
-                    SELECT category, subcategory, category_id, categorized_by,
-                           confidence, rule_id, source_type
-                    FROM {TRANSACTION_CATEGORIES.full_name}
-                    WHERE transaction_id = ?
+                    SELECT dc.category, dc.subcategory, tc.category_id,
+                           tc.categorized_by, tc.confidence, tc.rule_id,
+                           tc.source_type
+                    FROM {TRANSACTION_CATEGORIES.full_name} AS tc
+                    JOIN {CATEGORIES.full_name} AS dc
+                      ON dc.category_id = tc.category_id
+                    WHERE tc.transaction_id = ?
                     """,  # noqa: S608  # TableRef + parameterized value
                     [before["transaction_id"]],
                 ).fetchone()
-                if row is None or row[2] is None:
+                if row is None:
                     raise ValueError(
                         "accepted categorization decision requires a current "
                         "canonical transaction category"

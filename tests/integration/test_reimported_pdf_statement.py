@@ -23,6 +23,7 @@ from moneybin.services.import_confirmation import ImportConfirmationRequiredErro
 from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import ImportService
 from moneybin.services.transaction_service import TransactionService
+from tests.moneybin.db_helpers import ensure_category
 from tests.moneybin.pdf_statement_fixtures import write_checking_statement_pdf
 
 pytestmark = pytest.mark.integration
@@ -196,7 +197,8 @@ def _annotations(db: Database) -> list[tuple[str, str, str, str]]:
         FROM core.fct_transactions AS t
         JOIN app.transaction_notes AS n USING (transaction_id)
         JOIN app.transaction_tags AS g USING (transaction_id)
-        JOIN app.transaction_categories AS c USING (transaction_id)
+        JOIN app.transaction_categories AS tc USING (transaction_id)
+        JOIN core.dim_categories AS c ON c.category_id = tc.category_id
         ORDER BY t.transaction_id
         """
     ).fetchall()
@@ -210,13 +212,14 @@ def test_revert_then_reimport_keeps_notes_tags_and_categories(
     db = pipeline_db
     first_import, _ = _import_first(db, download(1))
     refresh(db)
+    CategorizationService(db).applier.create_category("Kept")
     service = TransactionService(db)
     for transaction_id in _core_ids(db):
         service.add_note(transaction_id, "kept", actor="cli")
         service.add_tags(transaction_id, ["kept"], actor="cli")
         db.begin()
         CategorizationService(db).applier.set_category_in_active_txn(
-            transaction_id, category="Kept", subcategory=None, actor="cli"
+            transaction_id, category_id=ensure_category(db, "Kept"), actor="cli"
         )
         db.commit()
     before = _annotations(db)

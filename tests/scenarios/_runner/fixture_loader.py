@@ -24,7 +24,7 @@ from moneybin.tables import (
     TABULAR_TRANSACTIONS,
     TRANSACTION_CATEGORIES,
 )
-from tests.moneybin.db_helpers import link_raw_accounts
+from tests.moneybin.db_helpers import ensure_category, link_raw_accounts
 from tests.scenarios._runner.loader import FIXTURES_ROOT, FixtureSpec
 
 
@@ -155,11 +155,10 @@ def _seed_category_overrides(db: Database, spec: FixtureSpec) -> None:
     """
     _upsert_sql = (
         f"INSERT INTO {TRANSACTION_CATEGORIES.full_name}"  # noqa: S608  # TableRef constant; values parameterized
-        " (transaction_id, category, subcategory, categorized_by)"
-        " VALUES (?, ?, ?, ?)"
+        " (transaction_id, category_id, categorized_by)"
+        " VALUES (?, ?, ?)"
         " ON CONFLICT (transaction_id) DO UPDATE SET"
-        " category = EXCLUDED.category,"
-        " subcategory = EXCLUDED.subcategory,"
+        " category_id = EXCLUDED.category_id,"
         " categorized_by = EXCLUDED.categorized_by"
     )
     for override in spec.categories:
@@ -170,5 +169,9 @@ def _seed_category_overrides(db: Database, spec: FixtureSpec) -> None:
         gold_id = hashlib.sha256(raw.encode()).hexdigest()[:16]
         db.execute(
             _upsert_sql,
-            [gold_id, override.category, override.subcategory, override.categorized_by],
+            [
+                gold_id,
+                ensure_category(db, override.category, override.subcategory),
+                override.categorized_by,
+            ],
         )

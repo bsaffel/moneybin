@@ -268,8 +268,6 @@ def test_pending_selection_matches_revision_and_undo_projection(db: Database) ->
     for transaction_id in ("changed-revision", "stale-pending", "categorized"):
         categories.set(
             transaction_id,
-            category="Food",
-            subcategory=None,
             category_id="food",
             actor="test",
         )

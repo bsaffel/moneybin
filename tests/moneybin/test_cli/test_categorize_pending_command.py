@@ -61,6 +61,8 @@ def test_categorize_pending_nonempty_result_does_not_crash(
 ) -> None:
     """A non-empty pending queue renders instead of raising TypeError."""
     mock_get_db.return_value.__enter__.return_value = MagicMock()
+    queries = mock_svc_cls.return_value.queries
+    queries.count_uncategorized_transactions.return_value = 57
     svc = mock_svc_cls.return_value
     svc.queries.list_uncategorized_transactions.return_value = [_ROW]
 
@@ -76,6 +78,8 @@ def test_categorize_pending_json_includes_pending_transfer_match(
 ) -> None:
     """`--output json` threads `pending_transfer_match` through, matching MCP."""
     mock_get_db.return_value.__enter__.return_value = MagicMock()
+    queries = mock_svc_cls.return_value.queries
+    queries.count_uncategorized_transactions.return_value = 57
     svc = mock_svc_cls.return_value
     svc.queries.list_uncategorized_transactions.return_value = [_ROW]
 
@@ -92,6 +96,8 @@ def test_categorize_pending_empty_result(
 ) -> None:
     """An empty pending queue still renders cleanly (pre-existing behavior)."""
     mock_get_db.return_value.__enter__.return_value = MagicMock()
+    queries = mock_svc_cls.return_value.queries
+    queries.count_uncategorized_transactions.return_value = 57
     svc = mock_svc_cls.return_value
     svc.queries.list_uncategorized_transactions.return_value = []
 
@@ -114,6 +120,8 @@ def test_categorize_pending_renders_amount_as_a_signed_flow(
     age_days`, a ranking weight in no currency.
     """
     mock_get_db.return_value.__enter__.return_value = MagicMock()
+    queries = mock_svc_cls.return_value.queries
+    queries.count_uncategorized_transactions.return_value = 57
     svc = mock_svc_cls.return_value
     svc.queries.list_uncategorized_transactions.return_value = [_ROW]
 
@@ -131,6 +139,8 @@ def test_categorize_pending_empty_queue_explains_scope_and_next_action(
 ) -> None:
     """A clear queue must distinguish no work from a failed lookup."""
     mock_get_db.return_value.__enter__.return_value = MagicMock()
+    queries = mock_svc_cls.return_value.queries
+    queries.count_uncategorized_transactions.return_value = 57
     mock_svc_cls.return_value.queries.list_uncategorized_transactions.return_value = []
 
     result = runner.invoke(app, ["pending", "--no-pager"])
@@ -150,11 +160,13 @@ def test_categorize_pending_help_offers_no_pager_without_opening_database() -> N
 
 @patch("moneybin.services.categorization.CategorizationService")
 @patch("moneybin.cli.commands.transactions.categorize.get_database")
-def test_categorize_pending_at_limit_discloses_unknown_total_under_quiet(
+def test_categorize_pending_at_limit_discloses_the_total_under_quiet(
     mock_get_db: MagicMock, mock_svc_cls: MagicMock
 ) -> None:
     """A bounded queue must not claim its first batch is the whole queue."""
     mock_get_db.return_value.__enter__.return_value = MagicMock()
+    queries = mock_svc_cls.return_value.queries
+    queries.count_uncategorized_transactions.return_value = 57
     mock_svc_cls.return_value.queries.list_uncategorized_transactions.return_value = [
         _ROW
     ] * 2
@@ -162,7 +174,7 @@ def test_categorize_pending_at_limit_discloses_unknown_total_under_quiet(
     result = runner.invoke(app, ["pending", "--limit", "2", "--quiet", "--no-pager"])
 
     assert result.exit_code == 0, result.output
-    assert "Showing 2 (limit 2; total unknown)." in result.stdout
+    assert "Showing 2 of 57." in result.stdout
 
 
 @patch("moneybin.services.categorization.CategorizationService")
@@ -173,6 +185,8 @@ def test_categorize_pending_filtered_empty_state_names_effective_scope(
 ) -> None:
     """A filtered empty queue must not read like the global queue is empty."""
     mock_get_db.return_value.__enter__.return_value = MagicMock()
+    queries = mock_svc_cls.return_value.queries
+    queries.count_uncategorized_transactions.return_value = 57
     mock_accounts.return_value.resolve_account.return_value = (
         "acct-12345678901234567890"
     )
@@ -210,6 +224,8 @@ def test_categorize_pending_pager_and_no_pager_receive_the_same_complete_answer(
 ) -> None:
     """Paging consumes the rendered answer; bypass prints that exact answer."""
     mock_get_db.return_value.__enter__.return_value = MagicMock()
+    queries = mock_svc_cls.return_value.queries
+    queries.count_uncategorized_transactions.return_value = 57
     long_row = {**_ROW, "transaction_id": "txn_123456789012345678901234567890"}
     mock_svc_cls.return_value.queries.list_uncategorized_transactions.return_value = [
         long_row
@@ -235,7 +251,7 @@ def test_categorize_pending_pager_and_no_pager_receive_the_same_complete_answer(
 
     assert paged.exit_code == direct.exit_code == 0
     assert len(captured) == 1
-    assert "Showing 4 (limit 4; total unknown)." in captured[0]
+    assert "Showing 4 of 57." in captured[0]
     assert captured[0].removesuffix("\nq return to shell\n") == direct.stdout
 
 
@@ -247,6 +263,8 @@ def test_categorize_pending_narrow_layout_keeps_identity_and_money_facts(
 ) -> None:
     """Mandatory selection and financial facts survive terminal widths."""
     mock_get_db.return_value.__enter__.return_value = MagicMock()
+    queries = mock_svc_cls.return_value.queries
+    queries.count_uncategorized_transactions.return_value = 57
     transaction_id = "txn_123456789012345678901234567890"
     mock_svc_cls.return_value.queries.list_uncategorized_transactions.return_value = [
         {
@@ -281,6 +299,8 @@ def test_categorize_pending_stacked_amount_uses_the_ascii_minus(
 ) -> None:
     """The stack must honor the same terminal minus as shared money tables."""
     mock_get_db.return_value.__enter__.return_value = MagicMock()
+    queries = mock_svc_cls.return_value.queries
+    queries.count_uncategorized_transactions.return_value = 57
     mock_svc_cls.return_value.queries.list_uncategorized_transactions.return_value = [
         _ROW
     ]
@@ -315,6 +335,8 @@ def test_categorize_pending_uses_a_table_only_when_complete_rows_fit(
     )
 
     mock_get_db.return_value.__enter__.return_value = MagicMock()
+    queries = mock_svc_cls.return_value.queries
+    queries.count_uncategorized_transactions.return_value = 57
     mock_svc_cls.return_value.queries.list_uncategorized_transactions.return_value = [
         _ROW
     ]
@@ -349,6 +371,8 @@ def test_categorize_pending_wide_fitting_queue_keeps_one_row_per_transaction(
 ) -> None:
     """A normal terminal keeps a short multi-row queue scannable."""
     mock_get_db.return_value.__enter__.return_value = MagicMock()
+    queries = mock_svc_cls.return_value.queries
+    queries.count_uncategorized_transactions.return_value = 57
     mock_svc_cls.return_value.queries.list_uncategorized_transactions.return_value = [
         {**_ROW, "transaction_id": "txn_a", "description": "Coffee"},
         {**_ROW, "transaction_id": "txn_b", "description": "Groceries"},
