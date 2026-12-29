@@ -102,6 +102,21 @@ class TestUnbuiltReads:
         assert caught.value.recovery_actions is not None
         assert [step.tool for step in caught.value.recovery_actions] == ["refresh_run"]
 
+    def test_a_previewed_file_is_not_imported_data(self) -> None:
+        with get_database(read_only=False) as db:
+            db.execute(
+                """
+                INSERT INTO raw.import_preview_snapshots
+                VALUES ('preview-1', 'a,b'::BLOB, CURRENT_TIMESTAMP)
+                """
+            )
+
+        with get_database(read_only=True) as db:
+            error = unbuilt_error(db)
+
+        assert error is not None and error.recovery_actions is not None
+        assert "refresh_run" not in [step.tool for step in error.recovery_actions]
+
     async def test_recovery_actions_name_registered_tools(self) -> None:
         init_db()
         with get_database(read_only=True) as db:

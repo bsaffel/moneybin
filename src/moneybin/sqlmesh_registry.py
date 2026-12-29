@@ -390,14 +390,15 @@ def unbuilt_error(db: Database) -> UserError | None:
     """The answer to a read of a never-built warehouse; ``None`` once it is built."""
     if not model_presence(db).never_built:
         return None
-    row = db.execute(
+    filled = db.execute(
         """
-        SELECT COALESCE(SUM(estimated_size), 0)
+        SELECT LOWER(table_name)
         FROM duckdb_tables()
-        WHERE schema_name = 'raw'
+        WHERE schema_name = 'raw' AND estimated_size > 0
         """
-    ).fetchone()
-    if row is not None and row[0]:
+    ).fetchall()
+    # Not every raw table: `import_preview` stages a file before any import.
+    if raw_tables_read_by_models().intersection(name for (name,) in filled):
         return UserError(
             "This profile's imported data has not been processed yet.",
             code=error_codes.INFRA_DATABASE_NOT_BUILT,
