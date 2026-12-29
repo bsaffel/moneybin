@@ -1015,7 +1015,7 @@ def test_pdf_cleanup_failure_logs_omit_exception_messages(
     ):
         import_answering_gate(svc, fake_pdf, refresh=False)
 
-    assert "PDF finalize_import(failed) raised for import_id=" in caplog.text
+    assert "finalize_import(failed) raised for import_id=" in caplog.text
     if failing_stage == "ingest":
         assert "PDF cleanup DELETE failed on " in caplog.text
     assert "RuntimeError at " in caplog.text

@@ -351,7 +351,7 @@ def test_seed_cleanup_failure_logs_omit_exception_messages(
         svc.import_file(holdings_pdf, refresh=False)
 
     assert "PDF cleanup DELETE failed for import_id=" in caplog.text
-    assert "PDF finalize_import(failed) raised for import_id=" in caplog.text
+    assert "finalize_import(failed) raised for import_id=" in caplog.text
     assert "RuntimeError at " in caplog.text
     for secret in ("-2412.55", "-9876.54", "-1357.90"):
         assert secret not in caplog.text

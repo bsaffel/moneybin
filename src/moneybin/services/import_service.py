@@ -3951,12 +3951,10 @@ class ImportService:
             partial_transactions = (
                 e.rows_loaded.transactions_loaded if write_failed else 0
             )
-            self._import_log.finalize_import(
+            self._mark_import_failed(
                 import_id,
-                status="failed",
                 rows_total=partial_total,
                 rows_imported=partial_transactions,
-                outcome="needs_help",
             )
             IMPORT_ERRORS_TOTAL.labels(
                 source_type="ofx",
@@ -4000,12 +3998,10 @@ class ImportService:
                 self._capture_new_account_metadata(resolved_account, given)
             result.accounts_created = tuple(created)
         except Exception:
-            self._import_log.finalize_import(
+            self._mark_import_failed(
                 import_id,
-                status="failed",
                 rows_total=sum(rows_loaded.values()),
                 rows_imported=rows_loaded["transactions"],
-                outcome="needs_help",
             )
             IMPORT_ERRORS_TOTAL.labels(source_type="ofx", error_type="resolve").inc()
             raise
@@ -5377,11 +5373,8 @@ class ImportService:
         except (
             Exception
         ) as e:  # re-raised as ValueError after recording rejection in DB
-            self._finalize_tabular_batch(
-                import_id,
-                rows_total=len(df),
-                rows_imported=0,
-                rows_rejected=len(df),
+            self._mark_import_failed(
+                import_id, rows_total=len(df), rows_rejected=len(df)
             )
             observations.counter(
                 IMPORT_ERRORS_TOTAL,
@@ -5440,11 +5433,7 @@ class ImportService:
             )
         except Exception:
             if not in_outer_txn:  # else the transaction may already be aborted
-                self._finalize_tabular_batch(
-                    import_id,
-                    rows_total=len(df),
-                    rows_imported=0,
-                )
+                self._mark_import_failed(import_id, rows_total=len(df))
             observations.counter(
                 IMPORT_ERRORS_TOTAL,
                 labels={"source_type": accounts.source_type, "error_type": "load"},
@@ -6632,6 +6621,31 @@ class ImportService:
         )
         _count_pdf_error(observations, "read")
 
+    def _mark_import_failed(
+        self,
+        import_id: str,
+        *,
+        rows_total: int = 0,
+        rows_imported: int = 0,
+        rows_rejected: int = 0,
+        outcome: ImportOutcome = "needs_help",
+    ) -> None:
+        """Mark a started import ``failed``; the caller re-raises its own error."""
+        try:
+            self._import_log.finalize_import(
+                import_id,
+                status="failed",
+                rows_total=rows_total,
+                rows_imported=rows_imported,
+                outcome=outcome,
+                rows_rejected=rows_rejected,
+            )
+        except Exception as e:  # must not replace the error being raised
+            logger.warning(
+                f"finalize_import(failed) raised for import_id={import_id[:8]}...: "
+                f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
+            )
+
     def _fail_pdf_import(
         self,
         import_id: str,
@@ -6641,19 +6655,7 @@ class ImportService:
     ) -> None:
         """Log and count a PDF import as failed; the caller re-raises its error."""
         _count_pdf_error(observations, "load")
-        try:
-            self._import_log.finalize_import(
-                import_id,
-                status="failed",
-                rows_total=0,
-                rows_imported=0,
-                outcome=outcome,
-            )
-        except Exception as e:  # never masks the error the caller is raising
-            logger.warning(
-                f"PDF finalize_import(failed) raised for import_id={import_id[:8]}...: "
-                f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
-            )
+        self._mark_import_failed(import_id, outcome=outcome)
 
     def _import_pdf(
         self,
