@@ -1,4 +1,4 @@
-<!-- Last reviewed: 2026-12-26 -->
+<!-- Last reviewed: 2026-12-29 -->
 # Direct SQL access
 
 MoneyBin stores your finances in an encrypted DuckDB file. Any DuckDB client that supplies the encryption key on `ATTACH` reads that file with ordinary SQL, with no MoneyBin process in the path.
@@ -485,9 +485,35 @@ A one-time approval covers one import and never opens these rows. An app MoneyBi
 
 ### Row and time caps
 
-- **Row cap:** `mcp.max_rows` from `MoneyBinSettings` (default **1000**), shared by both surfaces. Results are buffered, not streamed.
+- **Row cap:** `mcp.max_rows` from `MoneyBinSettings` (default **1000**), shared by both surfaces. Results are buffered, not streamed. [Read past the row cap](#read-past-the-row-cap) says how to get the rest.
 - **Time cap, MCP:** `mcp.tool_timeout_seconds` (default **30 s**), applied by the MCP tool decorator only. On timeout the active DuckDB statement is interrupted.
 - **Time cap, CLI:** `moneybin sql query` has no wall-clock cap. A long query runs until DuckDB finishes it; cap the work yourself with a `LIMIT` or a narrower date filter.
+
+### Read past the row cap
+
+A capped `moneybin sql query` says so under the table, and in `actions` with `--output json`. To read every row, sort by a unique column and page from the start:
+
+```bash
+uv run moneybin sql query "SELECT transaction_id, amount FROM core.fct_transactions ORDER BY transaction_id"
+uv run moneybin sql query "SELECT transaction_id, amount FROM core.fct_transactions ORDER BY transaction_id OFFSET 1000"
+```
+
+Raise `OFFSET` by 1000 each run until the notice stops. Three rules keep pages from skipping or repeating rows:
+
+- If your first run was not sorted, run it again sorted. Its rows are not the first page of the sorted result.
+- If no single column is unique, sort by several that are unique together. In a grouped query, that is every `GROUP BY` column.
+- Don't sort by a hidden account number. Its stand-in changes on each run.
+
+To get every row at once, export instead. The row cap does not apply to exports:
+
+| You want | Run |
+|---|---|
+| The [13 main tables](cli-reference.md#export) | `moneybin export bundle` |
+| Your own query | [Save it as a report](reports.md#save-your-own-report), then [export the report](reports.md#export-a-report) |
+
+Exported files are not encrypted. By default an export hides account numbers, and one of a saved report also renames your columns; `--unredacted` turns both off. Other values are [exported as your query returns them](reports.md#export-a-report).
+
+To see a saved report in the terminal instead, use `moneybin reports run`, which returns up to 1,000,000 rows unless you pass `--limit`.
 
 ### Sensitivity tier and privacy log
 
