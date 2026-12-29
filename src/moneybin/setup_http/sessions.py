@@ -3,7 +3,7 @@
 import asyncio
 import json
 import re
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import get_args
 
 from pydantic import TypeAdapter
@@ -11,13 +11,17 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 
 from moneybin.services.assistant_setup.connection import (
+    AmbiguousPairingError,
     ConnectionAttempt,
     ConnectionCheck,
-    ConnectionEvidence,
     ConnectionSession,
+    GuidedSetup,
+    GuidedStepError,
+    StalePreflightError,
 )
 from moneybin.services.assistant_setup.models import LaunchContext
 from moneybin.services.assistant_setup.session import SetupSession
+from moneybin.services.remote_access.control import valid_pairing_value
 from moneybin.setup_http.errors import check_in_progress, error
 from moneybin.setup_http.schemas import (
     CONNECTIONS,
@@ -30,6 +34,8 @@ from moneybin.setup_http.schemas import (
     CreateConnectionSession,
     CreateSession,
     PageRequest,
+    PairingProof,
+    Publication,
     RuntimeStatus,
     SessionStatus,
 )
@@ -39,8 +45,9 @@ from moneybin.utils.user_config import normalize_profile_name
 _MAX_POSTS = 128
 _MAX_BODY = 1024
 _CHECK_SECONDS = 5
-Selection = CreateSession | CreateConnectionSession
-_INJECTED_SELECTION: TypeAdapter[Selection] = TypeAdapter(Selection)
+Creation = CreateSession | CreateConnectionSession
+Selection = Creation | Publication
+_INJECTED_SELECTION: TypeAdapter[Creation] = TypeAdapter(Creation)
 
 
 def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -59,7 +66,8 @@ async def _selection(request: Request, allow_live: bool) -> Selection | None:
         if len(body) + len(chunk) > _MAX_BODY:
             raise ValueError
         body.extend(chunk)
-    if path != ROOT:
+    publish = path.endswith("/publication-requests")
+    if path != ROOT and not publish:
         if body:
             raise ValueError
         return None
@@ -70,6 +78,8 @@ async def _selection(request: Request, allow_live: bool) -> Selection | None:
     ):
         raise ValueError
     data = json.loads(body.decode(), object_pairs_hook=_unique_fields)
+    if publish:
+        return Publication.model_validate(data)
     if allow_live:
         return _INJECTED_SELECTION.validate_python(data)
     return CreateSession.model_validate(data)
@@ -90,9 +100,18 @@ def _status(
             assistant=session.binding.assistant,
             phase=session.phase,
             revision=session.revision,
-            next_action="restart_setup"
-            if session.phase == "ambiguous"
-            else "run_checks",
+            preflight=session.preflight.readiness if session.preflight else None,
+            next_action=(
+                "restart_setup"
+                if session.phase == "ambiguous"
+                else "confirm_publication"
+                if session.phase == "review_publication"
+                else "prepare_identity"
+                if session.phase == "prepare_identity"
+                else "pair_browser"
+                if session.phase == "ready_to_pair"
+                else "run_checks"
+            ),
         )
     else:
         action = {"ready": "review_handoff", "completed": "close"}.get(
@@ -151,6 +170,7 @@ class Sessions:
         profile: str,
         launch_context: LaunchContext,
         connection_check: ConnectionCheck | None = None,
+        guided_setup: GuidedSetup | None = None,
     ) -> None:
         """Resolve the trusted profile before accepting browser input."""
         if (
@@ -163,8 +183,12 @@ class Sessions:
         self.context: LaunchContext = launch_context
         self.owner: SetupLaunch | None = None
         self.session: SetupSession | ConnectionSession | None = None
-        self.connection_check = connection_check
-        self.pending: asyncio.Task[ConnectionEvidence] | None = None
+        self.connection_check = (
+            guided_setup.runtime if guided_setup else connection_check
+        )
+        self.guided = guided_setup
+        self.pending: asyncio.Task[tuple[ConnectionSession, str | None]] | None = None
+        self.pairing: tuple[str, str] | None = None
         self.receipts: dict[
             str, tuple[tuple[str, str | None, Selection | None], Response | None]
         ] = {}
@@ -174,6 +198,22 @@ class Sessions:
         self.session = None
         if self.pending is not None:
             self.pending.cancel()
+        self._abandon_pairing()
+
+    def _abandon_pairing(self) -> None:
+        if self.owner and self.guided and self.pairing:
+            self.owner.cleanup = asyncio.create_task(
+                self._cancel(self.guided, *self.pairing)
+            )
+            self.pairing = None
+
+    async def _cancel(self, setup: GuidedSetup, attempt: str, generation: str) -> None:
+        try:
+            async with asyncio.timeout(_CHECK_SECONDS):
+                await setup.cancel_pairing(attempt=attempt, generation=generation)
+        except (OSError, RuntimeError, ValueError):
+            # The worker also expires its proof independently of this launch.
+            pass
 
     async def handle(self, request: Request) -> Response:
         """Serialize admission, revision check and update on the launch event loop."""
@@ -232,7 +272,15 @@ class Sessions:
                 self.receipts.pop(key, None)
             raise
         if key is not None and launch.outcome is None:
-            self.receipts[key] = fingerprint, response
+            # Never retain a bearer value in the replay history.
+            once = (
+                request.scope["path"].endswith("/pairings")
+                and response.status_code == 200
+            )
+            self.receipts[key] = (
+                fingerprint,
+                error("key_conflict") if once else response,
+            )
         return response
 
     async def _apply(
@@ -242,7 +290,7 @@ class Sessions:
         tag: str | None,
         selection: Selection | None,
     ) -> Response:
-        if selection is not None:
+        if isinstance(selection, CreateSession | CreateConnectionSession):
             if self.session:
                 return error("session_exists")
             self.owner = launch
@@ -265,21 +313,23 @@ class Sessions:
         if request.method == "DELETE":
             launch.close("cancelled")
             return Response(status_code=204)
+        action = request.scope["path"].rsplit("/", 1)[-1]
         if isinstance(session, ConnectionSession):
             if self.pending is not None:
                 return check_in_progress()
-            if (
-                request.scope["path"].endswith("/finish")
-                or self.connection_check is None
-            ):
+            if action == "finish" or self.connection_check is None:
                 return error("denied")
-            return await self._check(launch, session, self.connection_check)
-        if request.scope["path"].endswith("/finish"):
+            return await self._check(
+                launch, session, self.connection_check, action, selection
+            )
+        if action == "finish":
             finished = session.finish()
             if finished is None:
                 return error("checks_required")
             launch.close("completed")
             return _status(finished)
+        if action != "checks":
+            return error("denied")
         try:
             checked = session.checked()
         except (OSError, RuntimeError):
@@ -290,28 +340,110 @@ class Sessions:
         self.session = checked
         return _status(checked)
 
+    async def _advance(
+        self,
+        launch: SetupLaunch,
+        session: ConnectionSession,
+        check: ConnectionCheck,
+        action: str,
+        publication: Publication | None,
+        deadline: float,
+    ) -> tuple[ConnectionSession, str | None]:
+        def check_active() -> None:
+            # A dependency may swallow cancellation while revalidating.
+            if (
+                launch.outcome is not None
+                or asyncio.get_running_loop().time() >= deadline
+                or self.pending is None
+                or self.pending.cancelling()
+            ):
+                raise TimeoutError
+
+        if self.guided is None:
+            return session.checked(await check(session.binding)), None
+        if session.phase == "ambiguous":
+            raise GuidedStepError
+        if action == "checks":
+            return await session.inspect(self.guided), None
+        if action == "pairings":
+            if self.pairing:
+                raise GuidedStepError
+            attempt, generation = await session.pairing_target(self.guided)
+            check_active()
+            self.pairing = attempt, generation
+            proof = await self.guided.begin_pairing(
+                attempt=attempt, generation=generation, origin=launch.origin
+            )
+            if not valid_pairing_value(proof):
+                raise ValueError("Invalid pairing response.")
+            return replace(
+                session, revision=session.revision + 1, phase="pairing_pending"
+            ), proof
+        intent = (publication.profile, publication.address) if publication else None
+        prepared = await session.prepare(
+            self.guided, publication=intent, check_active=check_active
+        )
+        return prepared, None
+
     async def _check(
-        self, launch: SetupLaunch, session: ConnectionSession, check: ConnectionCheck
+        self,
+        launch: SetupLaunch,
+        session: ConnectionSession,
+        check: ConnectionCheck,
+        action: str,
+        publication: Publication | None,
     ) -> Response:
+        def unavailable() -> Response:
+            if action == "pairings" and self.pairing:
+                # A worker might have issued the proof before losing its reply.
+                launch.close("blocked")
+                return error("denied")
+            return error("unavailable")
+
         # A checker may catch cancellation. Stop waiting at the deadline, but
         # keep its slot occupied until it actually stops.
         loop = asyncio.get_running_loop()
         deadline = loop.time() + _CHECK_SECONDS
-        task = self.pending = asyncio.create_task(check(session.binding))
+        task = self.pending = asyncio.create_task(
+            self._advance(launch, session, check, action, publication, deadline)
+        )
         try:
             done, _ = await asyncio.wait({task}, timeout=_CHECK_SECONDS)
             if launch.outcome is not None or self.session is not session:
                 return error("expired")
             if not done or loop.time() >= deadline or task.cancelled():
-                return error("unavailable")
+                return unavailable()
             try:
-                checked = session.checked(task.result())
+                checked, proof = task.result()
+            except StalePreflightError:
+                return error("stale_revision")
+            except AmbiguousPairingError:
+                launch.close("blocked")
+                return error("denied")
+            except GuidedStepError:
+                return error("denied")
             except (OSError, RuntimeError, ValueError):
-                return error("unavailable")
+                return unavailable()
             if launch.outcome is not None:
                 return error("expired")
             self.session = checked
-            return _status(checked)
+            if checked.phase == "ambiguous":
+                self._abandon_pairing()
+            launch.handoff_target = (
+                checked.preflight.readiness.address.removesuffix("/mcp") + "/setup/pair"
+                if checked.phase == "ready_to_pair" and checked.preflight
+                else None
+            )
+            if proof is not None:
+                return JSONResponse(
+                    PairingProof(proof=proof).model_dump(),
+                    headers={"ETag": f'"{checked.revision}"'},
+                )
+            response = _status(checked)
+            if action in ("preparations", "publication-requests"):
+                response.status_code = 202
+                response.headers["Location"] = f"{ROOT}/{checked.id}"
+            return response
         finally:
             if task.done():
                 self._release(task)
@@ -319,7 +451,9 @@ class Sessions:
                 task.cancel()
                 task.add_done_callback(self._release)
 
-    def _release(self, task: asyncio.Task[ConnectionEvidence]) -> None:
+    def _release(
+        self, task: asyncio.Task[tuple[ConnectionSession, str | None]]
+    ) -> None:
         if not task.cancelled():
             task.exception()  # Consume failures even after expiry or cancellation.
         self.pending = None

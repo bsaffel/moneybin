@@ -1,5 +1,6 @@
 """Launch setup with synthetic profiles and a disposable browser."""
 
+import asyncio
 import shutil
 import subprocess  # noqa: S404  # run the browser driver with authority on stdin
 from concurrent.futures import Future
@@ -9,8 +10,10 @@ import pytest
 from typer.testing import CliRunner
 
 from moneybin.cli.main import app
+from moneybin.setup_http import launch_setup
 from moneybin.utils.user_config import generate_profile_config
 from tests.e2e.conftest import run_cli
+from tests.moneybin.test_setup_http.test_guided import OfflineSetup
 
 pytestmark = pytest.mark.e2e
 
@@ -31,7 +34,7 @@ def test_setup_refuses_unregistered_profile(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("assistant", ["claude", "chatgpt"])
-@pytest.mark.parametrize("mode", ["local", "snapshot", "live"])
+@pytest.mark.parametrize("mode", ["local", "snapshot", "live", "guided"])
 def test_browser_setup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, assistant: str, mode: str
 ) -> None:
@@ -63,10 +66,20 @@ def test_browser_setup(
         finished.set_result(result.returncode)
         return result.returncode == 0
 
-    monkeypatch.setattr("moneybin.cli.commands.mcp_setup.open_browser", browser)
-    result = CliRunner().invoke(app, ["mcp", "remote", "setup", "--profile", "example"])
-    assert result.exit_code == 0, result.output
-    assert ("cancelled" if mode == "live" else "completed") in result.stderr.lower()
+    if mode == "guided":
+        setup = OfflineSetup()
+        setup.enrolled = setup.running = True
+        outcome = asyncio.run(launch_setup(setup.routes(), open_browser=browser))
+        assert outcome == "cancelled"
+        assert setup.pair is not None
+        assert setup.cancelled == [setup.pair[:2]]
+    else:
+        monkeypatch.setattr("moneybin.cli.commands.mcp_setup.open_browser", browser)
+        result = CliRunner().invoke(
+            app, ["mcp", "remote", "setup", "--profile", "example"]
+        )
+        assert result.exit_code == 0, result.output
+        assert ("cancelled" if mode == "live" else "completed") in result.stderr.lower()
+        assert "127.0.0.1" not in result.output
     assert finished.result(timeout=30) == 0
-    assert "127.0.0.1" not in result.output
     assert not (directory / "moneybin.duckdb").exists()
