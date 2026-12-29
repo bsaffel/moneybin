@@ -1,7 +1,8 @@
 """``ImportLogRepo`` — batch-lifecycle bookkeeping over ``app.import_log``.
 
 Both tabular and OFX import paths call these methods to create batches
-(``begin_import``), finalize them with row counts (``finalize_import``),
+(``begin_import``), finalize them with row counts (``finalize_import``, or
+``mark_failed`` while another error is being raised),
 query history (``get_import_history``), and check for prior imports of a
 source file (``find_existing_import``). ``open_import``/``close_import``/
 ``mark_reverted`` cover the callers that don't fit that shape (see their
@@ -40,6 +41,7 @@ from dataclasses import dataclass
 from typing import Literal, get_args
 
 from moneybin.database import Database
+from moneybin.errors import exception_origin
 from moneybin.tables import (
     IMPORT_LOG,
     MANUAL_INVESTMENT_TRANSACTIONS,
@@ -382,6 +384,31 @@ class ImportLogRepo:
             f"Import {import_id[:8]}... finalized: {status} "
             f"({rows_imported} imported, {rows_rejected} rejected)"
         )
+
+    def mark_failed(
+        self,
+        import_id: str,
+        *,
+        rows_total: int = 0,
+        rows_imported: int = 0,
+        rows_rejected: int = 0,
+        outcome: ImportOutcome = "needs_help",
+    ) -> None:
+        """Mark a started import ``failed``; the caller re-raises its own error."""
+        try:
+            self.finalize_import(
+                import_id,
+                status="failed",
+                rows_total=rows_total,
+                rows_imported=rows_imported,
+                outcome=outcome,
+                rows_rejected=rows_rejected,
+            )
+        except Exception as e:  # must not replace the error being raised
+            logger.warning(
+                f"finalize_import(failed) raised for import_id={import_id[:8]}...: "
+                f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
+            )
 
     def get_import_history(
         self, *, import_id: str
