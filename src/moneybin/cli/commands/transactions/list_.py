@@ -111,7 +111,7 @@ def transactions_list(
         None, "--to", help="End date YYYY-MM-DD, inclusive."
     ),
     categories: list[str] = typer.Option(
-        [], "--category", help="Category filter (repeatable)."
+        [], "--category", help="Exact top-level category name (repeatable)."
     ),
     amount_min: str | None = typer.Option(
         None, "--amount-min", help="Minimum amount as decimal string (e.g. '-50.00')."

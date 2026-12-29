@@ -60,9 +60,20 @@ Run `accounts set <id> --exclude`, then `moneybin refresh` or `moneybin transfor
 
 #### When a missing balance blanks the total
 
-An account in net worth that holds value but has no balance at all blanks the `net-worth` total. Holding value means holdings, or any transaction. Three places show the cause:
+An account in net worth that holds value but has no balance at all blanks the `net-worth` total. Holding value means holdings, or any transaction.
 
-- `unanchored_account_count` on `net-worth` (under `--wide`) says how many accounts there are.
+`net-worth` says so under the table, and names the accounts. It also gives the balances it does know, per currency:
+
+```text
+! No complete net worth total: 1 account has no recorded balance
+Without a balance: Brokerage
+Known balances on 2025-12-31, not a total: 420,080.77 USD (4 of 5 accounts)
+```
+
+The same note explains the other gaps: no home currency, no exchange rate, or an account with no known currency. On a report with several dates it covers the latest date without a total. In JSON it is `summary.withheld_total`.
+
+Two other places show the accounts:
+
 - `net-worth-accounts` lists each one with an empty balance.
 - `moneybin system doctor` names them under `net_worth_unanchored_accounts`.
 
@@ -73,7 +84,7 @@ To bring the total back:
 
 ### Net worth over time
 
-See how the total has moved. `net-worth` is a home-currency total, so it reports no figure until the profile has a home currency. Set one first (output trimmed):
+See how the total has moved. `net-worth` is a home-currency total, so it reports no total until the profile has a home currency. Set one first (output trimmed):
 
 ```bash
 uv run moneybin profile set home_currency USD
@@ -492,7 +503,7 @@ The three net-worth reports are the exception to that last case: their home-curr
 
 ### Net worth needs a home currency
 
-The three net-worth reports get no total on a profile that has never set a home currency. `net_worth`, `net_worth_home`, and `account_balance_home` are NULL and `unpriced_currency_count` is at least 1, in a single currency as much as in five. Set one with `profile set home_currency <CODE>`.
+The three net-worth reports get no total on a profile that has never set a home currency. `net_worth`, `net_worth_home`, and `account_balance_home` are NULL and `unpriced_currency_count` is at least 1, in a single currency as much as in five. `net-worth` says the home currency is missing and lists the balances it knows. Set one with `profile set home_currency <CODE>`.
 
 The view itself builds those columns, by joining each balance to the profile's home currency. A display currency re-prices them afterwards, from the home currency rather than from each row's own. It cannot stand in for a home currency that was never set.
 
@@ -846,6 +857,7 @@ What to notice:
 - **`total_count`** is every row the report matches: `9` here. The uncapped `--status all` run [earlier on this page](#recurring) shows the same nine.
 - **`sensitivity`** is the highest privacy class among the returned columns. The [MCP server guide](mcp-server.md) says what the server does with it.
 - **`display_currency`** names the currency the amounts are in. A converted read adds `applied_rates` and, when a row could not be priced, `degraded_reason`.
+- **`withheld_total`** appears when `net-worth` returns a date with no total. It names what is missing and the known balances per currency.
 - **`actions`** carries the `›` lines.
 
 A column's privacy class says what it reveals: a merchant, an amount, an account id. It decides what is masked when the value leaves the machine through MCP or an export. The envelope's full contract is in the [CLI reference](cli-reference.md#output-envelopes).

@@ -6,6 +6,7 @@ from decimal import Decimal
 
 import pytest
 
+from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.privacy.payloads.transactions import TransactionRow
@@ -15,6 +16,7 @@ from moneybin.services.transaction_service import (
 )
 from tests.moneybin.db_helpers import (
     create_core_tables_raw,
+    install_categories,
     link_dim_accounts,
     name_account,
 )
@@ -144,6 +146,51 @@ class TestTransactionGet:
         assert len(result.transactions) == 2
         for t in result.transactions:
             assert t.category == "Food & Drink"
+
+    @pytest.mark.unit
+    def test_valid_category_with_no_rows_in_the_period_is_an_empty_answer(
+        self, txn_db: Database
+    ) -> None:
+        result = TransactionService(txn_db).get(
+            categories=["Food & Drink"], date_from="2026-05-01"
+        )
+        assert result.transactions == []
+        assert result.total_count == 0
+
+    @pytest.mark.unit
+    def test_unknown_category_is_refused_with_a_suggestion(
+        self, txn_db: Database
+    ) -> None:
+        """One bad name rejects the whole repeated filter, and only it is named."""
+        with pytest.raises(UserError) as exc:
+            TransactionService(txn_db).get(categories=["Food & Drink", "Food & Drnik"])
+
+        error = exc.value
+        assert error.code == error_codes.TAXONOMY_CATEGORY_REFERENCE_NOT_FOUND
+        assert error.details == {
+            "close_matches": [{"category": "Food & Drink", "subcategory": None}]
+        }
+        # Typed text is unvetted, so it stays out of the logged message.
+        assert "Drnik" not in error.message
+        assert "'Food & Drnik'" in (error.hint or "")
+        assert "'Food & Drink'" not in (error.hint or "")
+
+    @pytest.mark.unit
+    def test_inactive_category_is_still_a_valid_filter(self, txn_db: Database) -> None:
+        install_categories(txn_db, ("Hobbies", None, False))
+        result = TransactionService(txn_db).get(categories=["Hobbies"])
+        assert result.transactions == []
+
+    @pytest.mark.unit
+    def test_subcategory_given_as_category_names_its_parent(
+        self, txn_db: Database
+    ) -> None:
+        install_categories(
+            txn_db, ("Food & Drink", None, True), ("Food & Drink", "Groceries", True)
+        )
+        with pytest.raises(UserError) as exc:
+            TransactionService(txn_db).get(categories=["Groceries"])
+        assert "Food & Drink / Groceries" in exc.value.message
 
     @pytest.mark.unit
     def test_filter_uncategorized_only(self, txn_db: Database) -> None:

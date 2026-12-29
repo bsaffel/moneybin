@@ -106,6 +106,19 @@ async def test_transactions_combines_every_filter(
 
 
 @pytest.mark.unit
+async def test_unknown_category_is_an_error_not_an_empty_page(mcp_db: object) -> None:
+    _insert_transactions()
+
+    body = (await transactions(category="Food & Drnik")).to_dict()
+
+    assert body["status"] == "error"
+    assert body["error"]["code"] == "taxonomy_category_reference_not_found"
+    assert body["error"]["details"]["close_matches"] == [
+        {"category": "Food & Drink", "subcategory": None}
+    ]
+
+
+@pytest.mark.unit
 async def test_an_archived_account_is_found_by_id_and_by_name(
     mcp_db: object,
 ) -> None:

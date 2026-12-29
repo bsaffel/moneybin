@@ -13,9 +13,11 @@ from typing import Any
 
 import pytest
 
+from moneybin import error_codes
 from moneybin.database import Database
-from moneybin.errors import NextStep, next_step_text
+from moneybin.errors import NextStep, UserError, next_step_text
 from moneybin.privacy.taxonomy import DataClass
+from moneybin.reports._framework.catalog import get_report_catalog
 from moneybin.reports._framework.contract import (
     Binding,
     ReportSemantics,
@@ -37,7 +39,12 @@ from moneybin.reports.definitions.merchant_activity import merchant_activity
 from moneybin.reports.definitions.realized_fx import realized_fx
 from moneybin.reports.definitions.recurring_subscriptions import recurring_subscriptions
 from moneybin.reports.definitions.spending_trend import spending_trend
-from tests.moneybin.db_helpers import link_dim_accounts, name_account
+from tests.moneybin.db_helpers import (
+    create_core_tables_raw,
+    install_categories,
+    link_dim_accounts,
+    name_account,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -55,10 +62,17 @@ def test_cash_flow_only_offers_category_regrouping_when_it_changes_the_view(
     ) == (by != "category")
 
 
-@pytest.mark.parametrize("category", [None, "Groceries"])
+def _install_categories(db: Database, *names: str) -> None:
+    """Give the category filter a taxonomy to check a name against."""
+    create_core_tables_raw(db.conn)
+    install_categories(db, *((name, None, True) for name in names))
+
+
+@pytest.mark.parametrize("category", [None, "Food"])
 def test_spending_trend_only_offers_category_filter_when_unfiltered(
     db: Database, category: str | None
 ) -> None:
+    _install_categories(db, "Food")
     query = spending_trend(
         db, category=category, from_month="2026-01", to_month="2026-12"
     )
@@ -627,13 +641,16 @@ _BINDING_CLASSES: list[tuple[str, Runner, dict[str, Any], tuple[str, ...]]] = [
 )
 def test_every_binding_a_shipped_runner_returns_declares_its_class(
     db: Database,
-    name: str,  # parametrize id only
+    name: str,
     runner: Runner,
     kwargs: dict[str, Any],
     expected: tuple[str, ...],
 ) -> None:
     """A bare value would fail closed at render time; none should reach there."""
-    _install_balance_drift(db)  # supplies core.dim_accounts for the account lookup
+    if name == "spending_trend":
+        _install_categories(db, "Food")
+    else:
+        _install_balance_drift(db)  # supplies core.dim_accounts for the lookup
 
     rq = runner(db, **kwargs)
 
@@ -914,6 +931,35 @@ def test_spending_trend_interleaves_currencies_within_a_month(db: Database) -> N
     assert set(leading) == {"EUR", "USD"}, (
         f"first two rows are {leading}; a cap here would hide a whole currency"
     )
+
+
+def test_spending_trend_tells_a_misspelled_category_from_one_with_no_spending(
+    db: Database,
+) -> None:
+    _install_categories(db, "Food", "Travel", "Gifts")
+    _install_spending_trend(db)
+    catalog = get_report_catalog()
+    month = {"from_month": "2026-01", "to_month": "2026-01"}
+
+    unspent = catalog.execute(
+        db,
+        report_id="core:spending_trend",
+        parameters={"category": "Gifts", **month},
+        limit=10,
+    )
+    assert unspent.records == []
+
+    with pytest.raises(UserError) as exc:
+        catalog.execute(
+            db,
+            report_id="core:spending_trend",
+            parameters={"category": "Travle", **month},
+            limit=10,
+        )
+    assert exc.value.code == error_codes.TAXONOMY_CATEGORY_REFERENCE_NOT_FOUND
+    assert exc.value.details == {
+        "close_matches": [{"category": "Travel", "subcategory": None}]
+    }
 
 
 def _install_mirror_fixture(db: Database, name: str) -> None:

@@ -59,7 +59,10 @@ from moneybin.services._validators import (
 )
 from moneybin.services.account_service import AccountService
 from moneybin.services.audit_service import AuditService
-from moneybin.services.categorization._shared import require_category_id
+from moneybin.services.categorization._shared import (
+    require_category_id,
+    require_known_category_names,
+)
 from moneybin.services.mutation_context import operation
 from moneybin.tables import (
     FCT_TRANSACTIONS,
@@ -813,8 +816,9 @@ class TransactionService:
 
         Reads from core.fct_transactions, which already joins curation columns
         (notes, tags, splits) from the app schema. `accounts` takes account
-        names, handles or ids. Any unresolved entry rejects the whole filter
-        instead of returning a partial result.
+        names, handles or ids; `categories` takes exact top-level names. Any
+        unresolved entry rejects the whole filter instead of returning a partial
+        result.
 
         Pagination is keyset, not offset: the cursor carries the immutable
         ``(transaction_date, transaction_id)`` key the last served row had,
@@ -990,6 +994,7 @@ class TransactionService:
             conditions.append("transaction_date <= ?")
             params.append(date_to)
         if categories:
+            require_known_category_names(self._db, categories)
             placeholders = ", ".join("?" * len(categories))
             conditions.append(f"category IN ({placeholders})")
             params.extend(categories)
