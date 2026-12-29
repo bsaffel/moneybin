@@ -47,17 +47,6 @@ def _make_db_with_uncategorized(tmp_path: Path) -> tuple[Database, MagicMock]:
         )
         """
     )
-    # app.transaction_categories is the LEFT JOIN target in AssistBridge
-    db.execute(  # test input, not executing SQL
-        """
-        CREATE TABLE IF NOT EXISTS app.transaction_categories (
-            transaction_id  VARCHAR PRIMARY KEY,
-            category        VARCHAR,
-            subcategory     VARCHAR,
-            categorized_by  VARCHAR
-        )
-        """
-    )
     db.execute(
         """
         INSERT INTO core.fct_transactions

@@ -18,7 +18,6 @@ from moneybin.protocol.write_contracts import (
     NoteDelete,
     NoteEdit,
     SplitsSet,
-    SplitTarget,
     TagRename,
     TagsSet,
 )
@@ -36,6 +35,7 @@ from moneybin.services.transaction_service import (
 from tests.moneybin.db_helpers import (
     add_user_categories,
     create_core_tables_raw,
+    ensure_category,
     link_dim_accounts,
 )
 
@@ -76,13 +76,13 @@ def transaction_db(db: Database) -> Database:
     """)  # test input, not executing SQL
 
     # Categorize one transaction
-    conn.execute("""
-        INSERT INTO app.transaction_categories
-            (transaction_id, category, subcategory, categorized_at,
-             categorized_by)
-        VALUES
-        ('T1', 'Food & Drink', 'Coffee Shops', CURRENT_TIMESTAMP, 'user')
-    """)  # test input, not executing SQL
+    conn.execute(
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_at, categorized_by)
+        VALUES ('T1', ?, CURRENT_TIMESTAMP, 'user')
+        """,
+        [ensure_category(db, "Food & Drink", "Coffee Shops")],
+    )  # test input, not executing SQL
 
     return db
 
@@ -557,44 +557,6 @@ class TestAnnotationBatches:
             AuditService(transaction_db).events_for_operation("op_annotation_interrupt")
             == []
         )
-
-    @pytest.mark.unit
-    def test_apply_annotations_repairs_canonical_split_category_id(
-        self, transaction_db: Database
-    ) -> None:
-        from tests.moneybin.db_helpers import seed_categories_view
-
-        seed_categories_view(transaction_db)
-        transaction_db.conn.execute(
-            """
-            INSERT INTO app.transaction_splits (
-                split_id, transaction_id, amount, category, subcategory,
-                category_id, note, ord, created_by
-            ) VALUES ('split_old', 'T1', -50, 'Food & Drink', NULL,
-                      NULL, NULL, 0, 'test')
-            """
-        )
-
-        result = TransactionService(transaction_db).apply_annotations(
-            [
-                SplitsSet(
-                    kind="splits_set",
-                    transaction_id="T1",
-                    splits=[
-                        SplitTarget(amount=Decimal("-50"), category="Food & Drink")
-                    ],
-                )
-            ],
-            actor="mcp",
-            operation_id="op_annotation_category_repair",
-        )
-
-        assert result.outcomes[0].changed is True
-        row = transaction_db.conn.execute(
-            "SELECT category_id FROM app.transaction_splits WHERE transaction_id = ?",
-            ["T1"],
-        ).fetchone()
-        assert row == ("FND",)
 
     @pytest.mark.unit
     def test_set_splits_refuses_a_blank_category(
@@ -1243,6 +1205,7 @@ class TestSplits:
         txn_service: TransactionService,
         audit_service: AuditService,
         sample_transaction_id: str,
+        transaction_db: Database,
     ) -> None:
         s = txn_service.add_split(
             sample_transaction_id,
@@ -1260,7 +1223,7 @@ class TestSplits:
         assert after is not None
         assert after["split_id"] == s.split_id
         assert after["amount"] == "-25.50"
-        assert after["category"] == "Coffee"
+        assert after["category_id"] == ensure_category(transaction_db, "Coffee")
         assert "created_at" in after
         assert events[0].target_table == "transaction_splits"
         assert events[0].target_schema == "app"
@@ -1271,6 +1234,7 @@ class TestSplits:
         txn_service: TransactionService,
         audit_service: AuditService,
         sample_transaction_id: str,
+        transaction_db: Database,
     ) -> None:
         s = txn_service.add_split(
             sample_transaction_id,
@@ -1287,7 +1251,7 @@ class TestSplits:
         assert before is not None
         assert before["split_id"] == s.split_id
         assert before["amount"] == "-10.00"
-        assert before["category"] == "Coffee"
+        assert before["category_id"] == ensure_category(transaction_db, "Coffee")
         assert events[0].target_id == s.split_id  # row-grain: entity PK
         assert txn_service.list_splits(sample_transaction_id) == []
 
@@ -1545,8 +1509,8 @@ class TestSplits:
         assert txn_service.list_splits("nope") == []
 
 
-class TestSplitsDualWrite:
-    """Phase 1 dual-write: split writers populate category_id from (category, subcategory)."""
+class TestSplitsCategoryId:
+    """split writers populate category_id from (category, subcategory)."""
 
     @pytest.fixture()
     def audit_service(self, transaction_db: Database) -> AuditService:
@@ -1604,11 +1568,10 @@ class TestSplitsDualWrite:
             actor="cli",
         )
         row = transaction_db.conn.execute(
-            "SELECT category, category_id FROM app.transaction_splits "
-            "WHERE split_id = ?",
+            "SELECT category_id FROM app.transaction_splits WHERE split_id = ?",
             [split.split_id],
         ).fetchone()
-        assert row == (None, None)
+        assert row == (None,)
 
     @pytest.mark.unit
     def test_set_splits_populates_category_id_per_row(
@@ -1643,11 +1606,11 @@ class TestSplitsDualWrite:
             actor="mcp",
         )
         rows = transaction_db.conn.execute(
-            "SELECT category, category_id FROM app.transaction_splits "
+            "SELECT category_id FROM app.transaction_splits "
             "WHERE transaction_id = ? ORDER BY ord",
             [sample_transaction_id],
         ).fetchall()
-        assert rows == [("Hobbies", cat_id), (None, None)]
+        assert rows == [(cat_id,), (None,)]
         # `set_splits` returns Split rows in the same ord sequence; sanity-check.
         assert [s.category for s in result] == ["Hobbies", None]
 
@@ -1889,7 +1852,6 @@ class TestManualEntry:
         assert log_count[0] == 0
 
     @pytest.mark.unit
-    @pytest.mark.unit
     def test_create_manual_batch_with_category_writes_user_categorization(
         self, transaction_db: Database
     ) -> None:
@@ -1921,7 +1883,7 @@ class TestManualEntry:
         # User-category row keyed on the predicted gold transaction_id.
         cat_rows = transaction_db.conn.execute(
             "SELECT category, subcategory, categorized_by "
-            "FROM app.transaction_categories WHERE transaction_id = ?",
+            "FROM app.transaction_categories JOIN core.dim_categories USING (category_id) WHERE transaction_id = ?",
             [entry_result.transaction_id],
         ).fetchall()
         assert cat_rows == [("Food & Drink", "Coffee Shops", "user")]

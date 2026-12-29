@@ -38,7 +38,7 @@ from moneybin.protocol.write_contracts import (
     CategorizationRuleTarget,
 )
 from moneybin.repositories.categorization_rules_repo import CategorizationRulesRepo
-from tests.moneybin.db_helpers import add_categories
+from tests.moneybin.db_helpers import add_user_categories
 
 pytestmark = pytest.mark.usefixtures("mcp_db")
 
@@ -47,7 +47,7 @@ pytestmark = pytest.mark.usefixtures("mcp_db")
 def rule_categories(mcp_db: Path) -> None:
     """The categories this module's rule targets name."""
     with get_database(read_only=False) as db:
-        add_categories(db, "Food", "Dining", "Travel")
+        add_user_categories(db, "Food", "Dining", "Travel")
 
 
 async def _registered_names() -> set[str]:
@@ -167,6 +167,7 @@ class TestTransactionsCategorizeCommit:
     ) -> None:
         """Commit tool accepts items and writes categorizations."""
         with get_database(read_only=False) as db:
+            add_user_categories(db, "Groceries")
             db.execute(
                 """
                 INSERT INTO core.fct_transactions
@@ -193,7 +194,7 @@ class TestTransactionsCategorizeCommit:
         assert result["data"]["applied"] == 1
         with get_database(read_only=True) as db:
             rows = db.execute(
-                "SELECT category FROM app.transaction_categories WHERE transaction_id = ?",
+                "SELECT category FROM app.transaction_categories JOIN core.dim_categories USING (category_id) WHERE transaction_id = ?",
                 ["txn-123"],
             ).fetchall()
         assert rows == [("Groceries",)]
@@ -279,8 +280,8 @@ class TestCategorizationRulesTargetState:
         assert updated.data.results[0].state == "present"
         with get_database(read_only=True) as db:
             row = db.execute(
-                "SELECT merchant_pattern, match_type, category, priority, is_active "
-                "FROM app.categorization_rules WHERE rule_id = ?",
+                "SELECT merchant_pattern, match_type, category, priority, categorization_rules.is_active "
+                "FROM app.categorization_rules JOIN core.dim_categories USING (category_id) WHERE rule_id = ?",
                 [rule_id],
             ).fetchone()
         assert row == ("COFFEE SHOP", "exact", "Dining", 20, True)

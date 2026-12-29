@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 from moneybin.cli.commands.transactions.categorize import app
 from moneybin.database import Database
 from tests.integration.conftest import make_secret_store as _make_secret_store
+from tests.moneybin.db_helpers import ensure_category
 
 pytestmark = pytest.mark.integration
 
@@ -78,9 +79,11 @@ def _seed_upgradeable_ai_row(db: Database, transaction_id: str) -> None:
     # Pre-existing ai-guessed categorization (priority 7) — the row the
     # upgrade pass should overwrite with a confident provider_native category.
     db.execute(
-        "INSERT INTO app.transaction_categories "
-        "(transaction_id, category, categorized_by) VALUES (?, 'Shopping', 'ai')",
-        [transaction_id],
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_by)
+        VALUES (?, ?, 'ai')
+        """,
+        [transaction_id, ensure_category(db, "Shopping")],
     )
 
 
@@ -119,7 +122,7 @@ class TestCategorizeImproveAiCLI:
         assert envelope["data"]["upgraded_count"] == 1
 
         row = db.execute(
-            "SELECT category, categorized_by FROM app.transaction_categories "
+            "SELECT category, categorized_by FROM app.transaction_categories JOIN core.dim_categories USING (category_id) "
             "WHERE transaction_id = 't1'"
         ).fetchone()
         assert row == ("Groceries", "provider_native")
@@ -143,7 +146,7 @@ class TestCategorizeImproveAiCLI:
         assert result.exit_code == 0, result.stderr  # type: ignore[union-attr]
 
         row = db.execute(
-            "SELECT category, categorized_by FROM app.transaction_categories "
+            "SELECT category, categorized_by FROM app.transaction_categories JOIN core.dim_categories USING (category_id) "
             "WHERE transaction_id = 't1'"
         ).fetchone()
         assert row == ("Groceries", "provider_native")

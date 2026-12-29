@@ -333,21 +333,17 @@ APP_ROW_CHECKS: tuple[RowCheck, ...] = (
         names_accounts=True,
     ),
     # Flag ``budgets.category_id`` that doesn't resolve in ``core.dim_categories``.
-    #
-    # ``category_id`` is nullable (NULL for orphaned legacy rows from V014's
-    # dual-write backfill); NULL is not a violation, so only set-but-unresolved
-    # ids are flagged. Skipped before ``core.dim_categories`` exists.
+    # Skipped before ``core.dim_categories`` exists.
     RowCheck(
         name="app_budgets_category_fk",
         subject="FK check",
         sql=f"""
             SELECT b.budget_id
             FROM {BUDGETS.full_name} b
-            WHERE b.category_id IS NOT NULL
-              AND NOT EXISTS (
+            WHERE NOT EXISTS (
                 SELECT 1 FROM {CATEGORIES.full_name} c
                 WHERE c.category_id = b.category_id
-              )
+            )
             ORDER BY b.budget_id
             """,
         detail=(

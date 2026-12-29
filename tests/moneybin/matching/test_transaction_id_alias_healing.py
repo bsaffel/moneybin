@@ -51,9 +51,9 @@ from moneybin.services.matching_service import MatchingService
 from tests.moneybin.db_helpers import (
     CORE_BRIDGE_TRANSFERS_DDL,
     CORE_DIM_ACCOUNTS_DDL,
-    CORE_DIM_CATEGORIES_STUB_DDL,
     CORE_DIM_MERCHANTS_STUB_DDL,
     decide_match,
+    ensure_category,
 )
 from tests.moneybin.doctor_helpers import run_row_check
 from tests.moneybin.sqlmesh_model_helpers import rendered_model_sql
@@ -128,7 +128,6 @@ def pipeline_db(db: Database) -> Generator[Database, None, None]:
     # use the same shape-only stubs as the rest of the suite. The fact view itself
     # and the complete prep chain are shipped models.
     db.execute(CORE_BRIDGE_TRANSFERS_DDL)
-    db.execute(CORE_DIM_CATEGORIES_STUB_DDL)
     db.execute(CORE_DIM_MERCHANTS_STUB_DDL)
     db.execute(
         "CREATE OR REPLACE VIEW core.fct_transactions AS\n"  # model body read from the repo file
@@ -296,9 +295,7 @@ def _curate(db: Database, transaction_id: str, *, suffix: str = "0001") -> None:
     """Attach one of every kind of user curation to ``transaction_id``."""
     TransactionCategoriesRepo(db).set(
         transaction_id,
-        category="Food & Drink",
-        subcategory="Coffee",
-        category_id=None,
+        category_id=ensure_category(db, "Food & Drink", "Coffee"),
         categorized_by="user",
         actor="cli",
     )
@@ -313,9 +310,7 @@ def _curate(db: Database, transaction_id: str, *, suffix: str = "0001") -> None:
         split_id=f"split{suffix}000",
         transaction_id=transaction_id,
         amount=Decimal("-12.34"),
-        category="Food & Drink",
-        subcategory="Coffee",
-        category_id=None,
+        category_id=ensure_category(db, "Food & Drink", "Coffee"),
         note=None,
         ord=0,
         actor="cli",
@@ -1040,9 +1035,7 @@ def _add_split(
         split_id=split_id,
         transaction_id=transaction_id,
         amount=Decimal(amount),
-        category="Food & Drink",
-        subcategory="Coffee",
-        category_id=None,
+        category_id=ensure_category(db, "Food & Drink", "Coffee"),
         note=None,
         ord=0,
         actor="cli",

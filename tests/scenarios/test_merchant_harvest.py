@@ -32,6 +32,7 @@ from moneybin.services.account_resolver import AccountResolver
 from moneybin.services.audit_service import AuditService
 from moneybin.services.categorization.applier import MatchApplier
 from moneybin.services.merchant_resolver import MerchantResolver
+from tests.moneybin.db_helpers import ensure_category
 from tests.scenarios._runner.loader import Scenario, SetupSpec
 from tests.scenarios._runner.runner import scenario_env
 from tests.scenarios._runner.steps import run_step
@@ -197,8 +198,7 @@ def test_harvest_binds_existing_categorizations() -> None:
         applier = MatchApplier(db, audit=AuditService(db))
         outcome = applier.write_categorization(
             transaction_id=gold_id,
-            category=category,
-            subcategory=None,
+            category_id=ensure_category(db, category),
             categorized_by="user",
             merchant_id="m_seeded",
         )
@@ -292,8 +292,7 @@ def test_harvest_routes_conflict_to_review() -> None:
         ]:
             outcome = applier.write_categorization(
                 transaction_id=gold_id,
-                category=category,
-                subcategory=None,
+                category_id=ensure_category(db, category),
                 categorized_by="user",
                 merchant_id=merchant_id,
             )

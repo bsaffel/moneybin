@@ -21,9 +21,7 @@ def _insert(repo: ProposedRulesRepo, **overrides: Any) -> Any:
     kwargs: dict[str, Any] = {
         "merchant_pattern": "NETFLIX",
         "match_type": "contains",
-        "category": "Subscriptions",
-        "subcategory": "Streaming",
-        "category_id": None,
+        "category_id": "cat_streaming",
         "status": "tracking",
         "sample_txn_ids": ["txn1"],
         "actor": "system",
@@ -62,7 +60,6 @@ def test_reinforce_captures_before_and_after(db: Database) -> None:
         trigger_count=3,
         sample_txn_ids=["txn1", "txn2", "txn3"],
         status="pending",
-        category_id=None,
         actor="system",
     )
 
@@ -125,7 +122,6 @@ def test_reinforce_raises_on_missing_proposal(db: Database) -> None:
             trigger_count=2,
             sample_txn_ids=[],
             status="pending",
-            category_id=None,
             actor="system",
         )
     assert _audit_rows_for(db, "nope") == []

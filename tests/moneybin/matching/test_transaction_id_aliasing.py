@@ -42,7 +42,11 @@ from moneybin.repositories.transaction_tags_repo import TransactionTagsRepo
 from moneybin.services.matching_service import MatchingService
 from moneybin.services.mutation_context import operation
 from moneybin.services.undo_service import UndoService
-from tests.moneybin.db_helpers import create_core_tables_raw, decide_match
+from tests.moneybin.db_helpers import (
+    create_core_tables_raw,
+    decide_match,
+    ensure_category,
+)
 
 _MODEL_FILE = SQLMESH_ROOT / "models" / "prep" / "int_transactions__matched.sql"
 
@@ -155,9 +159,7 @@ def _categorize(
     """Categorize one transaction, naming the authority that wrote it."""
     TransactionCategoriesRepo(db).set(
         transaction_id,
-        category=category,
-        subcategory="Coffee",
-        category_id=None,
+        category_id=ensure_category(db, category, "Coffee"),
         categorized_by=by,
         actor="cli",
     )
@@ -177,9 +179,7 @@ def _curate(db: Database, transaction_id: str) -> None:
         split_id="split0000001",
         transaction_id=transaction_id,
         amount=Decimal("-12.34"),
-        category="Food & Drink",
-        subcategory="Coffee",
-        category_id=None,
+        category_id=ensure_category(db, "Food & Drink", "Coffee"),
         note=None,
         ord=0,
         actor="cli",
@@ -213,7 +213,7 @@ def _categories(db: Database) -> dict[str, tuple[str, str]]:
         str(txn): (str(category), str(by))
         for txn, category, by in db.execute(
             "SELECT transaction_id, category, categorized_by "
-            "FROM app.transaction_categories"
+            "FROM app.transaction_categories JOIN core.dim_categories USING (category_id)"
         ).fetchall()
     }
 
@@ -917,17 +917,13 @@ class TestForwardingIsIdempotentAndConflictSafe:
         new_id = _canonical_id("ofx", "ofx_5678")
         TransactionCategoriesRepo(matched_db).set(
             old_id,
-            category="Food & Drink",
-            subcategory="Coffee",
-            category_id=None,
+            category_id=ensure_category(matched_db, "Food & Drink", "Coffee"),
             categorized_by="user",
             actor="cli",
         )
         TransactionCategoriesRepo(matched_db).set(
             new_id,
-            category="Shopping",
-            subcategory=None,
-            category_id=None,
+            category_id=ensure_category(matched_db, "Shopping"),
             categorized_by="ai",
             actor="system",
         )
@@ -937,7 +933,7 @@ class TestForwardingIsIdempotentAndConflictSafe:
 
         rows: list[Any] = matched_db.execute(
             "SELECT transaction_id, category, categorized_by "
-            "FROM app.transaction_categories"
+            "FROM app.transaction_categories JOIN core.dim_categories USING (category_id)"
         ).fetchall()
         assert rows == [(new_id, "Food & Drink", "user")]
 
@@ -962,17 +958,13 @@ class TestForwardingIsIdempotentAndConflictSafe:
         new_id = _canonical_id("ofx", "ofx_5678")
         TransactionCategoriesRepo(matched_db).set(
             old_id,
-            category="Shopping",
-            subcategory=None,
-            category_id=None,
+            category_id=ensure_category(matched_db, "Shopping"),
             categorized_by="ai",
             actor="system",
         )
         TransactionCategoriesRepo(matched_db).set(
             new_id,
-            category="Food & Drink",
-            subcategory="Coffee",
-            category_id=None,
+            category_id=ensure_category(matched_db, "Food & Drink", "Coffee"),
             categorized_by="user",
             actor="cli",
         )
@@ -982,7 +974,7 @@ class TestForwardingIsIdempotentAndConflictSafe:
 
         rows: list[Any] = matched_db.execute(
             "SELECT transaction_id, category, categorized_by "
-            "FROM app.transaction_categories"
+            "FROM app.transaction_categories JOIN core.dim_categories USING (category_id)"
         ).fetchall()
         assert rows == [(new_id, "Food & Drink", "user")]
 
@@ -1012,17 +1004,13 @@ class TestForwardingIsIdempotentAndConflictSafe:
         new_id = _canonical_id("ofx", "ofx_5678")
         TransactionCategoriesRepo(matched_db).set(
             old_id,
-            category="Food & Drink",
-            subcategory="Coffee",
-            category_id=None,
+            category_id=ensure_category(matched_db, "Food & Drink", "Coffee"),
             categorized_by="user",
             actor="cli",
         )
         TransactionCategoriesRepo(matched_db).set(
             new_id,
-            category="Shopping",
-            subcategory=None,
-            category_id=None,
+            category_id=ensure_category(matched_db, "Shopping"),
             categorized_by="user",
             actor="cli",
         )
@@ -1032,7 +1020,7 @@ class TestForwardingIsIdempotentAndConflictSafe:
 
         rows: list[Any] = matched_db.execute(
             "SELECT transaction_id, category, categorized_by "
-            "FROM app.transaction_categories"
+            "FROM app.transaction_categories JOIN core.dim_categories USING (category_id)"
         ).fetchall()
         assert rows == [(new_id, "Food & Drink", "user")]
 
@@ -1118,9 +1106,7 @@ class TestARepointBlocksUndoOfTheEditItMoved:
         with operation() as edit_op:
             TransactionCategoriesRepo(matched_db).set(
                 old_id,
-                category="Food & Drink",
-                subcategory="Coffee",
-                category_id=None,
+                category_id=ensure_category(matched_db, "Food & Drink", "Coffee"),
                 categorized_by="user",
                 actor="cli",
             )
@@ -1223,9 +1209,7 @@ class TestARepointBlocksUndoOfTheEditItMoved:
                 split_id="split0000001",
                 transaction_id=old_id,
                 amount=Decimal("-12.34"),
-                category="Food & Drink",
-                subcategory="Coffee",
-                category_id=None,
+                category_id=ensure_category(matched_db, "Food & Drink", "Coffee"),
                 note=None,
                 ord=0,
                 actor="cli",

@@ -81,7 +81,7 @@ def _state_snapshot(db: Database, *, transaction_id: str) -> dict[str, object]:
         [transaction_id],
     ).fetchall()
     splits = db.execute(
-        "SELECT amount, category, ord FROM app.transaction_splits "
+        "SELECT amount, category, ord FROM app.transaction_splits JOIN core.dim_categories USING (category_id) "
         "WHERE transaction_id = ? ORDER BY ord",
         [transaction_id],
     ).fetchall()

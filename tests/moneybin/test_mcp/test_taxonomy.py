@@ -433,33 +433,38 @@ async def test_taxonomy_force_delete_cascades_and_undoes_one_operation() -> None
 
     with get_database(read_only=False) as db:
         db.execute(
-            "INSERT INTO app.transaction_categories "
-            "(transaction_id, category, category_id, categorized_by) "
-            "VALUES ('task6-txn', 'Task 6 Cascade', ?, 'user')",
+            """
+            INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_by)
+            VALUES ('task6-txn', ?, 'user')
+            """,
             [category_id],
         )
         db.execute(
-            "INSERT INTO app.budgets "
-            "(budget_id, category, category_id, monthly_amount, start_month) "
-            "VALUES ('task6-budget', 'Task 6 Cascade', ?, 100, '2026-07')",
+            """
+            INSERT INTO app.budgets (budget_id, category_id, monthly_amount, start_month)
+            VALUES ('task6-budget', ?, 100, '2026-07')
+            """,
             [category_id],
         )
         db.execute(
-            "INSERT INTO app.transaction_splits "
-            "(split_id, transaction_id, amount, category, category_id, created_by) "
-            "VALUES ('task6-split', 'task6-txn', -10, 'Task 6 Cascade', ?, 'mcp')",
+            """
+            INSERT INTO app.transaction_splits (split_id, transaction_id, amount, category_id, created_by)
+            VALUES ('task6-split', 'task6-txn', -10, ?, 'mcp')
+            """,
             [category_id],
         )
         db.execute(
-            "INSERT INTO app.categorization_rules "
-            "(rule_id, name, merchant_pattern, category, category_id) "
-            "VALUES ('task6-rule', 'Task 6', 'TASK6', 'Task 6 Cascade', ?)",
+            """
+            INSERT INTO app.categorization_rules (rule_id, name, merchant_pattern, category_id)
+            VALUES ('task6-rule', 'Task 6', 'TASK6', ?)
+            """,
             [category_id],
         )
         db.execute(
-            "INSERT INTO app.proposed_rules "
-            "(proposed_rule_id, merchant_pattern, category, category_id) "
-            "VALUES ('task6-proposal', 'TASK6', 'Task 6 Cascade', ?)",
+            """
+            INSERT INTO app.proposed_rules (proposed_rule_id, merchant_pattern, category_id)
+            VALUES ('task6-proposal', 'TASK6', ?)
+            """,
             [category_id],
         )
         db.execute(
@@ -562,9 +567,10 @@ async def test_taxonomy_force_delete_rejects_same_count_different_row_token() ->
 
     with get_database(read_only=False) as db:
         db.execute(
-            "INSERT INTO app.transaction_categories "
-            "(transaction_id, category, category_id, categorized_by) "
-            "VALUES ('task6-snapshot-a', 'Task 6 Snapshot', ?, 'user')",
+            """
+            INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_by)
+            VALUES ('task6-snapshot-a', ?, 'user')
+            """,
             [category_id],
         )
     request = CategoryStateRequest(
@@ -582,9 +588,10 @@ async def test_taxonomy_force_delete_rejects_same_count_different_row_token() ->
             "WHERE transaction_id = 'task6-snapshot-a'"
         )
         db.execute(
-            "INSERT INTO app.transaction_categories "
-            "(transaction_id, category, category_id, categorized_by) "
-            "VALUES ('task6-snapshot-b', 'Task 6 Snapshot', ?, 'user')",
+            """
+            INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_by)
+            VALUES ('task6-snapshot-b', ?, 'user')
+            """,
             [category_id],
         )
     stale = await taxonomy_set(
@@ -618,9 +625,10 @@ async def test_taxonomy_force_delete_rejects_changed_dependent_before_image() ->
 
     with get_database(read_only=False) as db:
         db.execute(
-            "INSERT INTO app.budgets "
-            "(budget_id, category, category_id, monthly_amount, start_month) "
-            "VALUES ('task6-before-image', 'Task 6 Before Image', ?, 100, '2026-07')",
+            """
+            INSERT INTO app.budgets (budget_id, category_id, monthly_amount, start_month)
+            VALUES ('task6-before-image', ?, 100, '2026-07')
+            """,
             [category_id],
         )
     request = CategoryStateRequest(

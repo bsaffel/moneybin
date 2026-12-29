@@ -29,7 +29,7 @@ from moneybin.services.categorization import (
     CategoryStateTarget,
     SourceCategoryStateTarget,
 )
-from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.db_helpers import create_core_tables, ensure_category
 
 # ---------------------------------------------------------------------------
 # Fixture helpers (mirrors test_categorization_service.py's helpers of the
@@ -362,10 +362,12 @@ class TestListUnmappedSourceTerms:
             subcategory=None,
         )
         db.execute(
-            "INSERT INTO app.transaction_categories "
-            "(transaction_id, category, categorized_by, rule_id, merchant_id) "
-            "VALUES ('t_done', 'Shopping', 'user', NULL, NULL), "
-            "('t_only_done', 'Shopping', 'rule', 'r_1', NULL)"
+            """
+            INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_by, rule_id, merchant_id)
+            VALUES ('t_done', ?, 'user', NULL, NULL),
+                   ('t_only_done', ?, 'rule', 'r_1', NULL)
+            """,
+            [ensure_category(db, "Shopping"), ensure_category(db, "Shopping")],
         )
 
         terms = CategorizationService(db).queries.list_unmapped_source_terms()
@@ -1491,8 +1493,6 @@ class TestMappingFollowsThrough:
         categories = TransactionCategoriesRepo(db)
         categories.set(
             "t_user",
-            category="Category A",
-            subcategory=None,
             category_id="cat-a",
             actor="test",
         )
@@ -1503,8 +1503,6 @@ class TestMappingFollowsThrough:
         ):
             categories.upsert_guarded(
                 transaction_id,
-                category="Category A",
-                subcategory=None,
                 category_id="cat-a",
                 categorized_by="rule",
                 merchant_id=merchant_id,
@@ -1602,8 +1600,6 @@ class TestMappingFollowsThrough:
         categories = TransactionCategoriesRepo(db)
         categories.set(
             "t_user",
-            category="Category A",
-            subcategory=None,
             category_id="cat-a",
             actor="test",
         )
@@ -1613,8 +1609,6 @@ class TestMappingFollowsThrough:
         ):
             categories.upsert_guarded(
                 transaction_id,
-                category="Category A",
-                subcategory=None,
                 category_id="cat-a",
                 categorized_by="rule",
                 merchant_id=merchant_id,

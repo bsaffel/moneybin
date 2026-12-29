@@ -99,8 +99,6 @@ def seed_merchant_catalog(db: Database, result: GenerationResult) -> int:
             raw_pattern=merchant.pattern,
             match_type=_MATCH_TYPE,
             canonical_name=merchant.canonical_name,
-            category=to_canonical(synthetic_category),
-            subcategory=None,
             category_id=category_id,
             created_by=_CREATED_BY,
             exemplars=None,

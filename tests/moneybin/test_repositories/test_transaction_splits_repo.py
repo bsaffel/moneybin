@@ -22,15 +22,13 @@ def _insert(
     txn: str = "txn_1",
     ord: int = 0,
     amount: str = "10.00",
-    category: str | None = "Food",
+    category_id: str | None = "cat_food",
 ) -> None:
     repo.insert(
         split_id=split_id,
         transaction_id=txn,
         amount=Decimal(amount),
-        category=category,
-        subcategory=None,
-        category_id=None,
+        category_id=category_id,
         note=None,
         ord=ord,
         actor="cli",
@@ -46,9 +44,7 @@ class TestInsert:
             split_id="s1",
             transaction_id="txn_1",
             amount=Decimal("10.00"),
-            category="Food",
-            subcategory=None,
-            category_id=None,
+            category_id="cat_food",
             note="lunch",
             ord=0,
             actor="cli",
@@ -60,7 +56,7 @@ class TestInsert:
         assert after["split_id"] == "s1"
         assert after["transaction_id"] == "txn_1"
         assert after["amount"] == "10.00"  # Decimal serialized to str
-        assert after["category"] == "Food"
+        assert after["category_id"] == "cat_food"
         assert after["ord"] == 0
         assert after["created_by"] == "cli"
         assert "created_at" in after

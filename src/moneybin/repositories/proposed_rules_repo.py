@@ -50,8 +50,6 @@ class ProposedRulesRepo(BaseRepo):
         "proposed_rule_id",
         "merchant_pattern",
         "match_type",
-        "category",
-        "subcategory",
         "category_id",
         "rule_id",
         "status",
@@ -63,18 +61,15 @@ class ProposedRulesRepo(BaseRepo):
         "decided_by",
     )
     watermark_columns = ("proposed_at",)
-    # #517's blank-text rule; restore-path enforcement lives in
-    # BaseRepo._require_admissible (#547).
-    _CATEGORY_TEXT_COLUMNS = ("category", "subcategory")
+    dropped_columns = frozenset({"category", "subcategory"})
+    references_category = True
 
     def insert(
         self,
         *,
         merchant_pattern: str,
         match_type: str,
-        category: str,
-        subcategory: str | None,
-        category_id: str | None,
+        category_id: str,
         status: str,
         sample_txn_ids: Sequence[str],
         trigger_count: int = 1,
@@ -90,16 +85,14 @@ class ProposedRulesRepo(BaseRepo):
                 f"""
                 INSERT INTO {PROPOSED_RULES.full_name}
                     (proposed_rule_id, merchant_pattern, match_type,
-                     category, subcategory, category_id, status,
-                     trigger_count, source, sample_txn_ids)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     category_id, status, trigger_count, source,
+                     sample_txn_ids)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,  # noqa: S608  # TableRef + parameterized values
                 [
                     proposed_rule_id,
                     merchant_pattern,
                     match_type,
-                    category,
-                    subcategory,
                     category_id,
                     status,
                     trigger_count,
@@ -120,7 +113,6 @@ class ProposedRulesRepo(BaseRepo):
         trigger_count: int,
         sample_txn_ids: Sequence[str],
         status: str,
-        category_id: str | None,
         actor: str,
         parent_audit_id: str | None = None,
         in_outer_txn: bool = False,
@@ -130,15 +122,13 @@ class ProposedRulesRepo(BaseRepo):
             return self._audited_write(
                 f"""
                 UPDATE {PROPOSED_RULES.full_name}
-                SET trigger_count = ?, sample_txn_ids = ?, status = ?,
-                    category_id = ?
+                SET trigger_count = ?, sample_txn_ids = ?, status = ?
                 WHERE proposed_rule_id = ?
                 """,  # noqa: S608  # TableRef + parameterized values
                 [
                     trigger_count,
                     list(sample_txn_ids),
                     status,
-                    category_id,
                     proposed_rule_id,
                 ],
                 key=proposed_rule_id,

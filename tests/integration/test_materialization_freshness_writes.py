@@ -36,7 +36,7 @@ from moneybin.services.undo_service import UndoService
 from moneybin.synthetic.engine import GeneratorEngine
 from moneybin.synthetic.writer import SyntheticWriter
 from tests.integration.conftest import make_secret_store
-from tests.moneybin.db_helpers import decide_match
+from tests.moneybin.db_helpers import decide_match, ensure_category
 
 pytestmark = [pytest.mark.integration, pytest.mark.slow]
 
@@ -161,7 +161,7 @@ def _categorize(db: Database) -> None:
         db, "SELECT category FROM core.dim_categories ORDER BY category LIMIT 1"
     )
     CategorizationService(db).applier.set_category_in_active_txn(
-        _txn(db), category=category, subcategory=None, actor=_ACTOR
+        _txn(db), category_id=ensure_category(db, category), actor=_ACTOR
     )
 
 

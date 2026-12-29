@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 
 from moneybin.database import sqlmesh_context
+from tests.moneybin.db_helpers import ensure_category
 from tests.scenarios._runner import load_shipped_scenario
 from tests.scenarios._runner.runner import scenario_env
 from tests.scenarios._runner.steps import run_step
@@ -26,12 +27,10 @@ def test_user_merchant_has_non_null_updated_at() -> None:
 
         db.execute(
             """
-            INSERT INTO app.user_merchants
-            (merchant_id, raw_pattern, match_type, canonical_name, category,
-             subcategory, created_by, exemplars, created_at, updated_at)
-            VALUES ('testmerchant', 'TEST', 'contains', 'TestMerchant',
-                    'Shopping', NULL, 'user', [], CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-            """
+            INSERT INTO app.user_merchants (merchant_id, raw_pattern, match_type, canonical_name, category_id, created_by, exemplars, created_at, updated_at)
+            VALUES ('testmerchant', 'TEST', 'contains', 'TestMerchant', ?, 'user', [], CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            """,
+            [ensure_category(db, "Shopping")],
         )
 
         # Force-restate dim_merchants so it picks up the new user_merchants row.

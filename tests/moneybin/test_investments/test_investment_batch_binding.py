@@ -52,8 +52,6 @@ async def test_mixed_batch_refuses_resolved_merchant_drift_during_elicitation(
             raw_pattern=None,
             match_type="oneOf",
             canonical_name="Synthetic Merchant",
-            category="Food & Drink",
-            subcategory=None,
             category_id="FND",
             created_by="user",
             exemplars=[],

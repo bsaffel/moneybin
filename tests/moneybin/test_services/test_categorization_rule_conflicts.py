@@ -35,13 +35,17 @@ from moneybin.services.categorization.conflicts import (
     detect_conflict,
     load_active_rules,
 )
-from tests.moneybin.db_helpers import add_categories, create_core_tables
+from tests.moneybin.db_helpers import (
+    add_user_categories,
+    create_core_tables,
+    ensure_category,
+)
 
 
 @pytest.fixture(autouse=True)
 def _core_tables(db: Database) -> None:  # pyright: ignore[reportUnusedFunction]
     create_core_tables(db)
-    add_categories(
+    add_user_categories(
         db,
         "Food & Drink",
         ("Food & Drink", "Coffee Shops"),
@@ -310,7 +314,7 @@ class TestConflictResolution:
         assert row is not None
         assert row[0] is False
         new_row = db.execute(
-            "SELECT category, is_active FROM app.categorization_rules "
+            "SELECT category, categorization_rules.is_active FROM app.categorization_rules JOIN core.dim_categories USING (category_id) "
             "WHERE rule_id = ?",
             [result.rule_id],
         ).fetchone()
@@ -575,9 +579,7 @@ class TestRuleTargetLetterCase:
                 min_amount=None,
                 max_amount=None,
                 account_id=None,
-                category="Food & Drink",
-                subcategory=None,
-                category_id=None,
+                category_id=ensure_category(db, "Food & Drink"),
                 priority=100,
                 created_by="user",
                 actor="test",

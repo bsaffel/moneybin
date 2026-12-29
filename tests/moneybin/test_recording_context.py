@@ -11,16 +11,16 @@ def _merchant(
     raw_pattern: str,
     match_type: str,
     canonical: str,
-    category: str,
-    subcategory: str | None = None,
+    category_id: str,
 ) -> Merchant:
     return Merchant(
         merchant_id=merchant_id,
         raw_pattern=raw_pattern,
         match_type=match_type,
         canonical_name=canonical,
-        category=category,
-        subcategory=subcategory,
+        category_id=category_id,
+        category=None,
+        subcategory=None,
         exemplars=[],
     )
 
@@ -65,12 +65,12 @@ class TestRegisterNewMerchant:
             txn_rows={},
             active_rules=[],
             merchant_mappings=[
-                _merchant("m1", "amzn", "exact", "AMZN", "Shopping"),
-                _merchant("m2", "amzn", "contains", "AMZN", "Shopping"),
-                _merchant("m3", ".*coffee.*", "regex", "Coffee", "Food"),
+                _merchant("m1", "amzn", "exact", "AMZN", "shopping"),
+                _merchant("m2", "amzn", "contains", "AMZN", "shopping"),
+                _merchant("m3", ".*coffee.*", "regex", "Coffee", "food"),
             ],
         )
-        new = _merchant("m4", "starbucks", "contains", "Starbucks", "Food", "Coffee")
+        new = _merchant("m4", "starbucks", "contains", "Starbucks", "coffee")
         ctx.register_new_merchant(new)
         assert ctx.merchant_mappings[2] == new
         assert ctx.merchant_mappings[3].merchant_id == "m3"
@@ -80,10 +80,10 @@ class TestRegisterNewMerchant:
             txn_rows={},
             active_rules=[],
             merchant_mappings=[
-                _merchant("m1", "amzn", "exact", "AMZN", "Shopping"),
+                _merchant("m1", "amzn", "exact", "AMZN", "shopping"),
             ],
         )
-        new = _merchant("m2", "starbucks", "contains", "Starbucks", "Food")
+        new = _merchant("m2", "starbucks", "contains", "Starbucks", "food")
         ctx.register_new_merchant(new)
         assert ctx.merchant_mappings[-1] == new
 
@@ -96,28 +96,28 @@ class TestMerchantMappingCovers:
             txn_rows={},
             active_rules=[],
             merchant_mappings=[
-                _merchant("m1", "AMZN", "contains", "AMZN", "Shopping", None),
+                _merchant("m1", "AMZN", "contains", "AMZN", "shopping"),
             ],
         )
-        assert ctx.merchant_mapping_covers("AMZN MARKETPLACE", "Shopping", None)
+        assert ctx.merchant_mapping_covers("AMZN MARKETPLACE", "shopping")
 
     def test_returns_false_on_category_mismatch(self) -> None:
         ctx = RecordingContext(
             txn_rows={},
             active_rules=[],
             merchant_mappings=[
-                _merchant("m1", "AMZN", "contains", "AMZN", "Shopping", None),
+                _merchant("m1", "AMZN", "contains", "AMZN", "shopping"),
             ],
         )
-        assert not ctx.merchant_mapping_covers("AMZN MARKETPLACE", "Food", None)
+        assert not ctx.merchant_mapping_covers("AMZN MARKETPLACE", "food")
 
     def test_subcategory_mismatch_means_no_cover(self) -> None:
         ctx = RecordingContext(
             txn_rows={},
             active_rules=[],
             merchant_mappings=[
-                _merchant("m1", "AMZN", "contains", "AMZN", "Shopping", "Books"),
+                _merchant("m1", "AMZN", "contains", "AMZN", "books"),
             ],
         )
-        assert not ctx.merchant_mapping_covers("AMZN MARKETPLACE", "Shopping", None)
-        assert ctx.merchant_mapping_covers("AMZN MARKETPLACE", "Shopping", "Books")
+        assert not ctx.merchant_mapping_covers("AMZN MARKETPLACE", "shopping")
+        assert ctx.merchant_mapping_covers("AMZN MARKETPLACE", "books")

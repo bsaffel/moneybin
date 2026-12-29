@@ -60,6 +60,7 @@ def _match_exemplar(
             return {
                 "merchant_id": m.merchant_id,
                 "canonical_name": m.canonical_name,
+                "category_id": m.category_id,
                 "category": m.category,
                 "subcategory": m.subcategory,
                 "strength": "exact" if m.match_type in ("oneOf", "exact") else "fuzzy",
@@ -103,6 +104,7 @@ def _match_text(
             return {
                 "merchant_id": m.merchant_id,
                 "canonical_name": m.canonical_name,
+                "category_id": m.category_id,
                 "category": m.category,
                 "subcategory": m.subcategory,
                 "strength": "exact" if m.match_type in ("oneOf", "exact") else "fuzzy",
@@ -236,7 +238,8 @@ class CategorizationMatcher:
             rows = self._db.execute(
                 f"""
                 SELECT merchant_id, raw_pattern, match_type,
-                       canonical_name, category, subcategory, exemplars
+                       canonical_name, category_id, category, subcategory,
+                       exemplars
                 FROM {MERCHANTS.full_name}
                 ORDER BY
                     {match_shape_case_sql("match_type")} DESC,
@@ -387,7 +390,7 @@ class CategorizationMatcher:
                 f"""
                 SELECT rule_id, merchant_pattern, match_type,
                        min_amount, max_amount, account_id,
-                       category, subcategory, created_by
+                       category_id, created_by
                 FROM {CATEGORIZATION_RULES.full_name}
                 WHERE is_active = true
                 ORDER BY priority ASC, created_at ASC
@@ -403,8 +406,8 @@ class CategorizationMatcher:
         amount: float | None,
         account_id: str | None,
         memo: str | None = None,
-    ) -> tuple[str, str, str | None, str] | None:
-        """Return ``(rule_id, category, subcategory, created_by)`` for the first rule that matches.
+    ) -> tuple[str, str, str] | None:
+        """Return ``(rule_id, category_id, created_by)`` for the first rule that matches.
 
         Evaluates each pattern against the canonical ``match_text``
         (description, newline, memo) plus the individual normalized
@@ -427,8 +430,7 @@ class CategorizationMatcher:
                 min_amount,
                 max_amount,
                 rule_account_id,
-                category,
-                subcategory,
+                category_id,
                 created_by,
             ) = rule
             if not any(matches_pattern(c, pattern, match_type) for c in candidates):
@@ -447,7 +449,7 @@ class CategorizationMatcher:
                 continue
             if rule_account_id is not None and account_id != rule_account_id:
                 continue
-            return rule_id, category, subcategory, created_by
+            return rule_id, category_id, created_by
         return None
 
     def find_matching_rule(
@@ -457,10 +459,10 @@ class CategorizationMatcher:
         rules_override: list[tuple[Any, ...]] | None = None,
         txn_row_override: tuple[str, float | None, str | None, str | None]
         | None = None,
-    ) -> tuple[str, str, str | None, str] | None:
+    ) -> tuple[str, str, str] | None:
         """Return the first active rule matching this transaction, or ``None``.
 
-        Result tuple is ``(rule_id, category, subcategory, created_by)``.
+        Result tuple is ``(rule_id, category_id, created_by)``.
         Single-transaction variant of the orchestrator's ``apply_rules``; lets
         callers (e.g., the auto-rule proposal pipeline) ask "is this transaction
         already covered by an existing rule?" using the canonical match

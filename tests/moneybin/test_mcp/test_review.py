@@ -84,7 +84,8 @@ from moneybin.services.undo_service import UndoService
 from tests.moneybin.db_helpers import (
     CORE_FCT_INVESTMENT_LOTS_DDL,
     CORE_FCT_INVESTMENT_TRANSACTIONS_DDL,
-    add_categories,
+    add_user_categories,
+    ensure_category,
     mock_database,
     name_account,
     simulate_pre_refresh_fct_transactions,
@@ -1532,18 +1533,17 @@ def _seed_real_auto_rule_decisions() -> tuple[str, str, str]:
         for transaction_id in ("auto-trigger-accept", "auto-trigger-reject"):
             categorization.applier.write_categorization(
                 transaction_id=transaction_id,
-                category=category,
-                subcategory=None,
+                category_id=ensure_category(db, category),
                 categorized_by="user",
             )
         auto_rules = AutoRuleService(db)
         accept_id = auto_rules.record_categorization(
             "auto-trigger-accept",
-            category,
+            ensure_category(db, category),
         )
         reject_id = auto_rules.record_categorization(
             "auto-trigger-reject",
-            category,
+            ensure_category(db, category),
         )
         assert accept_id is not None
         assert reject_id is not None
@@ -1603,14 +1603,14 @@ async def test_real_auto_rule_success_reports_rows_and_aggregate_impact() -> Non
         accepted_backfill = db.execute(
             """
             SELECT category, categorized_by, rule_id
-            FROM app.transaction_categories
+            FROM app.transaction_categories JOIN core.dim_categories USING (category_id)
             WHERE transaction_id = 'auto-backfill-accept'
             """
         ).fetchone()
         rejected_backfill = db.execute(
             """
             SELECT category
-            FROM app.transaction_categories
+            FROM app.transaction_categories JOIN core.dim_categories USING (category_id)
             WHERE transaction_id = 'auto-backfill-reject'
             """
         ).fetchone()
@@ -1640,9 +1640,7 @@ def _seed_guarded_auto_rule_proposal(pattern: str, matching_rows: int) -> str:
             ._proposed.insert(  # pyright: ignore[reportPrivateUsage]  # seeding a pre-guard proposal shape
                 merchant_pattern=pattern,
                 match_type="contains",
-                category="Synthetic Category",
-                subcategory=None,
-                category_id=None,
+                category_id=ensure_category(db, "Synthetic Category"),
                 status="pending",
                 sample_txn_ids=["guarded-0"],
                 actor="test",
@@ -1703,9 +1701,7 @@ async def test_partial_auto_rule_batch_with_a_refusal_stays_ok() -> None:
             ._proposed.insert(  # pyright: ignore[reportPrivateUsage]  # seeding a pre-guard proposal shape
                 merchant_pattern="OTHER STORE",
                 match_type="contains",
-                category="Synthetic Category",
-                subcategory=None,
-                category_id=None,
+                category_id=ensure_category(db, "Synthetic Category"),
                 status="pending",
                 sample_txn_ids=["guarded-0"],
                 actor="test",
@@ -1820,7 +1816,7 @@ async def test_ordinary_categorization_accept_preserves_commit_merchant_semantic
     with get_database(read_only=True) as db:
         row = db.execute(
             "SELECT canonical_name, category, exemplars "
-            "FROM app.user_merchants WHERE canonical_name = ?",
+            "FROM app.user_merchants JOIN core.dim_categories USING (category_id) WHERE canonical_name = ?",
             ["Task Five Merchant"],
         ).fetchone()
     assert row is not None
@@ -2041,8 +2037,7 @@ async def test_categorization_history_uses_immutable_attempt_snapshot() -> None:
         service.applier.create_category("Changed Later", actor="test")
         service.applier.set_category_in_active_txn(
             transaction_id,
-            category="Changed Later",
-            subcategory=None,
+            category_id=ensure_category(db, "Changed Later"),
             actor="test",
         )
 
@@ -3903,7 +3898,7 @@ def _seed_rule_conflict() -> tuple[str, str]:
     )
 
     with get_database(read_only=False) as db:
-        add_categories(db, "Food & Drink", "Travel")
+        add_user_categories(db, "Food & Drink", "Travel")
         service = CategorizationService(db)
         created = service.create_rules(
             [

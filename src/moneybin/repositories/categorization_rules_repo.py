@@ -35,8 +35,6 @@ class CategorizationRulesRepo(BaseRepo):
         "min_amount",
         "max_amount",
         "account_id",
-        "category",
-        "subcategory",
         "category_id",
         "priority",
         "is_active",
@@ -44,9 +42,8 @@ class CategorizationRulesRepo(BaseRepo):
         "created_at",
         "updated_at",
     )
-    # #517's blank-text rule; restore-path enforcement lives in
-    # BaseRepo._require_admissible (#547).
-    _CATEGORY_TEXT_COLUMNS = ("category", "subcategory")
+    dropped_columns = frozenset({"category", "subcategory"})
+    references_category = True
 
     def insert(
         self,
@@ -57,9 +54,7 @@ class CategorizationRulesRepo(BaseRepo):
         min_amount: Decimal | float | None,
         max_amount: Decimal | float | None,
         account_id: str | None,
-        category: str,
-        subcategory: str | None,
-        category_id: str | None,
+        category_id: str,
         priority: int,
         created_by: str,
         actor: str,
@@ -73,10 +68,9 @@ class CategorizationRulesRepo(BaseRepo):
                 f"""
                 INSERT INTO {CATEGORIZATION_RULES.full_name}
                     (rule_id, name, merchant_pattern, match_type,
-                     min_amount, max_amount, account_id,
-                     category, subcategory, category_id, priority, is_active,
-                     created_by, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, true,
+                     min_amount, max_amount, account_id, category_id,
+                     priority, is_active, created_by, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, true,
                         ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
                 """,  # noqa: S608  # TableRef + parameterized values
                 [
@@ -89,8 +83,6 @@ class CategorizationRulesRepo(BaseRepo):
                     to_amount_grain(min_amount),
                     to_amount_grain(max_amount),
                     account_id,
-                    category,
-                    subcategory,
                     category_id,
                     priority,
                     created_by,
@@ -150,9 +142,7 @@ class CategorizationRulesRepo(BaseRepo):
         min_amount: Decimal | float | None,
         max_amount: Decimal | float | None,
         account_id: str | None,
-        category: str,
-        subcategory: str | None,
-        category_id: str | None,
+        category_id: str,
         priority: int,
         actor: str,
         in_outer_txn: bool = False,
@@ -164,7 +154,7 @@ class CategorizationRulesRepo(BaseRepo):
                 UPDATE {CATEGORIZATION_RULES.full_name}
                 SET name = ?, merchant_pattern = ?, match_type = ?,
                     min_amount = ?, max_amount = ?, account_id = ?,
-                    category = ?, subcategory = ?, category_id = ?, priority = ?,
+                    category_id = ?, priority = ?,
                     is_active = true, updated_at = CURRENT_TIMESTAMP
                 WHERE rule_id = ?
                 """,  # noqa: S608  # TableRef + parameterized values
@@ -175,8 +165,6 @@ class CategorizationRulesRepo(BaseRepo):
                     to_amount_grain(min_amount),
                     to_amount_grain(max_amount),
                     account_id,
-                    category,
-                    subcategory,
                     category_id,
                     priority,
                     rule_id,

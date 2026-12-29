@@ -20,7 +20,7 @@ from moneybin.services.audit_service import AuditService
 from moneybin.services.auto_rule_service import AutoRuleService
 from moneybin.services.categorization import CategorizationService
 from moneybin.tables import PROPOSED_RULES
-from tests.moneybin.db_helpers import create_core_tables, mock_database
+from tests.moneybin.db_helpers import create_core_tables, ensure_category, mock_database
 
 pytestmark = pytest.mark.unit
 
@@ -191,9 +191,11 @@ def _seed_transaction(
         [txn_id, description, source_type],
     )
     db.execute(
-        "INSERT INTO app.transaction_categories (transaction_id, category, categorized_at, categorized_by, merchant_id) "
-        "VALUES (?, 'Food & Drink', CURRENT_TIMESTAMP, 'user', ?)",
-        [txn_id, merchant_id],
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_at, categorized_by, merchant_id)
+        VALUES (?, ?, CURRENT_TIMESTAMP, 'user', ?)
+        """,
+        [txn_id, ensure_category(db, "Food & Drink"), merchant_id],
     )
 
 
@@ -238,8 +240,12 @@ def test_strict_decision_rolls_back_all_real_db_state_after_late_failure(
     _seed_uncategorized_transaction(real_db, "backfill-alpha", description="ALPHA SHOP")
     _seed_uncategorized_transaction(real_db, "backfill-beta", description="BETA SHOP")
     service = AutoRuleService(real_db)
-    alpha_id = service.record_categorization("trigger-alpha", "Food & Drink")
-    beta_id = service.record_categorization("trigger-beta", "Food & Drink")
+    alpha_id = service.record_categorization(
+        "trigger-alpha", ensure_category(real_db, "Food & Drink")
+    )
+    beta_id = service.record_categorization(
+        "trigger-beta", ensure_category(real_db, "Food & Drink")
+    )
     assert alpha_id is not None
     assert beta_id is not None
     audit_count_before = real_db.execute(
@@ -314,11 +320,12 @@ def test_record_creates_proposal_on_first_categorization(real_db: Database) -> N
     """Creating a proposal on the first categorization stores the expected row."""
     _seed_transaction(real_db, "t1")
     AutoRuleService(real_db).record_categorization(
-        "t1", "Food & Drink", subcategory="Coffee"
+        "t1",
+        ensure_category(real_db, "Food & Drink", "Coffee"),
     )
 
     rows = real_db.execute(
-        f"SELECT merchant_pattern, category, subcategory, trigger_count, status FROM {PROPOSED_RULES.full_name}"  # noqa: S608  # building test input string, not executing SQL
+        f"SELECT merchant_pattern, category, subcategory, trigger_count, status FROM {PROPOSED_RULES.full_name} JOIN core.dim_categories USING (category_id)"  # noqa: S608  # building test input string, not executing SQL
     ).fetchall()
     assert rows == [("STARBUCKS", "Food & Drink", "Coffee", 1, "pending")]
 
@@ -330,8 +337,14 @@ def test_record_increments_trigger_count_on_same_pattern_and_category(
     _seed_transaction(real_db, "t1")
     _seed_transaction(real_db, "t2")
     svc = AutoRuleService(real_db)
-    svc.record_categorization("t1", "Food & Drink", subcategory="Coffee")
-    svc.record_categorization("t2", "Food & Drink", subcategory="Coffee")
+    svc.record_categorization(
+        "t1",
+        ensure_category(real_db, "Food & Drink", "Coffee"),
+    )
+    svc.record_categorization(
+        "t2",
+        ensure_category(real_db, "Food & Drink", "Coffee"),
+    )
 
     rows = real_db.execute(
         f"SELECT trigger_count, sample_txn_ids FROM {PROPOSED_RULES.full_name}"  # noqa: S608  # building test input string, not executing SQL
@@ -356,7 +369,9 @@ def test_record_categorization_does_not_double_count_a_rekeyed_transaction(
     """
     _seed_live_transaction(real_db, "old_id", description="STARBUCKS")
     svc = AutoRuleService(real_db)
-    proposed_rule_id = svc.record_categorization("old_id", "Food & Drink")
+    proposed_rule_id = svc.record_categorization(
+        "old_id", ensure_category(real_db, "Food & Drink")
+    )
     assert proposed_rule_id is not None
 
     real_db.execute("DELETE FROM core.fct_transactions WHERE transaction_id = 'old_id'")
@@ -370,7 +385,7 @@ def test_record_categorization_does_not_double_count_a_rekeyed_transaction(
         "VALUES ('old_id', 'new_id', CURRENT_TIMESTAMP)"
     )
 
-    svc.record_categorization("new_id", "Food & Drink")
+    svc.record_categorization("new_id", ensure_category(real_db, "Food & Drink"))
 
     row = real_db.execute(
         f"SELECT trigger_count, sample_txn_ids FROM {PROPOSED_RULES.full_name} "  # noqa: S608  # building test input string, not executing SQL
@@ -396,10 +411,12 @@ def test_record_categorization_replay_of_the_same_live_id_does_not_double_count(
     """
     _seed_transaction(real_db, "t1", description="STARBUCKS")
     svc = AutoRuleService(real_db)
-    proposed_rule_id = svc.record_categorization("t1", "Food & Drink")
+    proposed_rule_id = svc.record_categorization(
+        "t1", ensure_category(real_db, "Food & Drink")
+    )
     assert proposed_rule_id is not None
 
-    svc.record_categorization("t1", "Food & Drink")
+    svc.record_categorization("t1", ensure_category(real_db, "Food & Drink"))
 
     row = real_db.execute(
         f"SELECT trigger_count, sample_txn_ids FROM {PROPOSED_RULES.full_name} "  # noqa: S608  # building test input string, not executing SQL
@@ -418,11 +435,11 @@ def test_record_supersedes_when_same_pattern_different_category(
     _seed_transaction(real_db, "t1")
     _seed_transaction(real_db, "t2")
     svc = AutoRuleService(real_db)
-    svc.record_categorization("t1", "Food & Drink")
-    svc.record_categorization("t2", "Groceries")
+    svc.record_categorization("t1", ensure_category(real_db, "Food & Drink"))
+    svc.record_categorization("t2", ensure_category(real_db, "Groceries"))
 
     rows = real_db.execute(
-        f"SELECT category, status FROM {PROPOSED_RULES.full_name} ORDER BY proposed_at"  # noqa: S608  # building test input string, not executing SQL
+        f"SELECT category, status FROM {PROPOSED_RULES.full_name} JOIN core.dim_categories USING (category_id) ORDER BY proposed_at"  # noqa: S608  # building test input string, not executing SQL
     ).fetchall()
     assert rows == [("Food & Drink", "superseded"), ("Groceries", "pending")]
 
@@ -433,10 +450,15 @@ def test_record_skips_when_active_rule_already_covers_pattern(
     """No proposal is created when an active rule already covers the merchant pattern."""
     _seed_transaction(real_db, "t1")
     real_db.execute(
-        "INSERT INTO app.categorization_rules (rule_id, name, merchant_pattern, match_type, category, priority, is_active) "
-        "VALUES ('r1', 'starbucks', 'STARBUCKS', 'contains', 'Food & Drink', 100, true)"
+        """
+        INSERT INTO app.categorization_rules (rule_id, name, merchant_pattern, match_type, category_id, priority, is_active)
+        VALUES ('r1', 'starbucks', 'STARBUCKS', 'contains', ?, 100, true)
+        """,
+        [ensure_category(real_db, "Food & Drink")],
     )
-    AutoRuleService(real_db).record_categorization("t1", "Food & Drink")
+    AutoRuleService(real_db).record_categorization(
+        "t1", ensure_category(real_db, "Food & Drink")
+    )
 
     count_row = real_db.execute(
         f"SELECT COUNT(*) FROM {PROPOSED_RULES.full_name}"  # noqa: S608  # building test input string, not executing SQL
@@ -462,14 +484,14 @@ def test_record_respects_proposal_threshold(
     _seed_transaction(real_db, "t2")
     _seed_transaction(real_db, "t3")
     svc = AutoRuleService(real_db)
-    svc.record_categorization("t1", "Food & Drink")
-    svc.record_categorization("t2", "Food & Drink")
+    svc.record_categorization("t1", ensure_category(real_db, "Food & Drink"))
+    svc.record_categorization("t2", ensure_category(real_db, "Food & Drink"))
     pending_row = real_db.execute(
         f"SELECT COUNT(*) FROM {PROPOSED_RULES.full_name} WHERE status = 'pending'"  # noqa: S608  # building test input string, not executing SQL
     ).fetchone()
     assert pending_row is not None and pending_row[0] == 0
 
-    svc.record_categorization("t3", "Food & Drink")
+    svc.record_categorization("t3", ensure_category(real_db, "Food & Drink"))
     pending_row = real_db.execute(
         f"SELECT COUNT(*) FROM {PROPOSED_RULES.full_name} WHERE status = 'pending'"  # noqa: S608  # building test input string, not executing SQL
     ).fetchone()
@@ -480,15 +502,18 @@ def test_approve_promotes_to_active_rule(real_db: Database) -> None:
     """Approving a pending proposal creates an active rule with the correct attributes."""
     _seed_transaction(real_db, "t1")
     svc = AutoRuleService(real_db)
-    pid = svc.record_categorization("t1", "Food & Drink", subcategory="Coffee")
+    pid = svc.record_categorization(
+        "t1",
+        ensure_category(real_db, "Food & Drink", "Coffee"),
+    )
     assert pid is not None
 
     result = svc.approve([pid], actor="cli")
     assert result.approved == 1
 
     rule = real_db.execute(
-        "SELECT merchant_pattern, category, subcategory, priority, created_by, is_active "
-        "FROM app.categorization_rules WHERE created_by = 'auto_rule'"
+        "SELECT merchant_pattern, category, subcategory, priority, created_by, categorization_rules.is_active "
+        "FROM app.categorization_rules JOIN core.dim_categories USING (category_id) WHERE created_by = 'auto_rule'"
     ).fetchone()
     assert rule == ("STARBUCKS", "Food & Drink", "Coffee", 200, "auto_rule", True)
 
@@ -508,7 +533,10 @@ def test_approve_cascade_threads_parent_audit_id(real_db: Database) -> None:
     """
     _seed_transaction(real_db, "t1")
     svc = AutoRuleService(real_db)
-    pid = svc.record_categorization("t1", "Food & Drink", subcategory="Coffee")
+    pid = svc.record_categorization(
+        "t1",
+        ensure_category(real_db, "Food & Drink", "Coffee"),
+    )
     assert pid is not None
 
     svc.approve([pid], actor="cli")
@@ -550,7 +578,7 @@ def test_approve_immediately_categorizes_existing_uncategorized(
     """Approving a proposal back-fills matching uncategorized transactions immediately."""
     _seed_transaction(real_db, "t1")
     svc = AutoRuleService(real_db)
-    pid = svc.record_categorization("t1", "Food & Drink")
+    pid = svc.record_categorization("t1", ensure_category(real_db, "Food & Drink"))
     assert pid is not None
     real_db.execute(
         "INSERT INTO core.fct_transactions (transaction_id, account_id, transaction_date, amount, description, source_type) "
@@ -560,7 +588,7 @@ def test_approve_immediately_categorizes_existing_uncategorized(
     assert result.newly_categorized == 1
 
     cat = real_db.execute(
-        "SELECT category, categorized_by FROM app.transaction_categories WHERE transaction_id = 't9'"
+        "SELECT category, categorized_by FROM app.transaction_categories JOIN core.dim_categories USING (category_id) WHERE transaction_id = 't9'"
     ).fetchone()
     assert cat == ("Food & Drink", "auto_rule")
 
@@ -580,19 +608,19 @@ def test_check_overrides_matches_memo_when_description_is_empty(
     # subsequent override categorizations satisfy the c.categorized_at > rule.created_at
     # filter even when both timestamps land in the same second.
     real_db.execute(
-        "INSERT INTO app.categorization_rules "
-        "(rule_id, name, merchant_pattern, match_type, category, subcategory, "
-        " priority, is_active, created_by, created_at, updated_at) "
-        "VALUES ('r1', 'Zelle Alice', 'ZELLE PAYMENT TO ALICE', 'contains', "
-        " 'Transfers', NULL, 200, true, 'auto_rule', "
-        " TIMESTAMP '2026-01-01 00:00:00', TIMESTAMP '2026-01-01 00:00:00')"
+        """
+        INSERT INTO app.categorization_rules (rule_id, name, merchant_pattern, match_type, category_id, priority, is_active, created_by, created_at, updated_at)
+        VALUES ('r1', 'Zelle Alice', 'ZELLE PAYMENT TO ALICE', 'contains', ?, 200, true, 'auto_rule', TIMESTAMP '2026-01-01 00:00:00', TIMESTAMP '2026-01-01 00:00:00')
+        """,
+        [ensure_category(real_db, "Transfers")],
     )
     # Mirror the rule with an approved proposal so the supersede UPDATE has a row to touch.
     real_db.execute(
-        "INSERT INTO app.proposed_rules "
-        "(proposed_rule_id, merchant_pattern, category, subcategory, "
-        " trigger_count, status, sample_txn_ids) "
-        "VALUES ('p1', 'ZELLE PAYMENT TO ALICE', 'Transfers', NULL, 1, 'approved', [])"
+        """
+        INSERT INTO app.proposed_rules (proposed_rule_id, merchant_pattern, category_id, trigger_count, status, sample_txn_ids)
+        VALUES ('p1', 'ZELLE PAYMENT TO ALICE', ?, 1, 'approved', [])
+        """,
+        [ensure_category(real_db, "Transfers")],
     )
 
     # Two override transactions: empty description, memo carries the merchant
@@ -607,10 +635,11 @@ def test_check_overrides_matches_memo_when_description_is_empty(
             [tid],
         )
         real_db.execute(
-            "INSERT INTO app.transaction_categories "
-            "(transaction_id, category, categorized_at, categorized_by) "
-            "VALUES (?, 'Friends & Family', CURRENT_TIMESTAMP, 'user')",
-            [tid],
+            """
+            INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_at, categorized_by)
+            VALUES (?, ?, CURRENT_TIMESTAMP, 'user')
+            """,
+            [tid, ensure_category(real_db, "Friends & Family")],
         )
 
     deactivated = AutoRuleService(real_db).check_overrides()
@@ -628,7 +657,7 @@ def test_reject_marks_proposal_rejected_without_creating_rule(
     """Rejecting a proposal marks it rejected without inserting any categorization rule."""
     _seed_transaction(real_db, "t1")
     svc = AutoRuleService(real_db)
-    pid = svc.record_categorization("t1", "Food & Drink")
+    pid = svc.record_categorization("t1", ensure_category(real_db, "Food & Drink"))
     assert pid is not None
     svc.reject([pid], actor="cli")
 
@@ -648,7 +677,7 @@ def test_review_caps_at_limit_and_reports_total(real_db: Database) -> None:
     svc = AutoRuleService(real_db)
     for i in range(5):
         _seed_transaction(real_db, f"t{i}", description=f"MERCHANT{i}")
-        svc.record_categorization(f"t{i}", "Food & Drink")
+        svc.record_categorization(f"t{i}", ensure_category(real_db, "Food & Drink"))
 
     result = svc.review(limit=2)
     assert len(result.proposals) == 2
@@ -660,7 +689,7 @@ def test_review_uses_configured_default_when_limit_omitted(real_db: Database) ->
     svc = AutoRuleService(real_db)
     for i in range(3):
         _seed_transaction(real_db, f"t{i}", description=f"M{i}")
-        svc.record_categorization(f"t{i}", "Food & Drink")
+        svc.record_categorization(f"t{i}", ensure_category(real_db, "Food & Drink"))
 
     # Default limit (100) is well above 3 — no truncation.
     result = svc.review()
@@ -673,11 +702,11 @@ def test_review_pages_by_trigger_count_and_totals_the_queue(real_db: Database) -
     svc = AutoRuleService(real_db)
     _seed_transaction(real_db, "t_a1a", description="A1MERCHANT")
     _seed_transaction(real_db, "t_a1b", description="A1MERCHANT")
-    svc.record_categorization("t_a1a", "Food & Drink")
-    svc.record_categorization("t_a1b", "Food & Drink")
+    svc.record_categorization("t_a1a", ensure_category(real_db, "Food & Drink"))
+    svc.record_categorization("t_a1b", ensure_category(real_db, "Food & Drink"))
 
     _seed_transaction(real_db, "t_broad", description="BROADCO")
-    svc.record_categorization("t_broad", "Food & Drink")
+    svc.record_categorization("t_broad", ensure_category(real_db, "Food & Drink"))
     # 24 more BROADCO rows (uncategorized) so the pattern's true blast radius
     # is 25 — the scan behind _estimate_match_counts only reads description/
     # memo, not categorization state.
@@ -716,7 +745,8 @@ def test_manual_user_category_does_not_train_auto_rules(real_db: Database) -> No
     """User categorizations on manual rows must not seed auto-rule proposals."""
     _seed_transaction(real_db, "t1", source_type="manual")
     pid = AutoRuleService(real_db).record_categorization(
-        "t1", "Food & Drink", subcategory="Coffee"
+        "t1",
+        ensure_category(real_db, "Food & Drink", "Coffee"),
     )
     assert pid is None
     count_row = real_db.execute(
@@ -729,11 +759,12 @@ def test_imported_user_category_still_trains_auto_rules(real_db: Database) -> No
     """Negative-control: same setup with an imported (csv) row still proposes."""
     _seed_transaction(real_db, "t1", source_type="csv")
     pid = AutoRuleService(real_db).record_categorization(
-        "t1", "Food & Drink", subcategory="Coffee"
+        "t1",
+        ensure_category(real_db, "Food & Drink", "Coffee"),
     )
     assert pid is not None
     rows = real_db.execute(
-        f"SELECT merchant_pattern, category, subcategory FROM {PROPOSED_RULES.full_name}"  # noqa: S608  # building test input string, not executing SQL
+        f"SELECT merchant_pattern, category, subcategory FROM {PROPOSED_RULES.full_name} JOIN core.dim_categories USING (category_id)"  # noqa: S608  # building test input string, not executing SQL
     ).fetchall()
     assert rows == [("STARBUCKS", "Food & Drink", "Coffee")]
 
@@ -754,7 +785,7 @@ def test_manual_user_category_does_not_count_as_override(
     # Approve an auto-rule for STARBUCKS -> Food & Drink (from an imported row).
     _seed_transaction(real_db, "t1", source_type="csv")
     svc = AutoRuleService(real_db)
-    pid = svc.record_categorization("t1", "Food & Drink")
+    pid = svc.record_categorization("t1", ensure_category(real_db, "Food & Drink"))
     assert pid is not None
     svc.approve([pid])
 
@@ -766,9 +797,11 @@ def test_manual_user_category_does_not_count_as_override(
             [tid],
         )
         real_db.execute(
-            "INSERT INTO app.transaction_categories (transaction_id, category, categorized_at, categorized_by) "
-            "VALUES (?, 'Groceries', CURRENT_TIMESTAMP, 'user')",
-            [tid],
+            """
+            INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_at, categorized_by)
+            VALUES (?, ?, CURRENT_TIMESTAMP, 'user')
+            """,
+            [tid, ensure_category(real_db, "Groceries")],
         )
 
     deactivated = svc.check_overrides()
@@ -779,14 +812,16 @@ def test_manual_user_category_does_not_count_as_override(
     assert active_row == (True,)
 
 
-class TestPromoteProposedRuleDualWrite:
-    """Phase 1 dual-write: approving a proposal populates category_id on the rule."""
+class TestPromoteProposedRuleCategoryId:
+    """Approving a proposal gives the rule its category id."""
 
     def test_promoted_rule_carries_category_id(self, real_db: Database) -> None:
         cat_id = CategorizationService(real_db).applier.create_category("PromoteMe")
         _seed_transaction(real_db, "t_promote")
         svc = AutoRuleService(real_db)
-        pid = svc.record_categorization("t_promote", "PromoteMe")
+        pid = svc.record_categorization(
+            "t_promote", ensure_category(real_db, "PromoteMe")
+        )
         assert pid is not None
 
         result = svc.approve([pid])
@@ -794,30 +829,30 @@ class TestPromoteProposedRuleDualWrite:
         rule_id = result.rule_ids[0]
 
         row = real_db.execute(
-            "SELECT category, category_id FROM app.categorization_rules "
+            "SELECT category, category_id FROM app.categorization_rules JOIN core.dim_categories USING (category_id) "
             "WHERE rule_id = ?",
             [rule_id],
         ).fetchone()
         assert row == ("PromoteMe", cat_id)
 
 
-class TestProposedRulesDualWrite:
-    """Phase 1 dual-write: proposed_rules writers populate category_id."""
+class TestProposedRulesCategoryId:
+    """proposed_rules writers store the category id."""
 
     def test_proposed_rule_carries_category_id(self, real_db: Database) -> None:
         """Initial detection via record_categorization stores the resolved FK."""
         cat_id = CategorizationService(real_db).applier.create_category("Food & Drink")
         _seed_transaction(real_db, "t1")
         svc = AutoRuleService(real_db)
-        pid = svc.record_categorization("t1", "Food & Drink")
+        pid = svc.record_categorization("t1", ensure_category(real_db, "Food & Drink"))
         assert pid is not None
 
         row = real_db.execute(
-            f"SELECT category, category_id FROM {PROPOSED_RULES.full_name} "  # noqa: S608  # TableRef constant
+            f"SELECT category_id FROM {PROPOSED_RULES.full_name} "  # noqa: S608  # TableRef constant
             "WHERE proposed_rule_id = ?",
             [pid],
         ).fetchone()
-        assert row == ("Food & Drink", cat_id)
+        assert row == (cat_id,)
 
     def test_deactivation_does_not_create_re_proposal(
         self, real_db: Database, monkeypatch: pytest.MonkeyPatch
@@ -831,7 +866,7 @@ class TestProposedRulesDualWrite:
 
         _seed_transaction(real_db, "t1")
         svc = AutoRuleService(real_db)
-        pid = svc.record_categorization("t1", "Food & Drink")
+        pid = svc.record_categorization("t1", ensure_category(real_db, "Food & Drink"))
         assert pid is not None
         svc.approve([pid])
 
@@ -842,9 +877,11 @@ class TestProposedRulesDualWrite:
                 [tid],
             )
             real_db.execute(
-                "INSERT INTO app.transaction_categories (transaction_id, category, categorized_at, categorized_by) "
-                "VALUES (?, 'Groceries', CURRENT_TIMESTAMP, 'user')",
-                [tid],
+                """
+                INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_at, categorized_by)
+                VALUES (?, ?, CURRENT_TIMESTAMP, 'user')
+                """,
+                [tid, ensure_category(real_db, "Groceries")],
             )
 
         assert svc.check_overrides() == 1
@@ -864,7 +901,7 @@ class TestSupersessionByRuleId:
         """approve() persists the minted rule_id back to its source proposal."""
         _seed_transaction(real_db, "t1")
         svc = AutoRuleService(real_db)
-        pid = svc.record_categorization("t1", "Food & Drink")
+        pid = svc.record_categorization("t1", ensure_category(real_db, "Food & Drink"))
         assert pid is not None
 
         result = svc.approve([pid])
@@ -892,7 +929,9 @@ class TestSupersessionByRuleId:
 
         _seed_transaction(real_db, "t1")
         svc = AutoRuleService(real_db)
-        linked_pid = svc.record_categorization("t1", "Food & Drink")
+        linked_pid = svc.record_categorization(
+            "t1", ensure_category(real_db, "Food & Drink")
+        )
         assert linked_pid is not None
         svc.approve([linked_pid])
 
@@ -904,9 +943,11 @@ class TestSupersessionByRuleId:
                 [tid],
             )
             real_db.execute(
-                "INSERT INTO app.transaction_categories (transaction_id, category, categorized_at, categorized_by) "
-                "VALUES (?, 'Groceries', CURRENT_TIMESTAMP, 'user')",
-                [tid],
+                """
+                INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_at, categorized_by)
+                VALUES (?, ?, CURRENT_TIMESTAMP, 'user')
+                """,
+                [tid, ensure_category(real_db, "Groceries")],
             )
 
         assert svc.check_overrides() == 1
@@ -935,7 +976,7 @@ class TestDeactivateOverriddenRules:
         # Approve an auto-rule for STARBUCKS -> Food & Drink.
         _seed_transaction(real_db, "t1")
         svc = AutoRuleService(real_db)
-        pid = svc.record_categorization("t1", "Food & Drink")
+        pid = svc.record_categorization("t1", ensure_category(real_db, "Food & Drink"))
         assert pid is not None
         svc.approve([pid])
 
@@ -948,10 +989,11 @@ class TestDeactivateOverriddenRules:
                 [tid],
             )
             real_db.execute(
-                "INSERT INTO app.transaction_categories "
-                "(transaction_id, category, categorized_at, categorized_by) "
-                "VALUES (?, 'Groceries', CURRENT_TIMESTAMP, 'user')",
-                [tid],
+                """
+                INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_at, categorized_by)
+                VALUES (?, ?, CURRENT_TIMESTAMP, 'user')
+                """,
+                [tid, ensure_category(real_db, "Groceries")],
             )
 
         deactivated = svc.check_overrides()
@@ -1158,9 +1200,7 @@ def test_approve_refuses_broad_proposal_without_allow_broad(real_db: Database) -
     pid = service._proposed.insert(
         merchant_pattern="COSTCO",
         match_type="contains",
-        category="Transfer",
-        subcategory="Internal Transfer",
-        category_id=None,
+        category_id=ensure_category(real_db, "Transfer", "Internal Transfer"),
         status="pending",
         sample_txn_ids=["t_0"],
         actor="test",
@@ -1208,9 +1248,7 @@ def test_approve_refuses_legacy_short_contains_proposal_without_allow_broad(
     pid = service._proposed.insert(
         merchant_pattern="TO",
         match_type="contains",
-        category="Transfer",
-        subcategory="Internal Transfer",
-        category_id=None,
+        category_id=ensure_category(real_db, "Transfer", "Internal Transfer"),
         status="pending",
         sample_txn_ids=["t_0"],
         actor="test",
@@ -1248,9 +1286,7 @@ def test_approve_skips_the_blast_radius_scan_when_every_id_is_short(
     pid = service._proposed.insert(
         merchant_pattern="TO",
         match_type="contains",
-        category="Transfer",
-        subcategory="Internal Transfer",
-        category_id=None,
+        category_id=ensure_category(real_db, "Transfer", "Internal Transfer"),
         status="pending",
         sample_txn_ids=["t_0"],
         actor="test",
@@ -1322,9 +1358,7 @@ def test_estimated_match_count_agrees_with_what_approval_categorizes(
     pid = service._proposed.insert(
         merchant_pattern="AMZN",
         match_type="contains",
-        category="Shopping",
-        subcategory=None,
-        category_id=None,
+        category_id=ensure_category(real_db, "Shopping"),
         status="pending",
         sample_txn_ids=["t_0"],
         actor="test",
