@@ -168,11 +168,9 @@ def test_registration_inventory_keeps_generated_reports_aliases_and_no_assets_le
     root = get_command(app)
     leaves = set(_leaves(root))
 
-    assert len(leaves) == 203
+    assert len(leaves) == 201
     assert ("assets",) not in leaves
     assert {
-        ("sync", "connect"),
-        ("sync", "connect-status"),
         ("sync", "schedule", "set"),
         ("sync", "schedule", "show"),
         ("sync", "schedule", "remove"),
@@ -266,7 +264,6 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
         ("import", "labels", "list"),
         ("sync", "status"),
         ("sync", "link-status"),
-        ("sync", "connect-status"),
         ("gsheet", "list"),
         ("gsheet", "status"),
         ("logs",),
@@ -395,7 +392,6 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
             reports delete
             reports set
             review decide
-            sync connect
             sync disconnect
             sync link
             sync login

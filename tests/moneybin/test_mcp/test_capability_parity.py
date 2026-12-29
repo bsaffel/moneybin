@@ -20,7 +20,6 @@ from typer.main import get_command
 from typer.testing import CliRunner
 
 from moneybin.cli.main import app
-from moneybin.cli.output import OutputFormat
 from moneybin.connectors.sync_auth import SyncAuthService
 from moneybin.connectors.sync_models import DeviceAuthorizationChallenge
 from moneybin.database import get_database
@@ -61,10 +60,6 @@ UNIMPLEMENTED_CLI_INVOCATIONS = {
     "transactions categorize ml train": (),
 }
 UNIMPLEMENTED_CLI_PATHS = set(UNIMPLEMENTED_CLI_INVOCATIONS)
-HIDDEN_COMPATIBILITY_ALIASES = {
-    "sync connect": "sync link",
-    "sync connect-status": "sync link-status",
-}
 INTERNAL_CLI_ENTRY_POINTS = {"sync schedule _run"}
 
 
@@ -127,7 +122,7 @@ def load_outcome_map(path: Path = OUTCOME_MAP_PATH) -> tuple[OutcomeMapRow, ...]
 
 
 def registered_cli_commands() -> dict[str, Command]:
-    """Return every executable path, including hidden compatibility aliases."""
+    """Return every executable path, including hidden ones."""
     commands: dict[str, Command] = {}
 
     def walk(command: Command, prefix: tuple[str, ...]) -> None:
@@ -219,8 +214,8 @@ def test_unimplemented_cli_exclusions_execute_as_explicit_stubs(
     assert "moneybin --help" in result.stderr
 
 
-def test_hidden_cli_paths_are_aliases_stubs_or_internal_entries() -> None:
-    """Hidden executable entries are aliases, stubs, or bound native callbacks.
+def test_hidden_cli_paths_are_stubs_or_internal_entries() -> None:
+    """Hidden executable entries are stubs or bound native callbacks.
 
     Stubs are hidden per cli-output-coherence req 31 so ``--help`` stops
     advertising what the CLI cannot deliver. They stay registered and
@@ -228,75 +223,14 @@ def test_hidden_cli_paths_are_aliases_stubs_or_internal_entries() -> None:
     """
     commands = registered_cli_commands()
     hidden = {path for path, command in commands.items() if command.hidden}
-    mapped = {path for row in load_outcome_map() for path in row.cli_commands}
 
-    assert hidden == (
-        set(HIDDEN_COMPATIBILITY_ALIASES)
-        | UNIMPLEMENTED_CLI_PATHS
-        | INTERNAL_CLI_ENTRY_POINTS
-    )
-    assert set(HIDDEN_COMPATIBILITY_ALIASES) <= mapped
-    for alias, canonical in HIDDEN_COMPATIBILITY_ALIASES.items():
-        assert commands[alias].hidden
-        assert canonical in commands
+    assert hidden == UNIMPLEMENTED_CLI_PATHS | INTERNAL_CLI_ENTRY_POINTS
 
 
 def test_internal_schedule_entry_requires_explicit_revision() -> None:
     result = CliRunner().invoke(app, ["sync", "schedule", "_run"])
     assert result.exit_code == 2
     assert "--revision" in result.output
-
-
-def test_hidden_sync_aliases_execute_the_canonical_callback(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from moneybin.cli.commands import sync as sync_cli
-
-    link_calls: list[dict[str, object]] = []
-    status_calls: list[dict[str, object]] = []
-
-    def record_link(**kwargs: object) -> None:
-        link_calls.append(kwargs)
-
-    def record_status(**kwargs: object) -> None:
-        status_calls.append(kwargs)
-
-    monkeypatch.setattr(sync_cli, "sync_link", record_link)
-    monkeypatch.setattr(
-        sync_cli,
-        "sync_link_status",
-        record_status,
-    )
-
-    connect = CliRunner().invoke(
-        app,
-        ["sync", "connect", "--institution", "Parity Bank", "--no-browser"],
-    )
-    connect_status = CliRunner().invoke(
-        app,
-        ["sync", "connect-status", "--session-id", "link_session_1"],
-    )
-
-    assert connect.exit_code == connect_status.exit_code == 0
-    assert link_calls == [
-        {
-            "institution": "Parity Bank",
-            "provider": None,
-            "connection_id": None,
-            "no_pull": False,
-            "no_browser": True,
-            "yes": False,
-            "output": OutputFormat.TEXT,
-        }
-    ]
-    assert status_calls == [
-        {
-            "session_id": "link_session_1",
-            "output": OutputFormat.TEXT,
-            "quiet": False,
-            "no_pager": False,
-        }
-    ]
 
 
 def test_mapped_service_symbols_exist_and_are_callable() -> None:

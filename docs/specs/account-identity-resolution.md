@@ -1097,9 +1097,9 @@ Guard-2 free-text resolution):
   to a domain-neutral CLI `moneybin review` plus MCP
   `reviews(kind="summary")`, aggregating **all**
   queues — matches, categorize, **account-links**, future — so a single "what needs my
-  attention?" sweep can't silently miss the account-link backlog. Keep
-  `moneybin transactions review` as a **deprecated CLI alias for one minor
-  release** (`design-principles-depth.md` CLI/MCP evolution).
+  attention?" sweep can't silently miss the account-link backlog. The new command
+  replaces `moneybin transactions review` outright, with no alias
+  (`design-principles-depth.md` → "Evolving a public contract").
   `ReviewService`
   gains `account_links_pending` in its count.
 
@@ -1738,8 +1738,8 @@ tier.
   account metadata capture.
 - **M1S.5** — surfaces: account-link CLI commands plus `reviews`,
   `identity_links_decide`, and `refresh_run` for MCP; inline discovery on
-  import/sync, `moneybin review` orientation promotion (+ the deprecated CLI
-  `moneybin transactions review` alias).
+  import/sync, `moneybin review` orientation promotion (replacing
+  `moneybin transactions review`).
 - **M1S.6** — scenario + the import-validation gate re-run.
 - **M1S.7** — **capture layer + capture contract (Decision 8):** derive
   `dim_accounts.last_four` (+ institution) per source (OFX `RIGHT(number,4)`,

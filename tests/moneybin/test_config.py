@@ -1,6 +1,7 @@
 """Tests for MoneyBin configuration system."""
 
 import pytest
+from pydantic import ValidationError
 
 from moneybin.config import MCPConfig
 
@@ -75,23 +76,18 @@ def test_mcp_max_items_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.unit
-def test_mcp_deprecated_compatibility_settings_remain_accepted(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("key", ["ALLOWED_TABLES", "MAX_CHARS"])
+def test_mcp_removed_setting_is_refused(
+    monkeypatch: pytest.MonkeyPatch, key: str
 ) -> None:
-    """Legacy MCP settings load but advertise that they no longer take effect."""
+    """A removed limit must not look like it still restricts anything."""
     from moneybin.config import MoneyBinSettings, clear_settings_cache
 
-    monkeypatch.setenv("MONEYBIN_MCP__MAX_CHARS", "123")
-    monkeypatch.setenv("MONEYBIN_MCP__ALLOWED_TABLES", '["core.dim_accounts"]')
+    monkeypatch.setenv(f"MONEYBIN_MCP__{key}", "1")
     clear_settings_cache()
 
-    settings = MoneyBinSettings()
-
-    compatibility_values = settings.mcp.model_dump()
-    assert compatibility_values["max_chars"] == 123
-    assert compatibility_values["allowed_tables"] == ["core.dim_accounts"]
-    assert MCPConfig.model_fields["max_chars"].deprecated
-    assert MCPConfig.model_fields["allowed_tables"].deprecated
+    with pytest.raises(ValidationError, match=rf"mcp\.{key.lower()}"):
+        MoneyBinSettings()
 
 
 @pytest.mark.unit
