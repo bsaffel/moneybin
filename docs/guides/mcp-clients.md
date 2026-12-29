@@ -30,14 +30,16 @@ never installs, exports or uploads anything.
 4. Review the suggested command. **Finish** closes setup. Run the command
    separately in the same terminal, keeping any original `--home` option.
 
-**Cancel setup** or Ctrl+C stops the listener. A reload loses access.
-Restart after 60 seconds without opening the page, 10 minutes without a
-successful workflow change, or 30 minutes total.
+**Cancel setup** or Ctrl+C stops the listener. Closing or reloading the tab
+loses access. If the command is still running, press Ctrl+C before starting
+setup again. Start again after 60 seconds without opening the page,
+10 minutes without a successful workflow change, or 30 minutes total.
 
 ### Continue without a browser
 
 If the page cannot open or you use another platform, preview either
 desktop configuration in the terminal. `--print` leaves the client configuration unchanged.
+If setup used `--home PATH`, put it immediately after `moneybin` in each command below.
 The Claude Desktop installer always targets the macOS configuration path.
 On other platforms, keep `--print` and configure Claude Desktop manually.
 

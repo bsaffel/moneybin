@@ -68,6 +68,8 @@ ConnectionAction = Literal[
     "decide",
     "inspect_decision",
     "unlock",
+    "verify",
+    "finish",
     "close",
 ]
 
@@ -86,6 +88,8 @@ class ConnectionSessionStatus(CreateConnectionSession, frozen=True):
     choice: Literal["allow", "decline"] | None = None
     unlock_lease_seconds: int | None = None
     unlock_expires_at: datetime | None = None
+    approval_expires_at: datetime | None = None
+    verified_at: datetime | None = None
     next_action: ConnectionAction
     retry_after_seconds: int = 2
 

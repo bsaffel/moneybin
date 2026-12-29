@@ -107,6 +107,19 @@
         <p>Finish closes this review without running the command.</p>
       </section>
     </div>
+    <section id="recovery" hidden aria-labelledby="after-setup">
+      <h2 id="after-setup">After closing setup</h2>
+      <p>In this simulation, closing the page keeps configured sign-in, publication,
+        approvals and any remaining unlock time. The owner can stop the service.
+        A new session needs a fresh unlock.</p>
+      <p>For a configured service, use <code id="operator"></code> in the same terminal
+        with the original home option, followed by one of these commands.</p>
+      <ul>
+        <li><code>status</code> checks the lock. <code>lock</code> ends the unlock for everyone on this profile.</li>
+        <li>Find a grant ID with <code>connections</code>, then confirm <code>revoke --grant ID</code> to withdraw that grant.</li>
+        <li><code>disable</code> stops the service and keeps it off after restart.</li>
+      </ul>
+    </section>
     <p id="status" role="status" aria-atomic="true"></p>
     <nav id="actions" aria-label="Setup controls" hidden>
       <button id="back" hidden>Back</button>
@@ -114,6 +127,7 @@
       <button id="next"></button>
       <button id="publish" aria-describedby="status address" hidden>Simulate publication</button>
       <button id="unlock" hidden>Unlock for this duration</button>
+      <button id="finish" hidden>Finish</button>
       <button id="cancel">Cancel setup</button>
     </nav>
   </main>

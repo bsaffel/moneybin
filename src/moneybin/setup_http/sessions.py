@@ -67,7 +67,12 @@ _NEXT_ACTION: dict[ConnectionPhase, ConnectionAction] = {
     "review_access": "decide",
     "decision_unconfirmed": "inspect_decision",
     "review_unlock": "unlock",
-    "unlock_confirmed": "close",
+    "unlock_confirmed": "verify",
+    "verification_pending": "verify",
+    "verified": "finish",
+    "unlock_expired": "restart_setup",
+    "approval_expired": "restart_setup",
+    "completed": "close",
 }
 
 
@@ -131,6 +136,10 @@ def _status(
                 else None
             ),
             unlock_expires_at=session.unlock_expires_at,
+            approval_expires_at=(
+                session.terms.expires_at if session.terms and session.choice else None
+            ),
+            verified_at=session.verified_at,
             next_action=_NEXT_ACTION.get(session.phase, "run_checks"),
         )
     else:
@@ -251,6 +260,8 @@ class Sessions:
             return error("expired")
         if self.owner is not None and launch is not self.owner:
             return error("not_found")
+        if isinstance(self.session, ConnectionSession) and request.method != "DELETE":
+            self.session = self.session.current()
         if request.scope["path"] in (STATUS, CONNECTIONS):
             if not isinstance(self.session, ConnectionSession):
                 return error("not_found")
@@ -294,9 +305,14 @@ class Sessions:
                 self.receipts.pop(key, None)
             raise
         if key is not None and launch.outcome is None:
-            # Never replay a proof, a consumed decision or a lease acknowledgement.
+            # A past verification cannot establish current permission.
             once = (
-                request.scope["path"].endswith(("/pairings", "/decisions", "/unlocks"))
+                request.scope["path"].endswith((
+                    "/pairings",
+                    "/decisions",
+                    "/unlocks",
+                    "/verifications",
+                ))
                 and response.status_code == 200
             )
             self.receipts[key] = (
@@ -339,7 +355,9 @@ class Sessions:
         if isinstance(session, ConnectionSession):
             if self.pending is not None:
                 return check_in_progress()
-            if action == "finish" or self.connection_check is None:
+            if (
+                action == "finish" and not self.guided
+            ) or self.connection_check is None:
                 return error("denied")
             return await self._check(
                 launch, session, self.connection_check, action, selection
@@ -385,6 +403,8 @@ class Sessions:
             return session.checked(await check(session.binding)), None
         if session.phase == "ambiguous":
             raise GuidedStepError
+        if action in ("verifications", "finish"):
+            return await session.verify(self.guided, finish=action == "finish"), None
         if isinstance(intent, Decision):
             return await session.decide(
                 self.guided, intent.revision, intent.choice, check_active
@@ -442,6 +462,7 @@ class Sessions:
                 (action == "pairings" and self.pairing)
                 or session.phase == "pairing_pending"
                 or isinstance(intent, Decision | Unlock)
+                or action in ("verifications", "finish")
             ):
                 # The worker may have consumed the receipt or applied the change.
                 launch.close("blocked")
@@ -488,6 +509,8 @@ class Sessions:
                     headers={"ETag": f'"{checked.revision}"'},
                 )
             response = _status(checked)
+            if checked.phase == "completed":
+                launch.close("completed")
             if action in ("preparations", "publication-requests"):
                 response.status_code = 202
                 response.headers["Location"] = f"{ROOT}/{checked.id}"
