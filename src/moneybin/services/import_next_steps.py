@@ -186,6 +186,27 @@ def _omit_args(request: ImportRequest) -> list[str]:
     return ImportRequest(omitted_fields=request.omitted_fields).answer_args()
 
 
+def _preview_call(file_path: str, request: ImportRequest) -> str:
+    """The ``import_preview`` call that repeats every option already given."""
+    options = {
+        "mapping": request.overrides,
+        "omit_fields": sorted(request.omitted_fields),
+        "sheet": request.sheet,
+        "date_format": request.date_format,
+        "number_format": request.number_format,
+    }
+    given = "".join(f", {name}={value!r}" for name, value in options.items() if value)
+    return f"import_preview(file_path={file_path!r}{given})"
+
+
+def date_format_step(file_path: str, request: ImportRequest, text: str) -> ImportStep:
+    """How an agent names the date format: a staged preview never changes."""
+    return ImportStep(
+        text,
+        call=_preview_call(file_path, replace(request, date_format="<strptime>")),
+    )
+
+
 def _answers(
     stop: ConfirmationRequired,
     file_path: str,
@@ -201,7 +222,7 @@ def _answers(
     accept_call = (
         f"import_confirm(preview_id={preview_id!r})"
         if preview_id
-        else f"import_preview(file_path={file_path!r}), then import_confirm(preview_id=...)"
+        else f"{_preview_call(file_path, request)}, then import_confirm(preview_id=...)"
     )
 
     def confirm(text: str, answered: ImportRequest) -> ImportStep:
@@ -220,25 +241,15 @@ def _answers(
         return confirm(text, replace(request, confirm=True))
 
     def correct(text: str, field: str) -> ImportStep:
-        if agent:
-            # A staged preview never changes, so a correction stages another.
-            omitted = sorted(request.omitted_fields)
-            omit = f", omit_fields={omitted!r}" if omitted else ""
-            return ImportStep(
-                text,
-                call=f"import_preview(file_path={file_path!r}, "
-                f"mapping={{{field!r}: '<source_column>'}}{omit})",
-            )
         # Refused columns are left out, or the same refusal comes back.
         kept = {} if stop.reason == "validation_failure" else request.overrides or {}
-        return confirm(
-            text,
-            replace(
-                request,
-                confirm=False,
-                overrides={**kept, field: "<source_column>"},
-            ),
+        corrected = replace(
+            request, confirm=False, overrides={**kept, field: "<source_column>"}
         )
+        if agent:
+            # A staged preview never changes, so a correction stages another.
+            return ImportStep(text, call=_preview_call(file_path, corrected))
+        return confirm(text, corrected)
 
     match stop.reason:
         case "sign_convention":
@@ -258,17 +269,16 @@ def _answers(
                 ),
             ]
         case "unreadable_date":
-            terminal = ", which only a terminal can do" if agent else ""
+            name_format = "If the column is right, name its date format"
             return [
                 correct(
                     "No date could be read. If the wrong column is mapped, name the "
                     "one that holds the dates",
                     "transaction_date",
                 ),
-                confirm(
-                    f"If the column is right, name its date format{terminal}",
-                    replace(request, date_format="<strptime>"),
-                ),
+                date_format_step(file_path, request, name_format)
+                if agent
+                else confirm(name_format, replace(request, date_format="<strptime>")),
             ]
         case "ai_assistance_required":
             return []  # the preview step asks for the person's consent

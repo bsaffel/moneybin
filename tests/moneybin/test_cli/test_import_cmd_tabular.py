@@ -651,6 +651,15 @@ class TestPreview:
         # The larger "Ledger" sheet has 5 data rows; the named one has 2.
         assert re.search(r"Parsed rows:\s+2", result.output), result.output
         assert "Posted" not in result.output, result.output
+        assert re.search(r"Sheet:\s+Transactions", result.output), result.output
+        assert re.search(r"Other sheets:\s+Ledger", result.output), result.output
+
+        as_json = runner.invoke(
+            app,
+            ["preview", str(path), "--sheet", "Transactions", "--output", "json"],
+        )
+        data = json.loads(as_json.stdout)["data"]
+        assert (data["sheet"], data["other_sheets"]) == ("Transactions", ["Ledger"])
 
     def test_preview_skips_the_preamble_the_named_format_declares(
         self, tmp_path: Path, mocker: Any

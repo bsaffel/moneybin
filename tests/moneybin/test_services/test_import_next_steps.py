@@ -104,8 +104,8 @@ _STEPS: list[tuple[str, ConfirmationRequired, dict[str, list[str]]]] = [
             "mcp": [
                 f"{_DATE_COLUMN}: import_preview(file_path={_FILE!r}, "
                 "mapping={'transaction_date': '<source_column>'})",
-                "If the column is right, name its date format, which only a terminal "
-                f"can do: {_CONFIRM} --accept --date-format '<strptime>'`",
+                "If the column is right, name its date format: "
+                f"import_preview(file_path={_FILE!r}, date_format='<strptime>')",
             ],
         },
     ),

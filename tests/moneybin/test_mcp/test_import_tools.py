@@ -8,6 +8,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -4414,9 +4415,7 @@ async def test_confirm_refusal_names_both_recoveries_for_an_unreadable_date(
     Only `account_confirmation` was special-cased, so an unreadable date fell
     into the generic "build a corrected preview via mapping=" hint. That is a
     dead end for the half of this reason where the column is already right:
-    the corrected preview restages the same unconfirmable plan, and MCP takes
-    no date-format parameter. The preview-side builder already said both
-    things; this one didn't.
+    the corrected preview restages the same unconfirmable plan.
     """
     csv = tmp_path / "unreadable_dates.csv"
     csv.write_text(
@@ -4434,9 +4433,162 @@ async def test_confirm_refusal_names_both_recoveries_for_an_unreadable_date(
 
     hint = " ".join(confirmed.actions)
     assert "mapping={'transaction_date'" in hint, hint
-    assert "--date-format" in hint, hint
+    assert "date_format='<strptime>'" in hint, hint
     # The generic hint's dead-end phrasing must not be what the agent reads.
     assert "'<dest_field>'" not in hint, hint
+
+
+def _two_sheet_workbook(tmp_path: Path) -> Path:
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    big = wb.active
+    assert big is not None
+    big.title = "Everyday"
+    big.append(["Date", "Description", "Amount"])
+    for day in range(1, 6):
+        big.append([f"2026-01-0{day}", f"Everyday {day}", "-1.00"])
+    small = wb.create_sheet("Savings")
+    small.append(["Date", "Description", "Amount"])
+    small.append(["2026-02-01", "Savings one", "-20.00"])
+    small.append(["2026-02-02", "Savings two", "-30.00"])
+    path = tmp_path / "two_sheets.xlsx"
+    wb.save(path)
+    return path
+
+
+def _stored_rows() -> list[tuple[Any, ...]]:
+    from moneybin.database import get_database
+
+    with get_database(read_only=True) as db:
+        return db.execute(
+            "SELECT transaction_date, description, amount "
+            "FROM raw.tabular_transactions ORDER BY transaction_date"
+        ).fetchall()
+
+
+async def test_the_chosen_sheet_is_the_one_imported(
+    mcp_db: object, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    path = str(_two_sheet_workbook(tmp_path))
+
+    default = await import_preview(file_path=path)
+    assert (default.data.sheet, default.data.other_sheets) == ("Everyday", ["Savings"])
+    assert any("sheet=<name>" in action for action in default.actions)
+
+    chosen = await import_preview(file_path=path, sheet="Savings")
+    assert (chosen.data.sheet, chosen.data.other_sheets) == ("Savings", ["Everyday"])
+    assert chosen.data.rows_read == 2
+    confirmed = await import_confirm(
+        preview_id=chosen.data.preview_id,
+        account_bindings={"@0": "new"},
+        refresh=False,
+    )
+
+    assert confirmed.data.kind == "tabular_complete", confirmed.data
+    assert [row[1] for row in _stored_rows()] == ["Savings one", "Savings two"]
+
+
+async def test_the_chosen_date_and_number_formats_are_the_ones_imported(
+    mcp_db: object, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """Every value reads either way, so only the caller's choice settles it."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    path = tmp_path / "ambiguous.csv"
+    path.write_text(
+        "Date,Description,Amount\n03/04/2026,Coffee,-1.234\n05/04/2026,Tea,-2.345\n"
+    )
+
+    preview = await import_preview(
+        file_path=str(path), date_format="%d/%m/%Y", number_format="european"
+    )
+    assert preview.data.date_format == "%d/%m/%Y"
+    assert preview.data.number_format == "european"
+    assert (preview.data.sheet, preview.data.other_sheets) == (None, [])
+    confirmed = await import_confirm(
+        preview_id=preview.data.preview_id,
+        account_bindings={"@0": "new"},
+        refresh=False,
+    )
+
+    assert confirmed.data.kind == "tabular_complete", confirmed.data
+    assert _stored_rows() == [
+        (date(2026, 4, 3), "Coffee", Decimal("-1234.00")),
+        (date(2026, 4, 5), "Tea", Decimal("-2345.00")),
+    ]
+
+
+async def test_a_date_format_that_reads_nothing_asks_for_another(
+    mcp_db: object, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    path = str(_two_sheet_workbook(tmp_path))
+
+    preview = await import_preview(
+        file_path=path, sheet="Savings", date_format="%d/%m/%Y"
+    )
+
+    hint = " ".join(preview.actions)
+    assert "import_confirm(" not in hint, hint
+    assert "sheet='Savings', date_format='<strptime>'" in hint, hint
+
+
+async def test_an_unknown_sheet_is_refused(
+    mcp_db: object, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    response = await import_preview(
+        file_path=str(_two_sheet_workbook(tmp_path)), sheet="Missing"
+    )
+    assert response.error is not None
+    assert "No sheet named 'Missing'" in response.error.message
+
+
+@pytest.mark.parametrize(
+    "option", [{"sheet": "A"}, {"date_format": "%d"}, {"number_format": "us"}]
+)
+async def test_a_pdf_preview_refuses_spreadsheet_options(
+    mcp_db: object, tmp_path: Path, monkeypatch: MonkeyPatch, option: dict[str, Any]
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    path = tmp_path / "statement.pdf"
+    path.write_bytes(b"%PDF-1.4")
+    response = await import_preview(file_path=str(path), **option)
+    assert response.error is not None
+    assert response.error.code == "import_preview_channel_conflict"
+
+
+async def test_recovery_calls_repeat_the_options_already_given(
+    mcp_db: object, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """Dropping the sheet would silently send the retry to another one."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    import openpyxl
+
+    wb = openpyxl.load_workbook(_two_sheet_workbook(tmp_path))
+    for cell in ("A2", "A3"):
+        wb["Savings"][cell] = "not-a-date"
+    path = tmp_path / "unreadable.xlsx"
+    wb.save(path)
+
+    preview = await import_preview(
+        file_path=str(path),
+        sheet="Savings",
+        number_format="us",
+        mapping={"description": "Description"},
+    )
+    confirmed = await import_confirm(
+        preview_id=preview.data.preview_id, new_account="Checking"
+    )
+
+    for actions in (preview.actions, confirmed.actions):
+        calls = [action for action in actions if "import_preview(file_path" in action]
+        assert len(calls) == 2, actions
+        for call in calls:
+            assert "'description': 'Description'" in call
+            assert "sheet='Savings'" in call
+            assert "number_format='us'" in call
 
 
 @pytest.mark.parametrize("unreadable_date", [False, True])
@@ -4472,8 +4624,6 @@ async def test_confirm_recovery_retains_optional_omissions(
     )
     hint = " ".join(confirmed.actions)
     assert ("omit_fields=['status']" in hint) is omit_status, hint
-    if unreadable_date:
-        assert ("--omit-field status" in hint) is omit_status, hint
     import ast
     import re
 
@@ -4516,8 +4666,6 @@ async def test_preview_recovery_retains_optional_omissions(
     preview = await import_preview(file_path=str(csv), omit_fields=["status"])
     hint = " ".join(preview.actions)
     assert "omit_fields=['status']" in hint, hint
-    if unreadable_date:
-        assert "--omit-field status" in hint, hint
 
     # Follow the executable MCP restaging call with an actual source column.
     import ast
@@ -4621,8 +4769,7 @@ async def test_unreadable_date_hint_names_a_recovery_that_can_change_the_format(
 
     When the date column is already mapped correctly but carries a real format
     the detector has no candidate for (%Y%m%d), every mapping= retry restages
-    the same unconfirmable preview. MCP exposes no date-format parameter, so
-    the recovery that actually works is the CLI's --date-format.
+    the same unconfirmable preview. Naming the format is what works.
     """
     csv = tmp_path / "compact-dates.csv"
     csv.write_text(
@@ -4634,10 +4781,13 @@ async def test_unreadable_date_hint_names_a_recovery_that_can_change_the_format(
 
     assert preview.data.date_format is None
     hint = " ".join(preview.actions)
-    assert "moneybin import confirm" in hint, hint
-    assert "--date-format" in hint, hint
+    assert "date_format='<strptime>'" in hint, hint
     # Confirming the staged preview cannot change its date format.
     assert "import_confirm(" not in hint, hint
+
+    named = await import_preview(file_path=str(csv), date_format="%Y%m%d")
+    assert named.data.date_format == "%Y%m%d"
+    assert "import_confirm(" in " ".join(named.actions)
 
 
 async def test_headerless_excel_hint_carries_no_structural_warning(

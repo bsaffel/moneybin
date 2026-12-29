@@ -144,6 +144,7 @@ from moneybin.protocol.pagination import (
     validate_keyset_shape,
 )
 from moneybin.services.import_confirmation import (
+    NumberFormatType,
     SignConventionType,
     account_question_waiting_sentence,
     also_waiting_sentence,
@@ -1155,21 +1156,18 @@ def _import_preview_tabular(
     path: Path,
     *,
     source_bytes: bytes,
-    mapping: dict[str, str] | None = None,
-    omit_fields: list[str] | None = None,
+    request: ImportRequest,
 ) -> tuple[ResponseEnvelope[ImportPreviewPayload], ReviewedTabularPlan]:
     """Preview the import and return the plan that confirming it replays."""
     from moneybin.services.import_confirmation import disputed_row_fields
     from moneybin.services.import_diagnosis import attach_diagnosis, attached_diagnosis
+    from moneybin.services.import_next_steps import date_format_step
     from moneybin.services.import_service import (
         outcome_fields,
         preview_tabular_import,
         unloadable_plan_question,
     )
 
-    request = ImportRequest(
-        overrides=mapping, omitted_fields=frozenset(omit_fields or ())
-    )
     try:
         previewed = preview_tabular_import(
             path,
@@ -1195,6 +1193,12 @@ def _import_preview_tabular(
     elif question is not None:
         # Confirming would only be refused, so name the correction instead.
         actions = _next_steps(question, str(path), request, preview_id=_PENDING_ID)
+    elif (
+        previewed.diagnosis is not None
+        and previewed.diagnosis.reason == "date_format_mismatch"
+    ):
+        wrong_format = "This date format does not read the date column. Name another"
+        actions = [date_format_step(str(path), request, wrong_format).line()]
     else:
         actions = [
             f"Use import_confirm(preview_id={_PENDING_ID!r}) before the preview "
@@ -1202,6 +1206,11 @@ def _import_preview_tabular(
         ]
         if stop is not None and stop.reason == "header_position_ambiguous":
             actions += _next_steps(stop, str(path), request, preview_id=_PENDING_ID)
+    if result.other_sheets:
+        actions.append(
+            "Only data.sheet was read. To import one of data.other_sheets, call "
+            "import_preview again with sheet=<name>."
+        )
     if previewed.diagnosis is not None:
         actions.append(choose_action("data"))
     response = build_envelope(
@@ -1227,6 +1236,8 @@ def _import_preview_tabular(
             skip_rows=plan.skip_rows,
             has_header=plan.has_header,
             rows_in_file=plan.rows_in_file,
+            sheet=result.sheet_read,
+            other_sheets=result.other_sheets,
             **outcome_fields(previewed.outcome, previewed.importable_rows),
             header_position_ambiguous=plan.header_position_ambiguous,
             # DataClass.DESCRIPTION drives sensitivity-tier classification only
@@ -1317,7 +1328,7 @@ def _persist_staged_preview[P: BaseModel](
     payload: P,
     actions: list[str],
     reviewed_plan: dict[str, Any] | None,
-    omit_fields: list[str] | None,
+    request: ImportRequest,
     issued_at: datetime,
     expires_at: datetime,
 ) -> tuple[P, str]:
@@ -1336,10 +1347,16 @@ def _persist_staged_preview[P: BaseModel](
         "sensitivity": classify(type(payload)).sensitivity,
         "plan": reviewed_plan,
     }
-    if omit_fields:
-        # Retain explicit intent for fresh-preview recovery, without inferring
-        # omissions from destinations absent in the resolved mapping.
-        snapshot["omit_fields"] = sorted(set(omit_fields))
+    # Retain explicit intent for fresh-preview recovery, without inferring
+    # it from the resolved plan.
+    options = {
+        "omit_fields": sorted(request.omitted_fields),
+        "mapping": request.overrides,
+        "sheet": request.sheet,
+        "date_format": request.date_format,
+        "number_format": request.number_format,
+    }
+    snapshot.update({name: value for name, value in options.items() if value})
     channel: Literal["tabular", "pdf", "ofx"] = (
         "pdf" if path.suffix.lower() == ".pdf" else "tabular"
     )
@@ -1418,7 +1435,7 @@ def _stage_pdf_bridge_preview(
         payload=payload,
         actions=[_bridge_confirm_action(payload_ref="data.bridge_payload")],
         reviewed_plan=None,
-        omit_fields=None,
+        request=ImportRequest(),
         issued_at=issued_at,
         expires_at=expires_at,
     )
@@ -1436,6 +1453,9 @@ async def import_preview(
     mapping: dict[str, str] | None = None,
     omit_fields: list[str] | None = None,
     confirmation_token: str | None = None,
+    sheet: str | None = None,
+    date_format: str | None = None,
+    number_format: NumberFormatType | None = None,
 ) -> ResponseEnvelope[ImportPreviewCoarsePayload]:
     """Persist a complete staged-import preview for one exact file snapshot.
 
@@ -1446,6 +1466,8 @@ async def import_preview(
     made here, at preview time, never at ``import_confirm``.
     ``omit_fields`` suppresses optional tabular destinations before detection;
     required destinations and conflicts with ``mapping`` are refused.
+    ``sheet``, ``date_format`` and ``number_format`` decide how a tabular file
+    is read; the stored plan replays them, so ``import_confirm`` takes none.
     A PDF that needs AI help returns a content-free ``ai_assistance_required``
     result first; ``confirmation_token`` carries the person's relayed one-time
     consent back (pdf-disclosure-consent.md).
@@ -1464,12 +1486,20 @@ async def import_preview(
     response: ResponseEnvelope[ImportPreviewPayload] | ResponseEnvelope[dict[str, Any]]
     reviewed_plan: dict[str, Any] | None = None
     disclosure_notice: str | None = None
+    request = ImportRequest(
+        overrides=mapping,
+        omitted_fields=frozenset(omit_fields or ()),
+        sheet=sheet,
+        date_format=date_format,
+        number_format=number_format,
+    )
     with _explaining_errors(str(path), preview_outcome_errors()):
         if path.suffix.lower() == ".pdf":
-            if mapping is not None or omit_fields:
+            if request != ImportRequest():
                 raise UserError(
-                    "mapping and omit_fields are valid only for a tabular preview — a PDF has no "
-                    "column-mapping proposal to override.",
+                    "mapping, omit_fields, sheet, date_format and number_format are "
+                    "valid only for a tabular preview. A PDF has no columns to map "
+                    "and no sheets.",
                     code=error_codes.IMPORT_PREVIEW_CHANNEL_CONFLICT,
                 )
             source_bytes = await asyncio.to_thread(_read_pdf_preview_bytes, path)
@@ -1538,8 +1568,7 @@ async def import_preview(
             source_bytes, response, reviewed_plan = await asyncio.to_thread(
                 _prepare_tabular_preview_response,
                 path,
-                mapping=mapping,
-                omit_fields=omit_fields,
+                request=request,
             )
     require_no_pending_input()
     return await asyncio.to_thread(
@@ -1549,7 +1578,7 @@ async def import_preview(
         response=response,
         source_bytes=source_bytes,
         reviewed_plan=reviewed_plan,
-        omit_fields=omit_fields,
+        request=request,
         disclosure_notice=disclosure_notice,
     )
 
@@ -1557,13 +1586,12 @@ async def import_preview(
 def _prepare_tabular_preview_response(
     path: Path,
     *,
-    mapping: dict[str, str] | None,
-    omit_fields: list[str] | None,
+    request: ImportRequest,
 ) -> tuple[bytes, ResponseEnvelope[ImportPreviewPayload], dict[str, Any]]:
     """Read one tabular snapshot and build its preview; blocking, run off the loop."""
     source_bytes = _read_tabular_preview_bytes(path)
     response, plan = _import_preview_tabular(
-        path, source_bytes=source_bytes, mapping=mapping, omit_fields=omit_fields
+        path, source_bytes=source_bytes, request=request
     )
     return source_bytes, response, plan.to_dict()
 
@@ -1575,7 +1603,7 @@ def _stage_preview(
     response: ResponseEnvelope[ImportPreviewPayload] | ResponseEnvelope[dict[str, Any]],
     source_bytes: bytes,
     reviewed_plan: dict[str, Any] | None,
-    omit_fields: list[str] | None,
+    request: ImportRequest,
     disclosure_notice: str | None,
 ) -> ResponseEnvelope[ImportPreviewCoarsePayload]:
     """Shape and persist the staged preview; blocking, run off the loop."""
@@ -1629,7 +1657,7 @@ def _stage_preview(
         payload=payload,
         actions=actions,
         reviewed_plan=reviewed_plan,
-        omit_fields=omit_fields,
+        request=request,
         issued_at=issued_at,
         expires_at=expires_at,
     )
@@ -2220,6 +2248,23 @@ def _load_import_confirm_preview(
     return preview, path, source_bytes
 
 
+def _with_preview_options(
+    request: ImportRequest, snapshot: dict[str, Any]
+) -> ImportRequest:
+    """``request`` with what its preview was asked, for the steps it prints.
+
+    Never for the import itself, which replays the stored plan.
+    """
+    return replace(
+        request,
+        overrides=snapshot.get("mapping"),
+        omitted_fields=frozenset(snapshot.get("omit_fields", ())),
+        sheet=snapshot.get("sheet"),
+        date_format=snapshot.get("date_format"),
+        number_format=snapshot.get("number_format"),
+    )
+
+
 def _canonical_json_sha256(value: object) -> str:
     """Hash one JSON value using the confirmation broker's canonical form."""
     payload = json.dumps(
@@ -2792,16 +2837,8 @@ async def import_confirm(
                             *_next_steps(
                                 outcome,
                                 str(path),
-                                replace(
-                                    request,
-                                    omitted_fields=frozenset(
-                                        cast(
-                                            list[str],
-                                            preview["snapshot_json"].get(
-                                                "omit_fields", []
-                                            ),
-                                        )
-                                    ),
+                                _with_preview_options(
+                                    request, preview["snapshot_json"]
                                 ),
                                 preview_id=preview_id,
                             ),
@@ -3335,13 +3372,13 @@ def register_import_tools(mcp: FastMCP) -> None:
             import_preview,
             "import_preview",
             "Persist an exact, expiring staged-import preview. For a tabular "
-            "file, mapping={destination_field: source_column} corrects the "
-            "detected column mapping — it merges onto the proposal rather than "
-            "replacing it, so name only the fields to change. Destinations are "
-            "transaction_date, description, and either amount or the "
-            "debit_amount/credit_amount pair (never both shapes). A staged "
-            "preview is immutable, so this is the only place to correct a "
-            "mapping; import_confirm ratifies the preview unchanged. A PDF "
+            "file, mapping={destination_field: source_column} corrects only the "
+            "fields it names. Destinations are transaction_date, description, and "
+            "either amount or the debit_amount/credit_amount pair (never both "
+            "shapes). sheet picks a workbook's sheet (see data.other_sheets), "
+            "date_format is a strptime string, and number_format says how amounts "
+            "are written. import_confirm ratifies the preview unchanged, so "
+            "correct any of these here. A PDF "
             "needing AI help first returns ai_assistance_required: nothing is "
             "sent until the person consents. Show them "
             "consent_request.risk_statement verbatim; only on a yes repeat with "
