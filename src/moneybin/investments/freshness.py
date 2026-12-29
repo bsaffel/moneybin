@@ -109,8 +109,8 @@ def projection_pending(
         return True
 
 
-def _stale() -> UserError:
-    return UserError(
+def _stale(db: Database) -> UserError:
+    return sqlmesh_registry.unbuilt_error(db) or UserError(
         "Investment data needs rebuilding before it can be read.",
         code=error_codes.REFRESH_STALE,
         hint="Run `moneybin refresh --step transform` before reading investment-dependent data.",
@@ -134,7 +134,7 @@ def require_current_relations(db: Database, relations: Iterable[str]) -> None:
     if dependent.intersection(
         name.lower() for name in relations
     ) and projection_pending(db):
-        raise _stale()
+        raise _stale(db)
 
 
 def _read_relations(sql: str) -> set[str]:
@@ -152,7 +152,7 @@ def require_current_query(db: Database, query: str) -> None:
     try:
         relations = _read_relations(query)
     except SqlglotError as exc:
-        raise _stale() from exc
+        raise _stale(db) from exc
     if not relations:
         return
     if not projection_pending(db):
@@ -179,9 +179,9 @@ def require_current_query(db: Database, query: str) -> None:
                 "." not in name
                 and any(item.rsplit(".", 1)[-1] == name for item in dependent)
             ):
-                raise _stale()
+                raise _stale(db)
             if name in views:
                 pending.extend(_read_relations(views[name]))
     except (duckdb.Error, SqlglotError) as exc:
         # Unresolvable lineage cannot certify a financial read as current.
-        raise _stale() from exc
+        raise _stale(db) from exc

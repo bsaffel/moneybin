@@ -70,6 +70,7 @@ from moneybin.reports._framework.convert import convert_records, rates_pricing
 from moneybin.reports._framework.derive import column_classes, plan_saved_query
 from moneybin.services.currency_service import CurrencyService, ResolvedRate
 from moneybin.sql_digest import sql_digest
+from moneybin.sqlmesh_registry import unbuilt_read_error
 
 logger = logging.getLogger(__name__)
 
@@ -959,6 +960,8 @@ def execute_catalog_report(
                 db, rq.sql, bindings, max_rows=max_rows
             )
     except (duckdb.Error, SqlSchemaError) as e:
+        if (unbuilt := unbuilt_read_error(db, e)) is not None:
+            raise unbuilt from e
         # A saved report's SQL is user-authored, and DuckDB's binder error echoes
         # the statement it failed to bind — inline literals included. The MCP
         # wrapper masks an unclassified failure, but `handle_cli_errors` re-raises
