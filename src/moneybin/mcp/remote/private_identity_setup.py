@@ -28,6 +28,7 @@ from moneybin.services.remote_access.identity_setup import (
     IdentitySetupError,
     IdentitySetupReceipt,
     PreparedIdentitySetup,
+    VerifiedOwnerEnrollment,
 )
 from moneybin.services.remote_access.pocket import (
     POCKET_UNIX_SOCKET_MAX_BYTES,
@@ -125,7 +126,7 @@ async def _wait_ready(
 
 async def _cleanup_child(
     child: OwnedProcess,
-    provision: asyncio.Task[IdentitySetupReceipt] | None,
+    provision: asyncio.Task[IdentitySetupReceipt | VerifiedOwnerEnrollment] | None,
     timeout: float,
 ) -> None:
     try:
@@ -190,8 +191,11 @@ async def provision_enrolled_identity(
     config: RemoteMCPConfig,
     startup_timeout: float,
     new_node_id: str | None = None,
-) -> IdentitySetupReceipt:
-    """Provision privately with a durable database key and a disposable API key."""
+    verify_receipt: IdentitySetupReceipt | None = None,
+) -> IdentitySetupReceipt | VerifiedOwnerEnrollment:
+    """Use the original enrollment for a read-only passkey check on resume."""
+    if verify_receipt is not None and new_node_id is not None:
+        raise IdentitySetupError(_ERROR)
     if not math.isfinite(startup_timeout) or startup_timeout <= 0:
         raise IdentitySetupError(_ERROR)
     config = RemoteMCPConfig.model_validate(config.model_dump())
@@ -209,6 +213,7 @@ async def provision_enrolled_identity(
         config=config,
         store=store,
         startup_timeout=startup_timeout,
+        verify_receipt=verify_receipt,
     )
 
 
@@ -223,10 +228,13 @@ async def provision_private_identity(
     config: RemoteMCPConfig,
     store: SecretStore,
     startup_timeout: float,
-) -> IdentitySetupReceipt:
+    verify_receipt: IdentitySetupReceipt | None = None,
+) -> IdentitySetupReceipt | VerifiedOwnerEnrollment:
     """Run private provisioning once; caller retains socket cleanup and ownership."""
     child: OwnedProcess | None = None
-    provision: asyncio.Task[IdentitySetupReceipt] | None = None
+    provision: asyncio.Task[IdentitySetupReceipt | VerifiedOwnerEnrollment] | None = (
+        None
+    )
     endpoint: _PrivateEndpoint | None = None
     cancelled: asyncio.CancelledError | None = None
     try:
@@ -264,6 +272,7 @@ async def provision_private_identity(
                 api_key=bootstrap_api_key,
                 config=config,
                 store=store,
+                verify_receipt=verify_receipt,
             )
         )
         while not provision.done():
