@@ -4,10 +4,22 @@ import secrets
 from collections.abc import Callable, Coroutine
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
 
+from pydantic import JsonValue
+
 from moneybin.config import validate_remote_url
+from moneybin.privacy.disclosure import remote_host_for_recipient_name
 from moneybin.services.assistant_setup.models import Assistant, LaunchContext
+from moneybin.services.remote_access.review import (
+    ConnectionReview,
+    DecisionStatus,
+    DecisionUnconfirmedError,
+    ReviewTerms,
+    ReviewUnavailableError,
+)
+from moneybin.temporal import parse_utc
 
 ConnectionPhase = Literal[
     "pending",
@@ -21,6 +33,10 @@ ConnectionPhase = Literal[
     "review_publication",
     "ready_to_pair",
     "pairing_pending",
+    "review_access",
+    "decision_unconfirmed",
+    "review_unlock",
+    "unlock_confirmed",
 ]
 Result = Literal["pass", "blocked", "unknown"]
 
@@ -104,6 +120,7 @@ class Preflight:
     binding: ConnectionAttempt
     config_revision: str = field(repr=False)
     readiness: Readiness
+    unlock_lease_seconds: int
 
 
 class GuidedSetup(Protocol):
@@ -135,6 +152,18 @@ class GuidedSetup(Protocol):
 
     async def cancel_pairing(self, *, attempt: str, generation: str) -> None:
         """Abandon only the initiating worker's attempt."""
+        ...
+
+    async def from_pairing(
+        self, *, attempt: str, generation: str, expected_host: str, expires_at: datetime
+    ) -> ConnectionReview | None:
+        """Mirror ConnectionReview.from_pairing with the deployment already bound."""
+        ...
+
+    async def unlock(
+        self, duration_seconds: float, *, expected_generation: str
+    ) -> dict[str, JsonValue]:
+        """Return the worker's acknowledgement of a single lease."""
         ...
 
 
@@ -172,7 +201,13 @@ class ConnectionSession:
     available: bool = False
     locked: bool | None = None
     connections: tuple[ConnectionSummary, ...] = ()
+    active_connection: ObservedConnection | None = field(default=None, repr=False)
     preflight: Preflight | None = None
+    review: ConnectionReview | None = field(default=None, repr=False)
+    terms: ReviewTerms | None = None
+    decision_status: DecisionStatus | None = None
+    choice: Literal["allow", "decline"] | None = None
+    unlock_expires_at: datetime | None = None
 
     async def _inspect(self, setup: GuidedSetup) -> Preflight:
         current = await setup.inspect(self.binding)
@@ -256,26 +291,160 @@ class ConnectionSession:
             raise StalePreflightError
         return self.binding.attempt, self.generation
 
+    async def receive_review(
+        self, setup: GuidedSetup, expires_at: datetime, check_active: Callable[[], None]
+    ) -> "ConnectionSession":
+        """Only a receipt from this exchange can identify the recipient."""
+        if self.phase != "pairing_pending" or self.generation is None:
+            raise GuidedStepError
+        expected = "claude-ai" if self.binding.assistant == "claude" else "chatgpt"
+        check_active()
+        review = await setup.from_pairing(
+            attempt=self.binding.attempt,
+            generation=self.generation,
+            expected_host=expected,
+            expires_at=expires_at,
+        )
+        if review is None:
+            return self
+        try:
+            check_active()
+            terms = await review.review()
+            check_active()
+            host = remote_host_for_recipient_name(expected)
+            if (
+                host is None
+                or terms.recipient != host.display_name
+                or terms.profile != self.binding.profile
+                or terms.operations != ("reports.read",)
+                or datetime.now(UTC) >= min(terms.review_expires_at, terms.expires_at)
+            ):
+                raise ReviewUnavailableError
+            return replace(self, phase="review_access", review=review, terms=terms)
+        except BaseException:
+            review.close()
+            raise
+
+    async def _revalidate(self, setup: GuidedSetup) -> "ConnectionSession":
+        if self.generation is None or self.preflight != await self._inspect(setup):
+            raise ReviewUnavailableError
+        runtime = await setup.runtime(self.binding)
+        observed = self.checked(runtime)
+        current = observed.active_connection
+        if (
+            current is None
+            or runtime.generation != self.generation
+            or self.preflight is None
+            or runtime.resource_url != self.preflight.readiness.address
+            or (
+                self.active_connection is not None
+                and current.connection_id != self.active_connection.connection_id
+            )
+            or self.terms is None
+            or datetime.now(UTC) >= self.terms.expires_at
+        ):
+            raise ReviewUnavailableError
+        return observed
+
+    async def decide(
+        self,
+        setup: GuidedSetup,
+        revision: str,
+        choice: Literal["allow", "decline"],
+        check_active: Callable[[], None],
+    ) -> "ConnectionSession":
+        """Never infer approval from a partial write."""
+        if self.phase != "review_access" or not self.review or not self.terms:
+            raise GuidedStepError
+        if revision != self.terms.revision:
+            raise ReviewUnavailableError
+        observed = await self._revalidate(setup)
+        check_active()
+        try:
+            await self.review.decide(
+                attempt=self.binding.attempt, revision=revision, choice=choice
+            )
+        except DecisionUnconfirmedError:
+            return replace(observed, phase="decision_unconfirmed")
+        return replace(
+            observed.with_approval(True),
+            phase="review_unlock",
+            review=None,
+            choice=choice,
+        )
+
+    def with_approval(self, approved: bool) -> "ConnectionSession":
+        """Keep the sole active summary in sync with the review's readback."""
+        if self.active_connection is None:
+            raise ReviewUnavailableError
+        return replace(
+            self,
+            active_connection=replace(self.active_connection, approved=approved),
+            connections=tuple(
+                ConnectionSummary(
+                    row.approved if row.revoked or row.expired else approved,
+                    row.revoked,
+                    row.expired,
+                )
+                for row in self.connections
+            ),
+        )
+
+    async def unlock(
+        self, setup: GuidedSetup, seconds: int, check_active: Callable[[], None]
+    ) -> "ConnectionSession":
+        """Require an explicit, generation-bound acknowledgement before advancing."""
+        if (
+            self.phase != "review_unlock"
+            or not self.preflight
+            or seconds > self.preflight.unlock_lease_seconds
+        ):
+            raise GuidedStepError
+        observed = await self._revalidate(setup)
+        if not observed.active_connection or not observed.active_connection.approved:
+            raise ReviewUnavailableError
+        generation = observed.active_connection.generation
+        check_active()
+        ack = await setup.unlock(seconds, expected_generation=generation)
+        expiry = ack.get("expires_at")
+        if (
+            ack.get("generation") != generation
+            or ack.get("available") is not True
+            or ack.get("locked") is not False
+            or not isinstance(expiry, str)
+        ):
+            raise ReviewUnavailableError
+        end = parse_utc(expiry)
+        now = datetime.now(UTC)
+        if not now < end <= now + timedelta(seconds=seconds):
+            raise ReviewUnavailableError
+        return replace(
+            observed,
+            phase="unlock_confirmed",
+            locked=False,
+            unlock_expires_at=end,
+        )
+
     def checked(self, evidence: ConnectionEvidence) -> "ConnectionSession":
         """Replace the entire observation, dropping unrelated and stale rows."""
         if evidence.binding != self.binding or (
             evidence.available and not evidence.generation
         ):
             raise ValueError("Unbound connection evidence.")
-        summaries = tuple(
-            ConnectionSummary(item.approved, item.revoked, item.expired)
+        matches = tuple(
+            item
             for item in evidence.connections
             if evidence.available
             and item.binding == self.binding
             and item.generation == evidence.generation
         )
-        active = sum(not item.revoked and not item.expired for item in summaries)
+        active = [item for item in matches if not item.revoked and not item.expired]
         phase: ConnectionPhase
         if not evidence.available:
             phase = "waiting_for_runtime"
         elif not active:
             phase = "waiting_for_connection"
-        elif active == 1:
+        elif len(active) == 1:
             phase = "connection_observed"
         else:
             phase = "ambiguous"
@@ -286,5 +455,9 @@ class ConnectionSession:
             generation=evidence.generation,
             available=evidence.available,
             locked=evidence.locked if evidence.available else None,
-            connections=summaries,
+            active_connection=active[0] if len(active) == 1 else None,
+            connections=tuple(
+                ConnectionSummary(item.approved, item.revoked, item.expired)
+                for item in matches
+            ),
         )

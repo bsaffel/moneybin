@@ -21,18 +21,26 @@ from moneybin.setup_http.schemas import (
     ConnectionSessionStatus,
     CreateConnectionSession,
     CreateSession,
+    Decision,
     PageRequest,
     PairingProof,
     Publication,
     RuntimeStatus,
     SessionStatus,
+    Unlock,
 )
 from moneybin.setup_http.sessions import Sessions
 
 _RESOURCE = ROOT + "/{id}"
 _GUIDED = tuple(
     _RESOURCE + "/" + suffix
-    for suffix in ("preparations", "publication-requests", "pairings")
+    for suffix in (
+        "preparations",
+        "publication-requests",
+        "pairings",
+        "decisions",
+        "unlocks",
+    )
 )
 _ROUTES = {
     ROOT: ("POST",),
@@ -292,13 +300,19 @@ def guided_openapi() -> dict[str, Any]:
         title="MoneyBin offline guided setup",
         description=(
             "Test dependencies only. Require the launch cookie and tab proof. "
-            "Only creation and publication accept JSON. Only connections accepts "
-            "query parameters. The pairing proof is delivered once. A duplicate "
-            "returns 409. No live session can finish or grant access."
+            "Creation, publication, decisions and unlocks accept JSON. Only connections "
+            "accepts query parameters. Pairings, decisions and unlocks are single use. "
+            "Replaying a successful POST to one of these endpoints returns 409. "
+            "No live session can finish or grant access."
         ),
     )
     _, definitions = models_json_schema(
-        [(Publication, "validation"), (PairingProof, "serialization")],
+        [
+            (Publication, "validation"),
+            (PairingProof, "serialization"),
+            (Decision, "validation"),
+            (Unlock, "validation"),
+        ],
         ref_template="#/components/schemas/{model}",
     )
     spec["components"]["schemas"].update(definitions["$defs"])
@@ -312,6 +326,10 @@ def guided_openapi() -> dict[str, Any]:
             responses["200"].update(
                 _content("PairingProof"), description="One-use form proof."
             )
+        elif path.endswith(("/decisions", "/unlocks")):
+            name = "Decision" if path.endswith("/decisions") else "Unlock"
+            operation["requestBody"] = {"required": True, **_content(name)}
+            responses["200"].update(_content("ConnectionSessionStatus"))
         else:
             accepted = responses["202"] = responses.pop("200")
             accepted.update(_content("ConnectionSessionStatus"))

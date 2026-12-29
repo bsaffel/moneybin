@@ -13,6 +13,10 @@
   --accent-verdigris: #56A8A0;
   --brand-gold: var(--accent-gilt);
   --focus: #D9B054;
+  --r-modal: 10px;
+  --shadow-floating: 0 8px 24px rgba(0, 0, 0, 0.4);
+  --motion-slow: 180ms;
+  --motion-ease: cubic-bezier(0.2, 0, 0, 1);
   --mark-plate: #E9E4DB;
   --mark-coin: #8A6A1C;
   --font-display: Newsreader, Georgia, serif;
@@ -82,12 +86,30 @@ summary, #status { color: var(--text-secondary); }
 pre, code { font: .9rem/1.5 var(--font-data); }
 code { white-space: nowrap; }
 pre { white-space: pre-wrap; word-break: keep-all; }
-#findings { display: grid; grid-template-columns: 1fr auto; }
+#findings:not([hidden]) { display: grid; grid-template-columns: 1fr auto; }
 #findings > * { margin: 0; padding: 8px 0; border-top: 1px solid var(--border-strong); }
 #findings dd { font-family: var(--font-data); text-align: right; }
 nav { border-top: 1px solid var(--border-strong); padding-top: 20px; justify-content: flex-start; }
 button { color: inherit; font: 600 .9375rem var(--font-ui); min-height: 44px; padding: 8px 16px; }
-#next, #publish { background: var(--accent-gilt); color: #141311; border-color: var(--accent-brass); }
-#next:hover, #publish:hover { background: var(--accent-gilt-strong); }
+:is(#next, #publish, #allow, #unlock) { background: var(--accent-gilt); color: #141311; border-color: var(--accent-brass); }
+:is(#next, #publish, #allow, #unlock):hover { background: var(--accent-gilt-strong); }
 #cancel { margin-left: auto; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+dialog {
+  width: min(94%, 40rem); padding: 24px; color: inherit; background: var(--bg-raised);
+  border: 1px solid var(--border-strong); border-radius: var(--r-modal);
+  box-shadow: var(--shadow-floating);
+}
+dialog::backdrop { background: color-mix(in srgb, var(--bg-base) 55%, transparent); }
+@media (prefers-reduced-motion: no-preference) {
+  dialog[open] { transition: opacity var(--motion-slow) var(--motion-ease); }
+  @starting-style { dialog[open] { opacity: 0; } }
+}
+#cancel-review { float: right; margin: 0 0 12px 12px; }
+dialog h2 { clear: both; font: 500 1.5rem var(--font-display); }
+dialog h3 { margin: 20px 0 8px; padding-top: 12px; border-top: 1px solid var(--border-strong); font-size: 1rem; }
+dialog p { margin: 8px 0; }
+dialog nav { margin-top: 16px; }
+#disclosure { color: var(--text-secondary); font-size: .9375rem; }
+time, kbd, #seconds { font: .9rem var(--font-data); }
+#seconds { width: 7rem; height: 44px; padding: 8px; margin-left: auto; }

@@ -4,6 +4,7 @@ import asyncio
 import secrets
 import time
 from collections.abc import Callable, Sequence
+from datetime import UTC, datetime, timedelta
 from importlib.resources import files
 from typing import Literal
 
@@ -78,6 +79,11 @@ class SetupLaunch:
     def url(self) -> str:
         """Pass only to the local browser opener."""
         return f"{self._origin}/#{self._fragment or ''}"
+
+    @property
+    def review_deadline(self) -> datetime:
+        """Freeze the current deadline before later activity extends idle time."""
+        return datetime.now(UTC) + timedelta(seconds=self._deadline - self._clock())
 
     @property
     def outcome(self) -> LaunchOutcome | None:

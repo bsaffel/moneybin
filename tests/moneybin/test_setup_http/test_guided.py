@@ -3,19 +3,41 @@
 import asyncio
 from collections.abc import Generator
 from contextlib import contextmanager
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from jsonschema import Draft202012Validator, validate
 from starlette.routing import Route
 
+from moneybin.privacy.disclosure import (
+    remote_host_for_recipient_name,
+    sharing_statement,
+)
+from moneybin.privacy.taxonomy import DataClass
 from moneybin.services.assistant_setup import connection
 from moneybin.services.assistant_setup.connection import (
     ConnectionAttempt,
     ConnectionEvidence,
     ObservedConnection,
 )
+from moneybin.services.remote_access.review import (
+    ConnectionReview,
+    DecisionStatus,
+    DecisionUnconfirmedError,
+    ReviewTerms,
+    ReviewUnavailableError,
+)
 from moneybin.setup_http import app
-from tests.moneybin.test_setup_http.test_sessions import CHECK, FINISH, ROOT, open_tab
+from tests.moneybin.test_setup_http.test_sessions import (
+    CHECK,
+    CONNECTIONS,
+    FINISH,
+    ROOT,
+    Browser,
+    open_tab,
+)
 
 URL = "https://moneybin.example.invalid/mcp"
 GENERATION = "a" * 32
@@ -38,6 +60,19 @@ class OfflineSetup:
         self.pair: tuple[str, str, str] | None = None
         self.cancelled: list[tuple[str, str]] = []
         self.profile: connection.Result = "pass"
+        self.pending = 1
+        self.review = Mock(spec=ConnectionReview)
+        self.approved = False
+        self.review.decide.side_effect = self.approve
+        self.unlock = AsyncMock(
+            return_value={
+                "generation": GENERATION,
+                "available": True,
+                "locked": False,
+                "expires_at": (datetime.now(UTC) + timedelta(seconds=60)).isoformat(),
+            }
+        )
+        self.cap = 120
 
     @contextmanager
     def ownership(self, binding: ConnectionAttempt) -> Generator[None]:
@@ -65,6 +100,7 @@ class OfflineSetup:
                 passkey=self.enrolled,
                 published=self.published,
             ),
+            self.cap,
         )
 
     async def prepare(self, binding: ConnectionAttempt) -> None:
@@ -81,12 +117,17 @@ class OfflineSetup:
         assert self.published and not self.owned
         self.calls.append("runtime")
         rows = tuple(
-            ObservedConnection(binding, self.generation, f"private-{i}")
+            ObservedConnection(
+                binding, self.generation, f"private-{i}", approved=self.approved
+            )
             for i in range(2 if self.ambiguous else 1)
         )
         return ConnectionEvidence(
             binding, self.generation, self.running, True, rows, URL
         )
+
+    async def approve(self, *, attempt: str, revision: str, choice: str) -> None:
+        self.approved = True
 
     async def begin_pairing(self, *, attempt: str, generation: str, origin: str) -> str:
         self.calls.append("pair")
@@ -96,6 +137,42 @@ class OfflineSetup:
     async def cancel_pairing(self, *, attempt: str, generation: str) -> None:
         self.cancelled.append((attempt, generation))
 
+    async def from_pairing(
+        self, *, attempt: str, generation: str, expected_host: str, expires_at: datetime
+    ) -> ConnectionReview | None:
+        assert self.pair and self.pair[:2] == (attempt, generation)
+        assert self.binding
+        assert expected_host == (
+            "claude-ai" if self.binding.assistant == "claude" else "chatgpt"
+        )
+        assert (
+            datetime.now(UTC) < expires_at <= datetime.now(UTC) + timedelta(minutes=10)
+        )
+        self.calls.append("receipt")
+        if self.pending:
+            self.pending -= 1
+            return None
+        host = remote_host_for_recipient_name(expected_host)
+        assert host and host.display_name
+        self.review.review.return_value = ReviewTerms(
+            revision="review-token",
+            recipient=host.display_name,
+            profile="example",
+            purpose="Read financial reports",
+            operations=("reports.read",),
+            classes=(
+                DataClass.AGGREGATE,
+                DataClass.BALANCE,
+                DataClass.TXN_AMOUNT,
+                DataClass.INCOME_AMOUNT,
+            ),
+            disclosure=sharing_statement(host),
+            standing_consent=expected_host == "chatgpt",
+            expires_at=datetime.now(UTC) + timedelta(hours=1),
+            review_expires_at=expires_at,
+        )
+        return self.review
+
     def routes(self) -> list[Route]:
         return app.setup_routes(
             profile="example", launch_context="cli", guided_setup=self
@@ -104,6 +181,325 @@ class OfflineSetup:
 
 def headers(revision: int, key: str) -> dict[str, str]:
     return {"If-Match": f'"{revision}"', "Idempotency-Key": key}
+
+
+async def paired(tab: Browser, setup: OfflineSetup, assistant: str = "claude") -> str:
+    setup.identity = setup.enrolled = setup.published = setup.running = True
+    setup.pending = 0
+    path = (await tab.create(mode="live", assistant=assistant)).headers["location"]
+    await tab.client.post(path + "/checks", headers=CHECK)
+    assert (await tab.client.post(path + "/pairings", headers=FINISH)).is_success
+    return path
+
+
+@pytest.mark.parametrize(
+    ("assistant", "choice"), [("claude", "allow"), ("chatgpt", "decline")]
+)
+async def test_one_bound_decision_and_separate_unlock(
+    assistant: str, choice: str
+) -> None:
+    setup = OfflineSetup()
+    async with open_tab(setup.routes()) as tab:
+        path = await paired(tab, setup, assistant)
+        client = tab.client
+        page = await client.post(path + "/checks", headers=headers(3, "review"))
+        assert page.json()["phase"] == "review_access"
+        terms = page.json()["terms"]
+        assert terms["recipient"] == ("Claude" if assistant == "claude" else "ChatGPT")
+        assert terms["standing_consent"] == (assistant == "chatgpt")
+        assert terms["operations"] == ["reports.read"]
+        assert setup.binding and setup.binding.attempt not in page.text
+        assert GENERATION not in page.text and "private-" not in page.text
+        assert (await client.get(path)).json() == page.json()
+        setup.review.review.assert_awaited_once()
+        assert setup.calls.count("receipt") == 1
+        body = {"revision": terms["revision"], "choice": choice}
+        decide, unlock = path + "/decisions", path + "/unlocks"
+        duration = {"duration_seconds": 60}
+        assert (
+            await client.post(unlock, headers=headers(4, "early"), json=duration)
+        ).status_code == 403
+        for key in ("attempt", "grant", "operations"):
+            assert (
+                await client.post(
+                    decide, headers=headers(4, key), json=body | {key: "forged"}
+                )
+            ).status_code == 400
+        assert (
+            await client.post(decide, headers=headers(3, "stale"), json=body)
+        ).status_code == 412
+        setup.review.decide.assert_not_awaited()
+        submit = headers(4, "decision")
+        observations = setup.calls.count("runtime")
+        accepted = await client.post(decide, headers=submit, json=body)
+        assert accepted.json()["phase"] == "review_unlock"
+        assert accepted.json()["unlock_lease_seconds"] == setup.cap
+        approved = await client.get(CONNECTIONS)
+        assert approved.headers["etag"] == accepted.headers["etag"]
+        assert approved.json()["items"][0]["approved"]
+        assert setup.calls.count("runtime") == observations + 1
+        assert (await client.post(decide, headers=submit, json=body)).status_code == 409
+        assert (
+            await client.post(decide, headers=headers(5, "duplicate"), json=body)
+        ).status_code == 403
+        setup.review.decide.assert_awaited_once_with(
+            attempt=setup.binding.attempt, **body
+        )
+        for i, invalid in enumerate((0, -1, True, 0.5, "60", setup.cap + 1)):
+            assert (
+                await client.post(
+                    unlock,
+                    headers=headers(5, f"invalid-{i}"),
+                    json={"duration_seconds": invalid},
+                )
+            ).is_error
+        setup.unlock.assert_not_awaited()
+        ack = await client.post(unlock, headers=headers(5, "unlock"), json=duration)
+        assert ack.json()["phase"] == "unlock_confirmed"
+        assert ack.json()["unlock_expires_at"]
+        assert GENERATION not in ack.text
+        catalog = await client.get(CONNECTIONS)
+        assert catalog.json()["items"][0]["approved"]
+        assert "private-" not in catalog.text
+        assert (
+            await client.post(unlock, headers=headers(6, "renew"), json=duration)
+        ).status_code == 403
+        setup.unlock.assert_awaited_once_with(60, expected_generation=GENERATION)
+        spec = app.guided_openapi()
+        for reply in (page, accepted, ack):
+            route = reply.request.url.path.replace(path, ROOT + "/{id}")
+            operation = spec["paths"][route]["post"]
+            schema = operation["responses"]["200"]["content"]["application/json"][
+                "schema"
+            ]
+            validate(
+                reply.json(),
+                {"components": spec["components"], **schema},
+                cls=Draft202012Validator,
+            )
+
+
+DECISION = {"revision": "review-token", "choice": "allow"}
+
+
+@pytest.mark.parametrize(
+    "change", ["revoked", "expired", "missing", "unapproved", "replaced"]
+)
+async def test_unlock_requires_the_same_active_approval(
+    change: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup = OfflineSetup()
+    async with open_tab(setup.routes()) as tab:
+        path = await paired(tab, setup)
+        client = tab.client
+        await client.post(path + "/checks", headers=headers(3, "review"))
+        decided = await client.post(
+            path + "/decisions", headers=headers(4, "choose"), json=DECISION
+        )
+        assert decided.json()["phase"] == "review_unlock"
+        assert setup.binding and setup.approved
+        runtime = await setup.runtime(setup.binding)
+        paired_row = runtime.connections[0]
+        rows = {
+            "revoked": (replace(paired_row, revoked=True),),
+            "expired": (replace(paired_row, expired=True),),
+            "missing": (),
+            "unapproved": (replace(paired_row, approved=False),),
+            "replaced": (replace(paired_row, connection_id="replacement"),),
+        }[change]
+        other = replace(paired_row, binding=replace(setup.binding, attempt="other"))
+        monkeypatch.setattr(
+            setup,
+            "runtime",
+            AsyncMock(return_value=replace(runtime, connections=(*rows, other))),
+        )
+        response = await client.post(
+            path + "/unlocks",
+            headers=headers(5, "unlock"),
+            json={"duration_seconds": 60},
+        )
+        assert response.status_code == 403
+        setup.unlock.assert_not_awaited()
+        assert tab.launch.outcome == "blocked"
+
+
+@pytest.mark.parametrize("mismatch", ["recipient", "review_expires_at", "expires_at"])
+async def test_unverified_terms_never_reach_the_browser(mismatch: str) -> None:
+    setup = OfflineSetup()
+
+    def changed_terms() -> ReviewTerms:
+        terms = setup.review.review.return_value
+        if mismatch == "recipient":
+            return replace(terms, recipient="ChatGPT")
+        return replace(terms, **{mismatch: datetime.now(UTC)})
+
+    setup.review.review.side_effect = changed_terms
+    async with open_tab(setup.routes()) as tab:
+        path = await paired(tab, setup)
+        page = await tab.client.post(path + "/checks", headers=headers(3, "review"))
+        assert page.status_code == 403 and "terms" not in page.json()
+        assert "review-token" not in page.text
+        setup.review.close.assert_called_once()
+        setup.review.decide.assert_not_awaited()
+        assert (await tab.client.get(path)).status_code == 410
+
+
+@pytest.mark.parametrize(
+    "reason", ["wrong_host", "cancel", "expired", "stale", "changed", "timeout"]
+)
+async def test_unavailable_review_requires_fresh_attempt(
+    reason: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup = OfflineSetup()
+    async with open_tab(setup.routes()) as tab:
+        path = await paired(tab, setup)
+        if reason == "wrong_host":
+            setup.review.review.side_effect = ReviewUnavailableError
+        page = await tab.client.post(path + "/checks", headers=headers(3, "review"))
+        if reason == "wrong_host":
+            assert "terms" not in page.json() and page.status_code == 403
+        elif reason == "cancel":
+            assert (
+                await tab.client.delete(path, headers=headers(4, "cancel"))
+            ).status_code == 204
+        else:
+            if reason == "expired":
+                setup.review.decide.side_effect = ReviewUnavailableError
+            if reason == "timeout":
+                monkeypatch.setattr("moneybin.setup_http.sessions._CHECK_SECONDS", 0.02)
+                setup.review.decide.side_effect = stalled
+            if reason == "changed":
+                setup.generation = "b" * 32
+            body = DECISION | {"revision": "old"} if reason == "stale" else DECISION
+            denied = await tab.client.post(
+                path + "/decisions", headers=headers(4, "choose"), json=body
+            )
+            assert denied.json()["next_action"] == "restart_setup"
+        if reason in ("expired", "timeout"):
+            setup.review.decide.assert_awaited_once()
+        else:
+            setup.review.decide.assert_not_awaited()
+        setup.review.close.assert_called()
+        assert (await tab.client.get(path)).status_code == 410
+        setup.unlock.assert_not_awaited()
+
+
+@pytest.mark.parametrize("standing", [False, True])
+async def test_uncertain_decision_only_permits_inspection(standing: bool) -> None:
+    class WithHistory(OfflineSetup):
+        async def runtime(self, binding: ConnectionAttempt) -> ConnectionEvidence:
+            observed = await super().runtime(binding)
+            current = observed.connections[0]
+            return replace(
+                observed,
+                connections=(
+                    replace(current, connection_id="old", expired=True),
+                    current,
+                    replace(current, connection_id="revoked", revoked=True),
+                ),
+            )
+
+    setup = WithHistory()
+    setup.review.decide.side_effect = DecisionUnconfirmedError
+    setup.review.inspect_decision.return_value = DecisionStatus(True, standing)
+    async with open_tab(setup.routes()) as tab:
+        path = await paired(tab, setup)
+        client = tab.client
+        await client.post(path + "/checks", headers=headers(3, "review"))
+        response = await client.post(
+            path + "/decisions", headers=headers(4, "choose"), json=DECISION
+        )
+        assert response.json()["phase"] == "decision_unconfirmed"
+        assert (await client.get(path)).json() == response.json()
+        setup.review.inspect_decision.assert_not_awaited()
+        before = (await client.get(CONNECTIONS)).json()["items"]
+        assert not before[1]["approved"]
+        cursor = (await client.get(CONNECTIONS, params={"limit": 1})).json()[
+            "next_cursor"
+        ]
+        assert cursor == before[0]["id"]
+        observations = setup.calls.count("runtime")
+        checked = await client.post(
+            path + "/checks", headers=headers(5, "inspect-state")
+        )
+        assert checked.json()["decision_status"] == {
+            "connection_approved": True,
+            "standing_consent": standing,
+        }
+        assert checked.json()["phase"] == "decision_unconfirmed"
+        setup.review.inspect_decision.assert_awaited_once()
+        catalog = await client.get(CONNECTIONS)
+        assert catalog.headers["etag"] == checked.headers["etag"]
+        assert (
+            await client.get(CONNECTIONS, params={"after": cursor})
+        ).status_code == 404
+        after = catalog.json()["items"]
+        before_ids = {row.pop("id") for row in before}
+        after_ids = {row.pop("id") for row in after}
+        assert before_ids.isdisjoint(after_ids)
+        assert after == [before[0], before[1] | {"approved": True}, before[2]]
+        assert setup.calls.count("runtime") == observations
+        for action, body in (
+            ("decisions", DECISION),
+            ("unlocks", {"duration_seconds": 60}),
+        ):
+            assert (
+                await client.post(
+                    path + "/" + action, headers=headers(6, action), json=body
+                )
+            ).status_code == 403
+        setup.review.decide.assert_awaited_once()
+        setup.unlock.assert_not_awaited()
+        assert (
+            await client.delete(path, headers=headers(6, "cancel"))
+        ).status_code == 204
+        setup.review.close.assert_called()
+
+
+async def stalled(*args: object, **kwargs: object) -> None:
+    await asyncio.Event().wait()
+
+
+@pytest.mark.parametrize(
+    "failure", ["changed", "cap", "lost", "generation", "locked", "expired", "timeout"]
+)
+async def test_unlock_never_infers_success_or_renews(
+    failure: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup = OfflineSetup()
+    async with open_tab(setup.routes()) as tab:
+        path = await paired(tab, setup)
+        client = tab.client
+        await client.post(path + "/checks", headers=headers(3, "review"))
+        await client.post(
+            path + "/decisions", headers=headers(4, "choose"), json=DECISION
+        )
+        if failure == "changed":
+            setup.generation = "b" * 32
+        elif failure == "cap":
+            setup.cap = 30
+        elif failure == "lost":
+            setup.unlock.side_effect = OSError("private")
+        elif failure == "timeout":
+            monkeypatch.setattr("moneybin.setup_http.sessions._CHECK_SECONDS", 0.02)
+            setup.unlock.side_effect = stalled
+        else:
+            setup.unlock.return_value.update(
+                {
+                    "generation": {"generation": "b" * 32},
+                    "locked": {"locked": True},
+                    "expired": {"expires_at": datetime.now(UTC).isoformat()},
+                }[failure]
+            )
+        for key in ("unlock", "repeat"):
+            result = await client.post(
+                path + "/unlocks",
+                headers=headers(5, key),
+                json={"duration_seconds": 60},
+            )
+            assert result.is_error and "private" not in result.text
+        assert setup.unlock.await_count == int(failure not in ("changed", "cap"))
+        assert tab.launch.outcome == "blocked"
 
 
 @pytest.mark.parametrize("assistant", ["claude", "chatgpt"])
@@ -405,12 +801,13 @@ async def test_guidance_unavailable_for_local_sessions(
     )
     async with open_tab(routes) as tab:
         path = (await tab.create(mode=mode)).headers["location"]
-        for action in ("preparations", "publication-requests", "pairings"):
-            body = (
-                {"profile": "example", "address": URL}
-                if action == "publication-requests"
-                else None
-            )
+        for action, body in {
+            "preparations": None,
+            "publication-requests": {"profile": "example", "address": URL},
+            "pairings": None,
+            "decisions": DECISION,
+            "unlocks": {"duration_seconds": 60},
+        }.items():
             response = await tab.client.post(
                 path + "/" + action, headers=headers(1, action), json=body
             )
