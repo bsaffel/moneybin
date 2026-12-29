@@ -9,9 +9,6 @@ Tier derivation summary:
   - ``ImproveAiPayload``           → Tier.LOW  (AGGREGATE only — counts)
   - ``CategorizeStatsPayload``     → Tier.LOW  (AGGREGATE only — counts)
   - ``CategorizeCommitPayload``    → Tier.LOW  (AGGREGATE only — counts)
-  - ``RuleRow``                    → Tier.HIGH (TXN_AMOUNT via min/max_amount;
-                                    account_id = RECORD_ID per spec D6)
-  - ``CategorizeRulesPayload``     → Tier.HIGH (via RuleRow)
   - ``RulesCreatePayload``         → Tier.LOW  (AGGREGATE + IDs)
   - ``PendingTxnRow``              → Tier.HIGH (TXN_AMOUNT via amount;
                                     account_id = RECORD_ID per spec D6)
@@ -45,34 +42,8 @@ from moneybin.protocol.row_set import NO_ROW_SET, row_set
 
 
 @dataclass(frozen=True, slots=True)
-class RuleRow:
-    """One row from app.categorization_rules (transactions_categorize_rules result)."""
-
-    rule_id: Annotated[str, DataClass.RECORD_ID]
-    name: Annotated[str | None, DataClass.USER_NOTE]
-    merchant_pattern: Annotated[str | None, DataClass.MERCHANT_NAME]
-    match_type: Annotated[str | None, DataClass.TXN_TYPE]
-    min_amount: Annotated[float | None, DataClass.TXN_AMOUNT]
-    max_amount: Annotated[float | None, DataClass.TXN_AMOUNT]
-    # RECORD_ID (spec D6): opaque canonical surrogate, not PII; passes through.
-    account_id: Annotated[str | None, DataClass.RECORD_ID]
-    category: Annotated[str | None, DataClass.CATEGORY]
-    subcategory: Annotated[str | None, DataClass.CATEGORY]
-    priority: Annotated[int | None, DataClass.AGGREGATE]
-    is_active: Annotated[bool | None, DataClass.TXN_TYPE]
-
-
-@row_set("rules")
-@dataclass(frozen=True, slots=True)
-class CategorizeRulesPayload:
-    """Payload for transactions_categorize_rules."""
-
-    rules: list[RuleRow]
-
-
-@dataclass(frozen=True, slots=True)
 class CategorizationRuleStateResult:
-    """One result from the dormant declarative rule-state mutation."""
+    """One rule's result from a declared target state."""
 
     rule_id: Annotated[str | None, DataClass.RECORD_ID]
     state: Annotated[Literal["present", "inactive", "absent"], DataClass.TXN_TYPE]
@@ -332,10 +303,10 @@ class AutoStatsPayload:
 class AutoRuleRow:
     """One active auto-generated rule.
 
-    A narrower projection than ``RuleRow``, not a duplicate of it:
+    A narrower projection than ``CategorizationRuleSnapshot``, not a duplicate of it:
     ``AutoRuleService.list_active_rules`` selects six columns of
-    ``app.categorization_rules``, and reusing ``RuleRow`` would emit its other
-    five as ``null`` — reporting "this rule has no amount bounds" where the
+    ``app.categorization_rules``, and reusing the snapshot would emit its other
+    fields as ``null`` — reporting "this rule has no amount bounds" where the
     truth is "this query did not ask".
     """
 

@@ -28,9 +28,7 @@ from moneybin.privacy.payloads.categories import (
 )
 from moneybin.privacy.payloads.categorize import (
     CategorizationRuleSnapshot,
-    CategorizeRulesPayload,
     CategorizeStatsPayload,
-    RuleRow,
 )
 from moneybin.privacy.payloads.category_mappings import UnmappedSourceTermRow
 from moneybin.repositories.categorization_decisions_repo import (
@@ -359,44 +357,13 @@ class CategorizationQueries:
             ]
         )
 
-    def list_rules(self) -> CategorizeRulesPayload:
-        """List all categorization rules (active and inactive) ordered by priority."""
-        try:
-            rows = self._db.execute(
-                f"""
-                SELECT r.rule_id, r.name, r.merchant_pattern, r.match_type,
-                       r.min_amount, r.max_amount, r.account_id,
-                       dc.category, dc.subcategory, r.priority, r.is_active
-                FROM {CATEGORIZATION_RULES.full_name} AS r
-                LEFT JOIN {CATEGORIES.full_name} AS dc
-                  ON dc.category_id = r.category_id
-                ORDER BY r.priority ASC, r.created_at ASC, r.rule_id ASC
-                """
-            ).fetchall()
-        except duckdb.CatalogException:
-            return CategorizeRulesPayload(rules=[])
+    def list_rule_snapshots(
+        self, *, active: bool | None
+    ) -> list[CategorizationRuleSnapshot]:
+        """List exact current rule states with a stable final identity key.
 
-        return CategorizeRulesPayload(
-            rules=[
-                RuleRow(
-                    rule_id=r[0],
-                    name=r[1],
-                    merchant_pattern=r[2],
-                    match_type=r[3],
-                    min_amount=float(r[4]) if r[4] is not None else None,
-                    max_amount=float(r[5]) if r[5] is not None else None,
-                    account_id=r[6],
-                    category=r[7],
-                    subcategory=r[8],
-                    priority=int(r[9]) if r[9] is not None else None,
-                    is_active=bool(r[10]) if r[10] is not None else None,
-                )
-                for r in rows
-            ]
-        )
-
-    def list_rule_snapshots(self, *, active: bool) -> list[CategorizationRuleSnapshot]:
-        """List exact current rule states with a stable final identity key."""
+        ``active=None`` lists active and inactive rules together.
+        """
         try:
             rows = self._db.execute(
                 f"""
@@ -407,10 +374,10 @@ class CategorizationQueries:
                 FROM {CATEGORIZATION_RULES.full_name} AS r
                 LEFT JOIN {CATEGORIES.full_name} AS dc
                   ON dc.category_id = r.category_id
-                WHERE r.is_active = ?
+                WHERE ? IS NULL OR r.is_active = ?
                 ORDER BY r.priority ASC, r.created_at ASC, r.rule_id ASC
-                """,  # TableRef + parameterized value
-                [active],
+                """,  # TableRef + parameterized values
+                [active, active],
             ).fetchall()
         except duckdb.CatalogException:
             return []

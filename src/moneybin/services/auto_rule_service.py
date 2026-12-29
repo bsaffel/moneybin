@@ -758,7 +758,7 @@ class AutoRuleService:
 
         rules = self._db.execute(
             f"""
-            SELECT rule_id, merchant_pattern, match_type, category_id, created_at
+            SELECT rule_id, merchant_pattern, match_type, category_id, updated_at
             FROM {CATEGORIZATION_RULES.full_name}
             WHERE is_active = true AND created_by = 'auto_rule'
             """
@@ -770,13 +770,15 @@ class AutoRuleService:
             pattern,
             rule_match_type,
             rule_category_id,
-            rule_created_at,
+            rule_updated_at,
         ) in rules:
             # An override is any human-driven correction recorded after the rule
-            # was created whose category disagrees with the rule.
+            # was last changed whose category disagrees with the rule. Counting
+            # from created_at would switch a rule off again right after someone
+            # turned it back on.
             # Excludes 'rule' and 'auto_rule' (machine-applied; counting them
             # would deactivate auto-rules due to overlapping rule engine output)
-            # and predates legacy categorizations via the created_at filter.
+            # and categorizations that predate the rule's current state.
             # Pattern matching uses ``matches_pattern`` against the canonical
             # ``match_text`` (description + memo, normalized) — same input as
             # every other matcher per the spec's parity principle. SQL-only
@@ -801,7 +803,7 @@ class AutoRuleService:
                   AND c.category_id != ?
                 ORDER BY c.categorized_at DESC
                 """,
-                [rule_created_at, rule_category_id],
+                [rule_updated_at, rule_category_id],
             ).fetchall()
             override_count = 0
             sample_ids: list[str] = []

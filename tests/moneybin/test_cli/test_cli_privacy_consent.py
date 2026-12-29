@@ -140,7 +140,7 @@ def test_cli_revoke_all_preview_names_the_same_grants_it_confirms(
         ["privacy", "grant", "ml-categorization", "--backend", "openai", "--yes"],
     )
     monkeypatch.setattr(
-        "moneybin.cli.commands.privacy._presentation.get_terminal_policy",
+        "moneybin.cli.utils.get_terminal_policy",
         _interactive_policy_factory,
     )
 
@@ -294,7 +294,7 @@ def test_cli_privacy_mutation_receipt_never_uses_the_pager(
 
     _set_backend(monkeypatch)
     monkeypatch.setattr(
-        "moneybin.cli.commands.privacy._presentation.get_terminal_policy",
+        "moneybin.cli.utils.get_terminal_policy",
         _interactive_policy_factory,
     )
 
@@ -319,7 +319,7 @@ def test_cli_privacy_grant_cancelled_text_has_no_mutation_or_privacy_event(
     """Declining the text confirmation leaves both durable ledgers untouched."""
     _set_backend(monkeypatch)
     monkeypatch.setattr(
-        "moneybin.cli.commands.privacy._presentation.get_terminal_policy",
+        "moneybin.cli.utils.get_terminal_policy",
         _interactive_policy_factory,
     )
 
@@ -670,7 +670,7 @@ def test_cli_cancel_prevents_database_open_and_remote_withdrawal(
     )
     _set_backend(monkeypatch)
     monkeypatch.setattr(
-        "moneybin.cli.commands.privacy._presentation.get_terminal_policy",
+        "moneybin.cli.utils.get_terminal_policy",
         _interactive_policy_factory,
     )
 

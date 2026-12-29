@@ -17,7 +17,7 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from moneybin import error_codes
 from moneybin.config import get_settings as get_settings
@@ -33,9 +33,7 @@ from moneybin.privacy.payloads.categories import (
 from moneybin.privacy.payloads.categorize import (
     CategorizationRuleHistoryEvent,
     CategorizationRuleSnapshot,
-)
-from moneybin.privacy.payloads.categorize import (
-    CategorizeRulesPayload as CategorizeRulesPayload,
+    CategorizationRuleStateResult,
 )
 from moneybin.privacy.payloads.categorize import (
     CatPendingPayload as CatPendingPayload,
@@ -107,6 +105,7 @@ from moneybin.services.categorization.applier import (
 from moneybin.services.categorization.applier import (
     MerchantStateTarget as MerchantStateTarget,
 )
+from moneybin.services.categorization.applier import RuleStateChange as RuleStateChange
 from moneybin.services.categorization.applier import RuleStateTarget as RuleStateTarget
 from moneybin.services.categorization.applier import RuleTargetPlan as RuleTargetPlan
 from moneybin.services.categorization.applier import (
@@ -149,6 +148,12 @@ from moneybin.services.categorization.queries import (
 )
 from moneybin.services.categorization.queries import (
     SourceTermMappingRow as SourceTermMappingRow,
+)
+from moneybin.services.entity_reference import (
+    AmbiguousEntity,
+    EntityCandidate,
+    MissingEntity,
+    resolve_entity_reference,
 )
 from moneybin.tables import (
     CATEGORIES as CATEGORIES,
@@ -364,27 +369,100 @@ class CategorizationService:
                 result.recategorized = counts["rule"]
         return result
 
-    def deactivate_rule(
-        self, rule_id: str, *, reapply: bool = False, actor: str = "system"
-    ) -> bool:
-        """Soft-delete a rule by setting ``is_active=false``.
+    def find_rule(self, reference: str) -> CategorizationRuleSnapshot:
+        """Return the active or switched-off rule with this id or name."""
+        rules = {
+            rule.rule_id: rule for rule in self.queries.list_rule_snapshots(active=None)
+        }
+        resolved = resolve_entity_reference(
+            reference,
+            [
+                EntityCandidate(entity_id=rule.rule_id, display_name=rule.name or "")
+                for rule in rules.values()
+            ],
+        )
+        if isinstance(resolved, AmbiguousEntity):
+            raise UserError(
+                "More than one rule has that name. Use the rule ID.",
+                code=error_codes.MUTATION_AMBIGUOUS,
+                details={"candidate_ids": list(resolved.candidate_ids)},
+            )
+        if isinstance(resolved, MissingEntity):
+            raise UserError(
+                f"Rule {reference} not found",
+                code=error_codes.TAXONOMY_RULE_NOT_FOUND,
+            )
+        return rules[resolved.entity_id]
 
-        Returns ``True`` if the rule existed (and is now inactive),
-        ``False`` if no rule with that ID was found.
+    def set_rule_state(
+        self,
+        rule_id: str,
+        state: Literal["present", "inactive", "absent"],
+        *,
+        reapply: bool = False,
+        actor: str = "system",
+    ) -> RuleStateChange:
+        """Switch one stored rule on or off, or delete it for good.
 
-        When ``reapply=True`` and the rule was deactivated, strips any
-        categorizations the now-deactivated rule had written
-        (``categorized_by IN ('rule', 'auto_rule')`` with this rule_id) so
-        those rows become pending again, then runs ``categorize_pending`` to
-        re-evaluate them against the remaining active matchers. Writes from
-        higher-priority sources (user/migration/ml/provider_native) that happen
-        to share this rule_id reference are left intact.
+        Plans and applies the same target states as the MCP rule tool. A rule
+        already in the requested state is reported unchanged, not refused.
+
+        A conflict names the active rule and is not queued: the queue's
+        ``replace`` saves a new rule, which would leave this one beside its copy.
+
+        ``reapply`` re-runs the categorize sweep. For a rule that is switched off
+        or deleted it first strips what the rule wrote (``categorized_by IN
+        ('rule', 'auto_rule')``); writes from higher-priority sources that carry
+        this rule_id stay.
         """
-        deactivated = self.applier.deactivate_rule_core(rule_id, actor=actor)
-        if reapply and deactivated:
-            self.applier.delete_rule_categorizations(rule_id, actor=actor)
-            self.orchestrator.categorize_pending()
-        return deactivated
+        rule = self.find_rule(rule_id)
+        target = RuleStateTarget(rule_id=rule.rule_id, state=state)
+        if state == "present":
+            target = replace(
+                target,
+                name=rule.name,
+                merchant_pattern=rule.merchant_pattern,
+                match_type=rule.match_type,
+                min_amount=rule.min_amount,
+                max_amount=rule.max_amount,
+                account_id=rule.account_id,
+                category=rule.category,
+                subcategory=rule.subcategory,
+                priority=rule.priority,
+            )
+        plan = self.applier.plan_rule_targets(
+            [target],
+            created_by=cast(RuleAuthor, rule.created_by),
+            # Its author accepted the pattern when the rule was saved.
+            allow_broad=True,
+        )
+        if plan.conflicts:
+            other = plan.conflicts[0].existing_rule_id
+            raise UserError(
+                f"{plan.conflicts[0].why()} Only one of them can be on.",
+                code=error_codes.TAXONOMY_RULE_CONFLICT,
+                details={"existing_rule_id": other},
+                hint=(
+                    "Switch the other rule off first: 'moneybin transactions "
+                    f"categorize rules set {other} --inactive'"
+                ),
+            )
+        if plan.refused:
+            raise plan.refusal_error()
+        if plan.changed:
+            result = self.applier.apply_rule_targets(plan, actor=actor)[0]
+        else:
+            result = CategorizationRuleStateResult(
+                rule_id=rule.rule_id, state=state, changed=False
+            )
+        written = 0
+        if reapply:
+            if state != "present":
+                written = self.applier.delete_rule_categorizations(
+                    rule.rule_id, actor=actor
+                )
+            written += self.orchestrator.categorize_pending()["total"]
+        return RuleStateChange(result, recategorized=written > 0)
 
     # -- Imported category-source-map curation --
 

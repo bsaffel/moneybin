@@ -256,7 +256,7 @@ def test_flagged_routes_map_their_actual_owners() -> None:
     assert (
         "transactions categorize rules list"
         in rows["transactions.categorize.rules.read"].cli_commands
-        and "moneybin.services.categorization.queries.CategorizationQueries.list_rules"
+        and "moneybin.services.categorization.queries.CategorizationQueries.list_rule_snapshots"
         in rows["transactions.categorize.rules.read"].service_methods
     )
     assert (
@@ -337,13 +337,15 @@ def test_flagged_cli_routes_execute_the_mapped_owner(
     )
     assert stats.exit_code == 0, stats.output
     categorization_service.queries.stats.assert_called_once_with()
-    categorization_service.queries.list_rules.return_value.rules = []
+    categorization_service.queries.list_rule_snapshots.return_value = []
     listed_rules = CliRunner().invoke(
         app,
         ["transactions", "categorize", "rules", "list", "--output", "json"],
     )
     assert listed_rules.exit_code == 0, listed_rules.output
-    categorization_service.queries.list_rules.assert_called_once_with()
+    categorization_service.queries.list_rule_snapshots.assert_called_once_with(
+        active=True
+    )
 
     delete_service = MagicMock()
 

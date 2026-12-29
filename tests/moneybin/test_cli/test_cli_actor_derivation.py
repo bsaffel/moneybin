@@ -210,6 +210,7 @@ _LEGACY_ACTOR_DIVERGENCES: frozenset[tuple[str, str]] = frozenset({
     ("moneybin transactions categorize rules create", "rules_create"),
     ("moneybin transactions categorize rules delete", "rules_delete"),
     ("moneybin transactions categorize rules list", "rules_list"),
+    ("moneybin transactions categorize rules set", "rules_set"),
     ("moneybin transactions categorize run", "categorize_run"),
     ("moneybin transactions categorize stats", "categorize_stats"),
 })

@@ -383,7 +383,8 @@ by source).
 
 `rules create <name>` takes a single pattern or `--from-file <path>` for a
 batch; `rules apply` applies only active rules to uncategorized transactions;
-`rules delete` can `--reapply` afterwards. `auto rules` and `auto stats` show
+`rules set` switches one rule off or back on, and `rules delete` removes it for
+good after asking. Both can `--reapply` afterwards. `auto rules` and `auto stats` show
 the rules created from proposals and the activity summary. Suggested rules and
 rule conflicts are answered in [`review`](#review). The `ml` commands
 are stubs hidden from `--help`.

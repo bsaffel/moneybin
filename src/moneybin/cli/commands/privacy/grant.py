@@ -15,7 +15,7 @@ from moneybin.cli.output import (
     quiet_option,
     render_or_json,
 )
-from moneybin.cli.utils import handle_cli_errors
+from moneybin.cli.utils import handle_cli_errors, require_confirmation
 from moneybin.database import get_database
 from moneybin.privacy.consent import ConsentMode
 from moneybin.privacy.disclosure import (
@@ -33,7 +33,7 @@ from moneybin.services.consent_service import (
     ConsentService,
 )
 
-from ._presentation import emit_receipt, require_confirmation
+from ._presentation import emit_receipt
 
 logger = logging.getLogger(__name__)
 

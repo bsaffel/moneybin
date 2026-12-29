@@ -54,7 +54,7 @@ The standard registry exposes 50 tools. Each entry below is the tool's client-vi
 | [`transactions_categorize_assist`](#transactions_categorize_assist) | Fetch uncategorized transactions as PII-scrubbed records for LLM-assisted categorization. | read-only, idempotent | at least `medium` |
 | [`transactions_categorize_commit`](#transactions_categorize_commit) | Commit a caller-reviewed categorization batch to app.transaction_categories and app.user_merchants. | write, idempotent | at least `low` |
 | [`transactions_categorize_rules`](#transactions_categorize_rules) | Read active, inactive, or audit-backed historical categorization rules. | read-only, idempotent | at least `high` |
-| [`transactions_categorize_rules_set`](#transactions_categorize_rules_set) | Atomically declare categorization rules present, inactive, or absent. | write, destructive, idempotent | at least `low` |
+| [`transactions_categorize_rules_set`](#transactions_categorize_rules_set) | Atomically declare categorization rules present, inactive (switched off but kept), or absent (deleted for good). | write, destructive, idempotent | at least `low` |
 | [`transactions_categorize_run`](#transactions_categorize_run) | Run deterministic categorization engines or upgrade confident AI guesses to provider-native categories. | write, idempotent | at least `low` |
 | [`transactions_create`](#transactions_create) | Create manual transactions as a validated batch. | write, not idempotent | at least `low` |
 
@@ -951,7 +951,7 @@ Access: read-only, idempotent. Sensitivity: at least `high`.
 
 ### transactions_categorize_rules_set
 
-Atomically declare categorization rules present, inactive, or absent. Present requires matcher, category, and priority; inactive and absent require rule_id and forbid replacement fields. The tool advertises its maximum destructive risk, but asks for exact payload-bound confirmation only before a present rule is hard-deleted. Rule removal is recoverable with system_audit_undo(operation_id=...). A target matching the same transactions as an active rule under a different category fails the whole batch with taxonomy_rule_conflict: nothing is written, and error.details.conflict_ids names each refusal for reviews(kind='rule_conflicts').
+Atomically declare categorization rules present, inactive (switched off but kept), or absent (deleted for good). Present requires matcher, category, and priority; inactive and absent require rule_id and forbid replacement fields. The tool advertises its maximum destructive risk, but asks for exact payload-bound confirmation only before a present rule is hard-deleted. Rule removal is recoverable with system_audit_undo(operation_id=...). A target matching the same transactions as an active rule under a different category fails the whole batch with taxonomy_rule_conflict: nothing is written, and error.details.conflict_ids names each refusal for reviews(kind='rule_conflicts').
 
 Access: write, destructive, idempotent. Sensitivity: at least `low`.
 

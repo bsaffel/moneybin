@@ -14,7 +14,7 @@ from moneybin.cli.output import (
     quiet_option,
     render_or_json,
 )
-from moneybin.cli.utils import handle_cli_errors
+from moneybin.cli.utils import handle_cli_errors, require_confirmation
 from moneybin.config import get_settings
 from moneybin.database import get_database
 from moneybin.errors import UserError
@@ -33,7 +33,7 @@ from moneybin.services.consent_service import (
 )
 from moneybin.services.remote_access.withdrawal import withdraw_remote_access
 
-from ._presentation import emit_receipt, require_confirmation
+from ._presentation import emit_receipt
 
 logger = logging.getLogger(__name__)
 
