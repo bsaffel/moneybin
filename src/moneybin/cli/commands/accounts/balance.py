@@ -465,7 +465,8 @@ def accounts_balance_assertion_delete(
             deleted = BalanceService(db).delete_assertion(
                 account_id, parsed_date, actor="cli", verify=verify
             )
-        operation_id = current_operation_id()
+        # A no-op records nothing, so its id would name no operation.
+        operation_id = current_operation_id() if deleted else None
     render_or_json(
         build_envelope(
             data=BalanceAssertionStatePayload(
@@ -475,7 +476,7 @@ def accounts_balance_assertion_delete(
                 state="absent",
                 operation_id=operation_id,
             ),
-            actions=[_undo_step(operation_id)] if deleted else [],
+            actions=[_undo_step(operation_id)] if operation_id else [],
         ),
         output,
     )

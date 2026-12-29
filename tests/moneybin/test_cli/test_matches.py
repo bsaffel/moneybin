@@ -480,7 +480,7 @@ def test_undo_json_reports_the_match_and_how_to_undo_it(
     result = runner.invoke(app, [*command, "--yes"])
     assert result.exit_code == 0, result.output
     document = json.loads(result.stdout)
-    operation_id = document["data"].pop("undo_operation_id")
+    operation_id = document["data"].pop("operation_id")
     assert document["data"] == {"match_id": "match_123", "status": "reversed"}
     assert document["actions"] == [
         f"Undo with: moneybin system audit undo {operation_id}"

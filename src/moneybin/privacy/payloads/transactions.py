@@ -330,7 +330,7 @@ class MatchUndoPayload:
 
     match_id: Annotated[str, DataClass.RECORD_ID]
     status: Annotated[Literal["reversed"], DataClass.TXN_TYPE]
-    undo_operation_id: Annotated[str, DataClass.RECORD_ID]
+    operation_id: Annotated[str, DataClass.RECORD_ID]
 
 
 @dataclass(frozen=True, slots=True)

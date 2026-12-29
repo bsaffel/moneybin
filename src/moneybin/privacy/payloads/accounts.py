@@ -238,7 +238,8 @@ class BalanceAssertionStatePayload:
     as_of: Annotated[date, DataClass.TXN_DATE]
     prior_state: Annotated[Literal["present", "absent"], DataClass.TXN_TYPE]
     state: Annotated[Literal["present", "absent"], DataClass.TXN_TYPE]
-    operation_id: Annotated[str, DataClass.RECORD_ID]
+    operation_id: Annotated[str | None, DataClass.RECORD_ID]
+    """The change to undo; null when there was nothing to delete."""
 
 
 @row_set(NO_ROW_SET)

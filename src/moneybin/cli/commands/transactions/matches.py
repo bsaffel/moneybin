@@ -179,7 +179,7 @@ def matches_undo(
     render_or_json(
         build_envelope(
             data=MatchUndoPayload(
-                match_id=match_id, status="reversed", undo_operation_id=operation_id
+                match_id=match_id, status="reversed", operation_id=operation_id
             ),
             actions=[f"Undo with: moneybin system audit undo {operation_id}"],
         ),

@@ -333,7 +333,7 @@ def test_json_reports_each_assertion_change(
     assert (data["prior_state"], data["state"]) == ("present", "absent")
     data, actions = change("assertion-delete", *on, "--yes")
     assert (data["prior_state"], data["state"]) == ("absent", "absent")
-    assert actions == []
+    assert (data["operation_id"], actions) == (None, [])
 
 
 @pytest.mark.unit
