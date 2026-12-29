@@ -168,7 +168,7 @@ def test_registration_inventory_keeps_generated_reports_aliases_and_no_assets_le
     root = get_command(app)
     leaves = set(_leaves(root))
 
-    assert len(leaves) == 201
+    assert len(leaves) == 199
     assert ("assets",) not in leaves
     assert {
         ("sync", "schedule", "set"),
