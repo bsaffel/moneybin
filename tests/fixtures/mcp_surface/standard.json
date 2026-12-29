@@ -1,5 +1,5 @@
 {
-  "sha256": "182cbc9e2c3b1fc3bb7f93a2d890b79dfed096f86b51991085d051d9bc84341d",
+  "sha256": "baff774cde1dc7fb8898b395532ae8c27b5c82dd99788111d83bb1d5f7030f92",
   "tool_count": 50,
   "tools": [
     {
@@ -4210,7 +4210,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Atomically declare category, merchant, and imported category-term target states. Categories are present, inactive, or absent; merchant mappings present or absent; imported terms (kind='source_category', listed by reviews(kind='source_categories')) present, mapped to a category that may be one the same batch creates, ignored, or absent. A changed term re-categorizes its transactions at once; results report categorized and recategorized. Terms are stored in app.category_source_map; every write is audited and undone with system_audit_undo(operation_id=...). The tool advertises maximum destructive risk and confirms only batches containing a resolved hard delete.",
+        "description": "Atomically declare category, merchant, and imported category-term target states. Categories are present, inactive, or absent; merchant mappings present (with merchant_id, edited in place: match_type, category, and subcategory you omit are kept) or absent; imported terms (kind='source_category', listed by reviews(kind='source_categories')) present, mapped to a category that may be one the same batch creates, ignored, or absent. A changed term re-categorizes its transactions at once; results report categorized and recategorized. Terms are stored in app.category_source_map; every write is audited and undone with system_audit_undo(operation_id=...). The tool advertises maximum destructive risk and confirms only batches containing a resolved hard delete.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -4815,12 +4815,12 @@
         "name": "taxonomy_set",
         "title": "Taxonomy Set"
       },
-      "description_bytes": 666,
+      "description_bytes": 759,
       "input_schema_bytes": 4552,
       "name": "taxonomy_set",
       "other_bytes": 78,
       "output_schema_bytes": 0,
-      "total_bytes": 5432
+      "total_bytes": 5525
     },
     {
       "annotation_bytes": 89,
@@ -5861,5 +5861,5 @@
       "total_bytes": 642
     }
   ],
-  "total_bytes": 72527
+  "total_bytes": 72620
 }

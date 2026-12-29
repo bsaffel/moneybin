@@ -82,6 +82,38 @@ class UserMerchantsRepo(BaseRepo):
                 parent_audit_id=parent_audit_id,
             )
 
+    def update(
+        self,
+        merchant_id: str,
+        *,
+        raw_pattern: str | None,
+        match_type: str,
+        canonical_name: str,
+        category_id: str | None,
+        actor: str,
+        parent_audit_id: str | None = None,
+        in_outer_txn: bool = False,
+    ) -> AuditEvent:
+        """Replace one mapping's editable fields; its id, author and exemplars stay."""
+        with self._transaction(in_outer_txn=in_outer_txn):
+            return self._audited_write(
+                f"""
+                UPDATE {USER_MERCHANTS.full_name}
+                SET raw_pattern = ?,
+                    match_type = ?,
+                    canonical_name = ?,
+                    category_id = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE merchant_id = ?
+                """,  # noqa: S608  # TableRef + parameterized values
+                [raw_pattern, match_type, canonical_name, category_id, merchant_id],
+                key=merchant_id,
+                before=self._require_row(merchant_id),
+                action="user_merchant.update",
+                actor=actor,
+                parent_audit_id=parent_audit_id,
+            )
+
     def delete(
         self,
         merchant_id: str,

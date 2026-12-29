@@ -30,7 +30,7 @@ import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 import duckdb
 
@@ -63,6 +63,7 @@ from moneybin.repositories.user_merchants_repo import UserMerchantsRepo
 from moneybin.services._validators import (
     validate_category_hierarchy,
     validate_category_text,
+    validate_merchant_mapping_text,
 )
 from moneybin.services.account_service import AccountService
 from moneybin.services.audit_service import AuditService
@@ -292,7 +293,12 @@ class CategoryStateTarget:
 
 @dataclass(frozen=True, slots=True)
 class MerchantStateTarget:
-    """One service-owned merchant mapping target state."""
+    """One service-owned merchant mapping target state.
+
+    ``present`` with a ``merchant_id`` edits that mapping in place. ``omitted``
+    names the fields the caller left out, which keep their stored values; a new
+    category without a subcategory drops the old subcategory.
+    """
 
     state: Literal["present", "absent"]
     merchant_id: str | None = None
@@ -301,6 +307,7 @@ class MerchantStateTarget:
     match_type: str | None = None
     category: str | None = None
     subcategory: str | None = None
+    omitted: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -2063,7 +2070,7 @@ class MatchApplier:
                 seen.add(identity)
                 if target.state == "present":
                     action: Literal[
-                        "create", "activate", "deactivate", "delete", "noop"
+                        "create", "update", "activate", "deactivate", "delete", "noop"
                     ] = (
                         "create"
                         if row is None
@@ -2141,6 +2148,14 @@ class MatchApplier:
                 )
                 continue
 
+            if target.merchant_id is not None and target.state == "present":
+                row = merchant_by_id.get(target.merchant_id)
+                if row is None:
+                    raise UserError(
+                        "Merchant mapping target was not found.",
+                        code=error_codes.MUTATION_NOT_FOUND,
+                    )
+                target = self._merchant_edit_target(target, row)
             match_type = target.match_type or "contains"
             category_row: tuple[object, ...] | None = None
             if target.category is not None:
@@ -2204,31 +2219,19 @@ class MatchApplier:
                         },
                     )
                 row = merchant_matches[0] if merchant_matches else None
-            if (
-                target.merchant_id is not None
-                and row is None
-                and target.state == "present"
-            ):
-                raise UserError(
-                    "Merchant mapping target was not found.",
-                    code=error_codes.MUTATION_NOT_FOUND,
-                )
-            if (
+            edited = (
                 target.merchant_id is not None
                 and row is not None
                 and target.state == "present"
-                and (
-                    row[1] != target.raw_pattern
-                    or row[2] != match_type
-                    or row[3] != target.canonical_name
-                    or row[4] != target.category
-                    or row[5] != target.subcategory
+                and row[1:6]
+                != (
+                    target.raw_pattern,
+                    match_type,
+                    target.canonical_name,
+                    target.category,
+                    target.subcategory,
                 )
-            ):
-                raise UserError(
-                    "Explicit merchant ID does not match the requested target.",
-                    code=error_codes.MUTATION_INVALID_INPUT,
-                )
+            )
             identity = (
                 "merchant",
                 str(row[0]) if row is not None else natural_merchant,
@@ -2244,11 +2247,14 @@ class MatchApplier:
                 if target.state == "present" and row is None
                 else "delete"
                 if target.state == "absent" and row is not None
+                else "update"
+                if edited
                 else "noop"
             )
             if (
-                action == "create"
+                action in {"create", "update"}
                 and category_row is not None
+                and (row is None or row[6] != category_row[0])
                 and batch_category_states.get(
                     str(category_row[0]),
                     "present" if bool(category_row[5]) else "inactive",
@@ -2297,6 +2303,72 @@ class MatchApplier:
                 )
             )
         return TaxonomyTargetPlan(items=tuple(items))
+
+    @staticmethod
+    def _merchant_edit_target(
+        target: MerchantStateTarget, row: tuple[object, ...]
+    ) -> MerchantStateTarget:
+        """Complete an edit of one stored mapping with the values it keeps."""
+        stored: dict[str, Any] = dict(
+            zip(
+                (
+                    "raw_pattern",
+                    "match_type",
+                    "canonical_name",
+                    "category",
+                    "subcategory",
+                ),
+                row[1:6],
+                strict=True,
+            )
+        )
+        kept = set(target.omitted)
+        if "category" not in kept:
+            kept.discard("subcategory")
+        target = replace(target, **{field: stored[field] for field in kept})
+        if stored["match_type"] == "oneOf" and (
+            target.raw_pattern != stored["raw_pattern"] or target.match_type != "oneOf"
+        ):
+            raise UserError(
+                "This mapping matches examples MoneyBin learned, not a pattern. "
+                "Only its name and category can change.",
+                code=error_codes.MUTATION_INVALID_INPUT,
+            )
+        return target
+
+    def _update_merchant_target(
+        self, item: TaxonomyTargetPlanItem, target: MerchantStateTarget, *, actor: str
+    ) -> None:
+        """Write one planned edit, resolving its category only when that changes."""
+        before = cast("dict[str, object]", item.before_state)
+        canonical_name = cast(str, target.canonical_name)
+        try:
+            validate_merchant_mapping_text(target.raw_pattern, canonical_name)
+            validate_category_hierarchy(
+                target.category, target.subcategory, "subcategory"
+            )
+        except ValueError as exc:
+            raise UserError(str(exc), code=error_codes.MUTATION_INVALID_INPUT) from exc
+        if (target.category, target.subcategory) == (
+            before["category"],
+            before["subcategory"],
+        ):
+            category_id = cast("str | None", before["category_id"])
+        elif target.category is None:
+            category_id = None
+        else:
+            category_id = require_category_id(
+                self._db, target.category, target.subcategory
+            )
+        self._user_merchants.update(
+            cast(str, item.target_id),
+            raw_pattern=target.raw_pattern,
+            match_type=target.match_type or "contains",
+            canonical_name=canonical_name,
+            category_id=category_id,
+            actor=actor,
+            in_outer_txn=True,
+        )
 
     def _plan_source_category_target(
         self,
@@ -2495,6 +2567,10 @@ class MatchApplier:
                         actor=actor,
                         in_outer_txn=True,
                     )
+                elif item.action == "update" and isinstance(
+                    target, MerchantStateTarget
+                ):
+                    self._update_merchant_target(item, target, actor=actor)
                 elif item.action == "delete" and isinstance(
                     target, MerchantStateTarget
                 ):

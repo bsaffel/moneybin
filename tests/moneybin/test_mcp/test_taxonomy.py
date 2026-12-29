@@ -326,6 +326,55 @@ async def test_taxonomy_merchant_absent_is_audited_and_undoable() -> None:
     assert merchant_id in {row.merchant_id for row in restored}
 
 
+async def test_taxonomy_merchant_id_edits_in_place_and_keeps_omitted_fields() -> None:
+    created = await taxonomy_set(
+        items=[
+            CategoryStateRequest(
+                kind="category", state="present", category="Task 6 Dining"
+            ),
+            _cafe_merchant("Task 6 Dining"),
+        ]
+    )
+    merchant_id = created.data.results[1].target_id
+
+    edited = await taxonomy_set(
+        items=[
+            MerchantStateRequest(
+                kind="merchant",
+                state="present",
+                merchant_id=merchant_id,
+                raw_pattern="TASK 6 CAFETERIA",
+                canonical_name="Task 6 Cafeteria",
+            )
+        ]
+    )
+
+    assert edited.error is None
+    (row,) = (await taxonomy(view="merchants")).data.rows
+    assert (row.merchant_id, row.raw_pattern, row.canonical_name, row.category) == (
+        merchant_id,
+        "TASK 6 CAFETERIA",
+        "Task 6 Cafeteria",
+        "Task 6 Dining",
+    )
+
+    cleared = await taxonomy_set(
+        items=[
+            MerchantStateRequest(
+                kind="merchant",
+                state="present",
+                merchant_id=merchant_id,
+                raw_pattern="TASK 6 CAFETERIA",
+                canonical_name="Task 6 Cafeteria",
+                category=None,
+            )
+        ]
+    )
+    assert cleared.error is None
+    (row,) = (await taxonomy(view="merchants")).data.rows
+    assert row.category is None
+
+
 async def test_taxonomy_category_absent_is_audited_and_undoable() -> None:
     created = await taxonomy_set(
         items=[

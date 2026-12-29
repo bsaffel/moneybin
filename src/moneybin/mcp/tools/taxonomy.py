@@ -403,6 +403,8 @@ def _to_taxonomy_target(request: TaxonomyStateRequest) -> TaxonomyStateTarget:
         match_type=request.match_type,
         category=request.category,
         subcategory=request.subcategory,
+        omitted=frozenset({"match_type", "category", "subcategory"})
+        - request.model_fields_set,
     )
 
 
@@ -613,7 +615,9 @@ def register_taxonomy_tools(mcp: FastMCP) -> None:
         "taxonomy_set",
         "Atomically declare category, merchant, and imported category-term "
         "target states. Categories are present, inactive, or absent; merchant "
-        "mappings present or absent; imported terms (kind='source_category', "
+        "mappings present (with merchant_id, edited in place: match_type, "
+        "category, and subcategory you omit are kept) or absent; imported terms "
+        "(kind='source_category', "
         "listed by reviews(kind='source_categories')) present, mapped to a "
         "category that may be one the same batch creates, ignored, or absent. "
         "A changed term re-categorizes its transactions at once; results report "
