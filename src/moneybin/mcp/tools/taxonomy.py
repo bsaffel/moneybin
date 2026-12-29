@@ -403,8 +403,22 @@ def _to_taxonomy_target(request: TaxonomyStateRequest) -> TaxonomyStateTarget:
         match_type=request.match_type,
         category=request.category,
         subcategory=request.subcategory,
-        omitted=frozenset({"match_type", "category", "subcategory"})
-        - request.model_fields_set,
+        # An explicit null clears a category; a pattern or name has no null to set.
+        omitted=frozenset(
+            field
+            for field in (
+                "raw_pattern",
+                "canonical_name",
+                "match_type",
+                "category",
+                "subcategory",
+            )
+            if field not in request.model_fields_set
+            or (
+                field in {"raw_pattern", "canonical_name"}
+                and getattr(request, field) is None
+            )
+        ),
     )
 
 
@@ -445,7 +459,12 @@ def _taxonomy_binding(
         )
     )
     arguments: dict[str, JsonValue] = {
-        "items": [cast(JsonValue, item.model_dump(mode="json")) for item in items],
+        # An omitted merchant field is kept and a null one cleared, so the two
+        # must not bind alike.
+        "items": [
+            cast(JsonValue, item.model_dump(mode="json", exclude_unset=True))
+            for item in items
+        ],
         "before_state": cast(JsonValue, before_state),
     }
     resolved_ids: list[str] = []
@@ -615,8 +634,8 @@ def register_taxonomy_tools(mcp: FastMCP) -> None:
         "taxonomy_set",
         "Atomically declare category, merchant, and imported category-term "
         "target states. Categories are present, inactive, or absent; merchant "
-        "mappings present (with merchant_id, edited in place: match_type, "
-        "category, and subcategory you omit are kept) or absent; imported terms "
+        "mappings present (with merchant_id, edited in place: fields you omit "
+        "are kept) or absent; imported terms "
         "(kind='source_category', "
         "listed by reviews(kind='source_categories')) present, mapped to a "
         "category that may be one the same batch creates, ignored, or absent. "

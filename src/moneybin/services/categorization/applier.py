@@ -49,6 +49,7 @@ from moneybin.repositories.base import quote_ident
 from moneybin.repositories.budgets_repo import BudgetsRepo
 from moneybin.repositories.categorization_rules_repo import CategorizationRulesRepo
 from moneybin.repositories.category_source_map_repo import CategorySourceMapRepo
+from moneybin.repositories.merchant_links_repo import MerchantLinksRepo
 from moneybin.repositories.proposed_rules_repo import ProposedRulesRepo
 from moneybin.repositories.transaction_categories_repo import (
     TransactionCategoriesRepo,
@@ -94,6 +95,7 @@ from moneybin.tables import (
     CATEGORIZATION_RULES,
     CATEGORY_SOURCE_MAP,
     INT_TRANSACTIONS_MATCHED,
+    MERCHANT_LINKS,
     MERCHANTS,
     TRANSACTION_CATEGORIES,
     USER_CATEGORIES,
@@ -547,6 +549,7 @@ class MatchApplier:
         self._user_categories = UserCategoriesRepo(db, audit=audit)
         self._category_overrides = CategoryOverridesRepo(db, audit=audit)
         self._user_merchants = UserMerchantsRepo(db, audit=audit)
+        self._merchant_links = MerchantLinksRepo(db, audit=audit)
         self._budgets = BudgetsRepo(db, audit=audit)
         self._category_source_map = CategorySourceMapRepo(db, audit=audit)
         self._proposed_rules = ProposedRulesRepo(db, audit=audit)
@@ -1997,12 +2000,17 @@ class MatchApplier:
                 _normalized_taxonomy_text(str(row[5]) if row[5] is not None else None),
             )
             merchant_candidates_by_target.setdefault(key, []).append(row)
-        planned_merchant_delete_ids = {
+        # Merchants the batch deletes or moves to another category. One that names
+        # its own category again is refused below if the batch removes it.
+        departing_merchant_ids = {
             target.merchant_id
             for target in targets
             if isinstance(target, MerchantStateTarget)
-            and target.state == "absent"
             and target.merchant_id in merchant_by_id
+            and (
+                target.state == "absent"
+                or not {"category", "subcategory"} <= target.omitted
+            )
         }
         seen: set[tuple[str, object]] = set()
         items: list[TaxonomyTargetPlanItem] = []
@@ -2090,7 +2098,7 @@ class MatchApplier:
                 if action == "delete" and row is not None:
                     excluded = frozenset(
                         ("app.user_merchants", merchant_id)
-                        for merchant_id in planned_merchant_delete_ids
+                        for merchant_id in departing_merchant_ids
                         if merchant_by_id[merchant_id][6] == row[0]
                     )
                     category_delete = self.plan_category_delete(
@@ -2336,6 +2344,26 @@ class MatchApplier:
             )
         return target
 
+    def _delete_merchant(self, merchant_id: str, *, actor: str) -> None:
+        """Delete a mapping and reverse its accepted provider links.
+
+        A link left behind would keep sending that provider's transactions to
+        the deleted id instead of a corrected mapping.
+        """
+        link_ids = [
+            str(row[0])
+            for row in self._db.execute(
+                f"SELECT link_id FROM {MERCHANT_LINKS.full_name} "  # TableRef constant
+                "WHERE merchant_id = ? AND status = 'accepted' ORDER BY link_id",
+                [merchant_id],
+            ).fetchall()
+        ]
+        for link_id in link_ids:
+            self._merchant_links.reverse(
+                link_id=link_id, reversed_by="user", actor=actor, in_outer_txn=True
+            )
+        self._user_merchants.delete(merchant_id, actor=actor, in_outer_txn=True)
+
     def _update_merchant_target(
         self, item: TaxonomyTargetPlanItem, target: MerchantStateTarget, *, actor: str
     ) -> None:
@@ -2574,11 +2602,7 @@ class MatchApplier:
                 elif item.action == "delete" and isinstance(
                     target, MerchantStateTarget
                 ):
-                    self._user_merchants.delete(
-                        cast(str, item.target_id),
-                        actor=actor,
-                        in_outer_txn=True,
-                    )
+                    self._delete_merchant(cast(str, item.target_id), actor=actor)
             source_mappings: dict[int, SourceTermMapping] = {}
             for index, item in enumerate(plan.items):
                 term = item.source_term

@@ -25,6 +25,7 @@ from __future__ import annotations
 import pytest
 
 from moneybin.connectors.sync_models import PlaidSyncDataResponse
+from moneybin.database import Database
 from moneybin.extractors.account_identity import SourceAccount
 from moneybin.extractors.plaid import PlaidExtractor
 from moneybin.privacy.payloads.merchants import MerchantLinksRunPayload
@@ -133,6 +134,17 @@ _PAYLOAD_CONFLICT: dict[str, object] = {
 }
 
 
+def _create_merchant(db: Database, merchant_id: str) -> None:
+    db.execute(
+        """
+        INSERT INTO app.user_merchants
+            (merchant_id, canonical_name, match_type, created_by)
+        VALUES (?, ?, 'oneOf', 'user')
+        """,
+        [merchant_id, merchant_id],
+    )
+
+
 @pytest.mark.scenarios
 @pytest.mark.slow
 def test_harvest_binds_existing_categorizations() -> None:
@@ -195,6 +207,7 @@ def test_harvest_binds_existing_categorizations() -> None:
         # Direct path via MatchApplier, not CategorizationService: the latter
         # would trigger the Task 7 resolver and bind ent_seeded during
         # categorization, leaving nothing for harvest to backfill.
+        _create_merchant(db, "m_seeded")
         applier = MatchApplier(db, audit=AuditService(db))
         outcome = applier.write_categorization(
             transaction_id=gold_id,
@@ -290,6 +303,7 @@ def test_harvest_routes_conflict_to_review() -> None:
             (gold_id_a, "m_conflict_a"),
             (gold_id_b, "m_conflict_b"),
         ]:
+            _create_merchant(db, merchant_id)
             outcome = applier.write_categorization(
                 transaction_id=gold_id,
                 category_id=ensure_category(db, category),

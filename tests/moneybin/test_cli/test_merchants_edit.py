@@ -14,6 +14,7 @@ from typer.testing import CliRunner, Result
 from moneybin import error_codes
 from moneybin.cli.main import app
 from moneybin.database import Database
+from moneybin.repositories.merchant_links_repo import MerchantLinksRepo
 from moneybin.services.categorization import CategorizationService
 from moneybin.services.undo_service import UndoService
 from tests.moneybin.db_helpers import add_user_categories
@@ -195,6 +196,29 @@ def test_delete_can_be_undone(merchants_db: Database) -> None:
     assert _stored(merchants_db, merchant_id) is None
     _undo(merchants_db, envelope)
     assert _stored(merchants_db, merchant_id) == before
+
+
+def test_delete_reverses_the_provider_link_and_undo_restores_it(
+    merchants_db: Database,
+) -> None:
+    merchant_id = _merchant(merchants_db)
+    links = MerchantLinksRepo(merchants_db)
+    links.insert(
+        link_id="link1",
+        merchant_id=merchant_id,
+        ref_kind="merchant_entity_id",
+        ref_value="entity1",
+        source_type="plaid",
+        decided_by="auto",
+        actor="test",
+    )
+
+    result = _run("delete", merchant_id, "--yes", "--output", "json")
+
+    assert result.exit_code == 0, result.output
+    assert links.lookup("plaid", "entity1") is None
+    _undo(merchants_db, json.loads(result.stdout))
+    assert links.lookup("plaid", "entity1") == merchant_id
 
 
 @pytest.mark.parametrize(("answer", "kept"), [("n\n", True), ("y\n", False)])

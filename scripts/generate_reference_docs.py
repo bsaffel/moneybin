@@ -635,7 +635,14 @@ def _else_clauses(
     condition_field: str,
     condition_value: object,
 ) -> dict[str, list[_Clause]]:
-    """The per-field ``forbidden unless`` clauses one branch's ``else`` contributes."""
+    """The per-field ``unless`` clauses one branch's ``else`` contributes."""
+    if isinstance(else_, Mapping) and set(else_) == {"required", "properties"}:
+        required = typing.cast(list[str], else_["required"])
+        if else_["properties"] == dict.fromkeys(required, _NOT_NULL):
+            return {
+                name: [("required_unless", condition_field, [condition_value], None)]
+                for name in required
+            }
     if not isinstance(else_, Mapping) or set(else_) != {"not"}:
         raise ValueError(
             f"{param_name!r} variant {variant_name!r}: unrecognized else clause {else_!r}"
@@ -668,6 +675,8 @@ def _render_clause(clause: _Clause) -> str:
     )
     if verdict == "required":
         return f"required when {condition}"
+    if verdict == "required_unless":
+        return f"required unless {condition}"
     if verdict == "must_be":
         return f"must be {_json_code(must_be)} when {condition}"
     if verdict == "forbidden_unless":

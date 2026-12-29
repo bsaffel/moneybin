@@ -227,9 +227,9 @@ _CANONICAL_CARRYING_WEIGHT_BYTES = {
     # the follow-through counts, and the table it writes, so an agent maps a
     # reviews(kind="source_categories") row without opening another tool.
     #
-    # 93 bytes saying a merchant_id edits that mapping in place and which omitted
-    # fields are kept, so an agent does not delete and recreate it.
-    "taxonomy_set": (5_525, 3_227),
+    # 78 bytes saying a merchant_id edits that mapping in place and keeps omitted
+    # fields, so an agent does not delete and recreate it.
+    "taxonomy_set": (5_510, 3_227),
     "privacy_consent_set": (1_248, 2_190),
 }
 
