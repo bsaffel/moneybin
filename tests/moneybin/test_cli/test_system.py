@@ -10,6 +10,7 @@ from typer.testing import CliRunner
 
 from moneybin.cli.main import app
 from moneybin.cli.terminal import TerminalPolicy, TerminalSymbols
+from moneybin.config import get_current_profile
 from moneybin.privacy.payloads.reviews import ReviewQueueKind
 from moneybin.services.review_service import ReviewStatus
 from moneybin.services.system_service import SystemStatus
@@ -46,6 +47,7 @@ def test_system_status_text_output(mock_get_db: MagicMock) -> None:
 
 def _fixed_status() -> SystemStatus:
     return SystemStatus(
+        profile_kind="sample",
         accounts_count=2,
         transactions_count=5,
         transactions_date_range=(date(2025, 1, 1), date(2025, 3, 31)),
@@ -92,6 +94,13 @@ def _status_reads(monkeypatch: pytest.MonkeyPatch) -> MagicMock:  # pyright: ign
 
 
 @pytest.mark.usefixtures("_status_reads")
+def test_system_status_text_names_the_profile_and_marks_sample_data() -> None:
+    result = runner.invoke(app, ["system", "status"])
+    assert result.exit_code == 0, result.output
+    assert f"{get_current_profile()} (sample data)" in result.stdout
+
+
+@pytest.mark.usefixtures("_status_reads")
 def test_system_status_json_output_is_the_mcp_sectioned_shape() -> None:
     """The CLI emits `system_status(sections=["overview", "exports"])`'s data."""
     result = runner.invoke(app, ["system", "status", "--output", "json"])
@@ -103,6 +112,10 @@ def test_system_status_json_output_is_the_mcp_sectioned_shape() -> None:
     assert data["kind"] == "sections"
     overview, exports = data["sections"]
     assert overview["kind"] == "overview"
+    assert overview["overview"]["profile"] == {
+        "name": get_current_profile(),
+        "kind": "sample",
+    }
     assert overview["overview"]["accounts"] == {"count": 2, "withheld": 0}
     assert overview["overview"]["transactions"]["date_range"] == [
         "2025-01-01",

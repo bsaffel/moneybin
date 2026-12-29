@@ -106,7 +106,9 @@ def system_status(
     transaction_range = (
         f"{s.transactions_count:,} ({min_d} – {max_d})" if s.transactions_count else "0"
     )
+    kind = "sample and personal" if s.profile_kind == "mixed" else s.profile_kind
     pairs = [
+        ("Profile", f"{get_settings().profile} ({kind} data)"),
         ("Accounts", s.accounts_count),
         ("Transactions", transaction_range),
         ("Last import", str(s.last_import_at or "never")),

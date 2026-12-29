@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import duckdb
 
@@ -18,6 +18,7 @@ from moneybin.services.review_service import ReviewService, ReviewStatus
 from moneybin.services.transform_service import TransformService
 from moneybin.services.withheld_accounts import withheld_accounts_or_none
 from moneybin.services.withheld_notice import WithheldAccounts
+from moneybin.synthetic.reset import profile_kind
 from moneybin.tables import DIM_ACCOUNTS, FCT_TRANSACTIONS, IMPORT_LOG, MODEL_FRESHNESS
 from moneybin.utils.db_processes import describe_process, find_blocking_processes
 
@@ -67,6 +68,7 @@ def database_connections(db_path: Path) -> dict[str, list[dict[str, Any]]]:
 class SystemStatus:
     """Snapshot of data inventory and pending review queue counts."""
 
+    profile_kind: Literal["sample", "mixed", "personal"]
     accounts_count: int
     transactions_count: int
     transactions_date_range: tuple[date | None, date | None]
@@ -117,6 +119,7 @@ class SystemService:
             f"transforms_pending={freshness.pending}"
         )
         return SystemStatus(
+            profile_kind=profile_kind(self._db),
             accounts_count=accounts_count,
             transactions_count=transactions_count,
             transactions_date_range=(min_date, max_date),

@@ -185,6 +185,7 @@ uv run moneybin system status
 
 ```text
 System status
+Profile:              personal (personal data)
 Accounts:             1
 Transactions:         20 (2026-01-02 – 2026-01-31)
 Last import:          2026-09-27
@@ -396,7 +397,7 @@ The [what the AI provider sees](what-the-ai-sees.md#not-masked-stated-plainly) g
 
 The tables and receipts come from a fresh profile holding one synthetic 20-transaction January statement. They were captured at 100 columns with color off. Both streams were redirected to a file, so the capture merges stdout and stderr and nothing pages or prompts.
 
-The affected next-step lines were refreshed separately with the current renderer, using the report actions and doctor recipe without reopening the profile. The retained tables and receipts are from the original capture.
+The affected next-step lines were refreshed separately with the current renderer, using the report actions and doctor recipe without reopening the profile. The `Profile:` line in the status table was added later from the current renderer. The retained tables and receipts are from the original capture.
 
 Ten lines are trimmed:
 
