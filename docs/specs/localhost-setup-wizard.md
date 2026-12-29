@@ -178,7 +178,39 @@ is still the only active match for this attempt and generation and remains
 approved. The server requires an unlocked, available acknowledgement
 from the same generation with a bounded expiry. A lost reply proves nothing.
 Successful decision and unlock requests reject replay with 409.
-The simulation stops before client verification. Live access remains disabled.
+
+### Offline verification and recovery
+
+Only the injected guided workflow accepts POST to `/verifications`.
+Send an empty body with the current ETag in `If-Match` and a new
+`Idempotency-Key`. A successful POST rejects replay with 409. The installed
+wizard keeps Live disabled and exposes no verification route.
+
+The simulation checks for an authenticated, nonfinancial client request
+observed after unlock. It rechecks the profile, assistant, attempt, runtime
+generation, verified recipient and lease. The current report approval must
+match the reviewed operation, purpose, classes and expiry. Allow also needs
+current sharing permission. Decline verifies only Low aggregates. Neither
+path reads financial rows or establishes dashboard support.
+
+Missing evidence leaves `verification_pending`. A match returns `verified`
+with the observation time. POST to `/finish` rechecks the same requirements.
+Only `completed` closes a successful simulation. A changed runtime or an
+unavailable verification dependency ends the attempt with 403. Start again
+with a new launch. A read after approval or unlock expiry clears verification
+and returns a new revision. An expired approval can leave the service unlocked.
+
+Closing setup drops browser authority and cancels only its pending work.
+It preserves prior configuration, approvals and the separate runtime.
+Interrupted identity preparation can reopen the existing setup journal only
+for the exact profile, endpoints and state directory. It contains intended
+owner and client IDs. It grants no access. A fresh launch rechecks the
+configuration, enrollment and runtime without repeating an unlock.
+
+The local operator can inspect `moneybin mcp remote status` and
+`moneybin mcp remote connections` for the selected profile. Use `lock` to end
+the lease, confirm `revoke --grant ID` to withdraw one grant, or use
+`disable` to stop service across restarts. Closing the owner ends access.
 
 ## Proposed workflow
 

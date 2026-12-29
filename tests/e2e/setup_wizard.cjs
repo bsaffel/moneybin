@@ -178,8 +178,32 @@ async function exercise(browser) {
     assert.equal(posts("/unlocks").length, 1);
     assert.deepEqual(posts("/unlocks")[0].postDataJSON(), {duration_seconds: 60});
     assert(await unlock.isHidden() && await button("Finish").isHidden());
-    await button("Cancel setup").press("Enter");
-    await page.getByRole("status").filter({hasText: /cancelled/}).waitFor();
+    stage = "checking the client without requesting financial rows";
+    const verify = button("Verify connection");
+    const status = page.getByRole("status");
+    assert.equal(await status.getAttribute("aria-atomic"), "true");
+    await verify.press("Enter");
+    await status.filter({hasText: /waiting for .* probe/i}).waitFor();
+    assert(await button("Finish").isHidden());
+    assert(await verify.evaluate(node => document.activeElement === node &&
+      getComputedStyle(node).outlineStyle === "solid"));
+    await key("Enter");
+    await status.filter({hasText: /connection verified/i}).waitFor();
+    const receipt = await page.locator("main").innerText();
+    for (const state of ["Configured", "Reachable", "Signed in", "Approved", "Unlocked", "Verified"]) {
+      assert(receipt.includes(state));
+    }
+    assert.match(receipt, /dashboard.*unverified/i);
+    assert.match(receipt, /revoke --grant/);
+    assert.match(receipt, /disable/);
+    assert.match(receipt, /lock/);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
+      !document.getAnimations().length && !localStorage.length && !sessionStorage.length));
+    assert.equal(posts("/verifications").length, 2);
+    assert.equal(posts("/finish").length, 0);
+    await button("Finish").press("Enter");
+    await status.filter({hasText: /simulation complete/i}).waitFor();
+    assert.equal(posts("/unlocks").length, 1);
     stage = "checking the handoff count and redirect policy";
     assert.equal(pairCount, 1);
     assert.equal(blockedRedirects, redirect ? 1 : 0);

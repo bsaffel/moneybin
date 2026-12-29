@@ -87,6 +87,23 @@ def test_fallback_preview_uses_selected_profile_over_environment(
     assert not (tmp_path / "profiles" / "other").exists()
 
 
+def test_blocked_browser_offers_an_export_preview_without_creating_data(
+    tmp_path: Path, launch: AsyncMock
+) -> None:
+    directory = tmp_path / "profiles" / "example"
+    generate_profile_config(directory, "example")
+    launch.return_value = "blocked"
+    runner = CliRunner()
+    result = runner.invoke(app, [*SETUP, "--profile", "example"])
+    (command,) = (
+        line for line in result.stderr.splitlines() if "export report" in line
+    )
+    assert command == "moneybin --profile example export report --help"
+    preview = runner.invoke(app, command.split()[1:])
+    assert preview.exit_code == 0 and "Usage" in preview.stdout
+    assert not (directory / "moneybin.duckdb").exists()
+
+
 @pytest.mark.parametrize(
     ("outcome", "exit_code"),
     [("completed", 0), ("cancelled", 0), ("expired", 1), ("blocked", 1)],

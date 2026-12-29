@@ -10,8 +10,15 @@ from typing import Any, Literal, Protocol
 from pydantic import JsonValue
 
 from moneybin.config import validate_remote_url
+from moneybin.privacy.authorization import (
+    DisclosureDeniedError,
+    VerifiedConnection,
+    authorize_disclosure,
+)
 from moneybin.privacy.disclosure import remote_host_for_recipient_name
+from moneybin.privacy.taxonomy import DataClass
 from moneybin.services.assistant_setup.models import Assistant, LaunchContext
+from moneybin.services.remote_access.models import GrantApproval
 from moneybin.services.remote_access.review import (
     ConnectionReview,
     DecisionStatus,
@@ -37,6 +44,11 @@ ConnectionPhase = Literal[
     "decision_unconfirmed",
     "review_unlock",
     "unlock_confirmed",
+    "verification_pending",
+    "verified",
+    "unlock_expired",
+    "approval_expired",
+    "completed",
 ]
 Result = Literal["pass", "blocked", "unknown"]
 
@@ -61,6 +73,17 @@ class ObservedConnection:
     approved: bool = False
     revoked: bool = False
     expired: bool = False
+    recipient: VerifiedConnection | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class ClientProbe:
+    """Authenticated, nonfinancial client activity and current permission readback."""
+
+    connection: ObservedConnection = field(repr=False)
+    observed_at: datetime
+    approval: GrantApproval | None = field(repr=False)
+    standing_consent: bool
 
 
 @dataclass(frozen=True)
@@ -73,6 +96,7 @@ class ConnectionEvidence:
     locked: bool | None
     connections: tuple[ObservedConnection, ...] = ()
     resource_url: str | None = None
+    unlock_expires_at: datetime | None = None
 
 
 ConnectionCheck = Callable[[ConnectionAttempt], Coroutine[Any, Any, ConnectionEvidence]]
@@ -166,6 +190,10 @@ class GuidedSetup(Protocol):
         """Return the worker's acknowledgement of a single lease."""
         ...
 
+    async def verify(self, current: ObservedConnection) -> ClientProbe | None:
+        """Read the last client probe and current gates without fetching rows."""
+        ...
+
 
 class StalePreflightError(ValueError):
     """The reviewed configuration changed before the owner acted."""
@@ -191,7 +219,7 @@ class ConnectionSummary:
 
 @dataclass(frozen=True)
 class ConnectionSession:
-    """An observation never makes a live session eligible to finish."""
+    """Only a verified simulation can finish after a fresh check."""
 
     binding: ConnectionAttempt
     id: str = field(default_factory=lambda: secrets.token_urlsafe(24))
@@ -207,7 +235,9 @@ class ConnectionSession:
     terms: ReviewTerms | None = None
     decision_status: DecisionStatus | None = None
     choice: Literal["allow", "decline"] | None = None
+    unlocked_at: datetime | None = None
     unlock_expires_at: datetime | None = None
+    verified_at: datetime | None = None
 
     async def _inspect(self, setup: GuidedSetup) -> Preflight:
         current = await setup.inspect(self.binding)
@@ -338,7 +368,17 @@ class ConnectionSession:
             or runtime.resource_url != self.preflight.readiness.address
             or (
                 self.active_connection is not None
-                and current.connection_id != self.active_connection.connection_id
+                and (
+                    current.connection_id != self.active_connection.connection_id
+                    or current.recipient != self.active_connection.recipient
+                )
+            )
+            or (
+                self.unlock_expires_at is not None
+                and (
+                    runtime.locked is not False
+                    or runtime.unlock_expires_at != self.unlock_expires_at
+                )
             )
             or self.terms is None
             or datetime.now(UTC) >= self.terms.expires_at
@@ -422,8 +462,95 @@ class ConnectionSession:
             observed,
             phase="unlock_confirmed",
             locked=False,
+            unlocked_at=now,
             unlock_expires_at=end,
         )
+
+    def current(self) -> "ConnectionSession":
+        """Expire the observation once per deadline, even on a read."""
+        if not self.choice or not self.terms:
+            return self
+        now = datetime.now(UTC)
+        approval_expired = now >= self.terms.expires_at
+        phase: ConnectionPhase
+        if self.unlock_expires_at and now >= self.unlock_expires_at:
+            phase = "unlock_expired"
+        elif approval_expired:
+            phase = "approval_expired"
+        else:
+            return self
+        if self.phase == phase and not (approval_expired and self.active_connection):
+            return self
+        rows = self.connections
+        if approval_expired:
+            rows = tuple(
+                row
+                if row.expired or row.revoked
+                else replace(row, approved=False, expired=True)
+                for row in rows
+            )
+        return replace(
+            self,
+            revision=self.revision + 1,
+            phase=phase,
+            active_connection=None if approval_expired else self.active_connection,
+            connections=rows,
+            locked=None if phase == "unlock_expired" else self.locked,
+            verified_at=None,
+        )
+
+    async def verify(self, setup: GuidedSetup, *, finish: bool) -> "ConnectionSession":
+        """Observe client activity after unlock, then recheck the same runtime."""
+        if (
+            self.phase not in ("unlock_confirmed", "verification_pending", "verified")
+            or (finish and self.phase != "verified")
+            or not self.active_connection
+            or not self.unlocked_at
+            or not self.terms
+        ):
+            raise GuidedStepError
+        probe = await setup.verify(self.active_connection)
+        observed = await self._revalidate(setup)
+        current = observed.active_connection
+        if current is None or not current.approved:
+            raise ReviewUnavailableError
+        pending = replace(observed, phase="verification_pending", verified_at=None)
+        now = datetime.now(UTC)
+        if (
+            not probe
+            or probe.connection != current
+            or not current.recipient
+            or current.recipient.connection_id != current.connection_id
+            or not self.preflight
+            or current.recipient.resource != self.preflight.readiness.address
+            or probe.observed_at.tzinfo is None
+            or not self.unlocked_at <= probe.observed_at <= now
+            or not probe.approval
+            or probe.approval.operations != frozenset(self.terms.operations)
+            or probe.approval.expires_at != self.terms.expires_at
+            or (self.choice == "allow" and not probe.standing_consent)
+        ):
+            return pending.current()
+        classes = frozenset(
+            self.terms.classes if self.choice == "allow" else (DataClass.AGGREGATE,)
+        )
+        if probe.approval.classes != classes:
+            return pending.current()
+        try:
+            authorize_disclosure(
+                current.recipient,
+                classes,
+                self.terms.purpose,
+                now,
+                approval=probe.approval,
+            )
+        except DisclosureDeniedError:
+            return pending.current()
+        return replace(
+            observed,
+            phase="completed" if finish else "verified",
+            verified_at=probe.observed_at,
+        ).current()
 
     def checked(self, evidence: ConnectionEvidence) -> "ConnectionSession":
         """Replace the entire observation, dropping unrelated and stale rows."""

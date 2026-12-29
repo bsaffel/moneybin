@@ -1,16 +1,23 @@
 """Offline provider observations behind the authenticated setup browser."""
 
 import asyncio
+import json
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+import time_machine
 from jsonschema import Draft202012Validator, validate
 from starlette.routing import Route
+from typer.testing import CliRunner
 
+from moneybin.cli.commands.mcp import app as mcp_app
+from moneybin.config import CLISettings
+from moneybin.privacy.authorization import DISCLOSURE_POLICY_VERSION, VerifiedConnection
 from moneybin.privacy.disclosure import (
     remote_host_for_recipient_name,
     sharing_statement,
@@ -21,6 +28,16 @@ from moneybin.services.assistant_setup.connection import (
     ConnectionAttempt,
     ConnectionEvidence,
     ObservedConnection,
+)
+from moneybin.services.remote_access.identity_setup import (
+    create_identity_setup,
+    resume_identity_setup,
+)
+from moneybin.services.remote_access.models import (
+    ConnectionPage,
+    ConnectionSummary,
+    GrantApproval,
+    ProfileBootstrap,
 )
 from moneybin.services.remote_access.review import (
     ConnectionReview,
@@ -35,6 +52,7 @@ from tests.moneybin.test_setup_http.test_sessions import (
     CONNECTIONS,
     FINISH,
     ROOT,
+    STATUS,
     Browser,
     open_tab,
 )
@@ -61,6 +79,17 @@ class OfflineSetup:
         self.cancelled: list[tuple[str, str]] = []
         self.profile: connection.Result = "pass"
         self.pending = 1
+        self.pending_probes = 1
+        self.grant_seconds = 3600
+        self.standing = False
+        self.approval: GrantApproval | None = None
+        self.recipient = VerifiedConnection(
+            issuer="https://identity.example.invalid",
+            subject="private-owner",
+            client_id="private-client",
+            connection_id="private-0",
+            resource=URL,
+        )
         self.review = Mock(spec=ConnectionReview)
         self.approved = False
         self.review.decide.side_effect = self.approve
@@ -118,16 +147,48 @@ class OfflineSetup:
         self.calls.append("runtime")
         rows = tuple(
             ObservedConnection(
-                binding, self.generation, f"private-{i}", approved=self.approved
+                binding,
+                self.generation,
+                f"private-{i}",
+                approved=self.approved,
+                recipient=self.recipient,
             )
             for i in range(2 if self.ambiguous else 1)
         )
+        expiry = (
+            datetime.fromisoformat(self.unlock.return_value["expires_at"])
+            if self.unlock.await_count
+            else None
+        )
         return ConnectionEvidence(
-            binding, self.generation, self.running, True, rows, URL
+            binding, self.generation, self.running, expiry is None, rows, URL, expiry
         )
 
     async def approve(self, *, attempt: str, revision: str, choice: str) -> None:
+        terms = self.review.review.return_value
+        self.standing = choice == "allow" or terms.standing_consent
+        self.approval = GrantApproval(
+            connection=self.recipient,
+            operations=frozenset(terms.operations),
+            classes=frozenset(
+                terms.classes if choice == "allow" else [DataClass.AGGREGATE]
+            ),
+            purpose=terms.purpose,
+            expires_at=terms.expires_at,
+            policy_version=DISCLOSURE_POLICY_VERSION,
+        )
         self.approved = True
+
+    async def verify(
+        self, current: ObservedConnection
+    ) -> "connection.ClientProbe | None":
+        self.calls.append("verify")
+        if self.pending_probes:
+            self.pending_probes -= 1
+            return None
+        return connection.ClientProbe(
+            current, datetime.now(UTC), self.approval, self.standing
+        )
 
     async def begin_pairing(self, *, attempt: str, generation: str, origin: str) -> str:
         self.calls.append("pair")
@@ -168,7 +229,7 @@ class OfflineSetup:
             ),
             disclosure=sharing_statement(host),
             standing_consent=expected_host == "chatgpt",
-            expires_at=datetime.now(UTC) + timedelta(hours=1),
+            expires_at=datetime.now(UTC) + timedelta(seconds=self.grant_seconds),
             review_expires_at=expires_at,
         )
         return self.review
@@ -280,6 +341,359 @@ async def test_one_bound_decision_and_separate_unlock(
 
 
 DECISION = {"revision": "review-token", "choice": "allow"}
+
+
+async def unlocked(tab: Browser, setup: OfflineSetup) -> str:
+    path = await paired(tab, setup)
+    client = tab.client
+    await client.post(path + "/checks", headers=headers(3, "review"))
+    await client.post(path + "/decisions", headers=headers(4, "choose"), json=DECISION)
+    ack = await client.post(
+        path + "/unlocks", headers=headers(5, "unlock"), json={"duration_seconds": 60}
+    )
+    assert ack.json()["phase"] == "unlock_confirmed"
+    return path
+
+
+async def test_guided_status_matches_operator_without_exposing_grant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    setup = OfflineSetup()
+    async with open_tab(setup.routes()) as tab:
+        await unlocked(tab, setup)
+        status = await tab.client.get(STATUS)
+        catalog = await tab.client.get(CONNECTIONS)
+        operator = AsyncMock()
+        operator.status.return_value = setup.unlock.return_value
+        grant = ConnectionSummary(
+            connection=setup.recipient,
+            verified_host="claude-ai",
+            approval=setup.approval,
+            grant_id="private-grant",
+        )
+        operator.connections.return_value = ConnectionPage(items=(grant,))
+        monkeypatch.setattr(
+            "moneybin.cli.commands.mcp_remote._operator",
+            lambda: (operator, Mock(cli=CLISettings())),
+        )
+        runner = CliRunner()
+        for command, response in (("status", status), ("connections", catalog)):
+            result = await asyncio.to_thread(
+                runner.invoke, mcp_app, ["remote", command, "-o", "json"]
+            )
+            assert result.exit_code == 0
+            data = json.loads(result.stdout)["data"]
+            if command == "status":
+                for field in ("locked", "available"):
+                    assert response.json()[field] == data[field]
+            else:
+                assert response.json()["items"][0]["approved"] == bool(
+                    data[0]["approval"]
+                )
+            assert "private-" not in response.text and GENERATION not in response.text
+
+
+async def test_own_probe_and_current_permission_required_to_finish() -> None:
+    setup = OfflineSetup()
+    async with open_tab(setup.routes()) as tab:
+        path = await unlocked(tab, setup)
+        client = tab.client
+        verify, finish = path + "/verifications", path + "/finish"
+        assert (await client.post(finish, headers=headers(6, "early"))).is_error
+        forged = await client.post(
+            verify, headers=headers(6, "forged"), json={"verified": True}
+        )
+        assert forged.status_code == 400
+        pending = await client.post(verify, headers=headers(6, "missing"))
+        assert pending.json()["phase"] == "verification_pending"
+        assert pending.json()["next_action"] == "verify"
+        checked = await client.post(verify, headers=headers(7, "probe"))
+        assert checked.json()["phase"] == "verified"
+        assert checked.json()["next_action"] == "finish"
+        assert checked.json()["verified_at"]
+        assert setup.binding and setup.binding.attempt not in checked.text
+        assert "private-" not in checked.text and GENERATION not in checked.text
+        assert (
+            await client.post(verify, headers=headers(7, "probe"))
+        ).status_code == 409
+        done = await client.post(finish, headers=headers(8, "finish"))
+        assert done.json()["phase"] == "completed"
+        assert tab.launch.outcome == "completed"
+        assert setup.running and setup.approved and setup.unlock.await_count == 1
+        spec = app.guided_openapi()
+        for reply in (pending, checked, done):
+            route = reply.request.url.path.replace(path, ROOT + "/{id}")
+            operation = spec["paths"][route]["post"]
+            schema = operation["responses"]["200"]["content"]["application/json"][
+                "schema"
+            ]
+            validate(
+                reply.json(),
+                {"components": spec["components"], **schema},
+                cls=Draft202012Validator,
+            )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "profile",
+        "assistant",
+        "attempt",
+        "generation",
+        "connection",
+        "client",
+        "stale",
+        "future",
+        "operation",
+        "classes",
+        "consent",
+        "policy",
+        "approval",
+    ],
+)
+async def test_verification_rejects_unrelated_or_insufficient_evidence(
+    change: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup = OfflineSetup()
+    setup.pending_probes = 0
+    async with open_tab(setup.routes()) as tab:
+        path = await unlocked(tab, setup)
+        assert setup.binding and setup.approval
+        row = (await setup.runtime(setup.binding)).connections[0]
+        probe = await setup.verify(row)
+        assert probe
+        if change in ("profile", "assistant", "attempt"):
+            binding = replace(
+                setup.binding,
+                **{change: "chatgpt" if change == "assistant" else "other"},
+            )
+            probe = replace(probe, connection=replace(row, binding=binding))
+        elif change == "generation":
+            probe = replace(probe, connection=replace(row, generation="other"))
+        elif change == "connection":
+            probe = replace(probe, connection=replace(row, connection_id="other"))
+        elif change in ("stale", "future"):
+            offset = -60 if change == "stale" else 60
+            probe = replace(
+                probe, observed_at=datetime.now(UTC) + timedelta(seconds=offset)
+            )
+        elif change == "consent":
+            probe = replace(probe, standing_consent=False)
+        elif change == "approval":
+            probe = replace(probe, approval=None)
+        else:
+            update = {
+                "client": {
+                    "connection": setup.recipient.model_copy(
+                        update={"client_id": "other"}
+                    )
+                },
+                "operation": {"operations": frozenset({"sql_query.read"})},
+                "classes": {"classes": frozenset({DataClass.AGGREGATE})},
+                "policy": {"policy_version": "old"},
+            }[change]
+            probe = replace(probe, approval=setup.approval.model_copy(update=update))
+        monkeypatch.setattr(setup, "verify", AsyncMock(return_value=probe))
+        response = await tab.client.post(
+            path + "/verifications", headers=headers(6, "probe")
+        )
+        assert response.json()["phase"] == "verification_pending"
+        assert response.json()["verified_at"] is None
+        assert (
+            await tab.client.post(path + "/finish", headers=headers(7, "finish"))
+        ).is_error
+        assert tab.launch.outcome is None
+
+
+@pytest.mark.parametrize(
+    "change", ["expiry", "owner", "lease", "permission", "configuration", "recipient"]
+)
+async def test_finish_rechecks_authority_without_unlocking_again(change: str) -> None:
+    setup = OfflineSetup()
+    setup.pending_probes = 0
+    async with open_tab(setup.routes()) as tab:
+        path = await unlocked(tab, setup)
+        checked = await tab.client.post(
+            path + "/verifications", headers=headers(6, "verify")
+        )
+        assert checked.json()["phase"] == "verified"
+        if change == "owner":
+            setup.running = False
+        elif change == "lease":
+            setup.unlock.return_value["expires_at"] = (
+                datetime.now(UTC) + timedelta(seconds=30)
+            ).isoformat()
+        elif change == "permission":
+            setup.standing = False
+        elif change == "configuration":
+            setup.config_revision = "changed"
+        elif change == "recipient":
+            setup.recipient = setup.recipient.model_copy(update={"client_id": "other"})
+            assert setup.approval
+            setup.approval = setup.approval.model_copy(
+                update={"connection": setup.recipient}
+            )
+        now = datetime.now(UTC) + timedelta(seconds=61 if change == "expiry" else 0)
+        with time_machine.travel(now):
+            if change == "expiry":
+                stale = await tab.client.get(path)
+                assert stale.json()["phase"] == "unlock_expired"
+                assert stale.json()["verified_at"] is None
+            result = await tab.client.post(
+                path + "/finish", headers=headers(7, "finish")
+            )
+            assert result.is_error or result.json()["phase"] in (
+                "unlock_expired",
+                "verification_pending",
+            )
+        assert tab.launch.outcome != "completed"
+        assert setup.approved and setup.unlock.await_count == 1
+
+
+@pytest.mark.parametrize("grant_first", [True, False])
+async def test_expiration_revises_once_and_allows_cancel(grant_first: bool) -> None:
+    setup = OfflineSetup()
+    setup.pending_probes = 0
+    if grant_first:
+        setup.grant_seconds = 30
+    async with open_tab(setup.routes()) as tab:
+        path = await unlocked(tab, setup)
+        checked = await tab.client.post(
+            path + "/verifications", headers=headers(6, "verify")
+        )
+        assert checked.json()["phase"] == "verified"
+        with time_machine.travel(
+            datetime.now(UTC) + timedelta(seconds=31 if grant_first else 61)
+        ):
+            expired = await tab.client.get(path)
+            assert expired.json()["phase"] == (
+                "approval_expired" if grant_first else "unlock_expired"
+            )
+            assert expired.json()["verified_at"] is None
+            assert expired.headers["etag"] == '"8"'
+            catalog = (await tab.client.get(CONNECTIONS)).json()["items"]
+            assert catalog[0]["expired"] == grant_first
+            assert catalog[0]["approved"] != grant_first
+            assert (await tab.client.get(path)).json() == expired.json()
+            assert (
+                await tab.client.delete(path, headers={"If-Match": '"8"'})
+            ).status_code == 204
+        assert setup.unlock.await_count == 1
+
+
+async def test_owner_exit_during_verification_leaves_other_work_intact() -> None:
+    started = asyncio.Event()
+
+    class Paused(OfflineSetup):
+        async def verify(self, current: ObservedConnection) -> None:
+            started.set()
+            await asyncio.Event().wait()
+
+    setup = Paused()
+    other = OfflineSetup()
+    async with (
+        open_tab(setup.routes()) as tab,
+        open_tab(other.routes()) as second,
+        asyncio.timeout(5),
+    ):
+        path = await unlocked(tab, setup)
+        independent = await paired(second, other)
+        request = asyncio.create_task(
+            tab.client.post(path + "/verifications", headers=headers(6, "verify"))
+        )
+        await started.wait()
+        tab.launch.close("cancelled")
+        assert (await request).status_code == 410
+        assert tab.launch.cleanup
+        await tab.launch.cleanup
+        assert setup.pair and setup.cancelled == [setup.pair[:2]]
+        assert setup.approved and setup.running
+        assert (await second.client.get(independent)).json()[
+            "phase"
+        ] == "pairing_pending"
+        assert not other.cancelled
+
+
+async def test_interrupted_setup_reopens_only_exact_journal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MONEYBIN_HOME", str(tmp_path))
+    profile = tmp_path / "profiles" / "example"
+    profile.mkdir(parents=True, mode=0o700)
+    (profile / "config.yaml").write_text("{}")
+    bootstrap = ProfileBootstrap(
+        profile_id="example",
+        resource_url=URL,
+        identity_issuer="https://identity.example.invalid",
+        state_dir=tmp_path / "state",
+    )
+    journal = bootstrap.state_dir / "identity-data" / "setup-journal.json"
+
+    class Interrupted(OfflineSetup):
+        async def prepare(self, binding: ConnectionAttempt) -> None:
+            with create_identity_setup(
+                bootstrap=bootstrap,
+                owner_id="00000000-0000-4000-8000-000000000001",
+                client_id="00000000-0000-4000-8000-000000000002",
+            ):
+                await super().prepare(binding)
+                raise OSError("lost reply")
+
+        async def inspect(self, binding: ConnectionAttempt) -> connection.Preflight:
+            if journal.exists():
+                expected = bootstrap.model_copy(update={"resource_url": self.address})
+                with resume_identity_setup(bootstrap=expected):
+                    return await super().inspect(binding)
+            return await super().inspect(binding)
+
+        async def publish(self, binding: ConnectionAttempt, address: str) -> None:
+            await super().publish(binding, address)
+            raise OSError("lost reply")
+
+    setup = Interrupted()
+    async with open_tab(setup.routes()) as tab:
+        path = (await tab.create(mode="live")).headers["location"]
+        await tab.client.post(path + "/checks", headers=CHECK)
+        lost = await tab.client.post(path + "/preparations", headers=FINISH)
+        assert lost.status_code == 503 and setup.identity
+        original = journal.read_bytes()
+        assert setup.binding and setup.binding.attempt.encode() not in original
+        first = setup.binding
+        old_proof = tab.client.headers["X-MoneyBin-Proof"]
+        tab.launch.close("cancelled")
+    async with open_tab(setup.routes()) as tab:
+        assert (
+            await tab.client.get(path, headers={"X-MoneyBin-Proof": old_proof})
+        ).status_code == 401
+        path = (await tab.create(mode="live")).headers["location"]
+        setup.address = "https://other.example.invalid/mcp"
+        assert (
+            await tab.client.post(path + "/checks", headers=CHECK)
+        ).status_code == 503
+        setup.address = URL
+        current = await tab.client.post(path + "/checks", headers=headers(1, "retry"))
+        assert current.json()["phase"] == "waiting_for_passkey"
+        assert setup.binding != first
+        setup.enrolled = True
+        review = await tab.client.post(path + "/checks", headers=headers(2, "enrolled"))
+        assert review.json()["phase"] == "review_publication"
+        lost = await tab.client.post(
+            path + "/publication-requests",
+            headers=headers(3, "publish"),
+            json={"profile": "example", "address": URL},
+        )
+        assert lost.status_code == 503 and setup.published
+        tab.launch.close("expired")
+    async with open_tab(setup.routes()) as tab:
+        path = (await tab.create(mode="live")).headers["location"]
+        fresh = await tab.client.post(path + "/checks", headers=CHECK)
+        assert fresh.json()["phase"] == "waiting_for_runtime"
+        assert fresh.json()["preflight"]["published"]
+        assert setup.calls.count("prepare") == setup.calls.count("publish") == 1
+        assert journal.read_bytes() == original and old_proof.encode() not in original
+        assert not setup.approved and not setup.pair
+        setup.unlock.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -807,6 +1221,7 @@ async def test_guidance_unavailable_for_local_sessions(
             "pairings": None,
             "decisions": DECISION,
             "unlocks": {"duration_seconds": 60},
+            "verifications": None,
         }.items():
             response = await tab.client.post(
                 path + "/" + action, headers=headers(1, action), json=body

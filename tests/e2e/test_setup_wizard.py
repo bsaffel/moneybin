@@ -70,7 +70,8 @@ def test_browser_setup(
         setup = OfflineSetup()
         setup.enrolled = setup.running = True
         outcome = asyncio.run(launch_setup(setup.routes(), open_browser=browser))
-        assert outcome == "cancelled"
+        assert outcome == "completed"
+        assert setup.running and setup.approved and setup.unlock.await_count == 1
         assert setup.pair is not None
         assert setup.cancelled == [setup.pair[:2]]
     else:
