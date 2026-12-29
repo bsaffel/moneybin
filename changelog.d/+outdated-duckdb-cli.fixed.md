@@ -1,0 +1,1 @@
+When `db shell`, `db ui` or `db query` fails because the DuckDB CLI is missing or too old to open the database, MoneyBin now says which version to install and offers `moneybin sql query`. The guides for opening your data in Python and DBeaver now use steps that work with an encrypted database.

@@ -190,7 +190,7 @@ The DuckDB file is encrypted, so external clients (DBeaver, Datasette, plain `du
 > [!WARNING]
 > Anyone with the key and the file can read all your data.
 
-`moneybin db key show` prints the active encryption key for the current profile; pass it as the `encryption_key` config option when opening the file. See [`docs/guides/sql-access.md`](guides/sql-access.md).
+`moneybin db key show` prints the active encryption key for the current profile; supply it as `ENCRYPTION_KEY` in an `ATTACH` statement. DuckDB does not accept it as a connection option. [Connect an external client](guides/sql-access.md#connect-an-external-client) has the recipe for Python, the DuckDB CLI, and DBeaver.
 
 ## Your database file: sync and export
 
