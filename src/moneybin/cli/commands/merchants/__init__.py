@@ -16,6 +16,7 @@ from moneybin.cli.output import (
 from moneybin.cli.render import build_rows, build_summary, compose_human_result
 from moneybin.cli.utils import (
     abort_cli_error,
+    generated_cli_command,
     get_terminal_policy,
     handle_cli_errors,
 )
@@ -171,7 +172,10 @@ def _emit_write(
     hints = (
         []
         if action == "unchanged"
-        else [f"Undo with: moneybin system audit undo {current_operation_id()}"]
+        else [
+            "Undo with: "
+            + generated_cli_command("system", "audit", "undo", current_operation_id())
+        ]
     )
 
     def _text(_: ResponseEnvelope[Any]) -> None:
@@ -208,7 +212,7 @@ def _stored_mapping(item: "TaxonomyTargetPlanItem") -> list[tuple[str, str]]:
         raise UserError(
             "Merchant mapping not found.",
             code=error_codes.MUTATION_NOT_FOUND,
-            hint="List mappings with 'moneybin merchants list'.",
+            hint=f"List mappings with '{generated_cli_command('merchants', 'list')}'.",
         )
     category = " / ".join(
         str(part) for part in (before["category"], before["subcategory"]) if part

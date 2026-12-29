@@ -125,6 +125,20 @@ def test_set_receipt_shows_the_stored_mapping(
     assert json.loads(event)["actor"] == "cli.merchants_set"
 
 
+def test_undo_command_names_the_selected_profile(merchants_db: Database) -> None:
+    merchant_id = _merchant(merchants_db)
+
+    result = CliRunner().invoke(
+        app,
+        ["--profile", "other", "merchants", "delete", merchant_id]
+        + ["--yes", "--output", "json"],
+    )
+
+    assert result.exit_code == 0, result.output
+    (hint,) = json.loads(result.stdout)["actions"]
+    assert hint.startswith("Undo with: moneybin --profile other system audit undo ")
+
+
 def test_set_to_the_stored_value_writes_nothing(merchants_db: Database) -> None:
     merchant_id = _merchant(merchants_db)
 
