@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from moneybin.build_info import get_build_info
+from moneybin.config import get_settings
 from moneybin.privacy.payloads.system import (
     ExportsStatus,
     SchemaDriftTable,
@@ -23,6 +24,7 @@ from moneybin.privacy.payloads.system import (
     SystemStatusGsheetInfo,
     SystemStatusGsheetRow,
     SystemStatusPayload,
+    SystemStatusProfileInfo,
     SystemStatusReader,
     SystemStatusReviewQueueInfo,
     SystemStatusReviewsInfo,
@@ -109,6 +111,9 @@ def overview_payload(
             remediation="moneybin refresh",
         )
     return SystemStatusPayload(
+        profile=SystemStatusProfileInfo(
+            name=get_settings().profile, kind=status.profile_kind
+        ),
         accounts=SystemStatusAccountsInfo(
             count=status.accounts_count, withheld=status.withheld.account_count
         ),
@@ -165,10 +170,11 @@ def locked_overview_payload(
 ) -> SystemStatusPayload:
     """Zero-filled overview for when a writer holds the database lock.
 
-    Only ``database_connections`` and ``build`` are real: both need no DB
-    connection, and the holder is exactly what a lock-recovery caller needs.
+    Only ``profile.name``, ``database_connections`` and ``build`` are real: none
+    needs a DB connection, and the holder is exactly what a lock-recovery caller needs.
     """
     return SystemStatusPayload(
+        profile=SystemStatusProfileInfo(name=get_settings().profile, kind=None),
         accounts=SystemStatusAccountsInfo(count=0),
         transactions=SystemStatusTransactionsInfo(
             count=0, date_range=[None, None], last_import_at=None

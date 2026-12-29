@@ -282,6 +282,7 @@ Point each AI client config entry at one profile. The MCP server is bound to **o
 - **Switching profiles between sessions:** supported. Restart the server with `--profile <name>` or after `profile switch`.
 - **Switching profiles mid-session is not supported.** The DuckDB connection is bound to one profile's key. End the session, then restart with `--profile <name>`.
 - **`profile switch` in another shell does NOT affect a running MCP server**. It only updates the pointer in `<base>/config.yaml`, read at the *next* unbound CLI or MCP startup. The running server keeps its original profile until you stop it.
+- **To see which profile a client is using,** ask it to call `system_status`. `overview.profile` gives the profile's name and whether it holds sample data, personal data, or both. `moneybin system status` shows the same for the CLI's active profile.
 - **Multiple profiles at once:** run one `moneybin --profile <name> mcp serve` process per profile. One process cannot serve several.
     - `--profile` is a root-level flag, so it goes before the subcommand.
     - Stdio MCP clients spawn each as a child process; each client config entry points at one profile.

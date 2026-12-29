@@ -437,6 +437,11 @@ sits at the 50-tool hard limit exactly — admitting another means retiring one:
   and one derived sensitivity. Only `actions` differ: MCP names tools, and
   the CLI emits none. Under a held write lock MCP degrades to a zero-filled
   overview naming the holder; the CLI returns an error envelope instead.
+- `overview.profile` names the profile the server is bound to and its `kind`:
+  `sample`, `mixed`, or `personal`, or null under a held write lock. It never
+  carries a filesystem path. Only `raw.*` records decide `kind`, so a note or
+  setting saved in the demo leaves it `sample`, as do fetched prices, exchange
+  rates, and import previews.
 
 Sheets destinations are output-only and cannot overlap an inbound `gsheet`
 connection. Publication replaces only MoneyBin-managed tabs after staging and

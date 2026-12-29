@@ -19,6 +19,7 @@ Tier derivation summary:
   - ``SystemStatusWriter``          → Tier.LOW (RECORD_ID + TXN_TYPE + TIMESTAMP_OBSERVABILITY)
   - ``SystemStatusReader``          → Tier.LOW (RECORD_ID + TXN_TYPE)
   - ``SystemStatusDatabaseConnectionsInfo`` → Tier.LOW (composition only)
+  - ``SystemStatusProfileInfo``     → Tier.LOW (RECORD_ID + TXN_TYPE)
   - ``SystemStatusBuildInfo``       → Tier.LOW (AGGREGATE + RECORD_ID)
   - ``SystemStatusPayload``         → Tier.LOW (no DESCRIPTION fields)
   - ``ExportsStatus``               → Tier.MEDIUM (destination name = USER_NOTE)
@@ -219,6 +220,19 @@ class SystemStatusDatabaseConnectionsInfo:
 
 
 @dataclass(frozen=True, slots=True)
+class SystemStatusProfileInfo:
+    """Which profile every number in the overview came from.
+
+    Carries no path: the database's location would show the AI host the user's
+    home folder name.
+    """
+
+    name: Annotated[str, DataClass.RECORD_ID]
+    # None only when a held lock kept the data from being read.
+    kind: Annotated[Literal["sample", "mixed", "personal"] | None, DataClass.TXN_TYPE]
+
+
+@dataclass(frozen=True, slots=True)
 class SystemStatusBuildInfo:
     """Which build of MoneyBin this server process is actually running.
 
@@ -250,6 +264,7 @@ class SystemStatusBuildInfo:
 class SystemStatusPayload:
     """Payload for ``system_status`` — data inventory snapshot."""
 
+    profile: SystemStatusProfileInfo
     accounts: SystemStatusAccountsInfo
     transactions: SystemStatusTransactionsInfo
     # Per-queue blocks published before ``reviews.queues`` listed every queue.

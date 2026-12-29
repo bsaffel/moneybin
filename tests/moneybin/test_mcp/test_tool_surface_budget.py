@@ -131,7 +131,7 @@ _REPLACED_TOOL_NAME_COHORTS = {
 # tool in the cohort. The per-tool comments below predate that shift and still
 # describe the prose growth that earned each figure.
 _CANONICAL_CARRYING_WEIGHT_BYTES = {
-    "system_status": (921, 2_728),
+    "system_status": (1_117, 2_728),
     "system_audit": (770, 1_961),
     "accounts": (882, 2_244),
     "accounts_balances": (1_177, 2_790),
