@@ -54,7 +54,7 @@ MatchType = CategorizationMatchType
 InternalMatchType = Literal["exact", "contains", "regex", "oneOf"]
 
 # Who authored a categorization rule: a person, or an AI proposing it.
-RuleAuthor = Literal["user", "ai"]
+RuleAuthor = Literal["user", "ai", "mcp"]
 
 # OP_SCORES — adopted from Actual Budget's rules/rule-utils.ts. Higher score =
 # more specific match; specificity wins when multiple matchers fire on the same

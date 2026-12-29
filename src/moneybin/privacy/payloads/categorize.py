@@ -12,8 +12,7 @@ Tier derivation summary:
   - ``RuleRow``                    → Tier.HIGH (TXN_AMOUNT via min/max_amount;
                                     account_id = RECORD_ID per spec D6)
   - ``CategorizeRulesPayload``     → Tier.HIGH (via RuleRow)
-  - ``RulesCreatePayload``         → Tier.MEDIUM (USER_NOTE via
-                                    RuleConflictDetail.name)
+  - ``RulesCreatePayload``         → Tier.LOW  (AGGREGATE + IDs)
   - ``PendingTxnRow``              → Tier.HIGH (TXN_AMOUNT via amount;
                                     account_id = RECORD_ID per spec D6)
   - ``CatPendingPayload``          → Tier.HIGH (via PendingTxnRow)
@@ -33,7 +32,7 @@ middleware must not mask further.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Annotated, Literal
 
@@ -251,41 +250,19 @@ class CategorizeCommitPayload:
 
 
 # ---------------------------------------------------------------------------
-# transactions_categorize_rules_create
+# transactions categorize rules create
 # ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True, slots=True)
-class RuleConflictDetail:
-    """One refused proposal, explained where the caller submitted it.
-
-    Typed rather than a ``dict[str, str]`` so each field carries its own class:
-    ``name`` is the rule name its author wrote — USER_NOTE, exactly as
-    ``RuleRow.name`` and ``app.rule_conflicts.proposed_name`` are — while the
-    ids and the category-naming ``reason`` stay LOW.
-    """
-
-    conflict_id: Annotated[str, DataClass.RECORD_ID]
-    name: Annotated[str, DataClass.USER_NOTE]
-    existing_rule_id: Annotated[str, DataClass.RECORD_ID]
-    reason: Annotated[str, DataClass.CATEGORY]
 
 
 @row_set("rule_ids")
 @dataclass(frozen=True, slots=True)
 class RulesCreatePayload:
-    """Payload for transactions_categorize_rules_create — creation result."""
+    """A saved batch of rules. A refused batch is an error, not a payload."""
 
     created: Annotated[int, DataClass.AGGREGATE]
+    updated: Annotated[int, DataClass.AGGREGATE]
     existing: Annotated[int, DataClass.AGGREGATE]
-    skipped: Annotated[int, DataClass.AGGREGATE]
     rule_ids: Annotated[list[str], DataClass.RECORD_ID]
-    error_details: Annotated[list[dict[str, str]], DataClass.AGGREGATE]
-    conflicts: Annotated[int, DataClass.AGGREGATE] = 0
-    conflict_ids: Annotated[list[str], DataClass.RECORD_ID] = field(
-        default_factory=list
-    )
-    conflict_details: list[RuleConflictDetail] = field(default_factory=list)
     # None unless ``reapply=True`` triggered a post-commit sweep — a bare 0
     # would claim a sweep ran and recategorized nothing. Counts the rows the
     # sweep's rule pass categorized, across every active rule (not only the

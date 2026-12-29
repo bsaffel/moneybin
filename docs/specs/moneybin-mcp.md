@@ -244,14 +244,16 @@ recovery, and confirmation contracts.
   amount bounds at the rule column's grain — alongside the match type and the
   account scope; `name` and `priority` are metadata, not identity. Surrounding
   whitespace is significant, because `matches_pattern` compares the stored
-  pattern as written. Same matcher **and** same category is still
-  idempotent and returns the existing rule. Same matcher, different category is
+  pattern as written. Same matcher **and** same category is the same rule: it
+  takes the new priority, and is unchanged when nothing differs. Same matcher, different category is
   refused: no rule is activated, the proposal is recorded in
   `app.rule_conflicts`, and the call fails with `taxonomy_rule_conflict`,
-  whose `details.conflict_ids` names each refusal — from
-  `transactions_categorize_rules_set` the whole batch is refused, because an
-  atomic target-state declaration that dropped only the conflicting member
-  would report a state that was never applied. `reviews(kind='rule_conflicts')`
+  whose `details.conflict_ids` names each refusal. Any refused rule refuses the
+  whole batch, from `transactions_categorize_rules_set` and from
+  `moneybin transactions categorize rules create` alike, because an atomic
+  declaration that dropped only the refused member would report a state that
+  was never applied. When several rules are refused, the error is
+  `mutation_invalid_input` and `details.problems` lists each one. `reviews(kind='rule_conflicts')`
   reads the queue with both rules, the shared matcher, the category each
   assigns, and which rule decides today; `reviews_decide` with
   `kind='rule_conflict'` takes `replace` (supersede every active rule sharing

@@ -14,11 +14,17 @@ from moneybin.cli.output import (
     output_option,
     quiet_option,
 )
-from moneybin.cli.render import build_summary, compose_human_result, format_money
+from moneybin.cli.render import (
+    build_next_step,
+    build_summary,
+    compose_human_result,
+    format_money,
+)
 
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
+    from moneybin.cli.terminal import TerminalPolicy
     from moneybin.services.demo_service import DemoResult
 
 _PERSONAS = ("basic", "family", "freelancer", "international")
@@ -32,21 +38,16 @@ def _opt_str(value: Decimal | None) -> str | None:
 def _render_demo_receipt(result: DemoResult, *, quiet: bool) -> None:
     """Render the demo's saved dataset and first answer as one unpaged receipt."""
     from moneybin.cli.output import emit_human_result
-    from moneybin.cli.utils import get_terminal_policy
+    from moneybin.cli.utils import get_terminal_policy, shell_cli_command
 
     terminal = get_terminal_policy(no_pager=True)
     demo_result = result
-    history = (
-        f"{demo_result.start_date} through {demo_result.end_date}"
-        if demo_result.start_date is not None and demo_result.end_date is not None
-        else "Not available"
-    )
     facts = [
         ("Profile", demo_result.profile),
         ("Reporting timezone", demo_result.reporting_timezone),
         ("Persona", demo_result.persona),
         ("Seed", str(demo_result.seed)),
-        ("History", history),
+        ("History", f"{demo_result.start_date} through {demo_result.end_date}"),
         ("Accounts saved", demo_result.account_count),
         ("Transactions saved", demo_result.transaction_count),
         ("Categorized", demo_result.categorized_count),
@@ -80,20 +81,33 @@ def _render_demo_receipt(result: DemoResult, *, quiet: bool) -> None:
     if demo_result.inbox_dir is not None:
         facts.append(("Import inbox", str(demo_result.inbox_dir)))
 
-    disclosures: list[str] = []
+    parts: list[object] = []
     if demo_result.net_worth is None:
-        disclosures.append(
+        parts.append(
             "No combined net worth is shown because currencies were not converted."
         )
     if not quiet:
         if demo_result.doctor_failing == 0 and demo_result.previous_default:
-            disclosures.append(
-                "Default profile is now demo. Switch back with: "
-                f"moneybin profile switch {demo_result.previous_default}"
+            parts.append(
+                build_next_step(
+                    "Default profile is now demo. Switch back",
+                    shell_cli_command(
+                        "profile", "switch", demo_result.previous_default
+                    ),
+                    terminal=terminal,
+                )
             )
         if findings:
-            disclosures.append("Doctor details: moneybin system doctor")
-        disclosures.append(_NEXT_STEPS.strip())
+            parts.append(
+                build_next_step(
+                    "Doctor details",
+                    shell_cli_command(
+                        "--profile", demo_result.profile, "system", "doctor"
+                    ),
+                    terminal=terminal,
+                )
+            )
+        parts.extend(_next_steps(demo_result, terminal=terminal))
 
     outcome = (
         "Demo profile needs attention"
@@ -101,9 +115,7 @@ def _render_demo_receipt(result: DemoResult, *, quiet: bool) -> None:
         else "Demo profile ready"
     )
     emit_human_result(
-        compose_human_result(
-            [build_summary(facts, title=outcome)], disclosures=disclosures
-        ),
+        compose_human_result([build_summary(facts, title=outcome), *parts]),
         policy=terminal,
         finite_read=False,
         no_pager=True,
@@ -111,15 +123,49 @@ def _render_demo_receipt(result: DemoResult, *, quiet: bool) -> None:
     )
 
 
-_NEXT_STEPS = (
-    "\nTry next:\n"
-    "  moneybin reports spending-trend\n"
-    "  moneybin reports cash-flow\n"
-    "  moneybin review\n"
-    "Or ask your AI assistant (MCP):\n"
-    '  "What did I spend on dining last month?"\n'
-    '  "Show my net-worth trend."'
-)
+def _next_steps(result: DemoResult, *, terminal: TerminalPolicy) -> list[object]:
+    """Explain the sample's dates, then suggest commands that have answers there.
+
+    Every command names the demo profile and the sample's last month: a
+    `MONEYBIN_PROFILE` in the shell outranks the saved default, and a report's own
+    default window is the last 12 months, which the sample falls out of by December.
+    """
+    from moneybin.cli.utils import shell_cli_command
+
+    month = f"{result.end_date:%Y-%m}"
+    month_name = f"{result.end_date:%B %Y}"
+    window = ("--from-month", month, "--to-month", month)
+    dates = f"The sample data ends on {result.end_date}, so these commands use {month_name}."
+    if "net_worth_stale_balance" in result.doctor_warning_names:
+        dates += (
+            " The net_worth_stale_balance warning is expected: sample balances"
+            " stop on that date too."
+        )
+    steps = (
+        (f"Spending in {month_name}", ("reports", "spending-trend", *window)),
+        (
+            f"Cash flow in {month_name}",
+            ("reports", "cash-flow", *window, "--by", "category"),
+        ),
+        # Not `reports net-worth`: the demo sets no home currency, so that report
+        # has no total to show.
+        ("Net worth in each currency", ("reports", "net-worth-currencies")),
+        ("Items waiting for your review", ("review",)),
+    )
+    return [
+        f"\n{dates}",
+        *(
+            build_next_step(
+                reason,
+                shell_cli_command("--profile", result.profile, *command),
+                terminal=terminal,
+            )
+            for reason, command in steps
+        ),
+        "Or ask an AI assistant connected to the demo profile (MCP):\n"
+        f'  "What did I spend on food and drink in {month_name}?"\n'
+        f'  "How did my net worth change during {result.end_date:%Y}?"',
+    ]
 
 
 def demo_command(

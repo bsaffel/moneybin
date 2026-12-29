@@ -63,15 +63,74 @@ def test_noninteractive_missing_choice_refuses_without_prompting() -> None:
     prompt_spy.assert_not_called()
 
 
-def test_ambiguous_label_requires_a_unique_selection() -> None:
-    with pytest.raises(typer.BadParameter, match="unique"):
+_ACCOUNTS = (
+    Choice("one", "Checking"),
+    Choice("two", "Checking"),
+    Choice("new", "Create a separate account"),
+)
+
+
+@pytest.mark.parametrize(
+    ("typed", "problem"),
+    [
+        ("  ", "Nothing chosen, because Enter alone does not pick one."),
+        ("0", "'0' is not one of the choices."),
+        ("4", "'4' is not one of the choices."),
+        ("Savings", "'Savings' is not one of the choices."),
+        ("Checking", "More than one choice is called 'Checking'."),
+    ],
+)
+def test_an_unusable_answer_is_explained_and_asked_again(
+    typed: str, problem: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prompt = MagicMock(side_effect=[typed, "2"])
+
+    assert (
         choose_required(
             None,
-            choices=(Choice("one", "Checking"), Choice("two", "Checking")),
-            flag="--account",
+            choices=_ACCOUNTS,
+            flag="--account-binding",
+            question="Which account is this?",
             policy=_policy(interactive=True),
-            prompt_input=MagicMock(return_value="Checking"),
+            prompt_input=prompt,
         )
+        == "two"
+    )
+
+    out = capsys.readouterr().out
+    assert out == (
+        "\nWhich account is this?\n"
+        "  1. Checking\n  2. Checking\n  3. Create a separate account\n"
+        f"{problem} Type a number from 1 to 3, or press Esc to stop.\n"
+    )
+    assert "--account-binding" not in str(prompt.call_args_list)
+
+
+@pytest.mark.parametrize("typed", ["2", " 2 ", "Column: 1", "column: 1"])
+def test_a_choice_is_picked_by_its_number_or_its_text(typed: str) -> None:
+    assert (
+        choose_required(
+            None,
+            choices=(Choice("a", "Column: 2"), Choice("b", "Column: 1")),
+            flag="source column",
+            policy=_policy(interactive=True),
+            prompt_input=MagicMock(return_value=typed),
+        )
+        == "b"
+    )
+
+
+def test_text_that_is_a_number_beats_its_position() -> None:
+    assert (
+        choose_required(
+            None,
+            choices=(Choice("a", "2"), Choice("b", "Other")),
+            flag="category",
+            policy=_policy(interactive=True),
+            prompt_input=MagicMock(return_value="2"),
+        )
+        == "a"
+    )
 
 
 def test_interrupt_cancels_the_choice() -> None:

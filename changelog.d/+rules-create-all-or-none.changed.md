@@ -1,0 +1,1 @@
+`moneybin transactions categorize rules create` now saves every rule in a batch or none, and lists every problem at once. Adding a rule that already exists updates its name and priority, and `transactions_categorize_rules_set` also reports every refused rule together.

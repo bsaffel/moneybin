@@ -14,7 +14,7 @@ without a circular dependency.
 """
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from decimal import Decimal
 from typing import Any, Literal
@@ -23,6 +23,7 @@ from moneybin import error_codes
 from moneybin.config import get_settings as get_settings
 from moneybin.database import Database
 from moneybin.errors import UserError as UserError
+from moneybin.limits import to_amount_grain
 from moneybin.privacy.payloads.categories import (
     CategoriesPayload as CategoriesPayload,
 )
@@ -73,6 +74,9 @@ from moneybin.services.categorization._shared import (
 )
 from moneybin.services.categorization._shared import (
     did_you_mean as did_you_mean,
+)
+from moneybin.services.categorization._shared import (
+    is_unselective_contains as is_unselective_contains,
 )
 from moneybin.services.categorization._shared import (
     match_shape_case_sql as match_shape_case_sql,
@@ -298,35 +302,69 @@ class CategorizationService:
         reapply: bool = False,
         actor: str = "system",
         allow_broad: bool = False,
+        problems: Sequence[Mapping[str, str]] = (),
     ) -> RuleCreationResult:
-        """Create multiple categorization rules in one call (idempotent).
+        """Save a batch of categorization rules, all or none.
 
-        Delegates to ``MatchApplier.create_rules_core``, which routes each
-        INSERT through ``CategorizationRulesRepo`` (paired audit, Invariant 10).
-        When ``reapply=True`` and at least one rule was newly created,
-        ``categorize_pending`` runs so the new rules fan out to uncategorized
-        rows immediately, and the result's ``recategorized`` carries the rows
-        that sweep's *rule* pass categorized (every active rule, not only the
-        ones just created) — ``None`` when no sweep ran. The same sweep also
-        runs the merchant and provider passes; their rows are not counted,
-        because the CLI and MCP present this figure as what rules did, and a
-        merchant match would otherwise make a new rule look effective.
-        ``actor`` is threaded to the audit rows
-        (CLI/MCP pass their surface; default ``"system"``).
+        Any problem refuses the whole batch, and the result lists every one.
+        ``problems`` carries rows the caller could not parse, so they refuse the
+        batch too. A rule that already exists takes the batch's name and priority.
+
+        ``reapply`` runs ``categorize_pending`` after a save that changed a rule.
+        ``recategorized`` then counts the rows its *rule* pass wrote, for every
+        active rule; the merchant and provider passes are left out, since a
+        merchant match would make a new rule look effective.
 
         ``created_by`` is who authored the rules. It has no default, so a new
-        caller cannot inherit the wrong author.
-
-        ``allow_broad`` overrides the unselective-``contains`` refusal (a
-        pattern too short to discriminate) — see ``create_rules_core`` for
-        why this differs from the auto-rule "broad" test.
+        caller cannot inherit the wrong author. ``allow_broad`` accepts
+        ``contains`` patterns too short to tell merchants apart.
         """
-        result = self.applier.create_rules_core(
-            items, created_by=created_by, actor=actor, allow_broad=allow_broad
+        plan = self.applier.plan_rule_targets(
+            [
+                RuleStateTarget(
+                    rule_id=None,
+                    state="present",
+                    name=item.name,
+                    merchant_pattern=item.merchant_pattern,
+                    match_type=item.match_type,
+                    min_amount=to_amount_grain(item.min_amount),
+                    max_amount=to_amount_grain(item.max_amount),
+                    account=item.account,
+                    category=item.category,
+                    subcategory=item.subcategory,
+                    priority=item.priority,
+                )
+                for item in items
+            ],
+            created_by=created_by,
+            allow_broad=allow_broad,
         )
-        if reapply and result.created > 0:
-            counts = self.orchestrator.categorize_pending()
-            result.recategorized = counts["rule"]
+        if problems or plan.refused:
+            record_conflicts(self._db, plan.conflicts, actor=actor)
+            return RuleCreationResult(
+                problems=[dict(problem) for problem in problems]
+                + [
+                    {
+                        "name": items[refusal.position].name,
+                        "reason": refusal.error.message,
+                    }
+                    for refusal in plan.refusals
+                ],
+                conflicts=list(plan.conflicts),
+            )
+        actions = [item.action for item in plan.items]
+        result = RuleCreationResult(
+            created=actions.count("create"),
+            updated=actions.count("set"),
+            existing=actions.count("noop"),
+            rule_ids=[item.rule_id for item in plan.items if item.rule_id is not None],
+        )
+        if plan.changed:
+            saved = self.applier.apply_rule_targets(plan, actor=actor)
+            result.rule_ids = [rule.rule_id for rule in saved if rule.rule_id]
+            if reapply:
+                counts = self.orchestrator.categorize_pending()
+                result.recategorized = counts["rule"]
         return result
 
     def deactivate_rule(

@@ -1,7 +1,6 @@
 """Rule management for categorization (list, apply, create, delete, resolve)."""
 
 import json
-from collections.abc import Sequence
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -153,61 +152,16 @@ def rules_apply() -> None:
     )
 
 
-def _warn_rule_create_rows(
-    result: "RuleCreationResult", *, carry: Sequence[str] = ()
-) -> None:
-    """Report each failed and each refused row on stderr.
+def _warn_refused_rules(result: "RuleCreationResult") -> None:
+    """Name each refused rule on stderr, even under ``--quiet``.
 
-    Per-row warnings always surface — they're diagnostic, not informational —
-    so neither takes `quiet`. Both go to stderr through `render_note` rather
-    than the logger: each names the rule its author named, and the log pipeline
-    persists to disk.
-
-    The exact-match rerun carries the refused row's own scoping
-    (`account`, amount bounds, a non-default `priority`), read from the
-    row itself so a `--from-file` batch keeps each rule's constraints, plus
-    ``carry`` — the caller's command-level flags (`--reapply`) — so the
-    suggested command creates the rule that was refused, not a broader one:
-    an account-scoped proposal must not come back account-agnostic.
+    Not through the logger: a rule's name is its author's text, and the log
+    pipeline persists to disk.
     """
-    for err in result.error_details:
-        render_note(
-            f"Attention: {err.get('name', '(unknown)')}: {err.get('reason', 'failed')}",
-            warn=True,
-        )
-        pattern = err.get("merchant_pattern")
-        category = err.get("category")
-        if pattern is not None and category is not None:
-            args: list[object] = [
-                "transactions",
-                "categorize",
-                "rules",
-                "create",
-                err.get("name", ""),
-                "--pattern",
-                pattern,
-                "--category",
-                category,
-            ]
-            subcategory = err.get("subcategory")
-            if subcategory:
-                args.extend(["--subcategory", subcategory])
-            args.extend(["--match-type", "exact"])
-            if account := err.get("account"):
-                args.extend(["--account", account])
-            if min_amount := err.get("min_amount"):
-                args.extend(["--min-amount", min_amount])
-            if max_amount := err.get("max_amount"):
-                args.extend(["--max-amount", max_amount])
-            if (priority := err.get("priority")) and priority != "100":
-                args.extend(["--priority", priority])
-            args.extend(carry)
-            render_note(
-                f"› Rerun with an exact match: {generated_cli_command(*args)}",
-                warn=True,
-            )
-    for conflict in result.conflict_details:
-        render_note(f"Attention: {conflict.name}: {conflict.reason}", warn=True)
+    for problem in result.problems:
+        render_note(f"Attention: {problem['name']}: {problem['reason']}", warn=True)
+    for conflict in result.conflicts:
+        render_note(f"Attention: {conflict.proposed_name}: {conflict.why()}", warn=True)
         decide = generated_cli_command(
             "review", "decide", "--type", "rule-conflicts", conflict.conflict_id
         )
@@ -249,7 +203,7 @@ def rules_create(
     reapply: bool = typer.Option(
         False,
         "--reapply",
-        help="Apply newly-created rules to uncategorized rows after insert",
+        help="Apply the saved rules to uncategorized rows right away",
     ),
     allow_broad: bool = typer.Option(
         False,
@@ -266,7 +220,8 @@ def rules_create(
     """Create one or more categorization rules.
 
     Single rule: pass NAME positionally with --pattern and --category.
-    Batch: pass --from-file pointing at a JSON list of rule dicts.
+    Batch: pass --from-file pointing at a JSON list of rule dicts. If any rule
+    is refused, nothing is saved and every problem is listed.
 
     A 'contains' rule whose pattern is too short to discriminate is refused
     unless --allow-broad is passed — see --allow-broad help.
@@ -274,6 +229,7 @@ def rules_create(
     # defer import; CLI cold-start hygiene
     from moneybin.services.categorization import (
         CategorizationService,
+        is_unselective_contains,
         validate_rule_items,
     )
 
@@ -367,90 +323,91 @@ def rules_create(
                 created_by="user",
                 actor="cli",
                 allow_broad=allow_broad,
+                problems=parse_errors,
             )
-        result.merge_parse_errors(parse_errors)
-        # The command-level flag a refused rule's exact-match rerun keeps. Its
-        # scoping (account, amounts, priority) rides on the refused row itself,
-        # so a --from-file batch keeps each rule's own.
-        carry: list[str] = ["--reapply"] if reapply else []
-        if output == OutputFormat.JSON and result.conflicts > 0 and result.created == 0:
-            # An error promises the call changed nothing. This batch routes
-            # each row independently, so one call can create a rule *and*
-            # refuse another; only a batch that wrote nothing fails, and
-            # `data.conflicts` reports the refusals either way. Text mode prints
-            # the receipt below instead, the same one a short-pattern refusal gets.
-            #
-            # The notes go out first: the refusal below names no rule — a rule
-            # name is its author's text —
-            # so they carry the conflict id the resolve command needs.
-            _warn_rule_create_rows(result, carry=carry)
-            raise UserError(
-                "A rule in this batch matches the same transactions as an "
-                "active rule and assigns a different category.",
-                code=error_codes.TAXONOMY_RULE_CONFLICT,
-                details={"conflict_ids": list(result.conflict_ids)},
+        if output == OutputFormat.JSON:
+            if result.refused:
+                # The refusal names no rule in a conflict, so these notes go first.
+                _warn_refused_rules(result)
+                raise result.refusal_error()
+            payload = result.to_payload()
+            render_or_json(
+                build_envelope(
+                    data=payload,
+                    sensitivity="low",
+                    returned_count=len(payload.rule_ids),
+                    actions=[
+                        "Use `moneybin transactions categorize rules list` "
+                        "to review all rules"
+                    ],
+                ),
+                output,
+                cli_actor="rules_create",
             )
+            return
 
-    if output == OutputFormat.JSON:
-        actions = [
-            "Use `moneybin transactions categorize rules list` to review all rules"
+    policy = get_terminal_policy()
+    counts: list[tuple[str, str | int]]
+    if result.refused:
+        title = f"{policy.symbols.failure} No rules saved"
+        counts = [
+            ("Submitted", len(rules)),
+            ("Refused", len(result.problems) + len(result.conflicts)),
         ]
-        if result.conflicts:
-            actions.insert(
-                0,
-                "Use `moneybin review list --type rule-conflicts` to see the "
-                "refused rule(s) and decide",
-            )
-        payload = result.to_payload()
-        envelope = build_envelope(
-            data=payload,
-            sensitivity="low",
-            # No total_count: this is a completed, non-paginated write, not a
-            # partial page. len(rules) counts the submitted batch, not "how
-            # many more exist" — pairing it with total_count made has_more=True
-            # whenever a rule was skipped/refused rather than written (MB-175
-            # review, matches the MCP tool's fix).
-            returned_count=len(payload.rule_ids),
-            actions=actions,
-        )
-        render_or_json(envelope, output, cli_actor="rules_create")
     else:
-        policy = get_terminal_policy()
-        refused = bool(result.skipped or result.conflicts)
-        if result.created > 0 and not refused:
+        if result.created:
             title = f"{policy.symbols.success} Rules created"
-        elif result.created > 0:
-            title = f"{policy.symbols.attention} Rules partially created"
-        elif not refused and result.existing > 0:
-            # Every submitted rule already exists and nothing was refused:
-            # re-running the same create is an idempotent success, not a
-            # failure, and the command exits 0.
+        elif result.updated:
+            title = f"{policy.symbols.success} Rules updated"
+        elif result.existing:
             title = f"{policy.symbols.success} Rules already exist"
         else:
-            # Every proposed rule was refused, or the batch was empty.
             title = f"{policy.symbols.failure} No rules created"
-        summary_pairs: list[tuple[str, str | int]] = [
+        counts = [
             ("Created", result.created),
+            ("Updated", result.updated),
             ("Existing", result.existing),
-            ("Skipped", result.skipped),
-            ("Conflicts", result.conflicts),
         ]
         if result.recategorized is not None:
-            summary_pairs.append((
+            counts.append((
                 "Recategorized",
                 f"{result.recategorized:,} rows (every active rule, not just this one)",
             ))
-        emit_human_result(
-            compose_human_result([build_summary(summary_pairs, title=title)]),
-            policy=policy,
-            finite_read=False,
-            receipt=True,
+    emit_human_result(
+        compose_human_result([build_summary(counts, title=title)]),
+        policy=policy,
+        finite_read=False,
+        receipt=True,
+    )
+    if not result.refused:
+        return
+    _warn_refused_rules(result)
+    if (
+        name
+        and pattern
+        and category
+        and not allow_broad
+        and is_unselective_contains(pattern, str(rules[0]["match_type"]))
+    ):
+        rerun: list[object] = ["transactions", "categorize", "rules", "create", name]
+        for flag, value in (
+            ("--pattern", pattern),
+            ("--category", category),
+            ("--subcategory", subcategory),
+            ("--match-type", "exact"),
+            ("--account", account),
+            ("--min-amount", min_amount),
+            ("--max-amount", max_amount),
+            ("--priority", priority),
+        ):
+            if value is not None:
+                rerun.extend([flag, value])
+        if reapply:
+            rerun.append("--reapply")
+        render_note(
+            f"› Rerun with an exact match: {generated_cli_command(*rerun)}", warn=True
         )
-
-    _warn_rule_create_rows(result, carry=carry)
-
-    if result.skipped > 0 or result.conflicts > 0:
-        raise typer.Exit(1)
+    raise typer.Exit(1)
 
 
 @app.command("delete")

@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
+import pytest
+
 from moneybin.database import Database
 from moneybin.synthetic.models import GeneratedTransaction
 
@@ -100,6 +102,26 @@ class TestGeneratorEngine:
         assert result.end_date.year == current_year - 1
         for txn in result.transactions:
             assert result.start_date <= txn.date <= result.end_date
+
+    @pytest.mark.parametrize(
+        ("today", "end_year"), [(date(2026, 12, 31), 2025), (date(2027, 1, 1), 2026)]
+    )
+    def test_history_moves_a_whole_year_at_new_year(
+        self, monkeypatch: pytest.MonkeyPatch, today: date, end_year: int
+    ) -> None:
+        from moneybin.synthetic.engine import GeneratorEngine
+
+        class Clock(date):
+            @classmethod
+            def today(cls) -> date:
+                return today
+
+        monkeypatch.setattr("moneybin.synthetic.engine.date", Clock)
+        result = GeneratorEngine("basic", seed=42, years=1).generate()
+
+        assert result.start_date == date(end_year, 1, 1)
+        assert result.end_date == date(end_year, 12, 31)
+        assert any(txn.date >= date(end_year, 12, 1) for txn in result.transactions)
 
 
 class TestGeneratorEngineWithDB:

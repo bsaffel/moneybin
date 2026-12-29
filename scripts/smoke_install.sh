@@ -87,7 +87,20 @@ echo "==> moneybin --version"
 # (SQL schema + migrations), the SQLMesh transform (models), and seed/synthetic
 # data. A wheel missing any of them fails here.
 echo "==> moneybin demo --persona basic"
-"$MB" demo --persona basic
+"$MB" demo --persona basic | tee "$WORK_DIR/demo-receipt.txt"
+
+# A user has the installed `moneybin` on PATH, so run each suggestion as printed.
+grep -o 'moneybin --profile demo .*' "$WORK_DIR/demo-receipt.txt" \
+  > "$WORK_DIR/demo-suggestions.txt"
+while IFS= read -r suggestion; do
+  echo "==> $suggestion"
+  answer="$(PATH="$VENV/bin:$PATH" bash -c "$suggestion" < /dev/null)"
+  echo "$answer"
+  if grep -qE 'has no rows|No rows matched' <<< "$answer"; then
+    echo "The demo suggested a command with no answer: $suggestion" >&2
+    exit 1
+  fi
+done < "$WORK_DIR/demo-suggestions.txt"
 
 echo "==> installed wheel categorization merchant learning"
 "$VENV/bin/python" - "$WORK_DIR/merchant-learning-proposal.json" <<'PY'

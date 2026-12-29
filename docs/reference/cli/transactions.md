@@ -380,7 +380,8 @@ Usage: `moneybin transactions categorize rules apply [OPTIONS]`
 Create one or more categorization rules.
 
 Single rule: pass NAME positionally with --pattern and --category.
-Batch: pass --from-file pointing at a JSON list of rule dicts.
+Batch: pass --from-file pointing at a JSON list of rule dicts. If any rule
+is refused, nothing is saved and every problem is listed.
 
 A 'contains' rule whose pattern is too short to discriminate is refused
 unless --allow-broad is passed — see --allow-broad help.
@@ -406,7 +407,7 @@ Usage: `moneybin transactions categorize rules create [OPTIONS] [name]`
 | `--max-amount` | text |  | Match only amounts at or below this decimal |
 | `--account` | text |  | Restrict to one account: name, handle or id |
 | `--from-file` | path |  | JSON file with a list of rule dicts |
-| `--reapply` | flag |  | Apply newly-created rules to uncategorized rows after insert |
+| `--reapply` | flag |  | Apply the saved rules to uncategorized rows right away |
 | `--allow-broad` | flag |  | Allow a 'contains' rule whose pattern is too short to discriminate (e.g. 'TO', which matches STORE/AUTO/TOTAL). Without this flag such rules are refused, not created. |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |

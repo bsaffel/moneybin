@@ -8,7 +8,6 @@ service-layer behavior independently.
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 import pytest
@@ -280,8 +279,7 @@ class TestCreateRules:
         result = CategorizationService(db).create_rules([], created_by="user")
         assert result.created == 0
         assert result.existing == 0
-        assert result.skipped == 0
-        assert result.error_details == []
+        assert not result.refused
         assert result.rule_ids == []
 
     @pytest.mark.unit
@@ -366,79 +364,94 @@ class TestCreateRules:
         assert row == (3,)
 
     @pytest.mark.unit
-    def test_failure_log_omits_rule_name_and_engine_error_text(
-        self,
-        db: Database,
-        monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """Rule names and engine error text can hold merchant text."""
-
-        def fail(_self: object, **_kwargs: object) -> object:
-            raise RuntimeError(
-                "Could not convert string 'SYNTHETIC CAFE ZQ7X' to INT32"
-            )
-
-        monkeypatch.setattr(CategorizationRulesRepo, "insert", fail)
-        with caplog.at_level(logging.DEBUG):
-            CategorizationService(db).create_rules(
-                [
-                    CategorizationRuleInput(
-                        name="SYNTHETIC CAFE ZQ7X",
-                        merchant_pattern="PATTERN",
-                        category="Cat",
-                    )
-                ],
-                created_by="user",
-            )
-
-        assert "create_rules failed for rule at index 0: RuntimeError at " in (
-            caplog.text
-        )
-        assert "SYNTHETIC CAFE" not in caplog.text
-        assert "ZQ7X" not in caplog.text
-        assert "Traceback" not in caplog.text
-
-    @pytest.mark.unit
-    def test_partial_failure_isolates_bad_row(
+    def test_a_failed_insert_rolls_back_the_whole_batch(
         self, db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A failed INSERT in the middle of a batch must not abort earlier or later rows."""
-        svc = CategorizationService(db)
+        original = CategorizationRulesRepo.insert
+
+        def fail_on_r1(repo: CategorizationRulesRepo, **kwargs: Any) -> object:
+            if kwargs["name"] == "R1":
+                raise RuntimeError("injected failure for test")
+            return original(repo, **kwargs)
+
+        monkeypatch.setattr(CategorizationRulesRepo, "insert", fail_on_r1)
         items = [
             CategorizationRuleInput(
-                name=f"R{i}",
-                merchant_pattern=f"PATTERN{i}",
-                category="Cat",
+                name=f"R{i}", merchant_pattern=f"PATTERN{i}", category="Cat"
             )
             for i in range(3)
         ]
 
-        original_execute = db.execute
+        with pytest.raises(RuntimeError):
+            CategorizationService(db).create_rules(items, created_by="user")
 
-        def fail_on_r1(sql: str, params: object = None) -> object:
-            # The INSERT in create_rules binds params in column order:
-            # rule_id, name, merchant_pattern, ... — name is index 1.
-            if (
-                "INSERT INTO" in sql
-                and "categorization_rules" in sql
-                and isinstance(params, list)
-                and len(params) > 1  # pyright: ignore[reportUnknownArgumentType]  # params is object narrowed to list
-                and params[1] == "R1"  # pyright: ignore[reportUnknownArgumentType]  # see above
-            ):
-                raise RuntimeError("injected failure for test")
-            return original_execute(sql, params)  # type: ignore[arg-type]
+        row = db.execute("SELECT COUNT(*) FROM app.categorization_rules").fetchone()
+        assert row == (0,)
 
-        monkeypatch.setattr(db, "execute", fail_on_r1)
+    @pytest.mark.unit
+    def test_a_refused_batch_saves_nothing_and_lists_every_problem(
+        self, db: Database
+    ) -> None:
+        service = CategorizationService(db)
+        service.create_rules(
+            [
+                CategorizationRuleInput(
+                    name="Coffee", merchant_pattern="STARBUCKS", category="Food & Drink"
+                )
+            ],
+            created_by="user",
+        )
 
-        result = svc.create_rules(items, created_by="user")
+        result = service.create_rules(
+            [
+                CategorizationRuleInput(
+                    name="Fine", merchant_pattern="AMAZON", category="Shopping"
+                ),
+                CategorizationRuleInput(
+                    name="Short", merchant_pattern="TO", category="Transfer"
+                ),
+                CategorizationRuleInput(
+                    name="Lost",
+                    merchant_pattern="NETFLIX",
+                    category="Entertainment",
+                    account="no-such-account",
+                ),
+                CategorizationRuleInput(
+                    name="Clash", merchant_pattern="starbucks", category="Travel"
+                ),
+            ],
+            created_by="user",
+            problems=[{"name": "Broken", "reason": "category: Field required"}],
+        )
 
-        assert result.created == 2
-        assert result.skipped == 1
-        assert len(result.rule_ids) == 2
-        assert len(result.error_details) == 1
-        assert result.error_details[0]["name"] == "R1"
-        assert "Failed to create rule" in result.error_details[0]["reason"]
+        assert [problem["name"] for problem in result.problems] == [
+            "Broken",
+            "Short",
+            "Lost",
+        ]
+        assert [conflict.proposed_name for conflict in result.conflicts] == ["Clash"]
+        assert (result.created, result.rule_ids) == (0, [])
+        assert db.execute("SELECT name FROM app.categorization_rules").fetchall() == [
+            ("Coffee",)
+        ]
+        # The conflict still waits for a decision.
+        assert service.conflicts.count_pending() == 1
+
+    @pytest.mark.unit
+    def test_an_unreadable_row_alone_refuses_the_batch(self, db: Database) -> None:
+        result = CategorizationService(db).create_rules(
+            [
+                CategorizationRuleInput(
+                    name="Fine", merchant_pattern="AMAZON", category="Shopping"
+                )
+            ],
+            created_by="user",
+            problems=[{"name": "Broken", "reason": "category: Field required"}],
+        )
+
+        assert result.refused
+        row = db.execute("SELECT COUNT(*) FROM app.categorization_rules").fetchone()
+        assert row == (0,)
 
     @pytest.mark.unit
     def test_retry_same_payload_is_idempotent(self, db: Database) -> None:
@@ -468,8 +481,8 @@ class TestCreateRules:
         assert row == (1,)  # no duplicate row
 
     @pytest.mark.unit
-    def test_name_and_priority_excluded_from_dedup_key(self, db: Database) -> None:
-        """Same matcher+output with different name/priority is treated as same rule."""
+    def test_same_rule_takes_the_new_name_and_priority(self, db: Database) -> None:
+        """Name and priority are not identity, so the stored rule is updated."""
         svc = CategorizationService(db)
         first = svc.create_rules(
             [
@@ -495,10 +508,44 @@ class TestCreateRules:
         )
 
         assert first.created == 1
-        assert second.existing == 1
+        assert second.updated == 1
         assert first.rule_ids == second.rule_ids
-        row = db.execute("SELECT COUNT(*) FROM app.categorization_rules").fetchone()
-        assert row == (1,)
+        assert db.execute(
+            "SELECT name, priority FROM app.categorization_rules"
+        ).fetchall() == [("Starbucks renamed", 50)]
+
+    @pytest.mark.unit
+    def test_an_unnamed_target_keeps_the_stored_name(self, db: Database) -> None:
+        """The AI tool sends no name, so a priority change must not lose it."""
+        service = CategorizationService(db)
+        service.create_rules(
+            [
+                CategorizationRuleInput(
+                    name="My coffee",
+                    merchant_pattern="STARBUCKS",
+                    category="Food & Drink",
+                )
+            ],
+            created_by="user",
+        )
+        plan = service.applier.plan_rule_targets(
+            [
+                RuleStateTarget(
+                    rule_id=None,
+                    state="present",
+                    merchant_pattern="STARBUCKS",
+                    match_type="contains",
+                    category="Food & Drink",
+                    priority=5,
+                )
+            ],
+            created_by="mcp",
+        )
+        service.applier.apply_rule_targets(plan, actor="mcp")
+
+        assert db.execute(
+            "SELECT name, priority FROM app.categorization_rules"
+        ).fetchall() == [("My coffee", 5)]
 
     @pytest.mark.unit
     def test_different_category_output_is_a_conflict(self, db: Database) -> None:
@@ -533,17 +580,13 @@ class TestCreateRules:
 
         assert first.created == 1
         assert second.created == 0
-        assert second.conflicts == 1
+        assert len(second.conflicts) == 1
         row = db.execute("SELECT COUNT(*) FROM app.categorization_rules").fetchone()
         assert row == (1,)
 
     @pytest.mark.unit
-    def test_deactivated_rule_does_not_dedup(self, db: Database) -> None:
-        """A deactivated rule with the same content does not block re-creation.
-
-        Dedup is scoped to ``is_active = true`` so users can re-create a
-        rule they previously soft-deleted.
-        """
+    def test_a_deleted_rule_is_brought_back(self, db: Database) -> None:
+        """Creating a soft-deleted rule again reactivates the same rule."""
         svc = CategorizationService(db)
         first = svc.create_rules(
             [
@@ -568,9 +611,11 @@ class TestCreateRules:
             created_by="user",
         )
 
-        assert second.created == 1
-        assert second.existing == 0
-        assert first.rule_ids != second.rule_ids
+        assert second.updated == 1
+        assert first.rule_ids == second.rule_ids
+        assert db.execute(
+            "SELECT is_active FROM app.categorization_rules"
+        ).fetchall() == [(True,)]
 
 
 class TestCreateRulesUnselectiveContainsGate:
@@ -601,26 +646,10 @@ class TestCreateRulesUnselectiveContainsGate:
         result = CategorizationService(db).create_rules(items, created_by="user")
 
         assert result.created == 0
-        assert result.skipped == 1
         assert result.rule_ids == []
-        assert len(result.error_details) == 1
-        assert result.error_details[0]["name"] == "Transfer TO"
-        reason = result.error_details[0]["reason"].lower()
-        assert "too short" in reason
-        # Surface-neutral: no Python keyword syntax (match_type=..., allow_broad=...)
-        # since this reason string is shared with MCP through error_details.
-        assert "=" not in result.error_details[0]["reason"]
-        assert "allow a broad match" in reason
-        # Enough structured detail for the CLI to build a real rerun command.
-        assert result.error_details[0]["merchant_pattern"] == "TO"
-        assert result.error_details[0]["category"] == "Transfer"
-        assert result.error_details[0]["subcategory"] == "Internal Transfer"
-        # The row's own scoping, so a rerun hint recreates this rule and not
-        # an account- or amount-agnostic one — in a --from-file batch too.
-        assert result.error_details[0]["account"] == "checking"
-        assert result.error_details[0]["min_amount"] == "5.0"
-        assert result.error_details[0]["max_amount"] == ""
-        assert result.error_details[0]["priority"] == "7"
+        [problem] = result.problems
+        assert problem["name"] == "Transfer TO"
+        assert "too short" in problem["reason"]
 
         row = db.execute("SELECT COUNT(*) FROM app.categorization_rules").fetchone()
         assert row == (0,)
@@ -641,8 +670,7 @@ class TestCreateRulesUnselectiveContainsGate:
         )
 
         assert result.created == 1
-        assert result.skipped == 0
-        assert result.error_details == []
+        assert not result.refused
         assert len(result.rule_ids) == 1
 
         row = db.execute(
@@ -667,8 +695,7 @@ class TestCreateRulesUnselectiveContainsGate:
         result = CategorizationService(db).create_rules(items, created_by="user")
 
         assert result.created == 1
-        assert result.skipped == 0
-        assert result.error_details == []
+        assert not result.refused
 
     @pytest.mark.unit
     def test_normal_broad_contains_pattern_is_not_gated(self, db: Database) -> None:
@@ -683,8 +710,7 @@ class TestCreateRulesUnselectiveContainsGate:
         result = CategorizationService(db).create_rules(items, created_by="user")
 
         assert result.created == 1
-        assert result.skipped == 0
-        assert result.error_details == []
+        assert not result.refused
 
     @pytest.mark.unit
     def test_resubmitting_existing_broad_rule_is_idempotent_not_gated(
@@ -718,9 +744,8 @@ class TestCreateRulesUnselectiveContainsGate:
 
         assert second.existing == 1
         assert second.created == 0
-        assert second.skipped == 0
         assert second.rule_ids == [original_rule_id]
-        assert second.error_details == []
+        assert not second.refused
 
 
 class TestCreateRulesRecategorizedCount:
@@ -2176,8 +2201,8 @@ def test_rule_target_plan_rejects_ambiguous_natural_key(db: Database) -> None:
             actor="test",
         )
 
-    with pytest.raises(UserError) as exc_info:
-        CategorizationService(db).applier.plan_rule_targets([
+    plan = CategorizationService(db).applier.plan_rule_targets(
+        [
             RuleStateTarget(
                 rule_id=None,
                 state="present",
@@ -2186,11 +2211,14 @@ def test_rule_target_plan_rejects_ambiguous_natural_key(db: Database) -> None:
                 category="Shopping",
                 priority=100,
             )
-        ])
+        ],
+        created_by="mcp",
+    )
+    error = plan.refusal_error()
 
-    assert exc_info.value.code == error_codes.MUTATION_INVALID_INPUT
-    assert exc_info.value.details is not None
-    assert exc_info.value.details["candidate_ids"] == sorted(
+    assert error.code == error_codes.MUTATION_INVALID_INPUT
+    assert error.details is not None
+    assert error.details["candidate_ids"] == sorted(
         row[0]
         for row in db.execute("SELECT rule_id FROM app.categorization_rules").fetchall()
     )
@@ -2221,18 +2249,21 @@ def test_rule_target_plan_properties_cover_only_mutations(db: Database) -> None:
     )
     unchanged_id, deactivate_id, delete_id = created.rule_ids
 
-    plan = service.applier.plan_rule_targets([
-        RuleStateTarget(
-            rule_id=unchanged_id,
-            state="present",
-            merchant_pattern="UNCHANGED MERCHANT",
-            match_type="contains",
-            category="Shopping",
-            priority=100,
-        ),
-        RuleStateTarget(rule_id=deactivate_id, state="inactive"),
-        RuleStateTarget(rule_id=delete_id, state="absent"),
-    ])
+    plan = service.applier.plan_rule_targets(
+        [
+            RuleStateTarget(
+                rule_id=unchanged_id,
+                state="present",
+                merchant_pattern="UNCHANGED MERCHANT",
+                match_type="contains",
+                category="Shopping",
+                priority=100,
+            ),
+            RuleStateTarget(rule_id=deactivate_id, state="inactive"),
+            RuleStateTarget(rule_id=delete_id, state="absent"),
+        ],
+        created_by="mcp",
+    )
 
     assert [item.action for item in plan.items] == [
         "noop",
@@ -2262,11 +2293,14 @@ def test_apply_rule_targets_replans_and_preserves_request_order(db: Database) ->
         created_by="user",
     )
     deactivate_id, delete_id = created.rule_ids
-    plan = service.applier.plan_rule_targets([
-        RuleStateTarget(rule_id=deactivate_id, state="inactive"),
-        RuleStateTarget(rule_id=delete_id, state="absent"),
-        RuleStateTarget(rule_id="missing-rule", state="absent"),
-    ])
+    plan = service.applier.plan_rule_targets(
+        [
+            RuleStateTarget(rule_id=deactivate_id, state="inactive"),
+            RuleStateTarget(rule_id=delete_id, state="absent"),
+            RuleStateTarget(rule_id="missing-rule", state="absent"),
+        ],
+        created_by="mcp",
+    )
     verified: list[tuple[str, ...]] = []
 
     results = service.applier.apply_rule_targets(

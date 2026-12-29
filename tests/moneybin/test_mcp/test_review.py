@@ -3923,7 +3923,7 @@ def _seed_rule_conflict() -> tuple[str, str]:
             ],
             created_by="user",
         )
-    return created.rule_ids[0], refused.conflict_ids[0]
+    return created.rule_ids[0], refused.conflicts[0].conflict_id
 
 
 async def test_rule_conflict_queue_names_both_sides() -> None:
