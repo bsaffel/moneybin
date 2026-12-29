@@ -82,6 +82,9 @@ summary, #status { color: var(--text-secondary); }
 pre, code { font: .9rem/1.5 var(--font-data); }
 code { white-space: nowrap; }
 pre { white-space: pre-wrap; word-break: keep-all; }
+#findings { display: grid; grid-template-columns: 1fr auto; }
+#findings > * { margin: 0; padding: 8px 0; border-top: 1px solid var(--border-strong); }
+#findings dd { font-family: var(--font-data); text-align: right; }
 nav { border-top: 1px solid var(--border-strong); padding-top: 20px; justify-content: flex-start; }
 button { color: inherit; font: 600 .9375rem var(--font-ui); min-height: 44px; padding: 8px 16px; }
 #next { background: var(--accent-gilt); color: #141311; border-color: var(--accent-brass); }

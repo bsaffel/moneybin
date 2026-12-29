@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from moneybin.services.assistant_setup.connection import (
     ConnectionPhase,
     ConnectionSummary,
+    Readiness,
 )
 from moneybin.services.assistant_setup.models import (
     Assistant,
@@ -56,15 +57,35 @@ class CreateConnectionSession(BaseModel, extra="forbid", frozen=True):
 
 
 class ConnectionSessionStatus(CreateConnectionSession, frozen=True):
-    """An observation grants no access and has no handoff."""
+    """An observation grants no access."""
 
     id: str
     profile: str
     launch_context: LaunchContext
     revision: Revision
     phase: ConnectionPhase
-    next_action: Literal["run_checks", "restart_setup"]
+    preflight: Readiness | None = None
+    next_action: Literal[
+        "run_checks",
+        "restart_setup",
+        "prepare_identity",
+        "confirm_publication",
+        "pair_browser",
+    ]
     retry_after_seconds: int = 2
+
+
+class Publication(BaseModel, extra="forbid", frozen=True):
+    """Echo exactly the reviewed profile and public MCP URL."""
+
+    profile: str
+    address: str
+
+
+class PairingProof(BaseModel, extra="forbid"):
+    """Single delivery to the dedicated form. Never part of a session revision."""
+
+    proof: str = Field(repr=False)
 
 
 class RuntimeStatus(BaseModel, extra="forbid", strict=True):

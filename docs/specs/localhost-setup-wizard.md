@@ -85,10 +85,11 @@ request with the same key only replays the 503.
 
 ### Offline connection checks
 
-Tests can pass an asynchronous `connection_check` to `setup_routes`.
-Only those routes accept `mode: live`. The installed launcher supplies no
-checker. Its [OpenAPI contract](../reference/localhost-setup.openapi.json)
-stays unchanged. `connection_openapi()` describes the injected routes.
+Tests can inject either an asynchronous `connection_check` or a
+`guided_setup` dependency into `setup_routes`. Only injected routes accept
+`mode: live`. The installed launcher supplies neither dependency. Its
+[OpenAPI contract](../reference/localhost-setup.openapi.json) stays unchanged.
+`connection_openapi()` describes the checker alone.
 
 Creation starts a pending session. Only a POST to `/checks` calls the
 checker. It receives the profile, assistant, launch context and a private
@@ -111,6 +112,35 @@ resets the idle deadline.
 - GET `/api/v1/connections` returns up to 5 matching summaries. Set `limit`
   from 1 to 5. Pass `next_cursor` as `after` for the next page. A null cursor
   ends the list. Browser IDs and cursors expire on the next successful check.
+
+### Offline guided setup
+
+`guided_openapi()` describes the simulated workflow. It starts with an
+explicit POST to `/checks`. The response identifies the environment and
+reports profile registration, helpers, private storage, the owner session
+and local communication. A blocked or unknown prerequisite stops preparation.
+Checking from the command line leaves the assistant environment unverified.
+
+POST to `/preparations` for private identity setup. Reuse verified settings.
+Pocket ID configuration and a registered passkey require separate evidence.
+POST to `/publication-requests` only after review, with the exact `profile`
+and `address` from the current revision. Both operations recheck configuration
+under ownership and return 202 with the session location. Ownership ends
+before waiting for the separate runtime. Only a new check can observe that
+runtime at the reviewed address.
+
+After readiness, the wizard opens an empty local form in a separate tab.
+POST to `/pairings` rechecks the runtime and returns a proof once. Replaying
+the key returns 409. The handoff document uses `strict-origin` and pins
+`form-action` to the reviewed origin's `/setup/pair`. The main page keeps
+`no-referrer` and disallows form submission. Browser tests intercept the
+[top-level form POST](authenticated-remote-mcp.md#automatic-browser-handoff-to-the-localhost-wizard)
+and block unexpected destinations.
+
+The wizard keeps the attempt and generation private. Cancellation, expiry
+and owner shutdown request cancellation of only that pairing. A 204,
+redirect or catalog match leaves the exchange unverified. Ambiguity requires
+a new launch. The guided workflow stops before review, approval and unlock.
 
 ## Proposed workflow
 

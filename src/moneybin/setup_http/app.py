@@ -8,7 +8,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
-from moneybin.services.assistant_setup.connection import ConnectionCheck
+from moneybin.services.assistant_setup.connection import ConnectionCheck, GuidedSetup
 from moneybin.services.assistant_setup.models import LaunchContext
 from moneybin.setup_http.errors import ERRORS, CheckInProgress, SetupError, error
 from moneybin.setup_http.schemas import (
@@ -22,12 +22,18 @@ from moneybin.setup_http.schemas import (
     CreateConnectionSession,
     CreateSession,
     PageRequest,
+    PairingProof,
+    Publication,
     RuntimeStatus,
     SessionStatus,
 )
 from moneybin.setup_http.sessions import Sessions
 
 _RESOURCE = ROOT + "/{id}"
+_GUIDED = tuple(
+    _RESOURCE + "/" + suffix
+    for suffix in ("preparations", "publication-requests", "pairings")
+)
 _ROUTES = {
     ROOT: ("POST",),
     _RESOURCE: ("GET", "DELETE"),
@@ -47,9 +53,10 @@ def setup_routes(
     profile: str,
     launch_context: LaunchContext,
     connection_check: ConnectionCheck | None = None,
+    guided_setup: GuidedSetup | None = None,
 ) -> list[Route]:
     """Build the local workflow routes for one trusted invocation."""
-    sessions = Sessions(profile, launch_context, connection_check)
+    sessions = Sessions(profile, launch_context, connection_check, guided_setup)
 
     async def context(request: Request) -> Response:
         if request.scope["query_string"]:
@@ -57,13 +64,18 @@ def setup_routes(
         return JSONResponse({
             "profile": sessions.profile,
             "launch_context": sessions.context,
+            **({"guided": True} if guided_setup is not None else {}),
         })
 
     routes = [
         Route(path, sessions.handle, methods=methods)
         for path, methods in _ROUTES.items()
     ]
-    if connection_check is not None:
+    if guided_setup is not None:
+        routes.extend(
+            Route(path, sessions.handle, methods=["POST"]) for path in _GUIDED
+        )
+    if connection_check is not None or guided_setup is not None:
         routes.extend(
             Route(path, sessions.handle, methods=["GET"])
             for path in (STATUS, CONNECTIONS)
@@ -270,4 +282,42 @@ def connection_openapi() -> dict[str, Any]:
             CONNECTIONS: ("GET",),
         }.items()
     }
+    return spec
+
+
+def guided_openapi() -> dict[str, Any]:
+    """Describe the extra operations available only with offline guidance."""
+    spec = connection_openapi()
+    spec["info"].update(
+        title="MoneyBin offline guided setup",
+        description=(
+            "Test dependencies only. Require the launch cookie and tab proof. "
+            "Only creation and publication accept JSON. Only connections accepts "
+            "query parameters. The pairing proof is delivered once. A duplicate "
+            "returns 409. No live session can finish or grant access."
+        ),
+    )
+    _, definitions = models_json_schema(
+        [(Publication, "validation"), (PairingProof, "serialization")],
+        ref_template="#/components/schemas/{model}",
+    )
+    spec["components"]["schemas"].update(definitions["$defs"])
+    for path in _GUIDED:
+        operation = _operation(path, "POST", injected=True)
+        responses = operation["responses"]
+        responses["503"] = {"$ref": "#/components/responses/Error503"}
+        if path.endswith("/publication-requests"):
+            operation["requestBody"] = {"required": True, **_content("Publication")}
+        if path.endswith("/pairings"):
+            responses["200"].update(
+                _content("PairingProof"), description="One-use form proof."
+            )
+        else:
+            accepted = responses["202"] = responses.pop("200")
+            accepted.update(_content("ConnectionSessionStatus"))
+            accepted["headers"]["Location"] = {
+                "required": True,
+                "schema": {"type": "string"},
+            }
+        spec["paths"][path] = {"post": operation}
     return spec
