@@ -1073,7 +1073,9 @@ class TestResolveCategoryId:
         from moneybin.services.categorization._shared import resolve_category_id
 
         # The module's `db` fixture doesn't seed defaults; seed FND here so the
-        # core.dim_categories view exposes it.
+        # core.dim_categories view exposes it, without the user category that
+        # carries the same name.
+        db.execute("DELETE FROM app.user_categories")
         seed_categories_view(db)
         assert resolve_category_id(db, "Food & Drink", None) == "FND"
 

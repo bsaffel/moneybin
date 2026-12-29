@@ -84,6 +84,7 @@ from moneybin.services.undo_service import UndoService
 from tests.moneybin.db_helpers import (
     CORE_FCT_INVESTMENT_LOTS_DDL,
     CORE_FCT_INVESTMENT_TRANSACTIONS_DDL,
+    add_categories,
     mock_database,
     name_account,
     simulate_pre_refresh_fct_transactions,
@@ -3902,6 +3903,7 @@ def _seed_rule_conflict() -> tuple[str, str]:
     )
 
     with get_database(read_only=False) as db:
+        add_categories(db, "Food & Drink", "Travel")
         service = CategorizationService(db)
         created = service.create_rules(
             [
