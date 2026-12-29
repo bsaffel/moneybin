@@ -205,6 +205,11 @@ recovery, and confirmation contracts.
   that does not exist. Reads never fetch a rate: `refresh_run` gathers them,
   because a read holds no writer lock.
 
+  `summary.withheld_total` appears when `core:net_worth` returns a date with no
+  complete total. It covers the latest such date: the causes, the accounts and
+  currencies behind them, and the known balances per currency, which are never
+  a total.
+
   `summary.applied_rates` carries the provenance behind those figures
   (`multi-currency.md` Requirement 10): one entry per distinct pair and date,
   each with `from_currency`, `to_currency`, `rate`, `source`, `requested_date`,

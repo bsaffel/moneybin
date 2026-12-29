@@ -967,6 +967,7 @@ def test_unanchored_null_total_retains_incomplete_sync_metadata(
 
     _null_balance_spine(model_db)
     _install_report(model_db, "net_worth")
+    _install_report(model_db, "net_worth_accounts")
     load(model_db, source())
     parameters = {"from_date": "2025-03-31", "to_date": "2025-03-31"}
     if interval is not None:
@@ -985,7 +986,9 @@ def test_unanchored_null_total_retains_incomplete_sync_metadata(
     coverage = result.to_envelope().to_dict()["summary"]["sync_completeness"]
     assert coverage["complete"] is False
     assert "unresolved_identity" in {reason["kind"] for reason in coverage["reasons"]}
-    assert result.degraded is True
+    assert result.degraded_reason is not None
+    assert "1 account has no recorded balance" in result.degraded_reason
+    assert "Local sync coverage is incomplete" in result.degraded_reason
 
 
 def test_ranged_unanchored_account_retains_incomplete_sync_metadata(

@@ -29,6 +29,7 @@ from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import NextStep, RecoveryAction, UserError, next_step_text
 from moneybin.privacy.envelope_metadata import summary_disclosures
+from moneybin.privacy.introspection import extract_data_classes
 from moneybin.privacy.metadata import (
     ClassifiedValue,
     classified_next_step,
@@ -43,6 +44,7 @@ from moneybin.privacy.payloads.sync_completeness import (
     SyncCompleteness,
     SyncCompletenessReason,
 )
+from moneybin.privacy.payloads.withheld_total import WithheldTotal
 from moneybin.privacy.redaction import MaskStrength, mask_strength, redact_records
 from moneybin.privacy.sensitivity import tier_to_sensitivity
 from moneybin.privacy.sql_lineage import SqlSchemaError, derive_query_tier
@@ -125,6 +127,7 @@ class ReportResult:
     #: prints — a caveat's remedy an agent can call without parsing a hint.
     recovery_actions: tuple[RecoveryAction, ...] = ()
     sync_completeness: SyncCompleteness | None = None
+    withheld_total: WithheldTotal | None = None
     action_disclosures: tuple[ClassifiedValue | None, ...] = field(
         default=(), repr=False, compare=False
     )
@@ -143,6 +146,8 @@ class ReportResult:
             if self.classes_read is None
             else self.classes_read
         )
+        if self.withheld_total is not None:
+            classes |= extract_data_classes(WithheldTotal)
         return sorted(c.value for c in classes) or ["aggregate"]
 
     def to_envelope(self) -> ResponseEnvelope[Any]:
@@ -167,6 +172,7 @@ class ReportResult:
             applied_rates=[rate.as_provenance() for rate in self.applied_rates] or None,
             home_currency=self.home_currency,
             sync_completeness=self.sync_completeness,
+            withheld_total=self.withheld_total,
         )
         return attach_report_disclosures(self, envelope)
 
@@ -290,6 +296,7 @@ class CatalogReportExecution:
     #: See ``ReportResult.recovery_actions``.
     recovery_actions: tuple[RecoveryAction, ...] = ()
     sync_completeness: SyncCompleteness | None = None
+    withheld_total: WithheldTotal | None = None
     action_disclosures: tuple[ClassifiedValue | None, ...] = field(
         default=(), repr=False, compare=False
     )
@@ -858,6 +865,7 @@ def redact_catalog_execution(
         recovery_actions=execution.recovery_actions,
         recovery_disclosures=execution.recovery_disclosures,
         sync_completeness=execution.sync_completeness,
+        withheld_total=execution.withheld_total,
         classes_read=execution.classes_read,
     )
 
@@ -986,6 +994,19 @@ def execute_catalog_report(
         if masked is None
         else (masked, column_classes(db, rq.sql, columns)),
     )
+    if rq.explain_withheld_total is not None:
+        # The rows a caller will see, not the extra one fetched to detect a cut.
+        note = rq.explain_withheld_total(db, records[:max_rows], read_gate)
+        if note is not None:
+            actions = [*note.actions, *execution.actions]
+            execution = replace(
+                execution,
+                withheld_total=note.withheld,
+                degraded_reason=note.reason,
+                degraded_disclosure=note.reason_disclosure,
+                actions=actions,
+                action_disclosures=next_step_disclosures(actions),
+            )
     scope = rq.sync_scope
     if scope is None:
         return execution

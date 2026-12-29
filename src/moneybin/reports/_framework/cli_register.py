@@ -38,6 +38,7 @@ from moneybin.cli.render import (
     build_next_step,
     build_rows,
     compose_human_result,
+    format_money,
 )
 from moneybin.cli.utils import (
     generated_cli_command,
@@ -54,6 +55,7 @@ from moneybin.reports._framework.contract import (
 
 if TYPE_CHECKING:
     from moneybin.cli.terminal import TerminalSymbols
+    from moneybin.privacy.payloads.withheld_total import WithheldTotal
 
     # Type-only: importing `execute` here would pull sql_lineage → sqlglot into
     # the CLI cold-start path, which this module exists to keep clear. `catalog`
@@ -146,6 +148,8 @@ def report_note_lines(
         lines.append(conversion_note)
     if result.degraded and result.degraded_reason:
         lines.append(f"{symbols.attention} {result.degraded_reason}")
+    if result.withheld_total is not None:
+        lines.extend(_withheld_total_lines(result.withheld_total))
     if result.truncated:
         lines.append(
             f"{symbols.attention} Showing the first {len(result.records):,} rows; more exist. "
@@ -158,6 +162,39 @@ def report_note_lines(
             if not quiet or isinstance(action, NextStep) and action.required
         )
     return tuple(lines)
+
+
+#: Past this many names the account breakdown reads better than a sentence.
+_MAX_NAMED_ACCOUNTS = 5
+
+
+def _withheld_total_lines(withheld: WithheldTotal) -> list[str]:
+    """Name what the total lacks, then the balances known without it."""
+    lines: list[str] = []
+    for label, accounts in (
+        ("Without a balance", withheld.accounts_without_balance),
+        ("Without a currency", withheld.accounts_without_currency),
+    ):
+        if accounts:
+            names = [account.account_name for account in accounts[:_MAX_NAMED_ACCOUNTS]]
+            if more := len(accounts) - len(names):
+                names.append(f"and {more:,} more")
+            lines.append(f"{label}: {', '.join(names)}")
+    if withheld.known_subtotals:
+        subtotals = "; ".join(
+            f"{format_money(subtotal.known_balance, 'balance')} {subtotal.currency_code}"
+            + (
+                f" ({subtotal.account_count:,} of "
+                f"{subtotal.account_count + subtotal.missing_account_count:,} accounts)"
+                if subtotal.missing_account_count
+                else ""
+            )
+            for subtotal in withheld.known_subtotals
+        )
+        lines.append(
+            f"Known balances on {withheld.balance_date}, not a total: {subtotals}"
+        )
+    return lines
 
 
 def _empty_result_scope(result: CatalogReportResult) -> str:
