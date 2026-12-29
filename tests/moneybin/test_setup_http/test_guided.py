@@ -230,9 +230,14 @@ async def test_one_bound_decision_and_separate_unlock(
         ).status_code == 412
         setup.review.decide.assert_not_awaited()
         submit = headers(4, "decision")
+        observations = setup.calls.count("runtime")
         accepted = await client.post(decide, headers=submit, json=body)
         assert accepted.json()["phase"] == "review_unlock"
         assert accepted.json()["unlock_lease_seconds"] == setup.cap
+        approved = await client.get(CONNECTIONS)
+        assert approved.headers["etag"] == accepted.headers["etag"]
+        assert approved.json()["items"][0]["approved"]
+        assert setup.calls.count("runtime") == observations + 1
         assert (await client.post(decide, headers=submit, json=body)).status_code == 409
         assert (
             await client.post(decide, headers=headers(5, "duplicate"), json=body)
@@ -381,7 +386,20 @@ async def test_unavailable_review_requires_fresh_attempt(
 
 @pytest.mark.parametrize("standing", [False, True])
 async def test_uncertain_decision_only_permits_inspection(standing: bool) -> None:
-    setup = OfflineSetup()
+    class WithHistory(OfflineSetup):
+        async def runtime(self, binding: ConnectionAttempt) -> ConnectionEvidence:
+            observed = await super().runtime(binding)
+            current = observed.connections[0]
+            return replace(
+                observed,
+                connections=(
+                    replace(current, connection_id="old", expired=True),
+                    current,
+                    replace(current, connection_id="revoked", revoked=True),
+                ),
+            )
+
+    setup = WithHistory()
     setup.review.decide.side_effect = DecisionUnconfirmedError
     setup.review.inspect_decision.return_value = DecisionStatus(True, standing)
     async with open_tab(setup.routes()) as tab:
@@ -394,6 +412,13 @@ async def test_uncertain_decision_only_permits_inspection(standing: bool) -> Non
         assert response.json()["phase"] == "decision_unconfirmed"
         assert (await client.get(path)).json() == response.json()
         setup.review.inspect_decision.assert_not_awaited()
+        before = (await client.get(CONNECTIONS)).json()["items"]
+        assert not before[1]["approved"]
+        cursor = (await client.get(CONNECTIONS, params={"limit": 1})).json()[
+            "next_cursor"
+        ]
+        assert cursor == before[0]["id"]
+        observations = setup.calls.count("runtime")
         checked = await client.post(
             path + "/checks", headers=headers(5, "inspect-state")
         )
@@ -403,6 +428,17 @@ async def test_uncertain_decision_only_permits_inspection(standing: bool) -> Non
         }
         assert checked.json()["phase"] == "decision_unconfirmed"
         setup.review.inspect_decision.assert_awaited_once()
+        catalog = await client.get(CONNECTIONS)
+        assert catalog.headers["etag"] == checked.headers["etag"]
+        assert (
+            await client.get(CONNECTIONS, params={"after": cursor})
+        ).status_code == 404
+        after = catalog.json()["items"]
+        before_ids = {row.pop("id") for row in before}
+        after_ids = {row.pop("id") for row in after}
+        assert before_ids.isdisjoint(after_ids)
+        assert after == [before[0], before[1] | {"approved": True}, before[2]]
+        assert setup.calls.count("runtime") == observations
         for action, body in (
             ("decisions", DECISION),
             ("unlocks", {"duration_seconds": 60}),

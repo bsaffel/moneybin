@@ -397,7 +397,9 @@ class Sessions:
             if session.phase == "decision_unconfirmed" and session.review:
                 status = await session.review.inspect_decision()
                 return replace(
-                    session, revision=session.revision + 1, decision_status=status
+                    session.with_approval(status.connection_approved),
+                    revision=session.revision + 1,
+                    decision_status=status,
                 ), None
             if session.terms:
                 raise GuidedStepError

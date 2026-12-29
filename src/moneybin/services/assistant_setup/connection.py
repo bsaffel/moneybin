@@ -367,10 +367,27 @@ class ConnectionSession:
         except DecisionUnconfirmedError:
             return replace(observed, phase="decision_unconfirmed")
         return replace(
-            observed,
+            observed.with_approval(True),
             phase="review_unlock",
             review=None,
             choice=choice,
+        )
+
+    def with_approval(self, approved: bool) -> "ConnectionSession":
+        """Keep the sole active summary in sync with the review's readback."""
+        if self.active_connection is None:
+            raise ReviewUnavailableError
+        return replace(
+            self,
+            active_connection=replace(self.active_connection, approved=approved),
+            connections=tuple(
+                ConnectionSummary(
+                    row.approved if row.revoked or row.expired else approved,
+                    row.revoked,
+                    row.expired,
+                )
+                for row in self.connections
+            ),
         )
 
     async def unlock(
