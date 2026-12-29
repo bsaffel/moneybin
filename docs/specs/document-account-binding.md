@@ -1420,10 +1420,9 @@ item 18.
 
 ## Deferred
 
-Two questions raised in review are tracked in
-[#445](https://github.com/bsaffel/moneybin/issues/445) and settled in the
-implementation slice rather than here, because both are about a mechanism this
-spec does not yet need to fix in order to be built against.
+Four questions raised in review are recorded here and settled in the
+implementation slice, because each is about a mechanism this spec does not yet
+need to fix in order to be built against.
 
 - **`relabel` keeps one label, not a history.** An account whose in-file label
   alternates between two spellings re-reaches the confirm gate on each
@@ -1435,6 +1434,18 @@ spec does not yet need to fix in order to be built against.
   institutions; resolving "that connection" does not name that case. The
   intended shape is per-institution resolution over
   `sync_data.metadata.institutions`, leaving failed origins `incomplete`.
+- **A whole count can still hide lost rows.** The marker stores counts, not row
+  identity. If old rows fell outside the provider window while enough newer
+  rows arrived to reach the baseline, the completed pull stamps `recovered` and
+  doctor goes quiet with the old rows still missing. Either keep row-identity
+  evidence in the marker, or report a matching count as `unknown` instead of
+  `recovered`. The second is cheaper and fails in the safe direction.
+- **Clearing `raw.import_preview_snapshots` strands a pending preview.** Its
+  bytes are deleted when a preview is consumed, not while it waits for its
+  confirm. Clearing the table leaves the `app.import_previews` row in place,
+  and its confirm then fails with `IMPORT_PREVIEW_SNAPSHOT_MISSING`. Either
+  leave this table alone, since it takes no new column, or retire the paired
+  preview row in the same step.
 
 ## Implementation Plan
 
