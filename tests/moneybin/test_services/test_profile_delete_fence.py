@@ -93,7 +93,7 @@ def test_local_delete_keeps_fence_through_token_key_and_directory_cleanup(
     ProfileService().delete("alice")
     assert not profile.exists()
     assert calls[0] == "tokens:synthetic-id"
-    assert len(calls) == 4
+    assert len(calls) == 3
     with ProfileLifetimeFence(profile):
         pass
 

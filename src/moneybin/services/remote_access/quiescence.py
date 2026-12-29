@@ -12,7 +12,6 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -215,20 +214,6 @@ def quiesce_remote_mutation(
         except Exception:
             raise RemoteQuiescenceError() from None
         yield
-
-
-def guard_database_mutation[**P, T](function: Callable[P, T]) -> Callable[P, T]:
-    """Wrap CLI financial lifecycle operations without changing their signatures."""
-
-    @wraps(function)
-    def guarded(*args: P.args, **kwargs: P.kwargs) -> T:
-        settings = get_settings()
-        with quiesce_remote_mutation(
-            settings=settings, database_path=settings.database.path
-        ):
-            return function(*args, **kwargs)
-
-    return guarded
 
 
 def mutation_settings(
