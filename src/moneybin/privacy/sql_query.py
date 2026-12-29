@@ -53,6 +53,7 @@ from moneybin.privacy.sql_lineage import (
 )
 from moneybin.privacy.taxonomy import DataClass, Tier
 from moneybin.sql_digest import sql_digest
+from moneybin.sqlmesh_registry import unbuilt_read_error
 
 logger = logging.getLogger(__name__)
 
@@ -781,6 +782,8 @@ def execute_sql_query(
     # three mean "table/column doesn't exist". (Parsing happens above at
     # parse_cached, outside this block, so SqlParseError can't surface here.)
     except (SqlSchemaError, duckdb.CatalogException, duckdb.BinderException) as e:
+        if (unbuilt := unbuilt_read_error(db, e)) is not None:
+            raise unbuilt from e
         # `hint` below is where the head described above (module comment,
         # `_LINE_ECHO`, `_CANDIDATE_ENUMERATION`) reaches the caller — not
         # just identifiers, caller-authored STRING LITERALS too. It reaches
@@ -891,6 +894,8 @@ def _fetch_metadata(
     # named-identifier treatment here as the data path. A plain-table DESCRIBE
     # binds no column, so only the catalog half is reachable today.
     except (duckdb.CatalogException, duckdb.BinderException) as e:
+        if (unbuilt := unbuilt_read_error(db, e)) is not None:
+            raise unbuilt from e
         logger.warning(
             f"sql_query metadata unknown table/column: {type(e).__name__} "
             f"(sql sha256={sql_digest(query)})"

@@ -1,0 +1,1 @@
+Asking for accounts, transactions, balances, investments or reports before the first import now says the profile has no data yet and how to import some, in the CLI and to AI apps, instead of showing a traceback or an unrelated error.
