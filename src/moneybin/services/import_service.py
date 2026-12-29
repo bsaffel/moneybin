@@ -3525,19 +3525,10 @@ class ImportService:
         )
 
     def get_import_history(
-        self,
-        *,
-        limit: int = 20,
-        import_id: str | None = None,
+        self, *, import_id: str
     ) -> list[dict[str, str | int | None]]:
-        """Read ``app.import_log`` batch history — thin wrapper for CLI/MCP.
-
-        Backs ``moneybin import history``, the read path for one entity
-        (``ImportLogRepo``) whose write path already goes through this
-        service — the extractor is a parsing detail, not the import-batch
-        owner.
-        """
-        return self._import_log.get_import_history(limit=limit, import_id=import_id)
+        """Read one import's ``app.import_log`` row, or an empty list."""
+        return self._import_log.get_import_history(import_id=import_id)
 
     def get_import_history_page(
         self,
@@ -3551,9 +3542,8 @@ class ImportService:
     ) -> ImportHistoryPage:
         """Read one keyset page of ``app.import_log`` history.
 
-        The paged twin of :meth:`get_import_history`, so the cursored MCP
-        read reaches the same service boundary as the unpaged one rather
-        than composing ``ImportLogRepo`` itself.
+        ``moneybin import history`` and the MCP ``import_status`` tool both
+        read this.
         """
         return self._import_log.get_import_history_page(
             limit=limit,

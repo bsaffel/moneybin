@@ -33,9 +33,9 @@ def capture_denials(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
 
 def test_labels_and_audit_events_never_include_untrusted_values() -> None:
     record_denial("TOKEN-SENTINEL", "CALLER-SENTINEL")
-    from moneybin.privacy.log import read_privacy_events
+    from moneybin.privacy.log import read_privacy_events_page
 
-    events = read_privacy_events({}, max_rows=10)
+    events = read_privacy_events_page({}, limit=10).events
     assert events[-1]["action"] == "remote.denied"
     assert events[-1]["reason"] == events[-1]["operation"] == "unknown"
     assert "SENTINEL" not in str(events)

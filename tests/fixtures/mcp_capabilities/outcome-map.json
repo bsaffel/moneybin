@@ -1099,7 +1099,7 @@
     ],
     "service_methods": [
       "moneybin.services.consent_service.ConsentService.status",
-      "moneybin.privacy.log.read_privacy_events"
+      "moneybin.privacy.log.read_privacy_events_page"
     ],
     "observable_outcomes": [
       "identical effective consent state and privacy/audit event records"

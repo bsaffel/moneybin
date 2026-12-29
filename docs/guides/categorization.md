@@ -515,9 +515,9 @@ $ moneybin transactions categorize assist --limit 2 --output json | jq .
 {
   "status": "ok",
   "summary": {
-    "total_count": 2,
+    "total_count": 136,
     "returned_count": 2,
-    "has_more": false,
+    "has_more": true,
     "sensitivity": "medium",
     "display_currency": null
   },

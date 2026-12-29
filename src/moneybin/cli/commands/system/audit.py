@@ -123,7 +123,8 @@ def system_audit_list(
         to_ts = parse_cli_timestamp(to_ts, "--to").isoformat()
     with handle_cli_errors():
         with get_database(read_only=True) as db:
-            events = AuditService(db).list_events(
+            service = AuditService(db)
+            events = service.list_events(
                 actor=actor,
                 action_pattern=action,
                 target_table=target_table,
@@ -131,6 +132,14 @@ def system_audit_list(
                 from_ts=from_ts,
                 to_ts=to_ts,
                 limit=limit,
+            )
+            total = service.count_events(
+                actor=actor,
+                action_pattern=action,
+                target_table=target_table,
+                target_id=target_id,
+                from_ts=from_ts,
+                to_ts=to_ts,
             )
 
     envelope = build_envelope(
@@ -140,6 +149,8 @@ def system_audit_list(
         # correctly classified.
         data=[e.to_dict() for e in events],
         sensitivity="high",
+        total_count=total,
+        returned_count=len(events),
     )
     render_or_json(envelope, output, cli_actor="system_audit_list")
     if output == OutputFormat.JSON:
@@ -154,7 +165,7 @@ def system_audit_list(
     )
     parts: list[object] = [
         build_summary(
-            [("Scope", scope), ("Returned", f"{len(events):,} of up to {limit:,}")],
+            [("Scope", scope), ("Returned", f"{len(events):,} of {total:,}")],
             title="Audit events",
         )
     ]
@@ -353,16 +364,26 @@ def system_audit_history(
         since = parse_cli_timestamp(since, "--since").isoformat()
     with handle_cli_errors():
         with get_database(read_only=True) as db:
-            operations = UndoService(db).history(
+            service = UndoService(db)
+            operations = service.history(
                 domain=domain,
                 since=since,
                 actor=actor,
                 limit=limit,
                 include_undone=include_undone,
             )
+            total = service.history_count(
+                domain=domain,
+                since=since,
+                actor=actor,
+                include_undone=include_undone,
+            )
 
     envelope = build_envelope(
-        data=[dataclasses.asdict(o) for o in operations], sensitivity="low"
+        data=[dataclasses.asdict(o) for o in operations],
+        sensitivity="low",
+        total_count=total,
+        returned_count=len(operations),
     )
     render_or_json(envelope, output, cli_actor="system_audit_history")
     if output == OutputFormat.JSON:
@@ -370,7 +391,7 @@ def system_audit_history(
     scope = _filter_scope(domain=domain, since=since, actor=actor)
     parts = [
         build_summary(
-            [("Scope", scope), ("Returned", f"{len(operations):,} of up to {limit:,}")],
+            [("Scope", scope), ("Returned", f"{len(operations):,} of {total:,}")],
             title="Audit operations",
         )
     ]

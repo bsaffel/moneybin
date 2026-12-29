@@ -30,17 +30,19 @@ def _row() -> RedactedTransaction:
 @patch("moneybin.services.categorization.CategorizationService")
 @patch("moneybin.privacy.sensitivity.audit_log")
 @patch("moneybin.cli.commands.transactions.categorize.get_database")
-def test_categorize_assist_at_limit_discloses_unknown_total(
+def test_categorize_assist_at_limit_discloses_the_total(
     mock_get_db: MagicMock, _mock_audit: MagicMock, mock_svc_cls: MagicMock
 ) -> None:
     """The LLM handoff count is bounded, so it cannot imply completeness."""
     mock_get_db.return_value.__enter__.return_value = MagicMock()
-    mock_svc_cls.return_value.assist.categorize_assist.return_value = [_row(), _row()]
+    assist = mock_svc_cls.return_value.assist
+    assist.categorize_assist.return_value = [_row(), _row()]
+    assist.count_assistable.return_value = 57
 
     result = CliRunner().invoke(app, ["assist", "--limit", "2", "--no-pager"])
 
     assert result.exit_code == 0, result.output
-    assert "Showing 2 (limit 2; total unknown)." in result.stdout
+    assert "Showing 2 of 57." in result.stdout
 
 
 @patch("moneybin.services.categorization.CategorizationService")
@@ -55,6 +57,7 @@ def test_categorize_export_file_keeps_a_receipt_off_the_json_artifact(
     """File export confirms its saved artifact without changing its JSON contents."""
     mock_get_db.return_value.__enter__.return_value = MagicMock()
     mock_svc_cls.return_value.assist.categorize_assist.return_value = [_row()]
+    mock_svc_cls.return_value.assist.count_assistable.return_value = 1
     destination = tmp_path / "uncategorized.json"
 
     result = CliRunner().invoke(

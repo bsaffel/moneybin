@@ -2026,10 +2026,7 @@ def import_status(
             with get_database(read_only=True) as db:
                 import_service = ImportService(db)
                 if import_id is not None:
-                    records = import_service.get_import_history(
-                        limit=1,
-                        import_id=import_id,
-                    )
+                    records = import_service.get_import_history(import_id=import_id)
                     count = len(records)
                     page = None
                 else:

@@ -39,9 +39,9 @@ def transactions_audit(
 
     with handle_cli_errors():
         with get_database(read_only=True) as db:
-            events = AuditService(db).events_for_transaction(
-                transaction_id, limit=limit
-            )
+            service = AuditService(db)
+            events = service.events_for_transaction(transaction_id, limit=limit)
+            total = service.count_events_for_transaction(transaction_id)
 
     envelope = build_envelope(
         # AuditEvent.before_value / after_value carry TXN_AMOUNT (HIGH); the
@@ -50,6 +50,8 @@ def transactions_audit(
         # correctly classified — mirrors the system audit command.
         data=[e.to_dict() for e in events],
         sensitivity="high",
+        total_count=total,
+        returned_count=len(events),
     )
     render_or_json(envelope, output, cli_actor="transactions_audit")
     if output == OutputFormat.JSON:
@@ -57,7 +59,10 @@ def transactions_audit(
     policy = get_terminal_policy(no_pager=no_pager)
     parts: list[object] = [
         build_summary(
-            [("Transaction", transaction_id), ("Maximum events", limit)],
+            [
+                ("Transaction", transaction_id),
+                ("Returned", f"{len(events):,} of {total:,}"),
+            ],
             title="Transaction audit",
         )
     ]

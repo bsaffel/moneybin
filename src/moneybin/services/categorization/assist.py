@@ -49,6 +49,23 @@ class AssistBridge:
         """Bind the bridge to a database connection."""
         self._db = db
 
+    @staticmethod
+    def _batch_filters(
+        account_filter: list[str] | None, date_range: tuple[str, str] | None
+    ) -> tuple[str, list[object]]:
+        """Return the predicate ``categorize_assist`` and its count share."""
+        where_clauses = ["tc.transaction_id IS NULL"]
+        params: list[object] = []
+        if account_filter:
+            where_clauses.append(
+                f"t.account_id IN ({','.join('?' * len(account_filter))})"
+            )
+            params.extend(account_filter)
+        if date_range:
+            where_clauses.append("t.transaction_date BETWEEN ? AND ?")
+            params.extend(date_range)
+        return " AND ".join(where_clauses), params
+
     def categorize_assist(
         self,
         limit: int = 100,
@@ -67,17 +84,7 @@ class AssistBridge:
         settings = get_settings().categorization
         effective_limit = min(limit, settings.assist_max_batch_size)
 
-        where_clauses = ["tc.transaction_id IS NULL"]
-        params: list[object] = []
-        if account_filter:
-            where_clauses.append(
-                f"t.account_id IN ({','.join('?' * len(account_filter))})"
-            )
-            params.extend(account_filter)
-        if date_range:
-            where_clauses.append("t.transaction_date BETWEEN ? AND ?")
-            params.extend(date_range)
-        where_sql = " AND ".join(where_clauses)
+        where_sql, params = self._batch_filters(account_filter, date_range)
 
         try:
             rows = self._db.execute(
@@ -122,3 +129,25 @@ class AssistBridge:
             )
             for row in rows
         ]
+
+    def count_assistable(
+        self,
+        account_filter: list[str] | None = None,
+        date_range: tuple[str, str] | None = None,
+    ) -> int:
+        """Count every transaction ``categorize_assist`` can return, uncapped."""
+        where_sql, params = self._batch_filters(account_filter, date_range)
+        try:
+            row = self._db.execute(
+                f"""
+                SELECT COUNT(*)
+                FROM {FCT_TRANSACTIONS.full_name} t
+                LEFT JOIN {TRANSACTION_CATEGORIES.full_name} tc USING (transaction_id)
+                WHERE {where_sql}
+                """,  # where_sql composed from constants and parameter placeholders
+                params,
+            ).fetchone()
+        except duckdb.CatalogException:
+            # No fact table yet, as in categorize_assist.
+            return 0
+        return int(row[0]) if row is not None else 0

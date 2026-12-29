@@ -31,6 +31,7 @@ from typer.testing import CliRunner
 import moneybin.cli
 import moneybin.cli.utils
 from moneybin.cli.main import app
+from moneybin.repositories.import_log_repo import ImportHistoryPage
 from moneybin.services.categorization.queries import CategorizationStats
 
 CLI_ROOT = Path(moneybin.cli.__file__).parent
@@ -280,7 +281,7 @@ def test_import_history_json_is_an_envelope_over_the_shared_import_records(
     monkeypatch: pytest.MonkeyPatch, audit_row: dict[str, object]
 ) -> None:
     """`import history` and the MCP `import_status` tool read one query and now report one shape."""
-    records = [
+    records: list[dict[str, Any]] = [
         {
             "import_id": "imp1",
             "source_file": "statements/statement.csv",
@@ -297,11 +298,17 @@ def test_import_history_json_is_an_envelope_over_the_shared_import_records(
     ]
     monkeypatch.setattr("moneybin.database.get_database", _db_context(MagicMock()))
 
-    def _history(*_args: object, **_kwargs: object) -> list[dict[str, Any]]:
-        return records
+    def _history(*_args: object, **_kwargs: object) -> ImportHistoryPage:
+        return ImportHistoryPage(
+            records=records,
+            total_count=1,
+            snapshot_started_at=None,
+            snapshot_import_id=None,
+            has_more=False,
+        )
 
     monkeypatch.setattr(
-        "moneybin.repositories.import_log_repo.ImportLogRepo.get_import_history",
+        "moneybin.repositories.import_log_repo.ImportLogRepo.get_import_history_page",
         _history,
     )
 

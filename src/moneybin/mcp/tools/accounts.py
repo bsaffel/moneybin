@@ -447,7 +447,7 @@ def _account_summary() -> AccountSummaryStats:
 def _resolve_candidates(query: str) -> tuple[AccountResolvePayload, list[str]]:
     """Rank every account candidate for a free-text reference."""
     with get_database(read_only=True) as db:
-        payload = AccountService(db).resolve(query=query, limit=None)
+        payload = AccountService(db).resolve(query=query)
     threshold = get_settings().providers.tabular.account_match_threshold
     actions: list[str] = []
     if not payload.matches:

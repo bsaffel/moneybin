@@ -1226,23 +1226,6 @@ class TestAccountsResolve:
     @pytest.mark.unit
     @patch("moneybin.cli.commands.accounts.get_database")
     @patch("moneybin.cli.commands.accounts.AccountService")
-    def test_limit_flag_passed_to_service(
-        self,
-        mock_svc_cls: MagicMock,
-        mock_get_db: MagicMock,
-        runner: CliRunner,
-    ) -> None:
-        """--limit caps the number of results requested from the service."""
-        mock_get_db.return_value = MagicMock()
-        svc = mock_svc_cls.return_value
-        svc.resolve.return_value = AccountResolvePayload(matches=[])
-        result = runner.invoke(app, ["accounts", "resolve", "account", "--limit", "1"])
-        assert result.exit_code == 0
-        svc.resolve.assert_called_once_with(query="account", limit=1)
-
-    @pytest.mark.unit
-    @patch("moneybin.cli.commands.accounts.get_database")
-    @patch("moneybin.cli.commands.accounts.AccountService")
     def test_no_matches_text_mode_remains_visible_under_quiet_without_pager(
         self,
         mock_svc_cls: MagicMock,

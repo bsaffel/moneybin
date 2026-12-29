@@ -67,6 +67,7 @@ def categorize_export_uncategorized(
                 limit=effective_limit,
                 account_filter=account_ids,
             )
+            total = svc.assist.count_assistable(account_filter=account_ids)
 
     audit_log(
         tool="categorize_export_uncategorized_cli",
@@ -93,7 +94,10 @@ def categorize_export_uncategorized(
         emit_human_result(
             compose_human_result([
                 build_summary(
-                    [("Transactions", len(payload)), ("File", str(output))],
+                    [
+                        ("Transactions", f"{len(payload):,} of {total:,}"),
+                        ("File", str(output)),
+                    ],
                     title="Uncategorized transactions exported",
                     terminal=get_terminal_policy(),
                 )

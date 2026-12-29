@@ -1,0 +1,1 @@
+A terminal list cut short by its limit now reports the true total and whether more exists, in text and JSON: `system audit list` and `history`, `transactions audit`, `privacy log`, `import history`, `accounts resolve`, and `transactions categorize pending` and `assist`. The `transactions_categorize_assist` tool does the same in AI apps.
