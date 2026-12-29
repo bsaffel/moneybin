@@ -286,7 +286,6 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
     },
     ("app", "budgets"): {
         "budget_id": DataClass.RECORD_ID,
-        "category": DataClass.CATEGORY,
         "category_id": DataClass.RECORD_ID,
         "created_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "end_month": DataClass.TXN_DATE,
@@ -316,7 +315,6 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
     },
     ("app", "categorization_rules"): {
         "account_id": DataClass.RECORD_ID,
-        "category": DataClass.CATEGORY,
         "category_id": DataClass.RECORD_ID,
         "created_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "created_by": DataClass.TXN_TYPE,
@@ -328,7 +326,6 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "name": DataClass.USER_NOTE,
         "priority": DataClass.AGGREGATE,
         "rule_id": DataClass.RECORD_ID,
-        "subcategory": DataClass.CATEGORY,
         "updated_at": DataClass.TIMESTAMP_OBSERVABILITY,
     },
     ("app", "category_overrides"): {
@@ -652,7 +649,6 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "value": DataClass.AGGREGATE,
     },
     ("app", "proposed_rules"): {
-        "category": DataClass.CATEGORY,
         "category_id": DataClass.RECORD_ID,
         "decided_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "decided_by": DataClass.TXN_TYPE,
@@ -664,7 +660,6 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "sample_txn_ids": DataClass.RECORD_ID,
         "source": DataClass.TXN_TYPE,
         "status": DataClass.TXN_TYPE,
-        "subcategory": DataClass.CATEGORY,
         "trigger_count": DataClass.AGGREGATE,
     },
     ("app", "rule_conflicts"): {
@@ -830,13 +825,11 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
     ("app", "transaction_categories"): {
         "categorized_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "categorized_by": DataClass.TXN_TYPE,
-        "category": DataClass.CATEGORY,
         "category_id": DataClass.RECORD_ID,
         "confidence": DataClass.AGGREGATE,
         "merchant_id": DataClass.RECORD_ID,
         "rule_id": DataClass.RECORD_ID,
         "source_type": DataClass.TXN_TYPE,
-        "subcategory": DataClass.CATEGORY,
         "transaction_id": DataClass.RECORD_ID,
     },
     ("app", "transaction_id_aliases"): {
@@ -853,14 +846,12 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
     },
     ("app", "transaction_splits"): {
         "amount": DataClass.TXN_AMOUNT,
-        "category": DataClass.CATEGORY,
         "category_id": DataClass.RECORD_ID,
         "created_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "created_by": DataClass.TXN_TYPE,
         "note": DataClass.USER_NOTE,
         "ord": DataClass.AGGREGATE,
         "split_id": DataClass.RECORD_ID,
-        "subcategory": DataClass.CATEGORY,
         "transaction_id": DataClass.RECORD_ID,
     },
     ("app", "transaction_tags"): {
@@ -881,7 +872,6 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
     },
     ("app", "user_merchants"): {
         "canonical_name": DataClass.MERCHANT_NAME,
-        "category": DataClass.CATEGORY,
         "category_id": DataClass.RECORD_ID,
         "created_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "created_by": DataClass.TXN_TYPE,
@@ -889,7 +879,6 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "match_type": DataClass.TXN_TYPE,
         "merchant_id": DataClass.RECORD_ID,
         "raw_pattern": DataClass.MERCHANT_NAME,
-        "subcategory": DataClass.CATEGORY,
         "updated_at": DataClass.TIMESTAMP_OBSERVABILITY,
     },
     ("app", "versions"): {
