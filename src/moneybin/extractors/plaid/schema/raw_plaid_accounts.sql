@@ -13,5 +13,7 @@ CREATE TABLE IF NOT EXISTS raw.plaid_accounts (
     source_origin VARCHAR NOT NULL,     -- provider_item_id; scopes dedup to the institution connection
     extracted_at TIMESTAMPTZ,             -- From metadata.synced_at
     loaded_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    apy DECIMAL(18, 8),                 -- Annual percentage yield in percentage points
+    holder_category VARCHAR,            -- Provider classification of the account holder
     PRIMARY KEY (source_account_key, source_origin)
 );

@@ -300,6 +300,38 @@ class SyncKeyService:
                 )
         return self._local(record, readiness, action=action)
 
+    def delivery_owner(self) -> Subject:
+        """Require the pinned personal profile. The broker verifies sole ownership."""
+        record = self._read()
+        profile = self._client.consumer_id
+        if (
+            not profile
+            or record is None
+            or record.owner.issuer != "moneybin-sync-self-hosted"
+            or record.owner.subject != f"self-hosted-user:{profile}"
+        ):
+            raise SyncAPIError("Encrypted delivery requires a paired personal profile.")
+        return record.owner
+
+    def delivery_identity(
+        self, generation: str, *, committed_recipient: str | None = None
+    ) -> SecretStr:
+        """Recheck the live profile and active recipient before decryption."""
+        owner = self.delivery_owner()
+        record, readiness = self._entry(enroll=False)
+        if record is None or record.owner != owner:
+            raise SyncAPIError("Encrypted delivery profile mismatch.")
+        # Only a durable import may replay a historical ACK after revocation.
+        if committed_recipient is None:
+            active = readiness.active
+            if active is None or active.generation != generation:
+                raise SyncAPIError("Encrypted delivery key is unavailable.")
+            committed_recipient = active.recipient
+        identity = load_identity(self._secrets, self._binding(record, generation))
+        if recipient_for(identity) != committed_recipient:
+            raise SyncAPIError("Local sync key does not match the active recipient.")
+        return identity
+
     def recover(self, interaction: KeyInteraction) -> LocalKeyReadiness:
         """Recover only the independently authenticated active owner tuple."""
         return self._recover(interaction)

@@ -24,5 +24,6 @@ CREATE TABLE IF NOT EXISTS raw.plaid_investment_holdings (
         DEFAULT CURRENT_TIMESTAMP,
     loaded_at TIMESTAMPTZ                       -- When this record was inserted into the local database
         DEFAULT CURRENT_TIMESTAMP,
+    institution_price_datetime TIMESTAMPTZ,   -- Instant of the institution valuation
     PRIMARY KEY (source_account_key, security_id, source_origin, source_file)
 );
