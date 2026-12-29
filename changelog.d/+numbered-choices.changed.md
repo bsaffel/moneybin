@@ -1,0 +1,1 @@
+Questions in the terminal's import review and `moneybin review` now list their choices with numbers, and you can type a number or a choice's text. Pressing Enter with nothing typed, or a misspelled answer, explains what to type and asks again; it used to end the command with an error.

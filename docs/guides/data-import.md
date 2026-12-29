@@ -459,6 +459,10 @@ In an interactive terminal, `moneybin import files` shows the proposed columns a
 3. Answer any dependent sign and account questions.
 4. Review the complete prepared import, then explicitly confirm or cancel.
 
+Each question lists its choices with numbers. Type a number or a choice's text. Enter alone never picks one, except for a new account's name, where it keeps the suggestion.
+
+If you cancel or press Esc once the columns are settled, nothing is imported. MoneyBin prints one `import confirm` command that repeats the answers you gave, so you can finish later.
+
 The import applies that exact interpretation and refuses a changed source file.
 
 JSON and redirected calls, and any call with `--yes`, keep the explicit `--confirm` / `--mapping` workflow. There, repeatable `--omit-field status` preserves an optional removal through recovery commands:
