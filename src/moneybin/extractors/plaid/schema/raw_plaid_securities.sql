@@ -22,5 +22,9 @@ CREATE TABLE IF NOT EXISTS raw.plaid_securities (
         DEFAULT CURRENT_TIMESTAMP,
     loaded_at TIMESTAMPTZ                       -- When this record was inserted into the local database
         DEFAULT CURRENT_TIMESTAMP,
+    security_subtype VARCHAR,                 -- Plaid Security.subtype
+    update_datetime TIMESTAMPTZ,              -- Instant of the reported closing price
+    figi VARCHAR,                             -- Financial Instrument Global Identifier
+    proxy_security_id VARCHAR,                -- Provider security used to model this security
     PRIMARY KEY (security_id, source_origin)
 );

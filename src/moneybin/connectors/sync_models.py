@@ -19,9 +19,13 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    PrivateAttr,
     SecretStr,
+    field_serializer,
     model_validator,
 )
+
+from moneybin.connectors.sync_encryption_models import DeliveryDescriptor, DomainOutcome
 
 # Runtime import, not TYPE_CHECKING: Pydantic resolves field types at class
 # construction. Safe on the CLI's cold path because that module is stdlib-only
@@ -186,6 +190,8 @@ class PlaidSyncAccount(BaseModel):
     name: BlankToNone = None
     official_name: BlankToNone = None
     mask: str | None = Field(default=None, max_length=8)
+    apy: Decimal | None = None
+    holder_category: str | None = None
 
 
 class PlaidSyncTransaction(BaseModel):
@@ -201,6 +207,7 @@ class PlaidSyncTransaction(BaseModel):
     transaction_id: str
     account_id: str
     transaction_date: date
+    transaction_datetime: UTCInstant | None = None
     amount: Decimal
     description: str | None = None
     merchant_name: str | None = None
@@ -208,11 +215,14 @@ class PlaidSyncTransaction(BaseModel):
     pending: bool = False
     original_description: str | None = None
     iso_currency_code: CurrencyCode = None
+    unofficial_currency_code: CurrencyCode = None
     authorized_date: date | None = None
+    authorized_datetime: UTCInstant | None = None
     pending_transaction_id: str | None = None
     payment_channel: str | None = None
     check_number: str | None = None
     merchant_entity_id: str | None = None
+    merchant_category_code: str | None = None
     location_address: str | None = None
     location_city: str | None = None
     location_region: str | None = None
@@ -220,6 +230,7 @@ class PlaidSyncTransaction(BaseModel):
     location_country: str | None = None
     location_latitude: float | None = None
     location_longitude: float | None = None
+    location_store_number: str | None = None
     category_detailed: str | None = None
     category_confidence: str | None = None
 
@@ -269,12 +280,16 @@ class SyncSecurity(BaseModel):
     market_identifier_code: str | None = None
     security_name: str | None = Field(default=None, alias="name")
     security_type: str | None = Field(default=None, alias="type")
+    security_subtype: str | None = Field(default=None, alias="subtype")
     close_price: Decimal | None = None
     close_price_as_of: date | None = None
+    update_datetime: UTCInstant | None = None
     iso_currency_code: CurrencyCode = None
     unofficial_currency_code: CurrencyCode = None
     cusip: str | None = None
     isin: str | None = None
+    figi: str | None = None
+    proxy_security_id: str | None = None
     is_cash_equivalent: bool | None = None
 
 
@@ -328,6 +343,7 @@ class SyncHolding(BaseModel):
     security_id: str
     institution_price: Decimal | None = None
     institution_price_as_of: date | None = None
+    institution_price_datetime: UTCInstant | None = None
     institution_value: Decimal | None = None
     cost_basis: Decimal | None = None
     quantity: Decimal | None = None
@@ -769,6 +785,8 @@ class PullResult(BaseModel):
     inspection_error_code: Literal["local_inspection_failed"] | None = None
     refresh_state: Literal["pending", "deferred", "complete", "failed"] = "pending"
     source_results: list[ProviderSourceResult] = Field(default_factory=list)
+    # Only the service reading the protected v1 receipt can establish this.
+    _delivery_verified: bool = PrivateAttr(default=False)
     sources: list[SyncSourceView] = Field(default_factory=list)
     transactions_loaded: int
     accounts_loaded: int
@@ -800,11 +818,15 @@ class PullResult(BaseModel):
     security_resolution: dict[str, int] = Field(default_factory=dict)
     security_resolution_error: str | None = None
 
+    def bind_delivery(self, receipt: EncryptedDeliveryReceipt | None) -> None:
+        """Use durable v1 evidence without inventing a v2 credential generation."""
+        self._delivery_verified = bool(receipt and receipt.outcomes)
+
     @property
     def complete(self) -> bool:
         """Whether retrieval, acknowledgement and requested local work are complete."""
         return (
-            bool(self.source_results)
+            (bool(self.source_results) or self._delivery_verified)
             and all(source.outcomes for source in self.source_results)
             and self.inspection_error_code is None
             and self.job_status == "completed"
@@ -1005,12 +1027,34 @@ class SyncJobSource(BaseModel):
     batch_digests: dict[UUID, str] = Field(default_factory=dict)
 
 
+class EncryptedDeliveryReceipt(BaseModel):
+    """Durable evidence for a v1 ACK, independent of v2 provider batches."""
+
+    server_url: str
+    descriptor: DeliveryDescriptor
+    recipient: str
+    outcomes: list[DomainOutcome]
+
+    @field_serializer("outcomes")
+    def _encode_outcomes(
+        self, outcomes: list[DomainOutcome]
+    ) -> list[dict[str, object]]:
+        # A missing outcome field and an explicit null have different wire meanings.
+        return [outcome.model_dump(exclude_unset=True) for outcome in outcomes]
+
+
 class SyncJobDetails(BaseModel):
     """Protected local operational evidence; source-native records stay in Raw."""
 
     sources: list[SyncJobSource]
     result: PullResult
     acknowledgement: SyncAckV2Response | None = None
+    delivery: EncryptedDeliveryReceipt | None = None
+
+    @model_validator(mode="after")
+    def _bind_delivery(self) -> Self:
+        self.result.bind_delivery(self.delivery)
+        return self
 
 
 PullResult.model_rebuild()

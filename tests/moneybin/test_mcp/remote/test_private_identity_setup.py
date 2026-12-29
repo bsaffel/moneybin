@@ -24,6 +24,7 @@ from moneybin.mcp.remote.ingress import TailscaleIngress
 from moneybin.secrets import REMOTE_MCP_OIDC_CLIENT_SECRET
 from moneybin.services.remote_access.identity_setup import (
     IdentitySetupError,
+    IdentitySetupReceipt,
     PreparedIdentitySetup,
     create_identity_setup,
     resume_identity_setup,
@@ -106,6 +107,7 @@ async def run_setup(
     *,
     startup_timeout: float = 10,
     config_override: RemoteMCPConfig | None = None,
+    verify_receipt: IdentitySetupReceipt | None = None,
 ) -> Any:
     from moneybin.mcp.remote.private_identity_setup import provision_private_identity
 
@@ -133,6 +135,7 @@ async def run_setup(
         }),
         store=store,
         startup_timeout=startup_timeout,
+        verify_receipt=verify_receipt,
     )
 
 
@@ -146,6 +149,35 @@ def assert_reaped(state: Path) -> None:
         os.waitpid(pid, os.WNOHANG)
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
+
+
+async def test_check_passkeys_on_resume_reaps_private_child(
+    isolated: tuple[ProfileBootstrap, Path],
+) -> None:
+    from moneybin.services.remote_access.identity_setup import VerifiedOwnerEnrollment
+
+    bootstrap, executable = isolated
+    store = MemorySecrets()
+    with create_identity_setup(
+        bootstrap=bootstrap, owner_id=OWNER, client_id=CLIENT
+    ) as (owner, prepared):
+        receipt = await run_setup(
+            prepared, owner, recipe_for(bootstrap, owner, executable), store
+        )
+        assert isinstance(receipt, IdentitySetupReceipt)
+    store.events.clear()
+    with resume_identity_setup(bootstrap=bootstrap) as (owner, prepared):
+        proof = await run_setup(
+            prepared,
+            owner,
+            recipe_for(bootstrap, owner, executable),
+            store,
+            verify_receipt=receipt,
+        )
+        assert proof == VerifiedOwnerEnrollment(receipt, 1)
+        assert_reaped(bootstrap.state_dir)
+    assert "write" not in store.events
+    assert not (bootstrap.state_dir / "pocket.sock").exists()
 
 
 @pytest.mark.parametrize("slash", [False, True])
@@ -808,6 +840,7 @@ async def test_enrolled_provision_and_resume_private_child(
                 ),
                 startup_timeout=10,
             )
+            assert isinstance(result, IdentitySetupReceipt)
             assert result.secret_id == SECRET_ID
             assert_reaped(bootstrap.state_dir)
             key = load_enrollment(store, prepared.journal).encryption_key

@@ -14,6 +14,7 @@ from moneybin.services.assistant_setup.connection import (
     AmbiguousPairingError,
     ConnectionAttempt,
     ConnectionCheck,
+    ConnectionPhase,
     ConnectionSession,
     GuidedSetup,
     GuidedStepError,
@@ -22,6 +23,7 @@ from moneybin.services.assistant_setup.connection import (
 from moneybin.services.assistant_setup.models import LaunchContext
 from moneybin.services.assistant_setup.session import SetupSession
 from moneybin.services.remote_access.control import valid_pairing_value
+from moneybin.services.remote_access.review import ReviewUnavailableError
 from moneybin.setup_http.errors import check_in_progress, error
 from moneybin.setup_http.schemas import (
     CONNECTIONS,
@@ -29,15 +31,18 @@ from moneybin.setup_http.schemas import (
     KEY_PATTERN,
     ROOT,
     STATUS,
+    ConnectionAction,
     ConnectionPage,
     ConnectionSessionStatus,
     CreateConnectionSession,
     CreateSession,
+    Decision,
     PageRequest,
     PairingProof,
     Publication,
     RuntimeStatus,
     SessionStatus,
+    Unlock,
 )
 from moneybin.setup_http.security import LaunchOutcome, SetupLaunch
 from moneybin.utils.user_config import normalize_profile_name
@@ -46,8 +51,24 @@ _MAX_POSTS = 128
 _MAX_BODY = 1024
 _CHECK_SECONDS = 5
 Creation = CreateSession | CreateConnectionSession
-Selection = Creation | Publication
+Intent = Publication | Decision | Unlock
+Selection = Creation | Intent
+_BODIES = {
+    "publication-requests": Publication,
+    "decisions": Decision,
+    "unlocks": Unlock,
+}
 _INJECTED_SELECTION: TypeAdapter[Creation] = TypeAdapter(Creation)
+_NEXT_ACTION: dict[ConnectionPhase, ConnectionAction] = {
+    "ambiguous": "restart_setup",
+    "review_publication": "confirm_publication",
+    "prepare_identity": "prepare_identity",
+    "ready_to_pair": "pair_browser",
+    "review_access": "decide",
+    "decision_unconfirmed": "inspect_decision",
+    "review_unlock": "unlock",
+    "unlock_confirmed": "close",
+}
 
 
 def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -66,8 +87,8 @@ async def _selection(request: Request, allow_live: bool) -> Selection | None:
         if len(body) + len(chunk) > _MAX_BODY:
             raise ValueError
         body.extend(chunk)
-    publish = path.endswith("/publication-requests")
-    if path != ROOT and not publish:
+    intent = _BODIES.get(path.rsplit("/", 1)[-1])
+    if path != ROOT and not intent:
         if body:
             raise ValueError
         return None
@@ -78,8 +99,8 @@ async def _selection(request: Request, allow_live: bool) -> Selection | None:
     ):
         raise ValueError
     data = json.loads(body.decode(), object_pairs_hook=_unique_fields)
-    if publish:
-        return Publication.model_validate(data)
+    if intent:
+        return intent.model_validate(data)
     if allow_live:
         return _INJECTED_SELECTION.validate_python(data)
     return CreateSession.model_validate(data)
@@ -101,17 +122,16 @@ def _status(
             phase=session.phase,
             revision=session.revision,
             preflight=session.preflight.readiness if session.preflight else None,
-            next_action=(
-                "restart_setup"
-                if session.phase == "ambiguous"
-                else "confirm_publication"
-                if session.phase == "review_publication"
-                else "prepare_identity"
-                if session.phase == "prepare_identity"
-                else "pair_browser"
-                if session.phase == "ready_to_pair"
-                else "run_checks"
+            terms=session.terms if session.phase == "review_access" else None,
+            decision_status=session.decision_status,
+            choice=session.choice,
+            unlock_lease_seconds=(
+                session.preflight.unlock_lease_seconds
+                if session.phase == "review_unlock" and session.preflight
+                else None
             ),
+            unlock_expires_at=session.unlock_expires_at,
+            next_action=_NEXT_ACTION.get(session.phase, "run_checks"),
         )
     else:
         action = {"ready": "review_handoff", "completed": "close"}.get(
@@ -195,6 +215,8 @@ class Sessions:
 
     def _close(self, outcome: LaunchOutcome) -> None:
         self.receipts.clear()
+        if isinstance(self.session, ConnectionSession) and self.session.review:
+            self.session.review.close()
         self.session = None
         if self.pending is not None:
             self.pending.cancel()
@@ -272,9 +294,9 @@ class Sessions:
                 self.receipts.pop(key, None)
             raise
         if key is not None and launch.outcome is None:
-            # Never retain a bearer value in the replay history.
+            # Never replay a proof, a consumed decision or a lease acknowledgement.
             once = (
-                request.scope["path"].endswith("/pairings")
+                request.scope["path"].endswith(("/pairings", "/decisions", "/unlocks"))
                 and response.status_code == 200
             )
             self.receipts[key] = (
@@ -346,7 +368,7 @@ class Sessions:
         session: ConnectionSession,
         check: ConnectionCheck,
         action: str,
-        publication: Publication | None,
+        intent: Intent | None,
         deadline: float,
     ) -> tuple[ConnectionSession, str | None]:
         def check_active() -> None:
@@ -363,8 +385,30 @@ class Sessions:
             return session.checked(await check(session.binding)), None
         if session.phase == "ambiguous":
             raise GuidedStepError
+        if isinstance(intent, Decision):
+            return await session.decide(
+                self.guided, intent.revision, intent.choice, check_active
+            ), None
+        if isinstance(intent, Unlock):
+            return await session.unlock(
+                self.guided, intent.duration_seconds, check_active
+            ), None
         if action == "checks":
-            return await session.inspect(self.guided), None
+            if session.phase == "decision_unconfirmed" and session.review:
+                status = await session.review.inspect_decision()
+                return replace(
+                    session.with_approval(status.connection_approved),
+                    revision=session.revision + 1,
+                    decision_status=status,
+                ), None
+            if session.terms:
+                raise GuidedStepError
+            checked = await session.inspect(self.guided)
+            if checked.phase == "pairing_pending":
+                checked = await checked.receive_review(
+                    self.guided, launch.review_deadline, check_active
+                )
+            return checked, None
         if action == "pairings":
             if self.pairing:
                 raise GuidedStepError
@@ -379,9 +423,9 @@ class Sessions:
             return replace(
                 session, revision=session.revision + 1, phase="pairing_pending"
             ), proof
-        intent = (publication.profile, publication.address) if publication else None
+        publication = (intent.profile, intent.address) if intent else None
         prepared = await session.prepare(
-            self.guided, publication=intent, check_active=check_active
+            self.guided, publication=publication, check_active=check_active
         )
         return prepared, None
 
@@ -391,11 +435,15 @@ class Sessions:
         session: ConnectionSession,
         check: ConnectionCheck,
         action: str,
-        publication: Publication | None,
+        intent: Intent | None,
     ) -> Response:
         def unavailable() -> Response:
-            if action == "pairings" and self.pairing:
-                # A worker might have issued the proof before losing its reply.
+            if (
+                (action == "pairings" and self.pairing)
+                or session.phase == "pairing_pending"
+                or isinstance(intent, Decision | Unlock)
+            ):
+                # The worker may have consumed the receipt or applied the change.
                 launch.close("blocked")
                 return error("denied")
             return error("unavailable")
@@ -405,7 +453,7 @@ class Sessions:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + _CHECK_SECONDS
         task = self.pending = asyncio.create_task(
-            self._advance(launch, session, check, action, publication, deadline)
+            self._advance(launch, session, check, action, intent, deadline)
         )
         try:
             done, _ = await asyncio.wait({task}, timeout=_CHECK_SECONDS)
@@ -417,7 +465,7 @@ class Sessions:
                 checked, proof = task.result()
             except StalePreflightError:
                 return error("stale_revision")
-            except AmbiguousPairingError:
+            except (AmbiguousPairingError, ReviewUnavailableError):
                 launch.close("blocked")
                 return error("denied")
             except GuidedStepError:
@@ -444,6 +492,9 @@ class Sessions:
                 response.status_code = 202
                 response.headers["Location"] = f"{ROOT}/{checked.id}"
             return response
+        except asyncio.CancelledError:
+            unavailable()
+            raise
         finally:
             if task.done():
                 self._release(task)
@@ -454,6 +505,13 @@ class Sessions:
     def _release(
         self, task: asyncio.Task[tuple[ConnectionSession, str | None]]
     ) -> None:
-        if not task.cancelled():
-            task.exception()  # Consume failures even after expiry or cancellation.
+        if not task.cancelled() and task.exception() is None:
+            checked, _ = task.result()
+            # Discard a newly issued review if cancellation beat its response.
+            if (
+                checked.phase == "review_access"
+                and checked is not self.session
+                and checked.review
+            ):
+                checked.review.close()
         self.pending = None
