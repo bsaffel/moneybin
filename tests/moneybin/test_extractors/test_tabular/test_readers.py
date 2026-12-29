@@ -526,6 +526,10 @@ class TestReadResultTransparency:
             read_file(f, info, skip_rows=0)
 
 
+# Stubbed beside pl.read_excel wherever the workbook bytes are invented.
+_SHEET_NAMES = "moneybin.extractors.tabular.readers._excel_sheet_names"
+
+
 class TestExcelReader:
     """Tests for Excel file reading."""
 
@@ -903,6 +907,14 @@ class TestExcelReader:
         result = read_file(path, FormatInfo(file_type="excel"), sheet="Sheet")
         assert result.skip_rows == 0
         assert result.has_header is True
+
+        # Without a name, the first sheet is read, so that is the one to report.
+        wb.create_sheet("Other")
+        wb.save(path)
+        by_default = read_file(path, FormatInfo(file_type="excel"))
+        assert by_default.sheet_used is None
+        assert by_default.sheet_read == "Sheet"
+        assert by_default.other_sheets == ["Other"]
         assert list(result.df.columns) == ["Date", "Amount", "Description"]
         assert result.df["Date"].to_list() == ["2026-01-01"]
 
@@ -946,6 +958,7 @@ class TestExcelReader:
             "column_3": ["Description", "Coffee"],
         })
         mocker.patch("polars.read_excel", return_value=stub_df)
+        mocker.patch(_SHEET_NAMES, return_value=("Sheet1",))
 
         result = read_file(
             tmp_path / "legacy_replay.xls",
@@ -1044,6 +1057,7 @@ class TestExcelReader:
             return probe_df if kwargs.get("has_header") is False else stub_df
 
         mocker.patch("polars.read_excel", side_effect=_fake_read_excel)
+        mocker.patch(_SHEET_NAMES, return_value=("Sheet1",))
 
         result = read_file(
             tmp_path / "legacy_replay.xls",
@@ -1126,6 +1140,7 @@ class TestExcelReader:
             "column_3": ["Coffee", "Tea"],
         })
         mocker.patch("polars.read_excel", return_value=stub_df)
+        mocker.patch(_SHEET_NAMES, return_value=("Sheet1",))
 
         result = read_file(
             tmp_path / "legacy_headerless.xls",
@@ -1160,6 +1175,7 @@ class TestExcelReader:
             "column_3": ["Coffee", "Tea"],
         })
         mocker.patch("polars.read_excel", return_value=stub_df)
+        mocker.patch(_SHEET_NAMES, return_value=("Sheet1",))
 
         result = read_file(
             tmp_path / "legacy_headerless_nativedate.xls",
@@ -1193,6 +1209,7 @@ class TestExcelReader:
             "column_3": ["Coffee", "Tea"],
         })
         mocker.patch("polars.read_excel", return_value=stub_df)
+        mocker.patch(_SHEET_NAMES, return_value=("Sheet1",))
 
         result = read_file(
             tmp_path / "legacy_headerless.xls",

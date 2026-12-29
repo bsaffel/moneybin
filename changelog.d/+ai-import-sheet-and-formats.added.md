@@ -1,0 +1,1 @@
+AI apps can choose a workbook's sheet, the date format, and the number format when previewing an import, and confirming imports exactly what the preview showed. Import previews now name the sheet they read and list the workbook's other sheets, in AI apps and in `moneybin import preview`.

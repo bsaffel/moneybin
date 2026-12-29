@@ -388,7 +388,7 @@ Access: write, idempotent. Sensitivity: at least `medium`.
 
 ### import_preview
 
-Persist an exact, expiring staged-import preview. For a tabular file, mapping={destination_field: source_column} corrects the detected column mapping — it merges onto the proposal rather than replacing it, so name only the fields to change. Destinations are transaction_date, description, and either amount or the debit_amount/credit_amount pair (never both shapes). A staged preview is immutable, so this is the only place to correct a mapping; import_confirm ratifies the preview unchanged. A PDF needing AI help first returns ai_assistance_required: nothing is sent until the person consents. Show them consent_request.risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Only the account numbers, routing numbers and SSNs MoneyBin identified are redacted. outcome, row_count and row_kind predict the import (in error.details on refusal).
+Persist an exact, expiring staged-import preview. For a tabular file, mapping={destination_field: source_column} corrects only the fields it names. Destinations are transaction_date, description, and either amount or the debit_amount/credit_amount pair (never both shapes). sheet picks a workbook's sheet (see data.other_sheets), date_format is a strptime string, and number_format says how amounts are written. import_confirm ratifies the preview unchanged, so correct any of these here. A PDF needing AI help first returns ai_assistance_required: nothing is sent until the person consents. Show them consent_request.risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Only the account numbers, routing numbers and SSNs MoneyBin identified are redacted. outcome, row_count and row_kind predict the import (in error.details on refusal).
 
 Access: write, not idempotent. Sensitivity: up to `critical`.
 
@@ -398,6 +398,9 @@ Access: write, not idempotent. Sensitivity: up to `critical`.
 | `mapping` | object of string |  |  |
 | `omit_fields` | array of string |  |  |
 | `confirmation_token` | string |  |  |
+| `sheet` | string |  |  |
+| `date_format` | string |  |  |
+| `number_format` | one of `us`, `european`, `swiss_french`, `zero_decimal` |  |  |
 
 ### import_revert
 

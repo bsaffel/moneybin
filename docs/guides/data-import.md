@@ -491,6 +491,16 @@ JSON and redirected calls, and any call with `--yes`, keep the explicit `--confi
 - It cannot name a required field or conflict with an override.
 - MCP callers supply `omit_fields=["status"]` when creating a new `import_preview`. `import_confirm` consumes its unchanged staged plan.
 
+#### Choose the sheet, date format, or number format from an AI app
+
+`import_preview` names the workbook sheet it read (`sheet`) and lists the rest (`other_sheets`). It reads the sheet with the most rows unless you ask for another. Ask your AI app to preview again with any of these:
+
+- `sheet`: the sheet's exact name.
+- `date_format`: a strptime string, such as `%d/%m/%Y`.
+- `number_format`: `us`, `european`, `swiss_french`, or `zero_decimal`.
+
+They accept the same values as `--sheet`, `--date-format`, and `--number-format`. `import_confirm` then imports exactly what the preview showed.
+
 #### Sign conventions
 
 MoneyBin stores expenses as negative and income as positive. Institutions encode them differently. Auto-detection usually picks the right convention, and `--sign` overrides it:

@@ -1,5 +1,5 @@
 {
-  "sha256": "86e9a6fea67ee8c8775ef2bb81c54c623ed6e082504092e49c1e3ebb8a22367f",
+  "sha256": "182cbc9e2c3b1fc3bb7f93a2d890b79dfed096f86b51991085d051d9bc84341d",
   "tool_count": 50,
   "tools": [
     {
@@ -1912,11 +1912,22 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Persist an exact, expiring staged-import preview. For a tabular file, mapping={destination_field: source_column} corrects the detected column mapping \u2014 it merges onto the proposal rather than replacing it, so name only the fields to change. Destinations are transaction_date, description, and either amount or the debit_amount/credit_amount pair (never both shapes). A staged preview is immutable, so this is the only place to correct a mapping; import_confirm ratifies the preview unchanged. A PDF needing AI help first returns ai_assistance_required: nothing is sent until the person consents. Show them consent_request.risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Only the account numbers, routing numbers and SSNs MoneyBin identified are redacted. outcome, row_count and row_kind predict the import (in error.details on refusal).",
+        "description": "Persist an exact, expiring staged-import preview. For a tabular file, mapping={destination_field: source_column} corrects only the fields it names. Destinations are transaction_date, description, and either amount or the debit_amount/credit_amount pair (never both shapes). sheet picks a workbook's sheet (see data.other_sheets), date_format is a strptime string, and number_format says how amounts are written. import_confirm ratifies the preview unchanged, so correct any of these here. A PDF needing AI help first returns ai_assistance_required: nothing is sent until the person consents. Show them consent_request.risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Only the account numbers, routing numbers and SSNs MoneyBin identified are redacted. outcome, row_count and row_kind predict the import (in error.details on refusal).",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
             "confirmation_token": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "date_format": {
               "anyOf": [
                 {
                   "type": "string"
@@ -1944,6 +1955,23 @@
               ],
               "default": null
             },
+            "number_format": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "us",
+                    "european",
+                    "swiss_french",
+                    "zero_decimal"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "omit_fields": {
               "anyOf": [
                 {
@@ -1951,6 +1979,17 @@
                     "type": "string"
                   },
                   "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "sheet": {
+              "anyOf": [
+                {
+                  "type": "string"
                 },
                 {
                   "type": "null"
@@ -1967,12 +2006,12 @@
         "name": "import_preview",
         "title": "Import Preview"
       },
-      "description_bytes": 893,
-      "input_schema_bytes": 410,
+      "description_bytes": 887,
+      "input_schema_bytes": 686,
       "name": "import_preview",
       "other_bytes": 82,
       "output_schema_bytes": 0,
-      "total_bytes": 1526
+      "total_bytes": 1793
     },
     {
       "annotation_bytes": 90,
@@ -5822,5 +5861,5 @@
       "total_bytes": 642
     }
   ],
-  "total_bytes": 72260
+  "total_bytes": 72527
 }

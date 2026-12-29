@@ -327,6 +327,8 @@ class CLITabularPreviewPayload:
     outcome: Annotated[str, DataClass.TXN_TYPE]
     row_count: Annotated[int, DataClass.AGGREGATE]
     row_kind: Annotated[str, DataClass.TXN_TYPE]
+    sheet: Annotated[str | None, DataClass.TXN_TYPE] = None
+    other_sheets: Annotated[list[str], DataClass.TXN_TYPE] = field(default_factory=list)
     header_position_ambiguous: Annotated[bool, DataClass.AGGREGATE] = False
     header_position_ambiguous_rows: Annotated[
         list[dict[str, str]], DataClass.DESCRIPTION
@@ -557,6 +559,8 @@ class ImportPreviewPayload:
     outcome: Annotated[str, DataClass.TXN_TYPE]
     row_count: Annotated[int, DataClass.AGGREGATE]
     row_kind: Annotated[str, DataClass.TXN_TYPE]
+    sheet: Annotated[str | None, DataClass.TXN_TYPE] = None
+    other_sheets: Annotated[list[str], DataClass.TXN_TYPE] = field(default_factory=list)
     header_position_ambiguous: Annotated[bool, DataClass.AGGREGATE] = False
     header_position_ambiguous_rows: Annotated[
         list[dict[str, str]], DataClass.DESCRIPTION
@@ -598,6 +602,8 @@ class ImportTabularPreviewCoarsePayload(_ResultOutcome):
     skip_rows: Annotated[int, DataClass.AGGREGATE]
     has_header: Annotated[bool, DataClass.AGGREGATE]
     rows_in_file: Annotated[int, DataClass.AGGREGATE]
+    sheet: Annotated[str | None, DataClass.TXN_TYPE] = None
+    other_sheets: Annotated[list[str], DataClass.TXN_TYPE] = Field(default_factory=list)
     header_position_ambiguous: Annotated[bool, DataClass.AGGREGATE] = False
     header_position_ambiguous_rows: Annotated[
         list[dict[str, str]], DataClass.DESCRIPTION

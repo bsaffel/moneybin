@@ -1203,9 +1203,15 @@ Confirming a file the import log already holds loads nothing and returns
 ### `import_preview` — preview file structure
 
 ```python
-def import_preview(file_path: str, mapping: dict[str, str] | None = None) -> PreviewResult:
+def import_preview(
+    file_path: str,
+    mapping: dict[str, str] | None = None,
+    sheet: str | None = None,
+    date_format: str | None = None,
+    number_format: NumberFormatType | None = None,
+) -> PreviewResult:
     # Returns: headers, sample_rows, detected_format, delimiter, encoding,
-    #          sheet_names (Excel), row_count_estimate, has_header, skip_rows,
+    #          sheet, other_sheets (Excel), row_count_estimate, has_header, skip_rows,
     #          rows_in_file (row-count reconciliation)
 ```
 
