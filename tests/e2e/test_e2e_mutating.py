@@ -8,6 +8,8 @@ other tests. Tests that need a fresh MONEYBIN_HOME use tmp_path
 from __future__ import annotations
 
 import json
+import os
+import subprocess  # noqa: S404  # runs the shell commands MoneyBin prints
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -16,6 +18,7 @@ import pexpect
 import pytest
 
 from tests.e2e.conftest import (
+    FAST_ARGON2_ENV,
     FIXTURES_DIR,
     TEST_ENCRYPTION_KEY,
     TEST_PASSPHRASE,
@@ -1903,6 +1906,55 @@ class TestDemo:
         # demo once shipped 0% categorized while still reporting "clean".
         assert payload["doctor_failing"] == 0, payload["doctor_failing_names"]
         assert payload["categorized_count"] / payload["transaction_count"] > 0.7
+
+    def test_printed_suggestions_run_verbatim_from_a_source_checkout(
+        self, tmp_path: Path
+    ) -> None:
+        """Pasted back into a shell set to another profile, each opens the demo."""
+        env = {
+            **os.environ,
+            **FAST_ARGON2_ENV,
+            **base_env(tmp_path, "demo"),
+            "MONEYBIN_PROFILE": "personal",
+            "MONEYBIN_IMPORT___INBOX_ROOT": str(tmp_path / "inbox-root"),
+            "UV_NO_SYNC": "1",
+            # The checkout's own `moneybin` is not on a user's PATH.
+            "PATH": os.pathsep.join(
+                entry
+                for entry in os.environ["PATH"].split(os.pathsep)
+                if not (Path(entry) / "moneybin").exists()
+            ),
+        }
+        env.pop("UV_RUN_RECURSION_DEPTH", None)
+        env.pop("VIRTUAL_ENV", None)
+
+        def shell(command: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(  # noqa: S603  # commands MoneyBin printed itself
+                ["/bin/sh", "-c", command],
+                cwd=Path(__file__).parents[2],
+                env=env,
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                timeout=300,
+            )
+
+        receipt = shell("uv run moneybin demo --yes --years 1")
+        assert receipt.returncode == 0, receipt.stderr
+        commands = [
+            line[line.index("uv run ") :]
+            for line in receipt.stdout.splitlines()
+            if "moneybin --profile demo" in line
+        ]
+        assert len(commands) == 5, receipt.stdout
+
+        for command in commands:
+            answer = shell(command)
+            assert answer.returncode == 0, (command, answer.stderr)
+            assert "has no rows" not in answer.stdout, command
+            assert "No rows matched" not in answer.stdout, command
+            if command.endswith(" review"):
+                assert "--profile demo review --interactive" in answer.stdout
 
     def test_demo_rerun_after_a_real_cli_run(self, tmp_path: Path) -> None:
         """A second `moneybin demo` rebuilds the profile the first one left behind.

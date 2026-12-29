@@ -6,6 +6,7 @@ test_demo_service.py and the e2e suite.
 
 import dataclasses
 import json
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -36,6 +37,8 @@ def _fake_result(**overrides: Any) -> DemoResult:
         total_liabilities=Decimal("7654.33"),
         per_currency=[_segment("USD", "12345.67")],
         previous_default="personal",
+        start_date=date(2023, 1, 1),
+        end_date=date(2025, 12, 31),
     )
     return dataclasses.replace(base, **overrides)
 
@@ -352,7 +355,7 @@ def test_demo_quiet_suppresses_status_but_not_the_answer(mocker: Any) -> None:
     assert "12,345.67" in result.stdout
     # Status chatter is.
     assert "Demo profile ready" in result.output
-    assert "Try next" not in result.output
+    assert "--profile demo" not in result.output
 
 
 @pytest.mark.unit
@@ -412,3 +415,53 @@ def test_demo_receipt_names_what_doctor_warns_about(mocker: Any) -> None:
     assert json.loads(envelope.stdout)["data"]["doctor_warning_names"] == [
         "net_worth_stale_balance"
     ]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("uv_run", "launcher"), [(True, "uv run moneybin"), (False, "moneybin")]
+)
+def test_demo_suggestions_open_the_demo_at_its_last_month(
+    mocker: Any, monkeypatch: pytest.MonkeyPatch, uv_run: bool, launcher: str
+) -> None:
+    """Each command stands alone on a line in the form the launching shell can run."""
+    if uv_run:
+        monkeypatch.setenv("UV_RUN_RECURSION_DEPTH", "1")
+    else:
+        monkeypatch.delenv("UV_RUN_RECURSION_DEPTH", raising=False)
+    _patch_service(
+        mocker, _fake_result(doctor_warning_names=["net_worth_stale_balance"])
+    )
+
+    result = runner.invoke(app, ["demo", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    commands = [
+        line[line.index(launcher) :]
+        for line in result.stdout.splitlines()
+        if "moneybin " in line
+    ]
+    assert commands == [
+        f"{launcher} profile switch personal",
+        f"{launcher} --profile demo system doctor",
+        f"{launcher} --profile demo reports spending-trend"
+        " --from-month 2025-12 --to-month 2025-12",
+        f"{launcher} --profile demo reports cash-flow"
+        " --from-month 2025-12 --to-month 2025-12 --by category",
+        f"{launcher} --profile demo reports net-worth-currencies",
+        f"{launcher} --profile demo review",
+    ]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("stale", [True, False])
+def test_demo_explains_its_dates_and_only_a_warning_that_fired(
+    mocker: Any, stale: bool
+) -> None:
+    names = ["net_worth_stale_balance"] if stale else []
+    _patch_service(mocker, _fake_result(doctor_warning_names=names))
+
+    text = " ".join(runner.invoke(app, ["demo", "--yes"]).stdout.split())
+
+    assert "The sample data ends on 2025-12-31" in text
+    assert ("net_worth_stale_balance warning is expected" in text) is stale

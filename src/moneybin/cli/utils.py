@@ -90,6 +90,16 @@ def generated_cli_command(*parts: object) -> str:
     return shlex.join(argv)
 
 
+def shell_cli_command(*parts: object) -> str:
+    """Build a command that runs in the shell that launched this process.
+
+    In a source checkout `moneybin` is on PATH only inside `uv run`, which marks
+    the processes it starts with `UV_RUN_RECURSION_DEPTH`.
+    """
+    launcher = "uv run " if "UV_RUN_RECURSION_DEPTH" in os.environ else ""
+    return f"{launcher}{generated_cli_command(*parts)}"
+
+
 _LEGACY_STATE_MARKER_PREFIX = re.compile(r"^(✅|❌|⚠️?|⏭️?|👀|❓|💡)(?=\s)")
 
 

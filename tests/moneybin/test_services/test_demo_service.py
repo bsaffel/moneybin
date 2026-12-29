@@ -6,6 +6,8 @@ real end-to-end pipeline is proven by the `moneybin demo` e2e test.
 """
 
 import datetime
+import json
+import shlex
 from collections.abc import Generator
 from decimal import Decimal
 from pathlib import Path
@@ -466,6 +468,40 @@ def test_demo_ships_a_categorized_profile(
         merchants = db.execute("SELECT COUNT(*) FROM app.user_merchants").fetchone()
         assert merchants is not None
         assert merchants[0] > 0
+
+
+@pytest.mark.integration
+def test_every_printed_suggestion_has_an_answer_either_side_of_new_year(
+    built_demo_profile: DemoResult, mocker: Any
+) -> None:
+    """The sample stays at its own dates while the reader's calendar moves on."""
+    from typer.testing import CliRunner
+
+    from moneybin.cli.main import app
+
+    service = mocker.patch("moneybin.services.demo_service.DemoService").return_value
+    service.profile_has_data.return_value = False
+    service.run.return_value = built_demo_profile
+    today = mocker.patch(
+        "moneybin.services.profile_settings_service.ProfileSettingsService.today"
+    )
+    runner = CliRunner()
+    receipt = runner.invoke(app, ["demo", "--yes"])
+    assert receipt.exit_code == 0, receipt.output
+    reports = [
+        shlex.split(line[line.index("--profile demo") :])
+        for line in receipt.stdout.splitlines()
+        if "--profile demo reports" in line
+    ]
+    assert len(reports) == 3
+
+    year = built_demo_profile.end_date.year
+    for day in (datetime.date(year + 1, 12, 31), datetime.date(year + 2, 1, 1)):
+        today.return_value = day
+        for command in reports:
+            answer = runner.invoke(app, [*command, "--output", "json"])
+            assert answer.exit_code == 0, answer.output
+            assert json.loads(answer.stdout)["data"], (day, command)
 
 
 @pytest.mark.integration
