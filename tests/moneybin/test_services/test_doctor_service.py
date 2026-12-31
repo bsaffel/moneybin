@@ -18,6 +18,7 @@ from pytest_mock import MockerFixture
 from moneybin.audits.runner import AuditDefinitionError, load_audit_queries
 from moneybin.config import get_settings
 from moneybin.database import SQLMESH_ROOT, Database
+from moneybin.matching.engine import TransactionMatcher
 from moneybin.orchestration.refresh import RefreshResult
 from moneybin.repositories import concrete_repo_classes
 from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisionsRepo
@@ -4919,12 +4920,37 @@ def _insert_unioned_row(
 def _unproposed_result(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> InvariantResult:
-    """Run the full doctor report (SQLMesh mocked) and return the unproposed check."""
+    """Return the unproposed check, after proving it agrees with a real match pass.
+
+    Every fixture that comes through here also pins the shared contract: the
+    count reported is the number of decisions a pass then writes, and that pass,
+    the remedy the finding recommends, clears the warning.
+    """
     _use_audits(monkeypatch, _CLEAN_AUDITS)
-    report = DoctorService(db).run_all()
-    return next(
-        r for r in report.invariants if r.name == "unproposed_cross_source_duplicates"
-    )
+
+    def check() -> InvariantResult:
+        report = DoctorService(db).run_all()
+        return next(
+            r
+            for r in report.invariants
+            if r.name == "unproposed_cross_source_duplicates"
+        )
+
+    def cross_source_decisions() -> int:
+        row = db.execute(
+            "SELECT COUNT(*) FROM app.match_decisions "
+            "WHERE match_type = 'dedup' AND match_tier = '3'"
+        ).fetchone()
+        assert row is not None
+        return row[0]
+
+    result = check()
+    before = cross_source_decisions()
+    TransactionMatcher(db, get_settings().matching).run()
+    reported = sum(int(entry.split()[0]) for entry in result.affected_ids)
+    assert reported == cross_source_decisions() - before
+    assert check().status == "pass"
+    return result
 
 
 @pytest.mark.unit
@@ -4946,28 +4972,15 @@ def test_cross_source_pair_with_no_decision_either_side_warns(
     result = _unproposed_result(doctor_db, monkeypatch)
 
     assert result.status == "warn"
-    assert result.affected_ids == ["up to 1 unreviewed pair"]
+    assert result.affected_ids == ["1 unreviewed pair"]
     assert result.account_ids == ["ACC1"]
 
 
 @pytest.mark.unit
-def test_a_fresh_three_way_cluster_reports_pairs_as_an_upper_bound(
+def test_a_fresh_three_way_cluster_reports_the_two_proposals_it_becomes(
     doctor_db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Three mutually-duplicate rows, no prior decision: 3 pairs, 2 proposals.
-
-    The closure CTEs read *persisted* decisions, while ``assign_components``
-    additionally unions candidates as it walks them inside one run. With nothing
-    persisted there are no edges to read, so all three pairwise combinations
-    survive, while a rematch links them into one component and writes two. The
-    figure is therefore an upper bound, and the finding has to say so — otherwise
-    the remedy it recommends visibly under-delivers against its own number.
-
-    Pinned rather than corrected: the pairs genuinely carry no decision, so the
-    detection is right and only the arithmetic is loose. Simulating the dynamic
-    union in SQL would trade a wording problem for a correctness risk in the one
-    check that caught the 2026-08-08 incident.
-    """
+    """Three copies of one transaction take two links to join, not three pairs."""
     _seed_prep_unioned(doctor_db, 0)
     _insert_unioned_row(doctor_db, stid="ofx1", source_type="ofx")
     _insert_unioned_row(doctor_db, stid="csv1", source_type="csv")
@@ -4976,11 +4989,52 @@ def test_a_fresh_three_way_cluster_reports_pairs_as_an_upper_bound(
     result = _unproposed_result(doctor_db, monkeypatch)
 
     assert result.status == "warn"
-    # 3 nodes with no persisted edge → all 3 pairwise combinations survive.
-    assert result.affected_ids == ["up to 3 unreviewed pairs"]
+    assert result.affected_ids == ["2 unreviewed pairs"]
     assert result.account_ids == ["ACC1"]
-    assert result.detail is not None
-    assert "upper bound" in result.detail
+
+
+@pytest.mark.unit
+def test_distinct_simplefin_charges_from_two_syncs_do_not_warn_forever(
+    doctor_db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two equal SimpleFIN charges and one CSV row: one proposal, then silence.
+
+    Two events of one SimpleFIN account are distinct charges even when separate
+    syncs delivered them, so once one is linked to the CSV row the matcher never
+    links the other.
+    """
+    from tests.moneybin.test_extractors.test_simplefin_extractor import load, source
+
+    _seed_prep_unioned(doctor_db, 0)
+    for batch in (1, 2):
+        load(
+            doctor_db,
+            source(
+                batch=batch, day=batch, transaction_changes={"id": f"event-{batch}"}
+            ),
+            job=batch,
+        )
+    references = doctor_db.execute(
+        "SELECT DISTINCT transaction_reference, source_origin "
+        "FROM raw.simplefin_transactions ORDER BY 1"
+    ).fetchall()
+    assert len(references) == 2
+    for number, (reference, origin) in enumerate(references):
+        _insert_unioned_row(
+            doctor_db,
+            stid=reference,
+            source_type="simplefin",
+            source_origin=origin,
+            source_file=f"sync_{number}",
+        )
+    _insert_unioned_row(
+        doctor_db, stid="csv1", source_type="csv", source_file="march.csv"
+    )
+
+    result = _unproposed_result(doctor_db, monkeypatch)
+
+    assert result.status == "warn"
+    assert result.affected_ids == ["1 unreviewed pair"]
 
 
 @pytest.mark.unit
@@ -5082,7 +5136,7 @@ def test_same_source_type_from_two_origins_warns(
     result = _unproposed_result(doctor_db, monkeypatch)
 
     assert result.status == "warn"
-    assert result.affected_ids == ["up to 1 unreviewed pair"]
+    assert result.affected_ids == ["1 unreviewed pair"]
     assert result.account_ids == ["ACC1"]
 
 
@@ -5118,7 +5172,7 @@ def test_a_rejection_against_a_different_partner_does_not_suppress(
     result = _unproposed_result(doctor_db, monkeypatch)
 
     assert result.status == "warn"
-    assert result.affected_ids == ["up to 1 unreviewed pair"]
+    assert result.affected_ids == ["1 unreviewed pair"]
     assert result.account_ids == ["ACC1"]
 
 
@@ -5193,7 +5247,7 @@ def test_an_accepted_decision_on_only_one_side_does_not_suppress(
     result = _unproposed_result(doctor_db, monkeypatch)
 
     assert result.status == "warn"
-    assert result.affected_ids == ["up to 1 unreviewed pair"]
+    assert result.affected_ids == ["1 unreviewed pair"]
     assert result.account_ids == ["ACC1"]
 
 
@@ -5231,7 +5285,7 @@ def test_decisions_in_disjoint_components_do_not_suppress(
     result = _unproposed_result(doctor_db, monkeypatch)
 
     assert result.status == "warn"
-    assert result.affected_ids == ["up to 1 unreviewed pair"]
+    assert result.affected_ids == ["1 unreviewed pair"]
     assert result.account_ids == ["ACC1"]
 
 
@@ -5377,7 +5431,7 @@ def test_a_shared_file_on_two_seed_only_rows_does_not_suppress(
     result = _unproposed_result(doctor_db, monkeypatch)
 
     assert result.status == "warn"
-    assert result.affected_ids == ["up to 1 unreviewed pair"]
+    assert result.affected_ids == ["1 unreviewed pair"]
     assert result.account_ids == ["ACC1"]
 
 
@@ -5444,7 +5498,7 @@ def test_a_rejected_pairs_own_endpoints_register_no_source_guard(
     result = _unproposed_result(doctor_db, monkeypatch)
 
     assert result.status == "warn"
-    assert result.affected_ids == ["up to 1 unreviewed pair"]
+    assert result.affected_ids == ["1 unreviewed pair"]
     assert result.account_ids == ["ACC1"]
 
 
@@ -5486,9 +5540,13 @@ def test_two_components_from_four_files_still_warn(
 ) -> None:
     """The same shape with no shared file — the guard must not swallow this.
 
-    Identical to the fixture above in every respect except the file names: each
-    row now comes from its own import file, so ``sources_a & sources_b`` is
-    empty and ``assign_components`` would genuinely evaluate both cross edges.
+    The guard's fixture, except that each row now comes from its own import file
+    and connection. Separate connections keep the two rows of one type out of
+    within-source matching, which would join the components first. So
+    ``sources_a & sources_b`` is empty and ``assign_components`` evaluates the
+    cross edges; the first it keeps joins the components, so the rest are
+    redundant.
+
     Without this partner, a suppression that keyed on "both endpoints are in
     *some* component" would pass the test above and silently reinstate the
     blind spot this invariant exists to close.
@@ -5501,14 +5559,18 @@ def test_two_components_from_four_files_still_warn(
         ("csv2", "csv", "april.csv"),
     ):
         _insert_unioned_row(
-            doctor_db, stid=stid, source_type=source_type, source_file=source_file
+            doctor_db,
+            stid=stid,
+            source_type=source_type,
+            source_origin=source_file,
+            source_file=source_file,
         )
     doctor_db.execute(_TWO_PAIRED_COMPONENTS)
 
     result = _unproposed_result(doctor_db, monkeypatch)
 
     assert result.status == "warn"
-    assert result.affected_ids == ["up to 2 unreviewed pairs"]
+    assert result.affected_ids == ["1 unreviewed pair"]
     assert result.account_ids == ["ACC1"]
 
 
@@ -5543,7 +5605,7 @@ def test_a_transfer_decision_does_not_count_as_dedup_consideration(
     result = _unproposed_result(doctor_db, monkeypatch)
 
     assert result.status == "warn"
-    assert result.affected_ids == ["up to 1 unreviewed pair"]
+    assert result.affected_ids == ["1 unreviewed pair"]
     assert result.account_ids == ["ACC1"]
 
 
@@ -5579,7 +5641,7 @@ def test_another_accounts_decision_on_the_same_native_id_does_not_suppress(
     result = _unproposed_result(doctor_db, monkeypatch)
 
     assert result.status == "warn"
-    assert result.affected_ids == ["up to 1 unreviewed pair"]
+    assert result.affected_ids == ["1 unreviewed pair"]
     assert result.account_ids == ["ACC1"]
 
 

@@ -4,6 +4,8 @@ import json
 from datetime import UTC, datetime
 from unittest.mock import MagicMock
 
+import pytest
+
 from moneybin.config import MatchingSettings
 from moneybin.database import Database
 from moneybin.matching.engine import MatchResult, TransactionMatcher
@@ -157,7 +159,7 @@ class TestRunTierAssignment:
         )
 
     def test_a_disagreeing_edge_does_not_suppress_an_agreeing_one(
-        self, db: Database
+        self, db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The mergeable pair wins assignment even when a doomed pair scores higher.
 
@@ -176,11 +178,15 @@ class TestRunTierAssignment:
         )
         doomed = self._within_source_pair("y", 0.97, agree=False)
         mergeable = self._within_source_pair("z", 0.96, agree=True)
+        monkeypatch.setattr(
+            "moneybin.matching.engine.get_candidates_within_source",
+            MagicMock(return_value=[doomed, mergeable]),
+        )
         result = MatchResult()
 
         matcher._run_tier(  # pyright: ignore[reportPrivateUsage]
             tier="2b",
-            candidates_fn=lambda: [doomed, mergeable],
+            rejected_pairs=[],
             seed_edges=[],
             result=result,
         )
