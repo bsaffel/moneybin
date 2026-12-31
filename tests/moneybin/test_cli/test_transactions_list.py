@@ -535,6 +535,8 @@ def test_the_suggested_continuation_command_reruns_with_the_same_filters() -> No
                         "Test Bank",
                         "--from",
                         "2026-01-01",
+                        "--merchant",
+                        "Coffee Shop",
                         "--uncategorized",
                         "--limit",
                         "2",
@@ -559,6 +561,7 @@ def test_the_suggested_continuation_command_reruns_with_the_same_filters() -> No
     kwargs = rerun.call_args.kwargs
     assert kwargs["accounts"] == ["Test Bank"]
     assert kwargs["date_from"] == "2026-01-01"
+    assert kwargs["merchant"] == "Coffee Shop"
     assert kwargs["uncategorized_only"] is True
     assert kwargs["limit"] == 2
     assert kwargs["cursor"] == "c1"

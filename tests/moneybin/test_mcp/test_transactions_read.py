@@ -2,20 +2,30 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from fastmcp import FastMCP
+from typer.testing import CliRunner
 
+from moneybin.cli.main import app
 from moneybin.database import get_database
 from moneybin.mcp.tools.transactions import (
     register_transactions_tools,
     transactions,
 )
+from moneybin.seeds import refresh_views
+from moneybin.services.transaction_service import TransactionService
 from tests.moneybin.db_helpers import name_account
 
 pytestmark = pytest.mark.usefixtures("mcp_db")
+
+
+def _scope(**filters: Any) -> dict[str, object]:
+    return TransactionService._get_cursor_scope(**filters)  # pyright: ignore[reportPrivateUsage]
 
 
 def _insert_transactions() -> None:
@@ -89,10 +99,10 @@ async def test_transactions_combines_every_filter(
     _insert_transactions()
 
     coarse = await transactions(
-        account="ACC001",
+        accounts=["ACC001"],
         start=date(2025, 6, 1),
         end=date(2025, 6, 30),
-        category="Food & Drink",
+        categories=["Food & Drink"],
         min_amount=Decimal("-50.00"),
         text="coffee",
         limit=100,
@@ -109,7 +119,7 @@ async def test_transactions_combines_every_filter(
 async def test_unknown_category_is_an_error_not_an_empty_page(mcp_db: object) -> None:
     _insert_transactions()
 
-    body = (await transactions(category="Food & Drnik")).to_dict()
+    body = (await transactions(categories=["Food & Drnik"])).to_dict()
 
     assert body["status"] == "error"
     assert body["error"]["code"] == "taxonomy_category_reference_not_found"
@@ -133,14 +143,14 @@ async def test_an_archived_account_is_found_by_id_and_by_name(
         )
         name_account(db, "ACC001", "Archived Checking")
 
-    coarse = await transactions(account="ACC001", limit=100)
+    coarse = await transactions(accounts=["ACC001"], limit=100)
 
     assert [row.transaction_id for row in coarse.data.transactions] == [
         "txn_1",
         "txn_2",
     ]
 
-    by_name = await transactions(account="Archived Checking", limit=100)
+    by_name = await transactions(accounts=["Archived Checking"], limit=100)
 
     assert by_name.data.transactions == coarse.data.transactions
 
@@ -164,19 +174,19 @@ async def test_transactions_coarse_paginates_with_exact_counts(
     _insert_transactions()
 
     first = await transactions(
-        account="ACC001",
+        accounts=["ACC001"],
         start=date(2025, 6, 1),
         end=date(2025, 6, 30),
-        category="Food & Drink",
+        categories=["Food & Drink"],
         min_amount=Decimal("-100.00"),
         max_amount=Decimal("0.00"),
         limit=1,
     )
     second = await transactions(
-        account="ACC001",
+        accounts=["ACC001"],
         start=date(2025, 6, 1),
         end=date(2025, 6, 30),
-        category="Food & Drink",
+        categories=["Food & Drink"],
         min_amount=Decimal("-100.00"),
         max_amount=Decimal("0.00"),
         limit=1,
@@ -199,10 +209,10 @@ async def test_transactions_coarse_paginates_with_exact_counts(
         action for action in first.actions if action.startswith("Continue with ")
     )
     for argument in (
-        "account='ACC001'",
+        "accounts=['ACC001']",
         "start='2025-06-01'",
         "end='2025-06-30'",
-        "category='Food & Drink'",
+        "categories=['Food & Drink']",
         "min_amount=-100.00",
         "max_amount=0.00",
         "limit=1",
@@ -214,7 +224,7 @@ async def test_transactions_coarse_paginates_with_exact_counts(
 @pytest.mark.unit
 async def test_transaction_continuation_ignores_newer_matching_insert() -> None:
     _insert_transactions()
-    first = await transactions(account="ACC001", limit=1)
+    first = await transactions(accounts=["ACC001"], limit=1)
 
     with get_database(read_only=False) as db:
         db.execute(
@@ -229,7 +239,7 @@ async def test_transaction_continuation_ignores_newer_matching_insert() -> None:
             """
         )
     second = await transactions(
-        account="ACC001",
+        accounts=["ACC001"],
         limit=1,
         cursor=first.next_cursor,
     )
@@ -245,7 +255,7 @@ async def test_transaction_continuation_keeps_initial_total_after_tail_insert() 
     from moneybin.protocol.pagination import decode_keyset_cursor
 
     _insert_transactions()
-    first = await transactions(account="ACC001", limit=1)
+    first = await transactions(accounts=["ACC001"], limit=1)
 
     with get_database(read_only=False) as db:
         db.execute(
@@ -260,7 +270,7 @@ async def test_transaction_continuation_keeps_initial_total_after_tail_insert() 
             """
         )
     second = await transactions(
-        account="ACC001",
+        accounts=["ACC001"],
         limit=1,
         cursor=first.next_cursor,
     )
@@ -271,16 +281,7 @@ async def test_transaction_continuation_keeps_initial_total_after_tail_insert() 
     continuation = decode_keyset_cursor(
         second.next_cursor,
         namespace="transactions",
-        scope={
-            "account": "acc001",
-            "category": None,
-            "end": None,
-            "max_amount": None,
-            "merchant": None,
-            "min_amount": None,
-            "start": None,
-            "text": None,
-        },
+        scope=_scope(accounts=["acc001"]),
     )
     assert continuation.total == 2
 
@@ -300,24 +301,15 @@ async def test_transactions_coarse_rejects_continuation_before_its_snapshot() ->
     from moneybin.protocol.pagination import encode_keyset_cursor
 
     _insert_transactions()
-    first = await transactions(account="ACC001", limit=1)
+    first = await transactions(accounts=["ACC001"], limit=1)
     assert [row.transaction_id for row in first.data.transactions] == ["txn_1"]
 
     response = await transactions(
-        account="ACC001",
+        accounts=["ACC001"],
         limit=1,
         cursor=encode_keyset_cursor(
             namespace="transactions",
-            scope={
-                "account": "acc001",
-                "category": None,
-                "end": None,
-                "max_amount": None,
-                "merchant": None,
-                "min_amount": None,
-                "start": None,
-                "text": None,
-            },
+            scope=_scope(accounts=["acc001"]),
             snapshot=("2025-06-01", "txn_1"),
             after=("2025-12-31", "txn_0"),
             total=2,
@@ -343,20 +335,11 @@ async def test_transactions_coarse_rejects_an_inversion_spelled_in_two_iso_forms
     _insert_transactions()
 
     response = await transactions(
-        account="ACC001",
+        accounts=["ACC001"],
         limit=1,
         cursor=encode_keyset_cursor(
             namespace="transactions",
-            scope={
-                "account": "acc001",
-                "category": None,
-                "end": None,
-                "max_amount": None,
-                "merchant": None,
-                "min_amount": None,
-                "start": None,
-                "text": None,
-            },
+            scope=_scope(accounts=["acc001"]),
             snapshot=("20250601", "txn_1"),
             after=("2025-06-02", "txn_0"),
             total=2,
@@ -372,11 +355,11 @@ async def test_transactions_coarse_cursor_is_bound_to_filters(
     mcp_db: object,
 ) -> None:
     _insert_transactions()
-    first = await transactions(account="ACC001", limit=1)
+    first = await transactions(accounts=["ACC001"], limit=1)
 
     response = await transactions(
-        account="ACC001",
-        category="Food & Drink",
+        accounts=["ACC001"],
+        categories=["Food & Drink"],
         limit=1,
         cursor=first.next_cursor,
     )
@@ -391,16 +374,7 @@ async def test_transactions_coarse_rejects_non_date_key_before_query() -> None:
 
     cursor = encode_keyset_cursor(
         namespace="transactions",
-        scope={
-            "account": None,
-            "category": None,
-            "end": None,
-            "max_amount": None,
-            "merchant": None,
-            "min_amount": None,
-            "start": None,
-            "text": None,
-        },
+        scope=_scope(),
         snapshot=("not-a-date", "txn-a"),
         after=("also-not-a-date", "txn-b"),
         total=2,
@@ -420,26 +394,17 @@ async def test_transaction_cursor_is_validated_before_reference_data_access() ->
 
     cursor = encode_keyset_cursor(
         namespace="transactions",
-        scope={
-            "account": "checking",
-            "category": None,
-            "end": None,
-            "max_amount": None,
-            "merchant": None,
-            "min_amount": None,
-            "start": None,
-            "text": None,
-        },
+        scope=_scope(accounts=["checking"]),
         snapshot=("not-a-date", "txn-a"),
         after=("also-not-a-date", "txn-b"),
         total=2,
     )
 
     with patch(
-        "moneybin.mcp.tools.transactions.get_database",
+        "moneybin.services.transaction_service.AccountService",
         side_effect=AssertionError("reference data accessed"),
     ):
-        response = await transactions(account="CHECKING", cursor=cursor)
+        response = await transactions(accounts=["CHECKING"], cursor=cursor)
 
     assert response.error is not None
     assert response.error.code == "transaction_cursor_invalid"
@@ -490,3 +455,68 @@ async def test_transactions_rows_name_their_own_currency(mcp_db: object) -> None
 
     assert by_id["txn_eur"]["currency_code"] == "EUR"
     assert by_id["txn_usd"]["currency_code"] == "USD"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("tool_filters", "cli_flags", "expected"),
+    [
+        ({}, [], ["txn_1", "txn_2", "txn_3"]),
+        (
+            {"accounts": ["ACC001", "ACC002"]},
+            ["--account", "ACC001", "--account", "ACC002"],
+            ["txn_1", "txn_2", "txn_3"],
+        ),
+        ({"accounts": ["ACC002"]}, ["--account", "ACC002"], ["txn_3"]),
+        (
+            {"categories": ["Food & Drink", "Travel"]},
+            ["--category", "Food & Drink", "--category", "Travel"],
+            ["txn_1", "txn_2"],
+        ),
+        ({"merchant": "coffee house"}, ["--merchant", "coffee house"], ["txn_1"]),
+        ({"uncategorized": True}, ["--uncategorized"], ["txn_3"]),
+    ],
+)
+async def test_tool_and_command_list_the_same_transactions(
+    tool_filters: dict[str, Any], cli_flags: list[str], expected: list[str]
+) -> None:
+    """Both surfaces give the same rows, order and total for the same filters."""
+    _insert_transactions()
+    with get_database(read_only=False) as db:
+        db.execute(
+            """
+            INSERT INTO core.fct_transactions (
+                transaction_id, account_id, transaction_date, amount,
+                description, source_type, is_categorizable
+            ) VALUES (
+                'txn_3', 'ACC002', DATE '2025-05-31', -10.00,
+                'No category yet', 'ofx', TRUE
+            )
+            """
+        )
+        # The command reopens the database, which rebuilds both views from these.
+        db.execute(
+            """
+            INSERT INTO app.user_merchants (merchant_id, canonical_name, created_by)
+            VALUES ('merchant_coffee', 'Coffee House', 'user')
+            """
+        )
+        db.execute(
+            """
+            INSERT INTO app.user_categories (category_id, category)
+            VALUES ('cat_food', 'Food & Drink'), ('cat_travel', 'Travel')
+            """
+        )
+        refresh_views(db)
+
+    tool = (await transactions(**tool_filters)).to_dict()
+    command = CliRunner().invoke(
+        app, ["transactions", "list", *cli_flags, "--output", "json"]
+    )
+
+    assert command.exit_code == 0, command.output
+    listed = json.loads(command.stdout)
+    for body in (tool, listed):
+        rows = body["data"]["transactions"]
+        assert [row["transaction_id"] for row in rows] == expected
+        assert body["summary"]["total_count"] == len(expected)

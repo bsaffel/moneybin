@@ -829,20 +829,21 @@ Declare one imported category term's mapping state.
 
 ### transactions
 
-Query operational transactions with exact cursor pagination. Filter by resolved account or merchant, date, category, amount, or text. Amounts use the accounting convention: negative = expense, positive = income; transfers exempt. Currency is named by summary.display_currency.
+Query operational transactions with exact cursor pagination. Filter by accounts or merchant (name or id), date, categories (exact top-level names), amount, text, or uncategorized (still needs a category). Amounts use the accounting convention: negative = expense, positive = income; transfers exempt. Currency is named by summary.display_currency.
 
 Access: read-only, idempotent. Sensitivity: at least `high`.
 
 | Parameter | Type | Default | Notes |
 |---|---|---|---|
-| `account` | string |  |  |
+| `accounts` | array of string |  |  |
 | `start` | string |  | format date |
 | `end` | string |  | format date |
 | `merchant` | string |  |  |
-| `category` | string |  |  |
+| `categories` | array of string |  |  |
 | `min_amount` | integer or number |  |  |
 | `max_amount` | integer or number |  |  |
 | `text` | string |  |  |
+| `uncategorized` | boolean | `false` |  |
 | `limit` | integer | `100` | ≥ 1 |
 | `cursor` | string |  |  |
 

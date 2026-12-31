@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from typing import Any
 
 import pytest
 
@@ -75,6 +76,26 @@ def txn_db(db: Database) -> Database:
     """)  # test input, not executing SQL
 
     return db
+
+
+def _add_merchants(db: Database) -> None:
+    """Give both coffee rows one merchant and the rent row another."""
+    db.execute(
+        "UPDATE core.fct_transactions SET merchant_id = "
+        "CASE description WHEN 'Coffee Shop' THEN 'M1' WHEN 'Rent Payment' THEN 'M2' END"
+    )
+    db.execute(
+        """
+        CREATE OR REPLACE VIEW core.dim_merchants AS
+        SELECT
+            m.merchant_id, m.name AS raw_pattern, 'contains' AS match_type,
+            m.name AS canonical_name, NULL::VARCHAR AS category_id,
+            NULL::VARCHAR AS category, NULL::VARCHAR AS subcategory,
+            'test' AS created_by, []::VARCHAR[] AS exemplars,
+            CURRENT_TIMESTAMP AS created_at, CURRENT_TIMESTAMP AS updated_at
+        FROM (VALUES ('M1', 'Coffee Shop'), ('M2', 'Landlord')) AS m(merchant_id, name)
+        """
+    )
 
 
 class TestTransactionGet:
@@ -225,6 +246,44 @@ class TestTransactionGet:
         assert len(result.transactions) == 4
 
     @pytest.mark.unit
+    @pytest.mark.parametrize("reference", ["coffee shop", "M1"])
+    def test_filter_by_merchant_name_or_id(
+        self, txn_db: Database, reference: str
+    ) -> None:
+        _add_merchants(txn_db)
+        result = TransactionService(txn_db).get(merchant=reference)
+        assert [t.transaction_id for t in result.transactions] == ["T1", "T3"]
+        assert result.merchant_id == "M1"
+
+    @pytest.mark.unit
+    def test_unknown_merchant_is_rejected(self, txn_db: Database) -> None:
+        _add_merchants(txn_db)
+        with pytest.raises(UserError) as exc:
+            TransactionService(txn_db).get(merchant="Nowhere")
+        assert exc.value.code == error_codes.ENTITY_REFERENCE_NOT_FOUND
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        ("filters", "code"),
+        [
+            (
+                {"date_from": "2026-04-02", "date_to": "2026-04-01"},
+                error_codes.TRANSACTION_DATE_RANGE_INVALID,
+            ),
+            (
+                {"amount_min": Decimal("1"), "amount_max": Decimal("0")},
+                error_codes.TRANSACTION_AMOUNT_RANGE_INVALID,
+            ),
+        ],
+    )
+    def test_a_range_nothing_can_match_is_refused(
+        self, txn_db: Database, filters: dict[str, Any], code: str
+    ) -> None:
+        with pytest.raises(UserError) as exc:
+            TransactionService(txn_db).get(**filters)
+        assert exc.value.code == code
+
+    @pytest.mark.unit
     def test_unresolvable_account_is_rejected(self, txn_db: Database) -> None:
         with pytest.raises(UserError, match="No account matches"):
             TransactionService(txn_db).get(accounts=["DOES_NOT_EXIST_XYZ"])
@@ -322,7 +381,7 @@ class TestTransactionGet:
         service = TransactionService(txn_db)
         first = service.get(limit=2)
 
-        with pytest.raises(ValueError, match="invalid cursor"):
+        with pytest.raises(UserError, match="Invalid pagination cursor"):
             service.get(limit=2, cursor=first.next_cursor, accounts=["A1"])
 
     @pytest.mark.unit
@@ -355,7 +414,7 @@ class TestTransactionGet:
 
     @pytest.mark.unit
     def test_malformed_cursor_raises(self, txn_db: Database) -> None:
-        with pytest.raises(ValueError, match="invalid cursor"):
+        with pytest.raises(UserError, match="Invalid pagination cursor"):
             TransactionService(txn_db).get(cursor="not-valid-base64!!!")
 
     @pytest.mark.unit
@@ -366,7 +425,7 @@ class TestTransactionGet:
         import base64
 
         stale = base64.b64encode(b"2").decode()
-        with pytest.raises(ValueError, match="invalid cursor"):
+        with pytest.raises(UserError, match="Invalid pagination cursor"):
             TransactionService(txn_db).get(limit=2, cursor=stale)
 
     @pytest.mark.unit
@@ -394,29 +453,20 @@ class TestTransactionGet:
         """
         from moneybin.protocol.pagination import encode_keyset_cursor
         from moneybin.services.transaction_service import (
-            _TRANSACTION_LIST_CURSOR,  # pyright: ignore[reportPrivateUsage]
+            TRANSACTION_CURSOR,
         )
 
         service = TransactionService(txn_db)
-        scope = service._get_cursor_scope(  # pyright: ignore[reportPrivateUsage]
-            accounts=None,
-            date_from=None,
-            date_to=None,
-            categories=None,
-            amount_min=None,
-            amount_max=None,
-            description=None,
-            uncategorized_only=False,
-        )
+        scope = service._get_cursor_scope()  # pyright: ignore[reportPrivateUsage]
         forged = encode_keyset_cursor(
-            namespace=_TRANSACTION_LIST_CURSOR,
+            namespace=TRANSACTION_CURSOR,
             scope=scope,
             snapshot=snapshot,  # type: ignore[arg-type]
             after=after,  # type: ignore[arg-type]
             total=4,
         )
 
-        with pytest.raises(ValueError, match="invalid cursor"):
+        with pytest.raises(UserError, match="Invalid pagination cursor"):
             service.get(limit=2, cursor=forged)
 
     @pytest.mark.unit
@@ -436,22 +486,13 @@ class TestTransactionGet:
             encode_keyset_cursor,
         )
         from moneybin.services.transaction_service import (
-            _TRANSACTION_LIST_CURSOR,  # pyright: ignore[reportPrivateUsage]
+            TRANSACTION_CURSOR,
         )
 
         service = TransactionService(txn_db)
-        scope = service._get_cursor_scope(  # pyright: ignore[reportPrivateUsage]
-            accounts=None,
-            date_from=None,
-            date_to=None,
-            categories=None,
-            amount_min=None,
-            amount_max=None,
-            description=None,
-            uncategorized_only=False,
-        )
+        scope = service._get_cursor_scope()  # pyright: ignore[reportPrivateUsage]
         basic_form = encode_keyset_cursor(
-            namespace=_TRANSACTION_LIST_CURSOR,
+            namespace=TRANSACTION_CURSOR,
             scope=scope,
             snapshot=("20260415", "T2"),
             after=("20260415", "T2"),
@@ -463,7 +504,7 @@ class TestTransactionGet:
         assert result.next_cursor is not None
         continuation = decode_keyset_cursor(
             result.next_cursor,
-            namespace=_TRANSACTION_LIST_CURSOR,
+            namespace=TRANSACTION_CURSOR,
             scope=scope,
         )
         assert continuation.snapshot == ("2026-04-15", "T2")
@@ -484,32 +525,23 @@ class TestTransactionGet:
         """
         from moneybin.protocol.pagination import encode_keyset_cursor
         from moneybin.services.transaction_service import (
-            _TRANSACTION_LIST_CURSOR,  # pyright: ignore[reportPrivateUsage]
+            TRANSACTION_CURSOR,
         )
 
         service = TransactionService(txn_db)
-        scope = service._get_cursor_scope(  # pyright: ignore[reportPrivateUsage]
-            accounts=None,
-            date_from=None,
-            date_to=None,
-            categories=None,
-            amount_min=None,
-            amount_max=None,
-            description=None,
-            uncategorized_only=False,
-        )
+        scope = service._get_cursor_scope()  # pyright: ignore[reportPrivateUsage]
         # Rows sort transaction_date DESC, transaction_id ASC: T2, T1, T3, T4.
         # Swapping a real page-two cursor's two keys puts `after` (T2, newer)
         # ahead of `snapshot` (T1) instead of behind it.
         forged = encode_keyset_cursor(
-            namespace=_TRANSACTION_LIST_CURSOR,
+            namespace=TRANSACTION_CURSOR,
             scope=scope,
             snapshot=("2026-04-10", "T1"),
             after=("2026-04-15", "T2"),
             total=4,
         )
 
-        with pytest.raises(ValueError, match="invalid cursor"):
+        with pytest.raises(UserError, match="Invalid pagination cursor"):
             service.get(limit=2, cursor=forged)
 
     @pytest.mark.unit

@@ -81,7 +81,7 @@ safety family without duplicating FastMCP's drifting JSON schema.
 | `investments_record` | `events` | Record an investment event | Audited write / at least low |
 | `investments_securities_set` | `coingecko_id`, `cost_basis_method`, `currency_code`, `cusip`, `exchange`, `figi`, `is_cash_equivalent`, `isin`, `name`, `security_id`, `security_type`, `ticker` | Securities-catalog target state | Audited write / at least low |
 | `investments_lots_select` | `disposal_txn_id`, `selections` | Full lot-selection target state | Audited write / at least high |
-| `transactions` | `account`, `category`, `cursor`, `end`, `limit`, `max_amount`, `merchant`, `min_amount`, `start`, `text` | Transaction projection | Read / at least high |
+| `transactions` | `accounts`, `categories`, `cursor`, `end`, `limit`, `max_amount`, `merchant`, `min_amount`, `start`, `text`, `uncategorized` | Transaction projection | Read / at least high |
 | `transactions_create` | `transactions` | Create a manual transaction | Audited write / at least low |
 | `transactions_annotate` | `confirmation_token`, `requests` | Batch stable-ID note lifecycle, tag/split target states, and tag rename | Audited write / non-idempotent / dynamically destructive / at least low |
 | `transactions_categorize_assist` | `accounts`, `date_range`, `limit` | Scrubbed categorization candidates | Read / scrubbed / at least medium |

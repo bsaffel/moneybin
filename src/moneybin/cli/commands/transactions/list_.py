@@ -58,6 +58,7 @@ def _continuation_command(invocation: dict[str, object], next_cursor: str) -> st
     for flag, value in (
         ("--from", invocation["date_from"]),
         ("--to", invocation["date_to"]),
+        ("--merchant", invocation["merchant"]),
         ("--amount-min", invocation["amount_min"]),
         ("--amount-max", invocation["amount_max"]),
         ("--description", invocation["description"]),
@@ -109,6 +110,9 @@ def transactions_list(
     ),
     date_to: str | None = typer.Option(
         None, "--to", help="End date YYYY-MM-DD, inclusive."
+    ),
+    merchant: str | None = typer.Option(
+        None, "--merchant", help="Merchant name or id."
     ),
     categories: list[str] = typer.Option(
         [], "--category", help="Exact top-level category name (repeatable)."
@@ -168,6 +172,7 @@ def transactions_list(
                 accounts=accounts or None,
                 date_from=date_from,
                 date_to=date_to,
+                merchant=merchant,
                 categories=categories or None,
                 amount_min=parsed_min,
                 amount_max=parsed_max,
@@ -202,6 +207,7 @@ def transactions_list(
                 "categories": categories,
                 "date_from": date_from,
                 "date_to": date_to,
+                "merchant": merchant,
                 "amount_min": amount_min,
                 "amount_max": amount_max,
                 "description": description,

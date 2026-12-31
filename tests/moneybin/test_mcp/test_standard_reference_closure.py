@@ -24,6 +24,7 @@ from moneybin.mcp.surface import STANDARD_TOOL_NAMES
 from moneybin.mcp.tools.reports import reports
 from moneybin.protocol.pagination import read_cursor
 from moneybin.reports._framework.catalog import get_report_catalog
+from moneybin.services import transaction_service
 from tests.database_mocks import with_reporting_timezone
 
 _ROOT = Path(__file__).parents[3]
@@ -237,12 +238,9 @@ async def test_standard_cursor_tools_use_the_shared_keyset_contract() -> None:
             continue
         actual.add(name)
         callback = inspect.getclosurevars(tool.fn).nonlocals["fn"]
-        # `reviews` pages through the adapter it shares with `moneybin review list`.
-        module = (
-            review_views
-            if name == "reviews"
-            else importlib.import_module(callback.__module__)
-        )
+        # These two page through the code they share with their CLI command.
+        shared = {"reviews": review_views, "transactions": transaction_service}
+        module = shared.get(name) or importlib.import_module(callback.__module__)
         assert module.read_cursor is read_cursor
 
     assert actual == expected

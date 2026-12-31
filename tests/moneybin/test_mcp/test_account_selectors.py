@@ -139,7 +139,7 @@ _MCP: dict[str, dict[str, Any]] = {
             }
         ]
     },
-    "transactions": {"account": _REF},
+    "transactions": {"accounts": [_REF]},
     "transactions_create": {
         "transactions": [
             {

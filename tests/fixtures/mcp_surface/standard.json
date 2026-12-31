@@ -1,5 +1,5 @@
 {
-  "sha256": "fe31fb1cd905d912c66eea25bb450046d154ec95027feeb66549029a007835b1",
+  "sha256": "e776edf894b5245580507b4c2a3ce8e1cbec8cf593c54507f2baa1b30db6c318",
   "tool_count": 50,
   "tools": [
     {
@@ -4854,14 +4854,17 @@
           "openWorldHint": false,
           "readOnlyHint": true
         },
-        "description": "Query operational transactions with exact cursor pagination. Filter by resolved account or merchant, date, category, amount, or text. Amounts use the accounting convention: negative = expense, positive = income; transfers exempt. Currency is named by summary.display_currency.",
+        "description": "Query operational transactions with exact cursor pagination. Filter by accounts or merchant (name or id), date, categories (exact top-level names), amount, text, or uncategorized (still needs a category). Amounts use the accounting convention: negative = expense, positive = income; transfers exempt. Currency is named by summary.display_currency.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
-            "account": {
+            "accounts": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
                 },
                 {
                   "type": "null"
@@ -4869,10 +4872,13 @@
               ],
               "default": null
             },
-            "category": {
+            "categories": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
                 },
                 {
                   "type": "null"
@@ -4969,6 +4975,10 @@
                 }
               ],
               "default": null
+            },
+            "uncategorized": {
+              "default": false,
+              "type": "boolean"
             }
           },
           "type": "object"
@@ -4976,12 +4986,12 @@
         "name": "transactions",
         "title": "Transactions"
       },
-      "description_bytes": 276,
-      "input_schema_bytes": 821,
+      "description_bytes": 347,
+      "input_schema_bytes": 925,
       "name": "transactions",
       "other_bytes": 78,
       "output_schema_bytes": 0,
-      "total_bytes": 1311
+      "total_bytes": 1486
     },
     {
       "annotation_bytes": 90,
@@ -5879,5 +5889,5 @@
       "total_bytes": 642
     }
   ],
-  "total_bytes": 72807
+  "total_bytes": 72982
 }
