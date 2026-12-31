@@ -1,8 +1,8 @@
 """GSheetPullService — orchestrates per-connection pulls.
 
 A single pull writes one ``app.import_log`` row (lifecycle ``importing`` →
-``complete`` | ``failed``), invokes the adapter's drift check / transform /
-load, and updates ``app.gsheet_connections`` with the success/failure
+``complete`` | ``failed``), invokes the adapter's drift check and load, and
+updates ``app.gsheet_connections`` with the success/failure
 outcome via ``GSheetConnectionsRepo.update_after_pull``.
 
 Per-connection isolation: ``pull_all_healthy`` catches failures from one
@@ -60,16 +60,17 @@ _SANITIZED_FAILURE_MESSAGES: dict[str, str] = {
     "rate_limited": (
         "Google Sheets API rate limit reached. Retry after a short delay."
     ),
+    "failed": "Unexpected pull failure; see application logs.",
 }
 
-PullStatus = Literal[
-    "complete",
+FailureStatus = Literal[
     "drift_detected",
     "auth_expired",
     "unreachable",
     "rate_limited",
     "failed",
 ]
+PullStatus = Literal["complete"] | FailureStatus
 
 
 @dataclass
@@ -130,20 +131,20 @@ class GSheetPullService:
             # MCP wire via PullResult.error_message and the
             # last_status_reason column.
             logger.exception(f"gsheet auth failed for connection={conn.connection_id}")
-            return self._record_failure(conn, import_id, status="auth_expired")
+            return self._record_failure(conn, import_id, "auth_expired")
         except GSheetUnreachableError:
             logger.exception(f"gsheet unreachable for connection={conn.connection_id}")
-            return self._record_failure(conn, import_id, status="unreachable")
+            return self._record_failure(conn, import_id, "unreachable")
         except GSheetRateLimitError:
             logger.exception(f"gsheet rate-limited for connection={conn.connection_id}")
-            return self._record_failure(conn, import_id, status="rate_limited")
+            return self._record_failure(conn, import_id, "rate_limited")
         except Exception:
             # GSheetAPIError (Sheets HTTP 500 etc.) and any other unclassified
             # fetch error must still close the import_log row + mark the
             # connection failed. Without this the row stays "importing" forever
             # and list_healthy keeps rescheduling it with no failure signal.
             logger.exception(f"gsheet fetch failed for connection={conn.connection_id}")
-            return self._record_unexpected_failure(conn, import_id)
+            return self._record_failure(conn, import_id, "failed")
 
         try:
             df = rows_to_df(rows)
@@ -155,7 +156,7 @@ class GSheetPullService:
                 f"rows_to_df failed for connection={conn.connection_id}: "
                 f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
             )
-            return self._record_unexpected_failure(conn, import_id)
+            return self._record_failure(conn, import_id, "failed")
         # A header duplicated since connect is renamed by rows_to_df, which
         # makes it look like an ordinary new column to detect_drift — and new
         # columns are not drift. The pinned mapping would keep importing the
@@ -186,38 +187,22 @@ class GSheetPullService:
             # "drift_detected" + last_status_reason); audit queries that need to
             # exclude drift should join app.gsheet_connections, not read
             # import_log.status alone.
-            self._close_import_log(import_id, status="failed", rows_imported=0)
-            now = _utcnow()
-            self._repo.update_after_pull(
-                connection_id,
-                last_pull_at=now,
-                last_pull_import_id=import_id,
-                last_success_at=None,
-                status="drift_detected",
-                consecutive_failure_count=conn.consecutive_failure_count + 1,
-                last_status_reason=drift.reason,
-            )
-            return PullResult(
-                connection_id=connection_id,
-                status="drift_detected",
-                drift_reason=drift.reason,
+            return self._record_failure(
+                conn, import_id, "drift_detected", drift_reason=drift.reason
             )
 
         try:
-            transformed = adapter.transform(df, conn, self._db)
-            load_result = adapter.load(
-                transformed, conn, self._db, import_id, source_df=df
-            )
+            load_result = adapter.load(df, conn, self._db, import_id)
         except Exception as e:
-            # Without _record_unexpected_failure the import_log row stays
+            # Without _record_failure the import_log row stays
             # in "importing" AND the connection row stays in "healthy"
             # forever — list_healthy() keeps re-scheduling it on every
             # refresh_run with no visible failure signal.
             logger.error(
-                f"transform/load failed for connection={conn.connection_id}: "
+                f"load failed for connection={conn.connection_id}: "
                 f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
             )
-            return self._record_unexpected_failure(conn, import_id)
+            return self._record_failure(conn, import_id, "failed")
 
         self._close_import_log(
             import_id,
@@ -257,7 +242,7 @@ class GSheetPullService:
                     PullResult(
                         connection_id=connection_id,
                         status="failed",
-                        error_message="Unexpected pull failure; see application logs.",
+                        error_message=_SANITIZED_FAILURE_MESSAGES["failed"],
                     )
                 )
         return results
@@ -337,68 +322,34 @@ class GSheetPullService:
         self,
         conn: GSheetConnection,
         import_id: str,
+        status: FailureStatus,
         *,
-        status: Literal["auth_expired", "unreachable", "rate_limited"],
+        drift_reason: str | None = None,
     ) -> PullResult:
         """Close the import-log + update connection state for a pull failure.
 
-        Surfaces a sanitized, actionable message in PullResult.error_message
-        and on the connection row's last_status_reason — never the raw
-        upstream exception text, which can include URLs, IDs, and quota.
+        Without this the import_log row stays "importing" and the connection
+        stays "healthy" across repeated failures. The stored and returned
+        message is sanitized; callers log the exception detail.
         """
-        message = _SANITIZED_FAILURE_MESSAGES[status]
+        error_message = (
+            _SANITIZED_FAILURE_MESSAGES[status] if drift_reason is None else None
+        )
         self._close_import_log(import_id, status="failed", rows_imported=0)
-        now = _utcnow()
-        # Single repo write — last_status_reason flows through
-        # update_after_pull, avoiding the double-audit pattern (one row
-        # for counter update, another for reason update).
         self._repo.update_after_pull(
             conn.connection_id,
-            last_pull_at=now,
+            last_pull_at=_utcnow(),
             last_pull_import_id=import_id,
             last_success_at=None,
             status=status,
             consecutive_failure_count=conn.consecutive_failure_count + 1,
-            last_status_reason=message,
+            last_status_reason=drift_reason or error_message,
         )
         return PullResult(
             connection_id=conn.connection_id,
             status=status,
-            error_message=message,
-        )
-
-    def _record_unexpected_failure(
-        self,
-        conn: GSheetConnection,
-        import_id: str,
-    ) -> PullResult:
-        """Mirror of _record_failure for non-classified exceptions.
-
-        Closes the import_log row, increments consecutive_failure_count,
-        and marks the connection status='failed'. Without this the
-        connection would stay in 'healthy' across repeated transform/load
-        failures and never surface as broken in the gsheet status view.
-
-        Caller logs the exception details internally; the message
-        returned here is intentionally generic so internal state never
-        leaks via MCP.
-        """
-        message = "Unexpected pull failure; see application logs."
-        self._close_import_log(import_id, status="failed", rows_imported=0)
-        now = _utcnow()
-        self._repo.update_after_pull(
-            conn.connection_id,
-            last_pull_at=now,
-            last_pull_import_id=import_id,
-            last_success_at=None,
-            status="failed",
-            consecutive_failure_count=conn.consecutive_failure_count + 1,
-            last_status_reason=message,
-        )
-        return PullResult(
-            connection_id=conn.connection_id,
-            status="failed",
-            error_message=message,
+            drift_reason=drift_reason,
+            error_message=error_message,
         )
 
 

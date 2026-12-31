@@ -1,12 +1,11 @@
 """Tabular provider — ingests CSV/TSV/Excel/Parquet/Feather into raw.tabular_*.
 
-``TabularProviderConfig`` is eagerly exported (it only pulls pydantic +
-``_types``, no polars). ``TabularExtractor`` is lazy-loaded because
+``TabularProviderConfig`` is eagerly exported (it only pulls
+pydantic, no polars). ``TabularExtractor`` is lazy-loaded because
 sub-module imports (e.g. ``from moneybin.extractors.tabular.formats import X``
 from CLI cold-start paths) would otherwise pull polars in transitively
 via the extractor — eager extractor loading regresses
-``tests/moneybin/test_cli/test_cold_start.py``. OFX and Plaid follow the
-same convention (eager config, lazy/eager extractor as cold-start permits).
+``tests/moneybin/test_cli/test_cold_start.py``.
 """
 
 from __future__ import annotations

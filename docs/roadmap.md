@@ -207,7 +207,7 @@ Rows marked *Detail* have a section under the table.
 | Address | Area | Status | Notes |
 |---|---|---|---|
 | **M1A** | File import: tabular (CSV/TSV/Excel/Parquet) + OFX/QFX/QBO + watched-folder inbox + refresh pipeline | ✅ | Auto-detects Tiller/Mint/YNAB/Maybe. [`smart-import-tabular.md`](specs/smart-import-tabular.md). |
-| **M1B** | Matching engine: cross-source dedup, transfer detection, golden-record, N-way collapse | ✅ / 🚧 | Content hashes + two-signal transfer scoring (date distance, keyword). M1B.4 is 🚧. [Detail](#m1b-matching-engine). |
+| **M1B** | Matching engine: cross-source dedup, transfer detection, golden-record, N-way collapse | ✅ | Content hashes + two-signal transfer scoring (date distance, keyword). [Detail](#m1b-matching-engine). |
 | **M1C** | Categorization engine: auto-rules, bulk, cold-start, memo-aware matching | ✅ | Review queue surfaces proposed rules. [Detail](#m1c-categorization-engine). |
 | **M1D** | Account management: list/get/set/resolve, reversible merge | ✅ | [`account-management.md`](specs/account-management.md). |
 | **M1E** | Transaction curation: notes, tags, splits, manual entry, audit log | ✅ | [`transaction-curation.md`](specs/transaction-curation.md). |
@@ -244,7 +244,7 @@ M1 closes when all of these hold:
 
 ### M1B: Matching engine
 
-**M1B.4 🚧** centralizes match-decision consequences. It makes the matcher and `doctor` consume one read-only candidate plan. Spec: [`matching-consistency-boundaries.md`](specs/matching-consistency-boundaries.md).
+**M1B.4 ✅** centralizes match-decision consequences. It makes the matcher and `doctor` consume one read-only candidate plan. Spec: [`matching-consistency-boundaries.md`](specs/matching-consistency-boundaries.md).
 
 ### M1C: Categorization engine
 
