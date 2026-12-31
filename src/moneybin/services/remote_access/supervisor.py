@@ -607,6 +607,10 @@ class ProfileOwnership:
 
     def assert_authority_bootstrap(self) -> None:
         """Admit empty authority beside only explicitly known private provider state."""
+        self.require_setup_namespace(existing_authority=False)
+
+    def require_setup_namespace(self, *, existing_authority: bool) -> None:
+        """Check the exact quiescent namespace before initial setup or readback."""
         error = "Remote authority bootstrap state is not empty and owned."
         providers = {"tailscale", "identity-data", "authority"}
         if (
@@ -632,7 +636,11 @@ class ProfileOwnership:
                     if (
                         not _private_directory(info)
                         or _identity(info) != _identity(named)
-                        or (name == "authority" and os.listdir(descriptor))
+                        or (
+                            name == "authority"
+                            and os.listdir(descriptor)
+                            != (["authority.fernet"] if existing_authority else [])
+                        )
                     ):
                         raise ProfileOwnershipError(error)
                 finally:
