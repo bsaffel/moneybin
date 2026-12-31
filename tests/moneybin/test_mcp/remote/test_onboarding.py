@@ -446,15 +446,24 @@ async def test_native_adapter_uses_only_owned_daemon_and_fixed_commands(
             retire.assert_called_once()
 
 
-@pytest.mark.parametrize("failure", ["interrupt", "denied"])
+@pytest.mark.parametrize("failure", ["interrupt", "denied", "shutdown"])
 async def test_interrupted_publication_restores_private_route(
     intent: PrivateSetup, provider: Any, failure: str
 ) -> None:
     import asyncio
 
     class Interrupted(Node):
+        @asynccontextmanager
+        async def session(
+            self, owner: ProfileOwnership, ingress: TailscaleIngress
+        ) -> AsyncGenerator["Node"]:
+            async with super().session(owner, ingress) as node:
+                yield node
+            if failure == "shutdown" and "AllowFunnel" in self.routes:
+                raise asyncio.CancelledError
+
         async def run(self, argv: tuple[str, ...], *, administrator: bool) -> None:
-            if argv[-1] == "unix:identity.sock":
+            if failure != "shutdown" and argv[-1] == "unix:identity.sock":
                 if failure == "interrupt":
                     raise asyncio.CancelledError
                 raise RuntimeError("private diagnostic")
@@ -464,7 +473,7 @@ async def test_interrupted_publication_restores_private_route(
     await intent.provision(new_node_id=await intent.prepare_node(node.session))
     expected = node.routes
     with pytest.raises(
-        asyncio.CancelledError if failure == "interrupt" else IdentitySetupError
+        IdentitySetupError if failure == "denied" else asyncio.CancelledError
     ) as caught:
         await intent.publish(
             node.session, profile="synthetic", address=intent.bootstrap.resource_url

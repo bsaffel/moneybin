@@ -107,23 +107,32 @@ def native_node_session(execute: SetupCommand) -> NodeSession:
         child = OwnedProcess.launch(
             owner, ingress.daemon_path, ingress.daemon_argv[1:], cwd=owner.state_dir
         )
+        recorded = False
         try:
             async with asyncio.timeout(30):
                 while True:
                     child.check_running()
                     try:
                         owner.record_socket(ingress.local_api_socket)
+                        recorded = True
                         break
                     except FileNotFoundError:
                         await asyncio.sleep(0.05)
             yield _NativeNode(owner, ingress, child, execute)
             child.check_running()
         finally:
-            await _finish(asyncio.create_task(asyncio.to_thread(child.stop)))
-        if isinstance(ingress.deployment, ProfileDeployment):
-            # Publication may reopen this endpoint for recovery. During
-            # enrollment Pocket is still running and must finish first.
-            owner.retire_setup_node_socket()
+            stopping = asyncio.create_task(asyncio.to_thread(child.stop))
+            try:
+                await _finish(stopping)
+            finally:
+                if (
+                    recorded
+                    and isinstance(ingress.deployment, ProfileDeployment)
+                    and stopping.exception() is None
+                ):
+                    # Publication may reopen this endpoint for recovery, even
+                    # when cancellation arrived during the shielded stop.
+                    owner.retire_setup_node_socket()
 
     return session
 
@@ -211,42 +220,49 @@ async def install_public(
         expected_node_id=node_id,
         expected_config=ingress.expected_private_bootstrap_config(),
     )
-    async with asyncio.timeout(300), session(owner, ingress) as node:
-        await check_node(node, ingress, node_id)
-        reset, _ = ingress.private_bootstrap_argvs
-        try:
-            await node.run(reset, administrator=False)
-            if await node.config() != {}:
-                raise ValueError
-            for command in ingress.privileged_setup_argvs:
-                owner.require_cleanup_ownership()
-                ingress.validate_status(await node.status(), expected_node_id=node_id)
-                await node.run(command, administrator=True)
-            await check_node(node, ingress, node_id, public=True)
-        except (Exception, asyncio.CancelledError) as failure:
-            # Never reset another node if ownership changed during authorization.
-            try:
-                async with asyncio.timeout(30):
-                    await _restore_private(owner, ingress, node, node_id)
-            except Exception:
-                if isinstance(failure, asyncio.CancelledError):
-                    failure.add_note("Check private routes before retrying setup.")
-                    raise failure from None
-                raise RuntimeError(
-                    "Check private routes before retrying setup."
-                ) from None
-            raise
-    verify_saved_node_state(
-        ingress.node,
-        owner,
-        expected_node_id=node_id,
-        expected_config=ingress.expected_serve_config(),
-    )
+    installed = False
     try:
+        async with asyncio.timeout(300), session(owner, ingress) as node:
+            await check_node(node, ingress, node_id)
+            reset, _ = ingress.private_bootstrap_argvs
+            try:
+                await node.run(reset, administrator=False)
+                if await node.config() != {}:
+                    raise ValueError
+                for command in ingress.privileged_setup_argvs:
+                    owner.require_cleanup_ownership()
+                    ingress.validate_status(
+                        await node.status(), expected_node_id=node_id
+                    )
+                    await node.run(command, administrator=True)
+                await check_node(node, ingress, node_id, public=True)
+                installed = True
+            except (Exception, asyncio.CancelledError) as failure:
+                # Never reset another node if ownership changed during authorization.
+                try:
+                    async with asyncio.timeout(30):
+                        await _restore_private(owner, ingress, node, node_id)
+                except Exception:
+                    if isinstance(failure, asyncio.CancelledError):
+                        failure.add_note("Check private routes before retrying setup.")
+                        raise failure from None
+                    raise RuntimeError(
+                        "Check private routes before retrying setup."
+                    ) from None
+                raise
+        verify_saved_node_state(
+            ingress.node,
+            owner,
+            expected_node_id=node_id,
+            expected_config=ingress.expected_serve_config(),
+        )
         yield
     except (Exception, asyncio.CancelledError):
+        if not installed:
+            raise
         # The first daemon is already reaped. Reopen only the exact deployment
         # we installed, with no provider or application endpoints listening.
+        owner.require_setup_namespace(existing_authority=True)
         for name in ("pocket.sock", "identity.sock", "mcp.sock"):
             owner.backend_path(name)
         verify_saved_node_state(
