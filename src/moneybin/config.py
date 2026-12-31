@@ -32,12 +32,8 @@ from pydantic_settings import (
     SettingsConfigDict,
 )
 
-# Direct-path imports of provider configs. We import from the concrete
-# config modules (not the package ``__init__``) to avoid triggering
-# tabular/__init__.py's lazy ``__getattr__``, which gates polars and is
-# load-bearing for the CLI cold-start path.
-from moneybin.extractors.ofx.config import OFXProviderConfig
-from moneybin.extractors.plaid.config import PlaidProviderConfig
+# From the config module, not the package: tabular/__init__.py's lazy
+# ``__getattr__`` keeps polars out of the CLI cold-start path.
 from moneybin.extractors.tabular.config import TabularProviderConfig
 
 # The current distribution name plus the pre-rename one, so a checkout of an
@@ -235,16 +231,14 @@ class DataConfig(BaseModel):
 class ProvidersSettings(BaseModel):
     """Per-provider configuration nested under MoneyBinSettings.providers.<name>.
 
-    Each provider declares a ProviderConfig subclass in its package
-    (``extractors/<name>/config.py``); the framework merges them here.
+    Only a provider with settings needs an entry; its model lives in
+    ``extractors/<name>/config.py``.
     Env-var override follows the standard nested-delimiter shape, e.g.
     ``MONEYBIN_PROVIDERS__TABULAR__TEXT_SIZE_LIMIT_MB=20``.
     """
 
     model_config = ConfigDict(frozen=True)
 
-    ofx: OFXProviderConfig = Field(default_factory=OFXProviderConfig)
-    plaid: PlaidProviderConfig = Field(default_factory=PlaidProviderConfig)
     tabular: TabularProviderConfig = Field(default_factory=TabularProviderConfig)
 
 
@@ -1874,12 +1868,3 @@ def get_database_path() -> Path:
         Path: The database path
     """
     return get_settings().database.path
-
-
-def get_raw_data_path() -> Path:
-    """Get the configured raw data path for the current profile.
-
-    Returns:
-        Path: The raw data path
-    """
-    return get_settings().data.raw_data_path

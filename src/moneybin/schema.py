@@ -42,11 +42,10 @@ logger = logging.getLogger(__name__)
 _SQL_DIR = Path(__file__).resolve().parent / "sql" / "schema"
 
 # Provider-bundled DDL directories. Listed here as plain paths rather than
-# imported via ``Provider.schema_files()`` to avoid triggering each
-# provider package's lazy-import machinery — the extractor classes pull in
-# polars and other heavy deps, and ``init_schemas`` only needs to discover
-# `.sql` files. The provider package owns the contents of its schema
-# directory; this list owns only the location.
+# imported from each package: the extractor classes pull in polars and other
+# heavy deps, and ``init_schemas`` only needs to discover `.sql` files. The
+# provider package owns the contents of its schema directory; this list owns
+# only the location.
 _EXTRACTORS_DIR = Path(__file__).resolve().parent / "extractors"
 _PROVIDER_SCHEMA_DIRS: list[Path] = [
     _EXTRACTORS_DIR / "ofx" / "schema",
@@ -212,8 +211,7 @@ def _all_schema_files() -> list[Path]:
     directory because the directory itself is the ownership boundary —
     each provider owns the entire contents of its ``schema/`` dir.
     By convention, provider files follow ``raw_<provider>_<entity>.sql``
-    naming (matching the per-provider ``schema_files()`` contract); the
-    permissive glob avoids re-declaring the prefix in two places.
+    naming; the permissive glob avoids re-declaring that prefix here.
     """
     files: list[Path] = [_SQL_DIR / name for name in _NON_PROVIDER_SCHEMA_FILES]
     for schema_dir in _PROVIDER_SCHEMA_DIRS:

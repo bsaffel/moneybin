@@ -25,7 +25,6 @@ import polars as pl
 from pydantic import BaseModel, Field, field_validator
 
 from moneybin.database import Database
-from moneybin.extractors._types import ExtractionResult, FilePath, ProviderSource
 from moneybin.extractors.account_identity import (
     AccountNameFacts,
     IncomingTransaction,
@@ -37,7 +36,6 @@ from moneybin.extractors.institution_resolution import (
     display_name_for_fid,
     slug_for_fid,
 )
-from moneybin.extractors.ofx.config import OFXProviderConfig
 from moneybin.tables import (
     OFX_ACCOUNTS,
     OFX_BALANCES,
@@ -517,73 +515,9 @@ class OFXLoadError(RuntimeError):
 class OFXExtractor:
     """Extract financial data from OFX/QFX files into raw table structures."""
 
-    name = "ofx"
-    """Provider name; matches raw.ofx_* table prefix."""
-
-    source_type = "ofx"
-    """Written into source_type column on every row produced by this provider."""
-
-    def __init__(
-        self,
-        config: OFXProviderConfig | None = None,
-        *,
-        db: Database | None = None,
-        create_dirs: bool = True,
-    ):
-        """Initialize the OFX extractor.
-
-        Args:
-            config: Extraction configuration settings.
-            db: An active Database connection (caller-managed per ADR-010),
-                matching ``PlaidExtractor``'s shape. Required only for
-                ``load()``; ``extract_from_file()`` alone needs no database,
-                so existing callers that construct with just a config keep
-                working. Keyword-only, and placed after ``config`` rather
-                than first like ``PlaidExtractor`` (which always requires
-                it): OFX has long had ``config`` as its sole positional
-                argument across many call sites, and the ``*`` makes a
-                positional ``db`` a type error instead of a silent
-                mis-binding.
-            create_dirs: False for a check that must not write to disk.
-        """
-        from moneybin.config import get_raw_data_path
-
+    def __init__(self, db: Database | None = None) -> None:
+        """Bind the caller's database; only ``load()`` needs one."""
         self.db = db
-        self.config = config or OFXProviderConfig()
-
-        # Resolve raw_data_path locally so the (frozen) config stays
-        # immutable. When None, fall back to the profile-aware default.
-        self.raw_data_path: Path = (
-            self.config.raw_data_path or get_raw_data_path() / "ofx"
-        )
-        if create_dirs:
-            self.raw_data_path.mkdir(parents=True, exist_ok=True)
-
-        logger.info(f"Initialized OFX extractor with output: {self.raw_data_path}")
-
-    def extract(self, source: ProviderSource) -> ExtractionResult:
-        """Provider Protocol entry point.
-
-        OFX accepts ``FilePath`` only. ``import_id`` and ``source_origin``
-        are framework-supplied — currently still threaded through callers
-        via ``extract_from_file()`` directly until Task 5 (the framework
-        wiring) lands. This stub satisfies the Protocol's structural shape
-        but is not yet a live call path.
-        """
-        if not isinstance(source, FilePath):
-            raise TypeError(
-                f"OFXExtractor expects FilePath; got {type(source).__name__}"
-            )
-        raise NotImplementedError(
-            "OFXExtractor.extract() requires framework-supplied import_id and "
-            "source_origin; wiring lands in Task 5 of the provider-framework "
-            "refactor. Call extract_from_file() directly for now."
-        )
-
-    def schema_files(self) -> list[Path]:
-        """Return paths to raw.ofx_* DDL files bundled with this package."""
-        schema_dir = Path(__file__).parent / "schema"
-        return sorted(schema_dir.glob("raw_ofx_*.sql"))
 
     def extract_from_file(
         self,
@@ -682,7 +616,7 @@ class OFXExtractor:
         if self.db is None:
             raise RuntimeError(
                 "OFXExtractor.load() requires a Database; construct with "
-                "OFXExtractor(config, db=...)."
+                "OFXExtractor(db)."
             )
         data = self.extract_from_file(
             file_path,

@@ -38,9 +38,6 @@ from tests.moneybin.test_services.test_import_diagnosis import (
     Writer,
     _text,  # pyright: ignore[reportPrivateUsage]  # synthetic files
 )
-from tests.moneybin.test_services.test_inbox_outcomes import (
-    _balances_only_ofx,  # pyright: ignore[reportPrivateUsage]  # synthetic statement
-)
 
 pytestmark = pytest.mark.integration
 
@@ -224,19 +221,6 @@ def test_without_a_database_bad_values_still_get_their_reason(
 
     assert result.exit_code == 1, result.output
     assert _data(result)["diagnosis"]["reason"] == reason
-
-
-def test_diagnosing_an_ofx_file_creates_no_data_folder(
-    profile: Path, mocker: MockerFixture
-) -> None:
-    data_folder = profile.parent / "raw"
-    mocker.patch("moneybin.config.get_raw_data_path", return_value=data_folder)
-    source = _text("balances.ofx", _balances_only_ofx())(profile)
-
-    result = _diagnose(source, "-o", "json")
-
-    assert _data(result)["diagnosis"]["reason"] == "balances_only"
-    assert not data_folder.exists()
 
 
 def test_a_file_already_imported_says_so(
