@@ -26,6 +26,7 @@ from moneybin.config import get_settings
 from moneybin.connectors.gsheet.adapters import ADAPTERS
 from moneybin.connectors.gsheet.adapters.base import (
     GSHEET_SOURCE_TYPE,
+    Confidence,
     DetectionResult,
     GSheetConnection,
     LoadResult,
@@ -130,6 +131,16 @@ class GSheetPurgePlan:
         deleted, which is the same edit.
         """
         return len(self.raw_before_state) + len(self.account_before_state)
+
+
+@dataclass(frozen=True)
+class _Sheet:
+    """One tab as read; ``headers`` are the originals, before deduplication."""
+
+    name: str
+    workbook_name: str
+    headers: list[str]
+    df: pl.DataFrame
 
 
 def _inferred_sign_evidence_header(detection: DetectionResult) -> str | None:
@@ -289,23 +300,9 @@ class GSheetConnectionService:
         )
         if not self._oauth.is_authorized(require_write=False):
             self._oauth.authorize(require_write=False)
-        meta = self._sheets.get_workbook_metadata(spreadsheet_id, require_write=False)
-        sheet = next((s for s in meta.sheets if s.gid == gid), None)
-        if sheet is None:
-            # Use the workbook title, not spreadsheet_id: the raw id uniquely
-            # identifies a private document and aids phishing if it leaks to
-            # the user-facing error / MCP envelope.
-            raise GSheetUnreachableError(
-                f"gid={gid} not found in workbook {meta.title!r}"
-            )
-
-        rows = self._sheets.read_sheet_values(
-            spreadsheet_id, sheet.name, require_write=False
+        sheet = self._read_sheet(
+            spreadsheet_id, gid, missing="gid={gid} not found in workbook {title!r}"
         )
-        if not rows:
-            raise GSheetError("Sheet has no data")
-
-        df = rows_to_df(rows)
 
         # Adapter selection: explicit override wins; None tries transactions first.
         target_adapter = req.adapter or "transactions"
@@ -314,15 +311,7 @@ class GSheetConnectionService:
                 f"Unknown adapter: {target_adapter!r}. "
                 f"Valid options: {sorted(ADAPTERS)}"
             )
-        adapter = ADAPTERS[target_adapter]
-        detection = adapter.detect(df, account_name=new_account)
-
-        # Derive tier from normalized score + shared confidence bands.
-        if target_adapter == "transactions":
-            bands = get_settings().import_.confidence
-            tier = tier_for(detection.score, t_high=bands.t_high, t_med=bands.t_med)
-        else:
-            tier = detection.confidence  # seed adapter uses the categorical value
+        detection, tier = _detect(target_adapter, sheet.df, new_account)
 
         # Fall-through: auto-detect → low-confidence transactions → maybe seed.
         if (
@@ -332,9 +321,7 @@ class GSheetConnectionService:
         ):
             if req.adapter is None and req.accept_seed_fallback:
                 target_adapter = "seed"
-                adapter = ADAPTERS["seed"]
-                detection = adapter.detect(df, account_name=None)
-                tier = detection.confidence
+                detection, tier = _detect(target_adapter, sheet.df, None)
             else:
                 raise LowConfidenceError(
                     "Low-confidence transactions detection. "
@@ -371,13 +358,9 @@ class GSheetConnectionService:
         # validate the merged result. The override is partial: only the
         # destination fields the user names are replaced; others fall back to
         # the detector's proposal (partial-merge per spec Req 6).
-        # sign_convention_for_save is overwritten by the override path when the
-        # merged mapping is split debit/credit; defaults to detection otherwise.
-        sign_convention_for_save = detection.sign_convention
-        sign_evidence_header: str | None = None
         if target_adapter == "seed":
             column_mapping = detection.typed_columns
-        elif target_adapter == "transactions":
+        else:
             # detection.column_mapping is source→dest; validate_partial_mapping
             # expects dest→source for both proposed and override.
             proposed_dest_to_src = {
@@ -428,7 +411,7 @@ class GSheetConnectionService:
                 merged_dest_to_src = validate_partial_mapping(
                     proposed=proposed_dest_to_src,
                     override=override_dest_to_src,
-                    available_columns=tuple(df.columns),
+                    available_columns=tuple(sheet.df.columns),
                     required_fields=required_fields_dynamic,
                     valid_destinations=tuple(FIELD_ALIASES.keys()),
                 )
@@ -436,42 +419,18 @@ class GSheetConnectionService:
                 raise GSheetError(str(e)) from e
             # Invert back to source→dest for storage.
             column_mapping = {src: dest for dest, src in merged_dest_to_src.items()}
-            (
-                sign_convention_for_save,
-                sign_evidence_header,
-            ) = _resolve_transactions_sign_convention(
-                detection=detection,
-                column_mapping=column_mapping,
-                explicit_sign=req.sign,
-            )
-        else:
-            column_mapping = detection.column_mapping
 
-        _require_keyable_accounts(
-            adapter=target_adapter,
+        sign_convention = _check_mapping(
+            target_adapter,
+            sheet,
+            detection,
+            column_mapping,
             account=account_id or new_account,
-            column_mapping=column_mapping,
-            remedy=(
+            unkeyable_remedy=(
                 "Pass --account to name an existing account, or --new-account to "
                 "name a new one."
             ),
-        )
-
-        # Only here are both inputs final: the seed fall-through above rebuilds
-        # ``detection`` (discarding anything appended to the earlier one), and
-        # ``column_mapping`` has just absorbed any --column-mapping override.
-        _note_renamed_duplicate_headers(
-            detection,
-            rows[0],
-            df.columns,
-            imports_every_column=adapter.imports_every_column,
-            mapped_sources=column_mapping,
-        )
-
-        _require_inferred_sign_confirmation(
-            resolved_convention=sign_convention_for_save,
-            sign_was_explicit=req.sign is not None,
-            evidence_header=sign_evidence_header,
+            sign=req.sign,
             human_sign_confirmation=req.human_sign_confirmation,
         )
 
@@ -479,7 +438,7 @@ class GSheetConnectionService:
             spreadsheet_id=spreadsheet_id,
             sheet_gid=gid,
             sheet_name=sheet.name,
-            workbook_name=meta.title,
+            workbook_name=sheet.workbook_name,
             adapter=target_adapter,
             alias=req.alias,
             account_id=account_id,
@@ -487,52 +446,26 @@ class GSheetConnectionService:
             column_mapping=column_mapping,
             header_signature=detection.header_signature,
             date_format=detection.date_format,
-            sign_convention=sign_convention_for_save,
+            sign_convention=sign_convention,
             number_format=detection.number_format,
             skip_rows=detection.skip_rows,
             skip_trailing_patterns=detection.skip_trailing_patterns or None,
             actor=actor,
         )
-        stored = self._repo.get(connection_id)
-        if stored is None:
-            raise RuntimeError(
-                f"insert succeeded but get returned None: {connection_id}"
+        if req.no_initial_pull:
+            result = ConnectResult(
+                connection=self._stored_connection(connection_id),
+                detection=detection,
+                initial_pull=None,
             )
-        connection = row_to_connection(stored)
-
-        initial_pull: LoadResult | None = None
-        initial_pull_status: str | None = None
-        initial_pull_error: str | None = None
-        if not req.no_initial_pull:
-            # Late import — Task 21 (pull_service) imports helpers from here.
-            from moneybin.connectors.gsheet.pull_service import GSheetPullService
-
-            pull_svc = GSheetPullService(
-                db=self._db,
-                sheets_client=self._sheets,
-                oauth_client=self._oauth,
-            )
-            pull = pull_svc.pull_connection(connection_id)
-            initial_pull = pull.load_result
-            initial_pull_status = pull.status
-            initial_pull_error = pull.error_message
-            # Refresh the connection state after the pull updated counters.
-            stored = self._repo.get(connection_id)
-            if stored is None:
-                raise RuntimeError(f"connection vanished mid-pull: {connection_id}")
-            connection = row_to_connection(stored)
+        else:
+            result = self._pull_pinned(connection_id, detection)
 
         logger.info(
             f"gsheet connect: connection_id={connection_id} "
-            f"adapter={target_adapter} initial_pull_status={initial_pull_status}"
+            f"adapter={target_adapter} initial_pull_status={result.initial_pull_status}"
         )
-        return ConnectResult(
-            connection=connection,
-            detection=detection,
-            initial_pull=initial_pull,
-            initial_pull_status=initial_pull_status,
-            initial_pull_error=initial_pull_error,
-        )
+        return result
 
     def list_connections(self) -> list[GSheetConnection]:
         """Return every connection, audited reads."""
@@ -707,34 +640,17 @@ class GSheetConnectionService:
         if existing is None:
             raise GSheetError(f"Unknown connection: {connection_id}")
 
-        # Resolve the current tab title by gid — sheet_name on the stored row
-        # may be stale if the user renamed the tab between connect and reconnect.
-        spreadsheet_id = existing["spreadsheet_id"]
-        meta = self._sheets.get_workbook_metadata(spreadsheet_id, require_write=False)
-        sheet = next((s for s in meta.sheets if s.gid == existing["sheet_gid"]), None)
-        if sheet is None:
-            # Workbook title, not spreadsheet_id — see connect() for why the
-            # raw id must not surface in user-facing errors.
-            raise GSheetUnreachableError(
-                f"gid={existing['sheet_gid']} no longer present in workbook "
-                f"{meta.title!r}; the tab was deleted"
-            )
-        rows = self._sheets.read_sheet_values(
-            spreadsheet_id, sheet.name, require_write=False
+        adapter = existing["adapter"]
+        sheet = self._read_sheet(
+            existing["spreadsheet_id"],
+            existing["sheet_gid"],
+            missing=(
+                "gid={gid} no longer present in workbook {title!r}; the tab was deleted"
+            ),
         )
-        if not rows:
-            raise GSheetError("Sheet has no data")
-        df = rows_to_df(rows)
+        detection, tier = _detect(adapter, sheet.df, existing.get("account_name"))
 
-        adapter = ADAPTERS[existing["adapter"]]
-        detection = adapter.detect(df, account_name=existing.get("account_name"))
-        if existing["adapter"] == "transactions":
-            bands = get_settings().import_.confidence
-            tier = tier_for(detection.score, t_high=bands.t_high, t_med=bands.t_med)
-        else:
-            tier = detection.confidence
-
-        if existing["adapter"] == "transactions" and tier == "low":
+        if adapter == "transactions" and tier == "low":
             raise LowConfidenceError(
                 "Reconnect detection returned low confidence; "
                 "the sheet structure may have changed substantially."
@@ -742,56 +658,26 @@ class GSheetConnectionService:
 
         # Symmetric to connect(): a medium-confidence remap can silently
         # re-pin the wrong mapping, so require explicit acceptance via --yes.
-        if existing["adapter"] == "transactions" and tier == "medium" and not yes:
+        if adapter == "transactions" and tier == "medium" and not yes:
             raise AmbiguousDetectionError(
                 "Reconnect detection returned medium confidence. "
                 "Re-run with --yes to accept the inferred mapping."
             )
 
         column_mapping = (
-            detection.typed_columns
-            if existing["adapter"] == "seed"
-            else detection.column_mapping
+            detection.typed_columns if adapter == "seed" else detection.column_mapping
         )
-        # Re-pinning is meant to be quiet, but a renamed duplicate is a cost the
-        # re-pin imposes, so it is reported here the same way connect reports it.
-        _note_renamed_duplicate_headers(
+        sign_convention = _check_mapping(
+            adapter,
+            sheet,
             detection,
-            rows[0],
-            df.columns,
-            imports_every_column=adapter.imports_every_column,
-            mapped_sources=column_mapping,
-        )
-
-        if existing["adapter"] == "transactions":
-            (
-                sign_convention_to_save,
-                sign_evidence_header,
-            ) = _resolve_transactions_sign_convention(
-                detection=detection,
-                column_mapping=column_mapping,
-                explicit_sign=sign,
-            )
-        else:
-            sign_convention_to_save = sign or detection.sign_convention
-            sign_evidence_header = None
-
-        # Keyability is asked first, matching connect, so a sheet with
-        # both problems names the same blocker whichever verb reached it.
-        _require_keyable_accounts(
-            adapter=existing["adapter"],
+            column_mapping,
             account=existing["account_id"] or existing["account_name"],
-            column_mapping=column_mapping,
-            remedy=(
+            unkeyable_remedy=(
                 "Restore the account column in the sheet, or disconnect and "
                 "reconnect with --account or --new-account."
             ),
-        )
-
-        _require_inferred_sign_confirmation(
-            resolved_convention=sign_convention_to_save,
-            sign_was_explicit=sign is not None,
-            evidence_header=sign_evidence_header,
+            sign=sign,
             human_sign_confirmation=human_sign_confirmation,
         )
 
@@ -800,31 +686,112 @@ class GSheetConnectionService:
             column_mapping=column_mapping,
             header_signature=detection.header_signature,
             date_format=detection.date_format,
-            sign_convention=sign_convention_to_save,
+            # A seed sheet has no sign of its own; keep storing one if given.
+            sign_convention=sign_convention or sign,
             number_format=detection.number_format,
             skip_rows=detection.skip_rows,
             skip_trailing_patterns=detection.skip_trailing_patterns or None,
             actor=actor,
         )
 
+        return self._pull_pinned(connection_id, detection)
+
+    def _read_sheet(self, spreadsheet_id: str, gid: int, *, missing: str) -> _Sheet:
+        """Read one tab, found by gid because users can rename it.
+
+        ``missing`` is the refusal for an absent tab, formatted with ``gid`` and
+        ``title``. It gets the workbook title, never ``spreadsheet_id``: the raw
+        id uniquely identifies a private document.
+        """
+        meta = self._sheets.get_workbook_metadata(spreadsheet_id, require_write=False)
+        tab = next((s for s in meta.sheets if s.gid == gid), None)
+        if tab is None:
+            raise GSheetUnreachableError(missing.format(gid=gid, title=meta.title))
+        rows = self._sheets.read_sheet_values(
+            spreadsheet_id, tab.name, require_write=False
+        )
+        if not rows:
+            raise GSheetError("Sheet has no data")
+        return _Sheet(tab.name, meta.title, rows[0], rows_to_df(rows))
+
+    def _stored_connection(self, connection_id: str) -> GSheetConnection:
+        stored = self._repo.get(connection_id)
+        if stored is None:
+            raise RuntimeError(f"connection vanished: {connection_id}")
+        return row_to_connection(stored)
+
+    def _pull_pinned(
+        self, connection_id: str, detection: DetectionResult
+    ) -> ConnectResult:
+        """Pull a just-pinned connection and report its state after the pull."""
+        # Late import: pull_service imports helpers from this module.
         from moneybin.connectors.gsheet.pull_service import GSheetPullService
 
-        pull_svc = GSheetPullService(
-            db=self._db,
-            sheets_client=self._sheets,
-            oauth_client=self._oauth,
-        )
-        pull = pull_svc.pull_connection(connection_id)
-        refreshed = self._repo.get(connection_id)
-        if refreshed is None:
-            raise RuntimeError(f"connection vanished mid-reconnect: {connection_id}")
+        pull = GSheetPullService(
+            db=self._db, sheets_client=self._sheets, oauth_client=self._oauth
+        ).pull_connection(connection_id)
         return ConnectResult(
-            connection=row_to_connection(refreshed),
+            connection=self._stored_connection(connection_id),
             detection=detection,
             initial_pull=pull.load_result,
             initial_pull_status=pull.status,
             initial_pull_error=pull.error_message,
         )
+
+
+def _detect(
+    adapter: str, df: pl.DataFrame, account_name: str | None
+) -> tuple[DetectionResult, Confidence]:
+    """Detect a sheet's structure and how sure that detection is."""
+    detection = ADAPTERS[adapter].detect(df, account_name=account_name)
+    if adapter != "transactions":
+        return detection, detection.confidence
+    bands = get_settings().import_.confidence
+    return detection, tier_for(detection.score, t_high=bands.t_high, t_med=bands.t_med)
+
+
+def _check_mapping(
+    adapter: str,
+    sheet: _Sheet,
+    detection: DetectionResult,
+    column_mapping: dict[str, str],
+    *,
+    account: str | None,
+    unkeyable_remedy: str,
+    sign: SignConventionType | None,
+    human_sign_confirmation: bool,
+) -> str | None:
+    """Refuse a mapping that cannot be pinned; return the sign convention to pin.
+
+    ``detection`` and ``column_mapping`` must be the final ones, after any seed
+    fallback or --column-mapping override.
+    """
+    sign_convention = detection.sign_convention
+    evidence_header: str | None = None
+    if adapter == "transactions":
+        sign_convention, evidence_header = _resolve_transactions_sign_convention(
+            detection=detection, column_mapping=column_mapping, explicit_sign=sign
+        )
+    _require_keyable_accounts(
+        adapter=adapter,
+        account=account,
+        column_mapping=column_mapping,
+        remedy=unkeyable_remedy,
+    )
+    _note_renamed_duplicate_headers(
+        detection,
+        sheet.headers,
+        sheet.df.columns,
+        imports_every_column=ADAPTERS[adapter].imports_every_column,
+        mapped_sources=column_mapping,
+    )
+    _require_inferred_sign_confirmation(
+        resolved_convention=sign_convention,
+        sign_was_explicit=sign is not None,
+        evidence_header=evidence_header,
+        human_sign_confirmation=human_sign_confirmation,
+    )
+    return sign_convention
 
 
 def _require_keyable_accounts(

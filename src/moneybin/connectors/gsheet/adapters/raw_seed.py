@@ -94,7 +94,6 @@ class RawSeedAdapter:
         self,
         df: pl.DataFrame,
         connection: GSheetConnection,
-        db: Database,
     ) -> pl.DataFrame:
         """Build the `raw.gsheet_seeds` insert frame from a current pull.
 
@@ -111,9 +110,6 @@ class RawSeedAdapter:
         sheet). Returns an empty frame with the correct schema when the
         input is empty.
         """
-        # Accepted for Protocol parity; a seed sheet names no accounts, so it
-        # has no remembered key to look up.
-        _ = db
         records = df.to_dicts()
         rows: list[dict[str, object]] = []
         seen_hashes: dict[str, int] = {}
@@ -169,12 +165,8 @@ class RawSeedAdapter:
         connection: GSheetConnection,
         db: Database,
         import_id: str,
-        source_df: pl.DataFrame | None = None,
     ) -> LoadResult:
         """Diff, soft-delete missing, upsert present, undelete returning, regenerate view.
-
-        ``source_df`` is accepted for Protocol parity and unused: a seed
-        connection registers no accounts.
 
         The view is regenerated on EVERY load so a typed_columns change
         (e.g. user re-detected the sheet) propagates without extra plumbing.
@@ -185,6 +177,8 @@ class RawSeedAdapter:
                 f"{connection.connection_id} has none)"
             )
 
+        rows = self.transform(df, connection)
+
         # Active row hashes for this connection (soft-deletes excluded).
         active_rows = db.execute(
             f"SELECT row_hash FROM {GSHEET_SEEDS.full_name} "  # noqa: S608  # TableRef constant, no user input
@@ -194,7 +188,7 @@ class RawSeedAdapter:
         active_hashes: set[str] = {r[0] for r in active_rows}
 
         current_hashes: set[str] = (
-            set(df["row_hash"].to_list()) if df.height > 0 else set()
+            set(rows["row_hash"].to_list()) if rows.height > 0 else set()
         )
 
         diff = compute_diff(current_ids=current_hashes, active_ids=active_hashes)
@@ -214,12 +208,12 @@ class RawSeedAdapter:
         # Upsert current rows. Defensive NULL on deleted_from_source_at so that
         # INSERT OR REPLACE BY NAME clears any prior soft-delete state for
         # returning rows.
-        if df.height > 0:
-            df = df.with_columns(
+        if rows.height > 0:
+            rows = rows.with_columns(
                 pl.lit(import_id).alias("import_id"),
                 pl.lit(None, dtype=pl.Datetime("us")).alias("deleted_from_source_at"),
             )
-            db.ingest_dataframe(GSHEET_SEEDS.full_name, df, on_conflict="upsert")
+            db.ingest_dataframe(GSHEET_SEEDS.full_name, rows, on_conflict="upsert")
 
             # Belt-and-suspenders undelete: clear the soft-delete flag on
             # returning rows in case a future upsert path forgets to project

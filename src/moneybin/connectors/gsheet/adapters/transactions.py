@@ -51,12 +51,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-# transform_dataframe requires an import_id, but the real one is only known
-# at load() time. transform() stamps this placeholder; load() overwrites it
-# per-call. Named so a standalone transform() caller (e.g. a test inspecting
-# transformed output) sees an obvious sentinel, not a magic string.
-_IMPORT_ID_PLACEHOLDER = "__pending__"
-
 # Dest fields the transform requires to produce a non-empty row. Two uses:
 # (1) connect-time mapping validation (a mapping omitting these makes every
 # pull load zero rows); (2) drift detection — these are the ONLY columns whose
@@ -393,12 +387,39 @@ def _account_key_by_label(
     return resolved
 
 
+def _sheet_account_keys(
+    df: pl.DataFrame,
+    connection: GSheetConnection,
+    db: Database,
+    labels: list[str],
+    account_col: str,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """The key of each label in the sheet, and the labels remembered so far.
+
+    Must run before this pull's rows are written, so that the rows and the
+    accounts registered for them get the same keys.
+    """
+    field_mapping = {dest: src for src, dest in connection.column_mapping.items()}
+    live_keys = _keys_with_live_rows(db, connection)
+    remembered = _remembered_account_keys(db, connection, live_keys)
+    key_by_label = _account_key_by_label(
+        labels,
+        remembered,
+        # Stored amounts depend on the pinned sign, so compare under the same one.
+        _sheet_rows_by_label(
+            df, account_col, field_mapping, _pinned_sign_convention(connection)
+        ),
+        _stored_rows_by_key(db, connection, set(remembered.values())),
+        live_keys,
+    )
+    return key_by_label, remembered
+
+
 def _resolve_account_ids(
     df: pl.DataFrame,
     connection: GSheetConnection,
     field_mapping: dict[str, str],
     db: Database,
-    sign_convention: SignConventionType,
 ) -> str | list[str]:
     """The account key stamped on each row: one bound account, or one per row.
 
@@ -440,15 +461,7 @@ def _resolve_account_ids(
         )
 
     labels = [label for label, _ in _account_labels_from(df, account_col)]
-    live_keys = _keys_with_live_rows(db, connection)
-    remembered = _remembered_account_keys(db, connection, live_keys)
-    key_by_label = _account_key_by_label(
-        labels,
-        remembered,
-        _sheet_rows_by_label(df, account_col, field_mapping, sign_convention),
-        _stored_rows_by_key(db, connection, set(remembered.values())),
-        live_keys,
-    )
+    key_by_label, _ = _sheet_account_keys(df, connection, db, labels, account_col)
     return [key_by_label[label] for label in labels]
 
 
@@ -673,18 +686,8 @@ def _register_sheet_accounts(
     # share a key. The typed one wins: letting the filler hold the key purely by
     # arriving first would record a synthesized label as one a person wrote.
     labels = _account_labels_from(source_df, account_col)
-    # Read before this pull's rows are written, so both this and the transform
-    # that keyed them decide identity from the same state of the store.
-    live_keys = _keys_with_live_rows(db, connection)
-    remembered = _remembered_account_keys(db, connection, live_keys)
-    key_by_label = _account_key_by_label(
-        [label for label, _ in labels],
-        remembered,
-        _sheet_rows_by_label(
-            source_df, account_col, field_mapping, _pinned_sign_convention(connection)
-        ),
-        _stored_rows_by_key(db, connection, set(remembered.values())),
-        live_keys,
+    key_by_label, remembered = _sheet_account_keys(
+        source_df, connection, db, [label for label, _ in labels], account_col
     )
 
     # A recognised rename re-labels the row already sitting on that key, so the
@@ -854,12 +857,16 @@ class TransactionsAdapter:
         df: pl.DataFrame,
         connection: GSheetConnection,
         db: Database,
+        import_id: str,
     ) -> pl.DataFrame:
         """Apply the pinned mapping + typed transforms; produce a load-ready frame.
 
-        Returns the transformed DataFrame with `source_type='gsheet'` and
-        `source_origin=connection.connection_id` stamped. The caller passes
-        the resulting frame to `load()` along with the `import_id`.
+        Returns the transformed DataFrame with `source_type='gsheet'`,
+        `source_origin=connection.connection_id` and `import_id` stamped.
+
+        ``db`` carries the account keys this connection already registered.
+        ``transaction_id`` folds that key, so one recomputed from the current
+        label would rotate every id the account owns whenever the label changes.
         """
         # Connection column_mapping is source_header → dest_field; invert to
         # dest_field → source_column for transform_dataframe.
@@ -871,12 +878,7 @@ class TransactionsAdapter:
         date_format = connection.date_format or "%Y-%m-%d"
         sign_convention = _pinned_sign_convention(connection)
 
-        # Resolved after the sign convention: recognising a renamed account
-        # compares this pull's rows against stored ones, and the amount string
-        # a row is stored under depends on which convention was pinned.
-        account_ids = _resolve_account_ids(
-            df, connection, field_mapping, db, sign_convention
-        )
+        account_ids = _resolve_account_ids(df, connection, field_mapping, db)
         number_format = cast(
             NumberFormatType,
             connection.number_format or "us",
@@ -892,7 +894,7 @@ class TransactionsAdapter:
             source_file=f"gsheet://{connection.spreadsheet_id}/{connection.sheet_gid}",
             source_type=GSHEET_SOURCE_TYPE,
             source_origin=connection.connection_id,
-            import_id=_IMPORT_ID_PLACEHOLDER,  # overwritten in load() per-call
+            import_id=import_id,
         )
         if result.sign_correction_suggested:
             # The file-import paths render this flag on their result; a sheet
@@ -910,14 +912,12 @@ class TransactionsAdapter:
         connection: GSheetConnection,
         db: Database,
         import_id: str,
-        source_df: pl.DataFrame | None = None,
     ) -> LoadResult:
         """Diff vs. existing rows, soft-delete missing, upsert present, undelete returning.
 
         For an unbound (multi-account) connection, also registers the accounts
         the sheet names in ``raw.tabular_accounts`` — the rung
-        ``core.dim_accounts`` reads to name them. Requires ``source_df``,
-        which still carries the account labels the transform slugified away.
+        ``core.dim_accounts`` reads to name them.
 
         Soft-delete state machine per `transaction_id` within this connection:
           - Row in current pull, not previously stored → INSERT (deleted_from_source_at NULL).
@@ -927,48 +927,41 @@ class TransactionsAdapter:
           - Empty current pull is a no-op for upsert; previously-active rows are
             still eligible for soft-delete.
         """
+        rows = self.transform(df, connection, db, import_id)
         created: tuple[CreatedAccount, ...] = ()
         if connection.account_id is None and connection.account_name is not None:
-            if len(df) > 0:
+            if len(rows) > 0:
                 created = _register_new_account(
                     connection,
                     connection.account_name,
                     db,
                     import_id,
-                    stated_currencies(df),
+                    stated_currencies(rows),
                 )
         elif connection.account_id is None:
             # Skipping this silently would load transactions keyed by native
             # slugs that nothing resolves: no raw.tabular_accounts row, no
             # app.account_links row, so core.dim_accounts has no account to
             # match and every row is attributed to one that does not exist.
-            if source_df is None:
-                raise ValueError(
-                    "TransactionsAdapter.load requires source_df for an "
-                    "unbound connection; it carries the account labels the "
-                    f"transform keyed away (connection {connection.connection_id})"
-                )
             created = _register_sheet_accounts(
-                source_df,
+                df,
                 connection,
                 db,
                 import_id,
-                keys_in_ledger=set(df["source_account_key"].to_list()),
-                currency_by_key=stated_currencies(df),
+                keys_in_ledger=set(rows["source_account_key"].to_list()),
+                currency_by_key=stated_currencies(rows),
             )
-        elif len(df) > 0:
+        elif len(rows) > 0:
             _link_bound_account(connection, connection.account_id, db)
 
-        # Stamp the import_id on every row (transform left a placeholder).
-        # Also explicitly NULL deleted_from_source_at — DuckDB's INSERT OR
-        # REPLACE BY NAME carries over unnamed columns from the prior row,
-        # which would leave a returning row stuck in the soft-deleted state.
-        df = df.with_columns(
-            pl.lit(import_id).alias("import_id"),
+        # Explicitly NULL deleted_from_source_at — DuckDB's INSERT OR REPLACE BY
+        # NAME carries over unnamed columns from the prior row, which would
+        # leave a returning row stuck in the soft-deleted state.
+        rows = rows.with_columns(
             pl.lit(None, dtype=pl.Datetime("us")).alias("deleted_from_source_at"),
         )
 
-        current_ids: set[str] = set(df["transaction_id"].to_list())
+        current_ids: set[str] = set(rows["transaction_id"].to_list())
 
         # Fetch all currently-active (not soft-deleted) ids for this connection,
         # scoped by the (source_type, source_origin) pair rather than the origin
@@ -986,16 +979,16 @@ class TransactionsAdapter:
 
         rows_inserted = 0
         rows_upserted = 0
-        if len(df) > 0:
+        if len(rows) > 0:
             # Upsert every current row. INSERT OR REPLACE clears any prior
             # soft-delete state because the new row has
             # deleted_from_source_at = NULL (Polars frame has no such column,
             # so DuckDB applies the table default of NULL).
             db.ingest_dataframe(
-                TABULAR_TRANSACTIONS.full_name, df, on_conflict="upsert"
+                TABULAR_TRANSACTIONS.full_name, rows, on_conflict="upsert"
             )
             rows_inserted = len(diff.to_insert)
-            rows_upserted = len(df) - rows_inserted
+            rows_upserted = len(rows) - rows_inserted
 
         # Soft-delete rows that were active but are no longer present.
         rows_soft_deleted = 0
