@@ -370,9 +370,22 @@ Tools return a configurable number of results (default varies by tool, respects 
 - **`summary.has_more: true`** signals more data is available.
 - **Prefer filtering over paging.** Tools expose rich filter parameters (date ranges, amount thresholds, categories, accounts) so the AI narrows the query rather than paging through everything. A well-filtered query should rarely need page 2.
 
-The shared keyset envelope intentionally invalidates the pre-launch offset cursors.
-Callers treat cursors as opaque and restart from page one when a cursor returns
-the tool's canonical invalid-cursor error.
+Every page that has a successor ends `actions` with the same sentence, added by
+the `mcp_tool` decorator: repeat the request with the same filters and pass
+`next_cursor` as `cursor`. A tool returns `next_cursor` and writes no
+continuation text of its own.
+
+The cursor holds a fingerprint of the view and filters, never their text, so a
+search term or merchant name is not carried in it. The fingerprint detects a
+changed request; it is not a secret or a privacy mask. A cursor sent with
+different filters is refused with a message that says so. Callers treat cursors
+as opaque, and restart from page one when a cursor is refused. Changing the
+cursor version invalidates every saved cursor once.
+
+Remote egress approves a cursor in one place, `authorize_envelope`: each
+continuation key must already appear, unmasked, in the rows of that answer. A
+new paged tool needs no privacy code for its paging. Its own hints still need
+proof.
 
 ### Parameter conventions
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Annotated, Any, Literal, cast, get_type_hints
+from typing import Annotated, Literal, cast, get_type_hints
 
 from fastmcp import FastMCP
 from pydantic import Field, JsonValue, StrictBool
@@ -22,12 +22,8 @@ from moneybin.mcp.confirmation import (
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.direct_input import require_no_pending_input
 from moneybin.mcp.remote.context import confirmation_context
-from moneybin.privacy.introspection import PrivacyContractError
 from moneybin.privacy.metadata import (
-    ClassifiedValue,
     classified_value,
-    encoded_value,
-    formatted_text,
     mapping_value,
     public_literal,
     sequence_value,
@@ -41,12 +37,9 @@ from moneybin.privacy.payloads.taxonomy import (
     TaxonomyStateResult,
 )
 from moneybin.privacy.sensitivity import Sensitivity
-from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
 from moneybin.protocol.pagination import (
     KeysetPosition,
-    decode_keyset_cursor,
-    encode_keyset_cursor,
     paginate_keyset_from_tail,
     read_cursor,
     validate_tail_position,
@@ -109,8 +102,8 @@ def _category_rows(
     *,
     include_inactive: bool,
     query: str | None,
-) -> tuple[list[CategoryRow], frozenset[str]]:
-    """Return filtered rows and the current category IDs before query filtering."""
+) -> list[CategoryRow]:
+    """Return the matching categories in id order."""
     rows = service.queries.get_all_categories(
         include_inactive=include_inactive
     ).categories
@@ -127,17 +120,15 @@ def _category_rows(
             query,
         )
     ]
-    return sorted(selected, key=lambda row: row.category_id), frozenset(
-        row.category_id for row in rows
-    )
+    return sorted(selected, key=lambda row: row.category_id)
 
 
 def _merchant_rows(
     service: CategorizationService,
     *,
     query: str | None,
-) -> tuple[list[MerchantRow], frozenset[str]]:
-    """Return filtered rows and the complete current merchant source ID set."""
+) -> list[MerchantRow]:
+    """Return the matching merchants in id order."""
     rows = service.queries.list_merchants().merchants
     selected = [
         row
@@ -154,152 +145,12 @@ def _merchant_rows(
             query,
         )
     ]
-    return (
-        sorted(selected, key=lambda row: row.merchant_id),
-        frozenset(row.merchant_id for row in rows),
-    )
+    return sorted(selected, key=lambda row: row.merchant_id)
 
 
 def _taxonomy_row_key(row: CategoryRow | MerchantRow) -> tuple[str]:
     """Return the stable identifier used by taxonomy pagination."""
     return (row.category_id if isinstance(row, CategoryRow) else row.merchant_id,)
-
-
-def _encode_taxonomy_cursor_source(value: JsonValue) -> str:
-    """Reproduce the unchanged shared encoding from a fully classified source."""
-    source = cast(dict[str, Any], value)
-    return encode_keyset_cursor(
-        namespace=_TAXONOMY_TOOL,
-        scope=source["scope"],
-        snapshot=tuple(source["snapshot"]),
-        after=tuple(source["after"]),
-        total=source["total"],
-    )
-
-
-def _taxonomy_cursor_disclosure(
-    cursor: str,
-    *,
-    view: Literal["categories", "merchants"],
-    filters: dict[str, object],
-    source_ids: frozenset[str],
-) -> ClassifiedValue:
-    """Prove every dynamic cursor field, including the canonical search scope."""
-    position = decode_keyset_cursor(
-        cursor, namespace=_TAXONOMY_TOOL, scope=_taxonomy_scope(view, filters)
-    )
-    # An unsigned incoming snapshot can contain arbitrary text, not a minted ID.
-    if not all(key in source_ids for key in (*position.snapshot, *position.after)):
-        raise PrivacyContractError(
-            "Taxonomy cursor keys lack current source provenance."
-        )
-    row_type = CategoryRow if view == "categories" else MerchantRow
-    hints = get_type_hints(row_type, include_extras=True)
-    id_contract = hints["category_id" if view == "categories" else "merchant_id"]
-    query_contract = hints["category" if view == "categories" else "raw_pattern"]
-    source = mapping_value({
-        "scope": mapping_value({
-            "view": public_literal("categories")
-            if view == "categories"
-            else public_literal("merchants"),
-            "include_inactive": classified_value(
-                filters["include_inactive"],
-                contract_type=get_type_hints(CategoryRow, include_extras=True)[
-                    "is_active"
-                ],
-            ),
-            "query": classified_value(filters["query"], contract_type=query_contract),
-        }),
-        "snapshot": sequence_value([
-            classified_value(item, contract_type=id_contract)
-            for item in position.snapshot
-        ]),
-        "after": sequence_value([
-            classified_value(item, contract_type=id_contract) for item in position.after
-        ]),
-        "total": classified_value(
-            position.total, contract_type=Annotated[int, DataClass.AGGREGATE]
-        ),
-    })
-    return encoded_value(cursor, source, _encode_taxonomy_cursor_source)
-
-
-def _taxonomy_actions(
-    *,
-    view: Literal["categories", "merchants"],
-    include_inactive: bool,
-    query: str | None,
-    filters: dict[str, object],
-    source_ids: frozenset[str],
-    limit: int,
-    next_cursor: str | None,
-) -> tuple[list[str], dict[str, ClassifiedValue]]:
-    """Preserve navigation text and prove its exact typed source components."""
-    maintenance = formatted_text(
-        "Use taxonomy_set with kind={kind} to maintain this taxonomy",
-        kind=public_literal("'category'")
-        if view == "categories"
-        else public_literal("'merchant'"),
-    )
-    actions = [cast(str, maintenance.value)]
-    facts = [maintenance]
-    disclosures = {}
-    if next_cursor is not None:
-        template = (
-            "Continue with taxonomy(view={view}, include_inactive={include_inactive}, "
-            "query={query}, limit={limit}, cursor='{cursor}')"
-        )
-        actions.append(
-            template.format(
-                view=repr(view),
-                include_inactive=repr(include_inactive),
-                query=repr(query),
-                limit=limit,
-                cursor=next_cursor,
-            )
-        )
-        try:
-            cursor_fact = _taxonomy_cursor_disclosure(
-                next_cursor, view=view, filters=filters, source_ids=source_ids
-            )
-            # The public input schema leaves query unannotated; follow the actual
-            # searched category or merchant fields, not the opaque cursor string.
-            query_contract = get_type_hints(
-                CategoryRow if view == "categories" else MerchantRow,
-                include_extras=True,
-            )["category" if view == "categories" else "raw_pattern"]
-            facts.append(
-                formatted_text(
-                    template,
-                    view=public_literal("'categories'")
-                    if view == "categories"
-                    else public_literal("'merchants'"),
-                    include_inactive=encoded_value(
-                        repr(include_inactive),
-                        classified_value(
-                            include_inactive,
-                            contract_type=Annotated[bool, DataClass.TXN_TYPE],
-                        ),
-                        repr,
-                    ),
-                    query=encoded_value(
-                        repr(query),
-                        classified_value(query, contract_type=query_contract),
-                        repr,
-                    ),
-                    limit=classified_value(
-                        limit, contract_type=Annotated[int, DataClass.AGGREGATE]
-                    ),
-                    cursor=cursor_fact,
-                )
-            )
-            disclosures["next_cursor"] = cursor_fact
-        except (PrivacyContractError, ValueError):
-            # Preserve the local cursor contract; remote egress refuses missing
-            # evidence if redaction would change any encoded source component.
-            return actions, {}
-    disclosures["actions"] = sequence_value(facts)
-    return actions, disclosures
 
 
 @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.MEDIUM)
@@ -326,7 +177,7 @@ def taxonomy(
     with get_database(read_only=True) as db:
         service = CategorizationService(db)
         if view == "categories":
-            rows, source_ids = _category_rows(
+            rows = _category_rows(
                 service,
                 include_inactive=bool(include_inactive),
                 query=canonical_query,
@@ -341,7 +192,7 @@ def taxonomy(
             )
             payload: TaxonomyCoarsePayload = TaxonomyCategoriesView(rows=page)
         else:
-            rows, source_ids = _merchant_rows(service, query=canonical_query)
+            rows = _merchant_rows(service, query=canonical_query)
             page, next_cursor, total_count = paginate_keyset_from_tail(
                 rows,
                 limit=limit,
@@ -352,14 +203,10 @@ def taxonomy(
             )
             payload = TaxonomyMerchantsView(rows=page)
 
-    actions, disclosures = _taxonomy_actions(
-        view=view,
-        include_inactive=bool(include_inactive),
-        query=query,
-        filters=filters,
-        source_ids=source_ids,
-        limit=limit,
-        next_cursor=next_cursor,
+    maintenance = public_literal(
+        "Use taxonomy_set with kind='category' to maintain this taxonomy"
+        if view == "categories"
+        else "Use taxonomy_set with kind='merchant' to maintain this taxonomy"
     )
     envelope = build_envelope(
         data=payload,
@@ -367,9 +214,9 @@ def taxonomy(
         total_count=total_count,
         returned_count=len(page),
         next_cursor=next_cursor,
-        actions=actions,
+        actions=[cast(str, maintenance.value)],
     )
-    envelope.metadata_disclosures = disclosures
+    envelope.metadata_disclosures = {"actions": sequence_value([maintenance])}
     return envelope
 
 

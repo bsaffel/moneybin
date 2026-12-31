@@ -12,6 +12,7 @@ from moneybin import error_codes
 from moneybin.errors import UserError
 from moneybin.protocol.envelope import render_period
 from moneybin.protocol.pagination import (
+    CursorRequestMismatchError,
     InvalidKeysetCursorError,
     KeysetPosition,
     compare_keyset,
@@ -43,18 +44,56 @@ def test_keyset_cursor_round_trips_and_binds_namespace_and_scope() -> None:
         after=("2026-07-18", "txn-b"),
         total=87,
     )
-    with pytest.raises(ValueError, match="invalid keyset cursor"):
+    with pytest.raises(CursorRequestMismatchError):
         decode_keyset_cursor(
             cursor,
             namespace="reviews",
             scope={"account_id": "ACC001", "category": None},
         )
-    with pytest.raises(ValueError, match="invalid keyset cursor"):
+    with pytest.raises(CursorRequestMismatchError):
         decode_keyset_cursor(
             cursor,
             namespace="transactions",
             scope={"account_id": "ACC002", "category": None},
         )
+
+
+def test_keyset_cursor_holds_no_filter_text() -> None:
+    cursor = encode_keyset_cursor(
+        namespace="transactions",
+        scope={"description": "private filter"},
+        snapshot=("2026-07-19", "txn-a"),
+        after=("2026-07-18", "txn-b"),
+        total=87,
+    )
+
+    decoded = base64.urlsafe_b64decode(cursor).decode()
+    assert "private filter" not in decoded
+    assert "description" not in decoded
+
+
+def test_a_cursor_sent_with_other_filters_says_so_under_the_tools_code() -> None:
+    cursor = encode_keyset_cursor(
+        namespace="transactions",
+        scope={"text": "coffee"},
+        snapshot=("a",),
+        after=("b",),
+        total=2,
+    )
+
+    with pytest.raises(UserError) as caught:
+        read_cursor(
+            cursor,
+            namespace="transactions",
+            scope={"text": "tea"},
+            invalid=UserError(
+                "Invalid pagination cursor.",
+                code=error_codes.TRANSACTION_CURSOR_INVALID,
+            ),
+        )
+
+    assert caught.value.code == error_codes.TRANSACTION_CURSOR_INVALID
+    assert "different request" in caught.value.message
 
 
 @pytest.mark.parametrize(
@@ -66,20 +105,20 @@ def test_keyset_cursor_round_trips_and_binds_namespace_and_scope() -> None:
             json.dumps({
                 "after": ["2026-07-18", "txn-b"],
                 "namespace": "transactions",
-                "scope": {},
+                "scope": "",
                 "snapshot": ["2026-07-19", "txn-a"],
                 "total": 2,
-                "version": 2,
+                "version": 1,
             }).encode()
         ).decode(),
         base64.urlsafe_b64encode(
             json.dumps({
                 "after": [["nested"]],
                 "namespace": "transactions",
-                "scope": {},
+                "scope": "",
                 "snapshot": ["2026-07-19"],
                 "total": 2,
-                "version": 1,
+                "version": 2,
             }).encode()
         ).decode(),
     ],
@@ -103,10 +142,10 @@ def test_keyset_cursor_rejects_non_finite_float_keys() -> None:
         json.dumps({
             "after": [float("inf"), "decision-a"],
             "namespace": "reviews",
-            "scope": {},
+            "scope": "",
             "snapshot": [float("inf"), "decision-a"],
             "total": 1,
-            "version": 1,
+            "version": 2,
         }).encode()
     ).decode()
     with pytest.raises(ValueError, match="invalid keyset cursor"):

@@ -178,10 +178,8 @@ def _review_actions(
     *,
     kind: ReviewQueueKind,
     status: ReviewStatus,
-    limit: int,
-    next_cursor: str | None,
 ) -> list[str]:
-    """Return queue-native decision and continuation actions."""
+    """Return queue-native decision actions."""
     actions: list[str] = []
     if status == "history":
         actions.append(
@@ -190,11 +188,6 @@ def _review_actions(
     read = _QUEUE_DECISIONS[kind]
     if status == "pending" or read.history_is_editable:
         actions.append(read.decide)
-    if next_cursor is not None:
-        actions.append(
-            f"Continue with reviews(kind={kind!r}, status={status!r}, "
-            f"limit={limit}, cursor='{next_cursor}')"
-        )
     return actions
 
 
@@ -292,12 +285,7 @@ def reviews(
         returned_count=len(review_rows(page.view)),
         next_cursor=page.next_cursor,
         has_more=page.next_cursor is not None,
-        actions=_review_actions(
-            kind=kind,
-            status=status,
-            limit=limit,
-            next_cursor=page.next_cursor,
-        ),
+        actions=_review_actions(kind=kind, status=status),
         display_currency=page.display_currency,
     )
 

@@ -60,6 +60,7 @@ from moneybin.privacy.sensitivity import (
 )
 from moneybin.privacy.taxonomy import Tier
 from moneybin.protocol.envelope import ResponseEnvelope, build_error_envelope
+from moneybin.protocol.pagination import NEXT_PAGE_ACTION
 from moneybin.services.mutation_context import operation
 from moneybin.services.request_lifetime import RequestLifetime, request_lifetime_scope
 
@@ -856,6 +857,12 @@ def mcp_tool(
                 # Same reason: envelope.data is `Unknown` after the generic erase.
                 redacted_data = redact_typed(envelope.data, consent=None)  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType]
                 envelope = dataclasses.replace(envelope, data=redacted_data)  # pyright: ignore[reportUnknownArgumentType]
+            # The one place a page announces its successor, so no tool words its
+            # own; remote egress approves this exact sentence.
+            if envelope.next_cursor is not None:
+                envelope = dataclasses.replace(  # pyright: ignore[reportUnknownArgumentType]
+                    envelope, actions=[*envelope.actions, NEXT_PAGE_ACTION]
+                )
             # _finish stamps (a no-op for dynamic tools) after redaction; redaction
             # only rewrites `data`, so stamping last is equivalent to stamping
             # first and the audit event sees the redacted envelope.

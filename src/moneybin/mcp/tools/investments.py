@@ -21,7 +21,7 @@ from dataclasses import replace
 from datetime import date as _date
 from decimal import Decimal
 from functools import partial
-from typing import Annotated, Any, Literal, LiteralString, cast, get_type_hints
+from typing import Annotated, Any, Literal, cast, get_type_hints
 
 from fastmcp import FastMCP
 from pydantic import Field, JsonValue, StrictBool
@@ -31,6 +31,7 @@ from moneybin.database import get_database
 from moneybin.errors import UserError
 from moneybin.mcp._registration import register
 from moneybin.mcp.decorator import mcp_tool
+from moneybin.privacy.envelope_metadata import period_disclosure
 from moneybin.privacy.introspection import PrivacyContractError
 from moneybin.privacy.metadata import (
     ClassifiedValue,
@@ -59,8 +60,6 @@ from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope, render_period
 from moneybin.protocol.pagination import (
     KeysetPosition,
-    decode_keyset_cursor,
-    encode_keyset_cursor,
     paginate_keyset_from_tail,
     read_cursor,
     validate_tail_position,
@@ -461,16 +460,9 @@ def _holdings_pointers(degraded_reason: str | None) -> list[str]:
 def _investment_actions(
     view: Literal["events", "holdings", "lots", "gains", "securities"],
     *,
-    account: str | None,
-    security: str | None,
-    start: _date | None,
-    end: _date | None,
-    open_only: bool | None,
-    limit: int,
-    next_cursor: str | None,
-    degraded_reason: str | None = None,
+    degraded_reason: str | None,
 ) -> list[str]:
-    """Return replacement-only hints with an executable continuation."""
+    """Return the tools that take this view further."""
     by_view = {
         "events": [
             "Use investments(view='holdings') for current positions",
@@ -486,67 +478,15 @@ def _investment_actions(
             "Use investments_securities_set to add or update a catalog entry"
         ],
     }
-    actions = list(by_view[view])
-    if next_cursor is not None:
-        arguments = [f"view={view!r}"]
-        if account is not None:
-            arguments.append(f"account={account!r}")
-        if security is not None:
-            arguments.append(f"security={security!r}")
-        if start is not None:
-            arguments.append(f"start={start.isoformat()!r}")
-        if end is not None:
-            arguments.append(f"end={end.isoformat()!r}")
-        if open_only is not None:
-            arguments.append(f"open_only={open_only!r}")
-        arguments.extend((f"limit={limit}", f"cursor={next_cursor!r}"))
-        actions.append(f"Continue with investments({', '.join(arguments)})")
-    return actions
+    return by_view[view]
 
 
-def _investment_optional_fact(value: object, contract: Any) -> ClassifiedValue:
-    """A missing selector is control metadata, rather than disclosed free text."""
-    return classified_value(
-        value,
-        contract_type=Annotated[None, DataClass.TXN_TYPE]
-        if value is None
-        else contract,
-    )
-
-
-def _investment_metadata_cursor(value: JsonValue) -> str:
+def _investment_metadata_action(value: JsonValue, *, index: int) -> str:
     source = cast(dict[str, Any], value)
-    return encode_keyset_cursor(
-        namespace="investments",
-        scope=source["scope"],
-        snapshot=tuple(source["snapshot"]),
-        after=tuple(source["after"]),
-        total=source["total"],
-    )
-
-
-def _investment_metadata_action(value: JsonValue, *, index: int | None = None) -> str:
-    source = cast(dict[str, Any], value)
-    actions = _investment_actions(
+    return _investment_actions(
         source["view"],
-        account=source.get("account"),
-        security=source.get("security"),
-        start=_parse_date(source.get("start")),
-        end=_parse_date(source.get("end")),
-        open_only=source.get("open_only"),
-        limit=source.get("limit", 100),
-        next_cursor=source.get("cursor"),
-        degraded_reason=SOURCE_OVERLAP_CODE + ":" if source.get("overlap") else None,
-    )
-    return actions[index if index is not None else -1]
-
-
-def _investment_metadata_period(value: JsonValue) -> str:
-    source = cast(dict[str, Any], value)
-    period = render_period(_parse_date(source["start"]), _parse_date(source["end"]))
-    if period is None:
-        raise PrivacyContractError("Investment period has no selected dates.")
-    return period
+        degraded_reason=SOURCE_OVERLAP_CODE + ":" if source["overlap"] else None,
+    )[index]
 
 
 def _investment_metadata_warning(value: JsonValue) -> str:
@@ -560,114 +500,31 @@ def _investment_metadata(
     envelope: ResponseEnvelope[InvestmentsCoarsePayload],
     *,
     view: Literal["events", "holdings", "lots", "gains", "securities"],
-    filters: dict[str, object],
-    account: str | None,
-    security: str | None,
     start: _date | None,
     end: _date | None,
-    open_only: bool | None,
-    limit: int,
     warning_source: list[str],
     warning_contract: Any,
-    source_keys: frozenset[tuple[str, ...]],
 ) -> dict[str, ClassifiedValue]:
-    """Prove exact metadata from typed selectors, opaque keys and source warnings."""
-    view_fact = classified_value(view, contract_type=Annotated[str, DataClass.TXN_TYPE])
-    dates: dict[LiteralString, ClassifiedValue] = {
-        "start": _investment_optional_fact(
-            start.isoformat() if start else None, Annotated[str, DataClass.TXN_DATE]
-        ),
-        "end": _investment_optional_fact(
-            end.isoformat() if end else None, Annotated[str, DataClass.TXN_DATE]
-        ),
-    }
-    cursor = envelope.next_cursor
-    facts: dict[str, ClassifiedValue] = {}
-    if cursor is not None:
-        position = decode_keyset_cursor(
-            cursor, namespace="investments", scope=_investment_scope(view, filters)
-        )
-        # A later page inherits an unsigned client snapshot. Only keys present
-        # in the full filtered source may be attested as opaque record IDs.
-        if position.snapshot not in source_keys or position.after not in source_keys:
-            raise PrivacyContractError("Investment cursor keys lack source evidence.")
-        scope_fact = mapping_value({
-            "view": view_fact,
-            "account": _investment_optional_fact(
-                filters["account"], Annotated[str, DataClass.USER_NOTE]
-            ),
-            "security": _investment_optional_fact(
-                filters["security"], Annotated[str, DataClass.USER_NOTE]
-            ),
-            "start": dates["start"],
-            "end": dates["end"],
-            "open_only": _investment_optional_fact(
-                filters["open_only"], Annotated[bool, DataClass.TXN_TYPE]
-            ),
-        })
-        cursor_source = mapping_value({
-            "scope": scope_fact,
-            "snapshot": classified_value(
-                position.snapshot,
-                contract_type=Annotated[tuple[str, ...], DataClass.RECORD_ID],
-            ),
-            "after": classified_value(
-                position.after,
-                contract_type=Annotated[tuple[str, ...], DataClass.RECORD_ID],
-            ),
-            "total": classified_value(
-                position.total, contract_type=Annotated[int, DataClass.AGGREGATE]
-            ),
-        })
-        facts["next_cursor"] = encoded_value(
-            cursor, cursor_source, _investment_metadata_cursor
-        )
+    """Prove the hints, the period and the overlap warning from typed sources."""
+    facts = period_disclosure(start, end)
     overlap = (
         envelope.summary.degraded_reason is not None
         and envelope.summary.degraded_reason.startswith(SOURCE_OVERLAP_CODE + ":")
     )
     base_source = mapping_value({
-        "view": view_fact,
+        "view": classified_value(
+            view, contract_type=Annotated[str, DataClass.TXN_TYPE]
+        ),
         "overlap": classified_value(
             overlap, contract_type=Annotated[bool, DataClass.TXN_TYPE]
         ),
     })
-    base_actions = envelope.actions[:-1] if cursor is not None else envelope.actions
-    action_facts = [
+    facts["actions"] = sequence_value([
         encoded_value(
             action, base_source, partial(_investment_metadata_action, index=index)
         )
-        for index, action in enumerate(base_actions)
-    ]
-    if cursor is not None:
-        continuation = mapping_value({
-            "view": view_fact,
-            "account": _investment_optional_fact(
-                account, Annotated[str, DataClass.USER_NOTE]
-            ),
-            "security": _investment_optional_fact(
-                security, Annotated[str, DataClass.USER_NOTE]
-            ),
-            "start": dates["start"],
-            "end": dates["end"],
-            "open_only": _investment_optional_fact(
-                open_only, Annotated[bool, DataClass.TXN_TYPE]
-            ),
-            "limit": classified_value(
-                limit, contract_type=Annotated[int, DataClass.AGGREGATE]
-            ),
-            "cursor": facts["next_cursor"],
-        })
-        action_facts.append(
-            encoded_value(
-                envelope.actions[-1], continuation, _investment_metadata_action
-            )
-        )
-    facts["actions"] = sequence_value(action_facts)
-    if envelope.summary.period is not None:
-        facts["summary.period"] = encoded_value(
-            envelope.summary.period, mapping_value(dates), _investment_metadata_period
-        )
+        for index, action in enumerate(envelope.actions)
+    ])
     if envelope.summary.degraded_reason is not None:
         warnings = classified_value(warning_source, contract_type=warning_contract)
         facts["summary.degraded_reason"] = encoded_value(
@@ -826,37 +683,19 @@ def investments(
         period=render_period(start, end),
         degraded=degraded_reason is not None,
         degraded_reason=degraded_reason,
-        actions=_investment_actions(
-            view,
-            account=account,
-            security=security,
-            start=start,
-            end=end,
-            open_only=open_only,
-            limit=limit,
-            next_cursor=next_cursor,
-            degraded_reason=degraded_reason,
-        ),
+        actions=_investment_actions(view, degraded_reason=degraded_reason),
     )
 
     try:
         envelope.metadata_disclosures = _investment_metadata(
             envelope,
             view=view,
-            filters=filters,
-            account=account,
-            security=security,
             start=start,
             end=end,
-            open_only=open_only,
-            limit=limit,
             warning_source=all_rows.warnings,
             warning_contract=get_type_hints(type(all_rows), include_extras=True)[
                 "warnings"
             ],
-            source_keys=frozenset(
-                _investment_row_key(view, row) for row in all_rows.rows
-            ),
         )
     except PrivacyContractError:
         # Preserve local output when future metadata has no reviewed provenance;

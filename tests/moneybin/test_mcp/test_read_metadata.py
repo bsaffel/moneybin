@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import base64
 import inspect
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import nullcontext
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import Annotated, Any, get_type_hints
+from typing import Any
 from unittest.mock import create_autospec, patch
 
 import pytest
@@ -21,10 +22,8 @@ from moneybin.mcp.tools.accounts import accounts
 from moneybin.mcp.tools.transactions import transactions
 from moneybin.privacy.authorization import (
     DISCLOSURE_POLICY_VERSION,
-    DisclosureDeniedError,
 )
 from moneybin.privacy.classification import classify
-from moneybin.privacy.metadata import ClassifiedValue
 from moneybin.privacy.payloads.accounts import (
     AccountDetail,
     AccountListPayload,
@@ -37,7 +36,7 @@ from moneybin.privacy.payloads.categories import MerchantRow, MerchantsPayload
 from moneybin.privacy.payloads.transactions import TransactionGetPayload, TransactionRow
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.envelope import ResponseEnvelope
-from moneybin.protocol.pagination import encode_keyset_cursor
+from moneybin.protocol.pagination import NEXT_PAGE_ACTION, encode_keyset_cursor
 from moneybin.services.account_service import AccountService
 from moneybin.services.categorization.queries import CategorizationQueries
 from moneybin.services.remote_access.state import RemoteStateStore
@@ -158,7 +157,6 @@ def sources() -> Generator[None]:
             return_value=(
                 [_transaction_row(suffix) for suffix in ("a", "b", "c")],
                 3,
-                None,
             ),
         ),
     ):
@@ -265,35 +263,10 @@ async def test_account_continuation_preserves_exact_cursor_and_text(
         total=3,
     )
     assert envelope.next_cursor == cursor
-    assert (
-        envelope.actions[-1]
-        == f"Continue with accounts(view='list', include_closed=True, limit=1, cursor='{cursor}')"
-    )
-    assert envelope.metadata_disclosures is not None
-    proof = envelope.metadata_disclosures["next_cursor"]
-    assert isinstance(proof, ClassifiedValue) and proof.matches(cursor)
+    assert envelope.actions[-1] == NEXT_PAGE_ACTION
     authority, request = await requester(frozenset(DataClass))
     with remote_request_scope(authority, request, profile_id="alpha"):
         authorize_envelope(envelope, static_classes=None)
-
-
-@pytest.mark.usefixtures("sources")
-async def test_unminted_account_snapshot_has_no_remote_proof_but_preserves_local_page(
-    requester: Any,
-) -> None:
-    cursor = encode_keyset_cursor(
-        namespace="accounts",
-        scope={"filters": {"include_closed": False}, "view": "list"},
-        snapshot=("account-0-private",),
-        after=("account-0-private",),
-        total=3,
-    )
-    envelope = await accounts_read(view="list", limit=1, cursor=cursor)
-    assert envelope.status == "ok" and envelope.next_cursor is not None
-    authority, request = await requester(frozenset(DataClass))
-    with remote_request_scope(authority, request, profile_id="alpha"):
-        with pytest.raises(RemoteEgressDeniedError):
-            authorize_envelope(envelope, static_classes=None)
 
 
 @pytest.mark.usefixtures("sources")
@@ -337,55 +310,24 @@ async def test_transaction_metadata_is_approved_without_changing_wire(
 
 
 @pytest.mark.usefixtures("sources")
-async def test_account_query_metadata_retains_only_the_resolved_name_class(
+async def test_a_paged_answer_repeats_no_filter_and_needs_no_class_for_one(
     requester: Any,
 ) -> None:
-    envelope = transactions_read(accounts=["Synthetic label"], limit=1)
-    payload_classes = classify(TransactionGetPayload).classes
-    assert DataClass.INSTITUTION not in payload_classes
-    assert envelope.metadata_disclosures is not None
-    proof = envelope.metadata_disclosures["next_cursor"]
-    assert isinstance(proof, ClassifiedValue)
-    assert DataClass.USER_NOTE in proof.classes
-    assert DataClass.INSTITUTION not in proof.classes
-    authority, request = await requester(payload_classes | {DataClass.MERCHANT_NAME})
-    with remote_request_scope(authority, request, profile_id="alpha"):
-        authorize_envelope(envelope, static_classes=payload_classes)
-
-
-@pytest.mark.usefixtures("sources")
-async def test_merchant_filter_requires_approval_even_when_the_payload_does_not(
-    requester: Any,
-) -> None:
-    envelope = transactions_read(merchant="Synthetic Shop", limit=1)
+    filters = ("Synthetic label", "Synthetic Shop", "private words")
+    envelope = transactions_read(
+        accounts=[filters[0]], merchant=filters[1], text=filters[2], limit=1
+    )
+    assert envelope.next_cursor is not None
+    sent = " ".join([
+        *envelope.actions,
+        base64.urlsafe_b64decode(envelope.next_cursor).decode(),
+    ]).casefold()
+    assert not any(text.casefold() in sent for text in filters)
     payload_classes = classify(TransactionGetPayload).classes
     assert DataClass.MERCHANT_NAME not in payload_classes
     authority, request = await requester(payload_classes)
     with remote_request_scope(authority, request, profile_id="alpha"):
-        with pytest.raises(DisclosureDeniedError):
-            authorize_envelope(envelope, static_classes=payload_classes)
-
-
-@pytest.mark.usefixtures("sources")
-async def test_unverified_later_transaction_snapshot_has_no_remote_proof(
-    requester: Any,
-) -> None:
-    scope = TransactionService._get_cursor_scope()  # pyright: ignore[reportPrivateUsage]
-    cursor = encode_keyset_cursor(
-        namespace="transactions",
-        scope=scope,
-        snapshot=("2026-11-01", "aaa-private-input"),
-        after=("2026-11-01", "aaa-private-input"),
-        total=3,
-    )
-    envelope = transactions_read(limit=1, cursor=cursor)
-    assert envelope.status == "ok" and envelope.next_cursor is not None
-    authority, request = await requester(frozenset(DataClass))
-    with remote_request_scope(authority, request, profile_id="alpha"):
-        with pytest.raises(RemoteEgressDeniedError):
-            authorize_envelope(
-                envelope, static_classes=classify(TransactionGetPayload).classes
-            )
+        authorize_envelope(envelope, static_classes=payload_classes)
 
 
 @pytest.mark.usefixtures("sources")
@@ -417,7 +359,6 @@ async def test_verified_transaction_snapshot_supports_later_page_without_rewriti
     page = (
         [_transaction_row(suffix) for suffix in ("b", "c")],
         3,
-        ("2026-11-01", "txn-a"),
     )
     with patch.object(TransactionService, "_query_transactions", return_value=page):
         envelope = transactions_read(cursor=cursor, limit=1)
@@ -435,23 +376,3 @@ async def test_verified_transaction_snapshot_supports_later_page_without_rewriti
         authorize_envelope(
             envelope, static_classes=classify(TransactionGetPayload).classes
         )
-
-
-@pytest.mark.usefixtures("sources")
-async def test_critical_cursor_source_refuses_proof_without_rewriting_local_wire(
-    requester: Any,
-) -> None:
-    def strict_source(contract: Any, **kwargs: Any) -> dict[str, Any]:
-        hints = get_type_hints(contract, **kwargs)
-        if contract is AccountSummary:
-            hints["account_id"] = Annotated[str, DataClass.ACCOUNT_IDENTIFIER]
-        return hints
-
-    baseline = await accounts_read(view="list", limit=1)
-    with patch("moneybin.mcp.tools.accounts.get_type_hints", strict_source):
-        envelope = await accounts_read(view="list", limit=1)
-    assert envelope.to_json() == baseline.to_json()
-    authority, request = await requester(frozenset(DataClass))
-    with remote_request_scope(authority, request, profile_id="alpha"):
-        with pytest.raises(RemoteEgressDeniedError):
-            authorize_envelope(envelope, static_classes=None)

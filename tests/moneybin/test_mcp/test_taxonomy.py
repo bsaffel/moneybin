@@ -20,7 +20,7 @@ from moneybin.privacy.payloads.categories import (
     MerchantRow,
     MerchantsPayload,
 )
-from moneybin.protocol.pagination import encode_keyset_cursor
+from moneybin.protocol.pagination import NEXT_PAGE_ACTION, encode_keyset_cursor
 from moneybin.protocol.write_contracts import (
     CategoryStateRequest,
     MerchantStateRequest,
@@ -1118,10 +1118,7 @@ async def test_taxonomy_filters_sorts_and_paginates_exactly() -> None:
         assert first.summary.returned_count == 1
         assert first.summary.has_more is True
         assert first.next_cursor is not None
-        assert (
-            "taxonomy(view='categories', include_inactive=False, query=' coffee ', "
-            f"limit=1, cursor='{first.next_cursor}')"
-        ) in " ".join(first.actions)
+        assert first.actions[-1] == NEXT_PAGE_ACTION
 
         second = await taxonomy(
             view="categories",

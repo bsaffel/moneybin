@@ -13,7 +13,6 @@ import logging
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from dataclasses import field as dataclass_field
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal, Protocol, cast
@@ -134,7 +133,7 @@ def _transaction_key(row: TransactionRow) -> tuple[str, str]:
     return row.transaction_date, row.transaction_id
 
 
-def fold_cursor_text(value: str) -> str:
+def _fold_cursor_text(value: str) -> str:
     """Fold a filter that matches in any letter case, so a cursor does too."""
     return value.casefold().strip()
 
@@ -166,19 +165,11 @@ class TransactionGetResult:
     the same meaning ``summary.total_count`` carries on the MCP surface. It is
     carried on the result rather than recomputed by callers so a truncated
     page cannot present its own size as the match count.
-
-    ``account_ids`` and ``merchant_id`` are what the caller's references
-    resolved to, accounts in the order given. ``snapshot`` is the key of the
-    walk's first row, or ``None`` when the cursor names a row these filters do
-    not hold.
     """
 
     transactions: list[TransactionRow]
     next_cursor: str | None
     total_count: int
-    account_ids: tuple[str, ...] = ()
-    merchant_id: str | None = None
-    snapshot: tuple[str, str] | None = dataclass_field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -901,7 +892,7 @@ class TransactionService:
         merchant_id = (
             self._resolve_merchant_id(merchant) if merchant is not None else None
         )
-        rows, matching, verified_snapshot = self._query_transactions(
+        rows, matching = self._query_transactions(
             account_ids=account_ids,
             date_from=date_from,
             date_to=date_to,
@@ -927,8 +918,6 @@ class TransactionService:
             snapshot=snapshot,
             total=total_count,
         )
-        if position is None and transactions:
-            verified_snapshot = _transaction_key(transactions[0])
 
         logger.info(
             f"Transaction query returned {len(transactions)} of {total_count} "
@@ -938,9 +927,6 @@ class TransactionService:
             transactions=transactions,
             next_cursor=next_cursor,
             total_count=total_count,
-            account_ids=tuple(account_ids),
-            merchant_id=merchant_id,
-            snapshot=verified_snapshot,
         )
 
     @staticmethod
@@ -960,18 +946,17 @@ class TransactionService:
 
         Binds the caller's own arguments, not the resolved account IDs: the
         cursor must stop being valid when the *request* changes, and a display
-        name that later resolves elsewhere is a changed request. The MCP tool
-        proves each entry's privacy class, so its proof lists the same keys.
+        name that later resolves elsewhere is a changed request.
         """
         return {
-            "accounts": sorted(map(fold_cursor_text, accounts)) if accounts else None,
+            "accounts": sorted(map(_fold_cursor_text, accounts)) if accounts else None,
             "amount_max": str(amount_max) if amount_max is not None else None,
             "amount_min": str(amount_min) if amount_min is not None else None,
             "categories": sorted(categories) if categories else None,
             "date_from": date_from,
             "date_to": date_to,
             "description": description,
-            "merchant": fold_cursor_text(merchant) if merchant is not None else None,
+            "merchant": _fold_cursor_text(merchant) if merchant is not None else None,
             "uncategorized_only": uncategorized_only,
         }
 
@@ -990,8 +975,8 @@ class TransactionService:
         limit: int,
         snapshot: tuple[str, str] | None,
         after: tuple[str, str] | None,
-    ) -> tuple[list[TransactionRow], int, tuple[str, str] | None]:
-        """Return one page, the matching total and the snapshot if a row has it."""
+    ) -> tuple[list[TransactionRow], int]:
+        """Return one page and the matching total."""
         conditions: list[str] = []
         params: list[object] = []
 
@@ -1031,26 +1016,7 @@ class TransactionService:
             # queue and every coverage figure count the same rows.
             conditions.append("is_categorizable AND category IS NULL")
 
-        verified_snapshot: tuple[str, str] | None = None
         if snapshot is not None:
-            # The unsigned cursor cannot attest that its key came from this scope.
-            witness_where = " AND ".join([
-                *conditions,
-                "transaction_date = ?",
-                "transaction_id = ?",
-            ])
-            witness = self._db.execute(
-                f"""
-                SELECT transaction_date, transaction_id
-                FROM {FCT_TRANSACTIONS.full_name}
-                WHERE {witness_where}
-                LIMIT 1
-                """,  # TableRef constant and fixed parameterized predicates
-                [*params, snapshot[0], snapshot[1]],
-            ).fetchone()
-            if witness is not None:
-                verified_snapshot = (str(witness[0]), str(witness[1]))
-
             conditions.append(
                 "(transaction_date < ? OR "
                 "(transaction_date = ? AND transaction_id >= ?))"
@@ -1103,7 +1069,6 @@ class TransactionService:
                 for row in rows
             ],
             total_count,
-            verified_snapshot,
         )
 
     # ------------------------------------------------------------------

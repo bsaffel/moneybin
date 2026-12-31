@@ -33,6 +33,7 @@ from moneybin.mcp.tools.accounts import (
     accounts_set,
     register_accounts_tools,
 )
+from moneybin.protocol.pagination import NEXT_PAGE_ACTION
 from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.services.balance_service import BalanceService
 from tests.moneybin.db_helpers import link_dim_accounts, name_account
@@ -345,10 +346,7 @@ class TestStandardCoarseAccountReads:
     ) -> None:
         first = await accounts(view="list", include_closed=True, limit=1)
         assert first.next_cursor is not None
-        assert (
-            f"Continue with accounts(view='list', include_closed=True, limit=1, "
-            f"cursor='{first.next_cursor}')"
-        ) in first.actions
+        assert first.actions[-1] == NEXT_PAGE_ACTION
 
         reused = await accounts(
             view="list",
@@ -548,11 +546,7 @@ class TestStandardCoarseAccountReads:
             limit=1,
         )
         assert first.next_cursor is not None
-        assert (
-            "Continue with accounts_balances(view='history', "
-            "account='CHECKING', start='2025-06-29', end='2025-06-30', "
-            f"limit=1, cursor='{first.next_cursor}')"
-        ) in first.actions
+        assert first.actions == [NEXT_PAGE_ACTION]
 
         reused = await accounts_balances(
             view="history",
@@ -648,7 +642,7 @@ class TestStandardCoarseAccountReads:
         assert {row.balance_date for row in as_of.data.observations} == {
             date(2025, 6, 29)
         }
-        assert "as_of='2025-06-29'" in as_of.actions[-1]
+        assert as_of.actions == [NEXT_PAGE_ACTION]
 
         reconcile = await accounts_balances(
             view="reconcile",
@@ -658,7 +652,7 @@ class TestStandardCoarseAccountReads:
         assert reconcile.data.kind == "reconcile"
         assert reconcile.next_cursor is not None
         assert reconcile.data.observations[0].reconciliation_delta is not None
-        assert "threshold=0" in reconcile.actions[-1]
+        assert reconcile.actions == [NEXT_PAGE_ACTION]
 
         reused = await accounts_balances(
             view="reconcile",

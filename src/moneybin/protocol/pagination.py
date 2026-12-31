@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import math
 from collections.abc import Callable, Mapping, Sequence
@@ -26,7 +27,8 @@ from moneybin.temporal import format_utc, parse_utc
 type KeysetScalar = str | int | float | bool | None
 type SortDirection = Literal["asc", "desc"]
 
-_CURSOR_VERSION = 1
+# 2: ``scope`` became a fingerprint of the filters instead of their text.
+_CURSOR_VERSION = 2
 _CURSOR_FIELDS = {
     "after",
     "namespace",
@@ -35,6 +37,13 @@ _CURSOR_FIELDS = {
     "total",
     "version",
 }
+
+
+# The one next-page hint every paged AI tool sends; the tool decorator adds it.
+NEXT_PAGE_ACTION = (
+    "For the next page, repeat this request with the same filters and pass "
+    "next_cursor as cursor"
+)
 
 
 @dataclass(frozen=True)
@@ -54,7 +63,10 @@ def encode_keyset_cursor(
     after: tuple[KeysetScalar, ...],
     total: int,
 ) -> str:
-    """Encode one versioned cursor bound to its namespace and canonical scope."""
+    """Encode one versioned cursor bound to its namespace and canonical scope.
+
+    The cursor holds a fingerprint of ``scope``, never the filters themselves.
+    """
     if (
         not snapshot
         or len(snapshot) != len(after)
@@ -67,7 +79,7 @@ def encode_keyset_cursor(
         {
             "after": list(after),
             "namespace": namespace,
-            "scope": dict(scope),
+            "scope": _scope_fingerprint(scope),
             "snapshot": list(snapshot),
             "total": total,
             "version": _CURSOR_VERSION,
@@ -78,6 +90,16 @@ def encode_keyset_cursor(
     return base64.urlsafe_b64encode(raw).decode()
 
 
+def _scope_fingerprint(scope: Mapping[str, object]) -> str:
+    """Digest the filters, to detect a change rather than to hide them."""
+    canonical = json.dumps(dict(scope), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()[:16]
+
+
+class CursorRequestMismatchError(ValueError):
+    """A well-formed cursor minted for another tool, view or set of filters."""
+
+
 def decode_keyset_cursor(
     cursor: str,
     *,
@@ -85,6 +107,23 @@ def decode_keyset_cursor(
     scope: Mapping[str, object],
 ) -> KeysetPosition:
     """Decode an exact namespace/scope-bound cursor or raise ``ValueError``."""
+    payload, position = _parse_cursor(cursor)
+    if payload["namespace"] != namespace or payload["scope"] != _scope_fingerprint(
+        scope
+    ):
+        raise CursorRequestMismatchError("keyset cursor belongs to another request")
+    return position
+
+
+def peek_keyset_position(cursor: str) -> KeysetPosition:
+    """Return a cursor's keys without the request it is bound to.
+
+    For checking a cursor on its way out; paging goes through :func:`read_cursor`.
+    """
+    return _parse_cursor(cursor)[1]
+
+
+def _parse_cursor(cursor: str) -> tuple[dict[str, object], KeysetPosition]:
     try:
         decoded = base64.b64decode(cursor.encode(), altchars=b"-_", validate=True)
         value = json.loads(decoded)
@@ -99,8 +138,6 @@ def decode_keyset_cursor(
     if (
         set(payload) != _CURSOR_FIELDS
         or payload.get("version") != _CURSOR_VERSION
-        or payload.get("namespace") != namespace
-        or payload.get("scope") != dict(scope)
         or isinstance(total, bool)
         or not isinstance(total, int)
         or total < 1
@@ -116,7 +153,7 @@ def decode_keyset_cursor(
         or not all(_is_scalar(item) for item in (*snapshot_values, *after_values))
     ):
         raise ValueError("invalid keyset cursor")
-    return KeysetPosition(
+    return payload, KeysetPosition(
         snapshot=tuple(cast(list[KeysetScalar], snapshot_values)),
         after=tuple(cast(list[KeysetScalar], after_values)),
         total=total,
@@ -133,6 +170,9 @@ def read_cursor(
 ) -> KeysetPosition | None:
     """Decode a caller's cursor, or raise ``invalid``, the tool's own refusal.
 
+    A cursor from a request with other filters is refused under the same code
+    with a message that says so.
+
     ``check`` validates the decoded keys and returns the position to page from,
     raising ``ValueError`` for a key no page of that tool could have minted.
     """
@@ -141,6 +181,12 @@ def read_cursor(
     try:
         position = decode_keyset_cursor(cursor, namespace=namespace, scope=scope)
         return check(position) if check is not None else position
+    except CursorRequestMismatchError as exc:
+        raise UserError(
+            "This cursor belongs to a different request. Repeat the request that "
+            "returned it with the same filters, or restart pagination without a cursor.",
+            code=invalid.code,
+        ) from exc
     except ValueError as exc:
         raise invalid from exc
 

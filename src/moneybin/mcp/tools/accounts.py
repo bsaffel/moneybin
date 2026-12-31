@@ -16,7 +16,7 @@ import asyncio
 from collections.abc import Callable
 from datetime import date as _date
 from decimal import Decimal
-from typing import Annotated, Any, Literal, cast, get_type_hints
+from typing import Annotated, Literal, cast
 
 from fastmcp import FastMCP
 from pydantic import Field, JsonValue, StrictBool
@@ -38,10 +38,6 @@ from moneybin.privacy.envelope_metadata import summary_disclosures
 from moneybin.privacy.introspection import PrivacyContractError
 from moneybin.privacy.metadata import (
     ClassifiedValue,
-    classified_value,
-    encoded_value,
-    formatted_text,
-    mapping_value,
     public_literal,
     sequence_value,
 )
@@ -61,7 +57,6 @@ from moneybin.privacy.payloads.accounts import (
     AccountsListView,
     AccountsResolveView,
     AccountsSummaryView,
-    AccountSummary,
     AccountSummaryStats,
     BalanceAssertionStatePayload,
 )
@@ -71,7 +66,6 @@ from moneybin.privacy.payloads.balances import (
     BalanceObservationRow,
 )
 from moneybin.privacy.sensitivity import Sensitivity
-from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.envelope import (
     ResponseEnvelope,
     build_envelope,
@@ -84,7 +78,6 @@ from moneybin.protocol.pagination import (
     SortDirection,
     canonical_iso_date,
     canonicalize_keyset_element,
-    encode_keyset_cursor,
     paginate_keyset,
     read_cursor,
     validate_keyset_position,
@@ -555,45 +548,10 @@ def _resolve_account_id(account: str) -> str:
         return AccountService(db).resolve_account(account)
 
 
-def _account_actions(
-    actions: list[str],
-    *,
-    limit: int,
-    next_cursor: str | None,
-    include_closed: bool = False,
-) -> list[str]:
-    """Add an account-list continuation to the read's own hints."""
-    selected = list(actions)
-    if next_cursor is not None:
-        selected.append(
-            f"Continue with accounts(view='list', "
-            f"include_closed={include_closed!r}, limit={limit}, "
-            f"cursor='{next_cursor}')"
-        )
-    return list(dict.fromkeys(selected))
-
-
-def _account_cursor_encoding(value: JsonValue) -> str:
-    source = cast(dict[str, Any], value)
-    return encode_keyset_cursor(
-        namespace="accounts",
-        scope=source["scope"],
-        snapshot=tuple(source["snapshot"]),
-        after=tuple(source["after"]),
-        total=source["total"],
-    )
-
-
 def _attach_account_metadata(
     envelope: ResponseEnvelope[AccountsCoarsePayload],
-    *,
-    rows: list[AccountSummary] | None = None,
-    page: list[AccountSummary] | None = None,
-    position: KeysetPosition | None = None,
-    include_closed: bool = False,
-    limit: int = 100,
 ) -> None:
-    """Prove only reviewed hints and cursors whose identifiers came from rows."""
+    """Prove only reviewed hints."""
     try:
         facts = summary_disclosures(envelope.summary)
         hints = [
@@ -616,54 +574,6 @@ def _attach_account_metadata(
                 "Refine the account query or increase limit to inspect more candidates."
             ),
         ]
-        if envelope.next_cursor is not None:
-            if not rows or not page:
-                raise PrivacyContractError("Account cursor has no source rows.")
-            snapshot = (
-                position.snapshot[0]
-                if position is not None
-                else min(row.account_id for row in rows)
-            )
-            if snapshot not in {row.account_id for row in rows}:
-                raise PrivacyContractError("Account cursor snapshot is not witnessed.")
-            identifier = get_type_hints(AccountSummary, include_extras=True)[
-                "account_id"
-            ]
-            included = classified_value(
-                include_closed, contract_type=Annotated[bool, DataClass.TXN_TYPE]
-            )
-            source = mapping_value({
-                "scope": mapping_value({
-                    "filters": mapping_value({"include_closed": included}),
-                    "view": classified_value(
-                        "list", contract_type=Annotated[str, DataClass.TXN_TYPE]
-                    ),
-                }),
-                "snapshot": sequence_value([
-                    classified_value(snapshot, contract_type=identifier)
-                ]),
-                "after": sequence_value([
-                    classified_value(page[-1].account_id, contract_type=identifier)
-                ]),
-                "total": classified_value(
-                    envelope.summary.total_count,
-                    contract_type=Annotated[int, DataClass.AGGREGATE],
-                ),
-            })
-            cursor = encoded_value(
-                envelope.next_cursor, source, _account_cursor_encoding
-            )
-            facts["next_cursor"] = cursor
-            hints.append(
-                formatted_text(
-                    "Continue with accounts(view='list', include_closed={included}, limit={limit}, cursor='{cursor}')",
-                    included=included,
-                    limit=classified_value(
-                        limit, contract_type=Annotated[int, DataClass.AGGREGATE]
-                    ),
-                    cursor=cursor,
-                )
-            )
         selected: list[ClassifiedValue] = []
         for action in envelope.actions:
             proof = next((item for item in hints if item.matches(action)), None)
@@ -769,21 +679,9 @@ async def accounts(
             display_currency=resolve_display_currency(
                 row.currency_code for row in result.rows
             ),
-            actions=_account_actions(
-                hints,
-                limit=limit,
-                next_cursor=next_cursor,
-                include_closed=bool(include_closed),
-            ),
+            actions=hints,
         )
-        _attach_account_metadata(
-            envelope,
-            rows=result.rows,
-            page=page,
-            position=position,
-            include_closed=bool(include_closed),
-            limit=limit,
-        )
+        _attach_account_metadata(envelope)
         return envelope
 
     if view == "detail":
@@ -816,35 +714,6 @@ async def accounts(
     )
     _attach_account_metadata(envelope)
     return envelope
-
-
-def _balance_actions(
-    *,
-    view: Literal["latest", "history", "assertions", "reconcile"],
-    limit: int,
-    next_cursor: str | None,
-    account: str | None,
-    start: _date | None,
-    end: _date | None,
-    as_of: _date | None,
-    threshold: Decimal | None,
-) -> list[str]:
-    """Return the call that reads the next page, if there is one."""
-    if next_cursor is not None:
-        arguments = [f"view='{view}'"]
-        if account is not None:
-            arguments.append(f"account={account!r}")
-        if start is not None:
-            arguments.append(f"start={start.isoformat()!r}")
-        if end is not None:
-            arguments.append(f"end={end.isoformat()!r}")
-        if as_of is not None:
-            arguments.append(f"as_of={as_of.isoformat()!r}")
-        if threshold is not None:
-            arguments.append(f"threshold={threshold}")
-        arguments.extend((f"limit={limit}", f"cursor='{next_cursor}'"))
-        return [f"Continue with accounts_balances({', '.join(arguments)})"]
-    return []
 
 
 # Each view's payload type, and the key that orders its rows.
@@ -979,16 +848,6 @@ async def accounts_balances(
         has_more=next_cursor is not None,
         period=render_period(start, end) if view == "history" else None,
         display_currency=display_currency,
-        actions=_balance_actions(
-            view=view,
-            limit=limit,
-            next_cursor=next_cursor,
-            account=account,
-            start=start,
-            end=end,
-            as_of=as_of,
-            threshold=threshold,
-        ),
     )
 
 

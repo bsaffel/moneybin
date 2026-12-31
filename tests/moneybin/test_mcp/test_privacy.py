@@ -7,6 +7,7 @@ import pytest
 from moneybin.privacy.log import write_privacy_event
 from moneybin.privacy.sensitivity import get_max_rows
 from moneybin.privacy.sql_query import validate_read_only_query
+from moneybin.protocol.pagination import NEXT_PAGE_ACTION
 
 
 async def test_privacy_coarse_status_is_default(mcp_db: object) -> None:
@@ -90,10 +91,7 @@ async def test_privacy_coarse_log_paginates_exactly_and_preserves_rows(
         "description",
         "record_id",
     ]
-    assert any(
-        "view='log'" in action and "limit=2" in action and first.next_cursor in action
-        for action in first.actions
-    )
+    assert first.actions == [NEXT_PAGE_ACTION]
 
     second = await privacy(
         view="log",

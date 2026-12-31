@@ -41,15 +41,13 @@ async def test_nested_cursor_cannot_diverge_from_its_top_level_witness(
     authorized_request: tuple[RemoteAuthority, RemoteRequest], nested: str | None
 ) -> None:
     from moneybin.mcp.remote.egress import RemoteEgressDeniedError, authorize_envelope
-    from moneybin.privacy.metadata import public_literal
 
     authority, request = authorized_request
     envelope = build_envelope(
         data={"transactions": [], "next_cursor": nested}, next_cursor="same-cursor"
     )
-    envelope.metadata_disclosures = {"next_cursor": public_literal("same-cursor")}
     with remote_request_scope(authority, request, profile_id="alpha"):
-        with pytest.raises(RemoteEgressDeniedError, match="cursor"):
+        with pytest.raises(RemoteEgressDeniedError, match="nested cursor"):
             authorize_envelope(
                 envelope, static_classes=frozenset({DataClass.AGGREGATE})
             )
@@ -838,7 +836,7 @@ async def test_metadata_fact_must_cover_exact_known_actual_wire_value(
         else:
             envelope.metadata_disclosures = {
                 "actions": actions,
-                "next_cursor": public_literal("Unused"),
+                "summary.period": public_literal("Unused"),
             }
         return envelope
 

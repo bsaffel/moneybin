@@ -457,9 +457,6 @@ def _canonical_audit_key(key: tuple[object, ...]) -> tuple[str, str]:
 
 def _audit_list_actions(
     view: Literal["events", "history"],
-    *,
-    limit: int,
-    next_cursor: str | None,
 ) -> list[str]:
     """Return hints that remain valid on the consolidated public surface."""
     actions = [
@@ -467,11 +464,6 @@ def _audit_list_actions(
     ]
     if view == "history":
         actions.append("Reverse an operation with system_audit_undo(operation_id=...)")
-    if next_cursor is not None:
-        actions.append(
-            f"Continue with system_audit(view='{view}', limit={limit}, "
-            f"cursor='{next_cursor}')"
-        )
     return actions
 
 
@@ -611,11 +603,7 @@ async def system_audit(
             total_count=total_count,
             returned_count=len(page),
             next_cursor=next_cursor,
-            actions=_audit_list_actions(
-                "events",
-                limit=limit,
-                next_cursor=next_cursor,
-            ),
+            actions=_audit_list_actions("events"),
         )
 
     if view == "history":
@@ -655,11 +643,7 @@ async def system_audit(
             total_count=total_count,
             returned_count=len(page),
             next_cursor=next_cursor,
-            actions=_audit_list_actions(
-                "history",
-                limit=limit,
-                next_cursor=next_cursor,
-            ),
+            actions=_audit_list_actions("history"),
         )
 
     if operation_id is not None:
