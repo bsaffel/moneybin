@@ -3,20 +3,18 @@
 Merged into MoneyBinSettings.providers.tabular at framework startup.
 """
 
-from pydantic import Field
-
-from moneybin.extractors._types import ProviderConfig
+from pydantic import BaseModel, ConfigDict, Field
 
 
-class TabularProviderConfig(ProviderConfig):
+class TabularProviderConfig(BaseModel):
     """Configuration for the tabular provider (CSV/TSV/Excel/Parquet/Feather).
 
-    Tunables migrated from the historical ``MoneyBinSettings.data.tabular``
-    (Task 5 of the provider-framework refactor). Read via
-    ``get_settings().providers.tabular``. Env-var override follows the
+    Read via ``get_settings().providers.tabular``. Env-var override follows the
     standard nested-delimiter shape, e.g.
     ``MONEYBIN_PROVIDERS__TABULAR__TEXT_SIZE_LIMIT_MB=20``.
     """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     text_size_limit_mb: int = Field(
         default=25,

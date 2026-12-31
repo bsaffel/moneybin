@@ -204,9 +204,6 @@ Per-provider configuration (OFX, Plaid, tabular).
 
 | Variable | Type | Default | Description |
 |---|---|---|---|
-| `MONEYBIN_PROVIDERS__OFX__RAW_DATA_PATH` | Path (optional) | unset | Where raw OFX files are staged; the extractor resolves `<profile dir>/ofx` when unset. Read from a config passed to `OFXExtractor`; this setting is not wired to it yet. |
-| `MONEYBIN_PROVIDERS__OFX__PRESERVE_SOURCE_FILES` | bool | `true` | Keep the original source files after extraction. Not read by the extractor yet. |
-| `MONEYBIN_PROVIDERS__OFX__VALIDATE_BALANCES` | bool | `true` | Validate balance fields during extraction. Not read by the extractor yet. |
 | `MONEYBIN_PROVIDERS__TABULAR__TEXT_SIZE_LIMIT_MB` | int | `25` | Maximum file size (MB) for text formats (CSV/TSV) |
 | `MONEYBIN_PROVIDERS__TABULAR__BINARY_SIZE_LIMIT_MB` | int | `100` | Maximum file size (MB) for binary formats (Excel/Parquet/Feather) |
 | `MONEYBIN_PROVIDERS__TABULAR__ROW_WARN_THRESHOLD` | int | `10000` | Row count above which a warning is logged |

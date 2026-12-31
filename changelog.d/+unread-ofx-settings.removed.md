@@ -1,0 +1,1 @@
+Removed three OFX settings that no import read: `MONEYBIN_PROVIDERS__OFX__RAW_DATA_PATH`, `MONEYBIN_PROVIDERS__OFX__PRESERVE_SOURCE_FILES` and `MONEYBIN_PROVIDERS__OFX__VALIDATE_BALANCES`. A leftover value is ignored. Importing an OFX file no longer creates an empty `raw/ofx` folder in the profile.

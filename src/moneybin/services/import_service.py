@@ -2582,7 +2582,7 @@ def _check_ofx_rows(path: Path, raw: bytes, source_origin: str) -> FileCheck:
     from moneybin.extractors.ofx import OFXExtractor
 
     try:
-        data = OFXExtractor(create_dirs=False).extract_from_file(
+        data = OFXExtractor().extract_from_file(
             path.resolve(),
             import_id="check",
             source_origin=source_origin,
@@ -3907,7 +3907,7 @@ class ImportService:
         # batch 'failed' instead of leaving app.import_log.status='importing'
         # and blocking re-imports.
         try:
-            load_result = OFXExtractor(db=self._db).load(
+            load_result = OFXExtractor(self._db).load(
                 canonical_path,
                 import_id=import_id,
                 source_origin=source_origin,
