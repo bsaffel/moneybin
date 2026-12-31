@@ -431,52 +431,52 @@ class PrivateSetup:
                             != expected
                         ):
                             raise ValueError
-                        await install_public(
+                        async with install_public(
                             owner,
                             verified_recipe(owner, deployment).ingress,
                             publication,
                             enrollment.node_id,
-                        )
-                        owner.require_cleanup_ownership()
-                        if (
-                            transaction.read() != candidate
-                            or self._candidate() != (candidate, config)
-                            or load_enrollment(self.store, prepared.journal)
-                            != enrollment
-                            or load_remote_oidc_credential(
-                                self.store,
-                                profile=profile,
-                                expected_client_id=self.client_id,
-                            )
-                            != credential
                         ):
-                            raise ValueError
-                        check = await RemoteStateStore.open(
-                            deployment,
-                            self.store,
-                            max_size_bytes=config.max_auth_storage_bytes,
-                        )
-                        await check.close()
-                        if (
-                            profile_settings_with_yaml(profile, enabled).mcp.remote
-                            != expected
-                        ):
-                            raise ValueError
-                        try:
-                            transaction.replace(enabled)
-                            settings = MoneyBinSettings(profile=profile)
-                            transaction.require_profile(settings.profile_dir)
+                            owner.require_cleanup_ownership()
                             if (
-                                transaction.read() != enabled
-                                or settings.mcp.remote != expected
+                                transaction.read() != candidate
+                                or self._candidate() != (candidate, config)
+                                or load_enrollment(self.store, prepared.journal)
+                                != enrollment
+                                or load_remote_oidc_credential(
+                                    self.store,
+                                    profile=profile,
+                                    expected_client_id=self.client_id,
+                                )
+                                != credential
                             ):
                                 raise ValueError
-                        except Exception:
-                            # Directory sync may fail after the atomic rename.
-                            # Never overwrite an intervening profile edit.
-                            if transaction.read() == enabled:
-                                transaction.replace(candidate)
-                            raise
+                            check = await RemoteStateStore.open(
+                                deployment,
+                                self.store,
+                                max_size_bytes=config.max_auth_storage_bytes,
+                            )
+                            await check.close()
+                            if (
+                                profile_settings_with_yaml(profile, enabled).mcp.remote
+                                != expected
+                            ):
+                                raise ValueError
+                            try:
+                                transaction.replace(enabled)
+                                settings = MoneyBinSettings(profile=profile)
+                                transaction.require_profile(settings.profile_dir)
+                                if (
+                                    transaction.read() != enabled
+                                    or settings.mcp.remote != expected
+                                ):
+                                    raise ValueError
+                            except Exception:
+                                # Directory sync may fail after the atomic rename.
+                                # Never overwrite an intervening profile edit.
+                                if transaction.read() == enabled:
+                                    transaction.replace(candidate)
+                                raise
             return PrivateSetupResult(proof.credential_count)
         except Exception:
             raise IdentitySetupError(_ERROR) from None

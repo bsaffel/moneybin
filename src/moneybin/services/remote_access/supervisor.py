@@ -584,16 +584,22 @@ class ProfileOwnership:
 
     def retire_provider_socket(self) -> None:
         """Remove only our reaped private provider's socket, retaining both locks."""
+        self._retire_socket(self._state_dir / "pocket.sock", self._state_fd)
+
+    def retire_setup_node_socket(self) -> None:
+        """Release the stopped setup daemon's recorded socket before recovery."""
+        self._retire_socket(self.runtime_dir / "tailscale.sock", self._runtime_fd)
+
+    def _retire_socket(self, path: Path, directory: int | None) -> None:
         self.require_cleanup_ownership()
-        path = self._state_dir / "pocket.sock"
         if (
             path not in self._sockets
-            or self._state_fd is None
+            or directory is None
             or any(child.poll() is None for child in self._children)
         ):
             raise ProfileOwnershipError("Private provider cleanup is unavailable.")
         try:
-            info = os.stat(path.name, dir_fd=self._state_fd, follow_symlinks=False)
+            info = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
         except FileNotFoundError:
             pass
         else:
@@ -602,7 +608,7 @@ class ProfileOwnership:
                 or _identity(info) != self._sockets[path]
             ):
                 raise ProfileOwnershipError("Private provider endpoint changed.")
-            os.unlink(path.name, dir_fd=self._state_fd)
+            os.unlink(path.name, dir_fd=directory)
         del self._sockets[path]
 
     def assert_authority_bootstrap(self) -> None:

@@ -227,6 +227,7 @@ def provider(intent: PrivateSetup, monkeypatch: pytest.MonkeyPatch) -> Any:
         "missing-passkey",
         "lost-save",
         "failed-sync",
+        "edited-profile",
     ],
 )
 async def test_activation_readback(
@@ -243,6 +244,7 @@ async def test_activation_readback(
         return True
 
     assert (await intent.register_passkey(node.session, register)).credential_count == 1
+    replace = ProfileConfigTransaction.replace
     if case == "resumed":
         await intent.finish()
         intent = PrivateSetup.inspect(
@@ -279,8 +281,18 @@ async def test_activation_readback(
         provider.overrides[key] = 200, []
     elif case == "lost-save":
         node.save = False
+    elif case == "edited-profile":
+
+        class Edited(Node):
+            async def run(self, argv: tuple[str, ...], *, administrator: bool) -> None:
+                await super().run(argv, administrator=administrator)
+                if argv[-1] == "unix:identity.sock":
+                    (intent.directory / "config.yaml").write_text("debug: true\n")
+
+        edited = Edited()
+        edited.routes = node.routes
+        node = edited
     elif case == "failed-sync":
-        replace = ProfileConfigTransaction.replace
 
         def fail_sync(self: ProfileConfigTransaction, document: dict[str, Any]) -> None:
             replace(self, document)
@@ -298,6 +310,22 @@ async def test_activation_readback(
         with pytest.raises(IdentitySetupError):
             await operation
         assert not MoneyBinSettings(profile="synthetic").mcp.remote.enabled
+        if case in ("failed-sync", "edited-profile"):
+            assert node.routes == node.ingress.expected_private_bootstrap_config()
+        if case == "edited-profile":
+            assert (intent.directory / "config.yaml").read_text() == "debug: true\n"
+        if case == "failed-sync":
+            monkeypatch.setattr(ProfileConfigTransaction, "replace", replace)
+            retry = PrivateSetup.inspect(
+                bootstrap=intent.bootstrap,
+                owner_spec=intent.owner_spec,
+                client_id=CLIENT,
+                store=intent.store,
+            )
+            await retry.publish(
+                node.session, profile="synthetic", address=intent.bootstrap.resource_url
+            )
+            assert native_session.native_request("synthetic").spec.config.enabled
     assert not node.running
 
 
@@ -384,6 +412,8 @@ async def test_native_adapter_uses_only_owned_daemon_and_fixed_commands(
         spawn = Mock(return_value=child)
         monkeypatch.setattr(OwnedProcess, "launch", spawn)
         monkeypatch.setattr(owner, "record_socket", Mock())
+        retire = Mock()
+        monkeypatch.setattr(owner, "retire_setup_node_socket", retire)
         commands: list[tuple[str, ...]] = []
 
         async def execute(
@@ -403,6 +433,7 @@ async def test_native_adapter_uses_only_owned_daemon_and_fixed_commands(
             owner, ingress.daemon_path, ingress.daemon_argv[1:], cwd=owner.state_dir
         )
         child.stop.assert_called_once()
+        retire.assert_called_once()
 
 
 @pytest.mark.parametrize("failure", ["interrupt", "denied"])
