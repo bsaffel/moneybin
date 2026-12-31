@@ -37,17 +37,18 @@ corrected. :func:`_heal_stranded_curation` repairs that from the orphan side:
 it walks the alias map *undirected* to find every id that has ever named the
 transaction, and moves the curation onto the one that is live.
 
-**A reversed merge takes the curation back, but not the alias.** `matches undo`
-revives both sides of a merge as transactions of their own, so an edit written
-against the superseded one has to return to it — and a category or tag the
-collision branch *deleted* has to come back, which nothing but the audit trail
-can reconstruct. :func:`restore_forwarded_curation` replays that re-key's own
-audit rows backwards; :func:`misdirected_alias_ids` is how the caller names the
-members the reversal moved, since only the map plus the matched view know.
-The alias row stands either way: the map is append-only, and a consumer holding
-the superseded id must keep resolving through it. The healing walk stops
-following it, though — the two ids are transactions of their own again, so the
-edge no longer means "the same transaction" and the reversal is what says so.
+**A reversed merge takes the curation back, but not the alias.** Undoing a merge
+(`matches undo` or the general audit undo, both through
+:func:`curation_follows_undo`) revives both sides as transactions of their own,
+so an edit written against the superseded one has to return to it — and a
+category or tag the collision branch *deleted* has to come back, which nothing
+but the audit trail can reconstruct. :func:`_restore_forwarded_curation` replays
+that re-key's own audit rows backwards; :func:`_misdirected_alias_ids` is how it
+learns which members the reversal moved, since only the map plus the matched
+view know. The alias row stands either way: a consumer holding the superseded id
+must keep resolving through it. The healing walk stops following it, though —
+the two ids are transactions of their own again, so the edge no longer means
+"the same transaction" and the reversal is what says so.
 
 **A reversal moves members the reversed decision never named.**
 ``app.match_decisions`` is strictly pairwise, and a 3+-member dedup group is the
@@ -58,22 +59,28 @@ stops belonging to the id its alias forwards to. Naming only the ids the matched
 view newly serves would leave the rest of that side's curation sitting on the
 near side's still-live transaction, where the liveness test in
 :func:`_heal_stranded_curation` (and the doctor's FK invariant, which asks the
-same question) cannot see it. So the caller names every alias whose target is
-now a *different* live transaction, and each restore ends by putting the
-curation where that member's transaction lives now.
+same question) cannot see it. So the restore covers every alias whose target is
+now a *different* live transaction, and a forwarding pass then puts the curation
+where that member's transaction lives now.
 
-**What the map does and does not promise.** ``old_transaction_id`` is its
-primary key, so a row records the re-key that happened and is never rewritten:
-after a reversal or a split the edge still names the id the member forwarded to
-*then*, which may since have become a transaction of its own. The curation is
-reconciled; the map is not, and it is the *curation* that every consumer joins
-on. Nothing in the tree resolves a **read** through this table — every view and
-the doctor's FK invariants still join `core.fct_transactions` directly, so
-treat the map as the audit of past re-keys rather than a current redirect for
-a query. :func:`resolve_curation_transaction_id` is the one exception, and it
-is not a read-time consumer: it runs once, at the moment a curation writer
-accepts a caller-supplied id, precisely so nothing downstream ever needs a
-supersession marker the schema does not carry (issue #538).
+**A reversed alias is pointed again when its id is superseded again.** An undone
+merge waits in review, so the same id is often merged a second time — with the
+same twin or another. ``old_transaction_id`` is the map's primary key, so the
+forwarding pass redirects the reversed row instead of appending one, and moves
+the curation under that redirect. Each id's *latest* re-key is the one a later
+undo replays (:func:`_latest_rekey_operations`). A row whose re-key still stands
+is never rewritten.
+
+**What the map does and does not promise.** After a reversal the edge still
+names the id the member forwarded to *then*, until the id is superseded again.
+The curation is what every consumer joins on. Nothing in the tree resolves a
+**read** through this table — every view and the doctor's FK invariants still
+join `core.fct_transactions` directly, so treat the map as the audit of past
+re-keys rather than a current redirect for a query.
+:func:`resolve_curation_transaction_id` is the one exception, and it is not a
+read-time consumer: it runs once, at the moment a curation writer accepts a
+caller-supplied id, precisely so nothing downstream ever needs a supersession
+marker the schema does not carry (issue #538).
 
 Decision history is deliberately *not* forwarded. ``app.categorization_decisions``
 keys its ``decision_id`` on ``(transaction_id, attempt_number)`` and
@@ -104,7 +111,8 @@ mistake "Forward at re-key, never resolve on read" warns against above.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Generator, Iterable, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -149,7 +157,7 @@ def resolve_curation_transaction_id(
     written moments before its ``refresh_run`` materializes it into
     ``core.fct_transactions`` never misreads as unresolvable, while one
     that has since deduped away always falls through to the alias walk
-    below — see :func:`_live_transaction_ids`), walks the append-only
+    below — see :func:`_live_transaction_ids`), walks the
     ``app.transaction_id_aliases`` forwarding chain to the current
     canonical id.
 
@@ -432,7 +440,8 @@ def _identity_hash(source_transaction_id: str) -> str:
 # honest. `old_id` must not itself be live — a pending row Plaid has not removed
 # is still a transaction of its own, and a reversed merge hands an id back — and
 # it must not already forward, so successive re-keys chain (old → mid → new)
-# instead of colliding on the primary key.
+# instead of colliding on the primary key. A row whose re-key was reversed does
+# not count as forwarding: `{{live_edges}}` drops it, see :func:`_live_edges`.
 _PENDING_ALIASES_SQL = f"""
 WITH live AS (
   SELECT
@@ -468,7 +477,7 @@ WHERE s.old_id IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM live AS l WHERE l.transaction_id = s.old_id)
   AND NOT EXISTS (
     SELECT 1 FROM {TRANSACTION_ID_ALIASES.full_name} AS a
-    WHERE a.old_transaction_id = s.old_id
+    WHERE a.old_transaction_id = s.old_id AND {{live_edges}}
   )
 QUALIFY ROW_NUMBER() OVER (PARTITION BY s.old_id ORDER BY s.cause, s.new_id) = 1
 -- old_transaction_id is the map's primary key, so one superseded id forwards to
@@ -565,25 +574,25 @@ ORDER BY c.seed_id
 """  # noqa: S608  # TableRef constants + format holes; every value bound as a placeholder
 
 
-#: The audit action every alias row is written under; the anchor `matches undo`
+#: The audit actions a re-key is recorded under; the anchor an undone merge
 #: walks back from a revived id to the curation that re-key carried away.
-_ALIAS_INSERT_ACTION = "transaction_id_alias.insert"
+_REKEY_ACTIONS = ("transaction_id_alias.insert", "transaction_id_alias.redirect")
 
 #: Recorded when a reversal takes a re-key back and nothing was actually
 #: replayed — the re-key moved no curation, or a later edit blocked the
-#: restore. The alias row itself stays — the map is append-only — so nothing
-#: is inverted; the row exists only to carry the ``undoes_operation_id`` edge
-#: that the reversal would otherwise leave unwritten. See
-#: :func:`_reversed_alias_edges`.
-_ALIAS_REVERSED_ACTION = f"{_ALIAS_INSERT_ACTION}.reversed"
+#: restore. The alias row itself stays, so nothing is inverted; the row exists
+#: only to carry the ``undoes_operation_id`` edge that the reversal would
+#: otherwise leave unwritten. See :func:`_reversed_alias_edges`.
+_ALIAS_REVERSED_ACTION = "transaction_id_alias.insert.reversed"
 
-# Which operation wrote each alias row, so a reversal of that operation can be
-# read back off the audit log.
-_ALIAS_INSERT_OPERATIONS_SQL = f"""
+# Which operation last re-keyed each aliased id, newest first.
+_LATEST_REKEY_OPERATIONS_SQL = f"""
 SELECT target_id, operation_id
 FROM {AUDIT_LOG.full_name}
-WHERE action = ? AND target_table = ? AND target_id IS NOT NULL
-"""  # noqa: S608  # AUDIT_LOG is a TableRef constant; both values are parameterized
+WHERE action IN (?, ?) AND target_table = ? AND target_id IS NOT NULL
+QUALIFY ROW_NUMBER() OVER (PARTITION BY target_id ORDER BY rowid DESC) = 1
+ORDER BY rowid DESC
+"""  # noqa: S608  # AUDIT_LOG is a TableRef constant; every value is parameterized
 
 # Every live source row's own identity hash beside the canonical id its
 # transaction carries *now*. The alias map cannot answer this: a row records
@@ -626,17 +635,6 @@ WHERE m.canonical_id <> a.new_transaction_id
 ORDER BY a.old_transaction_id
 """  # noqa: S608  # TableRef constants and code-supplied column expressions only
 
-# Where each named member's transaction lives now, for the members that are not
-# their own anchor. `{{ids}}` is a placeholder list, not a value.
-_MEMBER_HOME_SQL = f"""
-WITH {_MEMBER_CANONICAL_CTE}
-SELECT member_id, canonical_id
-FROM member_canonical
-WHERE member_id <> canonical_id
-  AND member_id IN ({{ids}})
-ORDER BY member_id
-"""  # noqa: S608  # TableRef constants and code-supplied column expressions only
-
 
 @dataclass(frozen=True, slots=True)
 class AliasForwardResult:
@@ -649,7 +647,7 @@ class AliasForwardResult:
 def forward_rekeyed_transaction_ids(
     db: Database, *, actor: str, in_outer_txn: bool = False
 ) -> AliasForwardResult:
-    """Append an alias for every superseded transaction id and move its curation.
+    """Alias every superseded transaction id and move its curation.
 
     Idempotent: a second pass over unchanged data finds nothing to write, because
     an id that already forwards is excluded from the derivation.
@@ -666,7 +664,39 @@ def forward_rekeyed_transaction_ids(
     return result
 
 
-def misdirected_alias_ids(db: Database) -> frozenset[str]:
+@dataclass(slots=True)
+class CurationReturn:
+    """Curation rows an undo gave back, for the caller to report after it commits."""
+
+    rows: int = 0
+
+
+@contextmanager
+def curation_follows_undo(
+    db: Database, *, actor: str
+) -> Generator[CurationReturn, None, None]:
+    """Keep curation on its own transactions while the body undoes match decisions.
+
+    The one path both undo commands take, inside the caller's transaction so the
+    decisions and the curation move as one act. Two directions, because an undo
+    can itself be undone: a merge the body reversed hands each side its curation
+    back, and one it reinstated carries the curation onto the survivor again.
+    """
+    returned = CurationReturn()
+    misdirected_before = _misdirected_alias_ids(db)
+    yield returned
+    returned.rows = _restore_forwarded_curation(
+        db,
+        revived_ids=_misdirected_alias_ids(db) - misdirected_before,
+        actor=actor,
+    )
+    # After every replay, never interleaved: this writes audit rows onto the very
+    # rows a later id's replay would restore, and `cascade_blockers` would read
+    # them as the later edit that blocks it.
+    forward_rekeyed_transaction_ids(db, actor=actor, in_outer_txn=True)
+
+
+def _misdirected_alias_ids(db: Database) -> frozenset[str]:
     """Aliased ids forwarding onto a live transaction that is no longer theirs.
 
     Normally empty: an id is in the map because its own transaction took a new
@@ -694,7 +724,7 @@ def misdirected_alias_ids(db: Database) -> frozenset[str]:
     )
 
 
-def restore_forwarded_curation(
+def _restore_forwarded_curation(
     db: Database, *, revived_ids: Iterable[str], actor: str
 ) -> int:
     """Give each revived id back the curation its re-key moved away.
@@ -708,11 +738,11 @@ def restore_forwarded_curation(
     identical tags, or two categorizations of equal authority, are
     indistinguishable once one of them is gone.
 
-    **The alias itself is deliberately not reversed.** The map is append-only,
-    and a consumer still holding the superseded id has to keep resolving through
-    it. Only the curation moves back — but the *reversal* is always recorded
-    against the re-key's operation, because :func:`_heal_stranded_curation`
-    reads that to know the edge no longer means "the same transaction".
+    **The alias itself is deliberately not reversed.** A consumer still holding
+    the superseded id has to keep resolving through it. Only the curation moves
+    back — but the *reversal* is always recorded against the re-key's operation,
+    because :func:`_heal_stranded_curation` reads that to know the edge no longer
+    means "the same transaction".
 
     **A later edit on the survivor blocks the restore.** The re-key's own
     operation never runs through :meth:`UndoService.undo` — the alias row
@@ -723,17 +753,18 @@ def restore_forwarded_curation(
     curation is left exactly where that later write put it, rather than
     silently replaced by the pre-merge image.
 
+    **Newest re-key first.** Two members of one group can both have moved a
+    category onto the survivor; the later move then blocks the earlier one's
+    restore until it has been taken back itself.
+
     **The replay is not always the last word.** A reversal that splits a
     3+-member component re-anchors the far side onto a member that is *not* the
     id being restored, so replaying the re-key backwards puts the curation on an
-    identity hash no view serves. :func:`_rehome_restored_curation` then moves it
-    onto the id that member's transaction carries now — a no-op for the ordinary
-    two-member reversal, where the restored id is its own anchor.
+    identity hash no view serves. The forwarding pass that follows moves it onto
+    the id that member's transaction carries now.
 
-    Must run inside the caller's transaction, so the reversal and the restore
-    are one atomic act. Returns the number of rows it put back; the re-home that
-    follows relocates those same rows rather than adding to them, so it is
-    logged rather than counted.
+    Must run inside the caller's transaction. Returns the number of rows it put
+    back.
     """
     # Deferred imports: the dispatch registry imports every repository module,
     # and `undo_service` pulls in that same registry — both re-enter
@@ -745,16 +776,16 @@ def restore_forwarded_curation(
     audit = AuditService(db)
     undo_service = UndoService(db)
     restored = 0
-    for old_id in sorted(revived_ids):
-        alias_events = audit.list_events(
-            action_pattern=_ALIAS_INSERT_ACTION,
-            target_table=TRANSACTION_ID_ALIASES.name,
-            target_id=old_id,
-            limit=1,
+    revived = frozenset(revived_ids)
+    for old_id, rekey_operation in _latest_rekey_operations(db).items():
+        if old_id not in revived:
+            continue
+        rekey_events = audit.events_for_operation(rekey_operation)
+        alias_event = next(
+            event
+            for event in rekey_events
+            if event.action in _REKEY_ACTIONS and event.target_id == old_id
         )
-        if not alias_events:
-            continue  # live and aliased, but nothing here re-keyed it
-        alias_event = alias_events[0]
         blockers = undo_service.cascade_blockers(alias_event.operation_id)
         if blockers:
             # Nothing replayed, but the reversal is still recorded below — the
@@ -769,7 +800,7 @@ def restore_forwarded_curation(
             continue
         moves = [
             event
-            for event in audit.events_for_operation(alias_event.operation_id)
+            for event in rekey_events
             if event.parent_audit_id == alias_event.audit_id
             and event.target_id is not None
         ]
@@ -801,58 +832,7 @@ def restore_forwarded_curation(
                 if repo.undo_event(event, actor=actor, in_outer_txn=True) is not None:
                     restored += 1
         logger.debug(f"Restored curation onto a revived transaction id: {old_id}")
-    # Deliberately after every replay, never interleaved: a re-home writes audit
-    # rows onto the very rows a later id's replay would restore, and
-    # `cascade_blockers` would then read it as the later edit that blocks it.
-    _rehome_restored_curation(db, sorted(revived_ids), actor=actor)
     return restored
-
-
-def _rehome_restored_curation(
-    db: Database, member_ids: list[str], *, actor: str
-) -> int:
-    """Move each restored member's curation onto the id its transaction carries now.
-
-    The replay above returns a member's curation to its own identity hash, which
-    is where it belongs only when that member is its group's anchor. Reversing a
-    non-terminal edge of a 3+-member component re-anchors the far side onto one
-    of its other members, so the rest of that side has to follow — otherwise the
-    curation sits on an id no view serves, and the healing pass cannot recover it
-    either: the walk stops at the edge this reversal just marked reversed.
-
-    Appends no alias row, for the same reason :func:`_heal_stranded_curation`
-    does not — the map is append-only and `old_transaction_id` is its primary
-    key, so the member keeps forwarding to the id it forwarded to before. Only
-    the curation moves. Returns the rows that landed, for the log.
-    """
-    if not member_ids or not relations_exist(
-        db, INT_TRANSACTIONS_MATCHED, INT_TRANSACTIONS_UNIONED
-    ):
-        return 0
-    placeholders = ", ".join("?" for _ in member_ids)
-    rows = db.execute(
-        _MEMBER_HOME_SQL.format(ids=placeholders), list(member_ids)
-    ).fetchall()
-    curation = _curation_repos(db)
-    moved = 0
-    for member_id, canonical_id in rows:
-        # One operation per member, for the same reason the derivation takes one
-        # per re-key: an operation is the unit `system_audit_undo` reverses.
-        with operation():
-            for repo in curation:
-                moved += _rows_landed(
-                    repo.repoint_transaction(
-                        old_transaction_id=str(member_id),
-                        new_transaction_id=str(canonical_id),
-                        actor=actor,
-                        in_outer_txn=True,
-                    )
-                )
-        logger.debug(
-            f"Re-homed restored curation onto the member's current group: "
-            f"{member_id} -> {canonical_id}"
-        )
-    return moved
 
 
 def _record_reversal_marker(
@@ -881,42 +861,54 @@ def _record_reversal_marker(
         )
 
 
+def _latest_rekey_operations(db: Database) -> dict[str, str]:
+    """Each aliased id's most recent re-key operation, newest re-key first."""
+    rows = db.execute(
+        _LATEST_REKEY_OPERATIONS_SQL, [*_REKEY_ACTIONS, TRANSACTION_ID_ALIASES.name]
+    ).fetchall()
+    return {str(old_id): str(operation_id) for old_id, operation_id in rows}
+
+
 def _reversed_alias_edges(db: Database) -> frozenset[str]:
     """Superseded ids whose re-key was reversed, so their alias edge is stale.
 
-    `matches undo` revives both halves of a merge but deliberately leaves the
-    alias row standing, so the map alone cannot say whether an edge still means
-    "the same transaction". Liveness cannot say either: a reversed re-key whose
-    old id later died and an ordinary chained re-key are indistinguishable by
-    it — old dead, new live, in both cases — so a filter reading only
+    Undoing a merge revives both halves but deliberately leaves the alias row
+    standing, so the map alone cannot say whether an edge still means "the same
+    transaction". Liveness cannot say either: a reversed re-key whose old id
+    later died and an ordinary chained re-key are indistinguishable by it — old
+    dead, new live, in both cases — so a filter reading only
     `core.fct_transactions` would drop the edges the heal exists to follow and
     still walk the stale one.
 
     The audit log is the record that survives the source row's deletion. Every
-    alias row is written under its own operation (see :func:`_forward`), and a
+    re-key is written under its own operation (see :func:`_forward`), and a
     reversal marks that operation undone, so "is this re-key still in effect"
-    is exactly ``UndoService``'s net-liveness question asked of that operation.
+    is exactly ``UndoService``'s net-liveness question asked of the id's latest
+    one.
     """
     # Deferred import: `undo_service` pulls in the dispatch registry, which
     # imports every repository module — the same cycle the rest of this module
     # defers around.
     from moneybin.services.undo_service import UndoService
 
-    rows = db.execute(
-        _ALIAS_INSERT_OPERATIONS_SQL,
-        [_ALIAS_INSERT_ACTION, TRANSACTION_ID_ALIASES.name],
-    ).fetchall()
-    if not rows:
+    operations = _latest_rekey_operations(db)
+    if not operations:
         return frozenset()
-    ids_by_operation: dict[str, list[str]] = {}
-    for old_id, operation_id in rows:
-        ids_by_operation.setdefault(str(operation_id), []).append(str(old_id))
-    undone = UndoService(db).undone_operation_ids(ids_by_operation)
-    return frozenset(old_id for op in undone for old_id in ids_by_operation[op])
+    undone = UndoService(db).undone_operation_ids(operations.values())
+    return frozenset(old_id for old_id, op in operations.items() if op in undone)
+
+
+def _live_edges(reversed_ids: Iterable[str]) -> tuple[str, list[str]]:
+    """The predicate, and its bind values, that drops reversed re-keys' edges."""
+    ids = sorted(reversed_ids)
+    if not ids:
+        return "TRUE", []
+    placeholders = ", ".join("?" for _ in ids)
+    return f"old_transaction_id NOT IN ({placeholders})", ids
 
 
 def _live_component_query(
-    seed_ids: Sequence[str], reversed_ids: tuple[str, ...]
+    seed_ids: Sequence[str], reversed_ids: Iterable[str]
 ) -> tuple[str, list[str]]:
     """The live-component query for ``seed_ids`` with reversed re-keys' edges removed.
 
@@ -925,17 +917,11 @@ def _live_component_query(
     ``NOT IN`` list (the ``alias_edges`` CTE), so ``params`` must match.
     """
     seed_placeholders = ", ".join("(?)" for _ in seed_ids)
-    if not reversed_ids:
-        sql = _LIVE_COMPONENT_SQL.format(
-            seed_placeholders=seed_placeholders, live_edges="TRUE"
-        )
-        return sql, list(seed_ids)
-    placeholders = ", ".join("?" for _ in reversed_ids)
+    live_edges, edge_params = _live_edges(reversed_ids)
     sql = _LIVE_COMPONENT_SQL.format(
-        seed_placeholders=seed_placeholders,
-        live_edges=f"old_transaction_id NOT IN ({placeholders})",
+        seed_placeholders=seed_placeholders, live_edges=live_edges
     )
-    return sql, [*seed_ids, *reversed_ids]
+    return sql, [*seed_ids, *edge_params]
 
 
 def _live_predecessor(
@@ -951,9 +937,7 @@ def _live_predecessor(
     exists and when more than one does — resolution must never guess which
     live transaction an ambiguous id now means.
     """
-    sql, params = _live_component_query(
-        (transaction_id,), tuple(sorted(reversed_edges))
-    )
+    sql, params = _live_component_query((transaction_id,), reversed_edges)
     row = db.execute(sql, params).fetchone()
     if row is None:
         return None
@@ -995,7 +979,11 @@ def _forward(db: Database, *, actor: str) -> AliasForwardResult:
         TransactionIdAliasesRepo,  # deferred for the cycle `_curation_repos` names
     )
 
-    rows = db.execute(_PENDING_ALIASES_SQL).fetchall()
+    reversed_edges = _reversed_alias_edges(db)
+    live_edges, edge_params = _live_edges(reversed_edges)
+    rows = db.execute(
+        _PENDING_ALIASES_SQL.format(live_edges=live_edges), edge_params
+    ).fetchall()
     aliases = TransactionIdAliasesRepo(db)
     curation = _curation_repos(db)
     forwarded = 0
@@ -1003,19 +991,22 @@ def _forward(db: Database, *, actor: str) -> AliasForwardResult:
         # One operation per re-key, never one per pass — and never the caller's.
         #
         # Not the caller's, because `system_audit_undo` reverses an operation as
-        # a whole and `TransactionIdAliasesRepo` refuses to undo an alias row
-        # (the map is append-only): folding these into the merge's operation
-        # would make the merge itself un-undoable.
+        # a whole and `TransactionIdAliasesRepo` refuses to undo an alias row:
+        # folding these into the merge's operation would make the merge itself
+        # un-undoable.
         #
         # One per re-key, because `matches undo` reverses exactly one merge and
-        # :func:`restore_forwarded_curation` reverses that merge's curation
+        # :func:`_restore_forwarded_curation` reverses that merge's curation
         # moves. Those inverse rows name their operation in
         # ``undoes_operation_id``, and `UndoService` reads that at operation
         # grain — so a pass-wide operation would be marked undone by a restore
         # that only touched one of its re-keys, and the *other* re-keys would
         # stop blocking undo of the edits they moved.
         with operation():
-            alias_event = aliases.insert(
+            write_alias = (
+                aliases.redirect if str(old_id) in reversed_edges else aliases.insert
+            )
+            alias_event = write_alias(
                 old_transaction_id=str(old_id),
                 new_transaction_id=str(new_id),
                 actor=actor,
@@ -1062,10 +1053,10 @@ def _heal_stranded_curation(
 ) -> int:
     """Move curation off an id no view serves onto the live id of its component.
 
-    Appends no alias row. The map is append-only and already records how the id
-    got here; what went wrong is only that the curation stopped tracking the
-    canonical id, so only the curation moves. Idempotent for the same reason a
-    repointed row is no longer stranded.
+    Writes no alias row. The map already records how the id got here; what went
+    wrong is only that the curation stopped tracking the canonical id, so only
+    the curation moves. Idempotent for the same reason a repointed row is no
+    longer stranded.
 
     Walks only edges whose re-key is still in effect — a reversed merge left its
     alias row standing but the two ids are separate transactions again, so
@@ -1086,9 +1077,7 @@ def _heal_stranded_curation(
     forwarded = 0
     if not stranded_ids:
         return forwarded
-    sql, params = _live_component_query(
-        stranded_ids, tuple(sorted(_reversed_alias_edges(db)))
-    )
+    sql, params = _live_component_query(stranded_ids, _reversed_alias_edges(db))
     for stranded_id, live_id, live_count in db.execute(sql, params).fetchall():
         if int(live_count) != 1:
             # Several ids in the component are live, so the transaction the

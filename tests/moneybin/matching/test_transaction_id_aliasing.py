@@ -411,8 +411,7 @@ class TestMergeRekeyForwardsCuration:
         """The forwarding takes its own operation id so the merge stays undoable.
 
         ``system_audit_undo`` reverses an operation as a whole, and
-        ``TransactionIdAliasesRepo`` refuses to undo an alias row — the map is
-        append-only. Recording the alias under the caller's operation would make
+        ``TransactionIdAliasesRepo`` refuses to undo an alias row. Recording the alias under the caller's operation would make
         that refusal fire on the merge itself, so a confirmed merge could no
         longer be reversed through the audit trail.
         """
@@ -479,8 +478,8 @@ class TestUndoingAMergeRestoresCuration:
     transaction they never edited and loses the deleted half for good — from an
     operation the product advertises as reversible.
 
-    The alias rows are not part of that: the map is append-only by design, and
-    every assertion below re-checks that they survive the undo untouched.
+    The alias rows are not part of that: an undo never deletes one, and the
+    assertions below re-check that they survive it.
     """
 
     @pytest.mark.unit
@@ -783,7 +782,9 @@ class TestUndoingAMergeRestoresCuration:
         assert _curation_ids(matched_db) == dict.fromkeys(
             _CURATION_TABLES, [manual_id]
         ), "C's curation belongs to the B-C group, not to A's own transaction"
-        assert _aliases(matched_db) == {manual_id: ofx_id, csv_id: ofx_id}
+        assert _aliases(matched_db) == {manual_id: ofx_id, csv_id: manual_id}, (
+            "C is superseded by B now, so its reversed alias names B"
+        )
 
 
 class TestPendingPostedRekeyForwardsCuration:

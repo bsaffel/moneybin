@@ -15,9 +15,8 @@ from moneybin.config import MatchingSettings, get_settings
 from moneybin.database import Database
 from moneybin.errors import UserError, exception_origin
 from moneybin.matching.aliasing import (
+    curation_follows_undo,
     forward_rekeyed_transaction_ids,
-    misdirected_alias_ids,
-    restore_forwarded_curation,
 )
 from moneybin.matching.assignment import NodeKey, connected_components
 from moneybin.matching.engine import MatchRunError, TransactionMatcher
@@ -210,30 +209,20 @@ class MatchingService:
         id's curation onto the survivor, deleting one side outright where the
         primary key cannot hold both. Reversing the decision alone would leave
         that edit on a transaction the user never edited and the deleted half
-        gone for good — from the one operation the matcher advertises as
-        reversible. So the reversal and the restore are one transaction.
-        ``prep.int_transactions__matched`` reads ``app.match_decisions`` through
-        a view, so the members this reversal moved are simply the aliased ids
-        whose forwarding target was still theirs before it and is another live
-        transaction after. That is the whole far side of a split component, not
-        only the id that became canonical again: decisions are pairwise, so
-        reversing one edge of a 3+-member group re-homes members the decision
-        never named.
+        gone for good, so the reversal and the restore are one transaction. The
+        audit undo shares the same :func:`curation_follows_undo`. This command
+        reverses one merge; the audit undo reverses every merge of a run. Either
+        way the next matching run proposes the pair instead of merging it.
         """
         with self._db.transaction():
-            misdirected_before = misdirected_alias_ids(self._db)
-            self._match_repo().reverse(
-                match_id, reversed_by=reversed_by, actor=actor, in_outer_txn=True
-            )
-            restored = restore_forwarded_curation(
-                self._db,
-                revived_ids=misdirected_alias_ids(self._db) - misdirected_before,
-                actor=actor,
-            )
-        if restored:
+            with curation_follows_undo(self._db, actor=actor) as returned:
+                self._match_repo().reverse(
+                    match_id, reversed_by=reversed_by, actor=actor, in_outer_txn=True
+                )
+        if returned.rows:
             logger.info(
-                f"↩️  Returned {restored} curation row(s) to the transaction they "
-                f"were written on"
+                f"↩️  Returned {returned.rows} curation row(s) to the transaction "
+                f"they were written on"
             )
         from moneybin.services.restate import restate_after_write
 

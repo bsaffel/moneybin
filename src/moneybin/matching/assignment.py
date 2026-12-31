@@ -276,3 +276,35 @@ def assign_components(
         comp_sources[uf.find(_node_a(pair))] = sources_a | sources_b
         added.append(pair)
     return added
+
+
+def remerged_pairs(
+    assigned: "list[CandidatePair]",
+    *,
+    seed_edges: list[tuple[NodeKey, NodeKey]],
+    undone: list[tuple[NodeKey, NodeKey]],
+) -> "list[CandidatePair]":
+    """The assigned pairs that would put two rows someone separated back together.
+
+    Asked of the component, not the pair: once A-B is undone, a third copy C can
+    still join them through A-C and C-B. ``assigned`` must be in the order
+    :func:`assign_components` returned it, since each edge grows the components
+    the next one is judged against.
+    """
+    if not undone:
+        return []
+    uf = UnionFind()
+    for a, b in seed_edges:
+        uf.union(a, b)
+    held: list[CandidatePair] = []
+    for pair in assigned:
+        node_a, node_b = _node_a(pair), _node_b(pair)
+        joining = {uf.find(node_a), uf.find(node_b)}
+        # One row stored twice is a pair of one node, which joins nothing.
+        if (node_a, node_b) in undone or (
+            len(joining) == 2
+            and any({uf.find(x), uf.find(y)} == joining for x, y in undone)
+        ):
+            held.append(pair)
+        uf.union(node_a, node_b)
+    return held

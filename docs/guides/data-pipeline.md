@@ -417,7 +417,7 @@ Curation follows the row to its new id. When a previously-unmatched row gains a 
 
 - **At the re-key.** The superseded id is recorded in `app.transaction_id_aliases`. The curation rows keyed to it (category, notes, tags, splits) move to the new id at that moment, so a user-typed category follows the row.
 - **When rows disappear.** An import revert or a Plaid removal can also cause a re-key. A second pass heals the curation that strands.
-- **When a merge is undone.** The curation returns to the revived rows.
+- **When a merge is undone.** The curation returns to the revived rows. The next matching run asks about the pair in `moneybin review` instead of merging it again. If you accept it there, the curation follows once more.
 
 Confirming or rejecting a pending match in `moneybin review` re-keys the affected rows on the next `refresh`. Their categories, notes, tags, and splits follow.
 

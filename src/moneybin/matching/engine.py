@@ -18,6 +18,7 @@ from moneybin.matching.assignment import (
     assign_components,
     assign_greedy,
     connected_components,
+    remerged_pairs,
 )
 from moneybin.matching.native_identity import native_event_scopes
 from moneybin.matching.persistence import (
@@ -26,6 +27,7 @@ from moneybin.matching.persistence import (
     MatchType,
     get_active_dedup_edges,
     get_rejected_pairs,
+    get_undone_dedup_pairs,
 )
 from moneybin.matching.reconciliation import (
     ReconciliationError,
@@ -400,6 +402,10 @@ class TransactionMatcher:
             seed_edges=seed_edges,
             native_scopes=native_event_scopes(self._db, native_references),
         )
+        for pair in remerged_pairs(
+            assigned, seed_edges=seed_edges, undone=get_undone_dedup_pairs(self._db)
+        ):
+            mergeable[pair] = ("pending", "auto")
         newly_added: list[tuple[NodeKey, NodeKey]] = []
         tier_merged = 0
         tier_pending = 0

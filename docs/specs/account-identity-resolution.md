@@ -684,7 +684,9 @@ changes. Full analysis and the account-vs-transaction asymmetry are in
    `app.transaction_id_aliases`), then stays stable; single and unmatched
    transactions hash their own identity.
 3. **Alias map for reference durability.** A new `app.transaction_id_aliases`
-   (`old_id → new_id`, append-only, written only on id-changing merges) lets SQL,
+   (`old_id → new_id`, one row per old id, written only on id-changing merges and
+   never deleted; a row is redirected only when its merge was undone and the id is
+   superseded again) lets SQL,
    agent, external, and curation-FK references resolve old→new.
    `transaction_id` is exposed via `sql_query` / `moneybin://schema`, so this
    resolution contract is documented there: a held id stays *resolvable*, not
