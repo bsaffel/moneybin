@@ -144,6 +144,27 @@ def test_rules_apply_runs_only_the_rules_engine(
 
 @patch("moneybin.services.categorization.CategorizationService")
 @patch("moneybin.cli.commands.transactions.categorize.rules.get_database")
+def test_rules_apply_json_counts_what_it_categorized(
+    mock_get_db: MagicMock, mock_svc_cls: MagicMock
+) -> None:
+    mock_get_db.return_value.__enter__.return_value = MagicMock()
+    mock_svc_cls.return_value.categorize_run.return_value = {
+        "applied_by_method": {"rules": 2},
+        "total_applied": 2,
+    }
+
+    result = runner.invoke(app, ["rules", "apply", "--output", "json"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["data"] == {
+        "applied_by_method": {"rules": 2},
+        "total_applied": 2,
+        "kind": "categorize",
+    }
+
+
+@patch("moneybin.services.categorization.CategorizationService")
+@patch("moneybin.cli.commands.transactions.categorize.rules.get_database")
 def test_rules_create_json_refusal_is_one_error(
     mock_get_db: MagicMock, mock_svc_cls: MagicMock
 ) -> None:

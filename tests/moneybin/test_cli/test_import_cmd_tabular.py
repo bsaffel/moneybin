@@ -360,6 +360,26 @@ class TestDeleteFormat:
         service.plan_saved_format_delete.assert_called_once_with("my_custom_format")
         service.delete_saved_format_confirmed.assert_called_once()
 
+    def test_delete_json_reports_the_undo_id(self, mocker: Any) -> None:
+        mocker.patch("moneybin.database.get_database", return_value=MagicMock())
+        service = mocker.patch(
+            "moneybin.services.import_service.ImportService"
+        ).return_value
+        service.delete_saved_format_confirmed.return_value = "op_delete"
+
+        result = runner.invoke(
+            app, ["formats", "delete", "my_custom_format", "--yes", "-o", "json"]
+        )
+
+        assert result.exit_code == 0, result.output
+        document = json.loads(result.stdout)
+        assert document["data"]["format_name"] == "my_custom_format"
+        assert document["data"]["status"] == "deleted"
+        assert document["data"]["operation_id"] == "op_delete"
+        assert document["actions"] == [
+            "Undo with: moneybin system audit undo op_delete"
+        ]
+
     def test_delete_requires_yes_when_noninteractive(self, mocker: Any) -> None:
         """A saved format cannot be deleted by a piped, unanswered prompt."""
         mocker.patch("moneybin.database.get_database", return_value=MagicMock())

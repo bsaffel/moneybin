@@ -377,6 +377,12 @@ Run all active rules against uncategorized transactions.
 
 Usage: `moneybin transactions categorize rules apply [OPTIONS]`
 
+**Options**
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
+
 ## moneybin transactions categorize rules create
 
 Create one or more categorization rules.
@@ -531,6 +537,7 @@ Usage: `moneybin transactions matches run [OPTIONS]`
 |---|---|---|---|
 | `--skip-transform` | flag |  | Skip rebuilding the reports the accepted matches feed |
 | `--auto-accept-transfers` | flag |  | Auto-accept transfer matches (skip interactive review) |
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 
 ## moneybin transactions matches undo
 
@@ -549,6 +556,7 @@ Usage: `moneybin transactions matches undo [OPTIONS] {match_id}`
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `--yes, -y` | flag |  | Skip confirmation |
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 
 ## moneybin transactions matches backfill
 
@@ -562,6 +570,7 @@ Usage: `moneybin transactions matches backfill [OPTIONS]`
 |---|---|---|---|
 | `--skip-transform` | flag |  | Skip rebuilding the reports the accepted matches feed |
 | `--auto-accept-transfers` | flag |  | Auto-accept transfer matches (skip interactive review) |
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 
 ## moneybin transactions notes
 

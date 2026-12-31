@@ -93,6 +93,13 @@ ADAPTER_LAYERING_ALLOWLIST: frozenset[tuple[str, str, str]] = frozenset({
         "moneybin.matching.engine",
         "MatchRunError",
     ),
+    # The value that same run() returns, named only to annotate the helper that
+    # presents it.
+    (
+        "cli/commands/transactions/matches.py",
+        "moneybin.matching.engine",
+        "MatchResult",
+    ),
     # The clause naming what collapsed, in the module that does the
     # collapsing. Pure text, no side effects. It lives there rather than in
     # each surface's helpers because the MCP twin (adapters/rematch_report.py)

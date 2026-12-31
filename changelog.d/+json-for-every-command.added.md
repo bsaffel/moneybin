@@ -1,0 +1,1 @@
+Every everyday command now accepts `--output json`, including recording a balance, changing account settings, undoing an import, running matches, managing profiles, and signing in to bank sync. `import revert` also no longer reports success for an import it cannot undo.

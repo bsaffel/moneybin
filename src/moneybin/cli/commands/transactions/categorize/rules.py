@@ -32,6 +32,7 @@ from moneybin.cli.utils import (
 from moneybin.database import get_database
 from moneybin.privacy.payloads.categorize import (
     CategorizationRulesSetPayload,
+    CategorizeRunPayload,
 )
 from moneybin.protocol.envelope import build_envelope
 from moneybin.services.mutation_context import current_operation_id
@@ -150,14 +151,24 @@ def rules_list(
 
 
 @app.command("apply")
-def rules_apply() -> None:
+def rules_apply(output: OutputFormat = output_option) -> None:
     """Run all active rules against uncategorized transactions."""
     from moneybin.services.categorization import CategorizationService
 
-    with handle_cli_errors():
+    with handle_cli_errors(payload_type=CategorizeRunPayload):
         with get_database(read_only=False) as db:
             result = CategorizationService(db).categorize_run(methods=["rules"])
-            applied = result["total_applied"]
+    applied = result["total_applied"]
+    render_or_json(
+        build_envelope(
+            data=CategorizeRunPayload(
+                applied_by_method=result["applied_by_method"], total_applied=applied
+            )
+        ),
+        output,
+    )
+    if output == OutputFormat.JSON:
+        return
     emit_human_result(
         compose_human_result([
             build_summary(

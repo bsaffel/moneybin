@@ -329,7 +329,11 @@ def test_managed_setting_receipt_uses_the_normalized_profile_target(
     def read_managed(
         _svc: ProfileService, _info: Mapping[str, object]
     ) -> dict[str, object]:
-        return {"home_currency": "EUR"}
+        return {
+            "home_currency": "EUR",
+            "reporting_timezone": "UTC",
+            "display_currency_targets": (),
+        }
 
     monkeypatch.setattr(
         "moneybin.cli.commands.profile._set_managed_setting",

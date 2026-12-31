@@ -34,6 +34,7 @@ if TYPE_CHECKING:
         PendingLinkCandidate,
         PendingLinkGroup,
     )
+    from moneybin.services.account_service import AccountSettings
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,7 +238,8 @@ class BalanceAssertionStatePayload:
     as_of: Annotated[date, DataClass.TXN_DATE]
     prior_state: Annotated[Literal["present", "absent"], DataClass.TXN_TYPE]
     state: Annotated[Literal["present", "absent"], DataClass.TXN_TYPE]
-    operation_id: Annotated[str, DataClass.RECORD_ID]
+    operation_id: Annotated[str | None, DataClass.RECORD_ID]
+    """The change to undo; null when there was nothing to delete."""
 
 
 @row_set(NO_ROW_SET)
@@ -273,6 +275,30 @@ class AccountSettingsPayload:
     handle: Annotated[str | None, DataClass.USER_NOTE] = None
     """The name as typed on a command line, such as ``joint-checking``."""
     warnings: Annotated[list[str], DataClass.DESCRIPTION] = field(default_factory=list)
+
+    @classmethod
+    def from_settings(
+        cls, settings: AccountSettings, warnings: list[dict[str, str]]
+    ) -> AccountSettingsPayload:
+        """Present saved settings, the same for every surface."""
+        return cls(
+            account_id=settings.account_id,
+            account_name=settings.account_name,
+            official_name=settings.official_name,
+            last_four=settings.last_four,
+            account_subtype=settings.account_subtype,
+            account_type=settings.account_type,
+            holder_category=settings.holder_category,
+            currency_code=settings.currency_code,
+            credit_limit=settings.credit_limit,
+            default_cost_basis_method=settings.default_cost_basis_method,
+            investment_source_type=settings.investment_source_type,
+            include_in_net_worth=settings.include_in_net_worth,
+            archived=settings.archived,
+            archived_at=settings.archived_at,
+            handle=settings.handle,
+            warnings=[w.get("message", str(w)) for w in warnings],
+        )
 
 
 # ---------------------------------------------------------------------------
