@@ -350,7 +350,7 @@ moneybin import files ~/Downloads/export.parquet --new-account "Main Account"
 |--------|-----------|-------|
 | CSV | `.csv` | Auto-detects delimiter (comma, semicolon, pipe). |
 | TSV | `.tsv`, `.tab` | Tab-delimited. |
-| Excel | `.xlsx` | Auto-selects the largest sheet; `--sheet` overrides. |
+| Excel | `.xlsx`, `.xls` | Auto-selects the largest sheet; `--sheet` overrides. |
 | Parquet | `.parquet` | |
 | Feather | `.feather` | |
 

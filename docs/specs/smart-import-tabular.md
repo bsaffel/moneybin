@@ -216,7 +216,7 @@ Converts the file into a format-agnostic Polars DataFrame.
     the wrong 50k-row file silently is worse than rejecting it loudly.
 - Use `polars.read_csv()` with detected delimiter, encoding, skip_rows.
 
-**Excel reader (.xlsx):**
+**Excel reader (.xlsx, .xls):**
 
 - Sheet selection: if `--sheet` specified, use it. Otherwise list sheets with row counts,
   pick the one with the most data rows. If ambiguous (multiple sheets with similar row
@@ -226,8 +226,8 @@ Converts the file into a format-agnostic Polars DataFrame.
 - Cell values: use the raw/computed value, not the display format. A date stored as an
   Excel serial number gets converted to a date. Currency-formatted cells yield the
   numeric value. Formula cells yield the computed result.
-- Use `polars.read_excel()` (delegates to `openpyxl`).
-- Legacy `.xls` support deferred — note as future enhancement.
+- Use `fastexcel` for every read, directly or through `polars.read_excel()`. It reads
+  both formats, so both choose the sheet and the header row the same way.
 
 **Parquet reader:**
 
@@ -1355,7 +1355,7 @@ skip_trailing_patterns: null
 | Delimiter sniffing | `csv.Sniffer` (stdlib) | Built for exactly this; no dependency needed |
 | Encoding detection | `charset-normalizer` | Standard (used by `requests`); better than `chardet` |
 | CSV/TSV/pipe reading | `polars.read_csv()` | Already a project dependency; handles delimiter, encoding, skip_rows |
-| Excel reading | `polars.read_excel()` → `openpyxl` | Polars delegates to openpyxl for .xlsx; one API surface |
+| Excel reading | `polars.read_excel()` → `fastexcel` | One engine for .xlsx and legacy .xls |
 | Parquet reading | `polars.read_parquet()` | Native, zero-copy, Arrow-backed |
 | Feather/IPC reading | `polars.read_ipc()` | Arrow-native, zero-copy |
 | Date parsing | `polars.Expr.str.strptime()` | Vectorized; no row-by-row Python datetime parsing |
@@ -1373,10 +1373,9 @@ storage. The format-agnostic boundary is a Polars DataFrame.
 
 | Package | Purpose | Notes |
 |---|---|---|
-| `openpyxl` | Excel (.xlsx) reading via Polars | Required for Excel support |
+| `fastexcel` | Excel (.xlsx, .xls) reading, also via Polars | Required for Excel support |
 
-`charset-normalizer` is likely already a transitive dependency via `requests`. `xlrd`
-(legacy `.xls`) deferred.
+`charset-normalizer` is likely already a transitive dependency via `requests`.
 
 ---
 
@@ -1502,7 +1501,7 @@ a bulletproof importer matters more than shipping early.
 | 2 | TSV (tab-delimited) | Tab delimiter sniffing |
 | 3 | Pipe-delimited text | Pipe delimiter sniffing |
 | 4 | Semicolon-delimited CSV (European convention) | Semicolon delimiter sniffing |
-| 5 | Excel (.xlsx) single sheet | Basic Excel reading via openpyxl |
+| 5 | Excel (.xlsx) single sheet | Basic Excel reading |
 | 6 | Parquet with typed columns | Schema preservation, minimal detection |
 | 7 | Feather/Arrow IPC with typed columns | Arrow-native reading, schema preservation |
 
@@ -1676,7 +1675,7 @@ is catastrophic. Fixtures are the primary defense against regression.
 | Package | Purpose |
 |---|---|
 | `polars` | DataFrame operations, all file readers (existing dependency) |
-| `openpyxl` | Excel .xlsx reading via `polars.read_excel()` (**new dependency**) |
+| `fastexcel` | Excel .xlsx and .xls reading, also via `polars.read_excel()` (**new dependency**) |
 | `pyyaml` | Built-in format YAML files (existing dependency) |
 | `duckdb` | Database storage and queries (existing dependency) |
 | `pydantic` | `TabularFormat` model, validation (existing dependency) |
@@ -1686,12 +1685,6 @@ is catastrophic. Fixtures are the primary defense against regression.
 | Package | Purpose |
 |---|---|
 | `charset-normalizer` | Encoding detection (transitive via `requests`) |
-
-### Deferred
-
-| Package | Purpose | When |
-|---|---|---|
-| `xlrd` | Legacy Excel .xls reading | If .xls demand materializes |
 
 ---
 
@@ -1799,7 +1792,6 @@ silently changing financial data:
 | JSON / JSONL import | JSON's nested data types (objects, arrays) map better to DuckDB's native STRUCT/LIST/MAP types than to a flattened tabular DataFrame. A future JSON importer should leverage `duckdb.read_json_auto()` for native type inference rather than squeezing through the tabular pipeline. Separate spec when needed. |
 | Investment transaction routing | Architecture supports it (field alias table, routing hook). Implementation deferred to M1J. |
 | Partitioned Parquet datasets | Single-file Parquet in v1. `polars.read_parquet()` accepts globs — minimal lift when needed. |
-| Legacy Excel (.xls) | `.xlsx` is universal for modern exports. Add `xlrd` if demand materializes. |
 | Compressed files (.csv.gz, .zip) | Polars can read gzipped CSV natively. ZIP requires extraction logic. Defer and add incrementally. |
 | Fixed-width text files | Different detection approach (column positions, not delimiters). Niche — legacy mainframe exports. |
 | Password-protected files | User unlocks before import. Per `smart-import-overview.md` out-of-scope. |
@@ -1817,7 +1809,6 @@ Noted for future specs or incremental improvements, not part of v1.
 - **JSON / JSONL import** — separate extractor using `duckdb.read_json_auto()` for native nested type support (STRUCT, LIST, MAP). Should handle both flat array-of-objects and nested API response shapes ergonomically rather than forcing through tabular flattening
 - **Partitioned Parquet support** — directory-of-files with `year=`/`month=` partitions
 - **Compressed file support** — `.csv.gz` (Polars native), `.zip` (extraction + routing)
-- **Legacy .xls** — add `xlrd` dependency
 - **Google Sheets API** — direct import without export step (connector, not file import)
 - **YNAB API connector** — full migration including budgets and category hierarchy
 - **Beancount native parser** — `.beancount` file parsing preserving lots, prices, metadata

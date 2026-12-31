@@ -1237,7 +1237,7 @@ def _import_preview_tabular(
             skip_rows=plan.skip_rows,
             has_header=plan.has_header,
             rows_in_file=plan.rows_in_file,
-            sheet=result.sheet_read,
+            sheet=result.sheet_used,
             other_sheets=result.other_sheets,
             **outcome_fields(previewed.outcome, previewed.importable_rows),
             header_position_ambiguous=plan.header_position_ambiguous,
