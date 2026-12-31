@@ -33,7 +33,7 @@ from moneybin.protocol.pagination import (
     SortDirection,
     build_keyset_page,
     canonical_iso_date,
-    decode_keyset_cursor,
+    read_cursor,
     reject_inverted_keyset,
     validate_keyset_shape,
 )
@@ -63,6 +63,8 @@ from moneybin.services.categorization._shared import (
     require_category_id,
     require_known_category_names,
 )
+from moneybin.services.categorization.queries import CategorizationQueries
+from moneybin.services.entity_reference import EntityCandidate, resolve_or_raise
 from moneybin.services.mutation_context import operation
 from moneybin.tables import (
     CATEGORIES,
@@ -76,10 +78,8 @@ from moneybin.temporal import format_utc
 
 logger = logging.getLogger(__name__)
 
-# Namespace for cursors minted by TransactionService.get(). Distinct from the
-# MCP `transactions` tool's namespace: same table, different public filter set,
-# so a cursor from one must not decode against the other.
-_TRANSACTION_LIST_CURSOR = "transactions_list"
+# Namespace for cursors minted by TransactionService.get().
+TRANSACTION_CURSOR = "transactions"
 
 # Display order of the keyset: `ORDER BY transaction_date DESC, transaction_id`.
 TRANSACTION_KEY_DIRECTIONS: tuple[SortDirection, ...] = ("desc", "asc")
@@ -90,10 +90,8 @@ def transaction_keyset_bounds(
 ) -> tuple[tuple[str, str], tuple[str, str]]:
     """Validate a decoded transaction cursor and narrow it to date/id pairs.
 
-    Shared with the MCP ``transactions`` tool: both surfaces page the same
-    ``ORDER BY transaction_date DESC, transaction_id`` walk, so a key one
-    rejects the other must reject. Key shape and continuation order come from
-    ``validate_keyset_position``; what remains is what this key *means*. A
+    Key shape and continuation order come from ``validate_keyset_shape`` and
+    ``reject_inverted_keyset``; what remains is what this key *means*. A
     well-typed but non-ISO date reaches DuckDB and raises a ConversionException,
     which ``classify_user_error`` does not recognize — the caller gets a
     traceback instead of an envelope. An empty transaction_id is worse than
@@ -127,6 +125,20 @@ def _canonical_transaction_key(
     return canonical_iso_date(day), transaction_id
 
 
+def _canonical_transaction_position(position: KeysetPosition) -> KeysetPosition:
+    snapshot, after = transaction_keyset_bounds(position)
+    return KeysetPosition(snapshot=snapshot, after=after, total=position.total)
+
+
+def _transaction_key(row: TransactionRow) -> tuple[str, str]:
+    return row.transaction_date, row.transaction_id
+
+
+def fold_cursor_text(value: str) -> str:
+    """Fold a filter that matches in any letter case, so a cursor does too."""
+    return value.casefold().strip()
+
+
 # Audit target prefixes (schema, table) for the audit events still emitted
 # directly by this service: the cross-row tag.rename parent marker and manual
 # entry (raw.*). Notes/tags/splits row mutations go through their repos.
@@ -154,22 +166,19 @@ class TransactionGetResult:
     the same meaning ``summary.total_count`` carries on the MCP surface. It is
     carried on the result rather than recomputed by callers so a truncated
     page cannot present its own size as the match count.
+
+    ``account_ids`` and ``merchant_id`` are what the caller's references
+    resolved to, accounts in the order given. ``snapshot`` is the key of the
+    walk's first row, or ``None`` when the cursor names a row these filters do
+    not hold.
     """
 
     transactions: list[TransactionRow]
     next_cursor: str | None
     total_count: int
-
-
-@dataclass(slots=True)
-class OperationalTransactionResult:
-    """Resolved operational query page with an exact filtered total."""
-
-    transactions: list[TransactionRow]
-    total_count: int
-    verified_snapshot: tuple[str, str] | None = dataclass_field(
-        default=None, repr=False
-    )
+    account_ids: tuple[str, ...] = ()
+    merchant_id: str | None = None
+    snapshot: tuple[str, str] | None = dataclass_field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -799,12 +808,29 @@ class TransactionService:
         service = AccountService(self._db)
         return [service.resolve_account(account) for account in accounts]
 
+    def _resolve_merchant_id(self, merchant: str) -> str:
+        """Resolve a merchant name, raw pattern or id to its one id."""
+        return resolve_or_raise(
+            merchant,
+            [
+                EntityCandidate(
+                    entity_id=row.merchant_id,
+                    display_name=row.canonical_name,
+                    aliases=(row.raw_pattern,) if row.raw_pattern is not None else (),
+                )
+                for row in CategorizationQueries(self._db).list_merchants().merchants
+            ],
+            singular="merchant",
+            plural="merchants",
+        )
+
     def get(
         self,
         *,
         accounts: list[str] | None = None,
         date_from: str | None = None,
         date_to: str | None = None,
+        merchant: str | None = None,
         categories: list[str] | None = None,
         amount_min: Decimal | None = None,
         amount_max: Decimal | None = None,
@@ -815,9 +841,13 @@ class TransactionService:
     ) -> TransactionGetResult:
         """Fetch transactions with optional filtering and cursor-based pagination.
 
+        The one listing behind both the CLI and the MCP ``transactions`` tool,
+        so a filter added here reaches both.
+
         Reads from core.fct_transactions, which already joins curation columns
         (notes, tags, splits) from the app schema. `accounts` takes account
-        names, handles or ids; `categories` takes exact top-level names. Any
+        names, handles or ids; `merchant` takes a merchant name or id;
+        `categories` takes exact top-level names; dates are ``YYYY-MM-DD``. Any
         unresolved entry rejects the whole filter instead of returning a partial
         result.
 
@@ -829,37 +859,54 @@ class TransactionService:
         """
         if limit < 1:
             raise ValueError(f"limit must be >= 1, got {limit}")
+        if date_from is not None and date_to is not None and date_from > date_to:
+            raise UserError(
+                "The start date must not be after the end date.",
+                code=error_codes.TRANSACTION_DATE_RANGE_INVALID,
+            )
+        if (
+            amount_min is not None
+            and amount_max is not None
+            and amount_min > amount_max
+        ):
+            raise UserError(
+                "The minimum amount must not exceed the maximum amount.",
+                code=error_codes.TRANSACTION_AMOUNT_RANGE_INVALID,
+            )
         scope = self._get_cursor_scope(
             accounts=accounts,
             date_from=date_from,
             date_to=date_to,
+            merchant=merchant,
             categories=categories,
             amount_min=amount_min,
             amount_max=amount_max,
             description=description,
             uncategorized_only=uncategorized_only,
         )
-        position: KeysetPosition | None = None
-        snapshot: tuple[str, str] | None = None
-        after: tuple[str, str] | None = None
-        if cursor is not None:
-            try:
-                position = decode_keyset_cursor(
-                    cursor, namespace=_TRANSACTION_LIST_CURSOR, scope=scope
-                )
-                snapshot, after = transaction_keyset_bounds(position)
-            except ValueError as e:
-                raise ValueError("invalid cursor") from e
+        position = read_cursor(
+            cursor,
+            namespace=TRANSACTION_CURSOR,
+            scope=scope,
+            invalid=UserError(
+                "Invalid pagination cursor.",
+                code=error_codes.TRANSACTION_CURSOR_INVALID,
+            ),
+            check=_canonical_transaction_position,
+        )
+        snapshot = cast("tuple[str, str]", position.snapshot) if position else None
+        after = cast("tuple[str, str]", position.after) if position else None
 
-        account_ids: list[str] | None = None
-        if accounts:
-            account_ids = self._resolve_account_ids(accounts)
-        page = self._query_transactions(
+        account_ids = self._resolve_account_ids(accounts or [])
+        merchant_id = (
+            self._resolve_merchant_id(merchant) if merchant is not None else None
+        )
+        rows, matching, verified_snapshot = self._query_transactions(
             account_ids=account_ids,
             date_from=date_from,
             date_to=date_to,
             categories=categories,
-            merchant_id=None,
+            merchant_id=merchant_id,
             amount_min=amount_min,
             amount_max=amount_max,
             text=description,
@@ -867,23 +914,21 @@ class TransactionService:
             # Over-fetch by one: how build_keyset_page learns there is a next
             # page without a second count query.
             limit=limit + 1,
-            offset=0,
             snapshot=snapshot,
             after=after,
         )
-        total_count = position.total if position is not None else page.total_count
+        total_count = position.total if position is not None else matching
         transactions, next_cursor = build_keyset_page(
-            page.transactions,
+            rows,
             limit=limit,
-            key_of=lambda t: (t.transaction_date, t.transaction_id),
-            namespace=_TRANSACTION_LIST_CURSOR,
+            key_of=_transaction_key,
+            namespace=TRANSACTION_CURSOR,
             scope=scope,
-            # The canonical local, not position.snapshot: minting from the raw
-            # decoded value would carry a caller's non-canonical spelling into
-            # every later cursor instead of converging on one form.
             snapshot=snapshot,
             total=total_count,
         )
+        if position is None and transactions:
+            verified_snapshot = _transaction_key(transactions[0])
 
         logger.info(
             f"Transaction query returned {len(transactions)} of {total_count} "
@@ -893,79 +938,47 @@ class TransactionService:
             transactions=transactions,
             next_cursor=next_cursor,
             total_count=total_count,
+            account_ids=tuple(account_ids),
+            merchant_id=merchant_id,
+            snapshot=verified_snapshot,
         )
 
     @staticmethod
     def _get_cursor_scope(
         *,
-        accounts: list[str] | None,
-        date_from: str | None,
-        date_to: str | None,
-        categories: list[str] | None,
-        amount_min: Decimal | None,
-        amount_max: Decimal | None,
-        description: str | None,
-        uncategorized_only: bool,
+        accounts: list[str] | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        merchant: str | None = None,
+        categories: list[str] | None = None,
+        amount_min: Decimal | None = None,
+        amount_max: Decimal | None = None,
+        description: str | None = None,
+        uncategorized_only: bool = False,
     ) -> dict[str, object]:
         """Canonicalize the public filters a ``get()`` cursor is bound to.
 
         Binds the caller's own arguments, not the resolved account IDs: the
         cursor must stop being valid when the *request* changes, and a display
-        name that later resolves elsewhere is a changed request.
+        name that later resolves elsewhere is a changed request. The MCP tool
+        proves each entry's privacy class, so its proof lists the same keys.
         """
         return {
-            "accounts": sorted(accounts) if accounts else None,
+            "accounts": sorted(map(fold_cursor_text, accounts)) if accounts else None,
             "amount_max": str(amount_max) if amount_max is not None else None,
             "amount_min": str(amount_min) if amount_min is not None else None,
             "categories": sorted(categories) if categories else None,
             "date_from": date_from,
             "date_to": date_to,
             "description": description,
+            "merchant": fold_cursor_text(merchant) if merchant is not None else None,
             "uncategorized_only": uncategorized_only,
         }
-
-    def query_operational(
-        self,
-        *,
-        account_id: str | None = None,
-        date_from: str | None = None,
-        date_to: str | None = None,
-        merchant_id: str | None = None,
-        category: str | None = None,
-        amount_min: Decimal | None = None,
-        amount_max: Decimal | None = None,
-        text: str | None = None,
-        limit: int = 100,
-        offset: int = 0,
-        snapshot: tuple[str, str] | None = None,
-        after: tuple[str, str] | None = None,
-    ) -> OperationalTransactionResult:
-        """Query the cutover operational surface with already-resolved IDs."""
-        if limit < 1:
-            raise ValueError(f"limit must be >= 1, got {limit}")
-        if offset < 0:
-            raise ValueError(f"offset must be >= 0, got {offset}")
-        return self._query_transactions(
-            account_ids=[account_id] if account_id is not None else None,
-            date_from=date_from,
-            date_to=date_to,
-            categories=[category] if category is not None else None,
-            merchant_id=merchant_id,
-            amount_min=amount_min,
-            amount_max=amount_max,
-            text=text,
-            uncategorized_only=False,
-            limit=limit,
-            offset=offset,
-            snapshot=snapshot,
-            after=after,
-            verify_snapshot=True,
-        )
 
     def _query_transactions(
         self,
         *,
-        account_ids: list[str] | None,
+        account_ids: list[str],
         date_from: str | None,
         date_to: str | None,
         categories: list[str] | None,
@@ -975,12 +988,10 @@ class TransactionService:
         text: str | None,
         uncategorized_only: bool,
         limit: int,
-        offset: int,
-        snapshot: tuple[str, str] | None = None,
-        after: tuple[str, str] | None = None,
-        verify_snapshot: bool = False,
-    ) -> OperationalTransactionResult:
-        """Run the shared parameterized transaction filter and page query."""
+        snapshot: tuple[str, str] | None,
+        after: tuple[str, str] | None,
+    ) -> tuple[list[TransactionRow], int, tuple[str, str] | None]:
+        """Return one page, the matching total and the snapshot if a row has it."""
         conditions: list[str] = []
         params: list[object] = []
 
@@ -1021,7 +1032,7 @@ class TransactionService:
             conditions.append("is_categorizable AND category IS NULL")
 
         verified_snapshot: tuple[str, str] | None = None
-        if verify_snapshot and snapshot is not None:
+        if snapshot is not None:
             # The unsigned cursor cannot attest that its key came from this scope.
             witness_where = " AND ".join([
                 *conditions,
@@ -1040,7 +1051,6 @@ class TransactionService:
             if witness is not None:
                 verified_snapshot = (str(witness[0]), str(witness[1]))
 
-        if snapshot is not None:
             conditions.append(
                 "(transaction_date < ? OR "
                 "(transaction_date = ? AND transaction_id >= ?))"
@@ -1069,12 +1079,12 @@ class TransactionService:
             FROM {FCT_TRANSACTIONS.full_name}
             {where}
             ORDER BY transaction_date DESC, transaction_id
-            LIMIT ? OFFSET ?
+            LIMIT ?
             """,  # TableRef + fixed predicates
-            [*params, limit, offset],
+            [*params, limit],
         ).fetchall()
-        return OperationalTransactionResult(
-            transactions=[
+        return (
+            [
                 TransactionRow(
                     transaction_id=str(row[0]),
                     account_id=str(row[1]),
@@ -1092,8 +1102,8 @@ class TransactionService:
                 )
                 for row in rows
             ],
-            total_count=total_count,
-            verified_snapshot=verified_snapshot,
+            total_count,
+            verified_snapshot,
         )
 
     # ------------------------------------------------------------------

@@ -39,13 +39,9 @@ from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.envelope import ResponseEnvelope
 from moneybin.protocol.pagination import encode_keyset_cursor
 from moneybin.services.account_service import AccountService
-from moneybin.services.categorization import CategorizationService
 from moneybin.services.categorization.queries import CategorizationQueries
 from moneybin.services.remote_access.state import RemoteStateStore
-from moneybin.services.transaction_service import (
-    OperationalTransactionResult,
-    TransactionService,
-)
+from moneybin.services.transaction_service import TransactionService
 from moneybin.services.withheld_notice import WithheldAccounts
 from tests.moneybin.test_mcp.remote.test_state import (
     MemorySecrets,
@@ -128,14 +124,8 @@ def sources() -> Generator[None]:
         None,
         "synthetic",
     )
-    transactions = create_autospec(TransactionService, instance=True)
-    transactions.query_operational.return_value = OperationalTransactionResult(
-        [_transaction_row(suffix) for suffix in ("a", "b", "c")],
-        3,
-    )
-    merchants = create_autospec(CategorizationService, instance=True)
-    merchants.queries = create_autospec(CategorizationQueries, instance=True)
-    merchants.queries.list_merchants.return_value = MerchantsPayload([
+    merchants = create_autospec(CategorizationQueries, instance=True)
+    merchants.list_merchants.return_value = MerchantsPayload([
         MerchantRow(
             "merchant-a", "Synthetic Shop", "contains", "Synthetic Shop", "Food", None
         )
@@ -154,14 +144,22 @@ def sources() -> Generator[None]:
             "moneybin.mcp.tools.transactions.get_database",
             return_value=nullcontext(object()),
         ),
-        patch("moneybin.mcp.tools.transactions.AccountService", return_value=accounts),
         patch(
-            "moneybin.mcp.tools.transactions.TransactionService",
-            return_value=transactions,
+            "moneybin.services.transaction_service.AccountService",
+            return_value=accounts,
         ),
         patch(
-            "moneybin.mcp.tools.transactions.CategorizationService",
+            "moneybin.services.transaction_service.CategorizationQueries",
             return_value=merchants,
+        ),
+        patch.object(
+            TransactionService,
+            "_query_transactions",
+            return_value=(
+                [_transaction_row(suffix) for suffix in ("a", "b", "c")],
+                3,
+                None,
+            ),
         ),
     ):
         yield
@@ -303,13 +301,23 @@ async def test_unminted_account_snapshot_has_no_remote_proof_but_preserves_local
     "arguments",
     [
         {"limit": 1},
-        {"limit": 1, "account": "account-a"},
+        {"limit": 1, "accounts": ["account-a"]},
         {
             "limit": 1,
-            "account": "Synthetic label",
+            "accounts": ["Synthetic label"],
             "text": "Synthetic",
-            "category": "Food",
+            "categories": ["Food"],
             "min_amount": Decimal("12.50"),
+        },
+        {
+            "limit": 1,
+            "accounts": ["Synthetic label", "account-a"],
+            "categories": ["Travel", "Food"],
+            "merchant": "Synthetic Shop",
+            "start": date(2026, 11, 1),
+            "end": date(2026, 11, 30),
+            "max_amount": Decimal("20"),
+            "uncategorized": True,
         },
         {"limit": 100},
         {"limit": 100, "start": date(2026, 11, 1), "end": date(2026, 11, 30)},
@@ -332,7 +340,7 @@ async def test_transaction_metadata_is_approved_without_changing_wire(
 async def test_account_query_metadata_retains_only_the_resolved_name_class(
     requester: Any,
 ) -> None:
-    envelope = transactions_read(account="Synthetic label", limit=1)
+    envelope = transactions_read(accounts=["Synthetic label"], limit=1)
     payload_classes = classify(TransactionGetPayload).classes
     assert DataClass.INSTITUTION not in payload_classes
     assert envelope.metadata_disclosures is not None
@@ -362,16 +370,7 @@ async def test_merchant_filter_requires_approval_even_when_the_payload_does_not(
 async def test_unverified_later_transaction_snapshot_has_no_remote_proof(
     requester: Any,
 ) -> None:
-    scope = {
-        "account": None,
-        "category": None,
-        "end": None,
-        "max_amount": None,
-        "merchant": None,
-        "min_amount": None,
-        "start": None,
-        "text": None,
-    }
+    scope = TransactionService._get_cursor_scope()  # pyright: ignore[reportPrivateUsage]
     cursor = encode_keyset_cursor(
         namespace="transactions",
         scope=scope,
@@ -407,16 +406,7 @@ async def test_changed_actions_are_denied_after_builder_created_provenance(
 async def test_verified_transaction_snapshot_supports_later_page_without_rewriting_cursor(
     requester: Any,
 ) -> None:
-    scope = {
-        "account": None,
-        "category": None,
-        "end": None,
-        "max_amount": None,
-        "merchant": None,
-        "min_amount": None,
-        "start": None,
-        "text": None,
-    }
+    scope = TransactionService._get_cursor_scope()  # pyright: ignore[reportPrivateUsage]
     cursor = encode_keyset_cursor(
         namespace="transactions",
         scope=scope,
@@ -424,15 +414,12 @@ async def test_verified_transaction_snapshot_supports_later_page_without_rewriti
         after=("2026-11-01", "txn-a"),
         total=3,
     )
-    service = create_autospec(TransactionService, instance=True)
-    service.query_operational.return_value = OperationalTransactionResult(
+    page = (
         [_transaction_row(suffix) for suffix in ("b", "c")],
         3,
-        verified_snapshot=("2026-11-01", "txn-a"),
+        ("2026-11-01", "txn-a"),
     )
-    with patch(
-        "moneybin.mcp.tools.transactions.TransactionService", return_value=service
-    ):
+    with patch.object(TransactionService, "_query_transactions", return_value=page):
         envelope = transactions_read(cursor=cursor, limit=1)
     expected = encode_keyset_cursor(
         namespace="transactions",

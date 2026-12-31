@@ -476,7 +476,7 @@
       "transactions splits list"
     ],
     "service_methods": [
-      "moneybin.services.transaction_service.TransactionService.query_operational",
+      "moneybin.services.transaction_service.TransactionService.get",
       "moneybin.services.transaction_service.TransactionService.list_notes",
       "moneybin.services.transaction_service.TransactionService.list_tags",
       "moneybin.services.transaction_service.TransactionService.list_splits"

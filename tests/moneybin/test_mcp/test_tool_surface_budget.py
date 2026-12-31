@@ -157,7 +157,9 @@ _CANONICAL_CARRYING_WEIGHT_BYTES = {
     # rows now publish their figures, so the description names
     # `reconciliation_status` and the three views it marks instead.
     "investments": (1_785, 4_913),
-    "transactions": (1_311, 2_384),
+    # 175 bytes for several accounts and categories and the uncategorized filter,
+    # which `moneybin transactions list` already offered.
+    "transactions": (1_486, 2_384),
     "transactions_categorize_rules": (605, 319),
     # Grew 244 bytes for the rule-conflict queue: one more `kind` enum member
     # plus the sentence saying what that queue holds. A caller who cannot read

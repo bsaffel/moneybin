@@ -125,7 +125,7 @@ The CLI has a few task-shaped overlaps; this section disambiguates the common on
 
 **"Review my transactions" — three candidates, pick by intent:**
 
-- **`transactions list`** — filtered scanning ("show me April groceries"). Supports `--account`, `--from`/`--to`, `--category`, `--uncategorized`, `--limit`. Returns raw rows; no workflow.
+- **`transactions list`** — filtered scanning ("show me April groceries"). Supports `--account`, `--from`/`--to`, `--merchant`, `--category`, `--uncategorized`, `--limit`. Returns raw rows; no workflow.
 - **`transactions categorize pending`** — specifically hunting uncategorized rows for a categorization pass. Supports `--sort {date,impact}`, `--min-amount`, and `--account`.
 - **`review`** — the curator queue across every pending decision: dedup/transfer and investment matches, uncategorized rows, account/merchant/security links, account names to confirm, suggested automatic rules, rule conflicts, and imported category terms to map. A bare `moneybin review` prints the counts, `--interactive` decides any of them in a terminal, and `review list` and `review decide` do the same from a script.
 
@@ -329,8 +329,8 @@ for a normal post-load refresh, use `moneybin refresh`. `transform restate
 ### `transactions`
 
 Browsing transactions and per-transaction state: notes, tags, splits, manual
-entries, audit. `transactions list` filters by account, date range, category,
-and uncategorized state; its `--cursor` takes the `next_cursor` from a previous
+entries, audit. `transactions list` filters by account, date range, merchant,
+category, and uncategorized state; its `--cursor` takes the `next_cursor` from a previous
 `--output json` response — treat it as opaque and restart from page one if it
 is rejected. `transactions create <amount> <description>` records a manual
 transaction with no upstream source. `transactions audit <transaction-id>`

@@ -467,7 +467,7 @@ Every built-in reads views over the canonical tables, so it reflects the last im
 
 When the question is "show me the transactions", use one of these:
 
-- `moneybin transactions list` filters by `--account`, `--from`/`--to`, `--category`, `--amount-min`/`--amount-max`, and `--description`.
+- `moneybin transactions list` filters by `--account`, `--from`/`--to`, `--merchant`, `--category`, `--amount-min`/`--amount-max`, and `--description`.
 - `moneybin sql query` takes a `SELECT`, `WITH`, `DESCRIBE`, or `SHOW` over the `core`, `app`, `reports`, `raw`, and `prep` schemas.
 
 ## One display currency

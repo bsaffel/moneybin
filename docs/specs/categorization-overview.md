@@ -246,8 +246,9 @@ Imported 120 transactions from chase_checking.csv
 
 ### Per-transaction explainability
 
-`transactions(account=..., start=..., end=..., merchant=..., category=...,
-min_amount=..., max_amount=..., text=..., limit=..., cursor=...)` is the
+`transactions(accounts=..., start=..., end=..., merchant=..., categories=...,
+min_amount=..., max_amount=..., text=..., uncategorized=..., limit=...,
+cursor=...)` is the
 standard transaction query route. It has no `detail` selector. A future ML
 projection would add provenance only through an admitted contract.
 
