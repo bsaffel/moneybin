@@ -1,0 +1,1 @@
+Correcting a balance with `moneybin accounts balance assert` now keeps its note unless you pass a new one; it used to erase the note without saying so. `--notes ""` clears it. AI apps can set or clear the note too, through `notes` on `accounts_balance_assert`.

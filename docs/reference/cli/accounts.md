@@ -228,7 +228,7 @@ Usage: `moneybin accounts balance assert [OPTIONS] {account} {assertion_date} {a
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--notes` | text |  |  |
+| `--notes` | text |  | Note to store. Leave it out to keep the existing note; pass "" to clear it |
 | `--yes, -y` | flag |  | Skip confirmation when replacing an existing assertion |
 
 ## moneybin accounts balance list

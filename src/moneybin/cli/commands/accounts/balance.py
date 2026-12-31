@@ -54,6 +54,7 @@ from moneybin.services.balance_service import (
     BalanceAssertionSnapshot,
     BalanceService,
     balances_display_currency,
+    resolve_assertion_notes,
 )
 
 logger = logging.getLogger(__name__)
@@ -281,7 +282,12 @@ def accounts_balance_assert(
     account: str = typer.Argument(..., help="Account name, handle or id"),
     assertion_date: str = typer.Argument(..., help="ISO date (YYYY-MM-DD)"),
     amount: str = typer.Argument(..., help="Balance amount as decimal"),
-    notes: str | None = typer.Option(None, "--notes"),
+    notes: str | None = typer.Option(
+        None,
+        "--notes",
+        help="Note to store. Leave it out to keep the existing note; "
+        'pass "" to clear it',
+    ),
     yes: bool = typer.Option(
         False,
         "--yes",
@@ -304,14 +310,17 @@ def accounts_balance_assert(
                 parsed_amount = service.prepare_assertion_balance(parsed_amount)
                 before = service.get_assertion_snapshot(account_id, parsed_date)
                 row = service.get_assertion(account_id, parsed_date)
+            resolved_notes = resolve_assertion_notes(
+                notes, before.notes if before is not None else None
+            )
             if before is not None and (
-                before.balance != parsed_amount or before.notes != notes
+                before.balance != parsed_amount or before.notes != resolved_notes
             ):
                 _confirm_assertion_change(
                     before,
                     name=name,
                     balance=parsed_amount,
-                    notes=notes,
+                    notes=resolved_notes,
                     currency_code=row.currency_code if row is not None else None,
                 )
             verify = _assertion_drift_check(before)
