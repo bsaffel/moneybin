@@ -120,7 +120,10 @@ def native_node_session(execute: SetupCommand) -> NodeSession:
             child.check_running()
         finally:
             await _finish(asyncio.create_task(asyncio.to_thread(child.stop)))
-        owner.retire_setup_node_socket()
+        if isinstance(ingress.deployment, ProfileDeployment):
+            # Publication may reopen this endpoint for recovery. During
+            # enrollment Pocket is still running and must finish first.
+            owner.retire_setup_node_socket()
 
     return session
 

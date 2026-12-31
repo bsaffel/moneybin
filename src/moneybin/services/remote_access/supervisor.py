@@ -583,8 +583,10 @@ class ProfileOwnership:
             )
 
     def retire_provider_socket(self) -> None:
-        """Remove only our reaped private provider's socket, retaining both locks."""
+        """Retire recorded setup sockets together once all children are reaped."""
         self._retire_socket(self._state_dir / "pocket.sock", self._state_fd)
+        if self.runtime_dir / "tailscale.sock" in self._sockets:
+            self.retire_setup_node_socket()
 
     def retire_setup_node_socket(self) -> None:
         """Release the stopped setup daemon's recorded socket before recovery."""

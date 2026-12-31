@@ -396,8 +396,9 @@ def test_native_browser_returns_launch_services_result(
     )
 
 
+@pytest.mark.parametrize("registering", [True, False])
 async def test_native_adapter_uses_only_owned_daemon_and_fixed_commands(
-    intent: PrivateSetup, monkeypatch: pytest.MonkeyPatch
+    intent: PrivateSetup, monkeypatch: pytest.MonkeyPatch, registering: bool
 ) -> None:
     from unittest.mock import Mock
 
@@ -407,7 +408,12 @@ async def test_native_adapter_uses_only_owned_daemon_and_fixed_commands(
     with ProfileOwnership(
         intent.bootstrap.state_dir, profile_dir=intent.directory
     ) as owner:
-        ingress = private_setup.verified_recipe(owner, intent.bootstrap).ingress
+        deployment = (
+            intent.bootstrap
+            if registering
+            else intent.bootstrap.finalize(owner_subject=OWNER)
+        )
+        ingress = private_setup.verified_recipe(owner, deployment).ingress
         child = Mock(spec=OwnedProcess)
         spawn = Mock(return_value=child)
         monkeypatch.setattr(OwnedProcess, "launch", spawn)
@@ -433,7 +439,11 @@ async def test_native_adapter_uses_only_owned_daemon_and_fixed_commands(
             owner, ingress.daemon_path, ingress.daemon_argv[1:], cwd=owner.state_dir
         )
         child.stop.assert_called_once()
-        retire.assert_called_once()
+        if registering:
+            # Pocket still owns a running child until the passkey check returns.
+            retire.assert_not_called()
+        else:
+            retire.assert_called_once()
 
 
 @pytest.mark.parametrize("failure", ["interrupt", "denied"])
