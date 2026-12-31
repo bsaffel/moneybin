@@ -139,8 +139,9 @@ class TabularExtractor:
         """Write transactions to raw.tabular_transactions; return count loaded."""
         if len(df) == 0:
             return 0
+        table = TABULAR_TRANSACTIONS.full_name
         self.db.ingest_dataframe(
-            TABULAR_TRANSACTIONS.full_name, df, on_conflict="upsert"
+            table, self.db.table_frame(table, df.to_dicts()), on_conflict="upsert"
         )
         logger.info(f"Loaded {len(df)} transactions")
         return len(df)

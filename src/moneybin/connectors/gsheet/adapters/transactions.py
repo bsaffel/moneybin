@@ -958,7 +958,7 @@ class TransactionsAdapter:
         # NAME carries over unnamed columns from the prior row, which would
         # leave a returning row stuck in the soft-deleted state.
         rows = rows.with_columns(
-            pl.lit(None, dtype=pl.Datetime("us")).alias("deleted_from_source_at"),
+            pl.lit(None).alias("deleted_from_source_at"),
         )
 
         current_ids: set[str] = set(rows["transaction_id"].to_list())
@@ -984,8 +984,9 @@ class TransactionsAdapter:
             # soft-delete state because the new row has
             # deleted_from_source_at = NULL (Polars frame has no such column,
             # so DuckDB applies the table default of NULL).
+            table = TABULAR_TRANSACTIONS.full_name
             db.ingest_dataframe(
-                TABULAR_TRANSACTIONS.full_name, rows, on_conflict="upsert"
+                table, db.table_frame(table, rows.to_dicts()), on_conflict="upsert"
             )
             rows_inserted = len(diff.to_insert)
             rows_upserted = len(rows) - rows_inserted

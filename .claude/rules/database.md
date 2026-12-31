@@ -66,6 +66,8 @@ See [`database-writer-coordination.md`](../../docs/specs/database-writer-coordin
 
 Use `Database.ingest_dataframe()` for loading Polars DataFrames into DuckDB. This method converts the DataFrame to Arrow (`df.to_arrow()` — zero-copy) and writes via the encrypted connection. All loaders should use this method rather than constructing INSERT statements manually.
 
+Build the frame with `Database.table_frame(table, rows)`: it takes each column's type from the table itself and raises on a column the table lacks. Never write a raw table's column types again in Python.
+
 ```python
 with get_database(read_only=False) as db:
     db.ingest_dataframe("raw.tabular_transactions", df, on_conflict="replace")

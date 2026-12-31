@@ -26,12 +26,12 @@ import threading
 import time
 import uuid
 import warnings
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import duckdb
 
@@ -72,6 +72,9 @@ from moneybin.services.request_lifetime import (
     publication_barrier,
 )
 from moneybin.tables import SCHEMA_MIGRATIONS, TableRef
+
+if TYPE_CHECKING:
+    import polars as pl
 
 logger = logging.getLogger(__name__)
 
@@ -355,6 +358,16 @@ def build_attach_sql(
     return (
         f"ATTACH '{safe_path}' AS {safe_alias} "  # trusted internal values, single-quote escaped, alias sqlglot-quoted
         f"({options})"
+    )
+
+
+def _quoted_table(table: str) -> str:
+    """``table`` with its schema and name parts quoted for interpolation."""
+    from sqlglot import exp
+
+    return ".".join(
+        exp.to_identifier(part, quoted=True).sql("duckdb")
+        for part in table.split(".", 1)
     )
 
 
@@ -1225,6 +1238,53 @@ class Database:
             )
         return self._conn
 
+    def table_schema(self, table: str) -> "pl.Schema":
+        """The Polars type of every column in ``table``, read from the database."""
+        import polars as pl
+
+        # sql() refuses to run while an earlier execute() has unread rows.
+        self.conn.complete()
+        empty = self.conn.sql(
+            f"SELECT * FROM {_quoted_table(table)} LIMIT 0"  # noqa: S608  # sqlglot-quoted identifier from trusted caller
+        ).to_arrow_table()
+        return pl.DataFrame(empty).schema
+
+    def table_frame(
+        self, table: str, rows: Sequence[Mapping[str, Any]]
+    ) -> "pl.DataFrame":
+        """Type ``rows`` from ``table``'s own columns, for ``ingest_dataframe``.
+
+        Holds only the columns the rows supply, so the rest keep their table
+        defaults; without rows it holds every column. Decimals round here, by
+        Polars' half-even rule, not by DuckDB's half-up rule on insert.
+
+        Raises:
+            ValueError: If a row names a column the table lacks, or an instant
+                lacks an offset.
+        """
+        import polars as pl
+
+        from moneybin.temporal import as_utc
+
+        schema = self.table_schema(table)
+        names = list(dict.fromkeys(name for row in rows for name in row))
+        if unknown := [name for name in names if name not in schema]:
+            raise ValueError(f"{table} has no column named {', '.join(unknown)}")
+        # Polars would label an offset-free datetime UTC without complaint.
+        instants = {name for name in names if isinstance(schema[name], pl.Datetime)}
+        return pl.DataFrame(
+            [
+                {
+                    name: as_utc(value)
+                    if name in instants and value is not None
+                    else value
+                    for name, value in row.items()
+                }
+                for row in rows
+            ],
+            schema={name: schema[name] for name in names or schema},
+        )
+
     def ingest_dataframe(
         self,
         table: str,
@@ -1266,7 +1326,6 @@ class Database:
             ValueError: If on_conflict is unrecognised or an instant lacks an offset.
         """
         import pyarrow as pa
-        from sqlglot import exp
 
         from moneybin.temporal import as_utc, parse_utc
 
@@ -1277,14 +1336,7 @@ class Database:
             )
 
         parts = table.split(".", 1)
-        if len(parts) == 2:
-            safe_ref = (
-                f"{exp.to_identifier(parts[0], quoted=True).sql('duckdb')}"
-                f".{exp.to_identifier(parts[1], quoted=True).sql('duckdb')}"
-            )
-        else:
-            safe_ref = exp.to_identifier(table, quoted=True).sql("duckdb")
-
+        safe_ref = _quoted_table(table)
         arrow_table = df.to_arrow()
         schema_name, table_name = parts if len(parts) == 2 else ("main", parts[0])
         instant_columns = {

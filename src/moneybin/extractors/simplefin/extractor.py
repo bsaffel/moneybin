@@ -11,7 +11,6 @@ from hashlib import sha256
 from typing import Any, Self, cast
 from uuid import UUID
 
-import polars as pl
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from moneybin.connectors.sync_models import (
@@ -201,14 +200,9 @@ class SimpleFINExtractor:
     def _write(self, table: TableRef, rows: list[dict[str, Any]]) -> int:
         if not rows:
             return 0
-        overrides = {
-            name: pl.Decimal(18, 2)
-            for name in ("amount", "balance", "available_balance")
-            if name in rows[0]
-        }
         return self.db.ingest_dataframe(
             table.full_name,
-            pl.from_dicts(rows, schema_overrides=overrides, infer_schema_length=None),
+            self.db.table_frame(table.full_name, rows),
             on_conflict="ignore",
         )
 

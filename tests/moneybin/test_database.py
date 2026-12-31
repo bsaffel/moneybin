@@ -2,6 +2,8 @@
 
 import sys
 from collections.abc import Generator
+from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -517,6 +519,31 @@ class TestIngestDataframe:
         assert row[0] == 1
         assert row[1] == "hello"
         assert row[2] is not None  # DEFAULT applied
+
+    def test_table_frame_takes_its_types_from_the_table(self, db: Database) -> None:
+        """Rows are typed and rounded by the table; unsupplied columns stay out."""
+        import polars as pl
+
+        rows = [{"id": 1, "score": Decimal("1.005")}, {"id": 2, "score": None}]
+        frame = db.table_frame("test_items", rows)
+
+        assert frame.schema == {"id": pl.Int32, "score": pl.Decimal(5, 2)}
+        assert frame["score"].to_list() == [Decimal("1.00"), None]
+        assert db.table_frame("test_items", []).columns == ["id", "name", "score"]
+
+    def test_table_frame_refuses_a_column_the_table_lacks(self, db: Database) -> None:
+        """A misspelled key must not vanish on its way to the table."""
+        with pytest.raises(ValueError, match="no column named scroe"):
+            db.table_frame("test_items", [{"id": 1}, {"id": 2, "scroe": 1}])
+
+    def test_table_frame_refuses_an_instant_without_an_offset(
+        self, db: Database
+    ) -> None:
+        """Polars alone would label the naive value UTC and shift nothing."""
+        db.execute("CREATE TABLE instants (seen_at TIMESTAMPTZ)")
+
+        with pytest.raises(ValueError, match="explicit UTC offset"):
+            db.table_frame("instants", [{"seen_at": datetime(2026, 1, 1)}])
 
     def test_returns_rows_written_per_mode(self, db: Database) -> None:
         """Every mode reports what the database wrote, so callers can count it."""

@@ -52,11 +52,6 @@ from moneybin.temporal import as_utc
 logger = logging.getLogger(__name__)
 
 
-def _utc_instant(value: datetime | None) -> datetime | None:
-    """Normalize a documented provider instant; reject unknown offset-free values."""
-    return as_utc(value) if value is not None else None
-
-
 def _utc_date(value: datetime) -> date:
     """The instant's UTC calendar date — never the machine's or the offset's."""
     return as_utc(value).date()
@@ -126,191 +121,6 @@ class LoadResult:
 _LOAD_METADATA = frozenset({"source_file", "extracted_at", "loaded_at"})
 
 
-_ACCOUNTS_SCHEMA = pl.Schema({
-    "source_account_key": pl.Utf8,
-    "persistent_account_id": pl.Utf8,
-    "account_type": pl.Utf8,
-    "account_subtype": pl.Utf8,
-    "institution_name": pl.Utf8,
-    "name": pl.Utf8,
-    "official_name": pl.Utf8,
-    "mask": pl.Utf8,
-    "apy": pl.Decimal(18, 8),
-    "holder_category": pl.Utf8,
-    "source_file": pl.Utf8,
-    "source_type": pl.Utf8,
-    "source_origin": pl.Utf8,
-    "extracted_at": pl.Datetime(time_zone="UTC"),
-    "loaded_at": pl.Datetime(time_zone="UTC"),
-})
-
-_TRANSACTIONS_SCHEMA = pl.Schema({
-    "transaction_id": pl.Utf8,
-    "source_account_key": pl.Utf8,
-    "transaction_date": pl.Date,
-    "transaction_datetime": pl.Datetime("us", time_zone="UTC"),
-    "amount": pl.Decimal(18, 2),  # Plaid convention preserved; sign flip in staging
-    "description": pl.Utf8,
-    "merchant_name": pl.Utf8,
-    "category": pl.Utf8,
-    "original_description": pl.Utf8,
-    "iso_currency_code": pl.Utf8,
-    "unofficial_currency_code": pl.Utf8,
-    "authorized_date": pl.Date,
-    "authorized_datetime": pl.Datetime("us", time_zone="UTC"),
-    "pending_transaction_id": pl.Utf8,
-    "payment_channel": pl.Utf8,
-    "check_number": pl.Utf8,
-    "merchant_entity_id": pl.Utf8,
-    "merchant_category_code": pl.Utf8,
-    "location_address": pl.Utf8,
-    "location_city": pl.Utf8,
-    "location_region": pl.Utf8,
-    "location_postal_code": pl.Utf8,
-    "location_country": pl.Utf8,
-    "location_latitude": pl.Float64,
-    "location_longitude": pl.Float64,
-    "location_store_number": pl.Utf8,
-    "category_detailed": pl.Utf8,
-    "category_confidence": pl.Utf8,
-    "pending": pl.Boolean,
-    "source_file": pl.Utf8,
-    "source_type": pl.Utf8,
-    "source_origin": pl.Utf8,
-    "extracted_at": pl.Datetime(time_zone="UTC"),
-    "loaded_at": pl.Datetime(time_zone="UTC"),
-})
-
-_BALANCES_SCHEMA = pl.Schema({
-    "source_account_key": pl.Utf8,
-    "balance_date": pl.Date,
-    "current_balance": pl.Decimal(18, 2),
-    "available_balance": pl.Decimal(18, 2),
-    "balance_limit": pl.Decimal(18, 2),
-    "margin_loan_amount": pl.Decimal(18, 2),
-    "iso_currency_code": pl.Utf8,
-    "unofficial_currency_code": pl.Utf8,
-    "source_file": pl.Utf8,
-    "source_type": pl.Utf8,
-    "source_origin": pl.Utf8,
-    "last_updated_datetime": pl.Datetime("us", time_zone="UTC"),
-    "extracted_at": pl.Datetime(time_zone="UTC"),
-    "loaded_at": pl.Datetime(time_zone="UTC"),
-})
-
-_SECURITIES_SCHEMA = pl.Schema({
-    "security_id": pl.Utf8,
-    "institution_security_id": pl.Utf8,
-    "institution_id": pl.Utf8,
-    "ticker_symbol": pl.Utf8,
-    "market_identifier_code": pl.Utf8,
-    "security_name": pl.Utf8,
-    "security_type": pl.Utf8,
-    "security_subtype": pl.Utf8,
-    "close_price": pl.Decimal(28, 10),
-    "close_price_as_of": pl.Date,
-    "update_datetime": pl.Datetime("us", time_zone="UTC"),
-    "iso_currency_code": pl.Utf8,
-    "unofficial_currency_code": pl.Utf8,
-    "cusip": pl.Utf8,
-    "isin": pl.Utf8,
-    "figi": pl.Utf8,
-    "proxy_security_id": pl.Utf8,
-    "is_cash_equivalent": pl.Boolean,
-    "source_file": pl.Utf8,
-    "source_type": pl.Utf8,
-    "source_origin": pl.Utf8,
-    "extracted_at": pl.Datetime(time_zone="UTC"),
-    "loaded_at": pl.Datetime(time_zone="UTC"),
-})
-
-_SECURITY_PRICES_SCHEMA = pl.Schema({
-    "provider_security_key": pl.Utf8,
-    "price_date": pl.Date,
-    "quote_currency": pl.Utf8,
-    "source_type": pl.Utf8,
-    "source_origin": pl.Utf8,
-    "close": pl.Decimal(28, 10),
-    "price_basis": pl.Utf8,
-    "extracted_at": pl.Datetime(time_zone="UTC"),
-    "loaded_at": pl.Datetime(time_zone="UTC"),
-})
-
-_INVESTMENT_TRANSACTIONS_SCHEMA = pl.Schema({
-    "investment_transaction_id": pl.Utf8,
-    "source_account_key": pl.Utf8,
-    "security_id": pl.Utf8,
-    "transaction_date": pl.Date,
-    # Provider instants remain aware; staging derives its UTC business date.
-    "transaction_datetime": pl.Datetime("us", time_zone="UTC"),
-    "transaction_name": pl.Utf8,
-    "quantity": pl.Decimal(28, 10),
-    "amount": pl.Decimal(18, 2),
-    "price": pl.Decimal(28, 10),
-    "fees": pl.Decimal(18, 2),
-    "iso_currency_code": pl.Utf8,
-    "unofficial_currency_code": pl.Utf8,
-    "investment_transaction_type": pl.Utf8,
-    "investment_transaction_subtype": pl.Utf8,
-    "source_file": pl.Utf8,
-    "source_type": pl.Utf8,
-    "source_origin": pl.Utf8,
-    "extracted_at": pl.Datetime(time_zone="UTC"),
-    "loaded_at": pl.Datetime(time_zone="UTC"),
-})
-
-_INVESTMENT_HOLDINGS_SCHEMA = pl.Schema({
-    "source_account_key": pl.Utf8,
-    "security_id": pl.Utf8,
-    "holdings_date": pl.Date,
-    "institution_price": pl.Decimal(28, 10),
-    "institution_price_as_of": pl.Date,
-    "institution_price_datetime": pl.Datetime("us", time_zone="UTC"),
-    "institution_value": pl.Decimal(18, 2),
-    "cost_basis": pl.Decimal(18, 2),
-    "quantity": pl.Decimal(28, 10),
-    "iso_currency_code": pl.Utf8,
-    "unofficial_currency_code": pl.Utf8,
-    "vested_quantity": pl.Decimal(28, 10),
-    "vested_value": pl.Decimal(18, 2),
-    "transactions_window_start": pl.Date,
-    "source_file": pl.Utf8,
-    "source_type": pl.Utf8,
-    "source_origin": pl.Utf8,
-    "extracted_at": pl.Datetime(time_zone="UTC"),
-    "loaded_at": pl.Datetime(time_zone="UTC"),
-})
-
-_INVESTMENT_HOLDINGS_SNAPSHOTS_SCHEMA = pl.Schema({
-    "source_origin": pl.Utf8,
-    "source_file": pl.Utf8,
-    "holdings_date": pl.Date,
-    "holdings_count": pl.Int32,
-    "transactions_window_start": pl.Date,
-    "source_type": pl.Utf8,
-    "extracted_at": pl.Datetime(time_zone="UTC"),
-    "loaded_at": pl.Datetime(time_zone="UTC"),
-})
-
-_INVESTMENT_HOLDING_LOTS_SCHEMA = pl.Schema({
-    "source_account_key": pl.Utf8,
-    "security_id": pl.Utf8,
-    "lot_index": pl.Int32,
-    "institution_lot_id": pl.Utf8,
-    "original_purchase_datetime": pl.Datetime("us", time_zone="UTC"),
-    "quantity": pl.Decimal(28, 10),
-    "purchase_price": pl.Decimal(28, 10),
-    "cost_basis": pl.Decimal(18, 2),
-    "current_value": pl.Decimal(18, 2),
-    "position_type": pl.Utf8,
-    "source_file": pl.Utf8,
-    "source_type": pl.Utf8,
-    "source_origin": pl.Utf8,
-    "extracted_at": pl.Datetime(time_zone="UTC"),
-    "loaded_at": pl.Datetime(time_zone="UTC"),
-})
-
-
 class PlaidExtractor:
     """Load Plaid sync data into raw.plaid_* tables.
 
@@ -325,13 +135,15 @@ class PlaidExtractor:
         """Use the caller-owned Database connection (ADR-010)."""
         self.db = db
 
-    @staticmethod
-    def validate_delivery_precision(data: PlaidSyncDataResponse) -> None:
+    def validate_delivery_precision(self, data: PlaidSyncDataResponse) -> None:
         """Refuse an encrypted ACK if conversion to Raw would round or overflow."""
 
-        def check(rows: Sequence[BaseModel], schema: pl.Schema) -> None:
-            for name, dtype in schema.items():
-                if not isinstance(dtype, pl.Decimal):
+        def check(rows: Sequence[BaseModel], table: TableRef) -> None:
+            if not rows:
+                return
+            fields = type(rows[0]).model_fields
+            for name, dtype in self.db.table_schema(table.full_name).items():
+                if name not in fields or not isinstance(dtype, pl.Decimal):
                     continue
                 quantum = Decimal(1).scaleb(-dtype.scale)
                 context = Context(
@@ -343,14 +155,16 @@ class PlaidExtractor:
                         value.quantize(quantum, context=context)
 
         try:
-            check(data.accounts, _ACCOUNTS_SCHEMA)
-            check(data.transactions, _TRANSACTIONS_SCHEMA)
-            check(data.balances, _BALANCES_SCHEMA)
-            check(data.securities, _SECURITIES_SCHEMA)
-            check(data.investment_transactions, _INVESTMENT_TRANSACTIONS_SCHEMA)
-            check(data.investment_holdings, _INVESTMENT_HOLDINGS_SCHEMA)
-            for holding in data.investment_holdings:
-                check(holding.tax_lots, _INVESTMENT_HOLDING_LOTS_SCHEMA)
+            check(data.accounts, PLAID_ACCOUNTS)
+            check(data.transactions, PLAID_TRANSACTIONS)
+            check(data.balances, PLAID_BALANCES)
+            check(data.securities, PLAID_SECURITIES)
+            check(data.investment_transactions, PLAID_INVESTMENT_TRANSACTIONS)
+            check(data.investment_holdings, PLAID_INVESTMENT_HOLDINGS)
+            check(
+                [lot for h in data.investment_holdings for lot in h.tax_lots],
+                PLAID_INVESTMENT_HOLDING_LOTS,
+            )
         except (Inexact, InvalidOperation):
             raise ValueError("Delivery exceeds Raw decimal precision.") from None
 
@@ -591,7 +405,8 @@ class PlaidExtractor:
     ) -> int:
         if not accounts:
             return 0
-        df = pl.DataFrame(
+        df = self.db.table_frame(
+            PLAID_ACCOUNTS.full_name,
             [
                 {
                     **_raw_fields(acc),
@@ -603,7 +418,6 @@ class PlaidExtractor:
                 }
                 for acc in accounts
             ],
-            schema=_ACCOUNTS_SCHEMA,
         )
         changed = self._count_changed(PLAID_ACCOUNTS, df)
         self.db.ingest_dataframe(PLAID_ACCOUNTS.full_name, df, on_conflict="upsert")
@@ -622,7 +436,8 @@ class PlaidExtractor:
             return 0
         # DO NOT NEGATE amount here. Plaid convention (positive = expense)
         # is preserved in raw. The sign flip lives in stg_plaid__transactions.
-        df = pl.DataFrame(
+        df = self.db.table_frame(
+            PLAID_TRANSACTIONS.full_name,
             [
                 {
                     **_raw_fields(txn),
@@ -634,7 +449,6 @@ class PlaidExtractor:
                 }
                 for txn in transactions
             ],
-            schema=_TRANSACTIONS_SCHEMA,
         )
         self.db.ingest_dataframe(PLAID_TRANSACTIONS.full_name, df, on_conflict="upsert")
         logger.debug(f"Prepared {len(df)} Plaid transactions")
@@ -650,11 +464,11 @@ class PlaidExtractor:
     ) -> int:
         if not balances:
             return 0
-        df = pl.DataFrame(
+        df = self.db.table_frame(
+            PLAID_BALANCES.full_name,
             [
                 {
                     **_raw_fields(bal),
-                    "last_updated_datetime": _utc_instant(bal.last_updated_datetime),
                     "source_file": source_file,
                     "source_type": "plaid",
                     "source_origin": item_by_account[bal.account_id],
@@ -663,7 +477,6 @@ class PlaidExtractor:
                 }
                 for bal in balances
             ],
-            schema=_BALANCES_SCHEMA,
         )
         changed = self._count_changed(PLAID_BALANCES, df)
         self.db.ingest_dataframe(PLAID_BALANCES.full_name, df, on_conflict="upsert")
@@ -681,7 +494,8 @@ class PlaidExtractor:
     ) -> int:
         if not securities:
             return 0
-        df = pl.DataFrame(
+        df = self.db.table_frame(
+            PLAID_SECURITIES.full_name,
             [
                 {
                     **sec.model_dump(exclude={"provider_item_id"}),
@@ -693,7 +507,6 @@ class PlaidExtractor:
                 }
                 for sec in securities
             ],
-            schema=_SECURITIES_SCHEMA,
         )
         changed = self._count_changed(PLAID_SECURITIES, df)
         self.db.ingest_dataframe(PLAID_SECURITIES.full_name, df, on_conflict="upsert")
@@ -752,7 +565,7 @@ class PlaidExtractor:
         ]
         if not rows:
             return 0
-        df = pl.DataFrame(rows, schema=_SECURITY_PRICES_SCHEMA)
+        df = self.db.table_frame(SECURITY_PRICES.full_name, rows)
         # The pre-conversion guard above sees pydantic's unbounded Decimal; the
         # column is DECIMAL(28,10), so a quote below 1e-10 rounds to zero HERE,
         # silently and without error. Writing it would be permanent: the table
@@ -790,22 +603,17 @@ class PlaidExtractor:
         self._warn_amount_drift(transactions)
         # DO NOT NEGATE amount here. Plaid convention (positive = cash out)
         # is preserved in raw; the flip lives in stg_plaid__investment_transactions.
-        df = pl.DataFrame(
+        revisions = self.db.table_frame(
+            PLAID_INVESTMENT_TRANSACTIONS.full_name,
             [
                 {
                     **_raw_fields(txn, exclude={"provider_item_id"}),
-                    "transaction_datetime": _utc_instant(txn.transaction_datetime),
-                    "source_file": source_file,
                     "source_type": "plaid",
                     "source_origin": txn.provider_item_id,
-                    "extracted_at": extracted_at,
-                    "loaded_at": loaded_at,
                 }
                 for txn in transactions
             ],
-            schema=_INVESTMENT_TRANSACTIONS_SCHEMA,
         )
-        revisions = df.drop("source_file", "extracted_at", "loaded_at")
         version_rows = revisions.to_dicts()
         for row in version_rows:
             # The digest covers field names and is part of the primary key, so it
@@ -818,13 +626,20 @@ class PlaidExtractor:
                 ).replace(tzinfo=None)
         versions = [observation_version("plaid", row) for row in version_rows]
         revisions = revisions.with_columns(pl.Series("observation_version", versions))
-        receipts = df.select(
-            "investment_transaction_id",
-            "source_origin",
-            "source_file",
-            "extracted_at",
-            "loaded_at",
-        ).with_columns(pl.Series("observation_version", versions))
+        receipts = self.db.table_frame(
+            PLAID_INVESTMENT_TRANSACTION_RECEIPTS.full_name,
+            [
+                {
+                    "investment_transaction_id": txn.investment_transaction_id,
+                    "source_origin": txn.provider_item_id,
+                    "source_file": source_file,
+                    "extracted_at": extracted_at,
+                    "loaded_at": loaded_at,
+                    "observation_version": version,
+                }
+                for txn, version in zip(transactions, versions, strict=True)
+            ],
+        )
         with self.db.transaction(join=in_outer_txn):
             # Before the receipts land: a revert to an earlier version writes no
             # new revision but still changes which version is current.
@@ -905,17 +720,16 @@ class PlaidExtractor:
                     "security_id": holding.security_id,
                     "lot_index": lot_index,
                     **lot.model_dump(),
-                    "original_purchase_datetime": _utc_instant(
-                        lot.original_purchase_datetime
-                    ),
                     "source_file": source_file,
                     "source_type": "plaid",
                     "source_origin": holding.provider_item_id,
                     "extracted_at": extracted_at,
                     "loaded_at": loaded_at,
                 })
-        df_holdings = pl.DataFrame(holding_rows, schema=_INVESTMENT_HOLDINGS_SCHEMA)
-        df_lots = pl.DataFrame(lot_rows, schema=_INVESTMENT_HOLDING_LOTS_SCHEMA)
+        df_holdings = self.db.table_frame(
+            PLAID_INVESTMENT_HOLDINGS.full_name, holding_rows
+        )
+        df_lots = self.db.table_frame(PLAID_INVESTMENT_HOLDING_LOTS.full_name, lot_rows)
         # Before the write: the comparison baseline is the PREVIOUS snapshot.
         # Runs on an empty pull too, so a fully sold-off item counts its exits.
         changed = self._count_changed_since_snapshot(
@@ -1057,7 +871,8 @@ class PlaidExtractor:
             if inst.transactions_window_start is not None
         }
         counts = Counter(holding.provider_item_id for holding in holdings)
-        df = pl.DataFrame(
+        df = self.db.table_frame(
+            PLAID_INVESTMENT_HOLDINGS_SNAPSHOTS.full_name,
             [
                 {
                     "source_origin": item_id,
@@ -1073,7 +888,6 @@ class PlaidExtractor:
                 }
                 for item_id in sorted(reported_items)
             ],
-            schema=_INVESTMENT_HOLDINGS_SNAPSHOTS_SCHEMA,
         )
         written = self.db.ingest_dataframe(
             PLAID_INVESTMENT_HOLDINGS_SNAPSHOTS.full_name, df, on_conflict="ignore"

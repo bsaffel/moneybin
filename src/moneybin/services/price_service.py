@@ -29,7 +29,6 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, NoReturn, Protocol
 
 import duckdb
-import polars as pl
 
 from moneybin import error_codes
 from moneybin.connectors.prices.errors import PriceFeedError
@@ -161,16 +160,6 @@ PRICE_SCALE = 10
 PRICE_WHOLE_DIGITS = PRICE_PRECISION - PRICE_SCALE
 PRICE_QUANTUM = Decimal(1).scaleb(-PRICE_SCALE)
 MAX_STORED_PRICE = Decimal(10) ** PRICE_WHOLE_DIGITS - PRICE_QUANTUM
-
-_RAW_PRICE_SCHEMA = {
-    "provider_security_key": pl.Utf8,
-    "price_date": pl.Date,
-    "quote_currency": pl.Utf8,
-    "source_type": pl.Utf8,
-    "source_origin": pl.Utf8,
-    "close": pl.Decimal(PRICE_PRECISION, PRICE_SCALE),
-    "price_basis": pl.Utf8,
-}
 
 # app.security_links.reversed_by is a closed vocabulary ('auto' | 'user' |
 # 'system'). A reversal this service performs to retire a binding whose catalog
@@ -1135,7 +1124,8 @@ class PriceService:
         """
         if not observations:
             return 0
-        frame = pl.DataFrame(
+        frame = self._db.table_frame(
+            SECURITY_PRICES.full_name,
             [
                 {
                     "provider_security_key": obs.provider_security_key,
@@ -1150,7 +1140,6 @@ class PriceService:
                 }
                 for obs in observations
             ],
-            schema=_RAW_PRICE_SCHEMA,
         )
         return self._db.ingest_dataframe(
             SECURITY_PRICES.full_name, frame, on_conflict="ignore"
