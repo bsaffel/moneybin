@@ -794,7 +794,7 @@ Guard-2 free-text resolution):
   `a.account_id = b.account_id`, so two rows each already claimed as a transfer
   leg by a *different* account can never be dedup candidates of each other —
   until this merge makes those accounts one. Neither dedup tier declines a row
-  because a transfer claims it (`engine.run` passes `excluded_ids=None` to
+  because a transfer claims it (`engine.run` passes no `excluded_ids` to
   both), and `core.bridge_transfers` resolves every leg through the dedup
   mapping (`MAX(transaction_id)` per group). Two decisions whose legs collapsed
   would therefore name the same physical transaction, double-counting it in

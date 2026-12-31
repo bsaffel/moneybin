@@ -1,7 +1,7 @@
 # Matching Consistency Boundaries
 
-> Last updated: 2026-08-15
-> Status: in-progress
+> Last updated: 2026-12-31
+> Status: implemented
 > Address: M1B.4 (Ingestion Core — matching consistency boundaries)
 > Type: Architecture
 > Owns: executable ownership of match-decision consequences and dedup-candidate
@@ -62,10 +62,10 @@ and compare every caller. The recent fixes for committed-status reporting,
 retirement propagation, and metrics ordering are evidence that this is an
 ownership problem rather than merely insufficient review depth.
 
-### `doctor` reimplements the matcher
+### `doctor` reimplemented the matcher
 
-`DoctorService._run_unproposed_cross_source_duplicates` contains a separate SQL
-implementation of matcher behavior, including:
+Before Slice 2, `DoctorService._run_unproposed_cross_source_duplicates` contained a
+separate SQL implementation of matcher behavior, including:
 
 - cross-source classification;
 - node and rejected-pair identity;
@@ -262,6 +262,10 @@ Those rules may remain implemented in focused helpers. The architectural rule
 is that both mutation and diagnosis call them through the same plan, rather
 than translating them into a second language.
 
+`TransactionMatcher.plan_dedup()` is that planner. `run()` persists each tier's
+plan before planning the next; `plan_dedup()` carries the planned edges forward
+instead, so both see the same components.
+
 ### Matcher use
 
 The matcher requests a plan for each tier and persists the planned decisions in
@@ -272,8 +276,7 @@ responsibilities unless Boundary 1 already owns the relevant consequence.
 ### Doctor use
 
 `DoctorService._run_unproposed_cross_source_duplicates` requests a read-only
-cross-source dedup plan over current state and reports eligible edges for which
-no decision exists. It must not reproduce component closure, rejected-pair, or
+dedup plan over current state and reports its cross-source edges. It must not reproduce component closure, rejected-pair, or
 cardinality behavior in recursive SQL.
 
 The diagnostic may use a narrowed data fetch or a dedicated read model for
