@@ -299,8 +299,8 @@ sequenceDiagram
                 Pull->>DB: UPDATE connection.status='drift_detected', last_drift_reason
                 Pull->>Log: status='failed', error='drift_detected'
             else No drift
-                Pull->>Adapter: transform(df, connection)
                 Pull->>Adapter: load(df, connection, db, import_id)
+                Adapter->>Adapter: apply pinned mapping
                 Adapter->>DB: SELECT active transaction_ids
                 Adapter->>DB: UPDATE soft-delete missing ids
                 Adapter->>DB: ingest_dataframe (INSERT OR REPLACE)

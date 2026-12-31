@@ -68,10 +68,7 @@ def test_load_inserts_rows_first_time(
     fix = load_fixture("tiller_basic.yaml")
     adapter = TransactionsAdapter()
     df = df_from_fixture(fix)
-    transformed = adapter.transform(df, sample_connection, in_memory_db)
-    result = adapter.load(
-        transformed, sample_connection, in_memory_db, import_id="imp1"
-    )
+    result = adapter.load(df, sample_connection, in_memory_db, import_id="imp1")
     assert result.rows_inserted == 2
     assert result.rows_soft_deleted == 0
 
@@ -83,18 +80,14 @@ def test_load_soft_deletes_missing_rows(
     adapter = TransactionsAdapter()
     fix = load_fixture("tiller_basic.yaml")
     df1 = df_from_fixture(fix)
-    transformed1 = adapter.transform(df1, sample_connection, in_memory_db)
-    adapter.load(transformed1, sample_connection, in_memory_db, import_id="imp1")
+    adapter.load(df1, sample_connection, in_memory_db, import_id="imp1")
 
     # Second pull: drop the Salary row
     fix2 = dict(fix)
     fix2["sheet"] = dict(fix["sheet"])
     fix2["sheet"]["rows"] = [fix["sheet"]["rows"][0]]  # only Whole Foods
     df2 = df_from_fixture(fix2)
-    transformed2 = adapter.transform(df2, sample_connection, in_memory_db)
-    result = adapter.load(
-        transformed2, sample_connection, in_memory_db, import_id="imp2"
-    )
+    result = adapter.load(df2, sample_connection, in_memory_db, import_id="imp2")
 
     assert result.rows_soft_deleted == 1
 
@@ -114,31 +107,16 @@ def test_load_undeletes_returning_row(
     adapter = TransactionsAdapter()
     fix = load_fixture("tiller_basic.yaml")
     df1 = df_from_fixture(fix)
-    adapter.load(
-        adapter.transform(df1, sample_connection, in_memory_db),
-        sample_connection,
-        in_memory_db,
-        "imp1",
-    )
+    adapter.load(df1, sample_connection, in_memory_db, "imp1")
 
     fix2 = dict(fix)
     fix2["sheet"] = dict(fix["sheet"])
     fix2["sheet"]["rows"] = [fix["sheet"]["rows"][0]]
     df2 = df_from_fixture(fix2)
-    adapter.load(
-        adapter.transform(df2, sample_connection, in_memory_db),
-        sample_connection,
-        in_memory_db,
-        "imp2",
-    )
+    adapter.load(df2, sample_connection, in_memory_db, "imp2")
 
     df3 = df_from_fixture(fix)
-    adapter.load(
-        adapter.transform(df3, sample_connection, in_memory_db),
-        sample_connection,
-        in_memory_db,
-        "imp3",
-    )
+    adapter.load(df3, sample_connection, in_memory_db, "imp3")
 
     row = in_memory_db.execute(
         "SELECT COUNT(*) FROM raw.tabular_transactions "
@@ -213,7 +191,7 @@ def test_transform_applies_sign_convention(
     fix = load_fixture("tiller_basic.yaml")
     adapter = TransactionsAdapter()
     df = df_from_fixture(fix)
-    transformed = adapter.transform(df, sample_connection, in_memory_db)
+    transformed = adapter.transform(df, sample_connection, in_memory_db, "imp")
     amounts = transformed["amount"].to_list()
     # Whole Foods is -87.42; Salary is +5000.00 under negative_is_expense.
     assert Decimal("-87.42") in amounts
@@ -242,7 +220,7 @@ def test_transform_warns_when_balance_suggests_inverted_signs(
         ),
         caplog.at_level(logging.WARNING),
     ):
-        TransactionsAdapter().transform(df, sample_connection, in_memory_db)
+        TransactionsAdapter().transform(df, sample_connection, in_memory_db, "imp")
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert any("inverted signs" in r.getMessage() for r in warnings)
 
@@ -256,9 +234,8 @@ def test_load_with_empty_df_is_no_op(
         {h: [] for h in sample_connection.header_signature},
         schema=dict.fromkeys(sample_connection.header_signature, pl.Utf8),
     )
-    transformed = adapter.transform(empty_df, sample_connection, in_memory_db)
     result = adapter.load(
-        transformed, sample_connection, in_memory_db, import_id="imp_empty"
+        empty_df, sample_connection, in_memory_db, import_id="imp_empty"
     )
     assert result.rows_inserted == 0
     assert result.rows_soft_deleted == 0
@@ -272,11 +249,8 @@ def test_load_idempotent_when_called_twice_same_data(
     adapter = TransactionsAdapter()
     fix = load_fixture("tiller_basic.yaml")
     df = df_from_fixture(fix)
-    transformed = adapter.transform(df, sample_connection, in_memory_db)
-    adapter.load(transformed, sample_connection, in_memory_db, import_id="imp1")
-    result = adapter.load(
-        transformed, sample_connection, in_memory_db, import_id="imp2"
-    )
+    adapter.load(df, sample_connection, in_memory_db, import_id="imp1")
+    result = adapter.load(df, sample_connection, in_memory_db, import_id="imp2")
     assert result.rows_soft_deleted == 0
 
     row = in_memory_db.execute(
@@ -311,7 +285,7 @@ def test_transform_keys_each_row_by_its_own_account_when_unbound(
     adapter = TransactionsAdapter()
 
     transformed = adapter.transform(
-        _multi_account_df(), _unbound(sample_connection), in_memory_db
+        _multi_account_df(), _unbound(sample_connection), in_memory_db, "imp"
     )
 
     assert transformed["source_account_key"].to_list() == [
@@ -329,8 +303,7 @@ def test_load_registers_one_account_row_per_distinct_sheet_account(
     conn = _unbound(sample_connection)
     df = _multi_account_df()
 
-    transformed = adapter.transform(df, conn, in_memory_db)
-    adapter.load(transformed, conn, in_memory_db, import_id="imp1", source_df=df)
+    adapter.load(df, conn, in_memory_db, import_id="imp1")
 
     rows = in_memory_db.execute(
         "SELECT source_account_key, account_name FROM raw.tabular_accounts "
@@ -351,11 +324,9 @@ def test_a_new_sheet_account_is_reported_with_its_currency(
     conn = _unbound(sample_connection)
     df = _multi_account_df()
     ProfileSettingsRepo(in_memory_db).set_home_currency("USD", actor="test")
-    transformed = adapter.transform(df, conn, in_memory_db)
+    transformed = adapter.transform(df, conn, in_memory_db, "imp")
 
-    result = adapter.load(
-        transformed, conn, in_memory_db, import_id="imp1", source_df=df
-    )
+    result = adapter.load(df, conn, in_memory_db, import_id="imp1")
 
     assert len(result.accounts_created) == transformed["source_account_key"].n_unique()
     assert {a.currency_code for a in result.accounts_created} == {"USD"}
@@ -369,11 +340,8 @@ def test_a_sheet_account_waiting_for_review_is_reported(
     conn = _unbound(sample_connection)
     df = _multi_account_df()
     name_account(in_memory_db, "existing0001", "Everyday Checking")
-    transformed = adapter.transform(df, conn, in_memory_db)
 
-    result = adapter.load(
-        transformed, conn, in_memory_db, import_id="imp1", source_df=df
-    )
+    result = adapter.load(df, conn, in_memory_db, import_id="imp1")
 
     waiting = in_memory_db.execute(
         "SELECT DISTINCT provisional_account_id FROM app.account_link_decisions "
@@ -396,10 +364,7 @@ def test_a_sheet_account_keeps_its_first_home_currency(
     for import_id, home in (("imp1", None), ("imp2", "USD"), ("imp3", "EUR")):
         if home:
             ProfileSettingsRepo(in_memory_db).set_home_currency(home, actor="test")
-        transformed = adapter.transform(df, conn, in_memory_db)
-        result = adapter.load(
-            transformed, conn, in_memory_db, import_id=import_id, source_df=df
-        )
+        result = adapter.load(df, conn, in_memory_db, import_id=import_id)
         assert bool(result.accounts_created) == (import_id == "imp1")
 
     assert in_memory_db.execute(
@@ -416,10 +381,7 @@ def test_load_does_not_register_accounts_for_a_bound_connection(
     adapter = TransactionsAdapter()
     df = _multi_account_df()
 
-    transformed = adapter.transform(df, sample_connection, in_memory_db)
-    adapter.load(
-        transformed, sample_connection, in_memory_db, import_id="imp1", source_df=df
-    )
+    adapter.load(df, sample_connection, in_memory_db, import_id="imp1")
 
     rows = in_memory_db.execute(
         "SELECT COUNT(*) FROM raw.tabular_accounts WHERE source_origin = ?",
@@ -456,7 +418,7 @@ def test_blank_account_cells_never_key_a_row_to_the_empty_string(
     adapter = TransactionsAdapter()
 
     transformed = adapter.transform(
-        _blank_account_df(), _unbound(sample_connection), in_memory_db
+        _blank_account_df(), _unbound(sample_connection), in_memory_db, "imp"
     )
 
     assert transformed["source_account_key"].to_list() == [
@@ -479,7 +441,7 @@ def test_accounts_named_in_a_non_latin_script_stay_distinct(
     )
     adapter = TransactionsAdapter()
 
-    keys = adapter.transform(df, _unbound(sample_connection), in_memory_db)[
+    keys = adapter.transform(df, _unbound(sample_connection), in_memory_db, "imp")[
         "source_account_key"
     ].to_list()
 
@@ -508,8 +470,8 @@ def test_labels_that_derive_one_key_stay_separate_from_the_first_pull(
     conn = _unbound(sample_connection)
     df = _multi_account_df().with_columns(pl.Series("Account", [first, second, first]))
 
-    pulled = adapter.transform(df, conn, in_memory_db)
-    adapter.load(pulled, conn, in_memory_db, import_id="imp1", source_df=df)
+    pulled = adapter.transform(df, conn, in_memory_db, "imp")
+    adapter.load(df, conn, in_memory_db, import_id="imp1")
     keys = pulled["source_account_key"].to_list()
     assert keys[0] == keys[2]
     assert keys[0] != keys[1]
@@ -520,8 +482,8 @@ def test_labels_that_derive_one_key_stay_separate_from_the_first_pull(
     ).fetchall()
     assert registered == [(keys[0], first or "unknown"), (keys[1], second)]
 
-    again = adapter.transform(df, conn, in_memory_db)
-    result = adapter.load(again, conn, in_memory_db, import_id="imp2", source_df=df)
+    again = adapter.transform(df, conn, in_memory_db, "imp")
+    result = adapter.load(df, conn, in_memory_db, import_id="imp2")
     assert again["transaction_id"].to_list() == pulled["transaction_id"].to_list()
     assert result.rows_soft_deleted == 0
 
@@ -538,8 +500,7 @@ def test_a_filler_label_is_not_recorded_as_an_authored_account_label(
     conn = _unbound(sample_connection)
     df = _blank_account_df()
 
-    transformed = adapter.transform(df, conn, in_memory_db)
-    adapter.load(transformed, conn, in_memory_db, import_id="imp1", source_df=df)
+    adapter.load(df, conn, in_memory_db, import_id="imp1")
 
     rows = in_memory_db.execute(
         "SELECT source_account_key, account_label FROM raw.tabular_accounts "
@@ -567,8 +528,7 @@ def test_an_authored_name_outranks_a_filler_that_reached_the_key_first(
         pl.Series("Account", ["", "unknown", "unknown"])
     )
 
-    transformed = adapter.transform(df, conn, in_memory_db)
-    adapter.load(transformed, conn, in_memory_db, import_id="imp1", source_df=df)
+    adapter.load(df, conn, in_memory_db, import_id="imp1")
 
     rows = in_memory_db.execute(
         "SELECT source_account_key, account_name, account_label "
@@ -596,8 +556,7 @@ def test_a_filler_label_is_not_a_name_the_resolver_matches(
     conn = _unbound(sample_connection)
     df = _blank_account_df()
 
-    transformed = adapter.transform(df, conn, in_memory_db)
-    adapter.load(transformed, conn, in_memory_db, import_id="imp1", source_df=df)
+    adapter.load(df, conn, in_memory_db, import_id="imp1")
 
     # The resolver's separate, weaker "fallback" rung also proposes the
     # unnamed sheet account against every unremarkable existing account
@@ -631,8 +590,7 @@ def test_load_does_not_mint_an_account_for_a_row_the_transform_dropped(
         "Tags": ["", "", ""],
     })
 
-    transformed = adapter.transform(df, conn, in_memory_db)
-    adapter.load(transformed, conn, in_memory_db, import_id="imp1", source_df=df)
+    adapter.load(df, conn, in_memory_db, import_id="imp1")
 
     rows = in_memory_db.execute(
         "SELECT source_account_key FROM raw.tabular_accounts WHERE source_origin = ?",
@@ -719,15 +677,13 @@ def test_a_renamed_account_keeps_the_key_its_transactions_already_use(
     adapter = TransactionsAdapter()
     conn = _unbound(sample_connection)
     first = _account_history_df()
-    transformed_first = adapter.transform(first, conn, in_memory_db)
-    adapter.load(transformed_first, conn, in_memory_db, "imp1", source_df=first)
+    transformed_first = adapter.transform(first, conn, in_memory_db, "imp")
+    adapter.load(first, conn, in_memory_db, "imp1")
     ids_before = set(transformed_first["transaction_id"].to_list())
 
     second = _renamed_account_df("Rewards Card", "Travel Rewards Card")
-    transformed_second = adapter.transform(second, conn, in_memory_db)
-    result = adapter.load(
-        transformed_second, conn, in_memory_db, "imp2", source_df=second
-    )
+    transformed_second = adapter.transform(second, conn, in_memory_db, "imp")
+    result = adapter.load(second, conn, in_memory_db, "imp2")
 
     assert set(transformed_second["transaction_id"].to_list()) == ids_before
     assert result.rows_soft_deleted == 0
@@ -746,22 +702,10 @@ def test_a_renamed_account_is_relabelled_rather_than_twinned(
     adapter = TransactionsAdapter()
     conn = _unbound(sample_connection)
     first = _account_history_df()
-    adapter.load(
-        adapter.transform(first, conn, in_memory_db),
-        conn,
-        in_memory_db,
-        "imp1",
-        source_df=first,
-    )
+    adapter.load(first, conn, in_memory_db, "imp1")
 
     second = _renamed_account_df("Rewards Card", "Travel Rewards Card")
-    adapter.load(
-        adapter.transform(second, conn, in_memory_db),
-        conn,
-        in_memory_db,
-        "imp2",
-        source_df=second,
-    )
+    adapter.load(second, conn, in_memory_db, "imp2")
 
     rows = in_memory_db.execute(
         "SELECT source_account_key, account_name FROM raw.tabular_accounts "
@@ -781,27 +725,13 @@ def test_a_remembered_rename_survives_the_pull_after_it(
     adapter = TransactionsAdapter()
     conn = _unbound(sample_connection)
     first = _account_history_df()
-    adapter.load(
-        adapter.transform(first, conn, in_memory_db),
-        conn,
-        in_memory_db,
-        "imp1",
-        source_df=first,
-    )
+    adapter.load(first, conn, in_memory_db, "imp1")
     second = _renamed_account_df("Rewards Card", "Travel Rewards Card")
-    adapter.load(
-        adapter.transform(second, conn, in_memory_db),
-        conn,
-        in_memory_db,
-        "imp2",
-        source_df=second,
-    )
+    adapter.load(second, conn, in_memory_db, "imp2")
 
     third = _renamed_account_df("Rewards Card", "Travel Rewards Card")
-    transformed_third = adapter.transform(third, conn, in_memory_db)
-    result = adapter.load(
-        transformed_third, conn, in_memory_db, "imp3", source_df=third
-    )
+    transformed_third = adapter.transform(third, conn, in_memory_db, "imp")
+    result = adapter.load(third, conn, in_memory_db, "imp3")
 
     assert transformed_third["source_account_key"].to_list() == [
         "everyday-checking",
@@ -820,7 +750,7 @@ def _loaded(
     import_id: str,
 ) -> None:
     """Transform and load one pull of ``df`` through ``conn``."""
-    adapter.load(adapter.transform(df, conn, db), conn, db, import_id, source_df=df)
+    adapter.load(df, conn, db, import_id)
 
 
 def test_two_accounts_renamed_in_one_pull_each_keep_their_own_key(
@@ -847,7 +777,7 @@ def test_two_accounts_renamed_in_one_pull_each_keep_their_own_key(
             ],
         )
     )
-    keys = adapter.transform(both_renamed, conn, in_memory_db)[
+    keys = adapter.transform(both_renamed, conn, in_memory_db, "imp")[
         "source_account_key"
     ].to_list()
 
@@ -895,7 +825,7 @@ def test_a_closed_account_does_not_hand_its_key_to_a_newly_opened_one(
     conn = _unbound(sample_connection)
     _loaded(adapter, conn, in_memory_db, _account_history_df(), "imp1")
 
-    transformed = adapter.transform(_swapped_account_df(), conn, in_memory_db)
+    transformed = adapter.transform(_swapped_account_df(), conn, in_memory_db, "imp")
 
     assert transformed["source_account_key"].to_list() == [
         "everyday-checking",
@@ -955,7 +885,7 @@ def test_one_shared_row_is_too_little_evidence_to_reuse_a_key(
         ],
         "Tags": ["", "", "", ""],
     })
-    keys = adapter.transform(coincidence, conn, in_memory_db)[
+    keys = adapter.transform(coincidence, conn, in_memory_db, "imp")[
         "source_account_key"
     ].to_list()
 
@@ -991,7 +921,7 @@ def test_a_few_shared_rows_cannot_claim_a_long_history(
         "Account": ["Travel Card"] * 4,
         "Tags": [""] * 4,
     })
-    keys = adapter.transform(mostly_new, conn, in_memory_db)[
+    keys = adapter.transform(mostly_new, conn, in_memory_db, "imp")[
         "source_account_key"
     ].to_list()
 
@@ -1005,7 +935,7 @@ def test_a_bound_connection_broadcasts_its_account_to_every_row(
     adapter = TransactionsAdapter()
 
     transformed = adapter.transform(
-        _multi_account_df(), sample_connection, in_memory_db
+        _multi_account_df(), sample_connection, in_memory_db, "imp"
     )
 
     assert (
@@ -1087,7 +1017,7 @@ def test_a_label_reused_after_an_absence_does_not_inherit_the_closed_account(
     _loaded(adapter, conn, in_memory_db, _checking_only_df(), "imp2")
 
     reopened = _reopened_card_df()
-    keys = adapter.transform(reopened, conn, in_memory_db)[
+    keys = adapter.transform(reopened, conn, in_memory_db, "imp")[
         "source_account_key"
     ].to_list()
 
@@ -1138,7 +1068,7 @@ def test_a_dormant_account_returning_with_its_history_keeps_its_key(
     _loaded(adapter, conn, in_memory_db, _checking_only_df(), "imp2")
 
     returned = _account_history_df()
-    keys = adapter.transform(returned, conn, in_memory_db)[
+    keys = adapter.transform(returned, conn, in_memory_db, "imp")[
         "source_account_key"
     ].to_list()
 
@@ -1167,7 +1097,7 @@ def _link(db: Database, *, account_id: str, key: str, status: str = "accepted") 
 def _pull_bound(db: Database, conn: GSheetConnection) -> list[tuple[str, str]]:
     adapter = TransactionsAdapter()
     df = df_from_fixture(load_fixture("tiller_basic.yaml"))
-    adapter.load(adapter.transform(df, conn, db), conn, db, import_id="imp1")
+    adapter.load(df, conn, db, import_id="imp1")
     return db.execute(
         """
         SELECT ref_value, account_id FROM app.account_links
