@@ -428,8 +428,9 @@ migration path.
 _Avoid_: first public release, quiet release, alpha, preview
 
 **Early Access**:
-The feature-complete release that adds the minimal browser surface and
-MoneyBin-hosted sync. Public contracts freeze here.
+The feature-complete release. Its primary goal is to make MoneyBin the default
+backend for finance apps people build; it also adds the minimal browser surface
+and MoneyBin-hosted sync. Public contracts freeze here.
 _Avoid_: EA without first spelling it out, hosted launch, v1
 
 **General Availability**:
