@@ -34,6 +34,10 @@ brew test "$TAP/moneybin"
 
 prefix="$(brew --prefix)"
 libexec="$(brew --prefix moneybin)/libexec"
+if [ "$(uname -s)" = Darwin ]; then
+  echo "==> Homebrew left the remote-access programs unchanged"
+  "$libexec/bin/python" -I "$SCRIPTS/check_remote_bundle.py"
+fi
 # The headless keyring smoke_install.sh selects; a real user has a desktop one.
 uv pip install --quiet --python "$libexec/bin/python" keyrings.alt
 INSTALLED_VENV="$libexec" "$SCRIPTS/smoke_install.sh"

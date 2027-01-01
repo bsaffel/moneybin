@@ -1,4 +1,4 @@
-"""Render the Homebrew formula for a built wheel and its locked requirements.
+"""Render the Homebrew formula for the built wheels and their locked requirements.
 
 The release job renders it against the GitHub Release URL and the smoke test
 against `file://`, so what a user installs differs from what was tested only in
@@ -14,8 +14,9 @@ _RELEASES = "https://github.com/bsaffel/moneybin/releases/download"
 
 
 def render_formula(dist: Path, base_url: str | None = None) -> str:
-    """Return the formula for the one wheel and one requirements file in dist."""
-    (wheel,) = dist.glob("moneybin_finance-*.whl")
+    """Return the formula for the release files in dist."""
+    (wheel,) = dist.glob("moneybin_finance-*-py3-none-any.whl")
+    (mac_wheel,) = dist.glob("moneybin_finance-*-macosx_*_arm64.whl")
     version = wheel.name.split("-")[1]
     requirements = dist / f"moneybin_finance-{version}-requirements.txt"
     values = {
@@ -23,6 +24,8 @@ def render_formula(dist: Path, base_url: str | None = None) -> str:
         "VERSION": version,
         "WHEEL": wheel.name,
         "WHEEL_SHA256": _sha256(wheel),
+        "MAC_WHEEL": mac_wheel.name,
+        "MAC_WHEEL_SHA256": _sha256(mac_wheel),
         "REQUIREMENTS": requirements.name,
         "REQUIREMENTS_SHA256": _sha256(requirements),
     }

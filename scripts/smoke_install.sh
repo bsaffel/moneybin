@@ -15,7 +15,7 @@
 # Usage:
 #   scripts/smoke_install.sh [DIST_DIR]
 #
-#   DIST_DIR   Directory holding exactly one built wheel. Default: ./dist
+#   DIST_DIR   Directory holding exactly one py3-none-any wheel. Default: ./dist
 #              (may also be passed as the DIST_DIR environment variable)
 #   INSTALLED_VENV
 #              Venv that already holds MoneyBin and keyrings.alt, such as the
@@ -43,7 +43,7 @@ else
   DIST_DIR="$(cd "$DIST_DIR" && pwd)"
 
   shopt -s nullglob
-  wheels=("$DIST_DIR"/*.whl)
+  wheels=("$DIST_DIR"/moneybin_finance-*-py3-none-any.whl)
   shopt -u nullglob
 
   if [ "${#wheels[@]}" -ne 1 ]; then

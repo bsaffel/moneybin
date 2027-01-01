@@ -1,4 +1,4 @@
-"""Build the Claude Desktop bundle (.mcpb) around one built MoneyBin wheel.
+"""Build the Claude Desktop bundle (.mcpb) around one built Mac wheel.
 
 The wheel travels inside the bundle and every dependency is hash-locked to the
 version in the repository's uv.lock, so installing never looks MoneyBin up on a
@@ -19,8 +19,11 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SOURCE_DIR = REPO_ROOT / "packaging" / "mcpb"
 
-_WHEEL = re.compile(r"^moneybin_finance-(?P<version>[^-]+)-py3-none-any\.whl$")
-_VERSION = re.compile(r"^(\d+\.\d+\.\d+)(?:(a|b|rc)(\d+))?$")
+_WHEEL = re.compile(
+    r"^moneybin_finance-(?P<version>[^-]+)-py3-none-macosx_\d+_\d+_arm64\.whl$"
+)
+# A build of an unreleased commit names it after "+", as semver does too.
+_VERSION = re.compile(r"^(\d+\.\d+\.\d+)(?:(a|b|rc)(\d+))?(\+[a-z0-9.]+)?$")
 _PRERELEASE = {"a": "alpha", "b": "beta", "rc": "rc"}
 SOURCE_FILES = {
     "server/main.py": SOURCE_DIR / "server" / "main.py",
@@ -34,20 +37,18 @@ SOURCE_FILES = {
 # removing the extension would delete it.
 #
 # Intel Macs are absent because cryptography ships no wheel for them, so uv
-# refuses up front instead of failing halfway through a Rust build. Linux is
-# here for CI; the manifest does not offer it.
+# refuses up front instead of failing halfway through a Rust build.
 _PYPROJECT = """\
 [project]
 name = "moneybin-claude-desktop"
 version = "{version}"
 requires-python = ">=3.12,<3.14"
-dependencies = ["moneybin-finance"]
+dependencies = ["moneybin-finance[remote]"]
 
 [tool.uv]
 package = false
 environments = [
     "sys_platform == 'darwin' and platform_machine == 'arm64'",
-    "sys_platform == 'linux'",
 ]
 constraint-dependencies = {constraints}
 
@@ -61,15 +62,16 @@ def semver(version: str) -> str:
     match = _VERSION.match(version)
     if match is None:
         raise ValueError(f"'{version}' is not a release version (expected X.Y.Z).")
-    release, kind, number = match.groups()
-    return release if kind is None else f"{release}-{_PRERELEASE[kind]}.{number}"
+    release, kind, number, commit = match.groups()
+    prerelease = "" if kind is None else f"-{_PRERELEASE[kind]}.{number}"
+    return f"{release}{prerelease}{commit or ''}"
 
 
 def wheel_version(wheel: Path) -> str:
     """Return the version named by a MoneyBin wheel's filename."""
     match = _WHEEL.match(wheel.name)
     if match is None:
-        raise ValueError(f"'{wheel.name}' is not a MoneyBin wheel.")
+        raise ValueError(f"'{wheel.name}' is not a MoneyBin wheel for Apple silicon.")
     return match["version"]
 
 
@@ -116,6 +118,8 @@ def locked_dependencies() -> list[str]:
         "export",
         "--frozen",
         "--no-dev",
+        "--extra",
+        "remote",
         "--no-emit-project",
         "--no-hashes",
         "--no-annotate",

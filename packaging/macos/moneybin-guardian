@@ -1,0 +1,7 @@
+#!/bin/sh
+# launchd entry for one remote session. It runs from the installed package at
+# <env>/lib/pythonX.Y/site-packages/moneybin/mcp/remote/native/ and must use
+# that environment's interpreter, never one found on PATH.
+set -eu
+env_dir=$(cd "${0%/*}/../../../../../../.." && pwd -P)
+exec "$env_dir/bin/python" -I -m moneybin.mcp.remote.native_session "$@"
