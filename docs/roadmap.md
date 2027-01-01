@@ -91,6 +91,7 @@ M0 is complete; M1, M2, and M3 each mix shipped and open increments. The [M1](#m
 | **M3N** | MCP first-run setup (elicitation-driven profile creation) | ✅ shipped |
 | **M3O** | First-party directory listings (Claude Connectors Directory, ChatGPT Apps) | 📐 — [ai-client-compatibility.md](specs/ai-client-compatibility.md) |
 | **M3P** | Native Claude Dashboards: live and self-contained cloud snapshots | 📐 — [claude-dashboard-integration.md](specs/claude-dashboard-integration.md); native compatibility gates remain open |
+| **M3Q** | Backend for finance apps people build: web API, docs for coding agents, example app | 🗓️ planned for [Early Access](#early-access-primary-goal) |
 
 Deliberately, the **front end is sequenced after the engine and the reports**. A narrow review console ships earlier (M3A, pulled forward) — but as a *testing and trust* surface, not a user-acquisition play. We'd rather be complete and correct than first.
 
@@ -144,12 +145,14 @@ The requirements are M2B.2 Requirement 7 and M2B.3, in [`reports-net-worth-sql-s
 
 MoneyBin is the default backend for anyone building a personal finance app with a coding agent. The app supplies the screens. MoneyBin supplies imports, cleanup, categorization, reports, and undo.
 
-🗓️ Planned. Early Access waits for all three conditions:
+🗓️ Planned as M3Q. Early Access waits for all three conditions:
 
 1. **A full local web API** — an app running on the user's machine can do what the CLI and MCP tools do.
    - Each operation is defined once and shared by all three.
    - The API freezes with the other public contracts.
-2. **Buildable from the docs** — a coding agent builds a working app from the public docs and the `moneybin demo` profile, without reading MoneyBin's source.
+2. **Buildable from the docs** — a coding agent builds a working app.
+   - It uses only the public docs and the `moneybin demo` profile.
+   - It never reads MoneyBin's source.
 3. **A published example** — at least one front end built this way ships with its source and runs on demo data.
    - It covers accounts, transactions, reports, and review.
    - It makes a change the user can undo.
@@ -707,6 +710,7 @@ Rows marked *Detail* have a section under the table.
 | **M3N** | MCP first-run setup (**pulled forward**) | ✅ | `mcp serve` always boots with no profile; the first tool call drives profile creation. [Detail](#m3n-mcp-first-run-setup). |
 | **M3O** | First-party directory listings | 📐 | Claude Connectors Directory + ChatGPT Apps SDK. **Held until Public Beta is validated.** [Detail](#m3o-first-party-directory-listings). |
 | **M3P** | Native Claude Dashboards | 📐 | Live queries use M3D. [Snapshot and compatibility requirements](specs/claude-dashboard-integration.md). |
+| **M3Q** | Backend for finance apps people build | 🗓️ | **M3Q.1** full local web API; **M3Q.2** app-building docs for coding agents; **M3Q.3** published example app. [Detail](#early-access-primary-goal). |
 
 ### Pre-Distribution gate
 
