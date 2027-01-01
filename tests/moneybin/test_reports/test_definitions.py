@@ -1016,8 +1016,12 @@ def test_returned_columns_mirror_the_declared_order(
     reader believes it.
     """
     _install_mirror_fixture(db, fixture)
+    # The default window follows today's date and slides off the fixture's month.
+    window = (
+        {"from_month": "2026-01"} if fixture in ("cash_flow", "spending_trend") else {}
+    )
 
-    rows = _rows(db, runner)
+    rows = _rows(db, runner, **window)
     assert rows, "fixture returned no rows, so the projection is unobservable"
     returned = list(rows[0])
     declared = [column.name for column in spec_of(runner).columns]

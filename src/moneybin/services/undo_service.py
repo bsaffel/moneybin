@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal, cast
@@ -47,6 +48,7 @@ from moneybin.tables import (
     FCT_INVESTMENT_TRANSACTIONS,
     INVESTMENT_MATCH_DECISIONS,
     LOT_SELECTIONS,
+    MATCH_DECISIONS,
     SECURITY_LINKS,
     TableRef,
 )
@@ -255,18 +257,32 @@ class UndoService:
                     investment_events = undo_investment_operation(
                         row_events, self._db, actor=actor
                     )
-                    for event in reversed(row_events):
-                        if event.audit_id in investment_events:
-                            continue
-                        repo = repo_for(
-                            event.target_schema or "",
-                            event.target_table or "",
-                            self._db,
-                            audit=self._audit,
+                    # Deferred: `aliasing` imports `audit_service`, which re-enters
+                    # `services.__init__` and back into this module.
+                    from moneybin.matching.aliasing import curation_follows_undo
+
+                    with (
+                        curation_follows_undo(self._db, actor=actor)
+                        if any(
+                            event.target_table == MATCH_DECISIONS.name
+                            for event in row_events
                         )
-                        inverse = repo.undo_event(event, actor=actor, in_outer_txn=True)
-                        if inverse is not None:
-                            undone.append(inverse)
+                        else nullcontext()
+                    ):
+                        for event in reversed(row_events):
+                            if event.audit_id in investment_events:
+                                continue
+                            repo = repo_for(
+                                event.target_schema or "",
+                                event.target_table or "",
+                                self._db,
+                                audit=self._audit,
+                            )
+                            inverse = repo.undo_event(
+                                event, actor=actor, in_outer_txn=True
+                            )
+                            if inverse is not None:
+                                undone.append(inverse)
                     # Legacy Raw recovery can emit two Link inverses for one event.
                 undone = self._audit.events_for_operation(undo_op)
         if not undone:

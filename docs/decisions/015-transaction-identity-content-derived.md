@@ -112,7 +112,8 @@ reference durability.
 ## Consequences
 
 - **Derive-from-raw is preserved** for the hot path; the only added state is an
-  append-only alias table populated on id-changing merges (and the existing
+  append-only alias table (a row is redirected only when its merge was undone
+  and the id is superseded again) populated on id-changing merges (and the existing
   `app.match_decisions`), not a per-transaction registry.
 - **Curation is never lost on a merge:** the remap step (and consumers) resolve
   `old_id → new_id` via the alias map; the user never sees the id and loses no
