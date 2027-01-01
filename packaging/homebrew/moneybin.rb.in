@@ -3,16 +3,23 @@ class Moneybin < Formula
 
   desc "Local-first personal finance data platform with a CLI and MCP server"
   homepage "https://github.com/bsaffel/moneybin"
-  url "@BASE_URL@/@WHEEL@", using: :nounzip
   version "@VERSION@"
-  sha256 "@WHEEL_SHA256@"
   license "AGPL-3.0-or-later"
 
   depends_on "python@3.13"
 
   on_macos do
+    # This wheel also carries the programs that remote access runs.
+    url "@BASE_URL@/@MAC_WHEEL@", using: :nounzip
+    sha256 "@MAC_WHEEL_SHA256@"
+
     # Several locked dependencies publish no Intel macOS build.
     depends_on arch: :arm64
+  end
+
+  on_linux do
+    url "@BASE_URL@/@WHEEL@", using: :nounzip
+    sha256 "@WHEEL_SHA256@"
   end
 
   # Homebrew's longer install names don't fit in some prebuilt libraries.

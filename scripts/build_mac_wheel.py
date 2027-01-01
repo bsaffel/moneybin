@@ -231,27 +231,29 @@ def write_wheel(source: Path, programs: Path, output_directory: Path) -> Path:
     return output
 
 
-def build(source: Path, output_directory: Path) -> Path:
-    """Build the Mac wheel from pinned programs only."""
+def build(source: Path, output_directory: Path, programs: Path) -> Path:
+    """Build the Mac wheel from pinned programs only.
+
+    Programs already in ``programs`` are used again. Only their digests decide
+    whether they are the right ones, so the directory can come from a cache.
+    """
     from moneybin.mcp.remote import release_pins
 
     pinned = {
         "moneybin-guardian": release_pins.GUARDIAN_SHA256,
         **release_pins.COMPANION_SHA256,
     }
-    with tempfile.TemporaryDirectory() as directory:
-        programs = Path(directory)
+    programs.mkdir(parents=True, exist_ok=True)
+    if digests(programs) != pinned:
         collect_programs(programs)
-        actual = digests(programs)
-        if actual != pinned:
-            changed = sorted(
-                name
-                for name in {*actual, *pinned}
-                if actual.get(name) != pinned.get(name)
-            )
-            raise ValueError(f"Not the pinned programs: {', '.join(changed)}.")
-        output_directory.mkdir(parents=True, exist_ok=True)
-        return write_wheel(source, programs, output_directory)
+    actual = digests(programs)
+    if actual != pinned:
+        changed = sorted(
+            name for name in {*actual, *pinned} if actual.get(name) != pinned.get(name)
+        )
+        raise ValueError(f"Not the pinned programs: {', '.join(changed)}.")
+    output_directory.mkdir(parents=True, exist_ok=True)
+    return write_wheel(source, programs, output_directory)
 
 
 def pin() -> None:
@@ -287,11 +289,17 @@ def main() -> None:
     build_command = commands.add_parser("build")
     build_command.add_argument("--wheel", type=Path, required=True)
     build_command.add_argument("--out-dir", type=Path, required=True)
+    build_command.add_argument(
+        "--programs",
+        type=Path,
+        default=REPO_ROOT / "build" / "mac-programs",
+        help="Where the programs are kept between builds",
+    )
     args = parser.parse_args()
     if args.command == "pin":
         pin()
     else:
-        print(build(args.wheel, args.out_dir))  # noqa: T201  # script output
+        print(build(args.wheel, args.out_dir, args.programs))  # noqa: T201  # script output
 
 
 if __name__ == "__main__":

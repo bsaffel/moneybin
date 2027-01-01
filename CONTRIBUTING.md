@@ -39,6 +39,44 @@ access. It uses synthetic fixtures and a per-worker `MONEYBIN_HOME` tempdir
 real DuckDB + SQLMesh against synthetic data but still need no external
 services.
 
+## Try main on a Mac
+
+One command installs the newest commit on `main` as the ordinary `moneybin`
+command, outside any checkout. Run it again to update. It includes the programs
+that remote access needs.
+
+1. Install the tools it uses, on an Apple silicon Mac:
+
+   ```bash
+   brew install git uv go
+   ```
+
+2. Back up each profile you want to keep, if you already have MoneyBin data. A
+   newer build can migrate a database, and older versions can't open it
+   afterwards:
+
+   ```bash
+   moneybin --profile <name> db backup
+   ```
+
+3. Install or update:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/bsaffel/moneybin/main/scripts/install_main.sh | bash
+   ```
+
+4. Restart your AI apps. `moneybin --version` shows the commit you have.
+
+The first install takes a few minutes, because it compiles Tailscale and Caddy.
+
+- **Claude Desktop bundle:** end the command with `bash -s -- --bundle` to also
+  write the `.mcpb` file to `~/Downloads`.
+- **An open pull request:** end it with `bash -s -- pull/<number>/head`.
+- **Data location:** the installed command keeps data in `~/.moneybin`. Inside a
+  MoneyBin checkout it uses that checkout's `.moneybin` instead, so run it from
+  another folder.
+- **Remove it:** run `uv tool uninstall moneybin-finance`. Your data stays.
+
 ## Project shape
 
 MoneyBin is a Python + DuckDB + SQLMesh + Typer + MCP application. Code lives

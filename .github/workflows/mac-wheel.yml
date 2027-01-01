@@ -4,10 +4,12 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - .github/actions/mac-programs/**
       - .github/workflows/mac-wheel.yml
       - packaging/macos/**
       - scripts/build_mac_wheel.py
       - scripts/check_remote_bundle.py
+      - scripts/install_main.sh
       - scripts/smoke_mac_wheel.sh
       - src/moneybin/mcp/remote/**
       - pyproject.toml
@@ -31,10 +33,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: "1.27.5"
-          cache: false
+      - uses: ./.github/actions/mac-programs
 
       # Rebuilding on a second machine and operating system shows that the
       # committed digests come from the named sources.
@@ -61,3 +60,12 @@ jobs:
         with:
           name: mac-wheel
           path: dist-mac/
+
+      # Twice, because a tester updates with the same command.
+      - name: Install this commit the way a tester installs main
+        run: |
+          git update-ref refs/heads/candidate "$GITHUB_SHA"
+          export MONEYBIN_REPOSITORY="file://$GITHUB_WORKSPACE"
+          scripts/install_main.sh candidate
+          scripts/install_main.sh --bundle candidate
+          ls -l "$HOME/Downloads"/moneybin-*.mcpb

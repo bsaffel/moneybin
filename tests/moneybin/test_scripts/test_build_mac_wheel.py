@@ -97,8 +97,35 @@ def test_build_refuses_programs_that_are_not_pinned(
     monkeypatch.setattr(build_mac_wheel, "collect_programs", _write_programs)
     output = tmp_path / "out"
     with pytest.raises(ValueError, match="pocket-id"):
-        build_mac_wheel.build(plain_wheel, output)
+        build_mac_wheel.build(plain_wheel, output, tmp_path / "programs")
     assert not output.exists()
+
+
+def test_build_collects_only_when_the_kept_programs_are_not_pinned(
+    plain_wheel: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    collected: list[Path] = []
+
+    def collect(directory: Path) -> None:
+        collected.append(directory)
+        _write_programs(directory)
+
+    monkeypatch.setattr(build_mac_wheel, "collect_programs", collect)
+    pins = {
+        name: hashlib.sha256(b"synthetic " + name.encode()).hexdigest()
+        for name in PROGRAMS
+    }
+    monkeypatch.setattr(release_pins, "GUARDIAN_SHA256", pins.pop("moneybin-guardian"))
+    monkeypatch.setattr(release_pins, "COMPANION_SHA256", pins)
+    programs = tmp_path / "programs"
+
+    build_mac_wheel.build(plain_wheel, tmp_path / "first", programs)
+    build_mac_wheel.build(plain_wheel, tmp_path / "second", programs)
+    assert len(collected) == 1
+
+    (programs / "caddy").write_bytes(b"changed")
+    build_mac_wheel.build(plain_wheel, tmp_path / "third", programs)
+    assert len(collected) == 2
 
 
 def test_committed_guardian_digest_matches_its_source() -> None:
