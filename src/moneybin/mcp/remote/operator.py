@@ -10,15 +10,19 @@ from typing import Protocol
 
 from pydantic import JsonValue
 
+from moneybin.config import get_current_profile
 from moneybin.mcp.remote.authority import RemoteAuthority
 from moneybin.mcp.remote.policy import supported_operations
 from moneybin.privacy.authorization import DISCLOSURE_POLICY_VERSION, VerifiedConnection
+from moneybin.privacy.disclosure import remote_host_for_recipient_name
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.secrets import SecretStore
 from moneybin.services.remote_access.control import (
     CONTROL_DEADLINE_SECONDS,
     BeginPairingRequest,
     CancelPairingRequest,
+    ClientActivity,
+    ClientActivityRequest,
     ConnectionsRequest,
     ControlHandler,
     ControlRequest,
@@ -120,6 +124,59 @@ class LocalOperator:
             "available": available and self._session_healthy(),
         }
 
+    def _standing_consent(self, name: str) -> bool:
+        from moneybin.database import get_database
+        from moneybin.services.consent_service import SHARING_CATEGORY, ConsentService
+
+        host = remote_host_for_recipient_name(name)
+        if host is None:
+            raise LocalControlError("Client activity unavailable.")
+        with get_database(
+            read_only=True,
+            require_existing=True,
+            migrations="skip",
+            max_wait=CONTROL_DEADLINE_SECONDS,
+        ) as db:
+            if db.path != self._database_path:
+                raise LocalControlError("Client activity unavailable.")
+            return (
+                ConsentService(db).active_host_grant(
+                    host=host, category=SHARING_CATEGORY
+                )
+                is not None
+            )
+
+    async def _client_activity(
+        self, request: ClientActivityRequest
+    ) -> ClientActivity | None:
+        if (
+            self._stopping
+            or request.expected_generation != self._generation
+            or get_current_profile(auto_resolve=False) != self._deployment.profile_id
+            or not self._session_healthy()
+            or self._verified_assistant is None
+        ):
+            raise LocalControlError("Client activity unavailable.")
+        observation = self._authority.client_observation(request.connection)
+        if observation is None or not await self._verified_assistant(
+            request.connection
+        ):
+            return None
+        standing = await asyncio.to_thread(self._standing_consent, observation.host)
+        approval = await self._authority.current_approval(observation)
+        if (
+            approval is None
+            or approval.policy_version != DISCLOSURE_POLICY_VERSION
+            or self._stopping
+            or not self._session_healthy()
+        ):
+            return None
+        return ClientActivity(
+            observed_at=observation.observed_at,
+            approval=approval,
+            standing_consent=standing,
+        )
+
     async def handle(self, request: ControlRequest) -> dict[str, JsonValue]:
         """Apply identity checks before any effect, including intent invalidation."""
         if request.deployment_digest != self._deployment.identity_digest:
@@ -185,6 +242,12 @@ class LocalOperator:
                 }
             if isinstance(request, StatusRequest):
                 return self._status()
+            if isinstance(request, ClientActivityRequest):
+                activity = await self._client_activity(request)
+                return {
+                    "generation": self._generation,
+                    "activity": activity.model_dump(mode="json") if activity else None,
+                }
             if isinstance(request, ConnectionsRequest):
                 if self._connection_catalog is None or not self._session_healthy():
                     raise LocalControlError("Connection catalog is unavailable.")

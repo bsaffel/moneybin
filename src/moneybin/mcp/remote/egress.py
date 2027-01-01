@@ -270,6 +270,7 @@ class RequestHolder:
     authorized_json: str | None = None
     disclosure_classes: frozenset[DataClass] | None = None
     public_result: dict[str, Any] | None = None
+    unlock_revision: int | None = None
     metadata_facts: dict[str, ClassifiedValue] | None = None
     release_limit: Callable[[], None] | None = None
     sharing_grant: tuple[AIHost, str] | None = None
