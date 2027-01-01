@@ -120,7 +120,9 @@ Guide: [Categorization](guides/categorization.md).
     - **Suggested automatic rules:** optional, so they come last and are counted apart from the items that need you.
 - **Curator-impact queue** — What still needs categorizing, ranked by `ABS(amount) × age_days`. CLI: `moneybin transactions categorize pending`; MCP: `reviews(kind="categorization", status="pending")`.
 - **LLM-assist (opt-in)** — `moneybin transactions categorize assist` starts a propose → review → commit workflow.
-    - The redactor strips amounts, dates, and account identifiers before any prompt leaves the machine. Structural fields are exposed as signals.
+    - The model gets a scrubbed description and memo, plus fields such as the check number and the sign of the amount. It doesn't get the amount, date, or account id fields.
+    - The scrub is best-effort: merchant names stay, and an amount, a date, or a long number written inside a description can get through. -> [What the assist tool sends](guides/getting-started.md#what-the-assist-tool-sends)
+    - This covers categorization assist only. Other questions send the rows the assistant reads. -> [What the AI provider sees](guides/what-the-ai-sees.md)
     - Auto-created merchants accumulate `oneOf` exemplars instead of inventing over-general patterns.
 - **Imported category text** — Category text from a CSV or other tabular import is never passed through as a category. Until you map it, its transactions read as uncategorized. -> [`categories` reference](guides/cli-reference.md#categories)
     - `moneybin review list --type source-categories` lists each distinct term once, with suggestions.
