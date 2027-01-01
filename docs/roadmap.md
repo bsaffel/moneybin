@@ -57,7 +57,7 @@ M0 is closed; M1, M2, and M3 are open.
 Three releases cut across those gates:
 
 - **Public Beta** — installable, guided CLI setup, self-hosted sync and authenticated self-hosted remote MCP.
-- **Early Access** — feature-complete; makes MoneyBin the default backend for finance apps people build, and adds the minimal browser surface and MoneyBin-hosted sync.
+- **Early Access** — feature-complete; makes MoneyBin the default backend for finance apps people build, and adds simple budgets, recurring bills, the minimal browser surface and MoneyBin-hosted sync.
 - **General Availability** — v1, publicized.
 
 [Release stages](#release-stages) has the bar for each.
@@ -101,7 +101,7 @@ Three releases, in order. Each one's bar is a set of conditions, not a date.
 | Release | What it is | Public contracts |
 |---|---|---|
 | **Public Beta** | Installable self-hosted test build. Guided CLI setup, local stdio MCP, authenticated self-hosted remote MCP, and sync through a server you host with your own Plaid credentials. No MoneyBin Cloud login required. No announcement. | May still change without a migration path. |
-| **Early Access** | Feature-complete. Its [primary goal](#early-access-primary-goal) is to be the default backend for finance apps people build. Adds the minimal browser surface (M3A on M3L) and MoneyBin-hosted services with Auth0 identity. | Freeze here: CLI commands, MCP tools, the web API, `core`/`app` schema, on-disk formats. |
+| **Early Access** | Feature-complete. Its [primary goal](#early-access-primary-goal) is to be the default backend for finance apps people build. Adds [simple budgets and recurring bills](#budgets-and-recurring-bills), the minimal browser surface (M3A on M3L), and MoneyBin-hosted services with Auth0 identity. | Freeze here: CLI commands, MCP tools, the web API, `core`/`app` schema, on-disk formats. |
 | **General Availability** | v1, publicized. Early Access plus the remaining investment, tax and asset, everyday-planning, and extensibility work. | Changes need a migration or deprecation path. |
 
 #### Public Beta bar
@@ -152,7 +152,16 @@ MoneyBin is the default backend for anyone building a personal finance app with 
 
 Today an app can run [CLI commands with `--output json`](guides/cli-reference.md#output-envelopes) or connect to the [MCP server](guides/mcp-server.md). No guide covers building an app on either path. An app that only calls MoneyBin [can keep its own license](licensing.md#derivative-work-boundary).
 
-The example is separate from MoneyBin's own browser surface, described next. Apps hosted on another computer are outside this goal.
+The example is separate from MoneyBin's own browser surface, described in [Web surface and remote MCP](#web-surface-and-remote-mcp). Apps hosted on another computer are outside this goal.
+
+#### Budgets and recurring bills
+
+Early Access includes a small version of two planned features, so each app does not have to rebuild them:
+
+- **Budgets** (part of M2C) — a monthly target per category, and target against actual spending.
+- **Recurring bills** (part of M2D) — confirm a suggested recurring charge and see its next expected date.
+
+Budget rollovers and the rest of both increments stay after Early Access.
 
 #### Web surface and remote MCP
 
@@ -178,7 +187,7 @@ The remaining post-release wave runs in this order:
 1. **Investments [Pillars C/D](#m1j-investments-core)** (the daily holdings series, then net-worth integration; price feeds have shipped)
 2. **Account subtype detail and Plaid liabilities** (M1X)
 3. **Multi-currency** (M1K)
-4. **Budgets** (M2C)
+4. **Budgets** (M2C), beyond the [small version in Early Access](#budgets-and-recurring-bills)
 
 Those still close the Ingestion-Complete and Analysis-Complete gates and still gate General Availability. They no longer gate Public Beta.
 
@@ -588,8 +597,8 @@ Rows marked *Detail* have a section under the table.
 |---|---|---|---|
 | **M2A** | Reports recipe library | Shipped | 8 registered report routes at ship; **Superseded by M2B.2**. [Detail](#m2a-reports-recipe-library). |
 | **M2B** | Net worth & balance tracking | ✅ | M2B.1 through M2B.4 ✅ shipped. [Detail](#m2b-net-worth-and-balance-tracking). |
-| **M2C** | Monthly budgets, target-vs-actual, **rollovers** | 📐 | Rewrite of [`budget-tracking.md`](specs/budget-tracking.md). |
-| **M2D** | Recurring / subscription review workflow | 🗓️ | Accepted definitions + evidence + report impact — reviewable, with provenance. |
+| **M2C** | Monthly budgets, target-vs-actual, **rollovers** | 📐 | Rewrite of [`budget-tracking.md`](specs/budget-tracking.md). Targets and target-vs-actual come first, [in Early Access](#budgets-and-recurring-bills). |
+| **M2D** | Recurring / subscription review workflow | 🗓️ | Accepted definitions + evidence + report impact — reviewable, with provenance. Confirming a charge and its next date come first, [in Early Access](#budgets-and-recurring-bills). |
 | **M2E** | Reimbursements / transaction links | 🗓️ | Reversible linking of refunds, reimbursements, shared expenses. |
 | **M2F** | Goals | 🗓️ | Allocate balances toward named goals with progress + projected target dates. |
 | **M2G** | Cash-flow projection | 🗓️ | Forward balance from scheduled/recurring items; bundles with M2D. |
