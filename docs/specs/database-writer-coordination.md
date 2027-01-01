@@ -1,4 +1,4 @@
-# Feature: Database Writer Coordination
+# Database Writer Coordination
 
 ## Status
 implemented

@@ -21,11 +21,9 @@ from moneybin.mcp.surface import (
     STANDARD_TOOL_NAMES,
     WINDSURF_ACTIVE_TOOL_CAP,
 )
-from moneybin.reports._framework.catalog import get_report_catalog
-from moneybin.tables import INTERFACE_TABLES
+from tests.spec_index import SPECS, frozen_specs
 
 ROOT = Path(__file__).parents[3]
-SPECS = ROOT / "docs/specs"
 MCP_SPEC = SPECS / "moneybin-mcp.md"
 SCALING_SPEC = SPECS / "mcp-tool-surface-scaling.md"
 AGENT_TEXT = (
@@ -62,6 +60,7 @@ def _current_docs() -> list[Path]:
         *ROOT.glob("design-system/**/*.md"),
         *ROOT.glob("docs/**/*.md"),
     }
+    found -= frozen_specs()
     return sorted(
         path
         for path in found
@@ -253,20 +252,6 @@ def test_features_states_the_manual_batch_size() -> None:
         f"batch of {limits[1]}–{limits[2]} transactions"
         in (ROOT / "docs/features.md").read_text()
     )
-
-
-def test_specs_state_the_live_report_counts() -> None:
-    words = "zero one two three four five six seven eight nine ten eleven twelve"
-    count = dict(enumerate(words.split()))
-    views = [table for table in INTERFACE_TABLES if table.schema == "reports"]
-    routes = get_report_catalog().list()
-    summary = (
-        f"{count[len(views)]} sqlmesh report views back "
-        f"{count[len(routes)]} report routes"
-    )
-
-    for name in ("queryable-internal-schemas.md", "reports-recipe-library.md"):
-        assert summary in _flat(SPECS / name).lower(), name
 
 
 def test_pipeline_guide_describes_the_live_refresh() -> None:

@@ -1,4 +1,4 @@
-# Feature: `app.*` Integrity Invariant — Repository + Audit Routing
+# `app.*` Integrity Invariant — Repository + Audit Routing
 
 ## Status
 

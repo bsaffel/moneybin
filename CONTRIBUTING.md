@@ -326,7 +326,8 @@ review on demand.
 Feature work is tracked in [`docs/specs/`](docs/specs/) with statuses
 `draft` → `ready` → `in-progress` → `implemented`.
 [`docs/specs/INDEX.md`](docs/specs/INDEX.md) is the single source of truth —
-check it before writing a new spec. Milestone status lives in
+check it before writing a new spec. Once a feature ships, its spec is a frozen
+record; Architecture and Framework specs stay current. Milestone status lives in
 [`docs/roadmap.md`](docs/roadmap.md).
 
 ## Licensing, commits, and dependency updates
