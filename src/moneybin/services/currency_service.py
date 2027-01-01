@@ -455,9 +455,8 @@ class CurrencyService:
         """
         if not observations:
             return 0
-        import polars as pl  # polars is not cold-start cheap
-
-        frame = pl.DataFrame(
+        frame = self._db.table_frame(
+            EXCHANGE_RATES.full_name,
             [
                 {
                     "from_currency": observation.from_currency,
@@ -468,13 +467,6 @@ class CurrencyService:
                 }
                 for observation in observations
             ],
-            schema={
-                "from_currency": pl.Utf8,
-                "to_currency": pl.Utf8,
-                "rate_date": pl.Date,
-                "rate": pl.Decimal(RATE_PRECISION, RATE_SCALE),
-                "source_type": pl.Utf8,
-            },
         )
         written = self._db.ingest_dataframe(
             EXCHANGE_RATES.full_name, frame, on_conflict="ignore"

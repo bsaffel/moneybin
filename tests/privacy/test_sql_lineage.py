@@ -1170,20 +1170,20 @@ def test_plaid_persistent_account_id_is_readable() -> None:
     un-masking of opaque persistent_tokens as wanted work. A monomorphic column
     that provably holds only the token gets there early.
 
-    Anchored on the loader's own schema first: an undeclared raw column is INTERNAL
+    Anchored on the table definition first: an undeclared raw column is INTERNAL
     whether or not it exists, so asserting the class alone would pass just as
     happily against a typo.
     """
-    from moneybin.extractors.plaid.extractor import (
-        _ACCOUNTS_SCHEMA,  # pyright: ignore[reportPrivateUsage]
-    )
+    from importlib.resources import files
 
-    assert "persistent_account_id" in _ACCOUNTS_SCHEMA
+    ddl = files("moneybin.extractors.plaid") / "schema" / "raw_plaid_accounts.sql"
+    columns = {line.split()[0] for line in ddl.read_text().splitlines() if line.strip()}
+    assert "persistent_account_id" in columns
     assert (
         column_class(("raw", "plaid_accounts", "persistent_account_id"))
         is DataClass.INTERNAL
     )
-    assert "mask" in _ACCOUNTS_SCHEMA
+    assert "mask" in columns
     assert column_class(("raw", "plaid_accounts", "mask")) is (
         DataClass.INSTITUTION_ACCOUNT_NUMBER
     )

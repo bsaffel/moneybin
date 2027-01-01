@@ -20,6 +20,7 @@ from decimal import Decimal
 import polars as pl
 
 from moneybin.extractors.account_identity import IncomingTransaction
+from moneybin.extractors.raw_money import RAW_MONEY
 from moneybin.extractors.tabular.date_detection import parse_amount_str
 from moneybin.extractors.tabular.formats import (
     NumberFormatType,
@@ -284,8 +285,7 @@ def transform_dataframe(
         for field_name in _OPTIONAL_STR_FIELDS:
             optional_out[field_name].append(optional_strs[field_name][idx])
 
-    # Build output DataFrame — data and schema dicts are constructed in
-    # column order matching raw.tabular_transactions.
+    # Column names match raw.tabular_transactions, which types them at load.
     data: dict[str, object] = {
         "transaction_id": out_transaction_ids,
         "transaction_date": out_transaction_dates,
@@ -302,27 +302,12 @@ def transform_dataframe(
         "source_origin": out_source_origins,
         "import_id": out_import_ids,
     }
-    schema = {
-        "transaction_id": pl.Utf8,
-        "transaction_date": pl.Date,
-        "post_date": pl.Date,
-        "amount": pl.Decimal(precision=18, scale=2),
-        "description": pl.Utf8,
-        "original_amount": pl.Utf8,
-        "original_date_str": pl.Utf8,
-        "balance": pl.Decimal(precision=18, scale=2),
-        "row_number": pl.Int32,
-        "source_account_key": pl.Utf8,
-        "source_file": pl.Utf8,
-        "source_type": pl.Utf8,
-        "source_origin": pl.Utf8,
-        "import_id": pl.Utf8,
-    }
     for field_name in _OPTIONAL_STR_FIELDS:
         data[field_name] = optional_out[field_name]
-        schema[field_name] = pl.Utf8
 
-    transactions = pl.DataFrame(data, schema=schema)
+    transactions = pl.DataFrame(
+        data, schema_overrides={"amount": RAW_MONEY, "balance": RAW_MONEY}
+    )
 
     rows_rejected = len(rejected_rows)
     logger.info(

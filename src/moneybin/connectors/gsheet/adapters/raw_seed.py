@@ -107,8 +107,7 @@ class RawSeedAdapter:
         ``(connection_id, row_hash)`` primary key. Rather than silently
         keeping only one, we surface the duplicate explicitly so the user
         can disambiguate (typically by adding an ID/Note column in the
-        sheet). Returns an empty frame with the correct schema when the
-        input is empty.
+        sheet).
         """
         records = df.to_dicts()
         rows: list[dict[str, object]] = []
@@ -146,18 +145,7 @@ class RawSeedAdapter:
                 "or remove the duplicates, before connecting."
             )
 
-        if rows:
-            return pl.DataFrame(rows)
-        return pl.DataFrame(
-            schema={
-                "connection_id": pl.String,
-                "spreadsheet_id": pl.String,
-                "sheet_gid": pl.Int64,
-                "row_number": pl.Int64,
-                "row_hash": pl.String,
-                "data": pl.String,
-            }
-        )
+        return pl.DataFrame(rows)
 
     def load(
         self,

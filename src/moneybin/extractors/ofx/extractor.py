@@ -36,6 +36,7 @@ from moneybin.extractors.institution_resolution import (
     display_name_for_fid,
     slug_for_fid,
 )
+from moneybin.extractors.raw_money import RAW_MONEY
 from moneybin.tables import (
     OFX_ACCOUNTS,
     OFX_BALANCES,
@@ -223,12 +224,11 @@ def _disambiguate_colliding_fitids(transactions: list[dict[str, Any]]) -> int:
     return rewritten
 
 
-_DECIMAL_AMOUNT = pl.Decimal(precision=18, scale=2)
-_BALANCE_AMOUNT_OVERRIDES = {
-    "ledger_balance": _DECIMAL_AMOUNT,
-    "available_balance": _DECIMAL_AMOUNT,
-}
-_TRANSACTIONS_AMOUNT_OVERRIDES = {"amount": _DECIMAL_AMOUNT}
+_MONEY_COLUMNS = (
+    ("transactions", "amount"),
+    ("balances", "ledger_balance"),
+    ("balances", "available_balance"),
+)
 
 
 # Pydantic schemas for OFX data validation
@@ -526,13 +526,13 @@ class OFXExtractor:
         import_id: str,
         source_origin: str,
         source_bytes: bytes | None = None,
-    ) -> dict[str, pl.DataFrame]:
+    ) -> dict[str, list[dict[str, Any]]]:
         """Extract all data from an OFX/QFX/QBO file.
 
         Args:
             file_path: Path to the file.
             import_id: UUID of the import batch this extraction belongs to.
-                Stamped on every row in every returned DataFrame.
+                Stamped on every returned row.
             source_origin: Institution slug resolved by the caller (service layer).
                 Stamped on transactions.
             source_bytes: Contents the caller already read from ``file_path``.
@@ -542,7 +542,7 @@ class OFXExtractor:
                 leaving a window a synced folder can rewrite.
 
         Returns:
-            dict with DataFrames for accounts, transactions, balances.
+            Raw rows for accounts, transactions, balances; ``load()`` types them.
 
         Raises:
             FileNotFoundError: If the file doesn't exist.
@@ -573,6 +573,11 @@ class OFXExtractor:
                     ofx, source_file, extraction_timestamp, import_id, source_origin
                 ),
             }
+
+            # Raises on an amount the raw tables cannot hold, so a check
+            # without a database refuses the file just as the import would.
+            for table, column in _MONEY_COLUMNS:
+                pl.Series([row[column] for row in results[table]], dtype=RAW_MONEY)
 
             logger.info(
                 f"Extracted {len(results['accounts'])} account(s), "
@@ -634,11 +639,15 @@ class OFXExtractor:
             ("transactions", OFX_TRANSACTIONS.full_name),
             ("balances", OFX_BALANCES.full_name),
         ):
-            df = data[table_key]
+            rows = data[table_key]
             try:
-                if len(df) > 0:
-                    self.db.ingest_dataframe(qualified, df, on_conflict="upsert")
-                rows_loaded[table_key] = len(df)
+                if rows:
+                    self.db.ingest_dataframe(
+                        qualified,
+                        self.db.table_frame(qualified, rows),
+                        on_conflict="upsert",
+                    )
+                rows_loaded[table_key] = len(rows)
             except Exception as e:
                 raise OFXLoadError(
                     f"OFX raw-table write failed on {table_key}: {type(e).__name__}",
@@ -661,7 +670,7 @@ class OFXExtractor:
         extraction_timestamp: datetime,
         import_id: str,
         source_origin: str,
-    ) -> pl.DataFrame:
+    ) -> list[dict[str, Any]]:
         """Extract account information from OFX data."""
         accounts_data: list[dict[str, Any]] = []
 
@@ -686,22 +695,7 @@ class OFXExtractor:
             }
             accounts_data.append(account_info)
 
-        if accounts_data:
-            return pl.DataFrame(accounts_data)
-        return pl.DataFrame(
-            schema={
-                "source_account_key": pl.String,
-                "routing_number": pl.String,
-                "account_type": pl.String,
-                "institution_org": pl.String,
-                "institution_fid": pl.String,
-                "source_file": pl.String,
-                "extracted_at": pl.Datetime("us", time_zone="UTC"),
-                "import_id": pl.String,
-                "source_type": pl.String,
-                "source_origin": pl.String,
-            }
-        )
+        return accounts_data
 
     def _extract_transactions(
         self,
@@ -710,7 +704,7 @@ class OFXExtractor:
         extraction_timestamp: datetime,
         import_id: str,
         source_origin: str,
-    ) -> pl.DataFrame:
+    ) -> list[dict[str, Any]]:
         """Extract transaction data from OFX file."""
         transactions_data: list[dict[str, Any]] = []
 
@@ -747,8 +741,7 @@ class OFXExtractor:
                     "source_type": "ofx",
                     "source_origin": source_origin,
                     # Overwritten by _disambiguate_colliding_fitids on the rows it
-                    # rewrites. Every row carries the key so the frame keeps a
-                    # BOOLEAN column even when no collision occurred.
+                    # rewrites; every other row states that it was not repaired.
                     "fitid_repaired": False,
                 }
                 transactions_data.append(tx_data)
@@ -766,34 +759,7 @@ class OFXExtractor:
                 row["date_posted"] = datetime.fromisoformat(row["date_posted"]).replace(
                     tzinfo=UTC
                 )
-            return pl.DataFrame(
-                transactions_data,
-                schema_overrides=_TRANSACTIONS_AMOUNT_OVERRIDES,
-            )
-        return self._build_empty_transactions_df()
-
-    def _build_empty_transactions_df(self) -> pl.DataFrame:
-        """Build an empty transactions DataFrame with the correct schema."""
-        return pl.DataFrame(
-            schema={
-                "source_transaction_id": pl.String,
-                "source_account_key": pl.String,
-                "transaction_type": pl.String,
-                "currency_code": pl.String,
-                "date_posted": pl.Datetime("us", time_zone="UTC"),
-                "date_posted_source_date": pl.Date,
-                "amount": _DECIMAL_AMOUNT,
-                "payee": pl.String,
-                "memo": pl.String,
-                "check_number": pl.String,
-                "source_file": pl.String,
-                "extracted_at": pl.Datetime("us", time_zone="UTC"),
-                "import_id": pl.String,
-                "source_type": pl.String,
-                "source_origin": pl.String,
-                "fitid_repaired": pl.Boolean,
-            }
-        )
+        return transactions_data
 
     def _extract_balances(
         self,
@@ -802,7 +768,7 @@ class OFXExtractor:
         extraction_timestamp: datetime,
         import_id: str,
         source_origin: str,
-    ) -> pl.DataFrame:
+    ) -> list[dict[str, Any]]:
         """Extract balance information from OFX file."""
         balances_data: list[dict[str, Any]] = []
 
@@ -844,26 +810,4 @@ class OFXExtractor:
                 }
                 balances_data.append(balance_info)
 
-        if balances_data:
-            return pl.DataFrame(
-                balances_data, schema_overrides=_BALANCE_AMOUNT_OVERRIDES
-            )
-        return pl.DataFrame(
-            schema={
-                "source_account_key": pl.String,
-                "statement_start_date": pl.Datetime("us", time_zone="UTC"),
-                "statement_end_date": pl.Datetime("us", time_zone="UTC"),
-                "statement_start_source_date": pl.Date,
-                "statement_end_source_date": pl.Date,
-                "ledger_balance": _DECIMAL_AMOUNT,
-                "ledger_balance_date": pl.Datetime("us", time_zone="UTC"),
-                "ledger_balance_source_date": pl.Date,
-                "available_balance": _DECIMAL_AMOUNT,
-                "currency_code": pl.String,
-                "source_file": pl.String,
-                "extracted_at": pl.Datetime("us", time_zone="UTC"),
-                "import_id": pl.String,
-                "source_type": pl.String,
-                "source_origin": pl.String,
-            }
-        )
+        return balances_data
