@@ -66,6 +66,11 @@ class ConnectionAttempt:
     launch_context: LaunchContext
     attempt: str = field(default_factory=lambda: secrets.token_urlsafe(32), repr=False)
 
+    @property
+    def expected_host(self) -> str:
+        """Use the same verified host for the catalog and the pairing receipt."""
+        return "claude-ai" if self.assistant == "claude" else "chatgpt"
+
 
 @dataclass(frozen=True)
 class ObservedConnection:
@@ -337,7 +342,7 @@ class ConnectionSession:
         """Only a receipt from this exchange can identify the recipient."""
         if self.phase != "pairing_pending" or self.generation is None:
             raise GuidedStepError
-        expected = "claude-ai" if self.binding.assistant == "claude" else "chatgpt"
+        expected = self.binding.expected_host
         check_active()
         review = await setup.from_pairing(
             attempt=self.binding.attempt,
@@ -349,6 +354,12 @@ class ConnectionSession:
             return self
         try:
             check_active()
+            if (
+                self.active_connection is None
+                or self.active_connection.recipient is None
+                or not review.matches_recipient(self.active_connection.recipient)
+            ):
+                raise ReviewUnavailableError
             terms = await review.review()
             check_active()
             host = remote_host_for_recipient_name(expected)
