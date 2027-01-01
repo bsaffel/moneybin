@@ -106,6 +106,38 @@ def activate(authority: RemoteAuthority) -> str:
     return authority.unlock(timedelta(minutes=10))
 
 
+async def test_discovery_cannot_cross_resume_or_survive_restart(
+    authority: RemoteAuthority,
+    connection: VerifiedConnection,
+    clock: Clock,
+    state: RemoteStateStore,
+    grant: RemoteGrant,
+) -> None:
+    activate(authority)
+    prior = authority.unlock_revision
+    authority.observe_client(connection, "claude-ai", prior)
+    observed = authority.client_observation(connection)
+    assert observed and await authority.current_approval(observed) == grant.approval
+
+    # A delayed request started before Resume, even at the same wall time.
+    authority.resume(intent=authority.begin_unlock())
+    authority.observe_client(connection, "claude-ai", prior)
+    assert authority.client_observation(connection) is None
+    assert await authority.current_approval(observed) is None
+    authority.observe_client(connection, "claude-ai", authority.unlock_revision)
+    fresh = authority.client_observation(connection)
+    assert fresh and await authority.current_approval(fresh) == grant.approval
+
+    restarted = RemoteAuthority(
+        state, RemoteMCPConfig(), now=clock.now, monotonic=clock.monotonic
+    )
+    activate(restarted)
+    assert restarted.client_observation(connection) is None
+    assert await restarted.current_approval(fresh) is None
+    authority.monitor_failed()
+    assert await authority.current_approval(fresh) is None
+
+
 async def test_mac_session_requires_fresh_intent_and_keeps_grant_expiry(
     authority: RemoteAuthority, clock: Clock, connection: VerifiedConnection
 ) -> None:

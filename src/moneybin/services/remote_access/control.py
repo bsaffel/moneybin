@@ -18,6 +18,7 @@ from types import TracebackType
 from typing import Annotated, Literal, Self, TypeGuard
 
 from pydantic import (
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -28,6 +29,7 @@ from pydantic import (
 )
 
 from moneybin.config import MAX_REMOTE_UNLOCK_LEASE_SECONDS
+from moneybin.privacy.authorization import VerifiedConnection
 from moneybin.services.remote_access.models import (
     CONNECTION_PAGE_MAX_ITEMS,
     GrantApproval,
@@ -64,6 +66,24 @@ class ConnectionsRequest(_Request):
         default=CONNECTION_PAGE_MAX_ITEMS, ge=1, le=CONNECTION_PAGE_MAX_ITEMS
     )
     after: str | None = Field(default=None, min_length=1, max_length=256)
+
+
+class ClientActivityRequest(_Request):
+    """Inspect a verified recipient on this worker only."""
+
+    command: Literal["client_activity"] = "client_activity"
+    connection: VerifiedConnection = Field(repr=False)
+    expected_generation: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
+class ClientActivity(BaseModel):
+    """One nonfinancial observation with freshly read owner decisions."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+
+    observed_at: AwareDatetime
+    approval: GrantApproval = Field(repr=False)
+    standing_consent: bool = Field(strict=True)
 
 
 _PAIRING_VALUE = r"^[A-Za-z0-9_-]{43}$"
@@ -166,6 +186,7 @@ class ApproveRequest(_Request):
 ControlRequest = Annotated[
     StatusRequest
     | ConnectionsRequest
+    | ClientActivityRequest
     | BeginPairingRequest
     | CancelPairingRequest
     | ReviewReceiptRequest

@@ -18,6 +18,8 @@ from moneybin.services.remote_access.control import (
     ApproveRequest,
     BeginPairingRequest,
     CancelPairingRequest,
+    ClientActivity,
+    ClientActivityRequest,
     ConnectionsRequest,
     ControlReply,
     ControlRequest,
@@ -212,6 +214,33 @@ class RemoteOperatorClient:
             return ConnectionPage.model_validate(result)
         except ValueError:
             raise LocalControlError("Connection catalog is unavailable.") from None
+
+    async def client_activity(
+        self, connection: VerifiedConnection, *, expected_generation: str
+    ) -> ClientActivity | None:
+        """Read evidence for the exact recipient and worker, without querying reports."""
+        result = await self.request(
+            ClientActivityRequest(
+                connection=connection, expected_generation=expected_generation
+            )
+        )
+        if (
+            set(result) != {"deployment_digest", "generation", "activity"}
+            or result["generation"] != expected_generation
+            or connection.issuer != self._deployment.identity_issuer
+            or connection.subject != self._deployment.owner_subject
+            or connection.resource != self._deployment.resource_url
+        ):
+            raise LocalControlError("Invalid client activity.")
+        if result["activity"] is None:
+            return None
+        try:
+            activity = ClientActivity.model_validate(result["activity"])
+        except ValidationError:
+            raise LocalControlError("Invalid client activity.") from None
+        if activity.approval.connection != connection:
+            raise LocalControlError("Invalid client activity.")
+        return activity
 
     async def begin_pairing(self, *, attempt: str, generation: str, origin: str) -> str:
         """Obtain a single-use proof from the selected worker."""

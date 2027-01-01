@@ -89,6 +89,36 @@ class RemoteAdmission(Middleware):
         self._authority = authority
         self._limits = limits
 
+    def _identity(self) -> tuple[VerifiedConnection, str | None]:
+        token = get_access_token()
+        if token is None:
+            raise ValueError("Missing verified token")
+        claims = token.claims
+        connection = VerifiedConnection(
+            issuer=claims["iss"],
+            subject=claims["sub"],
+            client_id=token.client_id,
+            connection_id=claims["connection_id"],
+            resource=claims["resource"],
+        )
+        if (
+            connection.issuer != self._deployment.identity_issuer
+            or connection.subject != self._deployment.owner_subject
+            or connection.resource != self._deployment.resource_url
+            or get_current_profile(auto_resolve=False) != self._deployment.profile_id
+        ):
+            raise ValueError("Deployment identity mismatch")
+        # The client ID can veto a mismatched binding, never establish proof.
+        expected_host = (
+            "chatgpt" if chatgpt_callback(connection.client_id) else "claude-ai"
+        )
+        host = (
+            expected_host
+            if claims.get("moneybin_verified_host") == expected_host
+            else None
+        )
+        return connection, host
+
     async def on_message(
         self, context: MiddlewareContext[Any], call_next: CallNext[Any, Any]
     ) -> Any:
@@ -126,6 +156,16 @@ class RemoteAdmission(Middleware):
                         for item in result
                     ]
                 }
+        if holder.public_result is not None and holder.unlock_revision is not None:
+            try:
+                connection, host = self._identity()
+                if host is not None:
+                    self._authority.observe_client(
+                        connection, host, holder.unlock_revision
+                    )
+            except (KeyError, TypeError, ValueError, RemoteAccessDeniedError):
+                # Discovery stays available even when verification is unavailable.
+                pass
         return result
 
     async def on_call_tool(
@@ -134,26 +174,8 @@ class RemoteAdmission(Middleware):
         """Authorize every resolved batch operation before entering a tool."""
         observation = _observation()
         stage = "authority"
-        token = get_access_token()
-        claims = token.claims if token is not None else {}
         try:
-            if token is None:
-                raise ValueError("Missing verified token")
-            connection = VerifiedConnection(
-                issuer=claims["iss"],
-                subject=claims["sub"],
-                client_id=token.client_id,
-                connection_id=claims["connection_id"],
-                resource=claims["resource"],
-            )
-            if (
-                connection.issuer != self._deployment.identity_issuer
-                or connection.subject != self._deployment.owner_subject
-                or connection.resource != self._deployment.resource_url
-                or get_current_profile(auto_resolve=False)
-                != self._deployment.profile_id
-            ):
-                raise ValueError("Deployment identity mismatch")
+            connection, verified_host = self._identity()
             arguments = cast(dict[str, JsonValue], context.message.arguments or {})
             stage = "policy"
             operation = resolve_operation(context.message.name, arguments)
@@ -183,19 +205,11 @@ class RemoteAdmission(Middleware):
             raise RemoteAccessDeniedError(
                 "Remote operation is not permitted."
             ) from None
-        # The client ID can veto a mismatched binding, never establish proof.
-        expected_host = (
-            "chatgpt" if chatgpt_callback(connection.client_id) else "claude-ai"
-        )
         with remote_request_scope(
             self._authority,
             request,
             profile_id=self._deployment.profile_id,
-            verified_host=(
-                expected_host
-                if claims.get("moneybin_verified_host") == expected_host
-                else None
-            ),
+            verified_host=verified_host,
         ):
             return await call_next(context)
 
@@ -281,6 +295,8 @@ class RemoteApp:
     ) -> None:
         """Bound request input and retain protected permits through actual sends."""
         holder = RequestHolder()
+        if scope["path"] == "/mcp" and scope["method"] == "POST":
+            holder.unlock_revision = self._authority.unlock_revision
         scope[HOLDER_SCOPE_KEY] = holder
         if scope["path"] in {
             "/register",

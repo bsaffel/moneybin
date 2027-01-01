@@ -39,6 +39,15 @@ class UnlockIntent:
     revision: int
 
 
+@dataclass(frozen=True, repr=False)
+class ClientObservation:
+    """Only the latest authenticated discovery survives within an unlock."""
+
+    connection: VerifiedConnection
+    host: str
+    observed_at: datetime
+
+
 @dataclass(frozen=True, eq=False)
 class RemoteRequest:
     """A request retains its original grant and local unlock generation."""
@@ -83,6 +92,7 @@ class RemoteAuthority:
         self._storage_failed = False
         self._draining = 0
         self._unlock_revision = 0
+        self._activity: ClientObservation | None = None
 
     @property
     def deployment(self) -> ProfileDeployment:
@@ -91,6 +101,7 @@ class RemoteAuthority:
 
     def _invalidate(self) -> None:
         self._unlock_revision += 1
+        self._activity = None
         self._lease_id = None
         self._lease_end = None
         self._lease_wall_end = None
@@ -224,6 +235,53 @@ class RemoteAuthority:
             lease_id = self._lease_id
         record_owner_decision("remote.unlocked")
         return lease_id
+
+    @property
+    def unlock_revision(self) -> int:
+        """Snapshot at HTTP ingress so delayed requests cannot cross Resume."""
+        with self._mutex:
+            return self._unlock_revision
+
+    def observe_client(
+        self, connection: VerifiedConnection, host: str, revision: int
+    ) -> None:
+        """Keep discovery independent of financial authorization and storage."""
+        with self._mutex:
+            wall, _ = self._clock()
+            if self._lease_id is not None and revision == self._unlock_revision:
+                self._activity = ClientObservation(connection, host, wall)
+
+    def client_observation(
+        self, connection: VerifiedConnection
+    ) -> ClientObservation | None:
+        """Return only a match on a live, monitored lease."""
+        with self._mutex:
+            if (
+                self.status()[0]
+                or self._activity is None
+                or self._activity.connection != connection
+                or connection in self._denied_connections
+            ):
+                return None
+            return self._activity
+
+    async def current_approval(
+        self, observation: ClientObservation
+    ) -> GrantApproval | None:
+        """Recheck the observation and grant after reading the consent ledger."""
+        async with self._administration:
+            grant = await self._state.get_grant(observation.connection)
+            with self._mutex:
+                if (
+                    self.client_observation(observation.connection) is not observation
+                    or grant is None
+                    or grant.revoked
+                    or grant.id in self._revoked
+                    or grant.approval.connection != observation.connection
+                    or grant.approval.is_expired_at(self._now())
+                ):
+                    return None
+                return grant.approval
 
     async def register_request(
         self, connection: VerifiedConnection, operation: str
@@ -360,6 +418,11 @@ class RemoteAuthority:
             else:
                 record_approval(self.deployment, grant)
                 with self._mutex:
+                    if (
+                        self._activity
+                        and self._activity.connection == approval.connection
+                    ):
+                        self._activity = None
                     self._check_session()
                 return grant
             finally:
