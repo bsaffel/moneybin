@@ -102,6 +102,28 @@ def test_pocket_native_environment_is_private_and_secret_free_in_argv(
     assert not recipe.cwd.exists()
 
 
+def test_pocket_uses_packaged_branding_on_bootstrap_and_restart(tmp_path: Path) -> None:
+    recipe = _recipe(tmp_path)
+    key = SecretStr("synthetic-encryption-key")
+    setup = recipe.private_bootstrap_environment(key, SecretStr("synthetic-api-key"))
+    ordinary = recipe.pocket_environment(key)
+    assert setup == {**ordinary, "STATIC_API_KEY": "synthetic-api-key"}
+    assert ordinary == _recipe(tmp_path).pocket_environment(key)
+    assert ordinary["UI_CONFIG_DISABLED"] == "true"
+    root = Path(__file__).resolve().parents[4]
+    for mode in ("light", "dark"):
+        path = Path(ordinary[f"LOGO_{mode.upper()}_PATH"])
+        assert path.is_absolute() and path.is_relative_to(root / "src/moneybin")
+        assert (
+            path.read_bytes()
+            == (root / "docs/assets" / f"moneybin-logo-on-{mode}.svg").read_bytes()
+        )
+    favicon = Path(ordinary["FAVICON_PATH"])
+    assert favicon.is_absolute() and favicon.is_relative_to(root / "src/moneybin")
+    assert 'viewBox="0 0 48 48"' in favicon.read_text()
+    assert not recipe.cwd.exists()
+
+
 def test_two_profiles_keep_embedded_actor_ports_and_storage_separate(
     tmp_path: Path,
 ) -> None:

@@ -44,6 +44,15 @@ def application_configuration(*, public: bool = False) -> list[dict[str, Any]]:
         return [{"key": "uiConfigDisabled", "type": "boolean", "value": "true"}]
     return [
         {"key": "appName", "type": "", "value": "MoneyBin"},
+        {
+            "key": "assetEnvFiles",
+            "type": "",
+            "value": json.dumps({
+                "LOGO_LIGHT_PATH": "moneybin-logo-on-light.svg",
+                "LOGO_DARK_PATH": "moneybin-logo-on-dark.svg",
+                "FAVICON_PATH": "moneybin-favicon.svg",
+            }),
+        },
         {"key": "webauthnUserVerification", "type": "", "value": "required"},
         {"key": "allowUserSignups", "type": "", "value": "disabled"},
     ]
@@ -924,7 +933,7 @@ async def test_effective_application_configuration_uses_two_private_gets(
                 "isPublic": False,
                 "envOverride": False,
             },
-            {"key": "assetEnvFiles", "type": "", "value": "{}"},
+            {"key": "unknownObject", "type": "", "value": "{}"},
         ])
         for row in rows:
             row.update({"isPublic": False, "envOverride": False})
@@ -944,7 +953,13 @@ async def test_effective_application_configuration_uses_two_private_gets(
 
 @pytest.mark.parametrize(
     "key",
-    ["appName", "webauthnUserVerification", "allowUserSignups", "uiConfigDisabled"],
+    [
+        "appName",
+        "assetEnvFiles",
+        "webauthnUserVerification",
+        "allowUserSignups",
+        "uiConfigDisabled",
+    ],
 )
 @pytest.mark.parametrize(
     "drift",

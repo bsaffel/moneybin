@@ -24,6 +24,12 @@ from moneybin.services.remote_access.control import (
     ControlRequest,
     StatusRequest,
 )
+from moneybin.services.remote_access.identity_setup import (
+    IdentitySetupError,
+    IdentitySetupReceipt,
+    VerifiedOwnerEnrollment,
+    resume_identity_setup,
+)
 from moneybin.services.remote_access.launch_gate import admit_profile_launch
 from moneybin.services.remote_access.state import RemoteStateStore
 from moneybin.services.user_reports_service import UserReportsService
@@ -40,7 +46,13 @@ from tests.moneybin.test_mcp.remote.test_oauth_flow import (
     _register,  # pyright: ignore[reportPrivateUsage]  # shared OAuth requests
     oauth_flow,
 )
-from tests.moneybin.test_mcp.remote.test_pocket import CLIENT, OWNER, VALUE
+from tests.moneybin.test_mcp.remote.test_pocket import (
+    CLIENT,
+    KEY,
+    OWNER,
+    SECRET_ID,
+    VALUE,
+)
 
 isolated = test_onboarding.isolated
 intent = test_onboarding.intent
@@ -234,6 +246,39 @@ async def test_saved_profile_to_reports_only_then_revoked_after_restart(
         assert (await _report(browser, access)).status_code == 200
         assert (await client.revoke(grant.id))["withdrawn"]
         assert await proxy.load_access_token(access) is None
+
+    # The operator recovers inside Pocket ID. MoneyBin can only observe the
+    # original owner again, with no first-enrollment or recovery token.
+    provider.events.clear()
+    receipt = IdentitySetupReceipt(OWNER, CLIENT, SECRET_ID)
+    with resume_identity_setup(bootstrap=intent.bootstrap, existing_authority=True) as (
+        _,
+        prepared,
+    ):
+
+        async def observe() -> VerifiedOwnerEnrollment | IdentitySetupReceipt:
+            return await prepared.provision(
+                owner_spec=intent.owner_spec,
+                api_key=SecretStr(KEY),
+                config=spec.config,
+                store=intent.store,
+                verify_receipt=receipt,
+            )
+
+        provider.overrides[key] = 200, []
+        with pytest.raises(IdentitySetupError):
+            await observe()
+        provider.overrides[key] = (
+            200,
+            [{"id": "replacement", "credentialID": "synthetic-recovered"}],
+        )
+        owner = provider.users[OWNER]
+        provider.users[OWNER] = {**owner, "id": "different-owner"}
+        with pytest.raises(IdentitySetupError):
+            await observe()
+        provider.users[OWNER] = owner
+        assert await observe() == VerifiedOwnerEnrollment(receipt, 1)
+    assert all(event.startswith("GET ") for event in provider.events)
 
     async with _runtime(intent, monkeypatch) as (restarted, auth, browser, current):
         assert current != generation and restarted.authority.status()[0]

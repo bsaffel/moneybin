@@ -14,6 +14,7 @@ from pydantic import SecretStr
 from moneybin.mcp.remote.ingress import TailscaleIngress
 from moneybin.services.remote_access.identity_setup import pocket_bootstrap
 from moneybin.services.remote_access.models import ProfileBootstrap
+from moneybin.services.remote_access.pocket import POCKET_BRANDING_FILES
 
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 _ASSET = re.compile(r"/_app/immutable/[A-Za-z0-9._/-]{1,480}\Z")
@@ -145,9 +146,13 @@ class NativeIdentityRecipe:
 
     def pocket_environment(self, encryption_key: SecretStr) -> dict[str, str]:
         """Pocket ID 3.2.0 environment; no ordinary provisioning API credential."""
+        branding = Path(__file__).with_name("branding")
         return {
             "APP_ENV": "production",
             "APP_NAME": "MoneyBin",
+            **{
+                key: str(branding / name) for key, name in POCKET_BRANDING_FILES.items()
+            },
             "APP_URL": self.ingress.deployment.identity_issuer,
             "ENCRYPTION_KEY": self._secret(encryption_key),
             "UNIX_SOCKET": "pocket.sock",
