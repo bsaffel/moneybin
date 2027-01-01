@@ -568,7 +568,7 @@ class TestImportMutating:
         result.assert_success()
         payload = json.loads(result.stdout)
         assert payload["status"] == "ok"
-        assert payload["data"]["rows_loaded"] > 0
+        assert payload["data"]["row_count"] > 0
 
     def test_import_delete_format(
         self, _mutating_profile_template: Path, tmp_path: Path

@@ -627,26 +627,25 @@ Every read-only and write-shaped CLI command supports `--output json` and emits 
 
 ```json
 {
-  "imported_count": 142,
-  "already_imported_count": 0,
-  "failed_count": 0,
-  "total_count": 142,
+  "total_count": 1,
+  "outcome_counts": { "imported": 1 },
   "transforms_applied": true,
   "transforms_duration_seconds": 3.7,
   "files": [
     {
       "path": "/abs/path/statement.ofx",
-      "status": "imported",
       "source_type": "ofx",
-      "rows_loaded": 142,
       "import_id": "8f3a...",
+      "outcome": "imported",
+      "row_count": 142,
+      "row_kind": "transactions",
       "error": null
     }
   ]
 }
 ```
 
-On extractor failure (single-file path), the same envelope shape is emitted with `failed_count: 1` and `files[0].error` set to the exception class name (e.g. `"ValueError"`, `"PermissionError"`).
+On extractor failure (single-file path), the same envelope shape is emitted with `files[0].outcome` set to the reason the file did not load, and `files[0].error` set to the exception class name (e.g. `"ValueError"`, `"PermissionError"`).
 
 ### `sync pull` data shape
 

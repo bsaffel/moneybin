@@ -43,7 +43,7 @@ def mark_total_failure(
     which would discard the per-file `files` payload precisely when the caller
     needs it to see what broke.
     """
-    failed = [r for r in batch.per_file if r.status == "failed"]
+    failed = [r for r in batch.per_file if r.disposition == "failed"]
     if not failed or len(failed) != len(batch.per_file):
         return envelope
 

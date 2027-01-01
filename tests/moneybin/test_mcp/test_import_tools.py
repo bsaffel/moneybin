@@ -155,7 +155,7 @@ async def test_batch_routes_each_ref_to_its_explicit_account(
     first, second, _ = account_statements
     paths = [first, second]
     pending = await import_files(paths=paths, refresh=False)
-    assert [row.status for row in pending.data.files] == ["confirmation_required"] * 2
+    assert [row.outcome for row in pending.data.files] == ["needs_decision"] * 2
     [retry] = [a for a in pending.actions if "account_bindings_by_path" in a]
     assert all(path in retry for path in paths)
     assert retry.count("@0") == 2
@@ -172,7 +172,7 @@ async def test_batch_routes_each_ref_to_its_explicit_account(
         return_value=RefreshResult(applied=True, duration_seconds=0.1),
     ) as refresh:
         result = await import_files(paths=paths, account_bindings_by_path=bindings)
-    assert result.data.imported_count == 2
+    assert result.data.outcome_counts == {"imported": 2}
     assert result.data.transforms_applied
     refresh.assert_called_once()
     with get_database(read_only=True) as db:
@@ -186,12 +186,11 @@ async def test_batch_routes_each_ref_to_its_explicit_account(
         paths=paths, refresh=False, account_bindings_by_path=bindings
     )
     assert again.error is None
-    assert again.data.imported_count == again.data.failed_count == 0
-    assert again.data.already_imported_count == 2
-    assert [(row.status, row.import_id) for row in again.data.files] == [
+    assert again.data.outcome_counts == {"already_imported": 2}
+    assert [(row.outcome, row.import_id) for row in again.data.files] == [
         ("already_imported", row.import_id) for row in result.data.files
     ]
-    assert all(row.rows_loaded == 0 for row in again.data.files)
+    assert all(row.row_count == 0 for row in again.data.files)
     with get_database(read_only=True) as db:
         assert db.execute("SELECT COUNT(*) FROM raw.ofx_transactions").fetchone() == (
             4,
@@ -200,7 +199,7 @@ async def test_batch_routes_each_ref_to_its_explicit_account(
     forced = await import_files(
         paths=paths, refresh=False, force=True, account_bindings_by_path=bindings
     )
-    assert forced.data.imported_count == 2
+    assert forced.data.outcome_counts == {"imported": 2}
     assert {row.import_id for row in forced.data.files}.isdisjoint(
         row.import_id for row in result.data.files
     )
@@ -225,7 +224,7 @@ async def test_batch_ref_cannot_fall_back_to_an_ofx_source_key(
         refresh=False,
         account_bindings_by_path={first: {"@9": "ACC001"}},
     )
-    assert result.data.files[0].status == "failed"
+    assert result.data.files[0].outcome == "needs_help"
     assert "proposal_ref" in (result.data.files[0].error or "")
     with get_database(read_only=True) as db:
         assert db.execute(
@@ -237,7 +236,7 @@ async def test_batch_ref_cannot_fall_back_to_an_ofx_source_key(
     flat = await import_files(
         paths=[first], refresh=False, account_bindings={"@9": "ACC001"}
     )
-    assert flat.data.imported_count == 1
+    assert flat.data.outcome_counts == {"imported": 1}
 
 
 async def test_batch_retries_only_pending_accounts(
@@ -250,15 +249,15 @@ async def test_batch_retries_only_pending_accounts(
         account_bindings_by_path={first: {"@0": "new"}, second: {"@0": "missing"}},
     )
     created, invalid, pending = result.data.files
-    assert created.status == "imported" and len(created.accounts_created) == 1
-    assert invalid.status == "failed" and "9876511111" not in str(invalid.error)
-    assert pending.status == "confirmation_required"
+    assert created.outcome == "imported" and len(created.accounts_created) == 1
+    assert invalid.outcome == "needs_help" and "9876511111" not in str(invalid.error)
+    assert pending.outcome == "needs_decision"
     [retry] = [a for a in result.actions if "account_bindings" in a]
     assert third in retry and first not in retry and second not in retry
     retried = await import_files(
         paths=[third], refresh=False, account_bindings_by_path={third: {"@0": "ACC002"}}
     )
-    assert retried.data.imported_count == 1
+    assert retried.data.outcome_counts == {"imported": 1}
 
 
 @pytest.mark.parametrize(
@@ -342,10 +341,10 @@ async def test_batch_routes_explicit_relative_paths_before_content_dedup(
         account_bindings_by_path={first.name: {"@0": "ACC001"}},
     )
     first_row, second_row = result.data.files
-    assert first_row.status == "imported"
-    assert second_row.status == "already_imported"
+    assert first_row.outcome == "imported"
+    assert second_row.outcome == "already_imported"
     assert second_row.import_id == first_row.import_id
-    assert second_row.rows_loaded == 0
+    assert second_row.row_count == 0
 
 
 async def test_import_files_preserves_single_file_account_naming(
@@ -356,7 +355,7 @@ async def test_import_files_preserves_single_file_account_naming(
 
     first, *_ = account_statements
     pending = await import_files(paths=[first], refresh=False)
-    assert pending.data.files[0].status == "confirmation_required"
+    assert pending.data.files[0].outcome == "needs_decision"
     [retry] = [a for a in pending.actions if "account_bindings_by_path" in a]
     assert "account_metadata" in retry
     assert "suggested_name" in retry
@@ -430,8 +429,6 @@ async def test_import_files_coarse_preserves_warning_actions(
 
     response = build_envelope(
         data=ImportFilesPayload(
-            imported_count=1,
-            failed_count=0,
             total_count=1,
             transforms_applied=False,
             transforms_duration_seconds=None,
@@ -439,9 +436,9 @@ async def test_import_files_coarse_preserves_warning_actions(
             files=[
                 ImportPerFileRow(
                     path="/Users/example/statement.csv",
-                    status="complete",
+                    outcome="imported",
                     source_type="csv",
-                    rows_loaded=1,
+                    row_count=1,
                     import_id="imp_warning",
                     error=None,
                 )
@@ -1577,7 +1574,7 @@ async def test_import_preview_coarse_post_date_matches_what_import_stores(
             result = ImportService(db).import_file(
                 xlsx, replace(request, account_bindings=bindings), refresh=False
             )
-        assert result.rows_loaded == 2
+        assert result.row_count == 2
         stored_post_dates = [
             row[0]
             for row in db.execute(
@@ -1650,7 +1647,7 @@ async def test_import_preview_post_date_only_override_matches_what_import_stores
             result = ImportService(db).import_file(
                 xlsx, replace(request, account_bindings=bindings), refresh=False
             )
-        assert result.rows_loaded == 2
+        assert result.row_count == 2
         stored_post_dates = [
             row[0]
             for row in db.execute(
@@ -1723,7 +1720,7 @@ async def test_import_preview_post_date_only_override_with_native_transaction_da
             result = ImportService(db).import_file(
                 xlsx, replace(request, account_bindings=bindings), refresh=False
             )
-        assert result.rows_loaded == 2
+        assert result.row_count == 2
         stored = db.execute(
             "SELECT transaction_date, post_date FROM raw.tabular_transactions "
             "ORDER BY transaction_date"
@@ -1994,7 +1991,7 @@ async def test_import_confirm_ignores_format_created_after_preview(
         save_format=False,
     )
 
-    assert confirmed.data.status == "complete"
+    assert confirmed.data.outcome == "imported"
     assert confirmed.data.merged_mapping == {
         "transaction_date": "Date",
         "description": "Description",
@@ -2027,7 +2024,7 @@ async def test_import_confirm_refreshes_unless_told_not_to(
         previewed_csv, new_account="Checking", refresh=refresh
     )
 
-    assert confirmed.data.status == "complete"
+    assert confirmed.data.outcome == "imported"
     assert import_refresh.call_count == int(refresh)
     assert confirmed.data.transforms_applied is refresh
     assert confirmed.data.transforms_duration_seconds == (2.5 if refresh else None)
@@ -2057,7 +2054,7 @@ async def test_import_confirm_of_a_repeat_is_a_no_op_until_forced(
 
     repeat = await _confirm_csv(previewed_csv, refresh=False)
     assert repeat.error is None, repeat.error
-    assert repeat.data.kind == repeat.data.status == "already_imported"
+    assert repeat.data.kind == repeat.data.outcome == "already_imported"
     assert repeat.data.import_id == first.data.import_id
     assert any("force=True" in a for a in repeat.actions)
     assert not any("import_revert" in a for a in repeat.actions)
@@ -2077,9 +2074,8 @@ async def test_import_files_reports_a_repeat_as_a_success(
     for paths in ([str(copy)], [str(previewed_csv), str(copy)]):
         repeat = await import_files(paths=paths, refresh=False)
         assert repeat.error is None, repeat.error
-        assert repeat.data.already_imported_count == len(paths)
-        assert repeat.data.imported_count == repeat.data.failed_count == 0
-        assert {(f.status, f.import_id) for f in repeat.data.files} == {
+        assert repeat.data.outcome_counts == {"already_imported": len(paths)}
+        assert {(f.outcome, f.import_id) for f in repeat.data.files} == {
             ("already_imported", first.data.import_id)
         }
         assert any("nothing to do" in a for a in repeat.actions)
@@ -2584,7 +2580,7 @@ async def test_import_confirm_sign_revalidation_rolls_back_all_raw_rows(
             return BridgeApplyResult(
                 outcome="applied",
                 import_id=import_id,
-                rows_loaded=1,
+                row_count=1,
                 format_name="must_rollback",
                 expected_row_count=1,
                 actual_row_count=1,
@@ -2761,7 +2757,7 @@ async def test_confirming_a_tabular_sign_change_reads_the_file_twice(
     )
 
     assert response.error is None
-    assert response.data.rows_loaded == 2
+    assert response.data.row_count == 2
     assert read.call_count == 2
 
 
@@ -2841,7 +2837,7 @@ async def test_import_confirm_coarse_revalidates_bridge_sign_inside_write_attemp
     applied = BridgeApplyResult(
         outcome="applied",
         import_id="imp_bridge_sign",
-        rows_loaded=1,
+        row_count=1,
         format_name="bridge_recipe",
         expected_row_count=1,
         actual_row_count=1,
@@ -3024,7 +3020,7 @@ async def test_direct_sign_reply_authorizes_one_unchanged_import(
             assert result["error"]["code"] == error_code
             assert "confirmation_token" not in str(result)
         else:
-            assert result["status"] == "ok" and result["data"]["rows_loaded"] == 2
+            assert result["status"] == "ok" and result["data"]["row_count"] == 2
         _assert_card_import(card_preview, committed=error_code is None)
         replay = await resume()
         assert replay["error"]["code"] == error_codes.MUTATION_CONFIRMATION_REPLAYED
@@ -3069,7 +3065,7 @@ async def test_sign_relay_names_the_proposal_and_retention(
         confirmation_token=details["confirmation_token"],
         approved_sign_convention="negative_is_income",
     )
-    assert confirmed.error is None and confirmed.data.rows_loaded > 0
+    assert confirmed.error is None and confirmed.data.row_count > 0
 
 
 @pytest.mark.parametrize("mode", [{}, {"form": {}}])
@@ -3088,7 +3084,7 @@ async def test_sign_prompt_cannot_be_bypassed_with_a_relay_token(
     )
     assert refused.error and refused.error.code == error_codes.MUTATION_INVALID_INPUT
     confirmed = await import_confirm(preview_id=card_preview)
-    assert confirmed.error is None and confirmed.data.rows_loaded > 0
+    assert confirmed.error is None and confirmed.data.row_count > 0
     ctx.elicit.assert_awaited_once()
     message = ctx.elicit.await_args.args[0]
     assert "negative_is_income" in message and "save" in message.lower()
@@ -3181,7 +3177,7 @@ async def test_import_confirm_bridge_sign_degraded_client_retries_with_opaque_to
     applied = BridgeApplyResult(
         outcome="applied",
         import_id="imp_bridge_token",
-        rows_loaded=1,
+        row_count=1,
         format_name="bridge_recipe",
         expected_row_count=1,
         actual_row_count=1,
@@ -3302,7 +3298,7 @@ async def test_import_confirm_bridge_token_without_reconstructed_proposal_is_mis
     invalid = SimpleNamespace(
         outcome="invalid",
         import_id=None,
-        rows_loaded=0,
+        row_count=0,
         format_name=None,
         expected_row_count=1,
         actual_row_count=0,
@@ -3461,7 +3457,7 @@ async def test_import_confirm_coarse_applies_pdf_bridge_by_preview_id(
     applied = BridgeApplyResult(
         outcome="applied",
         import_id="imp_pdf",
-        rows_loaded=2,
+        row_count=2,
         format_name="example_pdf",
         expected_row_count=2,
         actual_row_count=2,
@@ -3510,7 +3506,7 @@ async def test_import_confirm_coarse_keeps_pdf_preview_live_when_bridge_is_inval
     invalid = SimpleNamespace(
         outcome="invalid",
         import_id=None,
-        rows_loaded=0,
+        row_count=0,
         format_name=None,
         expected_row_count=1,
         actual_row_count=0,
@@ -3528,7 +3524,6 @@ async def test_import_confirm_coarse_keeps_pdf_preview_live_when_bridge_is_inval
         bridge_response={"recipe": {"version": 1}, "rows": [{}]},
     )
 
-    assert response.data.status == "invalid"
     assert (response.data.outcome, response.data.row_count) == ("needs_help", 0)
     from moneybin.database import get_database
     from moneybin.repositories.import_previews_repo import ImportPreviewsRepo
@@ -3574,7 +3569,7 @@ async def test_import_confirm_invalid_bridge_flushes_observation_once_after_roll
         return SimpleNamespace(
             outcome="invalid",
             import_id=None,
-            rows_loaded=0,
+            row_count=0,
             format_name=None,
             expected_row_count=1,
             actual_row_count=0,
@@ -3593,7 +3588,6 @@ async def test_import_confirm_invalid_bridge_flushes_observation_once_after_roll
         bridge_response={"recipe": {"version": 1}, "rows": [{}]},
     )
 
-    assert response.data.status == "invalid"
     assert (response.data.outcome, response.data.row_count) == ("needs_help", 0)
     metric.labels.assert_called_once_with(outcome="invalid")
     metric.labels.return_value.inc.assert_called_once_with()
@@ -3702,7 +3696,7 @@ async def test_import_confirm_success_flushes_observations_exactly_once(
         new_account="Checking",
     )
 
-    assert response.data.status == "complete"
+    assert response.data.outcome == "imported"
     counter.labels.assert_called_once_with(outcome="accepted")
     counter.labels.return_value.inc.assert_called_once_with()
     histogram.labels.assert_called_once_with(source_type="tabular")
@@ -3966,7 +3960,7 @@ async def test_import_confirm_coarse_answers_the_pdf_account_gate(
         confirmation_token=str(sign.error.details["confirmation_token"]),
         approved_sign_convention="negative_is_income",
     )
-    assert gated.data.status == "confirmation_required"
+    assert gated.data.outcome == "needs_decision"
     # The envelope masks source_account_key — it is an ACCOUNT_IDENTIFIER
     # (CRITICAL) — so the key is not what an agent binds on. proposal_ref is:
     # it rides the same proposal and stays readable, which is what makes this
@@ -4000,7 +3994,7 @@ async def test_import_confirm_coarse_answers_the_pdf_account_gate(
     assert [a["account_name"] for a in answered.data.accounts_created] == ["Road Trips"]
     # Rows, not just a clean envelope: the binding has to survive all the way
     # into the load, which is the hop that silently dropped it.
-    assert answered.data.rows_loaded > 0
+    assert answered.data.row_count > 0
 
 
 async def test_import_confirm_coarse_forwards_bindings_to_the_bridge_apply(
@@ -4029,7 +4023,7 @@ async def test_import_confirm_coarse_forwards_bindings_to_the_bridge_apply(
     applied = BridgeApplyResult(
         outcome="applied",
         import_id="imp_bridge_bound",
-        rows_loaded=1,
+        row_count=1,
         format_name="bridge_recipe",
         expected_row_count=1,
         actual_row_count=1,
@@ -4128,8 +4122,8 @@ async def test_import_preview_coarse_mapping_override_corrects_swapped_columns(
         new_account="Checking",
         account_bindings={"checking": "new"},
     )
-    assert confirmed.data.status == "complete"
-    assert confirmed.data.rows_loaded == 2
+    assert confirmed.data.outcome == "imported"
+    assert confirmed.data.row_count == 2
 
 
 async def test_mapping_override_to_single_amount_retires_the_split_sign_rule(
@@ -4142,7 +4136,7 @@ async def test_mapping_override_to_single_amount_retires_the_split_sign_rule(
     The detector sees Debit/Credit and infers ``split_debit_credit``. Carrying
     that convention onto a single-``amount`` mapping makes ``_extract_amounts``
     take the split branch, find no debit_amount, and reject every row — the
-    confirm then reports ``complete`` with ``rows_loaded: 0`` and no error,
+    confirm then reports ``imported`` with ``row_count: 0`` and no error,
     which is exactly the silent failure the confirm gate exists to prevent.
     """
     csv = tmp_path / "split.csv"
@@ -4170,8 +4164,8 @@ async def test_mapping_override_to_single_amount_retires_the_split_sign_rule(
         new_account="Checking",
         account_bindings={"checking": "new"},
     )
-    assert confirmed.data.status == "complete"
-    assert confirmed.data.rows_loaded == 2
+    assert confirmed.data.outcome == "imported"
+    assert confirmed.data.row_count == 2
 
 
 async def test_headerless_excel_previews_and_confirms_cleanly(
@@ -4207,8 +4201,8 @@ async def test_headerless_excel_previews_and_confirms_cleanly(
         new_account="Checking",
         account_bindings={"checking": "new"},
     )
-    assert confirmed.data.status == "complete"
-    assert confirmed.data.rows_loaded == 2
+    assert confirmed.data.outcome == "imported"
+    assert confirmed.data.row_count == 2
 
 
 async def test_import_preview_coarse_rejects_invalid_mapping_override(
@@ -4281,7 +4275,7 @@ async def test_import_preview_confirm_status_coarse_workflow(
         import_id=confirmed.data.import_id,
     )
 
-    assert confirmed.data.status == "complete"
+    assert confirmed.data.outcome == "imported"
     assert status.data.sections[0].records[0]["status"] == "complete"
 
 
@@ -4312,7 +4306,7 @@ async def test_import_confirm_coarse_surfaces_account_confirmation_instead_of_cr
     assert confirmed.error is None
     data = confirmed.data
     assert isinstance(data, ImportConfirmRequiredPayload)
-    assert data.status == "confirmation_required"
+    assert data.outcome == "needs_decision"
     assert data.reason == "account_confirmation"
     assert data.account_proposals
     # import_confirm is dynamic_classification=True, so the decorator does not
@@ -4334,7 +4328,7 @@ async def test_import_confirm_coarse_gates_low_confidence_reviewed_plan(
     Regression test: the reviewed_plan confirm path never checked confidence
     tier at all. import_preview persists a plan with confidence='low',
     but import_confirm loaded it unconditionally — the transform step
-    then dropped every row it couldn't parse, "succeeding" with rows_loaded=0
+    then dropped every row it couldn't parse, "succeeding" with row_count=0
     and no error (spec Requirement 4: low is never auto-acceptable).
     """
     from moneybin.privacy.payloads.imports import ImportConfirmRequiredPayload
@@ -4358,7 +4352,7 @@ async def test_import_confirm_coarse_gates_low_confidence_reviewed_plan(
     assert confirmed.error is None
     data = confirmed.data
     assert isinstance(data, ImportConfirmRequiredPayload)
-    assert data.status == "confirmation_required"
+    assert data.outcome == "needs_decision"
     assert data.reason == "unknown_layout"
     # The recovery hint tells the agent to send mapping={dest: source_column},
     # so between the proposal and the unmapped list the envelope must name
@@ -5444,16 +5438,16 @@ class TestImportFilesConfirmationRequired:
         ):
             result = await import_files(paths=[str(csv_file)])
 
-        # Uniform shape: single-file confirmation_required is one entry in
+        # Uniform shape: a single file that stopped to ask is one entry in
         # data.files[] (mirrors the multi-file path) — callers branch on
-        # data.files[i].status, not on payload shape.
+        # data.files[i].outcome, not on payload shape.
         data = result.data
         from moneybin.privacy.payloads.imports import ImportFilesPayload
 
         assert isinstance(data, ImportFilesPayload)
         assert len(data.files) == 1
         row = data.files[0]
-        assert row.status == "confirmation_required"
+        assert row.outcome == "needs_decision"
         payload = row.confirmation_payload
         assert payload is not None
         assert payload.get("channel") == "tabular"
@@ -6149,7 +6143,7 @@ class TestImportFilesPdfBridge:
         data = result.data
         assert isinstance(data, ImportFilesPayload)
         row = data.files[0]
-        assert row.status == "confirmation_required"
+        assert row.outcome == "needs_decision"
         payload = row.confirmation_payload
         assert payload is not None
         assert payload.get("channel") == "pdf"
@@ -6235,7 +6229,7 @@ class TestImportFilesPdfSign:
         data = result.data
         assert isinstance(data, ImportFilesPayload)
         row = data.files[0]
-        assert row.status == "confirmation_required"
+        assert row.outcome == "needs_decision"
         payload = row.confirmation_payload
         assert payload is not None
         assert payload.get("reason") == "sign_convention"
@@ -6337,7 +6331,7 @@ class TestImportFilesFailureDetail:
             target.chmod(0o644)
 
         entry = envelope.data.files[0]
-        assert entry.status == "failed"
+        assert entry.outcome == "needs_help"
         assert entry.error_code == error_codes.INFRA_PERMISSION_DENIED
         assert entry.error != "PermissionError"
         assert entry.error is not None
@@ -6496,11 +6490,11 @@ class TestImportFilesFailureDetail:
             bad.chmod(0o644)
 
         assert envelope.to_dict()["status"] == "ok"
-        statuses = {f.status for f in envelope.data.files}
-        assert statuses == {"imported", "failed"}
+        outcomes = {f.outcome for f in envelope.data.files}
+        assert outcomes == {"imported", "needs_help"}
         # The service's own batch loop — not the MCP single-file path — built
-        # this failure row, so assert its content, not just its status.
-        failed_row = next(f for f in envelope.data.files if f.status == "failed")
+        # this failure row, so assert its content, not just its outcome.
+        failed_row = next(f for f in envelope.data.files if f.outcome == "needs_help")
         assert failed_row.error_code == error_codes.INFRA_PERMISSION_DENIED
         assert failed_row.error is not None
         assert failed_row.error != "PermissionError"
@@ -6543,9 +6537,9 @@ class TestEmbeddedRefreshRecoveryActions:
             per_file=[
                 PerFileResult(
                     path=str(path),
-                    status="imported",
+                    outcome="imported",
                     source_type="csv",
-                    rows_loaded=1,
+                    row_count=1,
                 )
                 for path in (first, second)
             ],
@@ -6607,9 +6601,9 @@ class TestEmbeddedRefreshRecoveryActions:
             per_file=[
                 PerFileResult(
                     path=str(path),
-                    status="imported",
+                    outcome="imported",
                     source_type="csv",
-                    rows_loaded=1,
+                    row_count=1,
                 )
                 for path in (first, second)
             ],
@@ -6666,9 +6660,9 @@ class TestEmbeddedRefreshRecoveryActions:
             per_file=[
                 PerFileResult(
                     path=str(path),
-                    status="imported",
+                    outcome="imported",
                     source_type="csv",
-                    rows_loaded=1,
+                    row_count=1,
                 )
                 for path in (first, second)
             ],
@@ -7014,7 +7008,7 @@ async def test_import_confirm_retries_the_files_waiting_on_the_layout(
 
     data = response.data
     assert data.kind == "pdf_sign_applied"
-    assert [(f["filename"], f["status"]) for f in data.retried_files] == [
+    assert [(f["filename"], f["outcome"]) for f in data.retried_files] == [
         ("b.pdf", "imported"),
         ("c.pdf", "imported"),
     ]
@@ -7049,7 +7043,7 @@ async def test_a_confirmed_bridge_recipe_retries_the_waiting_files(
     assert "Files: b.pdf, c.pdf." in asked
     data = response.data
     assert data.kind == "pdf_bridge_applied"
-    assert [(f["filename"], f["status"]) for f in data.retried_files] == [
+    assert [(f["filename"], f["outcome"]) for f in data.retried_files] == [
         ("b.pdf", "imported"),
         ("c.pdf", "imported"),
     ]
@@ -7082,7 +7076,7 @@ async def test_import_confirm_does_not_charge_the_retries_for_the_persons_wait(
 
     response = await import_confirm(preview_id=preview.data.preview_id)
 
-    assert [f["status"] for f in response.data.retried_files] == ["imported"] * 2
+    assert [f["outcome"] for f in response.data.retried_files] == ["imported"] * 2
 
 
 @pytest.mark.integration
@@ -7154,7 +7148,7 @@ async def test_a_relayed_approval_names_and_holds_to_the_waiting_files(
         assert (folder / "a.pdf").exists()
     else:
         assert answered.error is None
-        assert [f["status"] for f in answered.data.retried_files] == ["imported"] * 2
+        assert [f["outcome"] for f in answered.data.retried_files] == ["imported"] * 2
 
 
 @pytest.mark.integration
@@ -7172,9 +7166,9 @@ async def test_import_files_finishes_a_retry_that_stopped(
     stopped = await import_confirm(preview_id=preview.data.preview_id)
 
     assert stopped.error is None
-    assert [(f["filename"], f["status"]) for f in stopped.data.retried_files] == [
-        ("b.pdf", "waiting"),
-        ("c.pdf", "waiting"),
+    assert [(f["filename"], f["outcome"]) for f in stopped.data.retried_files] == [
+        ("b.pdf", "needs_decision"),
+        ("c.pdf", "needs_decision"),
     ]
     assert stopped.data.files_still_waiting == 2
     resume = f"import_files(paths=[{str(folder / 'b.pdf')!r}])"
@@ -7185,8 +7179,8 @@ async def test_import_files_finishes_a_retry_that_stopped(
     finished = await import_files(paths=[str(folder / "b.pdf")])
 
     assert finished.error is None
-    assert finished.data.files[0].status == "imported"
-    assert [(f["filename"], f["status"]) for f in finished.data.retried_files] == [
+    assert finished.data.files[0].outcome == "imported"
+    assert [(f["filename"], f["outcome"]) for f in finished.data.retried_files] == [
         ("c.pdf", "imported")
     ]
     assert finished.data.transforms_applied
@@ -7222,9 +7216,9 @@ async def test_import_files_charges_the_preflight_to_the_retries(
 
     response = await import_files(paths=[str(folder / "b.pdf")])
 
-    assert response.data.files[0].status == "imported"
-    assert [(f["filename"], f["status"]) for f in response.data.retried_files] == [
-        ("c.pdf", "waiting")
+    assert response.data.files[0].outcome == "imported"
+    assert [(f["filename"], f["outcome"]) for f in response.data.retried_files] == [
+        ("c.pdf", "needs_decision")
     ]
 
 
@@ -7293,7 +7287,7 @@ async def test_one_approval_loads_the_same_card_into_one_account(
     assert binding.arguments["files_same_card"] == 1
     grant.verify.assert_called_once_with(binding)
     rows = {f["filename"]: f for f in response.data.retried_files}
-    assert rows["b.pdf"]["status"] == "imported"
+    assert rows["b.pdf"]["outcome"] == "imported"
     bound = rows["b.pdf"]["bound_account"]
     assert bound.items() <= response.data.accounts_created[0].items()
     assert bound["account_id"]
@@ -7410,6 +7404,6 @@ async def test_import_files_refreshes_an_ofx_file_named_pdf(
 
     assert response.error is None
     assert response.data.files[0].source_type == "ofx"
-    assert response.data.files[0].status == "imported"
+    assert response.data.files[0].outcome == "imported"
     cascade.assert_called_once()
     assert response.data.transforms_applied

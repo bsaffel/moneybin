@@ -69,7 +69,7 @@ Usage: `moneybin import files [OPTIONS] {file_paths}...`
 | `--format, -f` | text |  | Use a specific named format (bypass auto-detection). Single-file mode only. |
 | `--override` | text, repeatable |  | Field→column override, repeatable (e.g. --override date=Date --override amount=Amount). Single-file mode only. |
 | `--mapping` | text, repeatable |  | Field→column override, repeatable (alias for --override). e.g. --mapping description=Memo. Single-file mode only. |
-| `--confirm / --no-confirm` | flag | `false` | Accept the proposed column mapping without prompting. Use when a previous import returned confirmation_required. Single-file mode only. |
+| `--confirm / --no-confirm` | flag | `false` | Accept the proposed column mapping without prompting. Use when a previous import returned needs_decision. Single-file mode only. |
 | `--confirm-sign` | flag |  | Explicitly approve an inferred tabular sign inversion. Single-file mode only. |
 | `--sign` | one of `negative_is_expense`, `negative_is_income`, `split_debit_credit` |  | Sign convention override. Single-file mode only. |
 | `--date-format` | text |  | Date format override (strptime format string, e.g. %Y-%m-%d). Single-file mode only. |
@@ -89,7 +89,7 @@ Usage: `moneybin import files [OPTIONS] {file_paths}...`
 
 Accept or override the proposed mapping for a file awaiting confirmation.
 
-Use after 'import files' returns confirmation_required.  Pass --accept to
+Use after 'import files' returns needs_decision.  Pass --accept to
 ratify the detected mapping as-is, or supply --mapping field=column (repeatable)
 to override specific destination fields.
 

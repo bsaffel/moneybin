@@ -68,12 +68,12 @@ def test_a_repeated_file_succeeds_and_writes_nothing(
         again = service.import_file(repeat, refresh=False)
         assert again.already_imported
         assert again.import_id == first.import_id
-        assert again.rows_loaded == 0
+        assert again.row_count == 0
         assert "already imported, nothing to do" in again.summary()
     assert _batches(db) == before
 
     batch = service.import_files([path, renamed], refresh=False)
-    assert [r.status for r in batch.per_file] == ["already_imported"] * 2
+    assert [r.outcome for r in batch.per_file] == ["already_imported"] * 2
     assert (batch.already_imported_count, batch.imported_count) == (2, 0)
     assert batch.failed_count == 0
     assert _batches(db) == before
@@ -113,7 +113,7 @@ def test_each_sheet_of_a_workbook_imports_once(db: Database, tmp_path: Path) -> 
     largest = load(None)
     other = load("Savings")
     assert not other.already_imported
-    assert (largest.rows_loaded, other.rows_loaded) == (6, 4)
+    assert (largest.row_count, other.row_count) == (6, 4)
 
     # Naming the default sheet, and leaving out the name, reach the same batch.
     for sheet, first in ((None, largest), ("Checking", largest), ("Savings", other)):

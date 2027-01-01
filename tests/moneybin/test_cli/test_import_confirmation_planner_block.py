@@ -52,6 +52,7 @@ def _committed_result(path: Path, *, bounded: bool) -> ImportResult:
         file_path=str(path),
         file_type="csv",
         transactions=3,
+        row_count=3,
         import_id="saved-import",
         outcome="imported",
         refresh_steps=RefreshStepOutcome(
@@ -116,9 +117,9 @@ def test_confirmation_preserves_committed_planner_block(
     assert "moneybin transform apply" not in captured.out
     if output == OutputFormat.JSON:
         payload = json.loads(captured.out)
-        assert payload["data"]["status"] == "imported"
+        assert payload["data"]["outcome"] == "imported"
         assert payload["data"]["import_id"] == "saved-import"
-        assert payload["data"]["rows_loaded"] == 3
+        assert payload["data"]["row_count"] == 3
         stages = {stage["step"]: stage for stage in payload["data"]["stages"]}
         assert stages["investment_match"]["error"]
         assert stages["transform"]["ran"] is False

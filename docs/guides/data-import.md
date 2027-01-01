@@ -107,7 +107,7 @@ Choose the account option by what the file holds:
 - **One account you already have:** pass `--account` with its name, handle or ID.
 - **An account column:** the file names its own accounts, so neither option is needed.
 
-1. Import the file. The first file of a layout MoneyBin hasn't seen before returns `confirmation_required` with the detected mapping. In an interactive terminal, you can [accept, edit, or cancel it](#edit-a-proposed-layout-in-the-terminal) on the spot.
+1. Import the file. The first file of a layout MoneyBin hasn't seen before returns `needs_decision` with the detected mapping. In an interactive terminal, you can [accept, edit, or cancel it](#edit-a-proposed-layout-in-the-terminal) on the spot.
 
     ```bash
     moneybin import files ~/Downloads/lunchmoney-export.csv --new-account "Checking"
@@ -134,7 +134,7 @@ An explicit override resolves immediately, even on first contact. The choice is 
 
 Import the CSV and confirm its mapping once. There is no named format profile yet, but auto-detection reads their exports. Both tools expose a "Download transactions" CSV in account settings.
 
-As with any new layout, the first import returns `confirmation_required` for review. Re-run with `--confirm` to load it:
+As with any new layout, the first import returns `needs_decision` for review. Re-run with `--confirm` to load it:
 
 ```bash
 moneybin import files ~/Downloads/monarch-transactions.csv --new-account "Joint Checking"
@@ -365,7 +365,7 @@ The [smart-import-tabular spec](../specs/smart-import-tabular.md) has the full d
 
 #### Confirm a new layout
 
-Every new layout confirms once. The first file of a header shape MoneyBin hasn't saved before returns `confirmation_required` with the detected mapping and sample values. A three-tier **confidence score** (high/medium/low) changes what the proposal shows, never whether it asks.
+Every new layout confirms once. The first file of a header shape MoneyBin hasn't saved before returns `needs_decision` with the detected mapping and sample values. A three-tier **confidence score** (high/medium/low) changes what the proposal shows, never whether it asks.
 
 - **In an interactive terminal**, you accept, edit, or cancel the proposal on the spot. See [Edit a proposed layout in the terminal](#edit-a-proposed-layout-in-the-terminal).
 - **Elsewhere**, accept it with a second command. Use `import confirm <file> --accept`, or re-run `import files` with `--confirm`.
@@ -386,7 +386,9 @@ $ moneybin import files checking.csv --new-account "Everyday Checking" --output 
     "display_currency": null
   },
   "data": {
-    "status": "confirmation_required",
+    "outcome": "needs_decision",
+    "row_count": 0,
+    "row_kind": "transactions",
     "channel": "tabular",
     "tier": "medium",
     "score": 0.85,
@@ -559,7 +561,7 @@ Passing several paths with any of these set prints this warning first:
 
 `--confirm`, `--confirm-sign`, and `--account-binding` are not covered by that warning. Each answers a specific file's confirmation gate, so multiple files make the answer ambiguous. The batch path rejects the combination outright with a `BadParameter` usage error (exit code 2) instead of forwarding or dropping it.
 
-Re-run per file instead. Or import without these flags to surface `confirmation_required` envelopes, and ratify them with `moneybin import confirm <file>`.
+Re-run per file instead. Or import without these flags to surface `needs_decision` envelopes, and ratify them with `moneybin import confirm <file>`.
 
 ### PDF (native-text)
 
@@ -1209,7 +1211,7 @@ Four more rules apply to scripted runs:
 
 ### Recover with `import confirm`
 
-`moneybin import confirm <path>` is the recovery command for a `confirmation_required` response. Pass the flag that matches what's pending: `--accept`, `--mapping <field>=<column>` (repeatable), `--confirm-sign`, or `--account-binding`. Its `--help` has the full set.
+`moneybin import confirm <path>` is the recovery command for a `needs_decision` response. Pass the flag that matches what's pending: `--accept`, `--mapping <field>=<column>` (repeatable), `--confirm-sign`, or `--account-binding`. Its `--help` has the full set.
 
 Mapping and sign proposals are tabular. An **account** confirmation reaches it from any of the three channels: tabular, OFX, or PDF.
 
@@ -1330,7 +1332,7 @@ Check each retried file's `status`.
 
 ### Answering account questions over MCP
 
-When `import_files` returns `confirmation_required` with reason `account_confirmation`, ask the person which account each proposal belongs to. Use the full `data.files[].path` and that file's `proposal_ref` values.
+When `import_files` returns `needs_decision` with reason `account_confirmation`, ask the person which account each proposal belongs to. Use the full `data.files[].path` and that file's `proposal_ref` values.
 
 For example, these two files have the same name and each has a first account called `@0`. The person chose an existing account for one and a new account for the other.
 
@@ -1405,11 +1407,11 @@ See [Import the other statements waiting on a PDF layout](#import-the-other-stat
 - `1` — at least one file is `needs_decision`, `needs_help` or `unsupported`, or the refresh pipeline failed.
 - `2` — usage error (missing arg, bad flag).
 
-Per-file failures and confirmation-required files do **not** abort the batch: the rest still import. The non-zero exit signals "look at the envelope."
+Per-file failures and `needs_decision` files do **not** abort the batch: the rest still import. The non-zero exit signals "look at the envelope."
 
-A `confirmation_required` result makes the command exit `1` in both text and JSON/non-TTY mode. The envelope still identifies the specific file and recovery command. Scripts should use the exit status to stop, and the per-file `status` field to decide whether to confirm, retry, or inspect a failure.
+A `needs_decision` result makes the command exit `1` in both text and JSON/non-TTY mode. The envelope still identifies the specific file and recovery command. Scripts should use the exit status to stop, and the per-file `outcome` and `error` fields to decide whether to confirm, retry, or inspect a failure.
 
-The same contract applies to `moneybin import inbox`. Individual files can move to `failed/` while the drain continues, but any failed or confirmation-required file makes the completed drain exit nonzero. The JSON envelope and the `failed/` directory provide the per-file detail.
+The same contract applies to `moneybin import inbox`. Individual files can move to `failed/` while the drain continues, but any failed or `needs_decision` file makes the completed drain exit nonzero. The JSON envelope and the `failed/` directory provide the per-file detail.
 
 ### The `--output json` envelope
 
@@ -1427,10 +1429,6 @@ $ moneybin import files savings.ofx broken.txt --force --output json 2>/dev/null
     "display_currency": null
   },
   "data": {
-    "imported_count": 1,
-    "already_imported_count": 0,
-    "failed_count": 1,
-    "confirmation_required_count": 0,
     "total_count": 2,
     "outcome_counts": {
       "imported": 1,
@@ -1442,9 +1440,7 @@ $ moneybin import files savings.ofx broken.txt --force --output json 2>/dev/null
     "files": [
       {
         "path": "savings.ofx",
-        "status": "imported",
         "source_type": "ofx",
-        "rows_loaded": 3,
         "import_id": "679ffc4b-b9ce-4e74-858d-21c61930ee2e",
         "outcome": "imported",
         "row_count": 3,
@@ -1462,9 +1458,7 @@ $ moneybin import files savings.ofx broken.txt --force --output json 2>/dev/null
       },
       {
         "path": "broken.txt",
-        "status": "failed",
         "source_type": null,
-        "rows_loaded": 0,
         "import_id": null,
         "outcome": "needs_help",
         "row_count": 0,
@@ -1490,7 +1484,7 @@ $ moneybin import files savings.ofx broken.txt --force --output json 2>/dev/null
 **Status and counts:**
 
 - **`status`** is `"ok"` here on a batch that lost a file. The top-level field flips to `error` only when every file fails.
-- **The exit code is stricter.** Any failed or confirmation-required file makes the batch exit nonzero.
+- **The exit code is stricter.** Any failed or `needs_decision` file makes the batch exit nonzero.
 - **`summary.total_count`** counts envelope payloads, not files. `data.total_count` counts files.
 - **`transforms_error`** is set on the envelope when refresh failed. Non-zero exit follows.
 
@@ -1499,7 +1493,8 @@ $ moneybin import files savings.ofx broken.txt --force --output json 2>/dev/null
 - `outcome`, `row_count` and `row_kind` (see [What each import outcome means](#what-each-import-outcome-means));
 - for a file that loaded or was already imported, `accounts` (each with its `currencies` and `rows_without_currency`), `date_from`, `date_to`, `rows_rejected`, `rejected_row_numbers`, `rows_skipped_trailing`, `saved_pdf_format` and `saved_sign_convention`. `rows_without_currency` is `null` until a refresh has read the account;
 - `sign_correction_suggested`, `sign_assumed`, and `sign_override_replayed` (see [Sign conventions](#sign-conventions));
-- a `confirmation_payload` object when `status` is `"confirmation_required"`.
+- a `confirmation_payload` object when the file stopped to ask something;
+- `error` when something went wrong. An `imported` file can carry one: its rows were saved, and a later step failed.
 
 **`data.stages`**, dropped by the filter, is seven `{step, ran, counts, error}` objects, one per refresh step: `gsheet`, `match`, `investment_match`, `transform`, `categorize`, `identity`, and `rates`.
 

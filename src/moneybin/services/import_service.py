@@ -636,19 +636,6 @@ class ImportResult:
     detection, which can diverge in ambiguous-header edge cases."""
 
     @property
-    def rows_loaded(self) -> int:
-        """Per-file row count for CLI/MCP JSON output.
-
-        Mirrors ``PerFileResult.rows_loaded``: prefer ``details['seed_rows']``
-        when populated (PDF seed path writes no transactions; the seed row
-        count is the meaningful one), else fall back to ``transactions``.
-        Without this, single-file JSON output reports ``rows_loaded: 0`` for
-        every seed-path PDF — same regression that ``import_files`` fixed by
-        introducing this property on ``PerFileResult``.
-        """
-        return self.details.get("seed_rows", self.transactions)
-
-    @property
     def needs_refresh(self) -> bool:
         """Whether this file's rows await a transform refresh.
 
@@ -664,11 +651,6 @@ class ImportResult:
             self.file_type == "pdf"
             and self.details.get("transactions_extracted", 0) > 0
         )
-
-    @property
-    def file_status(self) -> Literal["imported", "already_imported"]:
-        """This file's ``PerFileResult.status``."""
-        return "already_imported" if self.already_imported else "imported"
 
     def summary(self) -> str:
         """Human-readable import summary."""
@@ -770,21 +752,14 @@ class ImportRevertPlan:
 
 @dataclass(frozen=True)
 class PerFileResult:
-    """One file's outcome inside a batch import.
-
-    ``status="confirmation_required"`` is used when ``_import_one`` raised
-    ``ImportConfirmationRequiredError`` — the file's detector proposal is
-    captured in ``confirmation_payload`` so the multi-file MCP envelope
-    can list per-file pending entries with enough context for the agent
-    to invoke ``import_confirm`` on each.
-    """
+    """One file's outcome inside a batch import."""
 
     path: str
-    status: Literal["imported", "already_imported", "failed", "confirmation_required"]
     source_type: str | None
+    outcome: ResultOutcome
+    """What the file came to; equals ``app.import_log.outcome`` when a row exists."""
     stop: ConfirmationRequired | None = None
     """What the import stopped to ask, for a surface that says how to answer it."""
-    rows_loaded: int = 0
     import_id: str | None = None
     error: str | None = None
     error_code: str | None = None
@@ -828,12 +803,10 @@ class PerFileResult:
     which file brought it."""
 
     confirmation_payload: dict[str, object] | None = None
-    """Populated only when status == 'confirmation_required': detector proposal
-    + samples + flagged + missing_required so the agent can call
-    ``import_confirm`` per file. None on every other row."""
+    """Populated only when the file stopped to ask: detector proposal + samples
+    + flagged + missing_required so the agent can call ``import_confirm`` per
+    file. None on every other row."""
 
-    outcome: ResultOutcome | None = None
-    """What the file came to; equals ``app.import_log.outcome`` when a row exists."""
     row_count: int = 0
     """Rows written; ``row_kind`` says what they are."""
     row_kind: RowKind = "transactions"
@@ -842,6 +815,21 @@ class PerFileResult:
     """Why the file needs help; set exactly when ``outcome`` is ``needs_help``."""
     choices: tuple[ImportChoice, ...] = ()
     """What the person can do about it, in the order to offer."""
+
+    @property
+    def disposition(
+        self,
+    ) -> Literal["imported", "already_imported", "failed", "asking"]:
+        """How a receipt groups this file; results carry ``outcome`` instead.
+
+        ``outcome`` alone cannot say it: a file can save and then fail to
+        refresh, and one that needs AI help stopped to ask rather than failed.
+        """
+        if self.stop is not None or self.outcome == "needs_decision":
+            return "asking"
+        if self.error is not None or self.outcome not in SUCCESS_OUTCOMES:
+            return "failed"
+        return "already_imported" if self.outcome == "already_imported" else "imported"
 
 
 @dataclass(frozen=True)
@@ -869,22 +857,22 @@ class BatchImportResult:
     @property
     def imported_count(self) -> int:
         """Number of files that imported successfully."""
-        return sum(1 for r in self.per_file if r.status == "imported")
+        return sum(1 for r in self.per_file if r.disposition == "imported")
 
     @property
     def already_imported_count(self) -> int:
         """Number of files the import log already held; nothing was loaded."""
-        return sum(1 for r in self.per_file if r.status == "already_imported")
+        return sum(1 for r in self.per_file if r.disposition == "already_imported")
 
     @property
     def failed_count(self) -> int:
         """Number of files that failed to import."""
-        return sum(1 for r in self.per_file if r.status == "failed")
+        return sum(1 for r in self.per_file if r.disposition == "failed")
 
     @property
-    def confirmation_required_count(self) -> int:
-        """Number of files awaiting an explicit confirmation."""
-        return sum(1 for r in self.per_file if r.status == "confirmation_required")
+    def asking_count(self) -> int:
+        """Number of files that stopped to ask something."""
+        return sum(1 for r in self.per_file if r.disposition == "asking")
 
     @property
     def outcome_counts(self) -> dict[str, int]:
@@ -1276,7 +1264,7 @@ class BridgeApplyResult:
 
     outcome: Literal["applied", "invalid", "already_imported"]
     import_id: str | None
-    rows_loaded: int
+    row_count: int
     format_name: str | None
     expected_row_count: int
     actual_row_count: int
@@ -1996,7 +1984,7 @@ def _validate_date_format_override(
 
     An unreadable strptime string is not a slow failure: the transform drops
     every row it cannot parse and the import reports success with
-    rows_loaded=0.
+    row_count=0.
 
     Reads the WHOLE column, not collect_samples' 20-row head: a sample answers
     "what does this look like", this answers "does this format read the
@@ -2362,8 +2350,7 @@ def require_rows_imported(result: ImportResult) -> None:
 def imported_file_result(path: str, result: ImportResult) -> PerFileResult:
     """The per-file row for an import that returned.
 
-    One that landed no rows is ``failed``: it is never counted or worded as
-    imported. An outcome the importer did not set is never reported as success.
+    One that landed no rows is never counted or worded as imported. An outcome the importer did not set is never reported as success.
     """
     outcome: ResultOutcome = result.outcome or "needs_help"
     succeeded = outcome in SUCCESS_OUTCOMES
@@ -2373,9 +2360,7 @@ def imported_file_result(path: str, result: ImportResult) -> PerFileResult:
     diagnosis = _no_rows_diagnosis(result) if outcome == "needs_help" else None
     return PerFileResult(
         path=path,
-        status=result.file_status if succeeded else "failed",
         source_type=result.file_type,
-        rows_loaded=result.rows_loaded,
         import_id=result.import_id,
         error=error,
         error_code=error_code,
@@ -2433,7 +2418,6 @@ def failed_file_result(
     error, error_code, hint, details = per_file_failure(exc, diagnosis)
     return PerFileResult(
         path=path,
-        status="failed",
         source_type=None,
         error=error,
         error_code=error_code,
@@ -2473,19 +2457,9 @@ def _checked(
     unplaced_text: tuple[str, ...] = (),
 ) -> FileCheck:
     """A check that reached an outcome without raising."""
-    status: Literal[
-        "imported", "failed", "confirmation_required", "already_imported"
-    ] = "imported"
-    if outcome == "already_imported":
-        status = "already_imported"
-    elif outcome == "needs_decision":
-        status = "confirmation_required"
-    elif outcome not in SUCCESS_OUTCOMES:
-        status = "failed"
     return FileCheck(
         PerFileResult(
             path=str(path),
-            status=status,
             source_type=file_type,
             outcome=outcome,
             row_count=row_count,
@@ -2699,7 +2673,6 @@ def confirmation_file_result(
         diagnosis = exc.outcome.proposed.diagnosis or diagnose("unrecognized")
     return PerFileResult(
         path=path,
-        status="confirmation_required",
         source_type=None,
         stop=exc.outcome,
         confirmation_payload=confirmation_payload_dict(exc.outcome),
@@ -5986,7 +5959,7 @@ class ImportService:
             return BridgeApplyResult(
                 outcome="already_imported",
                 import_id=repeat.import_id,
-                rows_loaded=0,
+                row_count=0,
                 format_name=None,
                 expected_row_count=expected_row_count,
                 actual_row_count=0,
@@ -6022,7 +5995,7 @@ class ImportService:
             return BridgeApplyResult(
                 outcome="invalid",
                 import_id=None,
-                rows_loaded=0,
+                row_count=0,
                 format_name=None,
                 expected_row_count=expected_row_count,
                 actual_row_count=actual_row_count,
@@ -6110,7 +6083,7 @@ class ImportService:
         self._note_attempt(canonical, source_type="pdf", file_sha256=file_sha256)
 
         # Assign the return value (it mutates `result` in place and returns it)
-        # so rows_loaded below doesn't silently depend on the mutation contract
+        # so row_count below doesn't silently depend on the mutation contract
         # — matches the _import_pdf call site.
         result = self._import_pdf_transactions(
             canonical=canonical,
@@ -6148,7 +6121,7 @@ class ImportService:
         return BridgeApplyResult(
             outcome="applied",
             import_id=import_id,
-            rows_loaded=result.transactions,
+            row_count=result.row_count,
             format_name=result.pdf_format_name,
             expected_row_count=expected_row_count,
             actual_row_count=actual_row_count,

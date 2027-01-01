@@ -236,7 +236,7 @@ def test_import_files_reports_content_free_payload_per_bridge_file(
     batch = ImportService(db).import_files([path], refresh=False, actor_kind="agent")
 
     (row,) = batch.per_file
-    assert row.status == "confirmation_required"
+    assert row.outcome == "needs_help"
     payload = row.confirmation_payload
     assert payload is not None
     assert payload["reason"] == "ai_assistance_required"

@@ -711,7 +711,7 @@ def test_recipe_from_redacted_text_replays_against_original(
     )
 
     assert result.outcome == "applied", result.reject_reason
-    assert result.rows_loaded == 3
+    assert result.row_count == 3
     loaded = db.conn.execute(
         "SELECT DISTINCT account_number_masked FROM raw.tabular_accounts "
         "WHERE source_type = 'pdf'"
