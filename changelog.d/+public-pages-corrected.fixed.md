@@ -1,0 +1,1 @@
+The audience and features pages now say what categorization assist sends to the model: a scrubbed description that still names the merchant, without the amount, date, or account id fields. GitHub also has a bug report form that warns against posting real financial data.
