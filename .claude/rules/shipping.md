@@ -7,7 +7,7 @@ paths: ["CHANGELOG.md", "changelog.d/**", "README.md", "docs/roadmap.md", "docs/
 
 ## When a Feature Ships
 
-An `implemented` spec stays where it is. `docs/specs/archived/` is only for specs that were superseded or abandoned — shipping is not a reason to archive one, and moving it there hides the design record for a feature that now exists.
+An `implemented` spec stays where it is, and its type decides whether it is still edited: Feature and Umbrella specs freeze, Architecture and Framework specs stay current ([`INDEX.md`](../../docs/specs/INDEX.md) → "After a spec ships"). Record a frozen feature's new behavior in the guides and the changelog, not in its spec. `docs/specs/archived/` is only for specs that were superseded or abandoned — shipping is not a reason to archive one, and moving it there hides the design record for a feature that now exists.
 
 After marking a spec as `implemented` (in both the spec file and `INDEX.md`), update public-facing documentation in this order:
 

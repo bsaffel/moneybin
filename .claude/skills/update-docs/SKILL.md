@@ -38,8 +38,9 @@ not as the starting point.
 
 **OUT of scope:**
 
-- `docs/specs/` — reconcile active specs during initial implementation; preserve
-  implemented specs unless a material replacement requires supersession
+- `docs/specs/` — reconcile active specs during initial implementation; leave
+  implemented Feature and Umbrella specs frozen, and keep Architecture and
+  Framework specs current (`docs/specs/INDEX.md` → "After a spec ships")
 - `docs/decisions/` — ADRs are durable, edited by hand only
 - Private strategy, internal coordination, and the legacy local `private/` tree <!-- retired-route-description-ok -->
   are outside this skill. Route private status to the MoneyBin Linear project
