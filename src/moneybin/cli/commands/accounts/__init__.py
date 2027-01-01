@@ -17,6 +17,7 @@ from decimal import Decimal
 import typer
 
 from moneybin import error_codes
+from moneybin.cli.filters import include_archived_option, limit_option
 from moneybin.cli.output import (
     OutputFormat,
     currency_label,
@@ -109,9 +110,7 @@ def accounts_list(
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,  # list has no informational chatter; only data
     wide: bool = wide_option,
-    include_archived: bool = typer.Option(
-        False, "--include-archived", help="Include archived accounts in the listing"
-    ),
+    include_archived: bool = include_archived_option,
     type_filter: str | None = typer.Option(
         None,
         "--type",
@@ -560,13 +559,7 @@ def accounts_resolve(
     query: str = typer.Argument(
         ..., help="Part of an account's name, or its account number"
     ),
-    limit: int = typer.Option(
-        5,
-        "--limit",
-        "-n",
-        min=1,
-        help="Maximum number of candidates to return",
-    ),
+    limit: int = limit_option(5),
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,
     wide: bool = wide_option,

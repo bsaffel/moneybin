@@ -267,7 +267,12 @@ class CurrencyService:
         return apply_rate(amount, resolved.rate), resolved
 
     def list_rates(
-        self, from_currency: str, to_currency: str, *, since: date | None = None
+        self,
+        from_currency: str,
+        to_currency: str,
+        *,
+        date_from: date | None = None,
+        date_to: date | None = None,
     ) -> list[ResolvedRate]:
         """The resolved series for one pair, newest first.
 
@@ -279,10 +284,14 @@ class CurrencyService:
         base = require_currency(from_currency)
         quote = require_currency(to_currency)
         params: list[object] = [OVERRIDE_SOURCE, base, quote, base, quote]
-        bound = ""
-        if since is not None:
-            bound = "WHERE rate_date >= ?"
-            params.append(since)
+        bounds: list[str] = []
+        if date_from is not None:
+            bounds.append("rate_date >= ?")
+            params.append(date_from)
+        if date_to is not None:
+            bounds.append("rate_date <= ?")
+            params.append(date_to)
+        bound = f"WHERE {' AND '.join(bounds)}" if bounds else ""
         rows = self._db.execute(
             f"""
             WITH candidates AS (

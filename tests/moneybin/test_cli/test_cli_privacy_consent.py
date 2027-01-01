@@ -161,7 +161,7 @@ def test_cli_log_after_grant(
 ) -> None:
     _set_backend(monkeypatch)
     runner.invoke(app, ["privacy", "grant", "mcp-data-sharing", "--yes"])
-    result = runner.invoke(app, ["privacy", "log", "--last", "20"])
+    result = runner.invoke(app, ["privacy", "log", "--limit", "20"])
     assert result.exit_code == 0, result.output
     assert "consent.grant" in result.output
 
@@ -198,7 +198,7 @@ def test_cli_privacy_log_pages_the_same_complete_answer_as_no_pager(
     )
 
     # Each run logs itself, so the filter keeps the two answers the same.
-    args = ["privacy", "log", "--last", "8", "--actor", "tool"]
+    args = ["privacy", "log", "--limit", "8", "--actor", "tool"]
     page_result = runner.invoke(app, args)
     direct_result = runner.invoke(app, [*args, "--no-pager"])
 
@@ -236,7 +236,7 @@ def test_cli_privacy_log_pager_fallback_prints_the_complete_answer(
 
     monkeypatch.setattr(pager, "page_text", unavailable_pager)
 
-    result = runner.invoke(app, ["privacy", "log", "--last", "8"])
+    result = runner.invoke(app, ["privacy", "log", "--limit", "8"])
 
     assert result.exit_code == 0, result.output
     assert "CLASS_0" in result.output
@@ -271,7 +271,7 @@ def test_cli_privacy_log_caps_limit_keeps_tool_call_details_and_names_filtered_e
         )
     )
 
-    detailed = runner.invoke(app, ["privacy", "log", "--last", "1001", "--no-pager"])
+    detailed = runner.invoke(app, ["privacy", "log", "--limit", "1001", "--no-pager"])
     empty = runner.invoke(
         app, ["privacy", "log", "--actor", "no-such-actor", "--no-pager"]
     )
@@ -417,7 +417,9 @@ def test_cli_privacy_status_and_log_accept_complete_read_presentation_controls(
     _set_backend(monkeypatch)
     runner.invoke(app, ["privacy", "grant", "mcp-data-sharing", "--yes"])
     status = runner.invoke(app, ["privacy", "status", "--quiet", "--no-pager"])
-    log = runner.invoke(app, ["privacy", "log", "--last", "1", "--quiet", "--no-pager"])
+    log = runner.invoke(
+        app, ["privacy", "log", "--limit", "1", "--quiet", "--no-pager"]
+    )
     assert status.exit_code == 0, status.output
     assert "Category" in status.output
     assert log.exit_code == 0, log.output

@@ -72,19 +72,19 @@ safety family without duplicating FastMCP's drifting JSON schema.
 | `profile` |  | Active profile metadata and managed settings | Read / at least low |
 | `profile_set` | `display_currency_targets`, `home_currency`, `reporting_timezone` | Set profile currency and reporting-calendar settings | Audited write / at least low |
 | `reports` | `display_currency`, `limit`, `parameters`, `report_id` | Catalog or execute a registered report | Read / dynamic / up to critical / report-derived |
-| `accounts` | `account`, `cursor`, `include_closed`, `limit`, `query`, `view` | Account collection | Read / dynamic / up to critical / view-derived |
+| `accounts` | `account`, `cursor`, `include_archived`, `limit`, `query`, `view` | Account collection | Read / dynamic / up to critical / view-derived |
 | `accounts_set` | `account`, `account_name`, `account_subtype`, `account_type`, `clear_fields`, `confirmation_token`, `credit_limit`, `currency_code`, `default_cost_basis_method`, `holder_category`, `include_in_net_worth`, `investment_source_type`, `is_archived`, `last_four`, `official_name` | Account target state | Audited write / at least critical |
 | `accounts_balances` | `account`, `as_of`, `cursor`, `end`, `limit`, `start`, `threshold`, `view` | Balance projection and reconciliation | Read / dynamic / up to high / balance-derived |
 | `accounts_balance_assert` | `account`, `amount`, `as_of`, `confirmation_token`, `notes`, `state` | Record a balance assertion | Audited write / at least medium |
 | `accounts_links_run` | `account`, `candidate_account` | Propose account merges — sweep, or one named pair | Audited write / at least low |
-| `investments` | `account`, `cursor`, `end`, `limit`, `open_only`, `security`, `start`, `view` | Holdings and ledger projection | Read / dynamic / up to high / view-derived |
+| `investments` | `account`, `cursor`, `end`, `limit`, `open_only`, `security`, `start`, `term`, `type`, `view` | Holdings and ledger projection | Read / dynamic / up to high / view-derived |
 | `investments_record` | `events` | Record an investment event | Audited write / at least low |
 | `investments_securities_set` | `coingecko_id`, `cost_basis_method`, `currency_code`, `cusip`, `exchange`, `figi`, `is_cash_equivalent`, `isin`, `name`, `security_id`, `security_type`, `ticker` | Securities-catalog target state | Audited write / at least low |
 | `investments_lots_select` | `disposal_txn_id`, `selections` | Full lot-selection target state | Audited write / at least high |
 | `transactions` | `accounts`, `categories`, `cursor`, `end`, `limit`, `max_amount`, `merchant`, `min_amount`, `start`, `text`, `uncategorized` | Transaction projection | Read / at least high |
 | `transactions_create` | `transactions` | Create a manual transaction | Audited write / at least low |
 | `transactions_annotate` | `confirmation_token`, `requests` | Batch stable-ID note lifecycle, tag/split target states, and tag rename | Audited write / non-idempotent / dynamically destructive / at least low |
-| `transactions_categorize_assist` | `accounts`, `date_range`, `limit` | Scrubbed categorization candidates | Read / scrubbed / at least medium |
+| `transactions_categorize_assist` | `accounts`, `end`, `limit`, `start` | Scrubbed categorization candidates | Read / scrubbed / at least medium |
 | `transactions_categorize_commit` | `items` | Commit reviewed categorizations | Confirmed write / at least low |
 | `transactions_categorize_run` | `methods`, `operation` | Run categorization engines | Audited workflow / at least low |
 | `transactions_categorize_rules` | `view` | Current categorization rules | Read / at least high |

@@ -6,10 +6,10 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass, replace
-from typing import Annotated, Any, Literal, cast
+from typing import Any, Literal, cast
 
 from fastmcp import FastMCP
-from pydantic import Field, JsonValue
+from pydantic import JsonValue
 
 from moneybin import error_codes
 from moneybin.adapters.rematch_report import (
@@ -34,6 +34,7 @@ from moneybin.mcp.confirmation import (
 )
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.direct_input import require_no_pending_input
+from moneybin.mcp.filters import LimitFilter
 from moneybin.privacy.payloads.categorize import (
     AutoAcceptPayload,
 )
@@ -222,7 +223,7 @@ def _summary_actions() -> list[str]:
 def reviews(
     kind: Literal["summary", ReviewQueueKind] = "summary",
     status: ReviewStatus = "pending",
-    limit: Annotated[int, Field(strict=True, ge=1)] = 100,
+    limit: LimitFilter = 100,
     cursor: str | None = None,
 ) -> ResponseEnvelope[ReviewsCoarsePayload]:
     """Summarize or read one normalized review collection."""

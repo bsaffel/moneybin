@@ -19,7 +19,7 @@ from decimal import Decimal
 from typing import Annotated, Literal, cast
 
 from fastmcp import FastMCP
-from pydantic import Field, JsonValue, StrictBool
+from pydantic import Field, JsonValue
 
 from moneybin import error_codes
 from moneybin.config import get_settings
@@ -33,6 +33,13 @@ from moneybin.mcp.confirmation import (
 )
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.direct_input import require_no_pending_input
+from moneybin.mcp.filters import (
+    AccountFilter,
+    EndFilter,
+    IncludeArchivedFilter,
+    LimitFilter,
+    StartFilter,
+)
 from moneybin.orchestration.account_mutations import update_account_settings
 from moneybin.privacy.envelope_metadata import summary_disclosures
 from moneybin.privacy.introspection import PrivacyContractError
@@ -590,10 +597,10 @@ def _attach_account_metadata(
 @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.CRITICAL)
 async def accounts(
     view: Literal["list", "detail", "summary", "resolve"] = "list",
-    account: str | None = None,
+    account: AccountFilter = None,
     query: str | None = None,
-    include_closed: StrictBool = False,
-    limit: Annotated[int, Field(strict=True, ge=1)] = 100,
+    include_archived: IncludeArchivedFilter = False,
+    limit: LimitFilter = 100,
     cursor: str | None = None,
 ) -> ResponseEnvelope[AccountsCoarsePayload]:
     """List, inspect, summarize, or resolve accounts through one read contract."""
@@ -636,10 +643,10 @@ async def accounts(
             "This account view does not accept a pagination cursor.",
             code=error_codes.ACCOUNT_CURSOR_NOT_ALLOWED,
         )
-    if view in ("summary", "resolve") and include_closed:
+    if view in ("summary", "resolve") and include_archived:
         raise UserError(
-            "include_closed is not valid for this account view.",
-            code=error_codes.ACCOUNT_INCLUDE_CLOSED_NOT_ALLOWED,
+            "include_archived is not valid for this account view.",
+            code=error_codes.ACCOUNT_INCLUDE_ARCHIVED_NOT_ALLOWED,
         )
     if view in ("detail", "summary") and limit != 100:
         raise UserError(
@@ -649,7 +656,7 @@ async def accounts(
 
     envelope: ResponseEnvelope[AccountsCoarsePayload]
     if view == "list":
-        filters: dict[str, object] = {"include_closed": bool(include_closed)}
+        filters: dict[str, object] = {"include_archived": bool(include_archived)}
         position = _read_position(
             cursor,
             tool="accounts",
@@ -657,7 +664,7 @@ async def accounts(
             filters=filters,
             directions=_ACCOUNT_LIST_KEY_DIRECTIONS,
         )
-        result, hints = await asyncio.to_thread(_list_accounts, bool(include_closed))
+        result, hints = await asyncio.to_thread(_list_accounts, bool(include_archived))
         page, next_cursor, total_count = _keyset_page(
             result.rows,
             tool="accounts",
@@ -743,12 +750,12 @@ _OBSERVATION_VIEWS: dict[
 @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.HIGH)
 async def accounts_balances(
     view: Literal["latest", "history", "assertions", "reconcile"] = "latest",
-    account: str | None = None,
-    start: _date | None = None,
-    end: _date | None = None,
+    account: AccountFilter = None,
+    start: StartFilter = None,
+    end: EndFilter = None,
     as_of: _date | None = None,
     threshold: Annotated[FiniteDecimal, Field(ge=0)] | None = None,
-    limit: Annotated[int, Field(strict=True, ge=1)] = 100,
+    limit: LimitFilter = 100,
     cursor: str | None = None,
 ) -> ResponseEnvelope[AccountsBalancesCoarsePayload]:
     """Return balances, history, assertions, or reconciliation deltas."""

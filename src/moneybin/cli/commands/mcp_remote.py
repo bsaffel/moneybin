@@ -15,6 +15,7 @@ from pydantic import JsonValue
 
 from moneybin import error_codes
 from moneybin.cli.commands.mcp_setup import remote_setup
+from moneybin.cli.filters import limit_option
 from moneybin.cli.output import (
     OutputFormat,
     emit_human_result,
@@ -245,9 +246,7 @@ def remote_status(
 
 @app.command("connections")
 def remote_connections(
-    limit: int = typer.Option(
-        5, "--limit", min=1, max=5, help="Recipients per page (1–5)"
-    ),
+    limit: int = limit_option(5, max=5),
     cursor: str | None = typer.Option(
         None, "--cursor", help="Opaque cursor from the previous page"
     ),

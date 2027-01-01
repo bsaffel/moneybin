@@ -386,7 +386,8 @@ class UndoService:
     def _history_filters(
         *,
         domain: str | None,
-        since: str | None,
+        from_ts: str | None,
+        to_ts: str | None,
         actor: str | None,
         include_undone: bool,
     ) -> tuple[str, list[object]]:
@@ -396,9 +397,12 @@ class UndoService:
         if actor is not None:
             clauses.append("actor = ?")
             params.append(actor)
-        if since is not None:
+        if from_ts is not None:
             clauses.append("occurred_at >= ?")
-            params.append(since)
+            params.append(from_ts)
+        if to_ts is not None:
+            clauses.append("occurred_at <= ?")
+            params.append(to_ts)
         if not include_undone:
             clauses.append("is_undo = FALSE")
         if domain is not None:
@@ -414,7 +418,8 @@ class UndoService:
         self,
         *,
         domain: str | None = None,
-        since: str | None = None,
+        from_ts: str | None = None,
+        to_ts: str | None = None,
         actor: str | None = None,
         limit: int | None = 50,
         include_undone: bool = False,
@@ -430,7 +435,11 @@ class UndoService:
         marked ``can_undo=False``.
         """
         where, params = self._history_filters(
-            domain=domain, since=since, actor=actor, include_undone=include_undone
+            domain=domain,
+            from_ts=from_ts,
+            to_ts=to_ts,
+            actor=actor,
+            include_undone=include_undone,
         )
         having_clauses: list[str] = []
         if snapshot is not None:
@@ -478,14 +487,19 @@ class UndoService:
         self,
         *,
         domain: str | None = None,
-        since: str | None = None,
+        from_ts: str | None = None,
+        to_ts: str | None = None,
         actor: str | None = None,
         include_undone: bool = False,
         snapshot: tuple[str, str] | None = None,
     ) -> int:
         """Count every operation the same filters match in ``history``."""
         where, params = self._history_filters(
-            domain=domain, since=since, actor=actor, include_undone=include_undone
+            domain=domain,
+            from_ts=from_ts,
+            to_ts=to_ts,
+            actor=actor,
+            include_undone=include_undone,
         )
         having = ""
         if snapshot is not None:

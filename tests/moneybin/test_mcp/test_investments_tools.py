@@ -18,7 +18,7 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
-from typing import Literal, NamedTuple
+from typing import Any, Literal, NamedTuple
 from unittest.mock import patch
 
 import pytest
@@ -725,6 +725,67 @@ async def test_gains_view_degrades_on_an_unreconciled_gain(mcp_db: Path) -> None
     assert response.summary.degraded is True
     assert response.summary.degraded_reason is not None
     assert response.summary.degraded_reason.startswith("investment_source_overlap:")
+
+
+async def test_gains_filter_by_term(mcp_db: Path) -> None:
+    _seed_investment_core()
+    sec = _add_security()
+    with get_database(read_only=False) as db:
+        for gain_id, term in (("gain_1", "long"), ("gain_2", "short")):
+            db.execute(
+                """
+                INSERT INTO core.fct_realized_gains
+                    (realized_gain_id, account_id, security_id, disposal_txn_id,
+                     lot_id, quantity, acquisition_date, disposal_date, proceeds,
+                     cost_basis, gain_loss, term, cost_basis_method,
+                     basis_incomplete, currency_code)
+                VALUES (?, ?, ?, 'sell_1', 'lot_1', 5, '2024-01-01',
+                        '2024-06-12', 950.00, 750.00, 200.00, ?, 'fifo',
+                        FALSE, 'USD')
+                """,  # test fixture insert, static SQL
+                [gain_id, _ACCOUNT, sec, term],
+            )
+
+    response = await investments(view="gains", term="short")
+
+    assert [row.realized_gain_id for row in response.data.rows] == ["gain_2"]
+
+
+async def test_events_filter_by_type(mcp_db: Path) -> None:
+    _seed_investment_core()
+    with get_database(read_only=False) as db:
+        for event_id, type_ in (("e1", "deposit"), ("e2", "fee")):
+            db.execute(
+                """
+                INSERT INTO core.fct_investment_transactions
+                    (investment_transaction_id, account_id, type, trade_date,
+                     amount, currency_code)
+                VALUES (?, ?, ?, '2024-01-15', 1, 'USD')
+                """,  # test fixture insert, static SQL
+                [event_id, _ACCOUNT, type_],
+            )
+
+    response = await investments(view="events", type="fee")
+
+    assert [row.investment_transaction_id for row in response.data.rows] == ["e2"]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "code"),
+    [
+        ({"view": "holdings", "type": "buy"}, "investment_type_not_allowed"),
+        ({"view": "events", "term": "long"}, "investment_term_not_allowed"),
+        ({"view": "events", "type": "junk"}, "infra_invalid_input"),
+    ],
+)
+async def test_type_and_term_belong_to_one_view(
+    mcp_db: Path, arguments: dict[str, Any], code: str
+) -> None:
+    _seed_investment_core()
+
+    response = (await investments(**arguments)).to_dict()
+
+    assert response["error"]["code"] == code
 
 
 async def test_degraded_holdings_caveats_the_views_it_points_at(

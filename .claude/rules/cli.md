@@ -188,6 +188,11 @@ Every command that **reads but does not mutate** state MUST accept:
 
 `db query` extends `--output` to `text|json|csv|markdown|box` since DuckDB's CLI supports all five natively.
 
+Declare `--account`, `--security`, `--from`/`--to`, `--min-amount`/`--max-amount`,
+`--limit` and `--include-archived` with the options in `cli/filters.py`; names and
+meanings live in `protocol/filters.py`, which `mcp/filters.py` shares.
+`tests/moneybin/test_mcp/test_shared_filters.py` fails on a list with its own version.
+
 A read-only command that pages MUST expose `--cursor` carrying the shared keyset
 envelope from `moneybin.protocol.pagination` — never an offset. Offset paging
 skips a row when anything above the boundary is deleted and repeats one when

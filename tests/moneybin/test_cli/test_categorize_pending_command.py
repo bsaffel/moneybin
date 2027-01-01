@@ -212,9 +212,9 @@ def test_categorize_pending_filtered_empty_state_names_effective_scope(
 
     assert result.exit_code == 0, result.output
     assert "account Joint Checking" in result.stdout
-    assert "minimum amount 20" in " ".join(result.stdout.split())
+    assert "amount at least 20" in " ".join(result.stdout.split())
     assert "sort impact" in result.stdout
-    assert "moneybin transactions categorize pending --min-amount 0" in result.stdout
+    assert "Next: moneybin transactions categorize pending" in result.stdout
 
 
 @patch("moneybin.services.categorization.CategorizationService")

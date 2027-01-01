@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Literal, Never
 import typer
 
 from moneybin import error_codes
+from moneybin.cli.filters import limit_option
 from moneybin.cli.output import (
     OutputFormat,
     currency_label,
@@ -117,7 +118,7 @@ def review_command(
         "--interactive",
         help="Review pending items with explicit decisions, skip, or quit",
     ),
-    limit: int = typer.Option(50, "--limit", help="Cap items per session"),
+    limit: int = limit_option(50),
     no_pager: bool = no_pager_option,
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,
@@ -143,8 +144,6 @@ def review_command(
     if not interactive:
         _print_status(type_, output, no_pager=no_pager, quiet=quiet)
         return
-    if limit < 1:
-        raise typer.BadParameter("--limit must be at least 1", param_hint="--limit")
     policy = get_terminal_policy(no_pager=True)
     if output != OutputFormat.TEXT or not policy.interactive:
         raise typer.BadParameter(
@@ -318,7 +317,7 @@ def review_list(
     history: bool = typer.Option(
         False, "--history", help="Show what was decided instead of what is waiting"
     ),
-    limit: int = typer.Option(50, "--limit", "-n", min=1, help="Max items to show"),
+    limit: int = limit_option(50),
     cursor: str | None = typer.Option(
         None, "--cursor", help="Continue after an earlier page"
     ),

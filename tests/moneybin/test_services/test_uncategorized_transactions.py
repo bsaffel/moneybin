@@ -28,7 +28,8 @@ def pending(db: Database) -> CategorizationService:
     [
         ({}, ["T3", "T2", "T1"]),
         ({"sort": "impact"}, ["T2", "T1", "T3"]),
-        ({"min_amount": Decimal("20.00")}, ["T2", "T1"]),
+        ({"min_amount": Decimal("-25.00")}, ["T3", "T1"]),
+        ({"max_amount": Decimal("-25.00")}, ["T2", "T1"]),
         ({"account_id": "ACC002"}, ["T3"]),
     ],
 )

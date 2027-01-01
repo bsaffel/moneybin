@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Annotated
-
 from fastmcp import FastMCP
-from pydantic import Field, JsonValue
+from pydantic import JsonValue
 
 from moneybin import error_codes
 from moneybin.database import Database, get_database
 from moneybin.errors import UserError, next_step_text
 from moneybin.mcp.decorator import mcp_tool
+from moneybin.mcp.filters import LimitFilter
 from moneybin.mcp.pdf_disclosure import has_pdf_row_consent, require_pdf_row_consent
 from moneybin.mcp.sharing_consent import require_consent_for_query
 from moneybin.privacy.payloads.reports import ReportCatalogPayload, ReportsPayload
@@ -70,7 +69,7 @@ def _withhold_pdf_columns(
 def reports(
     report_id: str | None = None,
     parameters: dict[str, JsonValue] | None = None,
-    limit: Annotated[int, Field(strict=True, ge=1)] | None = None,
+    limit: LimitFilter | None = None,
     display_currency: str | None = None,
 ) -> ResponseEnvelope[ReportsPayload]:
     """Browse the report catalog or execute one registered read-only report."""

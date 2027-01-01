@@ -1023,7 +1023,7 @@ against the live API on 2026-07-24, because the documentation states neither:
 `/coins/{id}/market_chart/range` answers **401** without a key, while
 `/coins/{id}/market_chart?days=N` answers 200. `/coins/{id}/ohlc/range` — the one
 endpoint that would return a true daily *close* — is Analyst-plan-and-above. So
-the adapter uses the `days` form, and a `--since` reaching further back than the
+the adapter uses the `days` form, and a `--from` reaching further back than the
 keyless tier's 365-day bound is **refused**, naming the earliest date CoinGecko
 can serve. Clamping to 365 days instead wrote those rows and reported an ordinary
 success, so a five-year backfill returned one year and said so nowhere. The
@@ -1083,7 +1083,7 @@ for this reason. CoinGecko is already structurally incapable of it, since its
 close for date D is the 00:00 UTC point of D+1; bounding the window gives the
 equity path the same guarantee, and makes both providers agree on the newest date
 a pull can produce — which `investment_price_disagreement` compares them on.
-`--since` moves the start only.
+`--from` moves the start only.
 
 Failure handling follows `GSheetPullService`:
 
@@ -1123,10 +1123,10 @@ New error types register with `classify_user_error`.
 ## CLI interface
 
 ```
-moneybin investments prices sync [--securities TICKER ...] [--since DATE]
+moneybin investments prices pull [--security REF ...] [--from DATE]
 moneybin investments prices set SECURITY DATE PRICE [--currency CUR] [--note TEXT]
 moneybin investments prices delete SECURITY DATE [--currency CUR]
-moneybin investments prices list SECURITY [--since DATE] [--source SRC]
+moneybin investments prices list SECURITY [--from DATE] [--to DATE] [--source SRC]
 ```
 
 `delete` removes a manual mark and returns that date to provider-derived

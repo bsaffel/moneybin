@@ -128,12 +128,10 @@ class TestCategorizeAssistCLI:
         assert len(rows) == 1
         assert rows[0]["transaction_id"] == "txn-assist-1"
 
-    def test_invalid_date_range_exits_two(
+    def test_invalid_date_exits_two(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """--date-range without comma exits with usage error (code 2)."""
+        """A mistyped --from exits with usage error (code 2)."""
         db, store = _make_db_with_uncategorized(tmp_path)
-        result = _invoke(
-            monkeypatch, db, store, ["assist", "--date-range", "2026-01-01"]
-        )
+        result = _invoke(monkeypatch, db, store, ["assist", "--from", "2026-13-01"])
         assert result.exit_code == 2  # type: ignore[union-attr]

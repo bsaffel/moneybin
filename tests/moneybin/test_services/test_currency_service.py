@@ -1135,14 +1135,18 @@ def test_list_rates_shows_the_override_that_won_each_date(db: Database) -> None:
     ]
 
 
-def test_list_rates_honours_a_since_bound(db: Database) -> None:
+def test_list_rates_honours_each_date_bound(db: Database) -> None:
     service = CurrencyService(db, adapter=_StubAdapter(None), actor="test")
     _cache(db, rate_date=_FRI, rate="0.92010000")
     _cache(db, rate_date=_MON, rate="0.92000000")
 
-    series = service.list_rates("USD", "EUR", since=_MON)
+    series = service.list_rates("USD", "EUR", date_from=_MON)
 
     assert [r.rate_date for r in series] == [_MON]
+
+    series = service.list_rates("USD", "EUR", date_to=_FRI)
+
+    assert [r.rate_date for r in series] == [_FRI]
 
 
 # ----------------------------- bulk cache writes -----------------------------

@@ -1040,10 +1040,12 @@ class TestHistory:
         assert cli_ops and all(o.actor == "cli" for o in cli_ops)
         assert mcp_ops and all(o.actor == "mcp" for o in mcp_ops)
 
-    def test_filters_by_since(self, db: Database) -> None:
+    def test_filters_by_date(self, db: Database) -> None:
         _tag_op(db, "a")
-        assert UndoService(db).history(since="2999-01-01") == []  # future → none
-        assert UndoService(db).history(since="2000-01-01")  # past → all
+        assert UndoService(db).history(from_ts="2999-01-01") == []  # future → none
+        assert UndoService(db).history(from_ts="2000-01-01")  # past → all
+        assert UndoService(db).history(to_ts="2000-01-01") == []
+        assert UndoService(db).history(to_ts="2999-01-01")
 
     def test_blocked_operation_carries_blockers(self, db: Database) -> None:
         op1 = _note_op(db)  # add note n1

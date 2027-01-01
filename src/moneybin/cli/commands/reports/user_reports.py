@@ -16,6 +16,7 @@ from typing import Any, Literal
 import typer
 
 from moneybin import error_codes
+from moneybin.cli.filters import include_archived_option, limit_option
 from moneybin.cli.output import (
     CLI_MAX_ROWS,
     OutputFormat,
@@ -62,11 +63,7 @@ _LIFECYCLE_CLASSES = [DataClass.RECORD_ID.value, DataClass.USER_NOTE.value]
 
 
 def reports_list(
-    include_archived: bool = typer.Option(
-        False,
-        "--include-archived",
-        help="Include archived saved reports, marked as archived in the listing.",
-    ),
+    include_archived: bool = include_archived_option,
     tier: str | None = typer.Option(
         None,
         "--tier",
@@ -165,12 +162,11 @@ def reports_list(
 def reports_run(
     handle: str = typer.Argument(..., help="Report ID or name, any tier."),
     param: list[str] | None = typer.Option(None, "--param", help=_PARAM_BIND_HELP),
-    limit: int | None = typer.Option(
+    limit: int | None = limit_option(
         None,
-        "--limit",
         # Built from the constant, not restated: a cap the help contradicts is
         # how a truncated financial answer comes to read as a complete one.
-        help=f"Maximum rows to return. Default: {CLI_MAX_ROWS:,}.",
+        detail=f". Default: {CLI_MAX_ROWS:,}",
     ),
     display_currency: str | None = display_currency_option,
     output: OutputFormat = output_option,
@@ -193,12 +189,6 @@ def reports_run(
         percent_columns,
         render_report_result,
     )
-
-    # Parity with the `reports` MCP tool, which validates `ge=1`. `--limit 0`
-    # otherwise slices to zero rows and reports `truncated: true` with a
-    # total_count of 1 — an empty result that claims to have been cut short.
-    if limit is not None and limit < 1:
-        raise typer.BadParameter("must be at least 1", param_hint="--limit")
 
     with handle_cli_errors(cli_actor="reports_run"):
         with get_database(read_only=True) as db:

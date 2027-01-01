@@ -1778,7 +1778,7 @@ class InvestmentService:
         require_current_relations(self._db, {FCT_INVESTMENT_TRANSACTIONS.full_name})
         if type_filter is not None and type_filter not in TAXONOMY:
             raise ValueError(
-                f"type_filter must be one of {sorted(TAXONOMY)}, got {type_filter!r}"
+                f"type must be one of {sorted(TAXONOMY)}, got {type_filter!r}"
             )
         account_id, security_id = self._resolve_filters(account_ref, security_ref)
 

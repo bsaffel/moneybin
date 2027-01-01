@@ -8,6 +8,7 @@ from decimal import Decimal
 import typer
 
 from moneybin import error_codes
+from moneybin.cli.filters import account_option, security_option
 from moneybin.cli.output import (
     OutputFormat,
     currency_label,
@@ -139,12 +140,8 @@ _LOTS_ALL_OPTIONAL = ("currency", "method", "security id")
 
 @app.command("list")
 def investments_lots_list(
-    account: str | None = typer.Option(
-        None, "--account", help="Account name, handle or id"
-    ),
-    security: str | None = typer.Option(
-        None, "--security", help="Ticker, CUSIP, ISIN, or catalog name"
-    ),
+    account: str | None = account_option,
+    security: str | None = security_option,
     open_only: bool = typer.Option(
         True,
         "--open/--all",

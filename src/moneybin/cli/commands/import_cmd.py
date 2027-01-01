@@ -25,6 +25,7 @@ from moneybin.adapters.refresh_adapters import (
     refresh_steps_fields,
 )
 from moneybin.cli.commands import import_inbox, import_labels
+from moneybin.cli.filters import limit_option
 from moneybin.cli.output import (
     OutputFormat,
     emit_human_result,
@@ -3180,7 +3181,7 @@ the two counts and no more; the source file follows under `--wide`.
 
 @app.command("history")
 def import_history(
-    limit: int = typer.Option(20, "--limit", "-n", help="Max records to show"),
+    limit: int = limit_option(20),
     import_id: str | None = typer.Option(
         None, "--import-id", help="Show details for a specific import"
     ),

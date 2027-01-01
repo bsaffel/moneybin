@@ -10,6 +10,12 @@ from moneybin.config import get_settings
 from moneybin.database import get_database
 from moneybin.mcp._registration import register
 from moneybin.mcp.decorator import mcp_tool
+from moneybin.mcp.filters import (
+    AccountsFilter,
+    EndFilter,
+    LimitFilter,
+    StartFilter,
+)
 from moneybin.privacy.payloads.categorize import CatAssistPayload
 from moneybin.privacy.sensitivity import audit_log
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
@@ -21,9 +27,10 @@ logger = logging.getLogger(__name__)
 
 @mcp_tool(domain="categorize")
 def transactions_categorize_assist(
-    limit: int | None = None,
-    accounts: list[str] | None = None,
-    date_range: dict[str, str] | None = None,
+    limit: LimitFilter | None = None,
+    accounts: AccountsFilter = None,
+    start: StartFilter = None,
+    end: EndFilter = None,
 ) -> ResponseEnvelope[CatAssistPayload]:
     """Return uncategorized transactions as PII-scrubbed rows for LLM categorization.
 
@@ -42,29 +49,24 @@ def transactions_categorize_assist(
     Args:
         limit: Max records to return. Defaults to assist_default_batch_size (100).
         accounts: Only transactions in these accounts, by name, handle or id.
-        date_range: Dict with "start" and "end" keys (ISO date strings).
+        start: Only transactions on or after this date.
+        end: Only transactions on or before this date.
     """
     settings = get_settings().categorization
     effective_limit = limit if limit is not None else settings.assist_default_batch_size
-
-    date_tuple = None
-    if date_range:
-        if "start" not in date_range or "end" not in date_range:
-            raise ValueError(
-                "date_range must include both 'start' and 'end' keys "
-                "(ISO date strings)."
-            )
-        date_tuple = (date_range["start"], date_range["end"])
 
     with get_database(read_only=True) as db:
         svc = CategorizationService(db)
         resolver = AccountService(db)
         account_ids = [resolver.resolve_account(a) for a in accounts or []] or None
         redacted = svc.assist.categorize_assist(
-            limit=effective_limit, account_filter=account_ids, date_range=date_tuple
+            limit=effective_limit,
+            account_filter=account_ids,
+            date_from=start,
+            date_to=end,
         )
         total = svc.assist.count_assistable(
-            account_filter=account_ids, date_range=date_tuple
+            account_filter=account_ids, date_from=start, date_to=end
         )
 
     audit_log(

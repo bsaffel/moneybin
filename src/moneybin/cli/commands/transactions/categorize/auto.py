@@ -4,6 +4,7 @@ from typing import cast
 
 import typer
 
+from moneybin.cli.filters import limit_option
 from moneybin.cli.output import (
     OutputFormat,
     emit_human_result,
@@ -80,12 +81,7 @@ def rules(
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,
     no_pager: bool = no_pager_option,
-    limit: int | None = typer.Option(
-        None,
-        "--limit",
-        min=1,
-        help="Maximum number of auto-rules to display (defaults to configured limit)",
-    ),
+    limit: int | None = limit_option(None, detail=" (default: the configured limit)"),
 ) -> None:
     """List active auto-rules (rules with created_by='auto_rule')."""
     from moneybin.services.auto_rule_service import AutoRuleService

@@ -126,7 +126,7 @@ The CLI has a few task-shaped overlaps; this section disambiguates the common on
 **"Review my transactions" — three candidates, pick by intent:**
 
 - **`transactions list`** — filtered scanning ("show me April groceries"). Supports `--account`, `--from`/`--to`, `--merchant`, `--category`, `--uncategorized`, `--limit`. Returns raw rows; no workflow.
-- **`transactions categorize pending`** — specifically hunting uncategorized rows for a categorization pass. Supports `--sort {date,impact}`, `--min-amount`, and `--account`.
+- **`transactions categorize pending`** — specifically hunting uncategorized rows for a categorization pass. Supports `--sort {date,impact}`, `--account`, and signed `--min-amount`/`--max-amount`: `--max-amount -20` keeps expenses of 20 or more.
 - **`review`** — the curator queue across every pending decision: dedup/transfer and investment matches, uncategorized rows, account/merchant/security links, account names to confirm, suggested automatic rules, rule conflicts, and imported category terms to map. A bare `moneybin review` prints the counts, `--interactive` decides any of them in a terminal, and `review list` and `review decide` do the same from a script.
 
 **"Refresh / transform / categorize run — which?"**
@@ -320,8 +320,8 @@ The `transform` group below is the lower-level operator path. Reach for
 Direct access to the SQLMesh pipeline: plan, apply, seed, status, validate,
 audit, and restate. Use these when debugging a model or restating a date range;
 for a normal post-load refresh, use `moneybin refresh`. `transform restate
---model <model> --start <date>` forces a recompute for a date range, and
-`--end` defaults to today. Commands:
+--model <model> --from <date>` forces a recompute for a date range, and
+`--to` defaults to today. Commands:
 [`reference/cli/transform.md`](../reference/cli/transform.md).
 
 ## Curation: transactions

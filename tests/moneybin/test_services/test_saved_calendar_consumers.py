@@ -72,7 +72,7 @@ def test_category_age_and_impact_use_saved_calendar(
         [calendar[1] - timedelta(days=1), calendar[1] - timedelta(days=2)],
     )
     rows = CategorizationQueries(db).list_uncategorized_transactions(
-        limit=None, sort="impact", account_id="a", min_amount=Decimal("10")
+        limit=None, sort="impact", account_id="a", max_amount=Decimal("-10")
     )
     assert rows is not None
     assert [

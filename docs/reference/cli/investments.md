@@ -37,7 +37,7 @@ Usage: `moneybin investments add [OPTIONS]`
 | `--account` | text |  | Required. Account name, handle or id |
 | `--type` | text |  | Required. Event type: buy, sell, reinvest, dividend, interest, capital_gain_distribution, transfer_in, transfer_out, deposit, withdrawal, split, fee, return_of_capital, other |
 | `--date` | text |  | Required. Trade date YYYY-MM-DD |
-| `--security` | text |  | Ticker, CUSIP, ISIN, or catalog name (resolved to a security_id) |
+| `--security` | text |  | Security ticker, CUSIP, ISIN, name or id |
 | `--quantity` | text |  | Signed share/unit quantity |
 | `--price` | text |  | Per-unit price |
 | `--amount` | text |  | Signed cash amount, including fees |
@@ -64,10 +64,10 @@ Usage: `moneybin investments list [OPTIONS]`
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `--account` | text |  | Account name, handle or id |
-| `--security` | text |  | Ticker, CUSIP, ISIN, or catalog name |
+| `--security` | text |  | Security ticker, CUSIP, ISIN, name or id |
 | `--type` | text |  | Filter by event type |
-| `--from` | text |  | Start trade date YYYY-MM-DD (inclusive) |
-| `--to` | text |  | End trade date YYYY-MM-DD (inclusive) |
+| `--from` | text |  | Start date YYYY-MM-DD, inclusive |
+| `--to` | text |  | End date YYYY-MM-DD, inclusive |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
 | `--wide` | flag |  | Render every column, not just the default set. |
@@ -105,6 +105,7 @@ Usage: `moneybin investments holdings [OPTIONS]`
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `--account` | text |  | Account name, handle or id |
+| `--security` | text |  | Security ticker, CUSIP, ISIN, name or id |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
 | `--wide` | flag |  | Render every column, not just the default set. |
@@ -140,9 +141,9 @@ Usage: `moneybin investments gains [OPTIONS]`
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `--account` | text |  | Account name, handle or id |
-| `--security` | text |  | Ticker, CUSIP, ISIN, or catalog name |
-| `--from` | text |  | Start disposal date YYYY-MM-DD (inclusive) |
-| `--to` | text |  | End disposal date YYYY-MM-DD (inclusive) |
+| `--security` | text |  | Security ticker, CUSIP, ISIN, name or id |
+| `--from` | text |  | Start date YYYY-MM-DD, inclusive |
+| `--to` | text |  | End date YYYY-MM-DD, inclusive |
 | `--term` | text |  | Filter by holding term: short or long |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
@@ -188,7 +189,7 @@ Usage: `moneybin investments lots list [OPTIONS]`
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `--account` | text |  | Account name, handle or id |
-| `--security` | text |  | Ticker, CUSIP, ISIN, or catalog name |
+| `--security` | text |  | Security ticker, CUSIP, ISIN, name or id |
 | `--open / --all` | flag | `true` | Show only open lots (default) or the full open+closed history |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
@@ -278,6 +279,7 @@ Refresh stored prices for held securities from the configured feeds.
 
 Fetch scope comes from open positions: a closed position's price answers no
 question, and fetching the whole catalog exhausts a provider's rate limit.
+Without --from, a pull covers the last few days.
 
 A security whose feed key cannot be derived with confidence is queued for
 review rather than bound to a guess — a ticker is not an identifier, so the
@@ -293,8 +295,8 @@ Usage: `moneybin investments prices pull [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--security` | text, repeatable |  | Limit to these securities (ticker, CUSIP, ISIN, name, or id). Repeatable. |
-| `--since` | text |  | Fetch closes from this ISO date forward. Default: the last few days. |
+| `--security` | text, repeatable |  | Security ticker, CUSIP, ISIN, name or id (repeatable) |
+| `--from` | text |  | Start date YYYY-MM-DD, inclusive |
 | `--refresh` | flag |  | Rebuild the price models so the new closes value holdings right away |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
@@ -383,7 +385,8 @@ Usage: `moneybin investments prices list [OPTIONS] {security}`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--since` | text |  | Only show prices from this ISO date forward |
+| `--from` | text |  | Start date YYYY-MM-DD, inclusive |
+| `--to` | text |  | End date YYYY-MM-DD, inclusive |
 | `--source` | one of `plaid`, `tiingo`, `coingecko`, `override`, `trade_implied` |  | Filter by the source that supplied each close |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |

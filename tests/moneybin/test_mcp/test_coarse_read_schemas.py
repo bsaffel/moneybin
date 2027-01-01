@@ -382,7 +382,7 @@ async def test_accounts_coarse_tools_render_schema_contract() -> None:
         ("properties", "view"),
         {"latest", "history", "assertions", "reconcile"},
     )
-    assert accounts.input_schema["properties"]["include_closed"]["type"] == "boolean"
+    assert accounts.input_schema["properties"]["include_archived"]["type"] == "boolean"
     threshold_schema = json.dumps(balances.input_schema["properties"]["threshold"])
     assert '"number"' in threshold_schema
     assert '"string"' not in threshold_schema
@@ -612,7 +612,7 @@ async def test_accounts_coarse_raw_cursors_reject_cross_filter_reuse(
     account_page = await _assert_canonical_variant(
         mcp,
         "accounts",
-        {"view": "list", "include_closed": True, "limit": 1},
+        {"view": "list", "include_archived": True, "limit": 1},
         "list",
     )
     await _assert_canonical_error(
@@ -620,7 +620,7 @@ async def test_accounts_coarse_raw_cursors_reject_cross_filter_reuse(
         "accounts",
         {
             "view": "list",
-            "include_closed": False,
+            "include_archived": False,
             "limit": 1,
             "cursor": account_page["next_cursor"],
         },
@@ -678,12 +678,12 @@ async def test_accounts_coarse_raw_cursors_reject_cross_filter_reuse(
     ("arguments", "code"),
     [
         (
-            {"view": "summary", "include_closed": True},
-            "account_include_closed_not_allowed",
+            {"view": "summary", "include_archived": True},
+            "account_include_archived_not_allowed",
         ),
         (
-            {"view": "resolve", "query": "checking", "include_closed": True},
-            "account_include_closed_not_allowed",
+            {"view": "resolve", "query": "checking", "include_archived": True},
+            "account_include_archived_not_allowed",
         ),
         (
             {"view": "detail", "account": "ACC001", "limit": 1},
@@ -706,7 +706,7 @@ async def test_accounts_coarse_raw_rejects_unused_arguments(
     ("name", "arguments"),
     [
         ("accounts", {"view": "all"}),
-        ("accounts", {"include_closed": "false"}),
+        ("accounts", {"include_archived": "false"}),
         ("accounts", {"limit": "50"}),
         ("accounts", {"unknown": "value"}),
         ("accounts_balances", {"limit": "50"}),

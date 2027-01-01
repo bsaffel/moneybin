@@ -348,7 +348,7 @@ def test_restate_rejects_unsupported_output() -> None:
             "restate",
             "--model",
             "core.fct_transactions",
-            "--start",
+            "--from",
             "2026-01-01",
             "--output",
             "json",
@@ -389,7 +389,7 @@ class TestTransformAudit:
         monkeypatch.setattr("moneybin.database.get_database", _fake_get_database)
 
         result = runner.invoke(
-            app, ["audit", "--start", "2026-01-01", "--end", "2026-01-31"]
+            app, ["audit", "--from", "2026-01-01", "--to", "2026-01-31"]
         )
         assert result.exit_code == 0, result.output
 
@@ -410,7 +410,7 @@ class TestTransformAudit:
         monkeypatch.setattr("moneybin.database.get_database", _fake_get_database)
 
         result = runner.invoke(
-            app, ["audit", "--start", "2026-01-01", "--end", "2026-01-31"]
+            app, ["audit", "--from", "2026-01-01", "--to", "2026-01-31"]
         )
         assert result.exit_code == 1
 
@@ -430,7 +430,7 @@ class TestTransformRestate:
         mock_ctx_factory.side_effect = ctx_fn
         result = runner.invoke(
             app,
-            ["restate", "--model", "core.fct_transactions", "--start", "2026-01-01"],
+            ["restate", "--model", "core.fct_transactions", "--from", "2026-01-01"],
         )
         assert result.exit_code == 2
         mock_ctx.plan.assert_not_called()
@@ -449,7 +449,7 @@ class TestTransformRestate:
                 "restate",
                 "--model",
                 "core.fct_transactions",
-                "--start",
+                "--from",
                 "2026-01-01",
                 "--yes",
             ],
@@ -500,9 +500,9 @@ class TestTransformRestate:
                 "restate",
                 "--model",
                 "core.fct_transactions",
-                "--start",
+                "--from",
                 "2026-01-01",
-                "--end",
+                "--to",
                 "2026-01-31",
             ],
         )
@@ -530,7 +530,7 @@ def test_investment_restate_uses_prerequisite_aware_refresh(
                 "restate",
                 "--model",
                 "core.fct_investment_transactions",
-                "--start",
+                "--from",
                 "2026-01-01",
                 "--yes",
             ],
@@ -548,7 +548,7 @@ def test_restate_opaque_selector_cannot_bypass_membership_gate(
     direct, context = _mock_sqlmesh_context()
     monkeypatch.setattr("moneybin.cli.commands.transform.sqlmesh_context", direct)
     result = runner.invoke(
-        app, ["restate", "--model", model, "--start", "2026-01-01", "--yes"]
+        app, ["restate", "--model", model, "--from", "2026-01-01", "--yes"]
     )
     assert result.exit_code != 0
     assert "exact registered model" in result.output

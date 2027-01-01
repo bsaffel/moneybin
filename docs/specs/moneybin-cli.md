@@ -293,14 +293,14 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |                                     net-worth integration awaits Pillar D.
 |   +-- add                        -- Record an investment event (buy/sell/dividend/transfer/...)
 |   +-- list                       -- List ledger events
-|   +-- holdings                   -- Current positions (cost basis + market value, unrealized gain, price age)
+|   +-- holdings [--account REF] [--security REF] -- Current positions (cost basis + market value, unrealized gain, price age)
 |   +-- lots [--open|--all]        -- Tax lots with remaining quantity + basis
 |   |   +-- select <disposal_id> --lot <lot_id>:<qty> [--lot ...]  -- Replace lot selection (declarative set; multi-lot)
 |   +-- gains                      -- Realized gain/loss (the 1099-B surface)
 |   +-- matches                    -- Review-first cross-source investment-event matching (M1J.7)
 |   |   +-- run                    -- Plan current whole-event candidates; never accepts automatically
 |   +-- prices                     -- Market prices for held securities (Pillar C.2)
-|   |   +-- pull [--security REF]... [--since DATE] [--refresh]
+|   |   +-- pull [--security REF]... [--from DATE] [--refresh]
 |   |   |         Refresh stored closes for held positions from the configured feeds.
 |   |   |         Fetch scope comes from open positions, not the whole catalog. A feed
 |   |   |         key that cannot be derived with confidence is queued for review
@@ -311,11 +311,11 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   |   |         names `refresh`. A failed apply exits 1 in both output modes --
 |   |   |         the rows are already committed, so the retry is a bare `refresh`,
 |   |   |         never a re-pull against the provider's rate limit.
-|   |   |         --since further back than 365 days is refused for crypto, naming the
+|   |   |         --from further back than 365 days is refused for crypto, naming the
 |   |   |         earliest date CoinGecko's keyless tier serves: narrowing the window
 |   |   |         silently returned one year and reported a full backfill. The refusal
 |   |   |         is per source, so equities still pull over the window you asked for.
-|   |   |         --since after the last complete day is refused before any request:
+|   |   |         --from after the last complete day is refused before any request:
 |   |   |         a pull never asks for today's in-progress close, so `start > end`
 |   |   |         reached Tiingo as an inverted range and CoinGecko as an empty
 |   |   |         match, and every held security came back as a feed failure.
@@ -353,7 +353,7 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   |   |         changed, so there is nothing to propagate. --currency derives
 |   |   |         identically to `set` -- a delete defaulting to USD could not reach a
 |   |   |         mark `set` was right to write in EUR.
-|   |   +-- list <security> [--since DATE] [--source SRC] [--output json] [--quiet]
+|   |   +-- list <security> [--from DATE] [--to DATE] [--source SRC] [--output json] [--quiet]
 |   |   |         The resolved series, newest first: the winning close and its source
 |   |   |         per date, not every observation that competed for it.
 |   |   +-- token [--token VALUE]
@@ -374,12 +374,14 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   |   +-- backfill [--skip-transform] [--auto-accept-transfers]
 |   +-- categorize                 -- Categorization workflow + rules (taxonomy/merchants live in top-level groups; review lives at the top-level `review`)
 |   |   +-- pending [--pending-only] [--limit N] [--sort date|impact]
+|   |   |           [--account REF] [--min-amount N] [--max-amount N]
 |   |   |                           -- Inventory by default; pending-only filters before the limit
 |   |   +-- commit                  -- Commit externally-decided categorizations (--input <path> or stdin '-')
 |   |   +-- commit-from-file <path> -- Commit from a JSON file (convenience wrapper)
 |   |   +-- run                     -- Run engine cascade (--methods rules,merchants)
 |   |   +-- improve-ai              -- Upgrade AI-guessed rows to confident Plaid provider_native
 |   |   +-- assist                  -- Emit redacted uncategorized rows for LLM workflows
+|   |   |           [--account REF]... [--from DATE] [--to DATE] [--limit N]
 |   |   +-- export-uncategorized    -- Export uncategorized rows to JSON for offline review
 |   |   +-- stats                   -- Coverage metrics
 |   |   +-- rules                   -- Rule management (list, create, apply, delete)
@@ -515,7 +517,7 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   +-- status                     -- Show active consent grants, configured backend, and consent_policy
 |   |     [--output json]
 |   +-- log                        -- Query recent privacy-log events (consent grants/revokes + tool calls)
-|         [--last N]                 Number of recent events to show (default: 50)
+|         [--limit N]                Maximum events to show (default: 50)
 |         [--actor NAME]             Filter to a specific originating command or tool
 |         [--output json]
 |
@@ -543,7 +545,7 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   |                                 that day -- silent carry-forward is the failure this
 |   |                                 command exists to prevent.
 |   +-- list <from> <to>           -- Stored rate series for one pair, newest first
-|   |     [--since DATE]              Reads disk and never fetches, so an empty result means
+|   |     [--from DATE] [--to DATE]   Reads disk and never fetches, so an empty result means
 |   |     [--output text|json]        nothing is cached or corrected for this pair yet. One
 |   |                                 row per date: the rate that applied, not every candidate
 |   |                                 that competed for it.
@@ -629,8 +631,8 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   +-- seed                       -- Re-materialize seed models in isolation
 |   +-- status                     -- Show current model state and environment
 |   +-- validate                   -- Check model SQL parses and resolves
-|   +-- audit --start DATE --end DATE -- Run data quality assertions over a window
-|   +-- restate --model NAME --start DATE [--end DATE] -- Force recompute for a date range (confirm)
+|   +-- audit --from DATE --to DATE -- Run data quality assertions over a window
+|   +-- restate --model NAME --from DATE [--to DATE] -- Force recompute for a date range (confirm)
 |
 +-- extension                      -- (planned, extension-contracts.md) Extension authoring tools (operator/contributor)
 |   +-- validate <path>            -- Run framework validators on an extension directory

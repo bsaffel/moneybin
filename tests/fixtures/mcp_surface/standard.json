@@ -1,5 +1,5 @@
 {
-  "sha256": "e776edf894b5245580507b4c2a3ce8e1cbec8cf593c54507f2baa1b30db6c318",
+  "sha256": "1fd6b0ddd8df71b7469e73d68e955c541ff54519dbce67372abc2e4c3cb3e58f",
   "tool_count": 50,
   "tools": [
     {
@@ -29,7 +29,8 @@
                   "type": "null"
                 }
               ],
-              "default": null
+              "default": null,
+              "description": "Account name, handle or id"
             },
             "cursor": {
               "anyOf": [
@@ -42,8 +43,9 @@
               ],
               "default": null
             },
-            "include_closed": {
+            "include_archived": {
               "default": false,
+              "description": "Include archived items",
               "type": "boolean"
             },
             "limit": {
@@ -79,11 +81,11 @@
         "title": "Accounts"
       },
       "description_bytes": 213,
-      "input_schema_bytes": 463,
+      "input_schema_bytes": 547,
       "name": "accounts",
       "other_bytes": 70,
       "output_schema_bytes": 0,
-      "total_bytes": 882
+      "total_bytes": 966
     },
     {
       "annotation_bytes": 89,
@@ -257,7 +259,8 @@
                   "type": "null"
                 }
               ],
-              "default": null
+              "default": null,
+              "description": "Account name, handle or id"
             },
             "as_of": {
               "anyOf": [
@@ -292,7 +295,8 @@
                   "type": "null"
                 }
               ],
-              "default": null
+              "default": null,
+              "description": "End date YYYY-MM-DD, inclusive"
             },
             "limit": {
               "default": 100,
@@ -309,7 +313,8 @@
                   "type": "null"
                 }
               ],
-              "default": null
+              "default": null,
+              "description": "Start date YYYY-MM-DD, inclusive"
             },
             "threshold": {
               "anyOf": [
@@ -347,11 +352,11 @@
         "title": "Accounts Balances"
       },
       "description_bytes": 237,
-      "input_schema_bytes": 716,
+      "input_schema_bytes": 855,
       "name": "accounts_balances",
       "other_bytes": 88,
       "output_schema_bytes": 0,
-      "total_bytes": 1177
+      "total_bytes": 1316
     },
     {
       "annotation_bytes": 91,
@@ -2274,7 +2279,8 @@
                   "type": "null"
                 }
               ],
-              "default": null
+              "default": null,
+              "description": "Account name, handle or id"
             },
             "cursor": {
               "anyOf": [
@@ -2297,7 +2303,8 @@
                   "type": "null"
                 }
               ],
-              "default": null
+              "default": null,
+              "description": "End date YYYY-MM-DD, inclusive"
             },
             "limit": {
               "default": 100,
@@ -2324,12 +2331,40 @@
                   "type": "null"
                 }
               ],
-              "default": null
+              "default": null,
+              "description": "Security ticker, CUSIP, ISIN, name or id"
             },
             "start": {
               "anyOf": [
                 {
                   "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Start date YYYY-MM-DD, inclusive"
+            },
+            "term": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "short",
+                    "long"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "type": {
+              "anyOf": [
+                {
                   "type": "string"
                 },
                 {
@@ -2356,11 +2391,11 @@
         "title": "Investments"
       },
       "description_bytes": 898,
-      "input_schema_bytes": 672,
+      "input_schema_bytes": 1028,
       "name": "investments",
       "other_bytes": 76,
       "output_schema_bytes": 0,
-      "total_bytes": 1785
+      "total_bytes": 2141
     },
     {
       "annotation_bytes": 90,
@@ -4870,7 +4905,8 @@
                   "type": "null"
                 }
               ],
-              "default": null
+              "default": null,
+              "description": "Account name, handle or id"
             },
             "categories": {
               "anyOf": [
@@ -4907,7 +4943,8 @@
                   "type": "null"
                 }
               ],
-              "default": null
+              "default": null,
+              "description": "End date YYYY-MM-DD, inclusive"
             },
             "limit": {
               "default": 100,
@@ -4926,7 +4963,8 @@
                   "type": "null"
                 }
               ],
-              "default": null
+              "default": null,
+              "description": "Highest signed amount, inclusive; expenses < 0"
             },
             "merchant": {
               "anyOf": [
@@ -4951,7 +4989,8 @@
                   "type": "null"
                 }
               ],
-              "default": null
+              "default": null,
+              "description": "Lowest signed amount, inclusive; expenses < 0"
             },
             "start": {
               "anyOf": [
@@ -4963,7 +5002,8 @@
                   "type": "null"
                 }
               ],
-              "default": null
+              "default": null,
+              "description": "Start date YYYY-MM-DD, inclusive"
             },
             "text": {
               "anyOf": [
@@ -4987,11 +5027,11 @@
         "title": "Transactions"
       },
       "description_bytes": 347,
-      "input_schema_bytes": 925,
+      "input_schema_bytes": 1189,
       "name": "transactions",
       "other_bytes": 78,
       "output_schema_bytes": 0,
-      "total_bytes": 1486
+      "total_bytes": 1750
     },
     {
       "annotation_bytes": 90,
@@ -5317,26 +5357,25 @@
                 }
               ],
               "default": null,
-              "description": "Only transactions in these accounts, by name, handle or id."
+              "description": "Account name, handle or id"
             },
-            "date_range": {
+            "end": {
               "anyOf": [
                 {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "type": "object"
+                  "format": "date",
+                  "type": "string"
                 },
                 {
                   "type": "null"
                 }
               ],
               "default": null,
-              "description": "Dict with \"start\" and \"end\" keys (ISO date strings)."
+              "description": "End date YYYY-MM-DD, inclusive"
             },
             "limit": {
               "anyOf": [
                 {
+                  "minimum": 1,
                   "type": "integer"
                 },
                 {
@@ -5345,6 +5384,19 @@
               ],
               "default": null,
               "description": "Max records to return. Defaults to assist_default_batch_size (100)."
+            },
+            "start": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Start date YYYY-MM-DD, inclusive"
             }
           },
           "type": "object"
@@ -5353,11 +5405,11 @@
         "title": "Transactions Categorize Assist"
       },
       "description_bytes": 419,
-      "input_schema_bytes": 576,
+      "input_schema_bytes": 631,
       "name": "transactions_categorize_assist",
       "other_bytes": 126,
       "output_schema_bytes": 0,
-      "total_bytes": 1260
+      "total_bytes": 1315
     },
     {
       "annotation_bytes": 90,
@@ -5889,5 +5941,5 @@
       "total_bytes": 642
     }
   ],
-  "total_bytes": 72982
+  "total_bytes": 73880
 }

@@ -38,7 +38,7 @@ Usage: `moneybin reports list [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--include-archived` | flag |  | Include archived saved reports, marked as archived in the listing. |
+| `--include-archived` | flag |  | Include archived items |
 | `--tier` | text |  | Show one tier only: builtin, extension, or user. |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
@@ -61,7 +61,7 @@ Usage: `moneybin reports run [OPTIONS] {handle}`
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `--param` | text, repeatable |  | Parameter value as key=value; repeat for multiple values. Values are coerced to the report's declared type. |
-| `--limit` | int |  | Maximum rows to return. Default: 1,000,000. |
+| `--limit, -n` | int (≥ 1) |  | Maximum rows to return. Default: 1,000,000 |
 | `--display-currency` | text |  | ISO-4217 display currency to request (e.g. EUR). Reports convert only when each row declares one amount currency and one exact date; otherwise amounts retain their declared currencies and the result says why. 'moneybin refresh' stores rates for your home currency and profile display targets; set targets with 'moneybin profile set display_currency_targets EUR,GBP'. |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |

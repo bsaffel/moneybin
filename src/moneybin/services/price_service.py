@@ -136,7 +136,7 @@ _CORPORATE_SUFFIXES = frozenset({
 
 # How far back a pull reaches when the caller names no window. Four days absorbs
 # a weekend plus a holiday, which is what an incremental refresh needs; a deeper
-# backfill is an explicit `since`, never a silent default that re-requests years
+# backfill is an explicit `date_from`, never a silent default that re-requests years
 # of history on every sync.
 _DEFAULT_LOOKBACK_DAYS = 4
 
@@ -323,7 +323,7 @@ class PriceService:
         self,
         *,
         security_ids: Sequence[str] | None = None,
-        since: date | None = None,
+        date_from: date | None = None,
     ) -> PullResult:
         """Refresh stored prices for held securities over the requested window."""
         # Never today. raw.security_prices is append-only with on_conflict="ignore"
@@ -337,19 +337,19 @@ class PriceService:
         # providers agree on the newest date a pull can produce — which
         # investment_price_disagreement compares them on.
         end = self._today - timedelta(days=1)
-        if since is not None and since > end:
+        if date_from is not None and date_from > end:
             # An inverted window is a usage error, and every provider expresses it
             # as something else: Tiingo is handed start > end, CoinGecko matches no
             # observation at all, and both come back as "this security could not be
             # priced". The user reads a feed outage where they mistyped a date. Refuse
             # before the first request so no quota answers the question either.
             raise UserError(
-                f"--since {since.isoformat()} is after the last complete day. "
+                f"--from {date_from.isoformat()} is after the last complete day. "
                 f"A pull never requests today's in-progress close, so the newest "
                 f"date it can return is {end.isoformat()}.",
                 code=error_codes.INVESTMENT_DATE_RANGE_INVALID,
             )
-        start = since or end - timedelta(days=_DEFAULT_LOOKBACK_DAYS)
+        start = date_from or end - timedelta(days=_DEFAULT_LOOKBACK_DAYS)
         held = self.held_securities(security_ids)
         unpriced: list[InvestmentUnpricedEntry] = []
         queued = 0
@@ -745,7 +745,8 @@ class PriceService:
         self,
         security_id: str,
         *,
-        since: date | None = None,
+        date_from: date | None = None,
+        date_to: date | None = None,
         source_type: str | None = None,
     ) -> InvestmentPricesPayload:
         """The resolved series for one security, newest first.
@@ -756,9 +757,12 @@ class PriceService:
         """
         clauses = ["security_id = ?"]
         params: list[object] = [security_id]
-        if since is not None:
+        if date_from is not None:
             clauses.append("price_date >= ?")
-            params.append(since)
+            params.append(date_from)
+        if date_to is not None:
+            clauses.append("price_date <= ?")
+            params.append(date_to)
         if source_type is not None:
             clauses.append("source_type = ?")
             params.append(source_type)

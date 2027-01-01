@@ -99,9 +99,9 @@ def test_privacy_log_reports_every_matching_event(
         )
 
     command = ("privacy", "log", "--actor", "mcp.a")
-    assert _summary(runner, *command, "--last", "2") == (3, 2, True)
+    assert _summary(runner, *command, "--limit", "2") == (3, 2, True)
     assert "Showing last 2 of 3 events (actor=mcp.a)" in _text(
-        runner, *command, "--last", "2"
+        runner, *command, "--limit", "2"
     )
 
 
@@ -166,7 +166,7 @@ def test_categorize_assist_reports_every_uncategorized_transaction(
     command = ("transactions", "categorize", "assist", "--limit", "2")
     assert _summary(runner, *command) == (4, 2, True)
     assert _summary(runner, *command, "--account", "A1") == (3, 2, True)
-    assert _summary(runner, *command, "--date-range", "2026-01-01,2026-01-31") == (
+    assert _summary(runner, *command, "--to", "2026-01-31") == (
         0,
         0,
         False,

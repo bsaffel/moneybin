@@ -34,23 +34,13 @@ CASES: list[tuple[str, list[str], str, str]] = [
     ("accounts balance assertion-delete", ["A", "junk"], "ASSERTION_DATE", DATE),
     ("accounts balance reconcile", ["--threshold", "junk"], "--threshold", NUMBER),
     ("accounts set", ["A", "--credit-limit", "junk"], "--credit-limit", NUMBER),
-    (
-        "transactions categorize pending",
-        ["--min-amount", "junk"],
-        "--min-amount",
-        NUMBER,
+    *(
+        ("transactions categorize pending", [option, "junk"], option, NUMBER)
+        for option in ("--min-amount", "--max-amount")
     ),
-    (
-        "transactions categorize assist",
-        ["--date-range", "junk,2026-01-01"],
-        "--date-range",
-        DATE,
-    ),
-    (
-        "transactions categorize assist",
-        ["--date-range", "2026-01-01,junk"],
-        "--date-range",
-        DATE,
+    *(
+        ("transactions categorize assist", [option, "junk"], option, DATE)
+        for option in ("--from", "--to")
     ),
     *(
         (
@@ -63,8 +53,8 @@ CASES: list[tuple[str, list[str], str, str]] = [
     ),
     ("transactions list", ["--from", "junk"], "--from", DATE),
     ("transactions list", ["--to", "junk"], "--to", DATE),
-    ("transactions list", ["--amount-min", "junk"], "--amount-min", NUMBER),
-    ("transactions list", ["--amount-max", "junk"], "--amount-max", NUMBER),
+    ("transactions list", ["--min-amount", "junk"], "--min-amount", NUMBER),
+    ("transactions list", ["--max-amount", "junk"], "--max-amount", NUMBER),
     ("transactions create", ["junk", "Coffee", "--account", "A"], "AMOUNT", NUMBER),
     (
         "transactions create",
@@ -100,29 +90,32 @@ CASES: list[tuple[str, list[str], str, str]] = [
     ),
     ("investments lots select", ["T1", "--lot", "L1:junk"], "--lot", NUMBER),
     ("investments lots select", ["T1", "--lot", "junk"], "--lot", LOT),
-    ("investments prices pull", ["--since", "junk"], "--since", DATE),
-    ("investments prices list", ["S", "--since", "junk"], "--since", DATE),
+    ("investments prices pull", ["--from", "junk"], "--from", DATE),
+    ("investments prices list", ["S", "--from", "junk"], "--from", DATE),
+    ("investments prices list", ["S", "--to", "junk"], "--to", DATE),
     ("investments prices set", ["S", "junk", "1"], "PRICE_DATE", DATE),
     ("investments prices set", ["S", "2026-01-01", "junk"], "PRICE", NUMBER),
     ("investments prices delete", ["S", "junk"], "PRICE_DATE", DATE),
     ("fx rate", ["USD", "EUR", "junk"], "RATE_DATE", DATE),
-    ("fx list", ["USD", "EUR", "--since", "junk"], "--since", DATE),
+    ("fx list", ["USD", "EUR", "--from", "junk"], "--from", DATE),
+    ("fx list", ["USD", "EUR", "--to", "junk"], "--to", DATE),
     ("fx set", ["USD", "EUR", "junk", "1"], "RATE_DATE", DATE),
     ("fx set", ["USD", "EUR", "2026-01-01", "junk"], "RATE", NUMBER),
     ("fx delete", ["USD", "EUR", "junk"], "RATE_DATE", DATE),
     ("sync pull", ["--history-start", "junk"], "--history-start", DATE),
-    ("transform audit", ["--start", "junk", "--end", "2026-01-01"], "--start", DATE),
-    ("transform audit", ["--start", "2026-01-01", "--end", "junk"], "--end", DATE),
-    ("transform restate", ["--model", "m", "--start", "junk"], "--start", DATE),
+    ("transform audit", ["--from", "junk", "--to", "2026-01-01"], "--from", DATE),
+    ("transform audit", ["--from", "2026-01-01", "--to", "junk"], "--to", DATE),
+    ("transform restate", ["--model", "m", "--from", "junk"], "--from", DATE),
     (
         "transform restate",
-        ["--model", "m", "--start", "2026-01-01", "--end", "junk"],
-        "--end",
+        ["--model", "m", "--from", "2026-01-01", "--to", "junk"],
+        "--to",
         DATE,
     ),
     ("system audit list", ["--from", "junk"], "--from", TIMESTAMP),
     ("system audit list", ["--to", "junk"], "--to", TIMESTAMP),
-    ("system audit history", ["--since", "junk"], "--since", TIMESTAMP),
+    ("system audit history", ["--from", "junk"], "--from", TIMESTAMP),
+    ("system audit history", ["--to", "junk"], "--to", TIMESTAMP),
 ]
 
 # Read with their own forms and messages: a report validates its declared

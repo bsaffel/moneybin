@@ -8,6 +8,7 @@ from pathlib import Path
 
 import typer
 
+from moneybin.cli.filters import accounts_option, limit_option
 from moneybin.cli.output import emit_human_result
 from moneybin.cli.render import build_summary, compose_human_result
 from moneybin.cli.utils import get_terminal_policy, handle_cli_errors
@@ -23,14 +24,9 @@ def categorize_export_uncategorized(
         "-o",
         help="Write JSON to this file path instead of stdout.",
     ),
-    accounts: list[str] = typer.Option(
-        [], "--account", help="Account name, handle or id (repeatable)."
-    ),
-    limit: int | None = typer.Option(
-        None,
-        "--limit",
-        min=1,
-        help="Maximum transactions to export (defaults to configured assist_default_batch_size).",
+    accounts: list[str] = accounts_option,
+    limit: int | None = limit_option(
+        None, detail=" (default: the configured assist_default_batch_size)"
     ),
 ) -> None:
     """Export uncategorized transactions as PII-scrubbed JSON for LLM review.

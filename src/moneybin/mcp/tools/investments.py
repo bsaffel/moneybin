@@ -24,13 +24,20 @@ from functools import partial
 from typing import Annotated, Any, Literal, cast, get_type_hints
 
 from fastmcp import FastMCP
-from pydantic import Field, JsonValue, StrictBool
+from pydantic import JsonValue, StrictBool
 
 from moneybin import error_codes
 from moneybin.database import get_database
 from moneybin.errors import UserError
 from moneybin.mcp._registration import register
 from moneybin.mcp.decorator import mcp_tool
+from moneybin.mcp.filters import (
+    AccountFilter,
+    EndFilter,
+    LimitFilter,
+    SecurityFilter,
+    StartFilter,
+)
 from moneybin.privacy.envelope_metadata import period_disclosure
 from moneybin.privacy.introspection import PrivacyContractError
 from moneybin.privacy.metadata import (
@@ -536,12 +543,14 @@ def _investment_metadata(
 @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.HIGH)
 def investments(
     view: Literal["events", "holdings", "lots", "gains", "securities"] = "holdings",
-    account: str | None = None,
-    security: str | None = None,
-    start: _date | None = None,
-    end: _date | None = None,
+    account: AccountFilter = None,
+    security: SecurityFilter = None,
+    start: StartFilter = None,
+    end: EndFilter = None,
+    type: str | None = None,  # the terminal's --type
+    term: Literal["short", "long"] | None = None,
     open_only: StrictBool | None = None,
-    limit: Annotated[int, Field(strict=True, ge=1)] = 100,
+    limit: LimitFilter = 100,
     cursor: str | None = None,
 ) -> ResponseEnvelope[InvestmentsCoarsePayload]:
     """Return one paginated investment projection selected by a closed view."""
@@ -554,6 +563,16 @@ def investments(
         raise UserError(
             "open_only is only valid for investment lots.",
             code=error_codes.INVESTMENT_OPEN_ONLY_NOT_ALLOWED,
+        )
+    if view != "events" and type is not None:
+        raise UserError(
+            "type is only valid for investment events.",
+            code=error_codes.INVESTMENT_TYPE_NOT_ALLOWED,
+        )
+    if view != "gains" and term is not None:
+        raise UserError(
+            "term is only valid for investment gains.",
+            code=error_codes.INVESTMENT_TERM_NOT_ALLOWED,
         )
     if view == "securities" and account is not None:
         raise UserError(
@@ -572,6 +591,8 @@ def investments(
         "open_only": (True if view == "lots" and open_only is None else open_only),
         "security": security.casefold().strip() if security is not None else None,
         "start": start.isoformat() if start is not None else None,
+        "term": term,
+        "type": type,
     }
     position = _investment_position(cursor, view=view, filters=filters)
 
@@ -600,6 +621,7 @@ def investments(
             all_rows = service.list_events(
                 account_ref=account_id,
                 security_ref=security_id,
+                type_filter=type,
                 date_from=start,
                 date_to=end,
             )
@@ -622,6 +644,7 @@ def investments(
             gains_result = service.gains(
                 account_ref=account_id,
                 security_ref=security_id,
+                term=term,
                 date_from=start,
                 date_to=end,
             )
@@ -693,7 +716,7 @@ def investments(
             start=start,
             end=end,
             warning_source=all_rows.warnings,
-            warning_contract=get_type_hints(type(all_rows), include_extras=True)[
+            warning_contract=get_type_hints(all_rows.__class__, include_extras=True)[
                 "warnings"
             ],
         )

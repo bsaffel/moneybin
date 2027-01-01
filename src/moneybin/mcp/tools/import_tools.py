@@ -30,6 +30,7 @@ from fastmcp import FastMCP
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 
 from moneybin import error_codes
+from moneybin.mcp.filters import LimitFilter
 
 if TYPE_CHECKING:
     from collections.abc import Container, Mapping, Sequence
@@ -1952,7 +1953,7 @@ def _import_status_position(
 def import_status(
     sections: list[Literal["imports", "formats", "inbox"]] | None = None,
     import_id: str | None = None,
-    limit: Annotated[int, Field(strict=True, ge=1, le=200)] = 100,
+    limit: Annotated[LimitFilter, Field(le=200)] = 100,
     cursor: str | None = None,
 ) -> ResponseEnvelope[ImportStatusCoarsePayload]:
     """Return selected import history, format, and inbox status sections."""

@@ -446,7 +446,7 @@ def parse_cli_date(value: str, flag: str, *, cli_actor: str | None = None) -> da
     """Parse an ISO date, exiting 2 on a usage error rather than raising.
 
     ``flag`` names the argument in the message, so one helper can speak for a
-    positional (``PRICE_DATE``) and an option (``--since``) alike. ``cli_actor`` is
+    positional (``PRICE_DATE``) and an option (``--from``) alike. ``cli_actor`` is
     for a command whose audit actor predates ``derive_cli_actor``.
     """
     try:

@@ -29,7 +29,7 @@ Usage: `moneybin review [OPTIONS] COMMAND [ARGS]...`
 | `--type` | text | `all` | all \| matches \| investment-matches \| categorize \| account-links \| merchant-links \| security-links \| account-names \| rule-conflicts \| source-categories \| auto-rules |
 | `--status` | flag |  | Show queue counts (the default) |
 | `--interactive` | flag |  | Review pending items with explicit decisions, skip, or quit |
-| `--limit` | int | `50` | Cap items per session |
+| `--limit, -n` | int (≥ 1) | `50` | Maximum rows to return |
 | `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
@@ -56,7 +56,7 @@ Usage: `moneybin review list [OPTIONS]`
 |---|---|---|---|
 | `--type` | text |  | Required. matches \| investment-matches \| categorize \| account-links \| merchant-links \| security-links \| account-names \| rule-conflicts \| source-categories \| auto-rules |
 | `--history` | flag |  | Show what was decided instead of what is waiting |
-| `--limit, -n` | int (≥ 1) | `50` | Max items to show |
+| `--limit, -n` | int (≥ 1) | `50` | Maximum rows to return |
 | `--cursor` | text |  | Continue after an earlier page |
 | `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |

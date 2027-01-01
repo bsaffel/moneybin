@@ -4665,7 +4665,7 @@ def test_pending_queue_names_each_row_currency(db: Database) -> None:
 
     The review queue is a decision surface: it shows money and asks the user to
     act on it. Without this column a EUR charge and a USD charge are two bare
-    numbers, and `--min-amount` silently means "100 of whatever each row
+    numbers, and `--max-amount` silently means "100 of whatever each row
     happens to be" (`multi-currency.md` Requirement 5).
     """
     db.execute(
