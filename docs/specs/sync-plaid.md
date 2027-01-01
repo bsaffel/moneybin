@@ -207,8 +207,19 @@ These are defined in `sync-overview.md` and shared across all providers:
 ## PlaidExtractor
 
 `src/moneybin/extractors/plaid/extractor.py` loads typed sync responses into
-`raw.plaid_*` tables and returns per-table counts. `SyncService.pull()` calls
-`handle_removed_transactions()` separately before it invokes `load()`.
+`raw.plaid_*` tables and returns per-table counts. `SyncService.pull()` works in
+this order, which stops an old sync from being applied twice:
+
+1. `read_plaid_job()` in `extractors/plaid/batches.py` checks every batch of the
+   job and computes its digest, before any write.
+2. The service compares those digests with the ones it kept if the job was
+   already committed, and refuses a difference.
+3. In one transaction, `load_source()` applies each batch of a new job. `apply()`
+   deletes the removed transactions, then calls `load()`. A job that was already
+   committed writes nothing here.
+4. The same transaction saves the job state.
+
+An encrypted delivery calls `apply()` too, after its own checks.
 
 ### Loading pattern
 
