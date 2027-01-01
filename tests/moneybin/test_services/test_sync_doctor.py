@@ -372,8 +372,8 @@ def test_stale_balance_uses_materialized_contribution_until_transform(
     assert stale.affected_ids == []
     assert stale.detail is not None
     assert "moneybin accounts balance assert" in stale.detail
-    assert stale.recovery_actions is not None
-    assert [action.tool for action in stale.recovery_actions] == ["sync_pull"]
+    # No sync is set up here, so none is suggested.
+    assert not stale.recovery_actions
 
     db.execute(
         """INSERT INTO app.account_settings

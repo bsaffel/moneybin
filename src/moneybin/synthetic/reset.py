@@ -213,12 +213,12 @@ def _has_only_bootstrap_settings(db: Database) -> bool:
                 or after is None
             ):
                 return False
-            for payload in (before, after):
+            for payload, is_after in ((before, False), (after, True)):
                 if payload is None:
                     continue
                 image: object = json.loads(payload)
                 # A currency from any other actor is the user's choice.
-                written = actor == DEMO_ACTOR and payload is after
+                written = actor == DEMO_ACTOR and is_after
                 expected = {**defaults, "home_currency": home if written else None}
                 if not isinstance(image, dict) or any(
                     cast(dict[str, object], image).get(key) != value
