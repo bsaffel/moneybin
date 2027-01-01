@@ -14,7 +14,6 @@ from pytest_mock import MockerFixture
 
 from moneybin.config import (
     DatabaseConfig,
-    DataConfig,
     LoggingConfig,
     MoneyBinSettings,
     clear_settings_cache,
@@ -202,12 +201,6 @@ class TestProfileConfiguration:
             assert alice_settings.database.path == (
                 base / "profiles" / "alice" / "moneybin.duckdb"
             )
-            assert (
-                alice_settings.data.raw_data_path == base / "profiles" / "alice" / "raw"
-            )
-            assert alice_settings.data.temp_data_path == (
-                base / "profiles" / "alice" / "temp"
-            )
             assert alice_settings.logging.log_file_path == (
                 base / "profiles" / "alice" / "logs" / "moneybin.log"
             )
@@ -219,7 +212,6 @@ class TestProfileConfiguration:
             assert bob_settings.database.path == (
                 base / "profiles" / "bob" / "moneybin.duckdb"
             )
-            assert bob_settings.data.raw_data_path == base / "profiles" / "bob" / "raw"
             assert bob_settings.logging.log_file_path == (
                 base / "profiles" / "bob" / "logs" / "moneybin.log"
             )
@@ -237,11 +229,6 @@ class TestProfileConfiguration:
             assert alice_settings.database.path != bob_settings.database.path
             assert "alice" in str(alice_settings.database.path)
             assert "bob" in str(bob_settings.database.path)
-
-            # Ensure data paths are different
-            assert alice_settings.data.raw_data_path != bob_settings.data.raw_data_path
-            assert "alice" in str(alice_settings.data.raw_data_path)
-            assert "bob" in str(bob_settings.data.raw_data_path)
 
     def test_clear_settings_cache_removes_cached_settings(
         self, mocker: MockerFixture
@@ -350,8 +337,6 @@ class TestProfileDirectoryLayout:
         assert settings.database.path == profile_dir / "moneybin.duckdb"
         assert settings.database.backup_path == profile_dir / "backups"
         assert settings.database.temp_directory == profile_dir / "temp"
-        assert settings.data.raw_data_path == profile_dir / "raw"
-        assert settings.data.temp_data_path == profile_dir / "temp"
         assert settings.logging.log_file_path == profile_dir / "logs" / "moneybin.log"
 
     def test_exported_section_values_override_profile_path_defaults(
@@ -359,10 +344,8 @@ class TestProfileDirectoryLayout:
     ) -> None:
         """Exported nested values outrank profile-derived section defaults."""
         custom_backup = tmp_path / "custom-backups"
-        custom_raw_data = tmp_path / "custom-raw"
         monkeypatch.setenv("MONEYBIN_HOME", str(tmp_path))
         monkeypatch.setenv("MONEYBIN_DATABASE__BACKUP_PATH", str(custom_backup))
-        monkeypatch.setenv("MONEYBIN_DATA__RAW_DATA_PATH", str(custom_raw_data))
         monkeypatch.setenv("MONEYBIN_LOGGING__LEVEL", "DEBUG")
         clear_settings_cache()
         set_current_profile("alice")
@@ -370,7 +353,6 @@ class TestProfileDirectoryLayout:
         settings = get_settings()
 
         assert settings.database.backup_path == custom_backup
-        assert settings.data.raw_data_path == custom_raw_data
         assert settings.logging.level == "DEBUG"
 
     def test_profile_dotenv_section_values_override_profile_path_defaults(
@@ -378,18 +360,15 @@ class TestProfileDirectoryLayout:
     ) -> None:
         """The active profile dotenv outranks profile-derived section defaults."""
         custom_backup = tmp_path / "dotenv-backups"
-        custom_raw_data = tmp_path / "dotenv-raw"
         monkeypatch.setenv("MONEYBIN_HOME", str(tmp_path))
         (tmp_path / ".env.alice").write_text(
             f"MONEYBIN_DATABASE__BACKUP_PATH={custom_backup}\n"
-            f"MONEYBIN_DATA__RAW_DATA_PATH={custom_raw_data}\n"
             "MONEYBIN_LOGGING__LEVEL=DEBUG\n"
         )
 
         settings = MoneyBinSettings(profile="alice")
 
         assert settings.database.backup_path == custom_backup
-        assert settings.data.raw_data_path == custom_raw_data
         assert settings.logging.level == "DEBUG"
 
     def test_explicit_section_values_override_environment_and_profile_defaults(
@@ -404,12 +383,10 @@ class TestProfileDirectoryLayout:
         settings = MoneyBinSettings(
             profile="alice",
             database=DatabaseConfig(backup_path=tmp_path / "init-backups"),
-            data=DataConfig(raw_data_path=tmp_path / "init-raw"),
             logging=LoggingConfig(level="ERROR"),
         )
 
         assert settings.database.backup_path == tmp_path / "init-backups"
-        assert settings.data.raw_data_path == tmp_path / "init-raw"
         assert settings.logging.level == "ERROR"
 
 

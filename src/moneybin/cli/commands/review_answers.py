@@ -412,7 +412,8 @@ def _save_rule_conflicts(
     db: Database, ids: Sequence[str], answer: Answer
 ) -> SavedAnswer:
     from moneybin.privacy.payloads.reviews import RuleConflictImpact
-    from moneybin.services.categorization import CategorizationService, ConflictDecision
+    from moneybin.services.categorization import CategorizationService
+    from moneybin.services.categorization.conflicts import ConflictDecision
 
     resolved = CategorizationService(db).conflicts.decide(
         [

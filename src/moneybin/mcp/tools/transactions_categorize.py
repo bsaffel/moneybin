@@ -33,16 +33,14 @@ from moneybin.privacy.payloads.categorize import (
 )
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
 from moneybin.protocol.write_contracts import CategorizationRuleTarget
-from moneybin.services.categorization import (
-    CategorizationResult,
-    CategorizationService,
-    record_conflicts,
-    validate_items,
-)
+from moneybin.services.categorization import CategorizationService
+from moneybin.services.categorization._shared import validate_items
 from moneybin.services.categorization.applier import (
     RuleStateTarget,
     RuleTargetPlan,
 )
+from moneybin.services.categorization.conflicts import record_conflicts
+from moneybin.services.categorization.orchestrator import CategorizationResult
 from moneybin.services.mutation_context import current_operation_id
 
 logger = logging.getLogger(__name__)

@@ -13,7 +13,7 @@ from moneybin.database import Database
 from moneybin.mcp.tools.transactions_categorize_assist import (
     transactions_categorize_assist,
 )
-from moneybin.services.categorization import RedactedTransaction
+from moneybin.services.categorization.assist import RedactedTransaction
 from tests.integration.conftest import make_secret_store as _make_secret_store
 from tests.moneybin.db_helpers import ensure_category, link_dim_accounts
 

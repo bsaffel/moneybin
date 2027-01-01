@@ -19,6 +19,7 @@ from moneybin.protocol.write_contracts import (
     NoteDelete,
     NoteEdit,
     SplitsSet,
+    SplitTarget,
     TagRename,
     TagsSet,
 )
@@ -40,6 +41,30 @@ from tests.moneybin.db_helpers import (
     ensure_category,
     link_dim_accounts,
 )
+
+
+def _set_tags(
+    service: TransactionService, transaction_id: str, tags: list[str]
+) -> None:
+    service.apply_annotations(
+        [TagsSet(kind="tags_set", transaction_id=transaction_id, tags=tags)],
+        actor="mcp",
+        operation_id="op_set_tags",
+    )
+
+
+def _set_splits(
+    service: TransactionService, transaction_id: str, *splits: SplitTarget
+) -> None:
+    service.apply_annotations(
+        [
+            SplitsSet(
+                kind="splits_set", transaction_id=transaction_id, splits=list(splits)
+            )
+        ],
+        actor="mcp",
+        operation_id="op_set_splits",
+    )
 
 
 @pytest.fixture()
@@ -236,6 +261,11 @@ class TestAnnotationBatches:
         [
             NoteAdd(kind="note_add", transaction_id="MISSING", text="new"),
             TagsSet(kind="tags_set", transaction_id="MISSING", tags=["new"]),
+            SplitsSet(
+                kind="splits_set",
+                transaction_id="MISSING",
+                splits=[SplitTarget(amount=Decimal("-50"))],
+            ),
         ],
     )
     def test_apply_annotations_rejects_creating_orphan_state(
@@ -561,126 +591,45 @@ class TestAnnotationBatches:
         )
 
     @pytest.mark.unit
-    def test_set_splits_refuses_a_blank_category(
-        self, transaction_db: Database
+    @pytest.mark.parametrize(
+        ("category", "subcategory", "message"),
+        [
+            ("   ", None, "^category must be non-empty"),
+            ("Food", " ", "^subcategory must be non-empty"),
+            (
+                "x" * (CATEGORY_NAME_MAX_LEN + 1),
+                None,
+                f"^category exceeds {CATEGORY_NAME_MAX_LEN} chars",
+            ),
+            (None, "Coffee", "^subcategory requires a category"),
+        ],
+    )
+    def test_add_split_refuses_a_malformed_category(
+        self,
+        transaction_db: Database,
+        category: str | None,
+        subcategory: str | None,
+        message: str,
     ) -> None:
-        """The granular arm takes untyped dicts, so Pydantic never sees them.
-
-        ``SplitsSet`` reaches ``_prepare_splits_set`` through ``SplitTarget``,
-        which already refuses a whitespace-only category. ``set_splits`` reaches
-        the same code from ``list[dict[str, Any]]`` and validated only
-        ``amount``, so the guard that existed on one arm was absent on the
-        other.
-        """
-        with pytest.raises(UserError, match=r"splits\[0\]\.category must be non-empty"):
-            TransactionService(transaction_db).set_splits(
+        """``add_split`` takes no Pydantic model, so the service checks the text."""
+        with pytest.raises(UserError, match=message) as exc:
+            TransactionService(transaction_db).add_split(
                 "T1",
-                [{"amount": Decimal("-50"), "category": "   "}],
-                actor="cli",
-            )
-
-    @pytest.mark.unit
-    def test_set_splits_refuses_a_blank_subcategory(
-        self, transaction_db: Database
-    ) -> None:
-        """`subcategory` is the same column class and takes the same rule.
-
-        Staging nulls a blank one out alongside `category`, and V054 backfills
-        both, so a blank reaching the write path would be the one place the
-        three disagree. The message names `subcategory`, not `category` — a
-        caller told the wrong field name looks at the wrong flag.
-        """
-        with pytest.raises(
-            UserError, match=r"splits\[0\]\.subcategory must be non-empty"
-        ):
-            TransactionService(transaction_db).set_splits(
-                "T1",
-                [{"amount": Decimal("-50"), "category": "Food", "subcategory": " "}],
-                actor="cli",
-            )
-
-    @pytest.mark.unit
-    def test_set_splits_refuses_a_non_string_category(
-        self, transaction_db: Database
-    ) -> None:
-        """A wrong-typed category is a bad request, not an internal error.
-
-        The granular arm builds its targets from `list[dict[str, Any]]` and
-        already type-checks `amount` before use; `category` reached
-        `validate_category_text` unchecked, where `.strip()` raised
-        `AttributeError` — a crash rather than the refusal the caller can act
-        on. The message names the offending index the way the sibling `amount`
-        check does, so a caller with several splits knows which one to fix.
-        """
-        with pytest.raises(
-            UserError, match=r"splits\[0\]\.category must be str"
-        ) as exc:
-            TransactionService(transaction_db).set_splits(
-                "T1",
-                [{"amount": Decimal("-50"), "category": 123}],
+                Decimal("-50"),
+                category=category,
+                subcategory=subcategory,
                 actor="cli",
             )
         assert exc.value.code == error_codes.TRANSACTION_INVALID_INPUT
 
     @pytest.mark.unit
-    def test_set_splits_refuses_an_over_long_category(
+    def test_add_split_keeps_a_category_at_the_limit(
         self, transaction_db: Database
     ) -> None:
-        """The length half of `validate_category_text`, on the granular arm.
-
-        `CATEGORY_NAME_MAX_LEN` matches the MCP `CategoryName` field, so the
-        two paths agree on the ceiling as well as on blank. Only the blank
-        branch was exercised before, so a regression that dropped or
-        mis-compared this branch would have passed the suite.
-        """
-        with pytest.raises(
-            UserError,
-            match=rf"splits\[0\]\.category exceeds {CATEGORY_NAME_MAX_LEN} chars",
-        ):
-            TransactionService(transaction_db).set_splits(
-                "T1",
-                [
-                    {
-                        "amount": Decimal("-50"),
-                        "category": "x" * (CATEGORY_NAME_MAX_LEN + 1),
-                    }
-                ],
-                actor="cli",
-            )
-
-    @pytest.mark.unit
-    def test_set_splits_refuses_a_subcategory_without_a_category(
-        self, transaction_db: Database
-    ) -> None:
-        """A subcategory is a child of a category, on every surface.
-
-        `write_contracts.SplitTarget._validate_category_hierarchy` refuses this
-        on MCP, and V054 now cascades the same rule onto legacy rows — so the
-        granular arm was the one place the pair could still be written.
-        """
-        with pytest.raises(
-            UserError, match=r"splits\[0\]\.subcategory requires a category"
-        ):
-            TransactionService(transaction_db).set_splits(
-                "T1",
-                [{"amount": Decimal("-50"), "subcategory": "Coffee"}],
-                actor="cli",
-            )
-
-    @pytest.mark.unit
-    def test_set_splits_keeps_a_category_at_the_limit(
-        self, transaction_db: Database
-    ) -> None:
-        """The boundary's other side: exactly the limit is allowed.
-
-        Without this, `>` could become `>=` and the refusal test above would
-        still pass.
-        """
+        """The boundary's other side: exactly the limit is allowed."""
         add_user_categories(transaction_db, "x" * CATEGORY_NAME_MAX_LEN)
-        TransactionService(transaction_db).set_splits(
-            "T1",
-            [{"amount": Decimal("-50"), "category": "x" * CATEGORY_NAME_MAX_LEN}],
-            actor="cli",
+        TransactionService(transaction_db).add_split(
+            "T1", Decimal("-50"), category="x" * CATEGORY_NAME_MAX_LEN, actor="cli"
         )
 
 
@@ -933,14 +882,11 @@ class TestTags:
         audit_service: AuditService,
         sample_transaction_id: str,
     ) -> None:
-        txn_service.set_tags(sample_transaction_id, ["foo", "bar"], actor="mcp")
-        # Drop 'tag.add' events recorded by the first set_tags so we only see
+        _set_tags(txn_service, sample_transaction_id, ["foo", "bar"])
+        # Drop 'tag.add' events recorded by the first call so we only see
         # the delta of the second call.
         first_add_count = len(audit_service.list_events(action_pattern="tag.add"))
-        result = txn_service.set_tags(
-            sample_transaction_id, ["bar", "baz"], actor="mcp"
-        )
-        assert result == ["bar", "baz"]
+        _set_tags(txn_service, sample_transaction_id, ["bar", "baz"])
         assert txn_service.list_tags(sample_transaction_id) == ["bar", "baz"]
 
         adds = audit_service.list_events(action_pattern="tag.add")
@@ -963,7 +909,7 @@ class TestTags:
     ) -> None:
         txn_service.add_tags(sample_transaction_id, ["foo"], actor="mcp")
         with pytest.raises(InvalidSlugError):
-            txn_service.set_tags(sample_transaction_id, ["bar", "Bad Tag"], actor="mcp")
+            _set_tags(txn_service, sample_transaction_id, ["bar", "Bad Tag"])
         # Pre-existing state untouched
         assert txn_service.list_tags(sample_transaction_id) == ["foo"]
 
@@ -1332,106 +1278,35 @@ class TestSplits:
         txn_service.add_split(
             sample_transaction_id, Decimal("-10.00"), category="A", actor="cli"
         )
-        result = txn_service.set_splits(
+        _set_splits(
+            txn_service,
             sample_transaction_id,
-            [
-                {
-                    "amount": Decimal("-50.00"),
-                    "category": "B",
-                    "subcategory": None,
-                    "note": None,
-                }
-            ],
-            actor="mcp",
+            SplitTarget(amount=Decimal("-50.00"), category="B"),
         )
+        result = txn_service.list_splits(sample_transaction_id)
         assert len(result) == 1
         assert result[0].amount == Decimal("-50.00")
         assert result[0].category == "B"
         assert result[0].ord == 0
-        listed = txn_service.list_splits(sample_transaction_id)
-        assert [(s.amount, s.category) for s in listed] == [(Decimal("-50.00"), "B")]
 
     @pytest.mark.unit
-    def test_set_splits_validates_before_mutating(
-        self,
-        txn_service: TransactionService,
-        sample_transaction_id: str,
-    ) -> None:
-        # Seed an existing split that should remain untouched on validation failure.
-        txn_service.add_split(
-            sample_transaction_id, Decimal("-10.00"), category="Keep", actor="cli"
-        )
-        with pytest.raises(UserError):
-            txn_service.set_splits(
-                sample_transaction_id,
-                [
-                    {"amount": Decimal("-5.00"), "category": "ok"},
-                    {"amount": 7.0, "category": "bad-float"},  # not Decimal
-                ],
-                actor="mcp",
-            )
-        listed = txn_service.list_splits(sample_transaction_id)
-        assert [(s.amount, s.category) for s in listed] == [(Decimal("-10.00"), "Keep")]
-
-    @pytest.mark.unit
-    def test_set_splits_preserves_legacy_adapter_inputs(
-        self,
-        txn_service: TransactionService,
-        sample_transaction_id: str,
-    ) -> None:
-        """The untyped-dict arm quantizes amounts and ignores keys it invents.
-
-        Both halves are the adapter's actual contract: a legacy caller may hand
-        over more precision than the column holds, and may carry keys this
-        service never had a field for. Neither is an error.
-
-        This used to pass ``subcategory`` with no ``category`` to exercise the
-        unknown-key half, which incidentally pinned an orphan as an accepted
-        state. It is not one — ``resolve_category_id`` cannot resolve a lone
-        subcategory to a ``category_id``, so the row would store a label the FK
-        disagrees with. ``test_set_splits_refuses_a_subcategory_without_a_category``
-        now covers the refusal; this test keeps only what it was named for.
-        """
-        result = txn_service.set_splits(
-            sample_transaction_id,
-            [
-                {
-                    "amount": Decimal("0.001"),
-                    "category": "Legacy",
-                    "subcategory": "Adapter",
-                    "legacy_extra": "ignored",
-                }
-            ],
-            actor="mcp",
-        )
-
-        assert len(result) == 1
-        assert result[0].amount == Decimal("0.00")
-        assert result[0].category == "Legacy"
-        assert result[0].subcategory == "Adapter"
-
-    @pytest.mark.unit
-    def test_set_splits_reinserts_identical_state_with_new_ids_and_audits(
+    def test_set_splits_to_the_current_state_is_refused(
         self,
         txn_service: TransactionService,
         audit_service: AuditService,
         sample_transaction_id: str,
     ) -> None:
-        target = [{"amount": Decimal("-50.00"), "category": "Legacy"}]
-        first = txn_service.set_splits(sample_transaction_id, target, actor="mcp")
-        add_count = len(audit_service.list_events(action_pattern="split.add"))
-        remove_count = len(audit_service.list_events(action_pattern="split.remove"))
+        target = SplitTarget(amount=Decimal("-50.00"), category="Legacy")
+        _set_splits(txn_service, sample_transaction_id, target)
+        first = txn_service.list_splits(sample_transaction_id)
+        events = len(audit_service.list_events(action_pattern="split.%"))
 
-        second = txn_service.set_splits(sample_transaction_id, target, actor="mcp")
+        with pytest.raises(UserError) as exc:
+            _set_splits(txn_service, sample_transaction_id, target)
 
-        assert second[0].split_id != first[0].split_id
-        assert (
-            len(audit_service.list_events(action_pattern="split.add")) == add_count + 1
-        )
-        assert (
-            len(audit_service.list_events(action_pattern="split.remove"))
-            == remove_count + 1
-        )
+        assert exc.value.code == error_codes.MUTATION_NOTHING_TO_DO
+        assert txn_service.list_splits(sample_transaction_id) == first
+        assert len(audit_service.list_events(action_pattern="split.%")) == events == 1
 
     @pytest.mark.unit
     def test_splits_balance_returns_signed_residual(
@@ -1589,23 +1464,11 @@ class TestSplitsCategoryId:
         cat_id = CategorizationService(transaction_db).applier.create_category(
             "Hobbies"
         )
-        result = txn_service.set_splits(
+        _set_splits(
+            txn_service,
             sample_transaction_id,
-            [
-                {
-                    "amount": Decimal("-20.00"),
-                    "category": "Hobbies",
-                    "subcategory": None,
-                    "note": None,
-                },
-                {
-                    "amount": Decimal("-30.00"),
-                    "category": None,
-                    "subcategory": None,
-                    "note": "uncategorized",
-                },
-            ],
-            actor="mcp",
+            SplitTarget(amount=Decimal("-20.00"), category="Hobbies"),
+            SplitTarget(amount=Decimal("-30.00"), note="uncategorized"),
         )
         rows = transaction_db.conn.execute(
             "SELECT category_id FROM app.transaction_splits "
@@ -1613,8 +1476,6 @@ class TestSplitsCategoryId:
             [sample_transaction_id],
         ).fetchall()
         assert rows == [(cat_id,), (None,)]
-        # `set_splits` returns Split rows in the same ord sequence; sanity-check.
-        assert [s.category for s in result] == ["Hobbies", None]
 
 
 class TestManualEntry:
@@ -2311,15 +2172,6 @@ class TestCurationTransactionIdResolution:
         assert service.list_tags("T1") == []
 
     @pytest.mark.unit
-    def test_set_tags_against_superseded_id_resolves_to_live_transaction(
-        self, superseded_db: Database
-    ) -> None:
-        service = TransactionService(superseded_db)
-        result = service.set_tags("T1_OLD", ["roadtrip"], actor="test")
-        assert result == ["roadtrip"]
-        assert service.list_tags("T1") == ["roadtrip"]
-
-    @pytest.mark.unit
     def test_clear_splits_against_superseded_id_resolves_to_live_transaction(
         self, superseded_db: Database
     ) -> None:
@@ -2333,10 +2185,7 @@ class TestCurationTransactionIdResolution:
         self, superseded_db: Database
     ) -> None:
         service = TransactionService(superseded_db)
-        result = service.set_splits(
-            "T1_OLD", [{"amount": Decimal("-50.00")}], actor="test"
-        )
-        assert [split.transaction_id for split in result] == ["T1"]
+        _set_splits(service, "T1_OLD", SplitTarget(amount=Decimal("-50.00")))
         assert [split.transaction_id for split in service.list_splits("T1")] == ["T1"]
 
     @pytest.mark.unit
@@ -2385,52 +2234,6 @@ class TestCurationTransactionIdResolution:
         """
         service = TransactionService(transaction_db)
         service.clear_splits("NEVER_EXISTED", actor="test")  # must not raise
-
-    @pytest.mark.unit
-    def test_set_tags_against_unresolvable_id_raises_user_error(
-        self, transaction_db: Database
-    ) -> None:
-        """A non-empty ``set_tags`` can add state, so it still refuses.
-
-        Distinguishes ``set_tags`` from ``remove_tags``: the same granular
-        writer resolves strictly when the desired list is non-empty (it can
-        create a row) and permissively when it is empty (a pure clear) — see
-        the sibling clear test below.
-        """
-        service = TransactionService(transaction_db)
-        with pytest.raises(UserError, match="transaction reference") as exc_info:
-            service.set_tags("NEVER_EXISTED", ["roadtrip"], actor="test")
-        assert exc_info.value.code == error_codes.TRANSACTION_REFERENCE_NOT_FOUND
-
-    @pytest.mark.unit
-    def test_set_tags_clear_against_unresolvable_id_stays_a_noop(
-        self, transaction_db: Database
-    ) -> None:
-        """``set_tags`` with an empty desired list is a pure clear — permissive."""
-        service = TransactionService(transaction_db)
-        result = service.set_tags("NEVER_EXISTED", [], actor="test")
-        assert result == []
-
-    @pytest.mark.unit
-    def test_set_splits_against_unresolvable_id_raises_user_error(
-        self, transaction_db: Database
-    ) -> None:
-        """A non-empty ``set_splits`` can add state, so it still refuses."""
-        service = TransactionService(transaction_db)
-        with pytest.raises(UserError, match="transaction reference") as exc_info:
-            service.set_splits(
-                "NEVER_EXISTED", [{"amount": Decimal("-50.00")}], actor="test"
-            )
-        assert exc_info.value.code == error_codes.TRANSACTION_REFERENCE_NOT_FOUND
-
-    @pytest.mark.unit
-    def test_set_splits_clear_against_unresolvable_id_stays_a_noop(
-        self, transaction_db: Database
-    ) -> None:
-        """``set_splits`` with an empty desired list is a pure clear — permissive."""
-        service = TransactionService(transaction_db)
-        result = service.set_splits("NEVER_EXISTED", [], actor="test")
-        assert result == []
 
     # -- apply_annotations (transactions_annotate) shares the same seam ------
     #
@@ -2801,12 +2604,10 @@ class TestUnknownCategoryRefused:
         service = TransactionService(transaction_db)
         service.add_split("T1", Decimal("-5"), actor="cli")
         with pytest.raises(UserError, match=r"splits\[1\]\.category matches no"):
-            service.set_splits(
+            _set_splits(
+                service,
                 "T1",
-                [
-                    {"amount": Decimal("-1"), "category": "Food & Drink"},
-                    {"amount": Decimal("-2"), "category": "Grocries"},
-                ],
-                actor="cli",
+                SplitTarget(amount=Decimal("-20"), category="Food & Drink"),
+                SplitTarget(amount=Decimal("-30"), category="Grocries"),
             )
         assert [s.amount for s in service.list_splits("T1")] == [Decimal("-5.00")]

@@ -51,8 +51,8 @@ from moneybin.protocol.write_contracts import (
     SourceCategoryStateRequest,
     TaxonomyStateRequest,
 )
-from moneybin.services.categorization import (
-    CategorizationService,
+from moneybin.services.categorization import CategorizationService
+from moneybin.services.categorization.applier import (
     CategoryStateTarget,
     MerchantStateTarget,
     SourceCategoryStateTarget,

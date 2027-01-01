@@ -36,8 +36,8 @@ from moneybin.privacy.classification import classify
 from moneybin.privacy.payloads.taxonomy import TaxonomySetPayload
 from moneybin.protocol.write_contracts import CategoryStateRequest
 from moneybin.repositories.user_categories_repo import UserCategoriesRepo
-from moneybin.services.categorization import (
-    CategorizationService,
+from moneybin.services.categorization import CategorizationService
+from moneybin.services.categorization.applier import (
     CategoryStateTarget,
     TaxonomyTargetPlan,
 )

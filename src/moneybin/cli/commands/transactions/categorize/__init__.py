@@ -395,11 +395,9 @@ def categorize_commit(
     from pathlib import Path
 
     from moneybin.cli.output import render_or_json
-    from moneybin.services.categorization import (
-        CategorizationResult,
-        CategorizationService,
-        validate_items,
-    )
+    from moneybin.services.categorization import CategorizationService
+    from moneybin.services.categorization._shared import validate_items
+    from moneybin.services.categorization.orchestrator import CategorizationResult
 
     use_stdin = stdin_sentinel == "-"
 

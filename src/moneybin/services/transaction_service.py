@@ -15,7 +15,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Literal, Protocol, cast
+from typing import Any, Literal, cast
 
 from moneybin import error_codes
 from moneybin.database import Database
@@ -42,6 +42,7 @@ from moneybin.protocol.write_contracts import (
     NoteDelete,
     NoteEdit,
     SplitsSet,
+    SplitTarget,
     TagRename,
     TagsSet,
 )
@@ -231,10 +232,9 @@ class AnnotationBatchResult:
 
 @dataclass(frozen=True, slots=True)
 class _PreparedTagsSet:
-    """Resolved tag target-state diff shared by coarse and granular writes."""
+    """Resolved tag target-state diff."""
 
     transaction_id: str
-    desired: tuple[str, ...]
     to_add: tuple[str, ...]
     to_remove: tuple[str, ...]
 
@@ -258,35 +258,9 @@ class _PreparedSplit:
     note: str | None
 
 
-class _SplitTargetLike(Protocol):
-    """Common shape accepted by the shared split preparation engine."""
-
-    @property
-    def amount(self) -> Decimal: ...
-
-    @property
-    def category(self) -> str | None: ...
-
-    @property
-    def subcategory(self) -> str | None: ...
-
-    @property
-    def note(self) -> str | None: ...
-
-
-@dataclass(frozen=True, slots=True)
-class _GranularSplitTarget:
-    """Legacy granular adapter input after its original validation."""
-
-    amount: Decimal
-    category: Any
-    subcategory: Any
-    note: Any
-
-
 @dataclass(frozen=True, slots=True)
 class _PreparedSplitsSet:
-    """Resolved split target-state diff shared by coarse and granular writes."""
+    """Resolved split target-state diff."""
 
     transaction_id: str
     current: tuple[_PreparedSplit, ...]
@@ -494,13 +468,13 @@ class TransactionService:
         ``NoteAdd``/``TagsSet``/``SplitsSet`` resolve ``transaction_id``
         through ``resolved_ids`` — the shared curation seam, bulk-resolved
         once for the whole batch by :meth:`_bulk_resolve_annotation_ids` —
-        same as every granular writer (``add_note``, ``set_tags``,
-        ``set_splits``, ...) resolves individually. Skipping this would let a
+        same as every granular writer (``add_note``, ``add_tags``,
+        ``add_split``, ...) resolves individually. Skipping this would let a
         superseded id passed through the coarse ``transactions_annotate``
         batch bypass the seam entirely, either landing state on a dead id or
         being hard-refused where the granular path would have resolved it
-        (issue #538). ``TagsSet``/``SplitsSet`` mirror their granular
-        counterparts' add-vs-remove asymmetry: an empty desired list is a
+        (issue #538). ``TagsSet``/``SplitsSet`` share the granular
+        writers' add-vs-remove asymmetry: an empty desired list is a
         pure clear and resolves permissively (``required=False``, orphan
         cleanup); a non-empty one can add state and resolves strictly.
         """
@@ -675,7 +649,7 @@ class TransactionService:
         Without this fallback, a note or non-empty tag/split set added via
         ``transactions_annotate`` immediately after ``transactions_create``
         would be refused, even though the granular writers (``add_note``,
-        ``set_tags``, ``add_split``) accept the identical id today.
+        ``add_tags``, ``add_split``) accept the identical id today.
         """
         row = self._db.conn.execute(
             f"SELECT amount FROM {FCT_TRANSACTIONS.full_name} WHERE transaction_id = ?",  # TableRef constant
@@ -1498,33 +1472,6 @@ class TransactionService:
         )
         return removed
 
-    def set_tags(
-        self, transaction_id: str, tags: list[str], *, actor: str
-    ) -> list[str]:
-        """Declarative target-state. Diffs current vs desired and writes the delta.
-
-        Validates every tag, then computes additions and deletions and applies
-        them atomically in a single DuckDB transaction so the row state and
-        all audit events commit (or roll back) together. The MCP-flavored
-        counterpart to imperative ``add_tags`` / ``remove_tags``. Returns the
-        sorted final tag list. ``transaction_id`` is resolved through the
-        shared curation seam first (issue #538). An empty ``tags`` list is a
-        pure clear — it can never add state, so it resolves permissively
-        (``required=False``, orphan cleanup); any non-empty desired set can
-        add a tag and must land on a live id, so it resolves strictly.
-        """
-        transaction_id = resolve_curation_transaction_id(
-            self._db, transaction_id, required=bool(tags)
-        )
-        prepared = self._prepare_tags_set(transaction_id, tags)
-        with self._db.transaction():
-            self._apply_tags_set(prepared, actor=actor, in_outer_txn=True)
-        logger.info(
-            f"tag.set transaction_id={transaction_id} added={len(prepared.to_add)} "
-            f"removed={len(prepared.to_remove)} actor={actor}"
-        )
-        return list(prepared.desired)
-
     def _prepare_tags_set(
         self,
         transaction_id: str,
@@ -1537,7 +1484,6 @@ class TransactionService:
         current = set(self.list_tags(transaction_id))
         return _PreparedTagsSet(
             transaction_id=transaction_id,
-            desired=tuple(sorted(desired)),
             to_add=tuple(sorted(desired - current)),
             to_remove=tuple(sorted(current - desired)),
         )
@@ -1809,103 +1755,17 @@ class TransactionService:
             transaction_id=transaction_id, cleared_count=len(events)
         )
 
-    def set_splits(
-        self,
-        transaction_id: str,
-        splits: list[dict[str, Any]],
-        *,
-        actor: str,
-    ) -> list[Split]:
-        """Declarative replace: clear existing splits and add the new sequence atomically.
-
-        Validates every input dict (``amount`` required and Decimal) before
-        mutating state so a malformed input never leaves the row set in a
-        half-applied state. The clear + adds run in one DuckDB transaction.
-        ``transaction_id`` is resolved through the shared curation seam first
-        (issue #538). An empty ``splits`` list is a pure clear — it can never
-        add state, so it resolves permissively (``required=False``, orphan
-        cleanup); any non-empty desired sequence can add a split and must
-        land on a live id, so it resolves strictly.
-        """
-        transaction_id = resolve_curation_transaction_id(
-            self._db, transaction_id, required=bool(splits)
-        )
-        targets: list[_GranularSplitTarget] = []
-        for idx, s in enumerate(splits):
-            # A malformed split is bad input to a write, so it carries an input
-            # code rather than falling through the classifier to an infra-shaped
-            # one.
-            if "amount" not in s:
-                raise UserError(
-                    f"splits[{idx}] missing required 'amount'",
-                    code=error_codes.TRANSACTION_INVALID_INPUT,
-                )
-            amount = s["amount"]
-            if not isinstance(amount, Decimal):
-                raise UserError(
-                    f"splits[{idx}].amount must be Decimal, got {type(amount).__name__}",
-                    code=error_codes.TRANSACTION_INVALID_INPUT,
-                )
-            category = s.get("category")
-            subcategory = s.get("subcategory")
-            for field, value in (("category", category), ("subcategory", subcategory)):
-                if value is not None and not isinstance(value, str):
-                    raise UserError(
-                        f"splits[{idx}].{field} must be str, "
-                        f"got {type(value).__name__}",
-                        code=error_codes.TRANSACTION_INVALID_INPUT,
-                    )
-            targets.append(
-                _GranularSplitTarget(
-                    amount=amount,
-                    category=category,
-                    subcategory=subcategory,
-                    note=s.get("note"),
-                )
-            )
-        prepared = self._prepare_splits_set(
-            transaction_id,
-            targets,
-            expected_total=None,
-            force_replace=True,
-        )
-        with self._db.transaction():
-            self._apply_splits_set(prepared, actor=actor, in_outer_txn=True)
-        logger.info(
-            f"split.set transaction_id={transaction_id} "
-            f"count={len(prepared.desired)} "
-            f"actor={actor}"
-        )
-        return self.list_splits(transaction_id)
-
     def _prepare_splits_set(
         self,
         transaction_id: str,
-        splits: Sequence[_SplitTargetLike],
+        splits: Sequence[SplitTarget],
         *,
         expected_total: Decimal | None,
-        force_replace: bool = False,
     ) -> _PreparedSplitsSet:
         """Validate and resolve one declarative split sequence."""
         desired: list[_PreparedSplit] = []
         total = Decimal("0")
         for idx, split in enumerate(splits):
-            # The MCP arm reaches here already validated by SplitTarget; the
-            # granular `set_splits` arm takes untyped dicts and does not.
-            try:
-                if split.category is not None:
-                    validate_category_text(split.category, f"splits[{idx}].category")
-                if split.subcategory is not None:
-                    validate_category_text(
-                        split.subcategory, f"splits[{idx}].subcategory"
-                    )
-                validate_category_hierarchy(
-                    split.category, split.subcategory, f"splits[{idx}].subcategory"
-                )
-            except ValueError as exc:
-                raise UserError(
-                    str(exc), code=error_codes.TRANSACTION_INVALID_INPUT
-                ) from exc
             category_id = (
                 require_category_id(
                     self._db,
@@ -1959,8 +1819,8 @@ class TransactionService:
             transaction_id=transaction_id,
             current=current,
             desired=target,
-            changed=force_replace or current != target,
-            destructive=bool(current and (force_replace or current != target)),
+            changed=current != target,
+            destructive=bool(current and current != target),
         )
 
     def _apply_splits_set(

@@ -19,18 +19,16 @@ from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.repositories.categorization_rules_repo import CategorizationRulesRepo
 from moneybin.services.audit_service import AuditService
-from moneybin.services.categorization import (
-    CategorizationRuleInput,
-    CategorizationService,
-    ConflictDecision,
-    RuleStateTarget,
-)
+from moneybin.services.categorization import CategorizationService
 from moneybin.services.categorization._shared import (
+    CategorizationRuleInput,
     RuleAuthor,
     canonical_matcher_key,
 )
+from moneybin.services.categorization.applier import RuleStateTarget
 from moneybin.services.categorization.conflicts import (
     ActiveRule,
+    ConflictDecision,
     conflict_identity,
     detect_conflict,
     load_active_rules,

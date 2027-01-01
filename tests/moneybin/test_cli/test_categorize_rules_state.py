@@ -15,10 +15,8 @@ from moneybin.cli import utils as cli_utils
 from moneybin.cli.main import app
 from moneybin.cli.terminal import TerminalPolicy
 from moneybin.database import Database
-from moneybin.services.categorization import (
-    CategorizationRuleInput,
-    CategorizationService,
-)
+from moneybin.services.categorization import CategorizationService
+from moneybin.services.categorization._shared import CategorizationRuleInput
 from tests.moneybin.test_cli._curation_helpers import make_curation_db, patch_db
 
 runner = CliRunner()

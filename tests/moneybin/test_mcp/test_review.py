@@ -3890,10 +3890,8 @@ async def test_identity_preview_describes_no_merge_for_a_reject(
 
 def _seed_rule_conflict() -> tuple[str, str]:
     """Create a rule, then refuse a twin that assigns a different category."""
-    from moneybin.services.categorization import (
-        CategorizationRuleInput,
-        CategorizationService,
-    )
+    from moneybin.services.categorization import CategorizationService
+    from moneybin.services.categorization._shared import CategorizationRuleInput
 
     with get_database(read_only=False) as db:
         add_user_categories(db, "Food & Drink", "Travel")

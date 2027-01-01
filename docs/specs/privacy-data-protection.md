@@ -284,7 +284,7 @@ class DatabaseConfig(BaseModel):
 ```
 
 `backup_path` and `temp_directory` resolve to profile-relative defaults in
-`MoneyBinSettings.__init__`, following the existing pattern for `raw_data_path`.
+`MoneyBinSettings.settings_customise_sources`.
 
 **Data directory structure:** under `~/.moneybin/` (or CWD in dev mode via `MONEYBIN_HOME`):
 

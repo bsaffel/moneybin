@@ -20,164 +20,46 @@ from decimal import Decimal
 from typing import Any, Literal, cast
 
 from moneybin import error_codes
-from moneybin.config import get_settings as get_settings
 from moneybin.database import Database
-from moneybin.errors import UserError as UserError
+from moneybin.errors import UserError
 from moneybin.limits import to_amount_grain
-from moneybin.privacy.payloads.categories import (
-    CategoriesPayload as CategoriesPayload,
-)
-from moneybin.privacy.payloads.categories import (
-    MerchantsPayload as MerchantsPayload,
-)
 from moneybin.privacy.payloads.categorize import (
     CategorizationRuleHistoryEvent,
     CategorizationRuleSnapshot,
     CategorizationRuleStateResult,
 )
-from moneybin.privacy.payloads.categorize import (
-    CatPendingPayload as CatPendingPayload,
-)
-from moneybin.protocol.envelope import ResponseEnvelope as ResponseEnvelope
-from moneybin.protocol.envelope import build_envelope as build_envelope
 from moneybin.repositories.categorization_decisions_repo import (
     CategorizationDecisionsRepo,
 )
-from moneybin.services._text import (
-    build_match_inputs as build_match_inputs,
-)
-from moneybin.services._text import (
-    redact_for_llm as redact_for_llm,
-)
 from moneybin.services.audit_service import AuditService
-from moneybin.services.categorization._shared import (
-    SOURCE_PRIORITY as SOURCE_PRIORITY,
-)
-from moneybin.services.categorization._shared import (
-    CategorizationItem as CategorizationItem,
-)
 from moneybin.services.categorization._shared import (
     CategorizationRuleInput,
     InternalMatchType,
     RuleAuthor,
 )
-from moneybin.services.categorization._shared import (
-    CategorizedBy as CategorizedBy,
-)
-from moneybin.services.categorization._shared import (
-    MatchType as MatchType,
-)
-from moneybin.services.categorization._shared import (
-    Merchant as Merchant,
-)
-from moneybin.services.categorization._shared import (
-    did_you_mean as did_you_mean,
-)
-from moneybin.services.categorization._shared import (
-    is_unselective_contains as is_unselective_contains,
-)
-from moneybin.services.categorization._shared import (
-    match_shape_case_sql as match_shape_case_sql,
-)
-from moneybin.services.categorization._shared import (
-    matches_pattern as matches_pattern,
-)
-from moneybin.services.categorization._shared import (
-    priority_case_sql as priority_case_sql,
-)
-from moneybin.services.categorization._shared import (
-    validate_items as validate_items,
-)
-from moneybin.services.categorization._shared import (
-    validate_rule_items as validate_rule_items,
-)
-from moneybin.services.categorization.applier import (
-    CategoryStateTarget as CategoryStateTarget,
-)
 from moneybin.services.categorization.applier import (
     MatchApplier,
     RuleCreationResult,
+    RuleStateChange,
+    RuleStateTarget,
     SourceTermMapping,
     TaxonomyStateTarget,
     TaxonomyTargetPlan,
     TaxonomyTargetResult,
 )
-from moneybin.services.categorization.applier import (
-    MerchantStateTarget as MerchantStateTarget,
-)
-from moneybin.services.categorization.applier import RuleStateChange as RuleStateChange
-from moneybin.services.categorization.applier import RuleStateTarget as RuleStateTarget
-from moneybin.services.categorization.applier import RuleTargetPlan as RuleTargetPlan
-from moneybin.services.categorization.applier import (
-    SourceCategoryStateTarget as SourceCategoryStateTarget,
-)
-from moneybin.services.categorization.applier import WriteOutcome as WriteOutcome
 from moneybin.services.categorization.assist import AssistBridge
-from moneybin.services.categorization.assist import (
-    RedactedTransaction as RedactedTransaction,
-)
 from moneybin.services.categorization.conflicts import (
-    ConflictDecision as ConflictDecision,
-)
-from moneybin.services.categorization.conflicts import (
-    ConflictDecisionResult as ConflictDecisionResult,
-)
-from moneybin.services.categorization.conflicts import (
-    RuleConflict as RuleConflict,
-)
-from moneybin.services.categorization.conflicts import (
-    RuleConflictsService as RuleConflictsService,
-)
-from moneybin.services.categorization.conflicts import (
-    record_conflicts as record_conflicts,
+    RuleConflictsService,
+    record_conflicts,
 )
 from moneybin.services.categorization.matcher import CategorizationMatcher
-from moneybin.services.categorization.matcher import (
-    UncategorizedRow as UncategorizedRow,
-)
 from moneybin.services.categorization.orchestrator import CategorizationOrchestrator
-from moneybin.services.categorization.orchestrator import (
-    CategorizationResult as CategorizationResult,
-)
-from moneybin.services.categorization.queries import (
-    CategorizationCoverage as CategorizationCoverage,
-)
 from moneybin.services.categorization.queries import CategorizationQueries
-from moneybin.services.categorization.queries import (
-    CategorizationStats as CategorizationStats,
-)
-from moneybin.services.categorization.queries import (
-    SourceTermMappingRow as SourceTermMappingRow,
-)
 from moneybin.services.entity_reference import (
     AmbiguousEntity,
     EntityCandidate,
     MissingEntity,
     resolve_entity_reference,
-)
-from moneybin.tables import (
-    CATEGORIES as CATEGORIES,
-)
-from moneybin.tables import (
-    CATEGORIZATION_RULES as CATEGORIZATION_RULES,
-)
-from moneybin.tables import (
-    CATEGORY_OVERRIDES as CATEGORY_OVERRIDES,
-)
-from moneybin.tables import (
-    FCT_TRANSACTIONS as FCT_TRANSACTIONS,
-)
-from moneybin.tables import (
-    MERCHANTS as MERCHANTS,
-)
-from moneybin.tables import (
-    TRANSACTION_CATEGORIES as TRANSACTION_CATEGORIES,
-)
-from moneybin.tables import (
-    USER_CATEGORIES as USER_CATEGORIES,
-)
-from moneybin.tables import (
-    USER_MERCHANTS as USER_MERCHANTS,
 )
 
 logger = logging.getLogger(__name__)

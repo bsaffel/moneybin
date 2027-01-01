@@ -12,10 +12,8 @@ from __future__ import annotations
 import pytest
 
 from moneybin.database import Database
-from moneybin.services.categorization import (
-    CategorizationItem,
-    CategorizationService,
-)
+from moneybin.services.categorization import CategorizationService
+from moneybin.services.categorization._shared import CategorizationItem
 from tests.moneybin.db_helpers import add_user_categories, create_core_tables
 
 

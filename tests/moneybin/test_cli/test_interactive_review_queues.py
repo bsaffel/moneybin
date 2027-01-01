@@ -23,10 +23,8 @@ from moneybin.cli.utils import get_terminal_policy
 from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.services.auto_rule_service import AutoRuleService
-from moneybin.services.categorization import (
-    CategorizationRuleInput,
-    CategorizationService,
-)
+from moneybin.services.categorization import CategorizationService
+from moneybin.services.categorization._shared import CategorizationRuleInput
 from moneybin.services.review_queues import REVIEW_QUEUES
 from tests.moneybin.db_helpers import (
     add_user_categories,

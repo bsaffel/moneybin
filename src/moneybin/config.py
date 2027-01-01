@@ -212,22 +212,6 @@ class DatabaseConfig(BaseModel):
         return v
 
 
-class DataConfig(BaseModel):
-    """Data processing and storage configuration."""
-
-    model_config = ConfigDict(frozen=True)
-
-    raw_data_path: Path = Field(
-        default=Path("data/raw"), description="Path to raw data directory"
-    )
-    temp_data_path: Path = Field(
-        default=Path("data/temp"), description="Path to temporary data directory"
-    )
-    incremental_loading: bool = Field(
-        default=True, description="Use incremental loading by default"
-    )
-
-
 class ProvidersSettings(BaseModel):
     """Per-provider configuration nested under MoneyBinSettings.providers.<name>.
 
@@ -1344,7 +1328,6 @@ class MoneyBinSettings(BaseSettings):
 
     # Core configuration sections
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
-    data: DataConfig = Field(default_factory=DataConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     metrics: MetricsConfig = Field(default_factory=MetricsConfig)
     mcp: MCPConfig = Field(default_factory=MCPConfig)
@@ -1557,10 +1540,6 @@ class MoneyBinSettings(BaseSettings):
                     "path": profile_dir / "moneybin.duckdb",
                     "backup_path": profile_dir / "backups",
                     "temp_directory": profile_dir / "temp",
-                },
-                "data": {
-                    "raw_data_path": profile_dir / "raw",
-                    "temp_data_path": profile_dir / "temp",
                 },
                 "logging": {"log_file_path": profile_dir / "logs" / "moneybin.log"},
             }

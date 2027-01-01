@@ -61,8 +61,7 @@ def validate_category_text(value: str, field: str) -> None:
 
     A category of spaces is not a category. The MCP write contracts already
     refuse one (``write_contracts._reject_whitespace_only``), so this is the
-    same rule for the two split paths that reach the service without passing
-    through a Pydantic model — ``add_split`` and the granular ``set_splits``.
+    same rule for ``add_split``, which takes no Pydantic model.
     Storing the blank instead would put a third answer beside the two the
     pipeline already gives: the queue filter selects
     ``category IS NULL``, and the staging models NULL a blank out, so a blank
@@ -92,8 +91,8 @@ def validate_category_hierarchy(
     two fields independently, and a split carrying only a subcategory renders
     it beside the *parent transaction's* category — a combination nobody
     chose. ``write_contracts.SplitTarget`` has refused this on the MCP path all
-    along; this is the same rule for the two split paths that reach the service
-    without a Pydantic model, so the three surfaces stop disagreeing.
+    along; this is the same rule for ``add_split``, which reaches the service
+    without a Pydantic model.
 
     ``field`` names the subcategory as the caller spells it, matching
     ``validate_category_text``.

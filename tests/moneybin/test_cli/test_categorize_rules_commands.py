@@ -18,9 +18,7 @@ from typer.testing import CliRunner
 
 from moneybin import error_codes
 from moneybin.cli.commands.transactions.categorize import app
-from moneybin.services.categorization import (
-    CategorizationRuleInput,
-)
+from moneybin.services.categorization._shared import CategorizationRuleInput
 from moneybin.services.categorization.applier import RuleCreationResult
 from moneybin.services.categorization.conflicts import RuleConflict
 

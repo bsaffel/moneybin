@@ -43,7 +43,10 @@ from moneybin.protocol.envelope import build_envelope
 from moneybin.services.mutation_context import current_operation_id
 
 if TYPE_CHECKING:
-    from moneybin.services.categorization import RuleCreationResult, RuleStateChange
+    from moneybin.services.categorization.applier import (
+        RuleCreationResult,
+        RuleStateChange,
+    )
 
 
 class MatchTypeChoice(StrEnum):
@@ -256,8 +259,8 @@ def rules_create(
     unless --allow-broad is passed — see --allow-broad help.
     """
     # defer import; CLI cold-start hygiene
-    from moneybin.services.categorization import (
-        CategorizationService,
+    from moneybin.services.categorization import CategorizationService
+    from moneybin.services.categorization._shared import (
         is_unselective_contains,
         validate_rule_items,
     )

@@ -14,13 +14,11 @@ import pytest
 from moneybin.database import Database
 from moneybin.orchestration.account_mutations import undo_operation
 from moneybin.services.auto_rule_service import AutoRuleService
-from moneybin.services.categorization import (
-    SOURCE_PRIORITY as _PRIORITY,
-)
-from moneybin.services.categorization import (
+from moneybin.services.categorization import CategorizationService
+from moneybin.services.categorization._shared import SOURCE_PRIORITY as _PRIORITY
+from moneybin.services.categorization._shared import (
     CategorizationItem,
     CategorizationRuleInput,
-    CategorizationService,
 )
 from moneybin.services.mutation_context import operation
 from tests.moneybin.db_helpers import (

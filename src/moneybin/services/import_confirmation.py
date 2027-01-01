@@ -43,7 +43,6 @@ ConfirmationReason = Literal[
     "header_position_ambiguous",
     "ai_assistance_required",
 ]
-ConfirmationOutcome = Literal["accepted", "overridden", "declined"]
 
 
 @dataclass(frozen=True)
