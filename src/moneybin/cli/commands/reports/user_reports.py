@@ -10,6 +10,7 @@ Each is a thin wrapper over :class:`UserReportsService`.
 
 from __future__ import annotations
 
+from collections import Counter
 from pathlib import Path
 from textwrap import shorten
 from typing import Any, Literal
@@ -94,6 +95,9 @@ def reports_list(
         # runnable; this decides only what a *listing* shows.
         with open_report_catalog() as (catalog, db):
             payload = catalog_to_payload(catalog, db, include_archived=include_archived)
+            # Over the whole catalog: a name is refused even when its twin is
+            # archived or outside `--tier`.
+            claims = Counter(report.name for report in catalog.list(archived=None))
 
     entries = [entry for entry in payload.reports if tier is None or entry.tier == tier]
     # After `--tier`, not before: the envelope has to describe the rows it
@@ -125,19 +129,30 @@ def reports_list(
             for entry in entries
         ]
         show_tier = set(tiers) != {"builtin"}
-        # `name` leads: it is the handle `run`, `explain`, and `export` take.
-        columns = ["name", *(["tier"] if show_tier else []), "description"]
+        # `name` leads: it is the handle `run`, `explain`, and `export` take. A
+        # name two reports share is refused, so those rows show their full id.
+        ids = [entry.report_id if claims[entry.name] > 1 else None for entry in entries]
+        show_ids = any(ids)
+        columns = [
+            "name",
+            *(["id"] if show_ids else []),
+            *(["tier"] if show_tier else []),
+            "description",
+        ]
         # Cut to one line here: as an unwrappable column the description would
         # take its width from the names. Each column costs three, the frame one.
         room = policy.width - max(len(entry.name) for entry in entries) - 7
         if show_tier:
             room -= max(len(tier) for tier in tiers) + 3
+        if show_ids:
+            room -= max(len(report_id or "-") for report_id in ids) + 3
         emit_human_result(
             build_rows(
                 columns,
                 [
                     (
                         entry.name,
+                        *([report_id] if show_ids else []),
                         *([shown_tier] if show_tier else []),
                         shorten(
                             entry.description.strip().partition("\n\n")[0],
@@ -146,10 +161,18 @@ def reports_list(
                             break_on_hyphens=False,
                         ),
                     )
-                    for entry, shown_tier in zip(entries, tiers, strict=True)
+                    for entry, report_id, shown_tier in zip(
+                        entries, ids, tiers, strict=True
+                    )
                 ],
+                nowrap=["id"] if show_ids else None,
                 framing=[
-                    "Run 'moneybin reports explain <name>' for parameters and details"
+                    "Run 'moneybin reports explain <name>' for parameters and details",
+                    *(
+                        ["Where an id is shown, use it: another report has that name"]
+                        if show_ids
+                        else []
+                    ),
                 ],
                 terminal=policy,
             ),

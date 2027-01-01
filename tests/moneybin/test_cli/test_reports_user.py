@@ -1608,3 +1608,32 @@ def test_an_extension_report_that_declares_nothing_prints_as_stored() -> None:
     assert result.exit_code == 0, result.output
     assert "1234.5" in result.output
     assert "currency not selected" not in result.output
+
+
+def test_list_shows_the_id_of_a_name_two_reports_share() -> None:
+    """The shared name is refused, so the listing must show what works instead."""
+    contested = _catalog_entry("user:rab12cd34ef56", name="spending_trend")
+    entries = [
+        _catalog_entry("core:net_worth", name="net_worth"),
+        _catalog_entry("core:spending_trend", name="spending_trend"),
+    ]
+    catalog = MagicMock()
+    # The twin is outside the listed rows, as an archived one is.
+    catalog.list.return_value = [*entries, contested]
+    with (
+        _patch_catalog_database(),
+        patch(
+            "moneybin.reports._framework.catalog.get_report_catalog",
+            return_value=catalog,
+        ),
+        patch(
+            "moneybin.reports._framework.catalog.catalog_to_payload",
+            return_value=MagicMock(reports=entries),
+        ),
+    ):
+        result = runner.invoke(app, ["reports", "list", "--no-pager"])
+
+    assert result.exit_code == 0, result.output
+    assert "core:spending_trend" in result.stdout
+    assert "core:net_worth" not in result.stdout
+    assert "Where an id is shown, use it" in result.stdout

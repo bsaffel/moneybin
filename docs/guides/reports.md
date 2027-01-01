@@ -549,7 +549,7 @@ Here EUR is neither the home currency nor a declared target, so a refresh alone 
 
 ## Run any report by id
 
-`reports list` prints one line per report: its name, its tier when any is not built in, and the start of its description. `reports explain <name>` prints the rest, with its id and parameters. `--tier` filters, and `--include-archived` adds saved reports you have archived.
+`reports list` prints one line per report: its name, its tier when any is not built in, and the start of its description. `reports explain <name>` prints the rest, with its id and parameters. When two reports share a name, the list shows the id to use instead. `--tier` filters, and `--include-archived` adds saved reports you have archived.
 
 Reports come in three tiers:
 
