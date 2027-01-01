@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast, get_args, get_type_hints
@@ -23,6 +23,7 @@ from moneybin.privacy.disclosure import AIHost
 from moneybin.privacy.metadata import ClassifiedValue
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.envelope import ErrorDetail, ResponseEnvelope, SummaryMeta
+from moneybin.protocol.pagination import NEXT_PAGE_ACTION, peek_keyset_position
 from moneybin.services.remote_access.control import (
     _unique_object,  # pyright: ignore[reportPrivateUsage]  # same strict local JSON rules
 )
@@ -124,7 +125,6 @@ _METADATA_PATHS = frozenset({
     "actions",
     "error",
     "recovery_actions",
-    "next_cursor",
     "summary.period",
     "summary.degraded_reason",
     "summary.applied_rates",
@@ -157,6 +157,36 @@ _SUMMARY_FIELDS = frozenset({
 })
 
 
+def _scalars(value: object) -> Iterator[object]:
+    """Yield every leaf of a decoded JSON value."""
+    if isinstance(value, dict):
+        for item in cast(dict[str, object], value).values():
+            yield from _scalars(item)
+    elif isinstance(value, list):
+        for item in cast(list[object], value):
+            yield from _scalars(item)
+    else:
+        yield value
+
+
+def _authorize_page_marker(cursor: object, data: object) -> None:
+    """Approve a page marker that says nothing the caller cannot already see.
+
+    A marker holds a tool name, a fingerprint of the filters this caller sent, a
+    count, and two row keys of the same columns: ``after`` names this page's
+    last row, so its values must stand unmasked in the answer. That shows no
+    masked column feeds the other key, ``snapshot``, which can name a row not on
+    this page; on a later page it is the caller's own marker coming back.
+    """
+    try:
+        position = peek_keyset_position(cast(str, cursor))
+    except (AttributeError, ValueError):
+        raise RemoteEgressDeniedError("Remote page marker is not valid.") from None
+    shown = set(_scalars(data))
+    if not all(key in shown for key in position.after):
+        raise RemoteEgressDeniedError("Remote page marker names an unseen value.")
+
+
 def _authorize_metadata(
     document: dict[str, Any],
     disclosures: Mapping[str, object] | None,
@@ -178,6 +208,12 @@ def _authorize_metadata(
             raise RemoteEgressDeniedError(
                 "Remote nested cursor has no matching witness."
             )
+    if document.get("next_cursor") is not None:
+        _authorize_page_marker(document["next_cursor"], document.get("data"))
+        actions: list[str] = document["actions"]
+        if actions[-1:] == [NEXT_PAGE_ACTION]:
+            # Fixed text; the tool's own hints before it still need evidence.
+            document = {**document, "actions": actions[:-1]}
     if disclosures is not None and not isinstance(cast(object, disclosures), Mapping):
         raise RemoteEgressDeniedError("Remote metadata facts are not valid.")
     raw_facts = dict(disclosures or {})

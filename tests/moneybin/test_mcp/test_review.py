@@ -35,6 +35,7 @@ from moneybin.privacy.payloads.reviews import (
     ReviewQueueKind,
 )
 from moneybin.protocol.envelope import ResponseEnvelope
+from moneybin.protocol.pagination import NEXT_PAGE_ACTION
 from moneybin.protocol.write_contracts import (
     AccountLinkDecisionRequest,
     CategorizationDecisionRequest,
@@ -801,10 +802,7 @@ async def test_review_pagination_is_stable_filter_bound_and_executable() -> None
         assert first.next_cursor is not None
         assert first.summary.total_count == 2
         assert first.summary.has_more is True
-        assert (
-            "reviews(kind='matches', status='pending', limit=1, "
-            f"cursor='{first.next_cursor}')"
-        ) in " ".join(first.actions)
+        assert first.actions[-1] == NEXT_PAGE_ACTION
 
         second = await reviews(
             kind="matches",
@@ -4061,17 +4059,13 @@ def test_every_history_queue_offers_the_way_back_to_pending(kind: str) -> None:
     Only a mapped imported term can still be edited there; every other kind's
     decision hint belongs to the pending view alone.
     """
-    actions = _review_actions(
-        kind=cast(Any, kind), status="history", limit=10, next_cursor=None
-    )
+    actions = _review_actions(kind=cast(Any, kind), status="history")
     assert f"reviews(kind={kind!r}, status='pending')" in " ".join(actions)
     assert not any("_decide" in action for action in actions)
 
 
 def test_pending_investment_matches_name_the_tool_that_decides_them() -> None:
-    actions = _review_actions(
-        kind="investment_matches", status="pending", limit=10, next_cursor=None
-    )
+    actions = _review_actions(kind="investment_matches", status="pending")
     assert any("reviews_decide" in action for action in actions)
     assert not any("review-only" in action for action in actions)
 

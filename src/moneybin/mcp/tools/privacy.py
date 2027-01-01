@@ -173,18 +173,12 @@ def privacy(
         if page.has_more and page.events and page.snapshot_event_id is not None
         else None
     )
-    actions = (
-        [f"Continue with privacy(view='log', limit={limit}, cursor={next_cursor!r})"]
-        if next_cursor is not None
-        else []
-    )
     return build_envelope(
         data=PrivacyLogView(events=rows),
         total_count=page.total_count,
         returned_count=len(rows),
         next_cursor=next_cursor,
         has_more=next_cursor is not None,
-        actions=actions,
     )
 
 

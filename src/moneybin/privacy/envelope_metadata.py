@@ -1,6 +1,7 @@
 """Provenance for summary fields with existing typed disclosure contracts."""
 
 import json
+from datetime import date
 from typing import Annotated
 
 from pydantic import TypeAdapter, ValidationError
@@ -11,10 +12,24 @@ from moneybin.privacy.payloads.currency import FxRatePayload
 from moneybin.privacy.payloads.sync_completeness import SyncCompleteness
 from moneybin.privacy.payloads.withheld_total import WithheldTotal
 from moneybin.privacy.taxonomy import DataClass
-from moneybin.protocol.envelope import PayloadEncoder, SummaryMeta
+from moneybin.protocol.envelope import PayloadEncoder, SummaryMeta, render_period
 
 _RATE_ADAPTER = TypeAdapter(FxRatePayload)
 _RATE_FIELDS = frozenset(FxRatePayload.__annotations__)
+
+
+def period_disclosure(
+    start: date | None, end: date | None
+) -> dict[str, ClassifiedValue]:
+    """Attest ``summary.period`` from the date filters it words."""
+    period = render_period(start, end)
+    if period is None:
+        return {}
+    return {
+        "summary.period": classified_value(
+            period, contract_type=Annotated[str, DataClass.TXN_DATE]
+        )
+    }
 
 
 def summary_disclosures(summary: SummaryMeta) -> dict[str, ClassifiedValue]:

@@ -2098,10 +2098,6 @@ def import_status(
             after=pending_cursor[1],
             total=stable_total,
         )
-        actions.append(
-            f"Continue with import_status(sections={requested!r}, limit={limit}, "
-            f"cursor={next_cursor!r})"
-        )
     if "imports" in requested:
         actions.append("Use import_files to import a new file")
     payload = ImportStatusCoarsePayload(sections=selected)

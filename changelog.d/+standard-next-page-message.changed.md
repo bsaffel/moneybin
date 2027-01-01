@@ -1,0 +1,1 @@
+Every AI tool that returns more than one page now ends with the same short instruction: repeat the request with the same filters and pass the page marker. Page markers no longer contain filter text, one sent with different filters is refused with a clear message, and markers saved before this upgrade stop working once.

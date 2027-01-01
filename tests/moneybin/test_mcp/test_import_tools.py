@@ -43,6 +43,7 @@ from moneybin.mcp.tools.import_tools import (
 )
 from moneybin.metrics.observations import MetricObservations
 from moneybin.orchestration.refresh import RefreshResult
+from moneybin.protocol.pagination import NEXT_PAGE_ACTION
 from moneybin.services.import_confirmation import (
     BridgePayload,
     Channel,
@@ -4970,12 +4971,7 @@ async def test_import_status_coarse_paginates_exactly_with_total_order(
     assert first.summary.returned_count == 2
     assert first.summary.has_more is True
     assert first.next_cursor is not None
-    assert any(
-        "sections=['imports']" in action
-        and "limit=2" in action
-        and first.next_cursor in action
-        for action in first.actions
-    )
+    assert first.actions[-1] == NEXT_PAGE_ACTION
 
     with get_database(read_only=False) as db:
         db.execute(

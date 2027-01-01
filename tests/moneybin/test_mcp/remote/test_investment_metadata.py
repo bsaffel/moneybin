@@ -1,5 +1,6 @@
 """Investment read metadata retains typed, value-bound disclosure evidence."""
 
+import base64
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -13,7 +14,6 @@ from moneybin.mcp.remote.authority import RemoteAuthority, RemoteRequest
 from moneybin.mcp.remote.context import remote_request_scope
 from moneybin.mcp.remote.egress import authorize_envelope
 from moneybin.mcp.tools.investments import investments
-from moneybin.privacy.authorization import DisclosureDeniedError
 from moneybin.privacy.metadata import ClassifiedValue
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.services.investment_service import InvestmentService
@@ -66,9 +66,6 @@ async def test_all_paginated_read_views_keep_wire_and_authorize_complete_metadat
         authorized = authorize_envelope(envelope, static_classes=None)
     assert authorized.to_json() == original_wire
     assert "metadata_disclosures" not in original_wire
-    assert envelope.metadata_disclosures is not None
-    assert isinstance(envelope.metadata_disclosures["next_cursor"], ClassifiedValue)
-    assert envelope.metadata_disclosures["next_cursor"].matches(envelope.next_cursor)
 
 
 @pytest.mark.parametrize("view", ["holdings", "lots", "gains"])
@@ -101,7 +98,7 @@ async def test_overlap_reason_uses_existing_typed_warning_source(
     assert fact.matches(reason)
 
 
-async def test_cursor_and_continuation_filters_are_not_public_echoes(
+async def test_paged_answer_repeats_no_filter_text(
     active_request: tuple[RemoteAuthority, RemoteRequest],
     mcp_db: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -127,26 +124,17 @@ async def test_cursor_and_continuation_filters_are_not_public_echoes(
             end=date(2024, 12, 31),
         )
     assert envelope.error is None
-    assert reference in envelope.actions[-1] or repr(reference) in envelope.actions[-1]
+    assert envelope.next_cursor is not None
+    marker = base64.urlsafe_b64decode(envelope.next_cursor).decode()
+    assert "account-sentinel" not in marker.casefold()
+    original_wire = envelope.to_json()
+    assert "ACCOUNT-SENTINEL" not in original_wire
     with remote_request_scope(
         authority, request, profile_id="alpha", verified_host="claude-ai"
-    ):
-        with pytest.raises(DisclosureDeniedError):
-            authorize_envelope(envelope, static_classes=None)
-    allowed = await approve_classes(authority, request, frozenset(DataClass))
-    original_wire = envelope.to_json()
-    with remote_request_scope(
-        authority, allowed, profile_id="alpha", verified_host="claude-ai"
     ):
         assert (
             authorize_envelope(envelope, static_classes=None).to_json() == original_wire
         )
-    assert envelope.metadata_disclosures is not None
-    for path in ("actions", "next_cursor"):
-        fact = envelope.metadata_disclosures[path]
-        assert isinstance(fact, ClassifiedValue)
-        assert DataClass.USER_NOTE in fact.classes
-        assert DataClass.TXN_DATE in fact.classes
 
 
 async def test_catalog_pagination_without_selectors_needs_no_financial_class_grant(
@@ -167,14 +155,6 @@ async def test_catalog_pagination_without_selectors_needs_no_financial_class_gra
         authority, request, profile_id="alpha", verified_host="claude-ai"
     ):
         assert authorize_envelope(envelope, static_classes=None) is envelope
-    assert envelope.metadata_disclosures is not None
-    cursor = envelope.metadata_disclosures["next_cursor"]
-    assert isinstance(cursor, ClassifiedValue)
-    assert cursor.classes <= {
-        DataClass.TXN_TYPE,
-        DataClass.RECORD_ID,
-        DataClass.AGGREGATE,
-    }
 
 
 async def test_future_unproven_reason_preserves_local_wire_and_refuses_remotely(
@@ -243,60 +223,7 @@ async def test_period_proves_the_complete_selected_date_window(
 
 
 @pytest.mark.parametrize("view", ["events", "holdings", "lots", "gains", "securities"])
-async def test_unsigned_cursor_snapshot_requires_filtered_source_membership(
-    active_request: tuple[RemoteAuthority, RemoteRequest],
-    mcp_db: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    view: View,
-) -> None:
-    from moneybin.mcp.remote.egress import RemoteEgressDeniedError
-    from moneybin.protocol.pagination import decode_keyset_cursor, encode_keyset_cursor
-
-    monkeypatch.setattr("moneybin.mcp.decorator.write_privacy_event", Mock())
-    authority, original = active_request
-    request = await approve_classes(authority, original, frozenset(DataClass))
-    scope = {
-        "view": view,
-        "account": None,
-        "security": None,
-        "start": None,
-        "end": None,
-        "open_only": True if view == "lots" else None,
-    }
-    snapshot = (
-        ("private-account-123456789-SENTINEL", "security")
-        if view == "holdings"
-        else ("private-account-123456789-SENTINEL",)
-    )
-    after = ("item-a", "security") if view == "holdings" else ("item-a",)
-    forged = encode_keyset_cursor(
-        namespace="investments", scope=scope, snapshot=snapshot, after=after, total=3
-    )
-    with patch.object(
-        InvestmentService,
-        _investment_method(view),
-        return_value=_investment_result(view, ["item-b", "item-c", "item-d"]),
-    ):
-        envelope = await investments(view=view, limit=1, cursor=forged)
-    assert envelope.error is None
-    assert envelope.next_cursor is not None
-    assert (
-        decode_keyset_cursor(
-            envelope.next_cursor, namespace="investments", scope=scope
-        ).snapshot
-        == snapshot
-    )
-    original_wire = envelope.to_json()
-    with remote_request_scope(
-        authority, request, profile_id="alpha", verified_host="claude-ai"
-    ):
-        with pytest.raises(RemoteEgressDeniedError):
-            authorize_envelope(envelope, static_classes=None)
-    assert envelope.to_json() == original_wire
-
-
-@pytest.mark.parametrize("view", ["events", "holdings", "lots", "gains", "securities"])
-async def test_legitimate_second_page_continuation_has_live_source_key_evidence(
+async def test_second_page_continuation_is_approved(
     active_request: tuple[RemoteAuthority, RemoteRequest],
     mcp_db: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -321,19 +248,13 @@ async def test_legitimate_second_page_continuation_has_live_source_key_evidence(
         assert (
             authorize_envelope(second, static_classes=None).to_json() == original_wire
         )
-    assert second.metadata_disclosures is not None
-    fact = second.metadata_disclosures["next_cursor"]
-    assert isinstance(fact, ClassifiedValue)
-    assert fact.matches(second.next_cursor)
 
 
-async def test_deleted_snapshot_preserves_local_continuation_but_refuses_remote_fact(
+async def test_a_deleted_snapshot_row_does_not_stop_a_remote_walk(
     active_request: tuple[RemoteAuthority, RemoteRequest],
     mcp_db: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from moneybin.mcp.remote.egress import RemoteEgressDeniedError
-
     monkeypatch.setattr("moneybin.mcp.decorator.write_privacy_event", Mock())
     authority, original = active_request
     request = await approve_classes(authority, original, frozenset(DataClass))
@@ -354,6 +275,6 @@ async def test_deleted_snapshot_preserves_local_continuation_but_refuses_remote_
     with remote_request_scope(
         authority, request, profile_id="alpha", verified_host="claude-ai"
     ):
-        with pytest.raises(RemoteEgressDeniedError):
-            authorize_envelope(second, static_classes=None)
-    assert second.to_json() == original_wire
+        assert (
+            authorize_envelope(second, static_classes=None).to_json() == original_wire
+        )

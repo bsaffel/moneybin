@@ -17,6 +17,7 @@ from moneybin.mcp.tools.transactions import (
     register_transactions_tools,
     transactions,
 )
+from moneybin.protocol.pagination import NEXT_PAGE_ACTION
 from moneybin.seeds import refresh_views
 from moneybin.services.transaction_service import TransactionService
 from tests.moneybin.db_helpers import name_account
@@ -205,20 +206,8 @@ async def test_transactions_coarse_paginates_with_exact_counts(
         first.data.transactions[0].transaction_id,
         second.data.transactions[0].transaction_id,
     ] == ["txn_1", "txn_2"]
-    continuation = next(
-        action for action in first.actions if action.startswith("Continue with ")
-    )
-    for argument in (
-        "accounts=['ACC001']",
-        "start='2025-06-01'",
-        "end='2025-06-30'",
-        "categories=['Food & Drink']",
-        "min_amount=-100.00",
-        "max_amount=0.00",
-        "limit=1",
-        f"cursor={first.next_cursor!r}",
-    ):
-        assert argument in continuation
+    assert first.actions[-1] == NEXT_PAGE_ACTION
+    assert NEXT_PAGE_ACTION not in second.actions
 
 
 @pytest.mark.unit

@@ -19,6 +19,7 @@ from moneybin.mcp.tools.system import (
     system_audit,
     system_status,
 )
+from moneybin.protocol.pagination import NEXT_PAGE_ACTION
 from moneybin.services.doctor_service import DoctorReport, InvariantResult
 from tests.moneybin.test_mcp.schema_assertions import (
     assert_recovery_actions_executable,
@@ -691,14 +692,12 @@ async def test_system_audit_coarse_returns_only_replacement_actions(
 
     assert events.actions == [
         "Inspect an operation with system_audit(view='detail', operation_id=...)",
-        "Continue with "
-        f"system_audit(view='events', limit=1, cursor='{events.next_cursor}')",
+        NEXT_PAGE_ACTION,
     ]
     assert history.actions == [
         "Inspect an operation with system_audit(view='detail', operation_id=...)",
         "Reverse an operation with system_audit_undo(operation_id=...)",
-        "Continue with "
-        f"system_audit(view='history', limit=1, cursor='{history.next_cursor}')",
+        NEXT_PAGE_ACTION,
     ]
     assert operation_detail.actions == [
         f"Reverse with system_audit_undo(operation_id='{operation_id}')",

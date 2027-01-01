@@ -41,7 +41,7 @@ from moneybin.privacy.payloads.investments import (
     InvestmentSecuritiesPayload,
     InvestmentSecurityRow,
 )
-from moneybin.protocol.pagination import encode_keyset_cursor
+from moneybin.protocol.pagination import NEXT_PAGE_ACTION, encode_keyset_cursor
 from moneybin.repositories.securities_repo import SecuritiesRepo
 from moneybin.services.investment_service import (
     GainsResult,
@@ -403,19 +403,8 @@ async def test_investment_coarse_paginates_with_exact_counts(
         first.data.rows[0].investment_transaction_id,
         second.data.rows[0].investment_transaction_id,
     ] == ["evt_1", "evt_2"]
-    continuation = next(
-        action for action in first.actions if action.startswith("Continue with ")
-    )
-    for argument in (
-        "view='events'",
-        f"account={_ACCOUNT!r}",
-        "security='AAPL'",
-        "start='2024-01-01'",
-        "end='2024-12-31'",
-        "limit=1",
-        f"cursor={first.next_cursor!r}",
-    ):
-        assert argument in continuation
+    assert first.actions[-1] == NEXT_PAGE_ACTION
+    assert NEXT_PAGE_ACTION not in second.actions
 
 
 @pytest.mark.parametrize(
@@ -670,7 +659,6 @@ async def test_investment_lots_open_only_matches_the_cli_selector(
     assert [row.lot_id for row in open_lots.data.rows] == ["lot_open"]
     assert all_lots.summary.total_count == 2
     assert all_lots.next_cursor is not None
-    assert "open_only=False" in all_lots.actions[-1]
 
     reused = await investments(
         view="lots",

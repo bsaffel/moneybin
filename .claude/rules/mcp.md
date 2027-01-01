@@ -145,6 +145,12 @@ coherent `summary.total_count`. Tests must cover a removal and a row that
 prepends ahead of the first-page boundary, malformed typed keys, and
 cross-view/filter reuse.
 
+A tool returns `next_cursor` and stops there. `mcp_tool` adds the one
+continuation sentence (`NEXT_PAGE_ACTION`), and remote egress approves the
+cursor itself, so a paged tool writes neither continuation text nor a privacy
+proof for its paging. Order by keys the returned rows carry unmasked, or remote
+access refuses the page.
+
 This is a stateless, weakly consistent contract: removals and prepends do not
 skip or duplicate the continuation, but an arbitrary concurrent insert whose
 immutable sort key falls inside the unserved range may appear. A fully frozen

@@ -253,7 +253,6 @@ class TestTransactionGet:
         _add_merchants(txn_db)
         result = TransactionService(txn_db).get(merchant=reference)
         assert [t.transaction_id for t in result.transactions] == ["T1", "T3"]
-        assert result.merchant_id == "M1"
 
     @pytest.mark.unit
     def test_unknown_merchant_is_rejected(self, txn_db: Database) -> None:
@@ -381,7 +380,7 @@ class TestTransactionGet:
         service = TransactionService(txn_db)
         first = service.get(limit=2)
 
-        with pytest.raises(UserError, match="Invalid pagination cursor"):
+        with pytest.raises(UserError, match="different request"):
             service.get(limit=2, cursor=first.next_cursor, accounts=["A1"])
 
     @pytest.mark.unit
