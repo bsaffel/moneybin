@@ -102,6 +102,15 @@ REPORT_CLASSES = (
     DataClass.TXN_AMOUNT,
     DataClass.INCOME_AMOUNT,
 )
+FINANCIAL_OPERATIONS = (*REPORT_OPERATIONS, "taxonomy.category.present")
+FINANCIAL_CLASSES = (
+    *REPORT_CLASSES,
+    DataClass.CATEGORY,
+    DataClass.TXN_TYPE,
+    DataClass.RECORD_ID,
+)
+FINANCIAL_PURPOSE = "Read financial reports and create or reactivate categories"
+REPORT_PURPOSE = "Read financial reports"
 
 
 class GrantApproval(BaseModel):
@@ -133,11 +142,17 @@ class GrantApproval(BaseModel):
     def _valid_duration(self) -> "GrantApproval":
         if self.remembered != (self.expires_at is None):
             raise ValueError("Only remembered approvals may omit an expiry")
-        if self.remembered and (
-            self.operations != frozenset(REPORT_OPERATIONS)
-            or self.classes != frozenset(REPORT_CLASSES)
-        ):
-            raise ValueError("Only the reviewed report permissions can be remembered")
+        if self.remembered:
+            reports = self.operations == frozenset(
+                REPORT_OPERATIONS
+            ) and self.classes == frozenset(REPORT_CLASSES)
+            financial = (
+                self.operations == frozenset(FINANCIAL_OPERATIONS)
+                and self.classes == frozenset(FINANCIAL_CLASSES)
+                and self.purpose == FINANCIAL_PURPOSE
+            )
+            if not (reports or financial):
+                raise ValueError("Only exact reviewed permissions can be remembered")
         return self
 
     def is_expired_at(self, now: datetime) -> bool:

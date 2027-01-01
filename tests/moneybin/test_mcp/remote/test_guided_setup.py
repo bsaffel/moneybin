@@ -8,13 +8,14 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from pydantic import SecretStr
 
-from moneybin import database
+from moneybin import config, database
 from moneybin.config import MoneyBinSettings
 from moneybin.crypto_constants import KEY_NAME
 from moneybin.mcp.remote import operator
 from moneybin.mcp.remote.guided_setup import GuidedSetupAdapter
 from moneybin.mcp.remote.private_setup import PrivateSetup
-from moneybin.privacy.authorization import VerifiedConnection
+from moneybin.privacy.disclosure import remote_host_for_recipient_name
+from moneybin.repositories.consent_repo import ConsentRepo
 from moneybin.secrets import REMOTE_MCP_OIDC_CLIENT_SECRET, SecretUnavailableError
 from moneybin.services.assistant_setup.connection import (
     ConnectionAttempt,
@@ -25,6 +26,7 @@ from moneybin.services.assistant_setup.connection import (
     Readiness,
     StalePreflightError,
 )
+from moneybin.services.consent_service import SHARING_CATEGORY
 from moneybin.services.remote_access import review
 from moneybin.services.remote_access.control_client import RemoteOperatorClient
 from moneybin.services.remote_access.models import (
@@ -32,7 +34,10 @@ from moneybin.services.remote_access.models import (
     ConnectionSummary,
     ProfileDeployment,
 )
+from moneybin.services.user_reports_service import UserReportsService
 from moneybin.setup_http.app import setup_routes
+from moneybin.tables import AUDIT_LOG, CATEGORIES, FCT_TRANSACTIONS, USER_CATEGORIES
+from tests.moneybin.db_helpers import create_core_tables
 from tests.moneybin.test_mcp.remote import test_onboarding, test_onboarding_continuity
 from tests.moneybin.test_mcp.remote.test_identity_setup import MemorySecrets
 from tests.moneybin.test_mcp.remote.test_oauth_flow import (
@@ -41,6 +46,7 @@ from tests.moneybin.test_mcp.remote.test_oauth_flow import (
     _consent,  # pyright: ignore[reportPrivateUsage]  # shared OAuth requests
     _exchange,  # pyright: ignore[reportPrivateUsage]  # shared OAuth requests
     _register,  # pyright: ignore[reportPrivateUsage]  # shared OAuth requests
+    synthetic_chatgpt,
 )
 from tests.moneybin.test_mcp.remote.test_pocket import OWNER
 from tests.moneybin.test_mcp.remote.test_state import make_connection
@@ -54,9 +60,34 @@ intent = test_onboarding.intent
 provider = test_onboarding.provider
 
 
+def _create_category(name: str) -> dict[str, Any]:
+    return {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "taxonomy_set",
+            "arguments": {
+                "items": [
+                    {
+                        "kind": "category",
+                        "state": "present",
+                        "category": name,
+                    }
+                ]
+            },
+        },
+    }
+
+
 @pytest.mark.parametrize("choice", ["allow", "decline"])
+@pytest.mark.parametrize("assistant", ["claude", "chatgpt"])
 async def test_wizard_to_verified_connection(
-    intent: PrivateSetup, provider: Any, monkeypatch: pytest.MonkeyPatch, choice: str
+    intent: PrivateSetup,
+    provider: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    choice: str,
+    assistant: str,
 ) -> None:
     node = test_onboarding.Node()
     address = intent.bootstrap.resource_url
@@ -78,13 +109,16 @@ async def test_wizard_to_verified_connection(
 
     assert isinstance(intent.store, MemorySecrets)
     provider_store = intent.store
-    activity = AsyncMock(return_value=None)
     setup = GuidedSetupAdapter(
-        intent, node=node.session, readiness=readiness, activity=activity
+        intent,
+        node=node.session,
+        readiness=readiness,
+        activity=RemoteOperatorClient.client_activity,
+        financial_changes=True,
     )
     routes = setup_routes(profile="synthetic", launch_context="cli", guided_setup=setup)
     async with open_tab(routes) as tab:
-        path = (await tab.create(mode="live")).headers["location"]
+        path = (await tab.create(mode="live", assistant=assistant)).headers["location"]
         revision = 1
 
         async def step(action: str, phase: str, **body: object) -> dict[str, Any]:
@@ -128,6 +162,8 @@ async def test_wizard_to_verified_connection(
         )
         assert not node.running
         intent.store.set_key(KEY_NAME, "synthetic-wizard-key")
+        monkeypatch.setattr(config, "_current_profile", "synthetic")
+        monkeypatch.setattr("moneybin.mcp.decorator.write_privacy_event", Mock())
         monkeypatch.setattr(
             review, "get_current_profile", Mock(return_value="synthetic")
         )
@@ -143,65 +179,189 @@ async def test_wizard_to_verified_connection(
             read_only=False,
             secret_store=intent.store,
             no_auto_upgrade=False,
-        ):
-            pass
+        ) as db:
+            create_core_tables(db)
+            db.execute(
+                f"""INSERT INTO {FCT_TRANSACTIONS.full_name} (amount) VALUES (12345.67)"""  # noqa: S608
+            )
+            UserReportsService(db).create(
+                name="synthetic_total",
+                query_sql=f"""SELECT SUM(amount) AS total FROM {FCT_TRANSACTIONS.full_name}""",  # noqa: S608
+                actor="cli",
+            )
+            db.execute(f"""
+                CREATE OR REPLACE VIEW {CATEGORIES.full_name} AS
+                SELECT category_id, category, subcategory, description,
+                       FALSE AS is_default, is_active
+                FROM {USER_CATEGORIES.full_name}
+            """)  # noqa: S608
+        # Keep signed client metadata scoped to this worker. Restart must
+        # perform independent provider discovery with its own mock transport.
+        with monkeypatch.context() as worker:
+            async with test_onboarding_continuity._runtime(  # pyright: ignore[reportPrivateUsage]  # shared synthetic worker
+                intent, worker
+            ) as (flow, proxy, browser, generation):
+                await step("checks", "ready_to_pair")
+                proof = await step("pairings", "pairing_pending")
+                await step("checks", "pairing_pending")
+                paired = await browser.post(
+                    "/setup/pair", headers={"origin": tab.launch.origin}, data=proof
+                )
+                assert paired.status_code == 204
+                signed = None
+                if assistant == "chatgpt":
+                    client_id, signed = synthetic_chatgpt(flow, browser)
+                else:
+                    client_id = await _register(browser)
+                location, fields = await _consent(flow, browser, client_id)
+                code = await _complete_callback(
+                    flow, browser, location, fields, check_replay=False
+                )
+                token = await _exchange(
+                    flow,
+                    browser,
+                    client_id,
+                    code,
+                    assertion=signed() if signed else None,
+                )
+                assert token.status_code == 200
+                recipient = await _connection(proxy, token.json()["access_token"])
+                page = await step("checks", "review_access")
+                assert page["terms"]["recipient"] == (
+                    "Claude" if assistant == "claude" else "ChatGPT"
+                )
+                assert page["terms"]["operations"] == [
+                    "reports.read",
+                    "taxonomy.category.present",
+                ]
+                assert "create or reactivate categories" in page["terms"]["purpose"]
+                assert recipient.connection_id not in str(
+                    page
+                ) and generation not in str(page)
+                assert await flow.state.get_grant(recipient) is None
+                await step(
+                    "decisions",
+                    "review_unlock",
+                    revision=page["terms"]["revision"],
+                    choice=choice,
+                )
+                grant = await flow.state.get_grant(recipient)
+                assert grant and grant.approval.remembered == (choice == "allow")
+                assert grant.approval.operations == (
+                    {"reports.read", "taxonomy.category.present"}
+                    if choice == "allow"
+                    else {"reports.read"}
+                )
+                if choice == "decline":
+                    assert grant.approval.expires_at is not None
+                    assert grant.approval.purpose == "Read financial reports"
+                    assert grant.approval.classes == {"aggregate"}
+                assert flow.authority.status()[0]
+                if choice == "allow":
+                    await step("unlocks", "unlock_confirmed", session_bound=True)
+                else:
+                    await step("unlocks", "unlock_confirmed", duration_seconds=60)
+                await step("verifications", "verification_pending")
+
+                access = token.json()["access_token"]
+                auth = {
+                    "accept": "application/json, text/event-stream",
+                    "authorization": f"Bearer {access}",
+                }
+                discovery = await browser.post(
+                    "/mcp",
+                    headers=auth,
+                    json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                )
+                assert (
+                    discovery.status_code == 200 and discovery.json()["result"]["tools"]
+                )
+                await step("verifications", "verified")
+                await step("finish", "completed")
+                assert tab.launch.outcome == "completed"
+                assert not flow.authority.status()[0]
+                report = await test_onboarding_continuity._report(browser, access)  # pyright: ignore[reportPrivateUsage]  # shared synthetic report
+
+                write = await browser.post(
+                    "/mcp", headers=auth, json=_create_category("Synthetic category")
+                )
+                expected_audit: list[tuple[str]] = []
+                if choice == "allow":
+                    assert report.json()["result"]["structuredContent"]["data"][
+                        "rows"
+                    ] == [{"total": 12345.67}]
+                    receipt = write.json()["result"]["structuredContent"]["data"]
+                    assert receipt["results"][0]["changed"] is True
+                    assert receipt["operation_id"]
+                    expected_audit.append((receipt["operation_id"],))
+                    # Simulate a missing ledger decision with the connection still valid.
+                    host = remote_host_for_recipient_name(
+                        "claude-ai" if assistant == "claude" else "chatgpt"
+                    )
+                    assert host and host.recipient_key
+                    with database.Database(
+                        MoneyBinSettings(profile="synthetic").database.path,
+                        read_only=False,
+                        secret_store=intent.store,
+                        assume_initialized=True,
+                    ) as writer:
+                        assert (
+                            ConsentRepo(writer).revoke(
+                                feature_category=SHARING_CATEGORY,
+                                backend=host.recipient_key,
+                                actor="test",
+                                recipient_kind="ai_host",
+                            )
+                            == 1
+                        )
+                    refused = await browser.post(
+                        "/mcp", headers=auth, json=_create_category("Missing consent")
+                    )
+                    assert (
+                        refused.json()["result"]["structuredContent"]["error"]["code"]
+                        == "privacy_sharing_consent_required"
+                    )
+                else:
+                    assert "12345.67" not in report.text
+                    # The amount column is outside the declined grant. Its
+                    # query-input error has no approved disclosure metadata.
+                    assert (
+                        report.json()["result"]["structuredContent"]["error"]["code"]
+                        == "remote_output_denied"
+                    )
+                    assert write.status_code == 403 or write.json()["result"]["isError"]
+                client = RemoteOperatorClient(flow.deployment)
+                assert (await client.revoke(grant.id))["withdrawn"]
+                assert await proxy.load_access_token(access) is None
+        # Pairing and OAuth consumed the anonymous burst. Prove the old token
+        # fails authentication with a fresh worker, even after local Resume.
         async with test_onboarding_continuity._runtime(  # pyright: ignore[reportPrivateUsage]  # shared synthetic worker
             intent, monkeypatch
-        ) as (flow, proxy, browser, generation):
-            await step("checks", "ready_to_pair")
-            proof = await step("pairings", "pairing_pending")
-            await step("checks", "pairing_pending")
-            paired = await browser.post(
-                "/setup/pair", headers={"origin": tab.launch.origin}, data=proof
+        ) as (restarted, verifier, browser, current):
+            assert current != generation and restarted.authority.status()[0]
+            assert await verifier.load_access_token(access) is None
+            record = await restarted.state.get_grant_record(recipient)
+            assert record and record.id == grant.id and record.revoked
+            await RemoteOperatorClient(restarted.deployment).resume(
+                expected_generation=current
             )
-            assert paired.status_code == 204
-            client_id = await _register(browser)
-            location, fields = await _consent(flow, browser, client_id)
-            code = await _complete_callback(
-                flow, browser, location, fields, check_replay=False
+            retry = await browser.post(
+                "/mcp", headers=auth, json=_create_category("Denied")
             )
-            token = await _exchange(flow, browser, client_id, code)
-            recipient = await _connection(proxy, token.json()["access_token"])
-            page = await step("checks", "review_access")
-            assert recipient.connection_id not in str(page) and generation not in str(
-                page
-            )
-            assert await flow.state.get_grant(recipient) is None
-            await step(
-                "decisions",
-                "review_unlock",
-                revision=page["terms"]["revision"],
-                choice=choice,
-            )
-            grant = await flow.state.get_grant(recipient)
-            assert grant and grant.approval.remembered == (choice == "allow")
-            assert flow.authority.status()[0]
-            if choice == "allow":
-                await step("unlocks", "unlock_confirmed", session_bound=True)
-            else:
-                await step("unlocks", "unlock_confirmed", duration_seconds=60)
-            await step("verifications", "verification_pending")
-
-            async def observed(
-                client: RemoteOperatorClient,
-                connection: VerifiedConnection,
-                *,
-                expected_generation: str,
-            ) -> Any:
-                assert connection == recipient and expected_generation == generation
-                assert (await client.status())["generation"] == generation
-                return Mock(
-                    observed_at=datetime.now(UTC),
-                    approval=grant.approval,
-                    standing_consent=choice == "allow",
-                )
-
-            activity.side_effect = observed
-            await step("verifications", "verified")
-            await step("finish", "completed")
-            assert activity.await_count == 3
-            assert tab.launch.outcome == "completed"
-            assert not flow.authority.status()[0]
+            assert retry.status_code == 401
+        with database.Database(
+            MoneyBinSettings(profile="synthetic").database.path,
+            read_only=True,
+            secret_store=intent.store,
+        ) as db:
+            rows = db.execute(
+                f"SELECT category FROM {USER_CATEGORIES.full_name}"  # noqa: S608
+            ).fetchall()
+            audit = db.execute(
+                f"SELECT operation_id FROM {AUDIT_LOG.full_name} WHERE actor = 'mcp' AND action = 'user_category.insert'"  # noqa: S608
+            ).fetchall()
+            assert rows == ([("Synthetic category",)] if choice == "allow" else [])
+            assert audit == expected_audit
 
 
 @pytest.mark.parametrize("case", ["arrived", "mismatch", "ambiguous", "restart"])

@@ -74,6 +74,7 @@ class GuidedSetupAdapter:
         node: NodeSession | None = None,
         readiness: Callable[[ProfileDeployment], Awaitable[Readiness]],
         activity: _ActivityReader,
+        financial_changes: bool = False,
     ) -> None:
         """Bind every control operation to the reviewed deployment."""
         if isinstance(intent, PrivateSetup):
@@ -88,6 +89,8 @@ class GuidedSetupAdapter:
             self._deployment = intent
         self._readiness = readiness
         self._activity = activity
+        # Only a launcher that displays persistent changes may request these terms.
+        self._financial_changes = financial_changes
         self._operator = RemoteOperatorClient(self._deployment)
         self._binding: ConnectionAttempt | None = None
         self._owned = False
@@ -241,6 +244,7 @@ class GuidedSetupAdapter:
             attempt=attempt,
             generation=generation,
             expected_host=expected_host,
+            financial_changes=self._financial_changes,
             expires_at=expires_at,
         )
 

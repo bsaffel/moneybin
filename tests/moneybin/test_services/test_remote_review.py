@@ -103,8 +103,10 @@ async def test_invalid_handoff_cannot_create_a_review(
     ledger.grant_host_consent.assert_not_called()
 
 
+@pytest.mark.parametrize("financial_changes", [False, True])
 async def test_chatgpt_review_uses_verified_remote_recipient(
     wizard: tuple[review.ConnectionReview, AsyncMock, Mock],
+    financial_changes: bool,
 ) -> None:
     from moneybin.privacy.disclosure import host_for_recipient_name
 
@@ -119,11 +121,20 @@ async def test_chatgpt_review_uses_verified_remote_recipient(
         attempt="a" * 43,
         generation="a" * 32,
         expected_host="chatgpt",
+        financial_changes=financial_changes,
         expires_at=datetime.now(UTC) + timedelta(minutes=1),
     )
     assert session
     terms = await session.review()
     assert terms.recipient == "ChatGPT"
+    if financial_changes:
+        assert terms.operations == ("reports.read", "taxonomy.category.present")
+        assert (
+            terms.purpose
+            == "Read financial reports and create or reactivate categories"
+        )
+    else:
+        assert terms.operations == ("reports.read",)
     assert terms.profile == operator.deployment.profile_id
     operator.approve.assert_not_awaited()
     ledger.grant_host_consent.assert_not_called()
@@ -132,6 +143,7 @@ async def test_chatgpt_review_uses_verified_remote_recipient(
     host = ledger.grant_host_consent.call_args.kwargs["host"]
     assert host.recipient_key == "remote:chatgpt" and host.terms.vendor == "OpenAI"
     operator.approve.assert_awaited_once()
+    assert operator.approve.await_args.args[0].operations == frozenset(terms.operations)
     operator.unlock.assert_not_awaited()
 
 

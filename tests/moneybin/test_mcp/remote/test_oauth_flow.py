@@ -6,7 +6,7 @@ import base64
 import json
 import secrets
 import time
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -386,6 +386,7 @@ async def _exchange(
     code: str,
     *,
     verifier: str = _VERIFIER,
+    assertion: dict[str, str] | None = None,
 ) -> httpx2.Response:
     return await browser.post(
         "/token",
@@ -395,6 +396,7 @@ async def _exchange(
             "redirect_uri": _CALLBACK,
             "code": code,
             "code_verifier": verifier,
+            **(assertion or {}),
             "resource": flow.deployment.resource_url,
         },
     )
@@ -1138,25 +1140,10 @@ async def test_signed_client_discovery_requires_explicit_registration_policy(
         assert response.status_code == 400
 
 
-@pytest.mark.parametrize(
-    "case",
-    [
-        "valid",
-        "callback-specific",
-        "refresh-replay",
-        "refresh-unsigned",
-        "missing",
-        "wrong-key",
-        "bad-audience",
-        "expired",
-        "bad-kid",
-        "callback",
-        "mixed",
-        "keys",
-        "unsigned",
-    ],
-)
-async def test_chatgpt_proof_before_receipt(flow: _Flow, case: str) -> None:
+def synthetic_chatgpt(
+    flow: _Flow, browser: httpx2.AsyncClient, case: str = "valid"
+) -> tuple[str, Callable[[], dict[str, str]]]:
+    """Serve synthetic client metadata and sign only for this test exchange."""
     client_id = "https://chatgpt.com/oauth/client.json"
     callback = "https://chatgpt.com/connector_platform_oauth_redirect"
     if case == "callback-specific":
@@ -1189,9 +1176,57 @@ async def test_chatgpt_proof_before_receipt(flow: _Flow, case: str) -> None:
             },
         )
 
+    flow.monkeypatch.setattr(BoundedMetadataClient, "get", fetch)
+    flow.monkeypatch.setitem(globals(), "_CALLBACK", callback)
+
+    def signed() -> dict[str, str]:
+        now = int(time.time()) - (600 if case == "expired" else 0)
+        token = jwt.encode(
+            {
+                "alg": "RS256",
+                "kid": "unknown" if case == "bad-kid" else "synthetic",
+            },
+            {
+                "iss": client_id,
+                "sub": client_id,
+                "jti": secrets.token_urlsafe(16),
+                "iat": now,
+                "exp": now + 60,
+                "aud": "https://other.example.test/token"
+                if case == "bad-audience"
+                else str(browser.base_url).rstrip("/") + "/token",
+            },
+            RSAKey.generate_key(2048) if case == "wrong-key" else key,
+        )
+        return {
+            "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+            "client_assertion": token,
+        }
+
+    return client_id, signed
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "valid",
+        "callback-specific",
+        "refresh-replay",
+        "refresh-unsigned",
+        "missing",
+        "wrong-key",
+        "bad-audience",
+        "expired",
+        "bad-kid",
+        "callback",
+        "mixed",
+        "keys",
+        "unsigned",
+    ],
+)
+async def test_chatgpt_proof_before_receipt(flow: _Flow, case: str) -> None:
     async with _pair_browser(flow) as (proxy, browser):
-        flow.monkeypatch.setattr(BoundedMetadataClient, "get", fetch)
-        flow.monkeypatch.setitem(globals(), "_CALLBACK", callback)
+        client_id, signed = synthetic_chatgpt(flow, browser, case)
         assert await proxy.get_client(client_id + "?other") is None
         if case in {"callback", "mixed", "keys", "unsigned"}:
             assert await proxy.get_client(client_id) is None
@@ -1209,30 +1244,6 @@ async def test_chatgpt_proof_before_receipt(flow: _Flow, case: str) -> None:
         )
         assert proxy.take_review_connection(attempt) is None
 
-        def signed() -> dict[str, str]:
-            now = int(time.time()) - (600 if case == "expired" else 0)
-            token = jwt.encode(
-                {
-                    "alg": "RS256",
-                    "kid": "unknown" if case == "bad-kid" else "synthetic",
-                },
-                {
-                    "iss": client_id,
-                    "sub": client_id,
-                    "jti": secrets.token_urlsafe(16),
-                    "iat": now,
-                    "exp": now + 60,
-                    "aud": "https://other.example.test/token"
-                    if case == "bad-audience"
-                    else str(browser.base_url).rstrip("/") + "/token",
-                },
-                RSAKey.generate_key(2048) if case == "wrong-key" else key,
-            )
-            return {
-                "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
-                "client_assertion": token,
-            }
-
         assertion = {} if case == "missing" else signed()
         common = {"client_id": client_id, "resource": flow.deployment.resource_url}
         response = await browser.post(
@@ -1241,7 +1252,7 @@ async def test_chatgpt_proof_before_receipt(flow: _Flow, case: str) -> None:
                 **common,
                 **assertion,
                 "grant_type": "authorization_code",
-                "redirect_uri": callback,
+                "redirect_uri": _CALLBACK,
                 "code": code,
                 "code_verifier": _VERIFIER,
             },

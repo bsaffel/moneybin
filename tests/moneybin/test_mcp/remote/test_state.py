@@ -835,6 +835,36 @@ def test_remembering_requires_explicit_exact_report_terms(tmp_path: Path) -> Non
         GrantApproval.model_validate(remembered)
 
 
+def test_remembered_category_changes_require_exact_reviewed_terms(
+    tmp_path: Path,
+) -> None:
+    reports = make_remembered_approval(make_deployment(tmp_path))
+    operations = reports.operations | {"taxonomy.category.present"}
+    classes = reports.classes | {
+        DataClass.CATEGORY,
+        DataClass.TXN_TYPE,
+        DataClass.RECORD_ID,
+    }
+    financial = {
+        **reports.model_dump(),
+        "operations": operations,
+        "classes": classes,
+        "purpose": "Read financial reports and create or reactivate categories",
+    }
+    assert GrantApproval.model_validate(financial).operations == operations
+    for changes in (
+        {"purpose": reports.purpose},
+        {"classes": reports.classes},
+        {"classes": classes | {DataClass.DESCRIPTION}},
+        {"operations": operations | {"taxonomy.read"}},
+        {"operations": operations | {"taxonomy.category.absent"}},
+        {"operations": operations | {"taxonomy.category.inactive"}},
+        {"operations": operations | {"sql_query.read"}},
+    ):
+        with pytest.raises(ValidationError):
+            GrantApproval.model_validate({**financial, **changes})
+
+
 async def test_remembered_report_survives_restart_until_revoked(tmp_path: Path) -> None:
     deployment = make_deployment(tmp_path)
     secrets = MemorySecrets()
