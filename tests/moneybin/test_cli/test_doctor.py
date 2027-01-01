@@ -375,7 +375,7 @@ def test_doctor_renders_skipped_invariant(
             InvariantResult(
                 "dedup_reconciliation",
                 "skipped",
-                "prep/core layer not available; run transform first",
+                "prep/core layer unavailable; import data or refresh first",
                 [],
             ),
         ],

@@ -262,6 +262,66 @@ def provider(intent: PrivateSetup, monkeypatch: pytest.MonkeyPatch) -> Any:
     return backend
 
 
+@pytest.mark.parametrize("field", ["assetEnvFiles", "appearance"])
+async def test_interrupted_branding_readback_retries_without_reprovisioning(
+    intent: PrivateSetup, provider: Any, field: str
+) -> None:
+    from tests.moneybin.test_mcp.remote.test_pocket import application_configuration
+
+    node = Node()
+    await intent.prepare_node(node.session)
+    key = ("GET", "/api/admin/application-configuration")
+    rows = application_configuration()
+    next(row for row in rows if row["key"] == field)["value"] = "{}"
+    provider.overrides[key] = 200, rows
+    with pytest.raises(IdentitySetupError):
+        await intent.provision()
+    assert not provider.users and not provider.clients and not provider.secrets
+    del provider.overrides[key]
+    await intent.provision()
+    provider.events.clear()
+    await intent.provision()
+    assert provider.events and all(
+        event.startswith("GET ") for event in provider.events
+    )
+    assert len(provider.users) == len(provider.clients) == len(provider.secrets) == 1
+    assert "AllowFunnel" not in node.routes
+
+
+@pytest.mark.parametrize(
+    "case", ["backup", "duplicate-row", "duplicate-key", "invalid"]
+)
+async def test_only_distinct_registered_passkeys_count(
+    intent: PrivateSetup, provider: Any, case: str
+) -> None:
+    node = Node()
+    await intent.prepare_node(node.session)
+    await intent.provision()
+    key = ("GET", f"/api/admin/users/{OWNER}/webauthn-credentials")
+    primary = {"id": "first", "credentialID": "synthetic-primary"}
+    backup: dict[str, Any] = {"id": "second", "credentialID": "synthetic-backup"}
+    if case == "duplicate-row":
+        backup["id"] = primary["id"]
+    elif case == "duplicate-key":
+        backup["credentialID"] = primary["credentialID"]
+    elif case == "invalid":
+        backup["credentialID"] = True
+    provider.overrides[key] = 200, [primary, backup]
+    provider.events.clear()
+    check = intent.register_passkey(node.session, lambda _: pytest.fail("opened"))
+    if case == "backup":
+        proof = await check
+        assert proof.credential_count == 2
+        assert "synthetic-backup" not in repr(proof)
+    else:
+        with pytest.raises(IdentitySetupError):
+            await check
+    assert provider.events and all(
+        event.startswith("GET ") for event in provider.events
+    )
+    assert not MoneyBinSettings(profile="synthetic").mcp.remote.enabled
+
+
 @pytest.mark.parametrize(
     "case",
     [

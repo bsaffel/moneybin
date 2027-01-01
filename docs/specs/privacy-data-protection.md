@@ -1,4 +1,4 @@
-# Feature: Data Protection
+# Data Protection
 
 ## Status
 <!-- draft | ready | in-progress | implemented -->

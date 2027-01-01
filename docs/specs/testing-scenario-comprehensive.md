@@ -1,4 +1,4 @@
-# Feature: Comprehensive Scenario Testing
+# Comprehensive Scenario Testing
 
 ## Status
 implemented

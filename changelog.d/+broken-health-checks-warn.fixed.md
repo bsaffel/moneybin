@@ -1,0 +1,1 @@
+Eight `moneybin system doctor` checks, including currency, duplicate and category coverage, now warn when they could not run. They used to report `skipped`, as if they did not apply. A profile with nothing imported still shows `skipped`.

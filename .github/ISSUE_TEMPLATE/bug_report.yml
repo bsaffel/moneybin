@@ -1,0 +1,49 @@
+name: Bug report
+description: Something in MoneyBin is broken or gives a wrong answer
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This issue is public, and edits don't erase what you first post.**
+        Don't include real financial data: no account numbers (even the last
+        four digits), balances, transactions, merchant names, bank statements
+        or screenshots of them. Use made-up values, or show the problem with
+        `moneybin demo`, which switches you to a profile of made-up data.
+
+        Found a security problem? [Report it privately](https://github.com/bsaffel/moneybin/security/advisories/new) instead.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Say what you expected, too.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we see it ourselves?
+      description: The commands you ran, or what you asked your AI assistant. Replace real names and amounts with made-up ones.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Error message or output
+      description: Remove any real financial data before you paste. Check file names and paths too.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: MoneyBin version and system
+      description: Run `moneybin --version`. In a source checkout, run `uv run moneybin --version` and `git rev-parse --short HEAD`.
+      placeholder: 0.1.0 (a1b2c3d) on macOS 26
+    validations:
+      required: true
+  - type: checkboxes
+    id: no-real-data
+    attributes:
+      label: Before you post
+      options:
+        - label: I checked that this report contains no real financial data.
+          required: true

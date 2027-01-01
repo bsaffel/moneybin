@@ -2,7 +2,7 @@
 
 > Child spec of [`reports-overview.md`](reports-overview.md) (milestone **M2P.2**).
 > Status: implemented
-> Type: Feature
+> Type: Architecture
 > Last updated: 2026-12-25 — saved reports now run against the masked views
 > `sql_query` uses. The stored class map, drift key, and `reports reclassify`
 > that R2, R3, R4, and R5 first specified are gone (R4 says why).

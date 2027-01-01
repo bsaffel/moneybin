@@ -249,7 +249,8 @@ or a setting also runs `make generate-docs`. Commit the rewritten pages under
 
 CI runs every tier (unit, integration, e2e, and scenarios) on each push to a
 pull request. Open the PR and let it run them rather than running the broad
-`make test-*` targets locally. The AI review runs alongside CI.
+`make test-*` targets locally. The AI review runs alongside CI, except on pull
+requests from forks.
 
 Open a draft only for work that is visibly incomplete, since a draft skips the
 AI review until you mark it ready.
@@ -281,17 +282,19 @@ see [`.claude/rules/branching.md`](.claude/rules/branching.md).
 git add <specific files>     # prefer over `git add -A`
 git commit
 git push -u origin <branch>
-gh pr create                 # CI runs every tier; the AI review runs alongside
+gh pr create                 # CI runs every tier
 ```
 
-CI must pass before merge. Commits land as authored (no mandatory squash);
-force-pushes during review are fine for fixups.
+CI must pass before merge. Every pull request is squash merged, so it lands on
+`main` as one commit. Force-pushes during review are fine for fixups.
 
 ### 8. Respond to the AI review
 
 Address 🔴 MUST FIX findings before merge, and use the tier to decide the rest.
-After you open a PR, the `AI Code Review` workflow posts inline comments
-and a summary. Every finding starts with one of three tier markers. The tier
+After you open a PR from a branch in this repository, the `AI Code Review`
+workflow posts inline comments and a summary. It doesn't run by itself on pull
+requests from forks, because GitHub doesn't give them the key it needs. A maintainer reviews
+those instead. Every finding starts with one of three tier markers. The tier
 signals what gates merge vs what's worth doing vs what's polish:
 
 | Tier | Covers | What to do |
@@ -323,7 +326,8 @@ review on demand.
 Feature work is tracked in [`docs/specs/`](docs/specs/) with statuses
 `draft` → `ready` → `in-progress` → `implemented`.
 [`docs/specs/INDEX.md`](docs/specs/INDEX.md) is the single source of truth —
-check it before writing a new spec. Milestone status lives in
+check it before writing a new spec. Once a feature ships, its spec is a frozen
+record; Architecture and Framework specs stay current. Milestone status lives in
 [`docs/roadmap.md`](docs/roadmap.md).
 
 ## Licensing, commits, and dependency updates
@@ -333,8 +337,8 @@ These conventions cover contribution terms, history, and automated updates:
 - **Licensing.** MoneyBin is AGPL-3.0; your contributions are licensed under
   AGPL-3.0 by submission. No CLA, no DCO. See [`LICENSE`](LICENSE) and
   [`docs/licensing.md`](docs/licensing.md).
-- **Commits land as authored.** No mandatory squash. Keep the history
-  readable.
+- **Pull requests are squash merged.** Each one becomes a single commit on
+  `main`, so keep it to one change.
 - **Dependabot.** Grouped PRs weekly; a human reviews and merges. Its
   dependency updates carry a standing changelog exemption, recognized from the
   PR's diff, and release preparation records them once per release. See

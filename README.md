@@ -50,7 +50,8 @@ uv run moneybin demo
 The demo loads synthetic data into a separate profile. No bank connection or AI
 account is needed. It makes `demo` the active profile.
 
-Query the largest spending categories. This example uses synthetic USD data:
+Query the largest spending categories. This example uses synthetic USD data. Your
+totals may differ, because the demo's dates move forward each year:
 
 ```console
 $ uv run moneybin sql query "

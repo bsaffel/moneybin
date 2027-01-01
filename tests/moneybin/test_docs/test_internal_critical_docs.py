@@ -35,6 +35,7 @@ import subprocess  # noqa: S404  # git invoked with static args only
 from pathlib import Path
 
 from moneybin.privacy.taxonomy import INTERNAL_CRITICAL
+from tests.spec_index import frozen_specs
 
 ROOT = Path(__file__).parents[3]
 
@@ -80,8 +81,6 @@ _CLAIM_SITES = {
     "docs/reference/data-model.md": 1,
     "docs/reference/system-overview.md": 1,
     "docs/roadmap.md": 1,
-    "docs/specs/INDEX.md": 1,
-    "docs/specs/queryable-internal-schemas.md": 2,
     "src/moneybin/services/schema_catalog.py": 1,
 }
 
@@ -113,8 +112,9 @@ def _tracked_corpus() -> list[Path]:
     same reason a frozen `sql/migrations/V*.py` file is excluded from other
     guards. Its stale claims are reconciled by hand during release prep
     (`changelog.d/README.md` step 4, "Reconcile stale claims"), not by this
-    test.
+    test. Excludes frozen specs: they record the count that shipped.
     """
+    frozen = frozen_specs()
     listed = subprocess.run(  # fixed argv, no user input
         ["git", "ls-files"],  # noqa: S607  # git resolved from PATH, as everywhere in CI
         cwd=ROOT,
@@ -126,6 +126,7 @@ def _tracked_corpus() -> list[Path]:
         ROOT / name
         for name in listed
         if name != "CHANGELOG.md"
+        and ROOT / name not in frozen
         and (name.endswith(".md") or (name.startswith("src/") and name.endswith(".py")))
     ]
 

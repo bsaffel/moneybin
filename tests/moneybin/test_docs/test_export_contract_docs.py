@@ -9,7 +9,6 @@ from moneybin.exports.catalog import BUNDLE_TABLES
 from moneybin.mcp.surface import HARD_TOOL_LIMIT, STANDARD_TOOL_COUNT
 
 ROOT = Path(__file__).parents[3]
-EXPORT_SPEC = ROOT / "docs/specs/export.md"
 CLI_SPEC = ROOT / "docs/specs/moneybin-cli.md"
 MCP_SPEC = ROOT / "docs/specs/moneybin-mcp.md"
 CAPABILITIES_SPEC = ROOT / "docs/specs/moneybin-capabilities.md"
@@ -18,7 +17,6 @@ CLI_GUIDE = ROOT / "docs/guides/cli-reference.md"
 MCP_GUIDE = ROOT / "docs/guides/mcp-server.md"
 FEATURES = ROOT / "docs/features.md"
 THREAT_MODEL = ROOT / "docs/guides/threat-model.md"
-SMART_IMPORT_INBOX = ROOT / "docs/specs/smart-import-inbox.md"
 SYSTEM_PAYLOADS = ROOT / "src/moneybin/privacy/payloads/system.py"
 
 CANONICAL_BUNDLE_TABLES = (
@@ -42,62 +40,27 @@ def _flat(path: Path) -> str:
     return " ".join(path.read_text().split())
 
 
-def test_export_spec_locks_the_closed_bundle_and_local_artifact_contract() -> None:
-    text = _flat(EXPORT_SPEC)
-
+def test_bundle_catalog_is_the_closed_canonical_set() -> None:
     assert tuple(table.name for table in BUNDLE_TABLES) == CANONICAL_BUNDLE_TABLES
-    assert f"closed catalog of {len(BUNDLE_TABLES)} canonical" in text
-    assert all(f"`{name}`" in text for name in CANONICAL_BUNDLE_TABLES)
-    assert "`~/Documents/MoneyBin/<profile>/exports/`" in text
-    assert "CSV and Parquet use directory bundles" in text
-    assert "XLSX creates one timestamped workbook" in text
-    assert "ZIP is the only v1 compression format" in text
-    assert "XLSX is already a ZIP container and rejects" in text
 
 
-def test_export_docs_lock_per_run_redaction_and_sheets_separation() -> None:
-    spec = _flat(EXPORT_SPEC)
+def test_cli_guide_states_per_run_redaction() -> None:
     guide = _flat(CLI_GUIDE)
+    lowered = guide.lower()
 
-    for text in (spec, guide):
-        assert "redacted" in text
-        assert "--unredacted" in text
-        assert "per-run" in text
-        assert "local:exports" in text
-    assert "never publish into a workbook registered as an inbound connection" in spec
-    assert "latest-state presentations, not archives" in spec
-    assert "only the matching managed tabs" in spec
-    assert "preserve the last known-good visible state" in spec
+    assert "per-run" in guide
+    assert "local:exports" in guide
+    assert "interactive cli omission prompts on every run" in lowered
+    assert "`--yes` and non-tty execution select the" in lowered
+    assert "redacted default" in lowered
+    assert "`--unredacted` selects unredacted output affirmatively" in lowered
 
 
-def test_export_spec_matches_destination_schema_kind_column() -> None:
-    destination_table = EXPORT_SPEC.read_text().partition(
-        "### `app.export_destinations`"
-    )[2]
-    destination_table = destination_table.partition("### Artifact manifest")[0]
+def test_mcp_guide_states_redaction_choice() -> None:
+    guide = _flat(MCP_GUIDE).lower()
 
-    assert "| `kind` | `VARCHAR` | Closed v1 set: `local` or `sheets`. |" in (
-        destination_table
-    )
-    assert "destination_kind" not in destination_table
-
-
-def test_export_docs_match_runtime_redaction_selection() -> None:
-    spec = _flat(EXPORT_SPEC).lower()
-    cli = _flat(CLI_GUIDE).lower()
-    mcp = _flat(MCP_GUIDE).lower()
-
-    for text in (spec, cli):
-        assert "interactive cli omission prompts on every run" in text
-        assert "`--yes` and non-tty execution select the" in text
-        assert "redacted default" in text
-        assert "`--unredacted` selects unredacted output affirmatively" in text
-    assert "safe redacted default" not in spec
-    assert "masks critical-class identifiers" in spec
-    assert "not a claim that the artifact is fully anonymized" in spec
-    for text in (spec, mcp):
-        assert "explicit `redaction_mode` does not prompt" in text
-        assert "`mutation_redaction_choice_required`" in text
+    assert "explicit `redaction_mode` does not prompt" in guide
+    assert "`mutation_redaction_choice_required`" in guide
 
 
 def test_cli_docs_publish_the_exact_export_command_grammar() -> None:
@@ -109,7 +72,7 @@ def test_cli_docs_publish_the_exact_export_command_grammar() -> None:
         "moneybin export destination add sheets <name> <url>",
         "moneybin export destination remove <name>",
     )
-    for path in (EXPORT_SPEC, CLI_SPEC, CLI_GUIDE):
+    for path in (CLI_SPEC, CLI_GUIDE):
         text = path.read_text()
         assert all(command in text for command in commands), path
 
@@ -120,7 +83,7 @@ def test_cli_docs_publish_the_exact_export_command_grammar() -> None:
 
 
 def test_mcp_docs_lock_two_export_tools_status_and_registry_budget() -> None:
-    for path in (EXPORT_SPEC, MCP_SPEC, MCP_GUIDE):
+    for path in (MCP_SPEC, MCP_GUIDE):
         text = _flat(path)
         assert "`export_run`" in text, path
         assert "`exports_set`" in text, path
@@ -173,7 +136,6 @@ def test_public_feature_snapshot_lists_export_as_shipped() -> None:
     assert 'A turnkey "export everything to CSV" command is on the roadmap' not in (
         THREAT_MODEL.read_text()
     )
-    assert "future exports" not in SMART_IMPORT_INBOX.read_text().lower()
 
 
 def test_system_payload_docs_state_export_destination_name_sensitivity() -> None:

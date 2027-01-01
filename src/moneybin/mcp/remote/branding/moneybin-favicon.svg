@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+  <title>MoneyBin</title>
+  <defs>
+    <mask id="slot">
+      <rect width="48" height="48" fill="white"/>
+      <rect x="12" y="23.5" width="24" height="4.5" rx="2.25" fill="black"/>
+    </mask>
+  </defs>
+  <rect width="48" height="48" rx="11" fill="#1C1A16" mask="url(#slot)"/>
+  <circle cx="24" cy="13" r="6.5" fill="#C79B3B"/>
+</svg>

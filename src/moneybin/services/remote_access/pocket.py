@@ -32,6 +32,13 @@ from moneybin.services.remote_access.supervisor import (
 
 _ERROR = "Private identity provisioning is unavailable."
 POCKET_UNIX_SOCKET_MAX_BYTES = 103
+# Pocket ID uses one primary for both button fills and focus rings.
+POCKET_APPEARANCE = {"primary": "#2E7D74"}  # --accent-verdigris on light
+POCKET_BRANDING_FILES = {
+    "LOGO_LIGHT_PATH": "moneybin-logo-on-light.svg",
+    "LOGO_DARK_PATH": "moneybin-logo-on-dark.svg",
+    "FAVICON_PATH": "moneybin-favicon.svg",
+}
 
 
 class PocketProvisioningError(RuntimeError):
@@ -317,6 +324,16 @@ class PocketProvisioner:
             }.items():
                 if admin.get(key, (None, None))[1] != expected:
                     raise PocketProvisioningError(_ERROR)
+            # Pocket ID reports environment variable names and basenames only.
+            for key, branding in {
+                "appearance": POCKET_APPEARANCE,
+                "assetEnvFiles": POCKET_BRANDING_FILES,
+            }.items():
+                if (
+                    json.loads(admin[key][1], object_pairs_hook=_json_object)
+                    != branding
+                ):
+                    raise PocketProvisioningError(_ERROR)
             public = _configuration_rows(
                 await self._request("GET", "/api/application-configuration")
             )
@@ -398,14 +415,18 @@ class PocketProvisioner:
             credentials = await self._request(
                 "GET", f"/api/admin/users/{spec.owner_id}/webauthn-credentials"
             )
-            if not isinstance(credentials, list) or any(
-                not isinstance(item, dict)
-                or not _object(item).get("id")
-                or not _object(item).get("credentialID")
-                for item in credentials
-            ):
+            if not isinstance(credentials, list):
                 raise PocketProvisioningError(_ERROR)
-            return sum(1 for _ in credentials)
+            rows: set[str] = set()
+            keys: set[str] = set()
+            for item in credentials:
+                row = _object(item)
+                for field, seen in (("id", rows), ("credentialID", keys)):
+                    value = row.get(field)
+                    if not isinstance(value, str) or not value.strip() or value in seen:
+                        raise PocketProvisioningError(_ERROR)
+                    seen.add(value)
+            return len(keys)
 
     def _client_policy(self, client_id: str, callback_url: str) -> dict[str, Any]:
         _uuid(client_id)
