@@ -128,6 +128,51 @@ async def test_first_node_is_private_and_unknown_routes_are_never_reset(
     assert len(node.commands) == 3
 
 
+@pytest.mark.parametrize(
+    "case", ["restart", "changed-routes", "changed-client", "lost-key", "wrong-id"]
+)
+async def test_restart_between_node_and_provider(
+    intent: PrivateSetup, provider: Any, case: str
+) -> None:
+    from moneybin.secrets import REMOTE_MCP_ENROLLMENT
+    from moneybin.services.remote_access.identity_setup import resume_identity_setup
+
+    node = Node()
+    await intent.prepare_node(node.session)
+    with resume_identity_setup(bootstrap=intent.bootstrap) as (_, prepared):
+        journal = prepared.journal
+    resumed = PrivateSetup.inspect(
+        bootstrap=journal.bootstrap,
+        owner_spec=PocketOwnerSpec(
+            owner_id=journal.owner_id, username="synthetic-owner"
+        ),
+        client_id="aec06ff6-f041-414c-b2fe-e3957c253c08"
+        if case == "changed-client"
+        else journal.client_id,
+        store=intent.store,
+    )
+    assert isinstance(intent.store, MemorySecrets)
+    saved = intent.store.values.copy()
+    if case == "restart":
+        await resumed.provision()
+        assert (await resumed.finish()).credential_count == 1
+        assert (
+            intent.store.values[REMOTE_MCP_ENROLLMENT] == saved[REMOTE_MCP_ENROLLMENT]
+        )
+    else:
+        if case == "changed-routes":
+            with ProfileOwnership(intent.bootstrap.state_dir) as owner:
+                _write_state(owner, _wire(_metadata(config={})))
+        elif case == "lost-key":
+            intent.store.values.clear()
+        before = intent.store.values.copy()
+        with pytest.raises(IdentitySetupError):
+            await resumed.provision(new_node_id="other" if case == "wrong-id" else None)
+        assert intent.store.values == before
+    assert len(node.commands) == 3 and not node.running
+    assert not MoneyBinSettings(profile="synthetic").mcp.remote.enabled
+
+
 @pytest.mark.parametrize("case", ["wrong-node", "wrong-routes", "not-saved"])
 async def test_private_readback_required(intent: PrivateSetup, case: str) -> None:
     node = Node()
