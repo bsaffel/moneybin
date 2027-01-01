@@ -200,6 +200,7 @@ include = ["moneybin*"]
 # tests/e2e/test_wheel_packaging.py inspects a real built wheel and fails if any
 # runtime resource on disk is missing from it. Add new resource dirs there too.
 moneybin = [
+    "mcp/remote/branding/*.svg",
     "setup_http/static/*.js",
     "setup_http/static/*.html",
     "setup_http/static/*.css",

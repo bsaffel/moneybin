@@ -687,7 +687,14 @@ async def test_duplicate_provider_problem_cannot_mutate_setup_or_store(
 @pytest.mark.parametrize("resume", [False, True])
 @pytest.mark.parametrize(
     "key",
-    ["appName", "webauthnUserVerification", "allowUserSignups", "uiConfigDisabled"],
+    [
+        "appName",
+        "appearance",
+        "assetEnvFiles",
+        "webauthnUserVerification",
+        "allowUserSignups",
+        "uiConfigDisabled",
+    ],
 )
 async def test_effective_policy_mismatch_precedes_all_provider_and_store_mutations(
     prepared: Any, resume: bool, key: str, caplog: pytest.LogCaptureFixture

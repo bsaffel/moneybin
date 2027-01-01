@@ -28,6 +28,9 @@ _PKG_ROOT = _REPO_ROOT / "src" / "moneybin"
 
 # Each entry: a glob the wheel MUST match at least once, and why it exists.
 REQUIRED_WHEEL_CONTENTS = {
+    "moneybin/mcp/remote/branding/moneybin-logo-on-light.svg": "Pocket ID light logo",
+    "moneybin/mcp/remote/branding/moneybin-logo-on-dark.svg": "Pocket ID dark logo",
+    "moneybin/mcp/remote/branding/moneybin-favicon.svg": "Pocket ID favicon",
     "moneybin/setup_http/static/bootstrap.js": "temporary browser setup handshake",
     "moneybin/setup_http/static/handoff.html": "isolated pairing form",
     "moneybin/setup_http/static/handoff.js": "one-use pairing form submission",
