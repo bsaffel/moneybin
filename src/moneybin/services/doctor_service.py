@@ -607,10 +607,10 @@ class DoctorService:
         except (
             Exception
         ) as e:  # per-invariant isolation; an unreadable catalog is not a fresh profile
-            # DEPRECATED: doctor-skip-on-any-exception
+            # Not ``_query_failed``: a refresh cannot repair an unreadable catalog.
             return InvariantResult(
                 name="transform_model_presence",
-                status="skipped",
+                status="warn",
                 detail=f"model catalog unavailable: {e}",
                 affected_ids=[],
             )
@@ -906,23 +906,7 @@ class DoctorService:
                 """  # TableRef constants, no user input
             ).fetchall()
         except Exception as e:  # per-invariant isolation; one audit's failure must not abort the whole DoctorReport
-            # DEPRECATED: doctor-skip-on-any-exception
-            # Every check returns a result and the report always continues. The
-            # difference: checks routed through ``_query_failed`` skip only on a
-            # missing relation and warn otherwise; this one skips on any
-            # failure. The type and origin keep real faults diagnosable.
-            logger.debug(
-                f"orphan_app_state skipped: {type(e).__name__} at "
-                f"{exception_origin(e.__cause__ or e)}"
-            )
-            if isinstance(e, duckdb.CatalogException):
-                return _not_built(name, "orphan check")
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"orphan check unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "annotated transactions", e)
         if rows:
             affected = [str(r[0]) for r in rows]
             # "Entries" not "rows" — each tag entry collapses 1..N raw
@@ -1095,15 +1079,7 @@ class DoctorService:
                 account_ids=_publishable_account_ids([*accounts, *stale]),
             )
         if stale_error is not None:  # don't pass blind on an unread ledger
-            # DEPRECATED: doctor-skip-on-any-exception
-            if isinstance(stale_error, duckdb.CatalogException):
-                return _not_built(name, "investment ledger")
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"investment ledger unavailable: {stale_error}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "investment ledger", stale_error)
         return _passed(name)
 
     def _run_investment_unresolved_securities(self) -> InvariantResult:
@@ -1140,15 +1116,7 @@ class DoctorService:
                 """  # TableRef constants, no user input
             ).fetchall()
         except Exception as e:  # comparison view absent before first transform
-            # DEPRECATED: doctor-skip-on-any-exception
-            if isinstance(e, duckdb.CatalogException):
-                return _not_built(name, "source comparison")
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"source comparison unavailable ({type(e).__name__})",
-                affected_ids=[],
-            )
+            return _query_failed(name, "source comparison", e)
         if rows:
             return InvariantResult(
                 name=name,
@@ -1543,22 +1511,7 @@ class DoctorService:
                 """  # TableRef constant; = SUM(group_size - 1) over components
             )
         except Exception as e:  # degrade gracefully; surface cause at DEBUG
-            # DEPRECATED: doctor-skip-on-any-exception
-            # Expected case: prep/core views absent before the first transform.
-            # Type and origin keep a real fault (renamed column, permissions)
-            # diagnosable rather than masked by the static skip detail.
-            logger.debug(
-                f"dedup_reconciliation skipped: {type(e).__name__} at "
-                f"{exception_origin(e.__cause__ or e)}"
-            )
-            if isinstance(e, duckdb.CatalogException):
-                return _not_built("dedup_reconciliation", "prep/core layer")
-            return InvariantResult(
-                name="dedup_reconciliation",
-                status="skipped",
-                detail="prep/core layer not available; run transform first",
-                affected_ids=[],
-            )
+            return _query_failed("dedup_reconciliation", "prep/core layer", e)
         observed_absorbed = raw_total - core_count
         if observed_absorbed < 0:
             # core can't legitimately hold more rows than staging — report the
@@ -1892,27 +1845,7 @@ class DoctorService:
         try:
             plan = TransactionMatcher(self._db, get_settings().matching).plan_dedup()
         except Exception as e:  # prep views absent before first transform
-            if isinstance(e, duckdb.CatalogException):
-                return _not_built(name, "matcher input")
-            # DEPRECATED: doctor-skip-on-any-exception
-            # `detail` is returned verbatim by doctor and system_status over
-            # both surfaces, and this query joins on amounts, dates, and
-            # descriptions — so a conversion failure can carry a user's row in
-            # its message. Same split as `refresh._step_error`: the frame chain
-            # to the local log, a fixed string on the wire. The frame chain
-            # rather than the message for the reason `exception_origin`
-            # documents — a traceback's last line *is* the message, and
-            # AGENTS.md's no-financial-data rule has no local-log carve-out.
-            logger.error(
-                f"{name} skipped — matcher input unavailable at "
-                f"{exception_origin(e.__cause__ or e)}"
-            )
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail="matcher input unavailable — the cause is in the local log",
-                affected_ids=[],
-            )
+            return _query_failed(name, "matcher input", e)
         counts = Counter(match.pair.account_id for match in plan if match.tier == "3")
         if counts:
             rows = sorted(counts.items())
@@ -2071,19 +2004,7 @@ class DoctorService:
                 """  # TableRef constant, not user input
             )
         except Exception as e:  # degrade gracefully; surface cause at DEBUG
-            # DEPRECATED: doctor-skip-on-any-exception
-            logger.debug(
-                f"currency_integrity skipped: {type(e).__name__} at "
-                f"{exception_origin(e.__cause__ or e)}"
-            )
-            if isinstance(e, duckdb.CatalogException):
-                return _not_built(name, "core layer")
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail="core layer not available; run transform first",
-                affected_ids=[],
-            )
+            return _query_failed(name, "core layer", e)
 
         unknown_total = (
             unknown_transaction_count + unknown_account_count + unknown_balances
@@ -2228,17 +2149,7 @@ class DoctorService:
         try:
             coverage = CategorizationService(self._db).queries.coverage()
         except Exception as e:  # core schema may not exist before first transform
-            if isinstance(e, duckdb.CatalogException):
-                return _not_built("categorization_coverage", "fct_transactions")
-            # DEPRECATED: doctor-skip-on-any-exception
-            return InvariantResult(
-                name="categorization_coverage",
-                status="skipped",
-                # Coverage reads only fct_transactions now; this also lands here
-                # when the fact predates is_categorizable (not yet refreshed).
-                detail="fct_transactions not available or not yet refreshed",
-                affected_ids=[],
-            )
+            return _query_failed("categorization_coverage", "fct_transactions", e)
         if coverage.categorizable == 0:
             return InvariantResult(
                 name="categorization_coverage",

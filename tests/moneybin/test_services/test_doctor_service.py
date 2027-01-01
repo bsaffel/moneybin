@@ -1786,7 +1786,7 @@ def test_source_overlap_still_fails_when_the_stale_query_errors(
 
 
 @pytest.mark.unit
-def test_source_overlap_skips_when_only_the_stale_query_errors(
+def test_source_overlap_warns_when_only_the_stale_query_errors(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
@@ -1794,7 +1794,7 @@ def test_source_overlap_skips_when_only_the_stale_query_errors(
         _raise_ledger_unreadable,
     )
     result = _investment_result(db, monkeypatch, "investment_source_overlap")
-    assert result.status == "skipped"
+    assert result.status == "warn"
 
 
 @pytest.mark.unit
@@ -2490,12 +2490,8 @@ def test_run_all_includes_investment_checks(
 def test_investment_checks_bind_to_real_transform_output(db: Database) -> None:
     """The investment checks must run against a REAL transform, not a mock.
 
-    Every ``_run_investment_*`` check fails open to ``skipped`` on any
-    exception — correct behavior before a first transform, but it also means
-    a renamed column in ``prep.stg_plaid__*`` / ``core.dim_holdings`` /
-    ``core.fct_investment_transactions`` would silently degrade every
-    investment check to ``skipped`` while the rest of the doctor report
-    stayed green — the exact failure mode this task exists to prevent.
+    A missing view makes a check ``skipped`` and a renamed column makes it
+    warn that it could not run, so neither may appear after a transform.
     Every other test in this module fakes the audit queries and fabricates
     the underlying tables by hand; this is the one test that runs a real
     ``TransformService.apply()`` (materializing the actual SQLMesh views)
@@ -2541,12 +2537,15 @@ def test_investment_checks_bind_to_real_transform_output(db: Database) -> None:
     by_name = {r.name: r for r in report.invariants}
     missing = investment_names - by_name.keys()
     assert not missing, f"investment checks missing from the report: {missing}"
-    skipped = {
-        n: by_name[n].detail for n in investment_names if by_name[n].status == "skipped"
+    not_run = {
+        n: by_name[n].detail
+        for n in investment_names
+        if by_name[n].status == "skipped"
+        or "could not run" in (by_name[n].detail or "")
     }
-    assert not skipped, (
-        f"investment check(s) skipped against a real transform — the SQL is "
-        f"not actually bound to the real schema: {skipped}"
+    assert not not_run, (
+        f"investment check(s) did not run against a real transform — the SQL is "
+        f"not actually bound to the real schema: {not_run}"
     )
 
 
@@ -3410,7 +3409,7 @@ def test_unreadable_catalog_reports_unavailable_not_a_fresh_profile(
     report = DoctorService(doctor_db).run_all()
     result = next(r for r in report.invariants if r.name == "transform_model_presence")
 
-    assert result.status == "skipped"
+    assert result.status == "warn"
     assert result.detail is not None
     assert "refresh_run" not in result.detail
     assert "catalog unreadable" in result.detail
@@ -5646,28 +5645,35 @@ def test_another_accounts_decision_on_the_same_native_id_does_not_suppress(
 
 
 @pytest.mark.unit
-def test_unproposed_check_skips_without_echoing_the_raw_cause() -> None:
-    """A crashed matcher-input query must not put DuckDB's text on the wire.
+@pytest.mark.parametrize(
+    "check",
+    [
+        "_run_orphan_app_state",
+        "_run_investment_unresolved_securities",
+        "_run_dedup_reconciliation",
+        "_run_unproposed_cross_source_duplicates",
+        "_run_currency_integrity",
+        "_run_categorization_coverage",
+    ],
+)
+def test_a_broken_check_warns_without_echoing_the_raw_cause(check: str) -> None:
+    """A check that could not run must not read as one that did not apply.
 
-    ``detail`` is returned verbatim by ``doctor`` and ``system_status`` over
-    both the CLI and MCP surfaces, and this query joins on transaction amounts,
-    dates, and descriptions — so a conversion failure can carry a user's row
-    into its message. Every other crash branch this feature added routes the
-    cause to the local log and returns a fixed string; this one must too.
+    The engine's message can quote a user's row, and ``detail`` reaches the AI.
     """
     import duckdb
 
     db = MagicMock()
     db.execute.side_effect = duckdb.ConversionException(
-        'Could not convert string "SAFEWAY #1234 -81.27" to DECIMAL'
+        'Could not convert string "SYNTHETIC CAFE -81.27" to DECIMAL'
     )
 
-    result = DoctorService(db)._run_unproposed_cross_source_duplicates()  # pyright: ignore[reportPrivateUsage]
+    result = getattr(DoctorService(db), check)()
 
-    assert result.status == "skipped"
-    assert result.detail is not None
-    assert "SAFEWAY" not in result.detail
-    assert "81.27" not in result.detail
+    assert result.status == "warn"
+    assert "could not run (ConversionException)" in (result.detail or "")
+    assert "SYNTHETIC" not in (result.detail or "")
+    assert "81.27" not in (result.detail or "")
 
 
 @pytest.mark.integration
@@ -5719,7 +5725,7 @@ def test_sync_completeness_doctor_supplies_provider_window_and_review_recovery(
 
 
 @pytest.mark.unit
-def test_skipped_check_logs_engine_error_type_without_its_text(
+def test_broken_check_logs_engine_error_type_without_its_text(
     doctor_db: Database,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
@@ -5736,8 +5742,8 @@ def test_skipped_check_logs_engine_error_type_without_its_text(
     with caplog.at_level(logging.DEBUG):
         result = _dedup_result(doctor_db, monkeypatch)
 
-    assert result.status == "skipped"
-    assert "dedup_reconciliation skipped: ConversionException at " in caplog.text
+    assert result.status == "warn"
+    assert "prep/core layer query raised ConversionException at " in caplog.text
     assert "SYNTHETIC CAFE" not in caplog.text
     assert "ZQ7X" not in caplog.text
     assert "Traceback" not in caplog.text
