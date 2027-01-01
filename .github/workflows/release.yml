@@ -57,7 +57,8 @@ jobs:
 
       # Fresh checkout, no tree mutation before this: include-package-data
       # globs are only load-bearing on a clean tree.
-      - name: Build the wheel, sdist, locked requirements and Homebrew formula
+      - uses: ./.github/actions/mac-programs
+      - name: Build the wheels, sdist, locked requirements and Homebrew formula
         run: scripts/build_release.sh dist
 
       # Everything downstream consumes THIS artifact. Nothing rebuilds — a
@@ -68,9 +69,9 @@ jobs:
           path: dist/
 
       # Kept out of dist/, which the Homebrew and wheel smoke tests install from.
-      - name: Build the Claude Desktop bundle around that wheel
+      - name: Build the Claude Desktop bundle around the Mac wheel
         run: |
-          uv run python scripts/build_mcpb.py --wheel dist/*.whl
+          uv run python scripts/build_mcpb.py --wheel dist/*-macosx_*.whl
           unzip -q dist-mcpb/*.mcpb -d "$RUNNER_TEMP/bundle"
           npx --yes @anthropic-ai/mcpb@2.1.2 validate "$RUNNER_TEMP/bundle/manifest.json"
 

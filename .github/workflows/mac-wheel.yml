@@ -1,0 +1,71 @@
+name: Mac wheel
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/actions/mac-programs/**
+      - .github/workflows/mac-wheel.yml
+      - packaging/macos/**
+      - scripts/build_mac_wheel.py
+      - scripts/check_remote_bundle.py
+      - scripts/install_main.sh
+      - scripts/smoke_mac_wheel.sh
+      - src/moneybin/mcp/remote/**
+      - pyproject.toml
+      - uv.lock
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-wheel-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and test the Mac wheel
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+
+      - uses: ./.github/actions/mac-programs
+
+      # Rebuilding on a second machine and operating system shows that the
+      # committed digests come from the named sources.
+      - name: Committed digests must be reproducible
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          uv run python scripts/build_mac_wheel.py pin
+          git diff --exit-code -- src/moneybin/mcp/remote/release_pins.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: release-pins
+          path: src/moneybin/mcp/remote/release_pins.py
+
+      - name: Build the wheel
+        run: |
+          uv build --wheel --out-dir dist
+          uv run python scripts/build_mac_wheel.py build --wheel dist/*-py3-none-any.whl --out-dir dist-mac
+          shasum -a 256 dist-mac/*.whl
+      - name: Install the wheel and test its programs
+        run: WORK_DIR="$RUNNER_TEMP/smoke" scripts/smoke_mac_wheel.sh dist-mac/*.whl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-wheel
+          path: dist-mac/
+
+      # Twice, because a tester updates with the same command.
+      - name: Install this commit the way a tester installs main
+        run: |
+          git update-ref refs/heads/candidate "$GITHUB_SHA"
+          export MONEYBIN_REPOSITORY="file://$GITHUB_WORKSPACE"
+          scripts/install_main.sh candidate
+          scripts/install_main.sh --bundle candidate
+          ls -l "$HOME/Downloads"/moneybin-*.mcpb

@@ -60,14 +60,14 @@ jobs:
       attestations: read
       id-token: write  # Trusted Publishing (OIDC): no API token anywhere
     steps:
-      - name: Download the published wheel and sdist
+      - name: Download the published wheels and sdist
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist \
-            --pattern 'moneybin_finance-*-py3-none-any.whl' --pattern 'moneybin_finance-*.tar.gz'
+            --pattern 'moneybin_finance-*.whl' --pattern 'moneybin_finance-*.tar.gz'
           for file in dist/*; do
             gh attestation verify "$file" --repo "$GITHUB_REPOSITORY"
           done

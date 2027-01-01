@@ -20,6 +20,7 @@ from scripts import build_mcpb
         ("0.1.0rc1", "0.1.0-rc.1"),
         ("1.2.3a4", "1.2.3-alpha.4"),
         ("1.2.3b2", "1.2.3-beta.2"),
+        ("0.1.0rc1+main.1a2b3c", "0.1.0-rc.1+main.1a2b3c"),
     ],
 )
 def test_manifest_version_is_semver(release: str, expected: str) -> None:
@@ -32,9 +33,17 @@ def test_refuses_a_version_that_is_not_a_release(version: str) -> None:
         build_mcpb.semver(version)
 
 
-def test_refuses_a_wheel_that_is_not_moneybin() -> None:
-    with pytest.raises(ValueError, match="not a MoneyBin wheel"):
-        build_mcpb.wheel_version(Path("moneybin-0.1.0-py3-none-any.whl"))
+@pytest.mark.parametrize(
+    "name",
+    [
+        "moneybin-0.1.0-py3-none-macosx_13_0_arm64.whl",
+        # Without the remote-access programs.
+        "moneybin_finance-0.1.0-py3-none-any.whl",
+    ],
+)
+def test_refuses_any_wheel_but_the_mac_one(name: str) -> None:
+    with pytest.raises(ValueError, match="not a MoneyBin wheel for Apple silicon"):
+        build_mcpb.wheel_version(Path(name))
 
 
 def test_manifest_names_only_files_the_bundle_ships() -> None:
@@ -54,7 +63,7 @@ def test_install_screen_supplies_a_usable_profile_name() -> None:
 
 
 def test_pyproject_takes_moneybin_from_the_bundled_wheel() -> None:
-    wheel = "moneybin_finance-0.1.0-py3-none-any.whl"
+    wheel = "moneybin_finance-0.1.0-py3-none-macosx_13_0_arm64.whl"
     constraints = ["duckdb==2.0.1", "colorama==0.4.6 ; sys_platform == 'win32'"]
     pyproject = tomllib.loads(build_mcpb.render_pyproject("0.1.0", wheel, constraints))
     uv = pyproject["tool"]["uv"]
@@ -88,7 +97,7 @@ def test_build_is_deterministic_and_ships_the_given_wheel(
         return "duckdb==2.0.1\n"
 
     monkeypatch.setattr(build_mcpb, "_uv", fake_uv)
-    wheel = tmp_path / "moneybin_finance-0.1.0rc1-py3-none-any.whl"
+    wheel = tmp_path / "moneybin_finance-0.1.0rc1-py3-none-macosx_13_0_arm64.whl"
     wheel.write_bytes(b"wheel bytes")
 
     first = build_mcpb.build(wheel, tmp_path / "a")

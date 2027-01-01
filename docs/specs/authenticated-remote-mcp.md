@@ -525,6 +525,20 @@ supplies the allowed Pocket ID static assets. Pocket ID’s embedded actor needs
 a loopback UDP port. Verify the actual binding and concurrent profile isolation
 on each supported Mac runtime before release.
 
+`scripts/build_mac_wheel.py build` adds the programs to a finished
+platform-independent wheel and writes a second one tagged for Apple silicon and
+macOS 13 or later. The Python in both is identical. It compiles Tailscale and
+Caddy from their tagged Go modules, because Tailscale publishes no standalone
+Mac programs, and downloads Pocket ID's own signed release file. It refuses any
+program whose digest differs from `mcp/remote/release_pins.py`. To change a
+version, edit it in the script and run `scripts/build_mac_wheel.py pin`, which
+checks Pocket ID's build attestation and regenerates the digests and asset list.
+The guardian is a short launcher for the installed environment's interpreter.
+
+Homebrew on macOS, the Claude Desktop bundle and the release files all carry
+this wheel. Linux installs the platform-independent one. `scripts/install_main.sh`
+builds the same wheel from `main` for testing before a release.
+
 Run `python -I scripts/check_remote_bundle.py` with the interpreter containing
 the candidate MoneyBin package and its remote dependencies. The check reads
 the installed package, compares all five binaries with the embedded digests
