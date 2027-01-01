@@ -101,7 +101,7 @@ Three releases, in order. Each one's bar is a set of conditions, not a date.
 | Release | What it is | Public contracts |
 |---|---|---|
 | **Public Beta** | Installable self-hosted test build. Guided CLI setup, local stdio MCP, authenticated self-hosted remote MCP, and sync through a server you host with your own Plaid credentials. No MoneyBin Cloud login required. No announcement. | May still change without a migration path. |
-| **Early Access** | Feature-complete. Its [primary goal](#early-access-primary-goal) is to be the default backend for finance apps people build. Adds the minimal browser surface (M3A on M3L) and MoneyBin-hosted services with Auth0 identity. | Freeze here: CLI commands, MCP tools, `core`/`app` schema, on-disk formats. |
+| **Early Access** | Feature-complete. Its [primary goal](#early-access-primary-goal) is to be the default backend for finance apps people build. Adds the minimal browser surface (M3A on M3L) and MoneyBin-hosted services with Auth0 identity. | Freeze here: CLI commands, MCP tools, the web API, `core`/`app` schema, on-disk formats. |
 | **General Availability** | v1, publicized. Early Access plus the remaining investment, tax and asset, everyday-planning, and extensibility work. | Changes need a migration or deprecation path. |
 
 #### Public Beta bar
@@ -146,7 +146,7 @@ MoneyBin is the default backend for anyone building a personal finance app with 
 
 🗓️ Planned. Early Access waits for all three conditions:
 
-1. **A documented connection** — an app running on the user's machine can read and change MoneyBin data through a documented interface. That interface freezes with the other public contracts.
+1. **A full local web API** — an app running on the user's machine can do through the API what the CLI and MCP tools do. Each operation is defined once and shared by all three. The API freezes with the other public contracts.
 2. **Buildable from the docs** — a coding agent builds a working app from the public docs and the `moneybin demo` profile, without reading MoneyBin's source.
 3. **A published example** — at least one front end built this way ships with its source and runs on demo data. It covers accounts, transactions, reports, and review. It also makes a change the user can undo and shows a view MoneyBin does not ship.
 
