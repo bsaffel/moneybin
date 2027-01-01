@@ -1,4 +1,4 @@
-<!-- Last reviewed: 2026-12-26 -->
+<!-- Last reviewed: 2027-01-01 -->
 # Roadmap
 
 This page lists MoneyBin's milestones, the gate each one closes on, the three
@@ -57,7 +57,7 @@ M0 is closed; M1, M2, and M3 are open.
 Three releases cut across those gates:
 
 - **Public Beta** — installable, guided CLI setup, self-hosted sync and authenticated self-hosted remote MCP.
-- **Early Access** — feature-complete; adds the minimal browser surface and MoneyBin-hosted sync.
+- **Early Access** — feature-complete; makes MoneyBin the default backend for finance apps people build. It also adds simple budgets, recurring bills, the minimal browser surface and MoneyBin-hosted sync.
 - **General Availability** — v1, publicized.
 
 [Release stages](#release-stages) has the bar for each.
@@ -91,6 +91,7 @@ M0 is complete; M1, M2, and M3 each mix shipped and open increments. The [M1](#m
 | **M3N** | MCP first-run setup (elicitation-driven profile creation) | ✅ shipped |
 | **M3O** | First-party directory listings (Claude Connectors Directory, ChatGPT Apps) | 📐 — [ai-client-compatibility.md](specs/ai-client-compatibility.md) |
 | **M3P** | AI Data integrations | 📐 [Live analysis and disconnected snapshots](specs/claude-dashboard-integration.md) for Claude Data and OpenAI Data. Verify each mode per client. |
+| **M3Q** | Backend for finance apps people build: web API, docs for coding agents, example app | 🗓️ planned for [Early Access](#early-access-primary-goal) |
 
 Deliberately, the **front end is sequenced after the engine and the reports**. A narrow review console ships earlier (M3A, pulled forward) — but as a *testing and trust* surface, not a user-acquisition play. We'd rather be complete and correct than first.
 
@@ -101,7 +102,7 @@ Three releases, in order. Each one's bar is a set of conditions, not a date.
 | Release | What it is | Public contracts |
 |---|---|---|
 | **Public Beta** | Installable self-hosted test build. Guided CLI setup, local stdio MCP, authenticated self-hosted remote MCP, and sync through a server you host with your own Plaid credentials. No MoneyBin Cloud login required. No announcement. | May still change without a migration path. |
-| **Early Access** | Feature-complete. Adds the minimal browser surface (M3A on M3L) and MoneyBin-hosted services with Auth0 identity. | Freeze here: CLI commands, MCP tools, `core`/`app` schema, on-disk formats. |
+| **Early Access** | Feature-complete. The [default backend](#early-access-primary-goal) for finance apps people build. Adds [simple budgets and recurring bills](#budgets-and-recurring-bills), a minimal browser surface, and MoneyBin-hosted services. | Freeze here: CLI commands, MCP tools, the web API, `core`/`app` schema, on-disk formats. |
 | **General Availability** | v1, publicized. Early Access plus the remaining investment, tax and asset, everyday-planning, and extensibility work. | Changes need a migration or deprecation path. |
 
 #### Public Beta bar
@@ -140,6 +141,36 @@ The unanchored-account guard applies to each of these:
 
 The requirements are M2B.2 Requirement 7 and M2B.3, in [`reports-net-worth-sql-surface.md`](specs/reports-net-worth-sql-surface.md).
 
+#### Early Access primary goal
+
+MoneyBin is the default backend for anyone building a personal finance app with a coding agent. The app supplies the screens. MoneyBin supplies imports, cleanup, categorization, reports, and undo.
+
+Planned as M3Q. Early Access waits for all three conditions:
+
+1. **A full local web API** — an app running on the user's machine can do what the CLI and MCP tools do.
+   - Each operation is defined once and shared by all three.
+   - The API freezes with the other public contracts.
+2. **Buildable from the docs** — a coding agent builds a working app.
+   - It uses only the public docs and the `moneybin demo` profile.
+   - It never reads MoneyBin's source.
+3. **A published example** — at least one front end built this way ships with its source and runs on demo data.
+   - It covers accounts, transactions, reports, and review.
+   - It makes a change the user can undo.
+   - It shows a view MoneyBin does not ship.
+
+Today an app can run [CLI commands with `--output json`](guides/cli-reference.md#output-envelopes) or connect to the [MCP server](guides/mcp-server.md). No guide covers building an app on either path. An app that only calls MoneyBin [can keep its own license](licensing.md#derivative-work-boundary).
+
+The example is separate from MoneyBin's own browser surface, described in [Web surface and remote MCP](#web-surface-and-remote-mcp). Apps hosted on another computer are outside this goal.
+
+#### Budgets and recurring bills
+
+Early Access includes a small version of two planned features, so each app does not have to rebuild them:
+
+- **Budgets** (part of M2C) — a monthly target per category, and target against actual spending.
+- **Recurring bills** (part of M2D) — confirm a suggested recurring charge and see its next expected date.
+
+Budget rollovers and the rest of both increments stay after Early Access.
+
 #### Web surface and remote MCP
 
 The minimal web surface moved to Early Access on 2026-09-18. Self-hosted remote MCP targets Public Beta. It needs public HTTPS reachability, which the user can provide without MoneyBin-hosted compute. MoneyBin-hosted sync and remote access remain Early Access.
@@ -166,7 +197,7 @@ The remaining post-release wave runs in this order:
 1. **Investments [Pillars C/D](#m1j-investments-core)** (the daily holdings series, then net-worth integration; price feeds have shipped)
 2. **Account subtype detail and Plaid liabilities** (M1X)
 3. **Multi-currency** (M1K)
-4. **Budgets** (M2C)
+4. **Budgets** (M2C), beyond the [small version in Early Access](#budgets-and-recurring-bills)
 
 Those still close the Ingestion-Complete and Analysis-Complete gates and still gate General Availability. They no longer gate Public Beta.
 
@@ -576,8 +607,8 @@ Rows marked *Detail* have a section under the table.
 |---|---|---|---|
 | **M2A** | Reports recipe library | Shipped | 8 registered report routes at ship; **Superseded by M2B.2**. [Detail](#m2a-reports-recipe-library). |
 | **M2B** | Net worth & balance tracking | ✅ | M2B.1 through M2B.4 ✅ shipped. [Detail](#m2b-net-worth-and-balance-tracking). |
-| **M2C** | Monthly budgets, target-vs-actual, **rollovers** | 📐 | Rewrite of [`budget-tracking.md`](specs/budget-tracking.md). |
-| **M2D** | Recurring / subscription review workflow | 🗓️ | Accepted definitions + evidence + report impact — reviewable, with provenance. |
+| **M2C** | Monthly budgets, target-vs-actual, **rollovers** | 📐 | Rewrite of [`budget-tracking.md`](specs/budget-tracking.md). Targets and target-vs-actual come first, [in Early Access](#budgets-and-recurring-bills). |
+| **M2D** | Recurring / subscription review workflow | 🗓️ | Accepted definitions + evidence + report impact — reviewable, with provenance. Confirming a charge and its next date come first, [in Early Access](#budgets-and-recurring-bills). |
 | **M2E** | Reimbursements / transaction links | 🗓️ | Reversible linking of refunds, reimbursements, shared expenses. |
 | **M2F** | Goals | 🗓️ | Allocate balances toward named goals with progress + projected target dates. |
 | **M2G** | Cash-flow projection | 🗓️ | Forward balance from scheduled/recurring items; bundles with M2D. |
@@ -681,6 +712,7 @@ Rows marked *Detail* have a section under the table.
 | **M3N** | MCP first-run setup (**pulled forward**) | ✅ | `mcp serve` always boots with no profile; the first tool call drives profile creation. [Detail](#m3n-mcp-first-run-setup). |
 | **M3O** | First-party directory listings | 📐 | Claude Connectors Directory + ChatGPT Apps SDK. **Held until Public Beta is validated.** [Detail](#m3o-first-party-directory-listings). |
 | **M3P** | AI Data integrations | 📐 | Live queries use M3D. [Snapshot and compatibility requirements](specs/claude-dashboard-integration.md). |
+| **M3Q** | Backend for finance apps people build | 🗓️ | **M3Q.1** full local web API; **M3Q.2** app-building docs for coding agents; **M3Q.3** published example app. [Detail](#early-access-primary-goal). |
 
 ### Pre-Distribution gate
 
