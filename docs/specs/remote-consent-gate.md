@@ -162,6 +162,9 @@ unattributed callback or a newly appearing catalog row alone is insufficient.
 The local wizard owns browser authentication, CSRF protection and cancellation.
 No public MCP method or generic control proxy may create a review.
 
+For the successor design covering financial operations, see
+[One assistant connection per profile](authenticated-remote-mcp.md#one-assistant-connection-per-profile).
+
 - `review()` returns the recipient, profile, read operations, classes, purpose,
   duration for each choice, review expiry, standing disclosure and opaque revision. Display these together in
   the connection flow. The existing disclosure applies to the host across the

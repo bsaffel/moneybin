@@ -8,23 +8,25 @@
 > [Privacy and AI trust](privacy-and-ai-trust.md),
 > [Data protection](privacy-data-protection.md),
 > [Client-owned encryption and recovery](../decisions/017-client-owned-encryption-and-recovery.md),
-> [Claude Dashboard integration](claude-dashboard-integration.md).
+> [AI Data integration](claude-dashboard-integration.md).
 
 ## Outcome
 
 An owner can connect a cloud MCP client to MoneyBin running on their own machine
 over authenticated HTTPS Streamable HTTP. Self-hosting requires no MoneyBin Cloud
-account or Auth0 tenant. The owner chooses the profile, permitted operations,
-disclosures, and access duration; local database keys remain under local control.
+account or Auth0 tenant. Connect each verified assistant once per profile.
+Chat, analysis and dashboards share that connection. The owner reviews what
+the assistant can see and change in one decision. Database keys stay local.
 
 The self-hosted target is Public Beta. MoneyBin-hosted service is Early Access
 and uses Auth0. This spec defines the self-hosted runtime and the authorization
 contract a hosted runtime must preserve; it does not select hosted compute or
 database custody. Local stdio remains the default transport.
 
-This is a proposed contributor-facing contract. Authenticated HTTP and the
-general remote disclosure gate have not shipped. Current network transports
-require the explicit development-only `--insecure` override.
+**Implementation boundary.** The current browser Allow grants report reads.
+The remote worker can execute selected category changes under synthetic grants.
+A supported owner path to authorize those changes and real client acceptance
+are still required. Existing report approvals never acquire writes automatically.
 
 ## Scope and ownership
 
@@ -33,10 +35,9 @@ binding, authorization, disclosure enforcement, confirmation binding, remote
 access lifecycle, abuse controls, and supported self-host operation. It must
 work with both a real Claude custom connector and ChatGPT web Developer Mode.
 
-[Claude Dashboard integration](claude-dashboard-integration.md) owns native
-Dashboard compatibility, snapshot persistence, refresh behavior, and presentation
-acceptance. Remote MCP can be completed without that integration. Its contract
-contains no Claude Artifact ID, cloud-storage abstraction, or Dashboard renderer.
+[AI Data integration](claude-dashboard-integration.md) owns native client
+compatibility, snapshot persistence, refresh and presentation. Remote MCP
+can ship independently. It has no renderer, artifact store or separate Data endpoint.
 
 General sensitivity enforcement is a shared privacy dependency. The remote
 adapter supplies verified request identity and enforces the gate on every egress
@@ -194,9 +195,45 @@ selected operation and its arguments, not merely the tool's top-level name.
 Unknown or newly registered operations are denied remotely until classified by
 the operation policy. This prevents future registry growth from widening access.
 
-Read-only Dashboard connections cannot mutate the ledger, refresh/import data,
-alter consent, or create external destinations. Representative approved business
-writes remain part of remote MCP's acceptance independently of Dashboards.
+### One assistant connection per profile
+
+Use the same profile resource, OAuth connection and server-held grant across chat and
+AI Data. Verify the assistant and owner independently. A client-supplied label,
+prompt or UI mode cannot select permissions. Never transfer approval to another
+client, connection or profile. Credential refresh preserves the original limits.
+
+Extend the [report consent flow](remote-consent-gate.md) to financial operations.
+Show the verified assistant, profile, disclosures and supported changes before
+Allow. A disclosure record alone never permits a mutation. Recheck the operation,
+current grant and disclosure at their enforcement points. Require fresh review
+for wider terms. Sharing a connector with AI Data adds no authority.
+
+Reporting tools and dashboard refresh queries stay read-only. A shared
+credential can also invoke separately classified write tools within its grant.
+MoneyBin cannot guarantee that a host artifact will only request reads.
+Explain this at approval. Never infer permission from presentation alone.
+
+### Financial writes and parity
+
+For self-hosted Public Beta, prove a report read and a representative financial
+write through the normal owner flow in both supported web clients. For example,
+create a category in a synthetic profile, verify the saved result and audit
+record, then prove revocation blocks a second change. A test-injected grant
+does not establish owner consent.
+
+Full parity is a separate follow-up. Compare each financial operation and
+argument variant with local MCP, including transactions, accounts, investments,
+reconciliation, refresh and undo. Reuse domain validation, audit, disclosure,
+confirmation and retry rules. Deny unclassified operations. Keep credentials,
+access administration and arbitrary host paths outside the assistant grant.
+Preserve exact human confirmation for high-impact changes. If the client cannot
+obtain it, refuse the operation and give the owner a local path.
+
+Use [database writer coordination](database-writer-coordination.md) for local
+DuckDB. Open reads in read mode and coordinate mutations through the same
+services as local MCP. Transport does not determine whether a financial
+operation can write. A future service using MotherDuck must preserve these
+authorization rules. No storage migration is required for this contract.
 
 ## 4. Consent and data release
 
@@ -205,9 +242,9 @@ categories, intended scope/purpose, duration, and the fact that the cloud servic
 can retain results. Critical fields remain masked. Authentication and a generic
 "connect" approval do not substitute for this disclosure decision.
 
-The local browser remembers Allow for the verified assistant's exact report
-connection until revoked. New sign-ins need their own connection approval.
-Existing timed grants keep their original expiry. Calls within a grant do not need a fresh
+The local browser remembers Allow for the exact verified connection and
+reviewed terms until revoked. A new connection requires its own approval.
+Existing timed grants keep their expiry. Calls within a grant need no fresh
 prompt each time. An agent cannot create a remembered grant by reporting that
 the owner agreed. Scope expansion or an incompatible consent-policy change
 requires renewed owner approval. Revocation is available locally at all times.
@@ -342,12 +379,11 @@ financial access or unlocks a profile. Keep the single owner sharing decision
 inside connection setup. Verify browser form, cookie and provider behavior on
 the target system before claiming live compatibility.
 
-Offer a read-only Dashboard grant preset that shows the selected profile,
-recipient, data categories/scope, and expiry together. It remains an explicit
-disclosure approval; neither passkey login nor selecting the preset grants
-access on its own. General remote MCP retains separately approved business
-mutations. Preserve upstream OAuth/proxy consent and browser binding even if
-that requires more than one approval screen.
+Show the verified recipient, profile, data classes, supported changes,
+exclusions and duration together. One Allow or Decline covers connection
+review and sharing. Avoid permission checklists and a second MoneyBin approval.
+Keep provider OAuth consent, local Resume and transaction-specific confirmations
+distinct. Require a new review before expanding existing terms.
 
 Harness and foreground CLI entry points use the same profile deployment
 lifecycle. Identity enrollment, endpoint configuration, and saved client
@@ -387,14 +423,14 @@ with Claude Desktop. Initial installation may require reloading or restarting
 Desktop. The local stdio connection and the account's remote connector are
 separate mechanisms: remote connector requests originate in Anthropic's cloud,
 including when the user is working in Desktop. A successful connection does not
-establish native Dashboard compatibility; the companion spec owns that gate.
+establish native Claude Data compatibility; the companion spec owns that gate.
 
 ```mermaid
 flowchart TD
     A["Claude Desktop is open"] --> B["Desktop starts MoneyBin MCP<br/>for the configured profile"]
     B --> C{"What does the user need?"}
     C -->|"Local MCP tools only"| L["Use local stdio connection<br/>No Pocket ID or public endpoint<br/>Local permissions still apply"]
-    C -->|"Live Dashboard or cloud connector"| D{"Remote access configured<br/>for this profile?"}
+    C -->|"Live analysis in Claude Data or cloud connector"| D{"Remote access configured<br/>for this profile?"}
 
     subgraph Setup["One-time setup for this profile"]
         E["User opens trusted local setup<br/>and enables remote access"]
@@ -414,7 +450,7 @@ flowchart TD
         M["User adds the profile's MCP URL<br/>in Claude custom connectors"]
         N["Claude starts OAuth authorization<br/>Browser opens this profile's Pocket ID"]
         O["Sign in with passkey / Touch ID<br/>Existing valid login may be reused"]
-        P["Complete OAuth consent and MoneyBin approval<br/>Review profile, data scope, and access duration"]
+        P["Complete OAuth consent and MoneyBin approval<br/>Review profile, disclosures, changes and duration"]
         Q["Local owner resumes access<br/>for this Mac session or a shorter time"]
         M --> N --> O --> P --> Q
     end
@@ -425,7 +461,7 @@ flowchart TD
     S --> T["Claude cloud sends authenticated HTTPS requests"]
     Q --> T
     T --> U["MoneyBin checks identity, profile, grant,<br/>disclosure policy, and unlock lease"]
-    U -->|"Allowed"| V["Return approved data<br/>Live Dashboard can query or refresh<br/>once native compatibility is verified"]
+    U -->|"Allowed"| V["Return approved data<br/>Claude Data can query or refresh<br/>once native compatibility is verified"]
     U -->|"Denied"| Z["No financial data or mutation<br/>Show safe owner action"]
     V --> W["Owning MoneyBin MCP session ends"]
     W --> X["Stop only this profile's deployment<br/>Invalidate unlock lease<br/>Saved snapshots remain usable"]
@@ -767,7 +803,7 @@ OAuth credentials or substitutes for an active local session.
 This spec replaces the older hosted-only/provider-proxy recommendation and
 blanket live-local tunnel prohibition in [AI client compatibility](ai-client-compatibility.md).
 It does not claim the current unauthenticated transport is safe to expose.
-Dashboard-native behavior and any snapshot transfer extension are owned by the
+Native AI Data behavior and any snapshot transfer extension are owned by the
 companion integration spec and cannot hold up the generic transport contract.
 
 ## Protocol references
