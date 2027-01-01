@@ -116,7 +116,11 @@ async def test_import_files_and_preview_explain_a_file_as_the_cli_does(
         assert result["diagnosis"] == cli["diagnosis"]
     assert _said(row["choices"]) == _said(cli["choices"])
     # An import can save accounts and balances; a preview saves nothing.
-    assert _said(previewed["choices"]) == [*_said(cli["choices"])[:-1], _LEFT_UNSAVED]
+    # A missing file has nothing to leave.
+    missing = row["diagnosis"]["reason"] == "file_not_found"
+    assert _said(previewed["choices"]) == (
+        [] if missing else [*_said(cli["choices"])[:-1], _LEFT_UNSAVED]
+    )
 
 
 async def test_a_path_the_gate_refused_is_never_touched(
