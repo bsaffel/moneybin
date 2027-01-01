@@ -292,9 +292,10 @@ account is not required for self-hosting.
 - **Deprecate `--transport sse`** when authenticated HTTP ships (CLI
   deprecation policy: alias + warning one minor release).
 
-[Claude Dashboard integration](claude-dashboard-integration.md) separately owns
-native Dashboard live/snapshot compatibility. A working remote connector does
-not prove the native template's persistence or refresh behavior.
+[AI Data integration](claude-dashboard-integration.md) covers Claude Data and
+OpenAI Data in ChatGPT Work and Codex. Verify live analysis and disconnected
+snapshots separately in each client. Sharing a connection with chat does not
+prove native refresh, persistence or isolation from write tools.
 
 ## M3O — first-party directory listings (new increment)
 

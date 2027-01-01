@@ -1,8 +1,8 @@
-# Claude Dashboard integration
+# AI Data integration
 
 > Type: Feature
 > Status: draft
-> Address: M3P — native Claude Dashboard integration.
+> Address: M3P — AI Data integration.
 > Companions: [Authenticated remote MCP](authenticated-remote-mcp.md),
 > [Export bundles and report delivery](export.md),
 > [Dynamic reports](reports-dynamic.md),
@@ -11,28 +11,31 @@
 
 ## Outcome
 
-An owner can use MoneyBin data in native Claude Dashboards in two modes:
+Target Claude Data (formerly Claude Dashboards), the OpenAI Data plugin in
+ChatGPT Work and Codex, and future compatible clients. Owners can ask
+questions, build reports and create dashboards in two modes. Verify each
+client and mode before claiming support.
 
 | Mode | Where data is read | Connection to MoneyBin |
 | --- | --- | --- |
 | Live | The owner's running MoneyBin profile, through authenticated remote MCP | Required for new queries/refreshes. |
-| Snapshot | An approved dataset persisted in the private cloud Artifact | Required only if the chosen capture/refresh route uses a connector; never required for subsequent use of captured data. |
+| Snapshot | An approved dataset persisted in a private, self-contained artifact saved by the client | Required only if the chosen capture/refresh route uses a connector; never required for subsequent use of captured data. |
 
-A snapshot remains viewable and usable when the owner's Mac is off. It still
-requires access to Claude's cloud service; "disconnected" does not mean browser
-offline. It contains data, not just saved SQL, a chart image, an expiring link, or
-a pointer to a running MoneyBin snapshot-query server.
+A snapshot remains usable with MoneyBin stopped, including when the source
+Mac is off for a cloud artifact. The owner still needs access to the saved
+artifact and its host. A query, image, expiring link or pointer to MoneyBin
+cannot stand in for the approved dataset.
 
-This contract targets native Dashboards-template artifacts. A custom HTML/React
-artifact or MCP App is a different surface and cannot silently replace it.
-Native compatibility for either mode remains unverified. The acceptance probes
-below decide whether the platform can meet the contract.
+Verify each native Data workflow. Record where results persist and who can
+reopen them. A generic MCP App, chat tool call or screenshot proves neither
+native integration nor disconnected use. A host without durable private
+storage cannot qualify for snapshot mode through that route.
 
 ## Component boundary
 
-This component owns native Dashboard ingestion, mode/freshness semantics,
+This component owns native data ingestion, mode/freshness semantics,
 snapshot completeness and persistence, refresh behavior, source traceability,
-and supported presentation workflows. It owns the Claude-specific compatibility
+and supported presentation workflows. It owns per-client compatibility
 evidence and user guide.
 
 Remote MCP owns identity, transport, profile binding, scopes/operation permission,
@@ -41,10 +44,9 @@ depends on that component. Snapshot mode must have an independently evaluated
 local export/file-import route and must not acquire an unnecessary identity-service,
 tunnel, or MoneyBin Cloud dependency.
 
-MoneyBin prepares classified financial data. Claude stores, executes, displays,
-and shares its Artifact. MCP has no general "save this Claude Artifact" operation.
-Do not promise server-enforced Artifact persistence, sharing, or deletion where
-MoneyBin has no control.
+MoneyBin prepares classified financial data. The host controls how an
+artifact is stored, executed, displayed and shared. Verify those capabilities
+independently. MoneyBin cannot guarantee deletion of copies held by a client.
 
 No new authentication system, report registry, financial schema, MCP tool pack,
 REST API, cloud query engine, scheduled refresh service, or general frontend is
@@ -55,7 +57,7 @@ part of this feature. The standard MCP registry and envelope remain canonical.
 ### Snapshot from a local export
 
 The owner selects a report or bounded canonical dataset, creates a local export,
-and deliberately uploads the selected data to Claude. The Dashboard stores the
+and deliberately uploads the selected data to the client. The artifact stores the
 complete approved dataset privately. Reopening and using its supported filters
 or calculations does not contact MoneyBin or require the uploaded file to remain
 on the owner's disk.
@@ -72,28 +74,25 @@ the cloud copy.
 
 ### Snapshot through a connector
 
-If native Claude can persist complete data delivered through existing MoneyBin
+If the client can persist complete data delivered through existing MoneyBin
 tools, the owner may capture through the authenticated connector. It requires
 the remote consent and unlock contract during capture. The resulting snapshot
 must then pass the same disconnected tests as the file-import route.
 
 Treat connector-assisted capture as an optional convenience until proven.
 `export_run` currently returns a local/Sheets receipt; its filesystem path is
-not downloadable by Claude. Do not expose local directories or add a public
+not downloadable by a cloud client. Do not expose local directories or add a public
 blob endpoint to turn that receipt into file transfer. Any required new transfer
 surface needs an explicit amendment with its data, auth, size, and expiry contract.
 
 ### Live queries
 
-The owner enables the profile's read-only authenticated connection and asks
-Claude for a native Dashboard. Claude queries MoneyBin through its cloud
-connector. MoneyBin's process and ingress must be available, and both the
-connection grant and local unlock lease must be valid.
-
-The [first-time connection flow](authenticated-remote-mcp.md#first-time-claude-desktop-connection-flow)
-and guided profile setup belong to remote MCP. Use its read-only Dashboard grant
-preset (`reports.read`). The owner must also approve disclosure and unlock
-the profile locally. This integration adds no separate identity enrollment or login UI.
+Use the [existing authenticated connection](authenticated-remote-mcp.md)
+for the verified assistant and selected profile. Chat and Data share one
+MCP resource and one trust decision. There is no Dashboard connector, second
+OAuth enrollment or separate read-only grant. A different assistant or profile
+needs its own approval. Verify that the Data surface can actually use the
+approved connection before offering live mode.
 
 Remote availability follows that profile's running MoneyBin MCP session. The
 owner can launch it through Desktop, without a separate terminal after setup,
@@ -106,8 +105,12 @@ connector does not fall back to another running profile or to Desktop's stdio
 transport. Reopening the session preserves the saved endpoint but requires a
 current local unlock lease. Previously captured snapshots remain independent.
 
-The preset permits catalog reports within the approved classification policy.
-It excludes SQL, ledger changes, import refreshes and credential management.
+Build analysis and refresh workflows from read-only reporting operations.
+A refresh must never import transactions, change the ledger or alter consent.
+This is a rule for the workflow. The shared credential can invoke any tool
+allowed by the owner's current grant. MoneyBin cannot distinguish an artifact
+from chat by its name or guarantee that an artifact cannot request writes.
+For analysis without ongoing access, offer an explicit snapshot export.
 
 ### Mode changes
 
@@ -116,7 +119,7 @@ Moving from snapshot to live requires an authorized connection and a successful
 query. An unavailable live source does not silently change the mode. Opening a
 snapshot does not query MoneyBin, even when a connector happens to be available.
 
-The mode may be expressed through a documented Claude workflow; this spec does
+The mode may be expressed through a documented client workflow; this spec does
 not assume the platform exposes a programmable mode-toggle control. Visible
 behavior, not a particular button, is the acceptance contract.
 
@@ -164,10 +167,9 @@ introduce another cloud datastore.
 
 Snapshot storage is private and self-contained. It holds every dataset needed
 for promised interactions without connector requests, external data URLs,
-MoneyBin credentials, or source-file paths. The currently documented Artifact
-storage limit is 20 MB of text; verify the effective supported mechanism and
-budget before selecting a serialization. This is a platform constraint, not a
-new MoneyBin export-format constant.
+MoneyBin credentials, or source-file paths. Verify each host's effective storage and
+replacement limits before selecting a serialization. Never assume a common
+size budget across clients.
 
 Refresh explicitly captures and imports a new version. Publish a replacement
 only after its data and metadata are complete and validated. On failure, the
@@ -187,12 +189,12 @@ evidence from the actual persistence route.
 | A newer source exists | A snapshot remains its captured version until the owner refreshes. |
 
 Captured data survives source disconnection, connector revocation, token expiry,
-and local file removal. Revocation cannot retract data already sent to Claude.
+and local file removal. Revocation cannot retract data already sent to the client.
 MoneyBin must not imply it can delete the Artifact or other retained cloud copies.
 
 ## 4. Financial and presentation correctness
 
-Deterministic code owns the numbers. Claude may compose queries, visualizations,
+Deterministic code owns the numbers. The assistant may compose queries, visualizations,
 and explanations; the model is not an arithmetic engine or a source of ledger
 truth. Live charts must expose the executed query/report and source freshness.
 Snapshots retain the capture provenance and explicitly label derived calculations.
@@ -216,7 +218,7 @@ No platform-owned rendering capability is assumed controllable by MoneyBin.
 
 ## 5. Privacy and permissions
 
-Both modes can disclose financial data to Claude. "Local-first" means MoneyBin
+Both modes can disclose financial data to the host. "Local-first" means MoneyBin
 keeps and operates the source database locally; it does not imply cloud queries
 or stored snapshots remain local.
 
@@ -227,33 +229,35 @@ Grant expansion and snapshot recapture with a broader scope require the
 appropriate fresh approval.
 
 Artifacts start private. Never publish or enable shared storage to make a
-snapshot persist. Sharing is an explicit owner action in Claude, subject to
-Claude's controls. No database key, passphrase, recovery secret, OAuth token,
+snapshot persist. Sharing is an explicit owner action in the host, subject to
+the host’s controls. No database key, passphrase, recovery secret, OAuth token,
 refresh token, or reusable credential may be embedded in an Artifact.
 
-Native Artifact tools that require approval for every action are documented as
-unavailable. A live read grant therefore authorizes its bounded reads ahead of
-time. Do not bypass MoneyBin consent or embed destructive/write actions to make
-Dashboard refresh work. Snapshot capture/refresh may occur through an explicit
-owner-driven chat or file workflow rather than an in-Artifact connector button.
+Check the host's tool approval and sharing behavior. Do not embed credentials,
+bypass confirmation or publish data to enable refresh. Review the full query
+result before sharing, including data absent from the visible chart. Verify
+whose permissions shared queries use. Document unsupported workflows.
 
 ## 6. Native compatibility acceptance
 
-Use synthetic data only. Record the observed Claude surface/plan/version or
+Use synthetic data only. Record the observed client surface/plan/version or
 date, input format, connector method, dataset size, and retained limitations.
-The two modes are evaluated independently.
+Record separate results for Claude Data, OpenAI Data in ChatGPT Work and
+OpenAI Data in Codex. Test live and snapshot independently in each. Mark
+untested combinations unverified and failed combinations unsupported.
 
 | Probe | Pass condition |
 | --- | --- |
-| Native identity | Result uses the native Dashboards template, not an alternative custom artifact or MCP App. |
+| Native identity | Use the named client's native Data workflow. Record the artifact type and storage location. |
 | File ingestion | A current MoneyBin export plus approved metadata can become a complete private snapshot without remote MCP. |
 | Durable snapshot | Close/reopen in a fresh browser session, with MoneyBin stopped and source access removed; charts and promised filters/calculations still work. |
 | No hidden source dependency | Where a connector was used, request evidence shows zero MoneyBin calls during snapshot use; no live fetch is needed to reconstruct captured data. |
 | Snapshot scope | An uncaptured-data question requests recapture rather than guessing or fetching automatically. |
 | Snapshot replacement | Successful refresh installs complete new data; failed refresh preserves the previous capture and time. |
-| Native custom-MCP live path | The native template issues a query through the authenticated custom connector and refreshes after a controlled synthetic source change. |
+| Native custom-MCP live path | Use the same approved connection as chat. Change synthetic source data and verify refresh updates the result without a second enrollment. |
+| Read-only workflow | Inspect calls during analysis and refresh. Verify no mutations and test refusal outside the grant. |
 | Availability and revocation | Locked, stopped, expired, and revoked source states fail honestly; stale chart values cannot masquerade as a current successful refresh. |
-| CLI-only live source | Foreground CLI serving supports native live queries from Claude web with Desktop closed; stopping the CLI ends live access but preserves saved snapshots. |
+| CLI-only live source | Foreground CLI serving supports native live queries from each supported web client with Desktop closed; stopping the CLI ends live access but preserves saved snapshots. |
 | Concurrent profile sessions | Independent HTTP/identity deployments expose distinct profiles in harness and CLI modes; stopping or failing one makes only its live Dashboard unavailable, while the other's refresh and both saved snapshots remain usable. |
 | Numerical correctness | Known decimal totals, mixed currencies, transfers, null/partial results, and date boundaries agree with deterministic source expectations. |
 | Data size and privacy | Near-limit/over-limit data has explicit outcomes; no silent truncation, public publication, shared-storage workaround, or embedded credentials. |
@@ -276,7 +280,7 @@ outcome. Do not add telemetry to make it do so, or label bytes sent as proof the
 Artifact persisted them. Record only operations MoneyBin can actually observe;
 native acceptance establishes the end-user persistence behavior.
 
-The component is complete when both mode contracts pass, the verified import
+A client is complete when both mode contracts pass, the verified import
 and live-connection workflows are documented, supported limits are explicit,
 and financial/privacy/failure acceptance is reproducible. Snapshot evidence
 does not depend on finishing remote MCP when the file route works. Live-mode
@@ -291,13 +295,14 @@ refine this spec before implementation planning. They do not authorize a new
 data-transfer API or a different presentation product by default.
 
 This feature has a separate issue and implementation PR boundary. It is a consumer
-of remote MCP, not a requirement that remote MCP become Claude-specific. A spec
+of remote MCP, not a requirement that remote MCP become client-specific. A spec
 does not mandate one large implementation PR; each component can be delivered
 through bounded, independently reviewed changes.
 
 ## Platform references
 
-- [Claude Dashboards](https://support.claude.com/en/articles/17454700-get-started-with-claude-dashboards): native query-backed template and saved artifacts.
+- [Claude Data](https://support.claude.com/en/articles/17454700-get-started-with-claude-data) covers native dashboards, query refresh and live sharing.
+- [OpenAI Data](https://help.openai.com/en/articles/20001518-using-the-data-plugin-in-chatgpt-work-and-codex) explains connected sources, permissions and publication.
 - [Claude Artifacts](https://support.claude.com/en/articles/17153992-what-are-artifacts-and-how-do-i-use-them): storage, sharing, and connector restrictions.
 - [Claude custom connectors](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp): cloud-originated connection requirements.
 
