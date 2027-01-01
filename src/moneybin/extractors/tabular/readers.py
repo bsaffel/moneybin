@@ -9,7 +9,6 @@ import csv
 import datetime
 import logging
 import re
-import zipfile
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -90,14 +89,9 @@ class ReadResult:
     empty when ``header_position_ambiguous`` is False."""
 
     @property
-    def sheet_read(self) -> str | None:
-        """The sheet these rows came from. A legacy ``.xls`` read by default uses the first."""
-        return self.sheet_used or next(iter(self.sheet_names), None)
-
-    @property
     def other_sheets(self) -> list[str]:
         """The workbook's sheets that were not read."""
-        return [name for name in self.sheet_names if name != self.sheet_read]
+        return [name for name in self.sheet_names if name != self.sheet_used]
 
     @property
     def rows_in_file(self) -> int:
@@ -696,74 +690,10 @@ def _remove_repeated_headers(df: pl.DataFrame) -> pl.DataFrame:
     return df.filter(pl.Series(mask))
 
 
-def _openpyxl_sheet_access_errors() -> tuple[type[Exception], ...]:
-    """The one failure tuple every openpyxl workbook-open or sheet-index site here shares.
-
-    A container openpyxl can't open at all (legacy ``.xls``, corruption)
-    raises ``InvalidFileException`` reading a path or ``zipfile.BadZipFile``
-    reading in-memory bytes; a sheet name that doesn't exist in an
-    otherwise-openable workbook raises a bare ``KeyError`` from
-    ``Workbook.__getitem__``. Every guard in this module must degrade the
-    same way for all three, so this is the one place they're named — a
-    function, not a bare module constant, because it defers the
-    ``openpyxl`` import: every call site here is Excel-only, but
-    ``readers.py`` itself is imported for every file type, and hoisting
-    this to a module-level tuple would force ``import openpyxl`` at
-    ``readers.py`` import time regardless of what file the caller is
-    actually reading.
-    """
-    from openpyxl.utils.exceptions import InvalidFileException
-
-    return (InvalidFileException, zipfile.BadZipFile, KeyError)
-
-
-def _excel_sample_rows(
-    path: Path,
-    sheet_name: str,
-    *,
-    source_bytes: bytes | None = None,
-    n: int = 30,
-) -> list[list[str]]:
-    """Read the first ``n`` physical rows of an Excel sheet as cell strings.
-
-    Streams via ``read_only`` rather than loading the whole sheet, mirroring
-    the text readers' raw-sample cost. Cell values stand in for a delimiter
-    split's fields, so ``_classify_header_rows`` runs unmodified on the result.
-
-    Args:
-        path: File path.
-        sheet_name: Sheet to sample.
-        source_bytes: Already materialized workbook object to inspect.
-        n: Maximum number of rows to sample.
-
-    Returns:
-        Rows as lists of raw (unstripped) cell strings; ``None`` cells become
-        ``""``.
-    """
-    import openpyxl
-
-    wb = openpyxl.load_workbook(
-        path if source_bytes is None else BytesIO(source_bytes),
-        read_only=True,
-        data_only=True,
-    )
-    try:
-        ws = wb[sheet_name]
-        return [
-            [_excel_cell_text(v) for v in row]
-            for row in ws.iter_rows(min_row=1, max_row=n, values_only=True)
-        ]
-    finally:
-        wb.close()
-
-
-# A native Excel *date* cell (openpyxl's datetime.datetime with a midnight
-# time — Excel has no separate date type) is what _excel_cell_text normalizes
-# for the classification sample via value.date().isoformat(). fastexcel
-# stringifies that same cell as "2026-01-01 00:00:00" once pl.read_excel
-# reads the column as Utf8. Matching only the midnight time keeps this to
-# that one case: a non-midnight time means the cell held a real timestamp,
-# not a date, so it is left alone rather than truncated.
+# fastexcel renders a native Excel date cell as "2026-01-01 00:00:00", because
+# Excel has no separate date type. Matching only the midnight time keeps this to
+# that one case: a non-midnight time means the cell held a real timestamp, not a
+# date, so it is left alone rather than truncated.
 _EXCEL_MIDNIGHT_DATETIME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}) 00:00:00$")
 
 
@@ -844,7 +774,7 @@ def normalize_excel_date_columns_for_detection(
     No-op for non-Excel file types. Renders EVERY string column's midnight-
     shaped cells (``_normalize_mapped_date_cells``, unscoped by mapping or
     column identity) rather than pre-selecting candidates: a column-
-    selection probe (openpyxl's native-type scan, a majority-shape gate) is
+    selection probe (a native-type scan, a majority-shape gate) is
     itself a source of false negatives — a blank spacer column that shifts
     physical indices, a column split between native and text rows that
     fails a strict-majority gate — and this function's only consumer is
@@ -901,106 +831,39 @@ def normalize_excel_date_columns_after_mapping(
     return _normalize_mapped_date_cells(df, mapped_columns, date_format)
 
 
-def _excel_cell_text(value: object) -> str:
+# The text fastexcel renders for a native Excel date or datetime cell. Anchored
+# so a description that merely contains a date is never rewritten.
+_EXCEL_DATETIME_TEXT = re.compile(r"^(\d{4}-\d{2}-\d{2}) \d{2}:\d{2}:\d{2}(\.\d+)?$")
+
+
+def _excel_cell_text(value: str | None) -> str:
     """Render one sampled cell as the text the header classifier expects.
 
-    A native Excel date cell arrives as ``datetime``, whose ``str()`` carries a
-    time suffix (``2026-01-01 00:00:00``). ``_DATE_FORMATS`` is date-only, so
-    ``detect_date_format`` would reject every such cell, ``_looks_like_data_row``
-    would never fire, and ``_classify_header_rows`` would fall back to treating
-    row 0 as a header — re-creating the eaten-first-row bug for the shape a
-    spreadsheet-native export actually has. Normalize to ISO instead; only the
-    classification sample is affected, never the values polars reads.
+    ``_DATE_FORMATS`` is date-only, so a native date's time suffix would hide
+    every transaction from ``_looks_like_data_row`` and a headerless sheet would
+    lose its first row as the header. Only the sample is affected, never the
+    values that are imported.
     """
     if value is None:
         return ""
-    if isinstance(value, datetime.datetime):
-        return value.date().isoformat()
-    if isinstance(value, datetime.date):
-        return value.isoformat()
-    return str(value)
-
-
-# Matches the exact text pl.read_excel(infer_schema_length=0) renders for a
-# native Excel date/datetime cell when calamine (not openpyxl) reads it: an
-# ISO date followed by a space and a time-of-day, with or without a
-# fractional-seconds tail. This is the fastexcel/calamine-sourced counterpart
-# to _excel_cell_text's isinstance(value, datetime) branch: with
-# infer_schema_length=0 every column is already Utf8 (str), so there is no
-# datetime OBJECT left to isinstance-check — calamine has already rendered it
-# to this exact shape by the time it reaches Python. Anchored full-string
-# (^...$) so an ordinary description column containing a date-shaped
-# substring is never partially rewritten.
-_FASTEXCEL_DATETIME_TEXT = re.compile(
-    r"^(\d{4}-\d{2}-\d{2}) \d{2}:\d{2}:\d{2}(\.\d+)?$"
-)
-
-
-def _fastexcel_probe_cell_text(value: str) -> str:
-    """Strip a calamine-rendered time-of-day suffix for header classification.
-
-    ``_classify_excel_headerless_via_fastexcel`` feeds ``_classify_header_rows``
-    a raw, unheadered fastexcel/calamine read. Unlike the openpyxl-backed probe
-    (``_excel_sample_rows``, which applies ``_excel_cell_text`` to typed
-    ``datetime`` objects), this read has ``infer_schema_length=0`` and so
-    already arrives as text — but calamine renders a native date/datetime cell
-    as ``"2026-01-01 00:00:00"``, the same time-suffixed shape
-    ``_excel_cell_text`` exists to strip. ``_DATE_FORMATS`` is date-only, so
-    that suffix defeats ``detect_date_format``/``_looks_like_data_row`` here
-    exactly as it would there, and a genuinely headerless legacy ``.xls`` with
-    native-typed dates falls through to the ``(0, True, False)`` default —
-    the first real transaction consumed as a header. Both probes must present
-    ``_classify_header_rows`` with the identical shape for identical
-    underlying data, or the two engines classify the same file differently.
-    """
-    match = _FASTEXCEL_DATETIME_TEXT.match(value)
+    match = _EXCEL_DATETIME_TEXT.match(value)
     return match.group(1) if match else value
 
 
-def _fastexcel_sample_rows(
+def _excel_sample_rows(
     path: Path,
-    sheet_name: str | None,
+    sheet_name: str,
     *,
-    n: int,
     source_bytes: bytes | None = None,
+    n: int = 30,
 ) -> list[list[str]]:
-    """Read the first ``n`` physical rows of an Excel sheet via fastexcel/calamine.
-
-    The one bounded, unheadered read both ``_classify_excel_headerless_via_
-    fastexcel`` and ``_excel_row_looks_like_data_at_bounded`` use whenever
-    openpyxl can't answer their question itself — legacy ``.xls`` (which
-    openpyxl never supported) or a caller-supplied sheet name openpyxl
-    can't find in an otherwise-openable container. ``n_rows`` caps the read
-    itself (fastexcel/calamine stops parsing once it has this many rows)
-    rather than materializing the whole sheet and slicing afterward — the
-    only difference between the two callers is what they pass for ``n``.
+    """Read the first ``n`` physical rows of an Excel sheet as cell strings.
 
     Blank rows are kept, leading ones included, because callers use a row's
     position as the sheet's own row index: polars drops blank rows by default,
-    and calamine starts at the first used row unless ``skip_rows`` is explicit.
-
-    Lets ``fastexcel.FastExcelError`` propagate uncaught: each caller wraps
-    its own call in the same ``except``, so the real read further down
-    still gets the chance to raise the actual, clean error rather than this
-    helper swallowing it into a shared fallback both callers would then
-    have to distinguish again.
-
-    Args:
-        path: File path.
-        sheet_name: Sheet to sample, or None to let fastexcel pick its own
-            default (mirrors ``pl.read_excel``'s own default).
-        n: Maximum number of rows to sample.
-        source_bytes: Already materialized workbook object to inspect.
-
-    Returns:
-        Rows as lists of cell strings, with ``_fastexcel_probe_cell_text``'s
-        calamine-rendered time-of-day-suffix normalization already applied
-        — the same normalization ``_excel_cell_text`` applies for the
-        openpyxl-backed sampler, so both probes present ``_classify_
-        header_rows``/``_looks_like_data_row`` with the identical shape for
-        identical underlying data.
+    and fastexcel starts at the first used row unless ``skip_rows`` is explicit.
     """
-    probe_df = pl.read_excel(
+    sample = pl.read_excel(
         path if source_bytes is None else BytesIO(source_bytes),
         sheet_name=sheet_name,
         has_header=False,
@@ -1009,10 +872,7 @@ def _fastexcel_sample_rows(
         drop_empty_cols=False,
         read_options={"header_row": None, "skip_rows": 0, "n_rows": n},
     )
-    return [
-        [_fastexcel_probe_cell_text(v) if v is not None else "" for v in row]
-        for row in probe_df.iter_rows()
-    ]
+    return [[_excel_cell_text(v) for v in row] for row in sample.iter_rows()]
 
 
 def _excel_row_looks_like_data_at(
@@ -1025,161 +885,22 @@ def _excel_row_looks_like_data_at(
 ) -> bool:
     """Return True if the physical row at ``row_index`` parses as a transaction.
 
-    Defense-in-depth check on the row an explicit Excel ``skip_rows`` override
-    is about to consume as a header — mirrors ``_row_looks_like_data_at`` for
-    CSV. Samples the physical cell values via ``_excel_sample_rows`` (which
-    applies ``_excel_cell_text``) rather than reading back ``df.columns``:
-    fastexcel's post-read stringification of a native Excel date/datetime
-    header cell doesn't reliably come back in a form ``detect_date_format``
-    recognizes, the same failure ``_excel_cell_text`` exists to prevent for
-    the auto-detection sample.
-
-    Args:
-        path: File path.
-        sheet_name: Sheet to sample.
-        row_index: Zero-based physical row index to check.
-        source_bytes: Already materialized workbook object to inspect.
-        declared_date_format: Forwarded to ``_looks_like_data_row`` — see
-            that function's docstring.
-
-    Returns:
-        True when the row at ``row_index`` parses as a transaction record.
+    The Excel counterpart of ``_row_looks_like_data_at``: it checks the row an
+    explicit ``skip_rows`` is about to consume as a header.
     """
     rows = _excel_sample_rows(
         path, sheet_name, source_bytes=source_bytes, n=row_index + 1
     )
     if row_index >= len(rows):
         return False
-    # No quote-stripping: these are native openpyxl cell values, never
-    # CSV-quoted text, so a leading/trailing quote character is genuine
-    # cell content (see _classify_header_rows's identical rule).
     non_empty = [c.strip() for c in rows[row_index] if c.strip()]
     return _looks_like_data_row(non_empty, declared_date_format) if non_empty else False
-
-
-def _excel_row_looks_like_data_at_bounded(
-    path: Path,
-    sheet_name: str | None,
-    row_index: int,
-    *,
-    source_bytes: bytes | None = None,
-    declared_date_format: str | None = None,
-) -> bool:
-    """Same question as ``_excel_row_looks_like_data_at``, never defaulting to False.
-
-    The header-row safety signal must be computed for every Excel
-    container, including one openpyxl can't open (legacy ``.xls``) or
-    whose caller-supplied sheet name it can't find in an otherwise-openable
-    workbook. Tries the openpyxl-backed sampler first (exact row semantics
-    the real read will use); on ``_openpyxl_sheet_access_errors()``, falls
-    back to the SAME bounded fastexcel/calamine read
-    ``_classify_excel_headerless_via_fastexcel`` already uses for this
-    identical "openpyxl can't answer this" gap in auto-detect
-    classification — one fallback, not a second copy of it. Only when
-    fastexcel ALSO can't read the container (``fastexcel.FastExcelError``)
-    does this return False; the real read further down then raises the
-    actual, clean error. Defaulting to False on a merely-failed SAMPLING
-    attempt (rather than genuine unreadability) is exactly the regression
-    this function exists to close: a stale saved ``skip_rows`` offset
-    pointing at a real transaction row in a legacy ``.xls`` kept high
-    confidence and silently dropped that row instead of refusing
-    the file.
-
-    Args:
-        path: File path.
-        sheet_name: Sheet to sample, or None to let fastexcel pick its own
-            default (mirrors ``pl.read_excel``'s own default) — the shape
-            ``sheet_used`` already takes when openpyxl couldn't even open
-            the container to pick a sheet.
-        row_index: Zero-based physical row index to check.
-        source_bytes: Already materialized workbook object to inspect.
-        declared_date_format: Forwarded to ``_looks_like_data_row`` — see
-            that function's docstring.
-
-    Returns:
-        True when the row at ``row_index`` parses as a transaction record.
-    """
-    if sheet_name is not None:
-        try:
-            return _excel_row_looks_like_data_at(
-                path,
-                sheet_name,
-                row_index,
-                source_bytes=source_bytes,
-                declared_date_format=declared_date_format,
-            )
-        except _openpyxl_sheet_access_errors():
-            pass  # Fall through to the fastexcel/calamine sampler below.
-
-    import fastexcel
-
-    try:
-        rows = _fastexcel_sample_rows(
-            path, sheet_name, n=row_index + 1, source_bytes=source_bytes
-        )
-    except fastexcel.FastExcelError:
-        return False
-    if row_index >= len(rows):
-        return False
-    non_empty = [c.strip() for c in rows[row_index] if c.strip()]
-    return _looks_like_data_row(non_empty, declared_date_format) if non_empty else False
-
-
-def _classify_excel_headerless_via_fastexcel(
-    path: Path,
-    *,
-    sheet_name: str | None,
-    source_bytes: bytes | None,
-    declared_date_format: str | None = None,
-) -> tuple[int, bool, bool, tuple[tuple[str, ...], ...], tuple[str, ...]]:
-    """Classify header/headerless via a raw fastexcel/calamine read.
-
-    Used whenever openpyxl can't answer this classification question itself
-    — either it can't open the container at all (legacy ``.xls``, which
-    openpyxl never supported), or (when called with an explicit
-    ``sheet_name``) it already proved that name doesn't exist in a container
-    it CAN open. fastexcel/calamine reads legacy ``.xls`` directly, so a raw
-    unheadered read stands in for the openpyxl-backed ``_excel_sample_rows``
-    classification and feeds the same ``_classify_header_rows`` algorithm.
-
-    ``sheet_name=None`` lets fastexcel pick its own default sheet (mirrors
-    ``pl.read_excel``'s own "neither ``sheet_id`` nor ``sheet_name`` given"
-    default — sheet 1); a caller-supplied name is passed through unchanged
-    so classification targets the SAME sheet the real read further down will
-    use — never silently substituting a different one.
-
-    Returns:
-        ``(skip_rows, has_header, preamble_looks_like_data, ambiguous_rows,
-        header_cells)`` — see ``_classify_header_rows``. Falls back to
-        ``(0, True, False, (), ())`` — the historical pre-detection default —
-        only when fastexcel itself can't read this container either
-        (``fastexcel.FastExcelError``); the real read further down then
-        gets the chance to raise the actual, clean error. A caller-supplied
-        sheet name that doesn't exist raises its own ``ValueError`` from
-        ``pl.read_excel`` (already classified by ``handle_cli_errors``)
-        rather than ``FastExcelError``, so that error propagates out of
-        this function uncaught instead of being swallowed into a misleading
-        fallback.
-    """
-    import fastexcel
-
-    try:
-        # 30 matches _classify_header_rows's own "first ~30 physical rows"
-        # contract (the same bound _excel_sample_rows already samples for
-        # the openpyxl-backed classification path) — reusing it rather than
-        # inventing a second bound for the identical classification task.
-        sample_rows = _fastexcel_sample_rows(
-            path, sheet_name, n=30, source_bytes=source_bytes
-        )
-        return _classify_header_rows(sample_rows, declared_date_format)
-    except fastexcel.FastExcelError:
-        return 0, True, False, (), ()
 
 
 def _excel_sheet_names(
     path: Path, *, source_bytes: bytes | None = None
 ) -> tuple[str, ...]:
-    """Every sheet name, from the reader that also opens a legacy ``.xls``."""
+    """Every sheet name, in the workbook's own order."""
     import fastexcel
 
     return tuple(
@@ -1187,33 +908,22 @@ def _excel_sheet_names(
     )
 
 
-def default_excel_sheet(path: Path, *, source_bytes: bytes | None = None) -> str | None:
-    """The sheet read when the caller names none: the one with the most rows.
+def default_excel_sheet(path: Path, *, source_bytes: bytes | None = None) -> str:
+    """The sheet read when the caller names none: the one with the most rows."""
+    import fastexcel
 
-    None when openpyxl cannot open the container (legacy ``.xls``), which leaves
-    ``pl.read_excel`` to use its own default, sheet 1.
-    """
-    import openpyxl
+    workbook = fastexcel.read_excel(path if source_bytes is None else source_bytes)
+    names = workbook.sheet_names
+    if len(names) == 1:
+        return names[0]
 
-    try:
-        wb = openpyxl.load_workbook(
-            path if source_bytes is None else BytesIO(source_bytes),
-            read_only=True,
-            data_only=True,
-        )
-        try:
-            best_sheet = wb.sheetnames[0]
-            best_rows = 0
-            for name in wb.sheetnames:
-                row_count = wb[name].max_row or 0
-                if row_count > best_rows:
-                    best_rows = row_count
-                    best_sheet = name
-            return best_sheet
-        finally:
-            wb.close()
-    except _openpyxl_sheet_access_errors():
-        return None
+    def row_count(name: str) -> int:
+        # An explicit skip_rows counts from the sheet's top, not its first used row.
+        return workbook.load_sheet(
+            name, header_row=None, skip_rows=0, dtypes="string"
+        ).total_height
+
+    return max(names, key=row_count)
 
 
 def _read_excel(
@@ -1226,7 +936,7 @@ def _read_excel(
     has_header: bool | None = None,
     declared_date_format: str | None = None,
 ) -> ReadResult:
-    """Read an Excel (.xlsx) file.
+    """Read an Excel (.xlsx or .xls) file.
 
     Shares header/headerless detection with the CSV/TSV/pipe/semicolon path
     via ``_classify_header_rows`` — see that function for the algorithm.
@@ -1256,92 +966,16 @@ def _read_excel(
     ambiguous_rows: tuple[tuple[str, ...], ...] = ()
     header_cells: tuple[str, ...] = ()
     if skip_rows is None:
-        # sheet_used is None here only when the lookup above already proved
-        # openpyxl can't open this container at all (legacy .xls) — asking
-        # _excel_sample_rows would hit the identical failure on the
-        # identical bytes before ever indexing a sheet name. Classify from
-        # the reader that CAN open a legacy .xls instead (see
-        # _classify_excel_headerless_via_fastexcel): a raw, unheadered
-        # fastexcel/calamine read gives the same shape _classify_header_rows
-        # expects, just sourced differently. Without this, a genuinely
-        # headerless .xls always fell back to "row 0 is the header" with no
-        # classification signal at all — MB-449 for exactly the one file
-        # variant this reader's own openpyxl-fallback tests exist to cover.
-        if sheet_used is None:
-            (
-                skip_rows,
-                resolved_has_header,
-                preamble_looks_like_data,
-                ambiguous_rows,
-                header_cells,
-            ) = _classify_excel_headerless_via_fastexcel(
-                path,
-                sheet_name=None,
-                source_bytes=source_bytes,
-                declared_date_format=declared_date_format,
-            )
-        else:
-            try:
-                sample_rows = _excel_sample_rows(
-                    path, sheet_used, source_bytes=source_bytes
-                )
-                (
-                    skip_rows,
-                    resolved_has_header,
-                    preamble_looks_like_data,
-                    ambiguous_rows,
-                    header_cells,
-                ) = _classify_header_rows(sample_rows, declared_date_format)
-            except _openpyxl_sheet_access_errors():
-                # openpyxl only ever supported .xlsx/.xlsm/.xltx/.xltm — never
-                # legacy binary .xls. This sampling call is new: pre-PR,
-                # supplying --sheet skipped openpyxl entirely and let
-                # calamine/fastexcel (which does read legacy .xls) handle the
-                # file alone. All three exceptions mean openpyxl has no
-                # opinion here, for two different reasons:
-                # - InvalidFileException/BadZipFile: openpyxl cannot open
-                #   this CONTAINER at all — openpyxl raises one or the other
-                #   depending on *how* it's asked to open the file, not on
-                #   anything about the caller: given a path it runs its own
-                #   extension check first and raises InvalidFileException;
-                #   given bytes (BytesIO, e.g. the MCP confirm-after-preview
-                #   replay path) it skips straight to `ZipFile(...)`, which
-                #   raises BadZipFile for a non-zip (OLE2/legacy-.xls)
-                #   container. Don't "simplify" this back to one exception —
-                #   the two entry shapes genuinely fail differently.
-                # - KeyError: the container opens fine, but ``sheet_used``
-                #   (a caller-supplied ``--sheet``/saved-format sheet name)
-                #   doesn't exist in it — openpyxl's ``Workbook.__getitem__``
-                #   raises a bare KeyError, which src/moneybin/errors.py
-                #   deliberately excludes from its generic LookupError
-                #   classification, so left uncaught this reached the caller
-                #   as a raw traceback instead of a clean error.
-                # For the container case, classify via the SAME fastexcel
-                # fallback the no-explicit-sheet branch above uses (scoped to
-                # this sheet_used, so header/headerless detection still
-                # targets the right sheet instead of losing the caller's
-                # choice) rather than hardcoding skip_rows=0 (headered) —
-                # a genuinely headerless legacy .xls with an explicit --sheet
-                # must classify the same way the no-explicit-sheet branch does, or
-                # MB-449 reopens for exactly this one variant. For the
-                # sheet-name case, fastexcel independently fails to find the
-                # same nonexistent sheet and raises its own clean ValueError
-                # (already classified by handle_cli_errors) rather than
-                # fastexcel.FastExcelError, so it propagates out of the
-                # helper uncaught instead of being swallowed into a
-                # misleading "headered" fallback.
-                (
-                    skip_rows,
-                    resolved_has_header,
-                    preamble_looks_like_data,
-                    ambiguous_rows,
-                    header_cells,
-                ) = _classify_excel_headerless_via_fastexcel(
-                    path,
-                    sheet_name=sheet_used,
-                    source_bytes=source_bytes,
-                    declared_date_format=declared_date_format,
-                )
+        (
+            skip_rows,
+            resolved_has_header,
+            preamble_looks_like_data,
+            ambiguous_rows,
+            header_cells,
+        ) = _classify_header_rows(
+            _excel_sample_rows(path, sheet_used, source_bytes=source_bytes),
+            declared_date_format,
+        )
     elif has_header is not None:
         resolved_has_header = has_header
 
@@ -1370,12 +1004,10 @@ def _read_excel(
     # _import_tabular) applies them after Stage 3, before/after map_columns
     # respectively.
 
-    # Checked for every container, including one openpyxl can't open; see
-    # _excel_row_looks_like_data_at_bounded.
     if (
         explicit_skip
         and resolved_has_header
-        and _excel_row_looks_like_data_at_bounded(
+        and _excel_row_looks_like_data_at(
             path,
             sheet_used,
             skip_rows,

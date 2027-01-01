@@ -11,9 +11,9 @@ from moneybin.errors import UserError
 from moneybin.extractors.tabular.column_mapper import map_columns
 from moneybin.extractors.tabular.format_detector import FormatInfo
 from moneybin.extractors.tabular.readers import (
-    _classify_excel_headerless_via_fastexcel,  # pyright: ignore[reportPrivateUsage]
     _classify_header_rows,  # pyright: ignore[reportPrivateUsage]
     _detect_header,  # pyright: ignore[reportPrivateUsage]
+    _excel_sample_rows,  # pyright: ignore[reportPrivateUsage]
     _looks_like_data_row,  # pyright: ignore[reportPrivateUsage]
     _row_looks_like_data_at,  # pyright: ignore[reportPrivateUsage]
     normalize_excel_date_columns_after_mapping,
@@ -526,8 +526,10 @@ class TestReadResultTransparency:
             read_file(f, info, skip_rows=0)
 
 
-# Stubbed beside pl.read_excel wherever the workbook bytes are invented.
-_SHEET_NAMES = "moneybin.extractors.tabular.readers._excel_sheet_names"
+# Three sheets: Summary (1 row), Headerless (2 rows, native dates), Transactions (3 rows).
+_LEGACY_SHEETS = (
+    Path(__file__).parents[3] / "fixtures/tabular/legacy_multiple_sheets.xls"
+)
 
 
 class TestExcelReader:
@@ -871,375 +873,90 @@ class TestExcelReader:
         assert result.has_header is False
         assert len(result.df) == 2
 
-    def test_openpyxl_failure_falls_back_instead_of_raising(
-        self, tmp_path: Path, mocker: MockerFixture
+    def test_legacy_xls_reads_the_same_default_sheet_as_xlsx(
+        self, tmp_path: Path
     ) -> None:
-        """A workbook openpyxl can't open must not crash the read.
-
-        The auto-detection sample (_excel_sample_rows) is new in this PR and
-        runs whenever skip_rows is None, even when the caller supplied
-        --sheet — a combination that used to bypass openpyxl entirely and
-        let calamine/fastexcel (which reads legacy .xls, unlike openpyxl)
-        handle the file alone. Simulates openpyxl's real failure mode
-        (InvalidFileException — exactly what it raises for a file format it
-        was never built to open, such as legacy binary .xls) and confirms
-        the reader falls back to the pre-detection default (row 0 is the
-        header) instead of propagating the exception. Mocks only
-        openpyxl.load_workbook; pl.read_excel underneath is real, so this
-        also proves the fallback's read actually succeeds.
-        """
+        """With no sheet named, both formats read the sheet with the most rows."""
         import openpyxl
-        from openpyxl.utils.exceptions import InvalidFileException
 
         wb = openpyxl.Workbook()
         ws = wb.active
         assert ws is not None
-        ws.append(["Date", "Amount", "Description"])
-        ws.append(["2026-01-01", 42.50, "Coffee"])
-        path = tmp_path / "unreadable_by_openpyxl.xlsx"
-        wb.save(path)
+        ws.title = "Summary"
+        ws.append(["Total", 87.5])
+        headerless = wb.create_sheet("Headerless")
+        headerless.append([datetime.datetime(2026, 1, 1), 42.50, "Coffee"])
+        headerless.append([datetime.datetime(2026, 1, 2), 10.00, "Tea"])
+        transactions = wb.create_sheet("Transactions")
+        transactions.append(["Date", "Amount", "Description"])
+        transactions.append(["2026-01-01", 42.50, "Coffee"])
+        transactions.append(["2026-01-02", 10.00, "Tea"])
+        modern = tmp_path / "modern.xlsx"
+        wb.save(modern)
 
-        mocker.patch(
-            "openpyxl.load_workbook",
-            side_effect=InvalidFileException("unsupported format"),
-        )
+        from_xls = read_file(_LEGACY_SHEETS, FormatInfo(file_type="excel"))
+        from_xlsx = read_file(modern, FormatInfo(file_type="excel"))
 
-        result = read_file(path, FormatInfo(file_type="excel"), sheet="Sheet")
-        assert result.skip_rows == 0
-        assert result.has_header is True
+        assert from_xls.sheet_used == from_xlsx.sheet_used == "Transactions"
+        assert from_xls.other_sheets == ["Summary", "Headerless"]
+        assert from_xls.df.columns == ["Date", "Amount", "Description"]
+        assert from_xls.df.rows() == from_xlsx.df.rows()
 
-        # Without a name, the first sheet is read, so that is the one to report.
-        wb.create_sheet("Other")
-        wb.save(path)
-        by_default = read_file(path, FormatInfo(file_type="excel"))
-        assert by_default.sheet_used is None
-        assert by_default.sheet_read == "Sheet"
-        assert by_default.other_sheets == ["Other"]
-        assert list(result.df.columns) == ["Date", "Amount", "Description"]
-        assert result.df["Date"].to_list() == ["2026-01-01"]
-
-    def test_bytes_path_openpyxl_bad_zip_falls_back_instead_of_raising(
-        self, tmp_path: Path, mocker: MockerFixture
+    @pytest.mark.parametrize("as_bytes", [False, True])
+    def test_headerless_legacy_xls_with_native_dates_keeps_row0(
+        self, as_bytes: bool
     ) -> None:
-        """The MCP replay path (source_bytes, no filesystem path) fails differently.
-
-        Given a path, openpyxl runs its own extension check first and raises
-        InvalidFileException for a legacy .xls (the case the test above
-        covers). Given bytes (BytesIO — the shape import_service.py's
-        reviewed_plan replay passes: ``read_file(..., source_bytes=...)``
-        with no path openpyxl ever inspects), openpyxl never sees a
-        filename, skips straight to ``ZipFile(...)``, and a legacy .xls
-        (an OLE2 compound file, not a zip) fails there instead with
-        zipfile.BadZipFile — a second, distinct exception type the sampler's
-        except clause must also catch, or an agent replaying a legacy .xls
-        through MCP still hits an uncaught exception even though the CLI
-        path-based case is fixed.
-
-        Drives the sampler with the real leading bytes of an OLE2 compound
-        file (legacy .xls's actual container format) so openpyxl raises
-        BadZipFile on its own, not because a mock says so. Only the
-        downstream pl.read_excel is mocked -- standing in for calamine
-        actually parsing a well-formed legacy .xls stream, which this
-        fabricated 8-byte header alone is not enough to be -- so the
-        assertions stay clean while the failure mode under test is real.
-
-        The stub carries a genuine header row (column labels) followed by a
-        data row: the fallback now actually classifies header/headerless via
-        a raw fastexcel probe (see _classify_excel_headerless_via_fastexcel)
-        rather than hardcoding has_header=True, so a stub shaped like real
-        headered data is what makes has_header=True a classification result
-        rather than an unverified assumption.
-        """
-        ole2_magic_bytes = bytes.fromhex("d0cf11e0a1b11ae1") + b"\x00" * 512
-
-        stub_df = pl.DataFrame({
-            "column_1": ["Date", "2026-01-01"],
-            "column_2": ["Amount", "42.5"],
-            "column_3": ["Description", "Coffee"],
-        })
-        mocker.patch("polars.read_excel", return_value=stub_df)
-        mocker.patch(_SHEET_NAMES, return_value=("Sheet1",))
-
+        """A native date's time suffix must not hide the first transaction."""
         result = read_file(
-            tmp_path / "legacy_replay.xls",
+            _LEGACY_SHEETS,
             FormatInfo(file_type="excel"),
-            sheet="Sheet1",
-            source_bytes=ole2_magic_bytes,
+            sheet="Headerless",
+            source_bytes=_LEGACY_SHEETS.read_bytes() if as_bytes else None,
         )
-        assert result.skip_rows == 0
-        assert result.has_header is True
+        assert result.has_header is False
+        assert len(result.df) == 2
 
-    def test_explicit_skip_rows_openpyxl_failure_falls_back_instead_of_raising(
-        self, tmp_path: Path, mocker: MockerFixture
-    ) -> None:
-        """A saved/matched format's explicit skip_rows must not crash either.
-
-        Before this fix, the EXPLICIT skip_rows branch's defense-in-depth
-        check (_excel_row_looks_like_data_at, called only when
-        explicit_skip and resolved_has_header) had no guard around openpyxl
-        at all — unlike the auto-detect branch above, which already falls
-        back on InvalidFileException/BadZipFile. A .xls-sourced saved/matched
-        TabularFormat (file_type is always "excel" — see
-        format_detector.py's _EXTENSION_MAP — never the literal "xls") with
-        skip_rows > 0 went from working (pre-PR: calamine/fastexcel handled
-        the whole read, openpyxl was never touched) to crashing with an
-        unhandled InvalidFileException.
-        Mirrors test_openpyxl_failure_falls_back_instead_of_raising's mocking
-        shape, but with an explicit skip_rows so the OTHER call site is the
-        one under test.
-        """
-        import openpyxl
-        from openpyxl.utils.exceptions import InvalidFileException
-
-        wb = openpyxl.Workbook()
-        ws = wb.active
-        assert ws is not None
-        ws.append(["Date", "Amount", "Description"])
-        ws.append(["2026-01-01", 42.50, "Coffee"])
-        path = tmp_path / "unreadable_by_openpyxl.xlsx"
-        wb.save(path)
-
-        mocker.patch(
-            "openpyxl.load_workbook",
-            side_effect=InvalidFileException("unsupported format"),
-        )
-
+    def test_explicit_skip_rows_on_legacy_xls_reads_a_real_header(self) -> None:
         result = read_file(
-            path, FormatInfo(file_type="excel"), skip_rows=0, sheet="Sheet"
-        )
-        assert result.skip_rows == 0
-        assert result.has_header is True
-        assert list(result.df.columns) == ["Date", "Amount", "Description"]
-
-    def test_explicit_skip_rows_bytes_bad_zip_falls_back_instead_of_raising(
-        self, tmp_path: Path, mocker: MockerFixture
-    ) -> None:
-        """Same defect, MCP confirm-after-preview replay (bytes) shape.
-
-        Mirrors test_bytes_path_openpyxl_bad_zip_falls_back_instead_of_raising,
-        but with an explicit skip_rows so the defense-in-depth call
-        (``_excel_row_looks_like_data_at_bounded``) is what hits the real
-        OLE2 bytes — given bytes, openpyxl skips its filename check and
-        fails inside ZipFile(...) with zipfile.BadZipFile rather than
-        InvalidFileException. Drives the sampler with the real leading
-        bytes of an OLE2 compound file so openpyxl raises BadZipFile on its
-        own, not because a mock says so.
-
-        Round 19: this safety check now genuinely falls back to a bounded
-        fastexcel/calamine probe rather than hardcoding False (the fixed
-        regression), so ``polars.read_excel`` is mocked with a
-        ``side_effect`` distinguishing the two DIFFERENT calls this read
-        now makes — the bounded probe (``has_header=False``, standing in
-        for calamine sampling one raw row) and the real full read
-        (``has_header=True``, standing in for calamine actually parsing a
-        well-formed legacy .xls stream) — rather than one mock serving
-        both indiscriminately. The probed row here is a genuine header
-        (labels, not a transaction), so the safety check still reads
-        False; the positive case (the probed row IS a transaction) is
-        covered separately.
-        """
-        ole2_magic_bytes = bytes.fromhex("d0cf11e0a1b11ae1") + b"\x00" * 512
-
-        stub_df = pl.DataFrame({
-            "Date": ["2026-01-01"],
-            "Amount": ["42.5"],
-            "Description": ["Coffee"],
-        })
-        # The bounded probe reads row 0 unheadered — a genuine label row,
-        # not a transaction, so the read goes ahead.
-        probe_df = pl.DataFrame({
-            "column_1": ["Date"],
-            "column_2": ["Amount"],
-            "column_3": ["Description"],
-        })
-
-        def _fake_read_excel(*args: object, **kwargs: object) -> pl.DataFrame:
-            return probe_df if kwargs.get("has_header") is False else stub_df
-
-        mocker.patch("polars.read_excel", side_effect=_fake_read_excel)
-        mocker.patch(_SHEET_NAMES, return_value=("Sheet1",))
-
-        result = read_file(
-            tmp_path / "legacy_replay.xls",
+            _LEGACY_SHEETS,
             FormatInfo(file_type="excel"),
             skip_rows=0,
-            sheet="Sheet1",
-            source_bytes=ole2_magic_bytes,
+            sheet="Transactions",
         )
-        assert result.skip_rows == 0
         assert result.has_header is True
-        assert list(result.df.columns) == ["Date", "Amount", "Description"]
+        assert result.df.columns == ["Date", "Amount", "Description"]
 
-    def test_explicit_skip_rows_on_legacy_xls_refuses_a_real_transaction(
-        self, tmp_path: Path, mocker: MockerFixture
-    ) -> None:
-        """A stale skip on a legacy .xls is refused too, read through fastexcel."""
-        ole2_magic_bytes = bytes.fromhex("d0cf11e0a1b11ae1") + b"\x00" * 512
-
-        stub_df = pl.DataFrame({
-            "Date": ["2026-01-01"],
-            "Amount": ["42.5"],
-            "Description": ["Coffee"],
-        })
-        # The bounded probe reads row 0 unheadered as a genuine transaction
-        # (date + amount) -- the row skip_rows=0 is about to consume.
-        probe_df = pl.DataFrame({
-            "column_1": ["2026-01-01"],
-            "column_2": ["42.50"],
-            "column_3": ["Coffee"],
-        })
-
-        def _fake_read_excel(*args: object, **kwargs: object) -> pl.DataFrame:
-            return probe_df if kwargs.get("has_header") is False else stub_df
-
-        mocker.patch("polars.read_excel", side_effect=_fake_read_excel)
-
+    def test_explicit_skip_rows_on_legacy_xls_refuses_a_real_transaction(self) -> None:
         with pytest.raises(UserError, match="as its header row"):
             read_file(
-                tmp_path / "legacy_replay.xls",
+                _LEGACY_SHEETS,
                 FormatInfo(file_type="excel"),
                 skip_rows=0,
-                sheet="Sheet1",
-                source_bytes=ole2_magic_bytes,
+                sheet="Headerless",
             )
 
-    def test_headerless_legacy_xls_not_eaten_as_header(
-        self, tmp_path: Path, mocker: MockerFixture
+    def test_workbook_with_a_chart_sheet_reads_its_transactions(
+        self, tmp_path: Path
     ) -> None:
-        """A genuinely headerless legacy .xls must not lose its first row.
+        import openpyxl
 
-        When openpyxl can't open the container at all (a real legacy .xls —
-        openpyxl never supported the binary format) AND no explicit
-        skip_rows or sheet is supplied, ``sheet_used`` stays ``None``
-        through auto-detection. Unconditionally setting ``skip_rows = 0``
-        with no classification signal at all would reintroduce MB-449 for
-        exactly this one file variant, since a headerless file's real first
-        transaction row would be eaten as the header. Classifying via a raw
-        unheadered fastexcel/calamine read instead (the engine that CAN open
-        a legacy .xls) gives the same ``_classify_header_rows`` signal the
-        openpyxl-backed path gets.
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        assert ws is not None
+        ws.append(["Date", "Amount", "Description"])
+        ws.append(["2026-01-01", 42.50, "Coffee"])
+        wb.create_chartsheet("Chart")
+        path = tmp_path / "chart.xlsx"
+        wb.save(path)
 
-        Drives the real (unmocked) openpyxl.load_workbook with the actual
-        leading bytes of an OLE2 compound file (legacy .xls's real container
-        format) via ``source_bytes`` — no ``sheet=`` is passed, so this
-        genuinely reaches the sheet-detection openpyxl call (unlike the
-        existing InvalidFileException/BadZipFile fallback tests, which all
-        pass an explicit ``sheet=`` and so never leave ``sheet_used`` as
-        ``None``) — so openpyxl fails on its own, not because a mock says
-        so. Only ``polars.read_excel`` is mocked, standing in for
-        calamine actually parsing a well-formed legacy .xls stream.
-        """
-        ole2_magic_bytes = bytes.fromhex("d0cf11e0a1b11ae1") + b"\x00" * 512
-
-        # infer_schema_length=0 forces every column to string dtype — mirror
-        # that shape so the stub behaves like a real unheadered read for
-        # _classify_header_rows, which indexes raw string cells.
-        stub_df = pl.DataFrame({
-            "column_1": ["2026-01-01", "2026-01-02"],
-            "column_2": ["42.5", "10"],
-            "column_3": ["Coffee", "Tea"],
-        })
-        mocker.patch("polars.read_excel", return_value=stub_df)
-        mocker.patch(_SHEET_NAMES, return_value=("Sheet1",))
-
-        result = read_file(
-            tmp_path / "legacy_headerless.xls",
-            FormatInfo(file_type="excel"),
-            source_bytes=ole2_magic_bytes,
-        )
-
-        assert result.has_header is False
-        assert len(result.df) == 2
-
-    def test_headerless_legacy_xls_native_date_not_eaten_as_header(
-        self, tmp_path: Path, mocker: MockerFixture
-    ) -> None:
-        """A headerless legacy .xls with native-date cells must not be eaten.
-
-        pl.read_excel(infer_schema_length=0) renders a native Excel
-        date/datetime cell as calamine's own text shape
-        ("2026-01-01 00:00:00", NOT the bare "2026-01-01" the sibling test
-        above stubs), but the rows are passed to _classify_header_rows
-        unnormalized. _DATE_FORMATS is date-only, so that time suffix defeats
-        date detection exactly as it would for the openpyxl-backed probe
-        (_excel_cell_text exists for precisely this reason) — the classifier
-        finds no row that looks like data, falls through to its own
-        (0, True, False) default, and a genuinely headerless file has its
-        first real transaction consumed as the header.
-        """
-        ole2_magic_bytes = bytes.fromhex("d0cf11e0a1b11ae1") + b"\x00" * 512
-
-        stub_df = pl.DataFrame({
-            "column_1": ["2026-01-01 00:00:00", "2026-01-02 00:00:00"],
-            "column_2": ["42.5", "10"],
-            "column_3": ["Coffee", "Tea"],
-        })
-        mocker.patch("polars.read_excel", return_value=stub_df)
-        mocker.patch(_SHEET_NAMES, return_value=("Sheet1",))
-
-        result = read_file(
-            tmp_path / "legacy_headerless_nativedate.xls",
-            FormatInfo(file_type="excel"),
-            source_bytes=ole2_magic_bytes,
-        )
-
-        assert result.has_header is False
-        assert len(result.df) == 2
-
-    def test_headerless_legacy_xls_with_explicit_sheet_not_eaten_as_header(
-        self, tmp_path: Path, mocker: MockerFixture
-    ) -> None:
-        """The explicit-``--sheet`` legacy-.xls path needs the same classification.
-
-        The calamine-based headerless classification above only runs when
-        ``sheet_used is None`` (no
-        ``--sheet``/saved-format sheet given). A caller-supplied sheet name
-        skips straight to ``_excel_sample_rows``, which raises
-        InvalidFileException/BadZipFile on a genuine legacy .xls same as
-        before — but the except clause hardcoded ``skip_rows = 0``
-        (headered) instead of running the SAME fastexcel fallback, silently
-        reintroducing MB-449 for exactly this one variant. Mirrors the
-        no-``--sheet`` test above but passes ``sheet="Sheet1"`` explicitly.
-        """
-        ole2_magic_bytes = bytes.fromhex("d0cf11e0a1b11ae1") + b"\x00" * 512
-
-        stub_df = pl.DataFrame({
-            "column_1": ["2026-01-01", "2026-01-02"],
-            "column_2": ["42.5", "10"],
-            "column_3": ["Coffee", "Tea"],
-        })
-        mocker.patch("polars.read_excel", return_value=stub_df)
-        mocker.patch(_SHEET_NAMES, return_value=("Sheet1",))
-
-        result = read_file(
-            tmp_path / "legacy_headerless.xls",
-            FormatInfo(file_type="excel"),
-            sheet="Sheet1",
-            source_bytes=ole2_magic_bytes,
-        )
-
-        assert result.has_header is False
-        assert len(result.df) == 2
+        result = read_file(path, FormatInfo(file_type="excel"))
+        assert result.sheet_used == "Sheet"
+        assert len(result.df) == 1
 
     def test_invalid_sheet_name_raises_clean_error_not_keyerror(
         self, tmp_path: Path
     ) -> None:
-        """An invalid --sheet name must raise a classified error, not KeyError.
-
-        The auto-detect classification branch calls ``_excel_sample_rows``
-        whenever ``sheet_used`` is non-None and no explicit ``skip_rows`` is
-        given. ``_excel_sample_rows`` does ``wb[sheet_name]`` with no KeyError
-        guard, and openpyxl's ``Workbook.__getitem__`` raises a bare
-        ``KeyError`` for an unknown sheet name — which
-        ``src/moneybin/errors.py`` deliberately excludes from its generic
-        ``LookupError`` classification, so it used to reach the caller as an
-        unclassified traceback instead of a clean error. The real
-        ``pl.read_excel`` read independently raises its own ``ValueError``
-        for the same bad sheet name (already classified by
-        ``handle_cli_errors``), so the fix routes the KeyError into the same
-        fastexcel-fallback helper the legacy-.xls case uses, which lets that
-        clean ValueError propagate instead of the raw KeyError.
-        """
+        """An unknown --sheet name is a clean error, not a raw traceback."""
         import openpyxl
 
         wb = openpyxl.Workbook()
@@ -1292,23 +1009,11 @@ class TestExcelReader:
     def test_headerless_classification_probe_bounds_the_read_to_30_rows(
         self, mocker: MockerFixture
     ) -> None:
-        """The legacy-.xls classification probe must cap the read at 30 rows.
-
-        Performance finding: materializing the WHOLE sheet and slicing
-        with ``.head(30)`` afterward parses every row this function never
-        uses, and ``_read_excel``'s real read parses the whole sheet again
-        right after — a large legacy ``.xls`` paid for two complete
-        parses, including files later rejected by the row limit. Pins the
-        call shape (Mock Boundaries, testing.md): the fix asks
-        ``pl.read_excel`` for ``n_rows=30`` directly rather than relying on
-        a post-hoc slice, so this asserts the real argument reaches the
-        read instead of trusting the returned value alone (which looks
-        identical either way).
-        """
+        """Header detection must not parse the whole sheet before the real read does."""
         stub_df = pl.DataFrame({"c1": ["Date"], "c2": ["Amount"]})
         mock_read = mocker.patch("polars.read_excel", return_value=stub_df)
 
-        _classify_excel_headerless_via_fastexcel(
+        _excel_sample_rows(
             Path("/nonexistent.xls"), sheet_name="Sheet1", source_bytes=b"stub"
         )
 
@@ -1830,8 +1535,8 @@ class TestHeaderlessAcrossFormats:
     def test_xlsx_with_native_date_cells(self, tmp_path: Path) -> None:
         """A spreadsheet-native export stores dates as date cells, not text.
 
-        openpyxl hands those back as ``datetime``, whose ``str()`` carries a
-        time suffix that the date-only ``_DATE_FORMATS`` cannot match — so
+        fastexcel hands those back as text with a
+        time suffix the date-only ``_DATE_FORMATS`` cannot match — so
         without normalization the classifier sees no date anywhere, falls back
         to "row 0 is a header", and eats the first transaction exactly as
         before the fix. Every other fixture here writes the date as a string,

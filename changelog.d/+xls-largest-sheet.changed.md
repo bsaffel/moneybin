@@ -1,0 +1,1 @@
+An older Excel file (`.xls`) imported without naming a sheet now reads the sheet with the most rows, as `.xlsx` files do, instead of the first. An `.xls` file imported before this change may be read again instead of reported as already imported.

@@ -3917,7 +3917,7 @@ def import_preview(
                 repr(format_info.delimiter) if format_info.delimiter else "not set",
             ),
             ("Encoding", str(format_info.encoding)),
-            *([("Sheet", read_result.sheet_read)] if read_result.sheet_read else []),
+            *([("Sheet", read_result.sheet_used)] if read_result.sheet_used else []),
             *(
                 [("Other sheets", ", ".join(read_result.other_sheets))]
                 if read_result.other_sheets
@@ -4051,7 +4051,7 @@ def _emit_tabular_preview(
                 rows_read=len(result.df),
                 columns=list(result.df.columns),
                 mapping=dict(mapping),
-                sheet=result.sheet_read,
+                sheet=result.sheet_used,
                 other_sheets=result.other_sheets,
                 header_position_ambiguous=result.header_position_ambiguous,
                 header_position_ambiguous_rows=disputed_row_fields(
