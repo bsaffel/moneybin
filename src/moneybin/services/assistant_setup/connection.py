@@ -66,6 +66,11 @@ class ConnectionAttempt:
     launch_context: LaunchContext
     attempt: str = field(default_factory=lambda: secrets.token_urlsafe(32), repr=False)
 
+    @property
+    def expected_host(self) -> str:
+        """Use the same verified host for the catalog and the pairing receipt."""
+        return "claude-ai" if self.assistant == "claude" else "chatgpt"
+
 
 @dataclass(frozen=True)
 class ObservedConnection:
@@ -337,7 +342,7 @@ class ConnectionSession:
         """Only a receipt from this exchange can identify the recipient."""
         if self.phase != "pairing_pending" or self.generation is None:
             raise GuidedStepError
-        expected = "claude-ai" if self.binding.assistant == "claude" else "chatgpt"
+        expected = self.binding.expected_host
         check_active()
         review = await setup.from_pairing(
             attempt=self.binding.attempt,
@@ -349,6 +354,20 @@ class ConnectionSession:
             return self
         try:
             check_active()
+            # OAuth can finish between the initial catalog read and receipt pickup.
+            runtime = await setup.runtime(self.binding)
+            observed = self.checked(runtime)
+            current = observed.active_connection
+            check_active()
+            if (
+                current is None
+                or current.recipient is None
+                or runtime.generation != self.generation
+                or self.preflight is None
+                or runtime.resource_url != self.preflight.readiness.address
+                or not review.matches_recipient(current.recipient)
+            ):
+                raise ReviewUnavailableError
             terms = await review.review()
             check_active()
             host = remote_host_for_recipient_name(expected)
@@ -365,7 +384,13 @@ class ConnectionSession:
                 or now >= min(terms.review_expires_at, decline_end)
             ):
                 raise ReviewUnavailableError
-            return replace(self, phase="review_access", review=review, terms=terms)
+            return replace(
+                observed,
+                revision=self.revision,
+                phase="review_access",
+                review=review,
+                terms=terms,
+            )
         except BaseException:
             review.close()
             raise

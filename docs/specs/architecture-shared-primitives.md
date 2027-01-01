@@ -498,7 +498,7 @@ Two narrow naming changes rode along with this spec landing — both shipped. Re
 
 ## References
 
-### Authoritative living docs
+### Related specs
 
 - [`mcp-architecture.md`](mcp-architecture.md) — MCP design philosophy, tool taxonomy, sensitivity tiers, response envelope.
 - [`moneybin-mcp.md`](moneybin-mcp.md) — Concrete tool/prompt enumeration; v2 in progress.

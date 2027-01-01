@@ -115,7 +115,7 @@ async def launch_and_read(server: StdioServerParameters) -> float:
 
 
 def check_installed_from_bundle(extension: Path, env: dict[str, str]) -> None:
-    """Fail unless the running package came from the bundled wheel."""
+    """Fail unless MoneyBin and its programs came intact from the bundled wheel."""
     python = extension / ".venv" / "bin" / "python"
     location = subprocess.run(  # noqa: S603  # the bundle's own interpreter
         [str(python), "-c", "import moneybin; print(moneybin.__file__)"],
@@ -127,6 +127,8 @@ def check_installed_from_bundle(extension: Path, env: dict[str, str]) -> None:
     ).stdout.strip()
     if not Path(location).resolve().is_relative_to(extension.resolve()):
         raise RuntimeError(f"MoneyBin was imported from {location}.")
+    checker = Path(__file__).with_name("check_remote_bundle.py")
+    subprocess.run([str(python), "-I", str(checker)], cwd=extension, check=True)  # noqa: S603  # the bundle's own interpreter
 
 
 def check_offline_failure(bundle: Path, work: Path, env: dict[str, str]) -> None:

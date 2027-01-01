@@ -58,7 +58,7 @@ jobs:
             fi
             # Only these change what Homebrew installs or how. release.yml runs
             # the same test on every release.
-            if echo "$CHANGED" | grep -qE '^(packaging/homebrew/|scripts/(build_release|smoke_).*|scripts/render_homebrew|uv\.lock|pyproject\.toml|\.github/workflows/(ci|release)\.yml|src/moneybin/services/sync_schedule_native\.py)'; then
+            if echo "$CHANGED" | grep -qE '^(packaging/homebrew/|scripts/(build_release|build_mac_wheel|check_remote_bundle|smoke_).*|scripts/render_homebrew|packaging/macos/|src/moneybin/mcp/remote/release_pins\.py|uv\.lock|pyproject\.toml|\.github/workflows/(ci|release)\.yml|src/moneybin/services/sync_schedule_native\.py)'; then
               echo "homebrew=true" >> $GITHUB_OUTPUT
             fi
           else
@@ -264,6 +264,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.12"
+      - uses: ./.github/actions/mac-programs
       - name: Build what a release publishes
         run: scripts/build_release.sh dist
       - name: Install with Homebrew and run the real user path
@@ -276,7 +277,7 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.code == 'true' && github.event_name != 'schedule' && !inputs.record_durations
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -285,10 +286,12 @@ jobs:
           python-version: "3.12"
           enable-cache: true
 
+      - uses: ./.github/actions/mac-programs
       - name: Build the bundle
         run: |
           uv build --wheel --out-dir dist
-          uv run python scripts/build_mcpb.py --wheel dist/*.whl
+          uv run python scripts/build_mac_wheel.py build --wheel dist/*.whl --out-dir dist-mac
+          uv run python scripts/build_mcpb.py --wheel dist-mac/*.whl
           unzip -q dist-mcpb/*.mcpb -d "$RUNNER_TEMP/bundle"
           npx --yes @anthropic-ai/mcpb@2.1.2 validate "$RUNNER_TEMP/bundle/manifest.json"
 

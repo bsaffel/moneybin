@@ -185,7 +185,8 @@ the draft. Rung 1 stays **in progress** until the first release is published and
 the tap carries its formula.
 
 **GitHub Releases is the main channel** (2026-12-26). Homebrew and
-the `.mcpb` bundle come from it. Each release holds the wheel, the sdist, a
+the `.mcpb` bundle come from it. Each release holds two wheels (one for Apple silicon
+Macs with the remote-access programs, one for everything else), the sdist, a
 hash-locked dependency list, the Homebrew formula, the `.mcpb` bundle,
 `SHA256SUMS`, and a build provenance attestation. Dependencies download from
 PyPI, each pinned by hash.
@@ -193,7 +194,7 @@ PyPI, each pinned by hash.
 **PyPI is an extra channel, named `moneybin-finance`** (2026-12-26). The
 `moneybin` name there belongs to an unrelated party. Publishing the GitHub
 Release starts `post-release.yml`, which installs the public files, then
-uploads the same wheel and sdist through Trusted Publishing. PyPI never accepts
+uploads the same wheels and sdist through Trusted Publishing. PyPI never accepts
 a version twice, so the upload comes last. If the `moneybin` name becomes
 available, moving to it is a separate decision.
 

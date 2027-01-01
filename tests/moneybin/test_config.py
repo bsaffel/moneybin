@@ -1,7 +1,10 @@
 """Tests for MoneyBin configuration system."""
 
+import re
+from pathlib import Path
+
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from moneybin.config import MCPConfig
 
@@ -301,3 +304,20 @@ def test_remote_http_concurrency_default_and_lower_bound() -> None:
 
     assert RemoteMCPConfig().max_http_concurrency == 8
     assert RemoteMCPConfig(max_http_concurrency=1).max_http_concurrency == 1
+
+
+def test_env_example_lists_only_settings_that_exist() -> None:
+    """Unknown settings are ignored silently, so a stale example would mislead."""
+    from moneybin.config import MoneyBinSettings
+
+    example = Path(__file__).parents[2] / ".env.example"
+    names = re.findall(r"^#? ?MONEYBIN_(\w+)=", example.read_text(), re.MULTILINE)
+    assert names
+    for name in names:
+        model: type[BaseModel] = MoneyBinSettings
+        for part in name.lower().split("__"):
+            fields = {f.alias or key: f for key, f in model.model_fields.items()}
+            assert part in fields, f"MONEYBIN_{name} is not a setting"
+            annotation = fields[part].annotation
+            if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+                model = annotation

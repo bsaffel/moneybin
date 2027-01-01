@@ -162,13 +162,8 @@ unattributed callback or a newly appearing catalog row alone is insufficient.
 The local wizard owns browser authentication, CSRF protection and cancellation.
 No public MCP method or generic control proxy may create a review.
 
-**Scope of the implemented flow.** The steps below describe the current report
-grant. The [remote MCP contract](authenticated-remote-mcp.md#one-assistant-connection-per-profile)
-extends the same review to financial operations. The owner must see the
-verified assistant, profile, disclosures and supported changes before Allow.
-A disclosure record alone never permits a mutation. Recheck the operation,
-current grant and disclosure at their enforcement points. Require fresh review
-for wider terms. Sharing a connector with AI Data adds no authority.
+For the successor design covering financial operations, see
+[One assistant connection per profile](authenticated-remote-mcp.md#one-assistant-connection-per-profile).
 
 - `review()` returns the recipient, profile, read operations, classes, purpose,
   duration for each choice, review expiry, standing disclosure and opaque revision. Display these together in

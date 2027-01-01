@@ -13,6 +13,13 @@ class Moneybin < Formula
   on_macos do
     # Several locked dependencies publish no Intel macOS build.
     depends_on arch: :arm64
+
+    # The same MoneyBin with the programs that remote access runs. A resource,
+    # because Homebrew allows no url that differs by platform.
+    resource "mac-wheel" do
+      url "@BASE_URL@/@MAC_WHEEL@", using: :nounzip
+      sha256 "@MAC_WHEEL_SHA256@"
+    end
   end
 
   # Homebrew's longer install names don't fit in some prebuilt libraries.
@@ -37,9 +44,14 @@ class Moneybin < Formula
   end
 
   def install
+    wheel_dir = buildpath
+    if OS.mac?
+      wheel_dir = buildpath/"mac-wheel"
+      resource("mac-wheel").stage(wheel_dir)
+    end
     virtualenv_create(libexec, python3, system_site_packages: false)
     system python3, "-m", "pip", "--python=#{libexec}/bin/python", "install",
-           "--no-index", "--no-deps", *buildpath.glob("wheels/*.whl"), *buildpath.glob("*.whl")
+           "--no-index", "--no-deps", *buildpath.glob("wheels/*.whl"), *wheel_dir.glob("*.whl")
     bin.install_symlink libexec/"bin/moneybin"
   end
 

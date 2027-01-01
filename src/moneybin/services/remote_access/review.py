@@ -151,6 +151,10 @@ class ConnectionReview:
         self._busy = False
         self._uncertain: GrantApproval | None = None
 
+    def matches_recipient(self, recipient: VerifiedConnection) -> bool:
+        """Compare the catalog observation with this exchange's private receipt."""
+        return recipient == self._connection
+
     def close(self) -> None:
         """Cancel without changing profile, connection or standing consent."""
         self._closed = True

@@ -10,6 +10,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
+from moneybin.mcp.remote import release_pins
 from moneybin.mcp.remote.guardian_job import HandoffError, ready_session, rendezvous
 from moneybin.mcp.remote.native_session import (
     STARTUP_TIMEOUT_SECONDS,
@@ -20,8 +21,8 @@ from moneybin.mcp.remote.native_session import (
 logger = logging.getLogger(__name__)
 
 
-# Set by the trusted Mac release build. Source checkouts have no native payload.
-GUARDIAN_SHA256: str | None = None
+# Source checkouts have the pin but no native payload.
+GUARDIAN_SHA256 = release_pins.GUARDIAN_SHA256
 
 
 def guardian_executable() -> Path:

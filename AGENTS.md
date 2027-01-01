@@ -152,17 +152,19 @@ Feature specs live in `docs/specs/`. The **[Spec Index](docs/specs/INDEX.md)** i
   implementation.
 - **When starting**, update status to `in-progress` (spec file + `INDEX.md`).
 - **When complete**, reconcile the spec to the delivered implementation, then
-  update it to `implemented`. An implemented spec records the shipped decision
-  boundary; supersede it only for a material replacement, not ordinary
-  follow-up work. See `.claude/rules/shipping.md` for README updates.
+  update it to `implemented`. From then on a Feature or Umbrella spec is a
+  frozen record: do not edit it for follow-up work, and supersede it only for a
+  material replacement. Architecture and Framework specs stay current; update
+  them with the change that alters them. The type is in `INDEX.md`. See
+  `.claude/rules/shipping.md` for README updates.
 - **Counters**: Add one only when you can name the question it answers and what someone would do differently; otherwise write a log line. Existing ones: `src/moneybin/metrics/registry.py`.
 - Statuses: `draft` → `ready` → `in-progress` → `implemented`.
 
 ## Plans vs Specs
 
 Specs are public, durable design records in `docs/specs/`; revise them through
-the initial implementation and freeze them when it ships. Plans and session
-evidence are execution records, not current truth. Keep disposable plans in the
+the initial implementation, then freeze or maintain them by type (above). Plans
+and session evidence are execution records, not current truth. Keep disposable plans in the
 harness's scratch space. Store plans or evidence that must survive sessions in
 `bsaffel/moneybin-private` through a pull request, and link them from the
 MoneyBin Linear project. Never write new work to the legacy local `private/` <!-- retired-route-description-ok -->

@@ -202,6 +202,12 @@ AI Data. Verify the assistant and owner independently. A client-supplied label,
 prompt or UI mode cannot select permissions. Never transfer approval to another
 client, connection or profile. Credential refresh preserves the original limits.
 
+Extend the [report consent flow](remote-consent-gate.md) to financial operations.
+Show the verified assistant, profile, disclosures and supported changes before
+Allow. A disclosure record alone never permits a mutation. Recheck the operation,
+current grant and disclosure at their enforcement points. Require fresh review
+for wider terms. Sharing a connector with AI Data adds no authority.
+
 Reporting tools and dashboard refresh queries stay read-only. A shared
 credential can also invoke separately classified write tools within its grant.
 MoneyBin cannot guarantee that a host artifact will only request reads.
@@ -554,6 +560,20 @@ both Tailscale executables before reading the enrollment. The release also
 supplies the allowed Pocket ID static assets. Pocket ID’s embedded actor needs
 a loopback UDP port. Verify the actual binding and concurrent profile isolation
 on each supported Mac runtime before release.
+
+`scripts/build_mac_wheel.py build` adds the programs to a finished
+platform-independent wheel and writes a second one tagged for Apple silicon and
+macOS 13 or later. The Python in both is identical. It compiles Tailscale and
+Caddy from their tagged Go modules, because Tailscale publishes no standalone
+Mac programs, and downloads Pocket ID's own signed release file. It refuses any
+program whose digest differs from `mcp/remote/release_pins.py`. To change a
+version, edit it in the script and run `scripts/build_mac_wheel.py pin`, which
+checks Pocket ID's build attestation and regenerates the digests and asset list.
+The guardian is a short launcher for the installed environment's interpreter.
+
+Homebrew on macOS, the Claude Desktop bundle and the release files all carry
+this wheel. Linux installs the platform-independent one. `scripts/install_main.sh`
+builds the same wheel from `main` for testing before a release.
 
 Run `python -I scripts/check_remote_bundle.py` with the interpreter containing
 the candidate MoneyBin package and its remote dependencies. The check reads

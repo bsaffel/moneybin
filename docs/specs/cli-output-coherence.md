@@ -1,4 +1,4 @@
-# Feature: CLI Output Coherence
+# CLI Output Coherence
 
 ## Status
 <!-- draft | ready | in-progress | implemented -->
