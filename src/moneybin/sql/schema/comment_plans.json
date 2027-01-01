@@ -3699,13 +3699,13 @@
   ]
  },
  "sql/schema/app_transaction_id_aliases.sql": {
-  "sha256": "1a7cd70337680a088d153f649091ecf6d245653b80cd6157f943cada511e0a45",
+  "sha256": "1a3afcbdec2ca491622e1e1691587d1200bf3ca4da7302dd0cd360d645553d33",
   "plan": [
    {
     "schema_name": "app",
     "table_name": "transaction_id_aliases",
     "table_sql": "app.transaction_id_aliases",
-    "table_comment": "Transaction-id forwarding map (M1S, account-identity-resolution.md Decision 4 / ADR-015).\n   Append-only old_id -> new_id pointers, written only when a dedup merge changes a transaction_id (the Plaid\n   pending_transaction_id model). SQL, agent, external, and curation-FK references resolve old->new through it,\n   so a held id stays resolvable -- never an orphan -- even though it is not byte-stable across merges.\n   old_transaction_id is the PK: each old id forwards to exactly one new id.",
+    "table_comment": "Transaction-id forwarding map (M1S, account-identity-resolution.md Decision 4 / ADR-015).\n   old_id -> new_id pointers, written only when a dedup merge changes a transaction_id (the Plaid\n   pending_transaction_id model) and never deleted. A pointer is redirected only when its merge was undone and\n   the old id is superseded again. SQL, agent, external, and curation-FK references resolve old->new through it,\n   so a held id stays resolvable -- never an orphan -- even though it is not byte-stable across merges.\n   old_transaction_id is the PK: each old id forwards to exactly one new id.",
     "column_comments": [
      [
       "old_transaction_id",
@@ -3717,7 +3717,7 @@
      ],
      [
       "created_at",
-      "when this alias was recorded"
+      "when this alias was recorded or last redirected"
      ]
     ]
    }

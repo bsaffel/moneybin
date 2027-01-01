@@ -40,10 +40,10 @@ This spec covers pillars A (same-record dedup) and C (golden-record merge rules)
      [`matching-exact-key-dedup.md`](matching-exact-key-dedup.md).
    - **Tier 2b, below that threshold:** discarded, since a false positive would
      silently drop a real transaction and there is no review queue for
-     within-source overlaps.
+     within-source overlaps. An undone pair is the one exception (Requirement 7).
 5. Thresholds are configurable via Pydantic settings.
 6. All match decisions (auto and user) are persisted in `app.match_decisions` with confidence score, signals used, decider, and timestamp.
-7. Any auto-merge can be reversed. After reversal, re-running the matcher re-proposes (does not re-apply) the same pair.
+7. Any auto-merge can be reversed, by `transactions matches undo` (one merge) or the audit undo (every merge of a run). After reversal, re-running the matcher re-proposes (does not re-apply) the same pair: a `reversed` decision makes the pair pending on either tier, whatever it scores. The same holds for any edge that would reconnect the two rows through a third copy.
 8. Rejected pairs are not re-proposed by the matcher.
 
 ### Merge rules

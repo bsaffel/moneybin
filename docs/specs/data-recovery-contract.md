@@ -318,7 +318,8 @@ Surfaced during the 2026-05-19 brainstorm and prior agent-experience reports:
     `{kind: "match", decision_id, decision}`, where `decision` is `"accept"`
     or `"reject"`. Rejecting an already-accepted match errors with a recovery
     action pointing at `system_audit_undo`. The CLI
-    `moneybin transactions matches undo` calls the same audited recovery path.
+    `moneybin transactions matches undo` reverses one merge and returns its
+    curation through the same code.
     There is no
     `match_group_id`/`primary` write surface — `match_group_id` is a derived
     prep-layer column (the connected-component group key in
@@ -328,8 +329,8 @@ Surfaced during the 2026-05-19 brainstorm and prior agent-experience reports:
 
     No dedicated match-undo MCP tool. `app.match_decisions` is protected by
     Invariant 10 → audit_log → `system_audit_undo`. The existing CLI
-    `moneybin transactions matches undo` migrates to call `system_audit_undo`
-    internally.
+    `moneybin transactions matches undo` stays: it reverses one merge, while
+    `system_audit_undo` reverses every merge of a matching run.
 
 11. **Project rule.** A new always-loaded workflow rule lands at `.claude/rules/data-recovery.md`. It codifies:
 
@@ -599,8 +600,9 @@ Deviations from the design as written, with rationale:
   the pre-built `recovery_actions[]` (the `system_audit_undo` call for the entry's
   state — the same structured shape the error envelope carries). The current
   history projection accepts only `view`, `limit`, and `cursor`.
-- **`transactions matches undo` not migrated.** Re-pointing that command at
-  `system_audit_undo` stays PR 5 work (it keys on `match_id`, not `operation_id`).
+- **`transactions matches undo` not migrated.** It keys on `match_id`, not
+  `operation_id`, and one matching run writes many matches under one operation.
+  Both commands return curation through `curation_follows_undo`.
 - **Service-level integration coverage** lives in `test_undo_service.py` (real DB,
   real repos, no mocks) plus the surface E2E in `test_e2e_transaction_curation.py`,
   rather than separate `tests/integration/test_audit_undo*.py` files.
@@ -648,7 +650,8 @@ Shipped on `feat/data-recovery-doctor-recipes`. Status stays `in-progress` (PR 5
 
 The matching workflow is implemented through the three standard tools described
 above. The CLI keeps its existing commands and reaches the same service outcomes;
-`moneybin transactions matches undo` uses `system_audit_undo`. Surface and
+`moneybin transactions matches undo` shares its curation return with
+`system_audit_undo`. Surface and
 cross-surface tests assert equivalent JSON outcomes.
 
 ### PR 6 — `RefreshResult` error surfacing

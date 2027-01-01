@@ -376,6 +376,24 @@ def get_rejected_pairs(
     return [dict(zip(columns, row, strict=True)) for row in rows]
 
 
+def get_undone_dedup_pairs(
+    db: Database,
+) -> list[tuple[tuple[str, str, str], tuple[str, str, str]]]:
+    """Both rows of every dedup decision someone took back, as matcher nodes.
+
+    The matcher may propose such a pair again but never merges it by itself.
+    """
+    rows = db.execute(
+        f"""
+        SELECT DISTINCT source_type_a, source_transaction_id_a,
+                        source_type_b, source_transaction_id_b, account_id
+        FROM {MATCH_DECISIONS.full_name}
+        WHERE match_status = 'reversed' AND match_type = 'dedup'
+        """  # noqa: S608  # TableRef constant; no interpolated values
+    ).fetchall()
+    return [((r[0], r[1], r[4]), (r[2], r[3], r[4])) for r in rows]
+
+
 def get_match_log(
     db: Database, *, limit: int | None = 50, match_type: str | None = None
 ) -> list[dict[str, Any]]:

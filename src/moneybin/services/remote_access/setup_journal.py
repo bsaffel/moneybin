@@ -73,11 +73,15 @@ def _private(info: os.stat_result, *, directory: bool) -> bool:
 
 @contextmanager
 def _directory(
-    bootstrap: ProfileBootstrap, ownership: ProfileOwnership, *, create: bool
+    bootstrap: ProfileBootstrap,
+    ownership: ProfileOwnership,
+    *,
+    create: bool,
+    existing_authority: bool = False,
 ) -> Generator[tuple[int, int]]:
     if bootstrap.state_dir != ownership.state_dir:
         raise SetupJournalError(_ERROR)
-    ownership.assert_authority_bootstrap()
+    ownership.require_setup_namespace(existing_authority=existing_authority)
     state = open_state_directory(ownership.state_dir, create=False)
     directory: int | None = None
     try:
@@ -88,17 +92,22 @@ def _directory(
                 pass
             os.fsync(state)
         directory = os.open(_DIRECTORY, _DIRECTORY_FLAGS, dir_fd=state)
-        _check_directory(state, directory, ownership)
+        _check_directory(state, directory, ownership, existing_authority)
         yield state, directory
-        _check_directory(state, directory, ownership)
+        _check_directory(state, directory, ownership, existing_authority)
     finally:
         if directory is not None:
             os.close(directory)
         os.close(state)
 
 
-def _check_directory(state: int, directory: int, ownership: ProfileOwnership) -> None:
-    ownership.assert_authority_bootstrap()
+def _check_directory(
+    state: int,
+    directory: int,
+    ownership: ProfileOwnership,
+    existing_authority: bool = False,
+) -> None:
+    ownership.require_setup_namespace(existing_authority=existing_authority)
     opened = os.fstat(directory)
     named = os.stat(_DIRECTORY, dir_fd=state, follow_symlinks=False)
     if not _private(opened, directory=True) or _identity(opened) != _identity(named):
@@ -215,11 +224,20 @@ class SetupJournal:
 
     @classmethod
     def open(
-        cls, *, bootstrap: ProfileBootstrap, ownership: ProfileOwnership
+        cls,
+        *,
+        bootstrap: ProfileBootstrap,
+        ownership: ProfileOwnership,
+        existing_authority: bool = False,
     ) -> SetupJournal:
         """Recover only the journaled IDs bound to the exact immutable bootstrap."""
         try:
-            with _directory(bootstrap, ownership, create=False) as (state, directory):
+            with _directory(
+                bootstrap,
+                ownership,
+                create=False,
+                existing_authority=existing_authority,
+            ) as (state, directory):
                 descriptor = os.open(
                     _NAME,
                     os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,

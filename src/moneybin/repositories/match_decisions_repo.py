@@ -389,3 +389,23 @@ class MatchDecisionsRepo(BaseRepo):
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
+
+    def _delete_by_pk(self, row: dict[str, Any]) -> dict[str, Any] | None:
+        """Mark an undone merge reversed instead of deleting its row.
+
+        ``BaseRepo.undo_event`` reaches here for a decision the matcher accepted
+        as it wrote it. The kept row is what tells the next run to ask about the
+        pair instead of merging it again; a proposal nobody decided still goes.
+        """
+        if row["match_status"] != "accepted":
+            return super()._delete_by_pk(row)
+        self._db.execute(
+            f"""
+            UPDATE {MATCH_DECISIONS.full_name}
+            SET reversed_at = CURRENT_TIMESTAMP, reversed_by = 'user',
+                match_status = 'reversed'
+            WHERE match_id = ?
+            """,  # noqa: S608  # TableRef + parameterized values
+            [row["match_id"]],
+        )
+        return self._read_row(str(row["match_id"]))

@@ -39,6 +39,7 @@ from moneybin.matching.aliasing import (
     resolve_curation_transaction_id,
 )
 from moneybin.matching.engine import MatchResult, MatchRunError
+from moneybin.matching.persistence import get_active_dedup_edges, get_pending_matches
 from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
 from moneybin.repositories.transaction_categories_repo import TransactionCategoriesRepo
@@ -48,6 +49,8 @@ from moneybin.repositories.transaction_splits_repo import TransactionSplitsRepo
 from moneybin.repositories.transaction_tags_repo import TransactionTagsRepo
 from moneybin.services.import_service import ImportService
 from moneybin.services.matching_service import MatchingService
+from moneybin.services.mutation_context import operation
+from moneybin.services.undo_service import UndoService
 from tests.moneybin.db_helpers import (
     CORE_BRIDGE_TRANSFERS_DDL,
     CORE_DIM_ACCOUNTS_DDL,
@@ -1183,3 +1186,220 @@ class TestSplitsAreNeverMovedOntoAnAlreadySplitTransaction:
             ofx_id: ["split0001000"],
         }
         assert _published_line_total(pipeline_db) == Decimal("-12.34")
+
+
+_UNDO_COMMANDS = ("matches_undo", "audit_undo")
+
+
+def _run_matcher(db: Database) -> str:
+    """One matching run under its own operation, as every surface binds it."""
+    with operation() as run_op:
+        MatchingService(db).run(actor="cli")
+    return run_op
+
+
+def _undo_run(db: Database, command: str, run_op: str) -> None:
+    """Undo every merge one run made, through either undo command."""
+    if command == "audit_undo":
+        UndoService(db).undo(run_op, actor="mcp")
+        return
+    for edge in get_active_dedup_edges(db, statuses=("accepted",)):
+        MatchingService(db).undo(edge["match_id"], actor="cli")
+
+
+def _dedup_statuses(db: Database) -> list[str]:
+    """Statuses of the decisions still in force, reversed history left out."""
+    return sorted(
+        str(row[0])
+        for row in db.execute(
+            "SELECT match_status FROM app.match_decisions "
+            "WHERE match_type = 'dedup' AND match_status <> 'reversed'"
+        ).fetchall()
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("command", _UNDO_COMMANDS)
+class TestAnUndoneAutomaticMergeStaysUndone:
+    """Undo gives the edits back, and only a person can merge the pair again."""
+
+    def test_the_pair_waits_in_review_and_the_edits_stay(
+        self, pipeline_db: Database, command: str
+    ) -> None:
+        """Merge, undo, run again: a proposal, never a second merge."""
+        csv_id = _load_csv_row(pipeline_db, transaction_id="csv_1234", import_id="imp1")
+        _curate(pipeline_db, csv_id)
+        ofx_id = _load_ofx_row(
+            pipeline_db, source_transaction_id="ofx_5678", import_id="imp2"
+        )
+        run_op = _run_matcher(pipeline_db)
+        assert _live_ids(pipeline_db) == {ofx_id}, "the matcher merged on its own"
+
+        _undo_run(pipeline_db, command, run_op)
+
+        assert _live_ids(pipeline_db) == {csv_id, ofx_id}
+        assert _curation_ids(pipeline_db) == dict.fromkeys(_CURATION_TABLES, [csv_id])
+
+        for _ in range(2):
+            _run_matcher(pipeline_db)
+            assert _dedup_statuses(pipeline_db) == ["pending"]
+            assert _live_ids(pipeline_db) == {csv_id, ofx_id}
+            assert _curation_ids(pipeline_db) == dict.fromkeys(
+                _CURATION_TABLES, [csv_id]
+            )
+
+    def test_every_merge_of_one_run_stays_undone(
+        self, pipeline_db: Database, command: str
+    ) -> None:
+        """Two unrelated merges in one run: both rules hold for each."""
+        first = _load_csv_row(pipeline_db, transaction_id="csv_1234", import_id="imp1")
+        second = _load_csv_row(
+            pipeline_db, transaction_id="csv_2345", import_id="imp1", amount="-56.78"
+        )
+        _curate(pipeline_db, first, suffix="0001")
+        _curate(pipeline_db, second, suffix="0002")
+        anchors = {
+            _load_ofx_row(
+                pipeline_db, source_transaction_id="ofx_5678", import_id="imp2"
+            ),
+            _load_ofx_row(
+                pipeline_db,
+                source_transaction_id="ofx_6789",
+                import_id="imp2",
+                amount="-56.78",
+            ),
+        }
+        run_op = _run_matcher(pipeline_db)
+        assert _live_ids(pipeline_db) == anchors
+
+        _undo_run(pipeline_db, command, run_op)
+        _run_matcher(pipeline_db)
+
+        assert _dedup_statuses(pipeline_db) == ["pending", "pending"]
+        assert _live_ids(pipeline_db) == {first, second} | anchors
+        assert _curation_ids(pipeline_db) == dict.fromkeys(
+            _CURATION_TABLES, sorted([first, second])
+        )
+
+    def test_accepting_the_waiting_pair_takes_the_edits_along_and_undo_returns_them(
+        self, pipeline_db: Database, command: str
+    ) -> None:
+        """The person changes their mind twice; the edits follow each time."""
+        csv_id = _load_csv_row(pipeline_db, transaction_id="csv_1234", import_id="imp1")
+        _curate(pipeline_db, csv_id)
+        ofx_id = _load_ofx_row(
+            pipeline_db, source_transaction_id="ofx_5678", import_id="imp2"
+        )
+        _undo_run(pipeline_db, command, _run_matcher(pipeline_db))
+        _run_matcher(pipeline_db)
+        (pending,) = get_pending_matches(pipeline_db)
+
+        with operation() as accept_op:
+            decide_match(pipeline_db, pending["match_id"], "accepted", actor="cli")
+
+        assert _live_ids(pipeline_db) == {ofx_id}
+        assert _curation_ids(pipeline_db) == dict.fromkeys(_CURATION_TABLES, [ofx_id])
+        assert resolve_curation_transaction_id(pipeline_db, csv_id) == ofx_id
+
+        _undo_run(pipeline_db, command, accept_op)
+
+        assert _live_ids(pipeline_db) == {csv_id, ofx_id}
+        assert _curation_ids(pipeline_db) == dict.fromkeys(_CURATION_TABLES, [csv_id])
+
+    def test_a_different_twin_can_still_take_the_edits(
+        self, pipeline_db: Database, command: str
+    ) -> None:
+        """After a wrong merge is undone and declined, the right one carries over."""
+        csv_id = _load_csv_row(pipeline_db, transaction_id="csv_1234", import_id="imp1")
+        _curate(pipeline_db, csv_id)
+        ofx_id = _load_ofx_row(
+            pipeline_db, source_transaction_id="ofx_5678", import_id="imp2"
+        )
+        _undo_run(pipeline_db, command, _run_matcher(pipeline_db))
+        _run_matcher(pipeline_db)
+        (pending,) = get_pending_matches(pipeline_db)
+        decide_match(pipeline_db, pending["match_id"], "rejected", actor="cli")
+        plaid_id = _load_plaid_row(
+            pipeline_db, transaction_id="plaid_9012", loaded_at=datetime(2024, 3, 21)
+        )
+
+        _accept_dedup(
+            pipeline_db,
+            match_id="match0000009",
+            side_a=("csv", "csv_1234"),
+            side_b=("plaid", "plaid_9012"),
+        )
+
+        assert _live_ids(pipeline_db) == {ofx_id, plaid_id}
+        assert _curation_ids(pipeline_db) == dict.fromkeys(_CURATION_TABLES, [plaid_id])
+        assert resolve_curation_transaction_id(pipeline_db, csv_id) == plaid_id
+
+    def test_a_third_copy_cannot_rejoin_the_pair_on_its_own(
+        self, pipeline_db: Database, command: str
+    ) -> None:
+        """A new twin of both sides may merge with one of them, not bridge both."""
+        _load_csv_row(pipeline_db, transaction_id="csv_1234", import_id="imp1")
+        _load_ofx_row(pipeline_db, source_transaction_id="ofx_5678", import_id="imp2")
+        _undo_run(pipeline_db, command, _run_matcher(pipeline_db))
+        _load_plaid_row(
+            pipeline_db, transaction_id="plaid_9012", loaded_at=datetime(2024, 3, 21)
+        )
+
+        _run_matcher(pipeline_db)
+
+        canonical = dict(
+            pipeline_db.execute(
+                "SELECT source_type, transaction_id FROM prep.int_transactions__matched"
+            ).fetchall()
+        )
+        assert canonical["csv"] != canonical["ofx"]
+        assert "pending" in _dedup_statuses(pipeline_db)
+        assert len(_live_ids(pipeline_db)) == 2, "the new copy joined one side"
+
+
+@pytest.mark.unit
+def test_undoing_the_audit_undo_merges_again_and_moves_the_edits(
+    pipeline_db: Database,
+) -> None:
+    """A redo restores the merge itself, so the edits have to follow it at once."""
+    csv_id = _load_csv_row(pipeline_db, transaction_id="csv_1234", import_id="imp1")
+    _curate(pipeline_db, csv_id)
+    ofx_id = _load_ofx_row(
+        pipeline_db, source_transaction_id="ofx_5678", import_id="imp2"
+    )
+    undo = UndoService(pipeline_db).undo(_run_matcher(pipeline_db), actor="mcp")
+    assert _curation_ids(pipeline_db) == dict.fromkeys(_CURATION_TABLES, [csv_id])
+
+    UndoService(pipeline_db).undo(undo.undo_operation_id, actor="mcp")
+
+    assert _live_ids(pipeline_db) == {ofx_id}
+    assert _curation_ids(pipeline_db) == dict.fromkeys(_CURATION_TABLES, [ofx_id])
+
+
+@pytest.mark.unit
+def test_audit_undo_returns_edits_that_collided_on_the_survivor(
+    pipeline_db: Database,
+) -> None:
+    """Two copies each carried a category and tag; both get their own back.
+
+    Both moved onto the one anchor in the same run, so the later move touched
+    the earlier one's rows. Taking them back in any other order would read that
+    as a later edit and leave the first copy's curation behind.
+    """
+    csv_id = _load_csv_row(pipeline_db, transaction_id="csv_1234", import_id="imp1")
+    plaid_id = _load_plaid_row(
+        pipeline_db, transaction_id="plaid_9012", loaded_at=datetime(2024, 3, 21)
+    )
+    _curate(pipeline_db, csv_id, suffix="0001")
+    _curate(pipeline_db, plaid_id, suffix="0002")
+    before = _curation_ids(pipeline_db)
+    ofx_id = _load_ofx_row(
+        pipeline_db, source_transaction_id="ofx_5678", import_id="imp2"
+    )
+    run_op = _run_matcher(pipeline_db)
+    assert len(_live_ids(pipeline_db)) == 1
+
+    UndoService(pipeline_db).undo(run_op, actor="mcp")
+
+    assert _live_ids(pipeline_db) == {csv_id, plaid_id, ofx_id}
+    assert _curation_ids(pipeline_db) == before
