@@ -143,7 +143,7 @@ async def test_a_path_the_gate_refused_is_never_touched(
     assert _said(details["choices"]) == [_LEFT_UNSAVED]
 
 
-async def test_a_file_that_can_only_be_left_alone_asks_for_nothing(
+async def test_a_missing_file_offers_no_choice_and_asks_for_nothing(
     folder: Path,
 ) -> None:
     missing = str(folder / "missing.csv")
@@ -154,7 +154,7 @@ async def test_a_file_that_can_only_be_left_alone_asks_for_nothing(
     )
 
     [row] = alone["data"]["files"]
-    assert [c["kind"] for c in row["choices"]] == ["leave"]
+    assert (row["diagnosis"]["reason"], row["choices"]) == ("file_not_found", [])
     assert not any("need help" in a for a in alone["actions"])
     [told] = [a for a in mixed["actions"] if "need help" in a]
     assert "1 file(s)" in told
