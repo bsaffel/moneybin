@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Context, Decimal, Inexact, InvalidOperation
 from itertools import chain
@@ -24,15 +24,19 @@ from pydantic import BaseModel
 from moneybin.connectors.sync_models import (
     InstitutionResult,
     PlaidRemovedTransaction,
-    PlaidSyncAccount,
-    PlaidSyncBalance,
+    PlaidSource,
     PlaidSyncDataResponse,
-    PlaidSyncTransaction,
+    ScopeOutcome,
     SyncHolding,
     SyncInvestmentTransaction,
     SyncSecurity,
 )
 from moneybin.database import Database
+from moneybin.extractors.plaid.batches import (
+    PlaidJob,
+    reported_item_ids,
+    scope_outcomes,
+)
 from moneybin.investments.observation_versions import observation_version
 from moneybin.tables import (
     PLAID_ACCOUNTS,
@@ -115,6 +119,24 @@ class LoadResult:
     # broker's pull it is the ONLY one — so callers gating refresh on "did
     # anything change" must be able to see it.
     holdings_snapshots_loaded: int = 0
+    # Set by apply(), which deletes before it loads; load() never removes.
+    transactions_removed: int = 0
+
+    def __add__(self, other: LoadResult) -> LoadResult:
+        """Add every count."""
+        return LoadResult(**{
+            name: count + getattr(other, name) for name, count in asdict(self).items()
+        })
+
+
+@dataclass(frozen=True)
+class PlaidSourceLoad:
+    """What one Plaid source of a broker job delivered, and what it changed."""
+
+    counts: LoadResult
+    item_ids: set[str]
+    outcomes: list[ScopeOutcome]
+    institutions: list[InstitutionResult]
 
 
 # Columns that advance on every write without the source reporting anything new.
@@ -168,6 +190,47 @@ class PlaidExtractor:
         except (Inexact, InvalidOperation):
             raise ValueError("Delivery exceeds Raw decimal precision.") from None
 
+    def load_source(
+        self, source: PlaidSource, job: PlaidJob, job_id: str, *, new_job: bool
+    ) -> PlaidSourceLoad:
+        """Apply one source's checked batches in the caller's transaction.
+
+        A job that was already committed writes nothing: reapplying an older one
+        would overwrite newer Raw.
+        """
+        counts = LoadResult(0, 0, 0, 0)
+        account_scopes: set[tuple[str, str]] = set()
+        item_ids: set[str] = set()
+        institutions: list[InstitutionResult] = []
+        for batch in source.batches:
+            data = job.batches[batch.batch_id].data
+            account_scopes.update(self.build_account_to_item_map(data).items())
+            item_ids |= reported_item_ids(data)
+            if new_job:
+                counts += self.apply(data, job_id, batch_id=batch.batch_id)
+                institutions.extend(data.metadata.institutions)
+        return PlaidSourceLoad(
+            counts=counts,
+            item_ids=item_ids,
+            outcomes=scope_outcomes(source, account_scopes, item_ids),
+            institutions=institutions,
+        )
+
+    def apply(
+        self,
+        sync_data: PlaidSyncDataResponse,
+        job_id: str,
+        *,
+        batch_id: UUID | None = None,
+    ) -> LoadResult:
+        """Delete removed transactions, then load, in the caller's transaction."""
+        removed = self.handle_removed_transactions(
+            sync_data.removed_transactions,
+            provider_item_ids=reported_item_ids(sync_data),
+        )
+        loaded = self.load(sync_data, job_id, batch_id=batch_id, in_outer_txn=True)
+        return replace(loaded, transactions_removed=removed)
+
     def load(
         self,
         sync_data: PlaidSyncDataResponse,
@@ -178,8 +241,8 @@ class PlaidExtractor:
     ) -> LoadResult:
         """Load accounts, transactions, balances from one sync response.
 
-        Returns per-table counts. Does NOT handle removed_transactions —
-        call handle_removed_transactions() separately.
+        Returns per-table counts. Does NOT handle removed_transactions; apply()
+        does both in the right order.
         """
         source_file = (
             f"sync_{job_id}" if batch_id is None else f"sync_{job_id}_{batch_id}"
@@ -193,29 +256,43 @@ class PlaidExtractor:
         }
         self._validate_holdings_windows(sync_data.investment_holdings, window_by_item)
 
-        accounts_loaded = self._load_accounts(
-            sync_data.accounts,
-            item_by_account,
-            source_file,
-            extracted_at,
-            loaded_at,
+        provenance = {
+            "source_file": source_file,
+            "source_type": "plaid",
+            "extracted_at": extracted_at,
+            "loaded_at": loaded_at,
+        }
+
+        def account_rows(models: Sequence[BaseModel]) -> list[dict[str, object]]:
+            rows = [_raw_fields(model) for model in models]
+            return [
+                {
+                    **row,
+                    **provenance,
+                    "source_origin": item_by_account[str(row["source_account_key"])],
+                }
+                for row in rows
+            ]
+
+        accounts_loaded = self._upsert(PLAID_ACCOUNTS, account_rows(sync_data.accounts))
+        # DO NOT NEGATE amount here. Plaid convention (positive = expense)
+        # is preserved in raw. The sign flip lives in stg_plaid__transactions.
+        transactions_loaded = self._upsert(
+            PLAID_TRANSACTIONS,
+            account_rows(sync_data.transactions),
+            count_unchanged=True,
         )
-        transactions_loaded = self._load_transactions(
-            sync_data.transactions,
-            item_by_account,
-            source_file,
-            extracted_at,
-            loaded_at,
-        )
-        balances_loaded = self._load_balances(
-            sync_data.balances,
-            item_by_account,
-            source_file,
-            extracted_at,
-            loaded_at,
-        )
-        securities_loaded = self._load_securities(
-            sync_data.securities, source_file, extracted_at, loaded_at
+        balances_loaded = self._upsert(PLAID_BALANCES, account_rows(sync_data.balances))
+        securities_loaded = self._upsert(
+            PLAID_SECURITIES,
+            [
+                {
+                    **sec.model_dump(exclude={"provider_item_id"}),
+                    **provenance,
+                    "source_origin": sec.provider_item_id,
+                }
+                for sec in sync_data.securities
+            ],
         )
         security_prices_loaded = self._load_security_prices(
             sync_data.securities, extracted_at, loaded_at
@@ -395,123 +472,21 @@ class PlaidExtractor:
                 )
         return mapping
 
-    def _load_accounts(
+    def _upsert(
         self,
-        accounts: list[PlaidSyncAccount],
-        item_by_account: dict[str, str],
-        source_file: str,
-        extracted_at: datetime,
-        loaded_at: datetime,
+        table: TableRef,
+        rows: list[dict[str, object]],
+        *,
+        count_unchanged: bool = False,
     ) -> int:
-        if not accounts:
+        """Write every row; return how many are new or changed, or all of them."""
+        if not rows:
             return 0
-        df = self.db.table_frame(
-            PLAID_ACCOUNTS.full_name,
-            [
-                {
-                    **_raw_fields(acc),
-                    "source_file": source_file,
-                    "source_type": "plaid",
-                    "source_origin": item_by_account[acc.account_id],
-                    "extracted_at": extracted_at,
-                    "loaded_at": loaded_at,
-                }
-                for acc in accounts
-            ],
-        )
-        changed = self._count_changed(PLAID_ACCOUNTS, df)
-        self.db.ingest_dataframe(PLAID_ACCOUNTS.full_name, df, on_conflict="upsert")
-        logger.debug(f"Prepared {len(df)} Plaid accounts ({changed} new or changed)")
-        return changed
-
-    def _load_transactions(
-        self,
-        transactions: list[PlaidSyncTransaction],
-        item_by_account: dict[str, str],
-        source_file: str,
-        extracted_at: datetime,
-        loaded_at: datetime,
-    ) -> int:
-        if not transactions:
-            return 0
-        # DO NOT NEGATE amount here. Plaid convention (positive = expense)
-        # is preserved in raw. The sign flip lives in stg_plaid__transactions.
-        df = self.db.table_frame(
-            PLAID_TRANSACTIONS.full_name,
-            [
-                {
-                    **_raw_fields(txn),
-                    "source_file": source_file,
-                    "source_type": "plaid",
-                    "source_origin": item_by_account[txn.account_id],
-                    "extracted_at": extracted_at,
-                    "loaded_at": loaded_at,
-                }
-                for txn in transactions
-            ],
-        )
-        self.db.ingest_dataframe(PLAID_TRANSACTIONS.full_name, df, on_conflict="upsert")
-        logger.debug(f"Prepared {len(df)} Plaid transactions")
-        return len(df)
-
-    def _load_balances(
-        self,
-        balances: list[PlaidSyncBalance],
-        item_by_account: dict[str, str],
-        source_file: str,
-        extracted_at: datetime,
-        loaded_at: datetime,
-    ) -> int:
-        if not balances:
-            return 0
-        df = self.db.table_frame(
-            PLAID_BALANCES.full_name,
-            [
-                {
-                    **_raw_fields(bal),
-                    "source_file": source_file,
-                    "source_type": "plaid",
-                    "source_origin": item_by_account[bal.account_id],
-                    "extracted_at": extracted_at,
-                    "loaded_at": loaded_at,
-                }
-                for bal in balances
-            ],
-        )
-        changed = self._count_changed(PLAID_BALANCES, df)
-        self.db.ingest_dataframe(PLAID_BALANCES.full_name, df, on_conflict="upsert")
-        logger.debug(
-            f"Prepared {len(df)} Plaid balance snapshots ({changed} new or changed)"
-        )
-        return changed
-
-    def _load_securities(
-        self,
-        securities: list[SyncSecurity],
-        source_file: str,
-        extracted_at: datetime,
-        loaded_at: datetime,
-    ) -> int:
-        if not securities:
-            return 0
-        df = self.db.table_frame(
-            PLAID_SECURITIES.full_name,
-            [
-                {
-                    **sec.model_dump(exclude={"provider_item_id"}),
-                    "source_file": source_file,
-                    "source_type": "plaid",
-                    "source_origin": sec.provider_item_id,
-                    "extracted_at": extracted_at,
-                    "loaded_at": loaded_at,
-                }
-                for sec in securities
-            ],
-        )
-        changed = self._count_changed(PLAID_SECURITIES, df)
-        self.db.ingest_dataframe(PLAID_SECURITIES.full_name, df, on_conflict="upsert")
-        logger.debug(f"Prepared {len(df)} Plaid securities")
-        return changed
+        df = self.db.table_frame(table.full_name, rows)
+        counted = len(df) if count_unchanged else self._count_changed(table, df)
+        self.db.ingest_dataframe(table.full_name, df, on_conflict="upsert")
+        logger.debug(f"Prepared {len(df)} {table.full_name} rows ({counted} counted)")
+        return counted
 
     def _count_changed(self, table: TableRef, df: pl.DataFrame) -> int:
         """Rows of ``df`` with no identical stored row, ignoring load metadata."""

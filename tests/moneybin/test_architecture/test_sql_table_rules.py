@@ -42,6 +42,7 @@ REVIEWED_WRITES = {
     ("src/moneybin/database.py", "ingest_dataframe"): 4,
     # Their tables come from fixed lists of raw.*, seeds.* or synthetic.* tables.
     ("src/moneybin/extractors/ofx/extractor.py", "load"): 1,
+    ("src/moneybin/extractors/plaid/extractor.py", "_upsert"): 1,
     ("src/moneybin/extractors/simplefin/extractor.py", "_write"): 1,
     ("src/moneybin/seeds.py", "_drop_seed_placeholders"): 1,
     ("src/moneybin/services/import_service.py", "_import_pdf_transactions"): 1,

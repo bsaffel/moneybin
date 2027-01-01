@@ -17,26 +17,24 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
-from hashlib import sha256
 from uuid import UUID
 
 import duckdb
-from pydantic import TypeAdapter, ValidationError
+from pydantic import TypeAdapter
 
 from moneybin import error_codes
 from moneybin.connectors.sync_client import SyncClient
 from moneybin.connectors.sync_errors import SyncAPIError, SyncError
 from moneybin.connectors.sync_models import (
     ConnectedInstitution,
+    InstitutionResult,
     LinkInitiateResponse,
     LinkResult,
     NativeScope,
     PlaidItemScope,
     PlaidSource,
-    PlaidSyncDataResponse,
     ProviderSourceResult,
     PullResult,
-    ScopeOutcome,
     SimpleFINHistorySnapshot,
     SimpleFINSource,
     SimpleFINSourceResult,
@@ -56,6 +54,8 @@ from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.extractors.account_identity import AccountNameFacts, SourceAccount
 from moneybin.extractors.plaid import PlaidExtractor
+from moneybin.extractors.plaid.batches import read_plaid_job
+from moneybin.extractors.plaid.extractor import LoadResult
 from moneybin.extractors.simplefin.extractor import (
     SimpleFINExtractor,
     SimpleFINJobContext,
@@ -275,6 +275,26 @@ def _safe_error_code(value: str | None) -> str | None:
     )
 
 
+def _public_institution(inst: InstitutionResult) -> InstitutionResult:
+    """Replace a failed item's provider text with codes MoneyBin knows."""
+    failed = inst.status == "failed"
+    return inst.model_copy(
+        update={
+            "error": "Provider retrieval incomplete" if failed else None,
+            "error_code": inst.error_code
+            if inst.error_code in _ERROR_GUIDANCE
+            else "provider_error"
+            if failed
+            else None,
+        }
+    )
+
+
+def _add_load_counts(result: PullResult, loaded: LoadResult) -> None:
+    for name in _LOAD_COUNTS:
+        setattr(result, name, getattr(result, name) + getattr(loaded, name))
+
+
 def _validate_history_start(history_start: date | None) -> date | None:
     if history_start is not None and history_start > datetime.now(UTC).date():
         raise UserError(
@@ -401,23 +421,7 @@ class SyncService:
                     result.institutions.append(institution)
                     if institution.status == "failed":
                         continue
-                    result.transactions_removed += (
-                        self.loader.handle_removed_transactions(
-                            native.removed_transactions,
-                            provider_item_ids={institution.provider_item_id},
-                        )
-                    )
-                    loaded = self.loader.load(native, job_id, in_outer_txn=True)
-                    result.transactions_loaded += loaded.transactions_loaded
-                    result.accounts_loaded += loaded.accounts_loaded
-                    result.balances_loaded += loaded.balances_loaded
-                    result.securities_loaded += loaded.securities_loaded
-                    result.investment_transactions_loaded += (
-                        loaded.investment_transactions_loaded
-                    )
-                    result.holdings_loaded += loaded.holdings_loaded
-                    result.holding_lots_loaded += loaded.holding_lots_loaded
-                    result.security_prices_loaded += loaded.security_prices_loaded
+                    _add_load_counts(result, self.loader.apply(native, job_id))
                 retired = (
                     MatchingService(self.db).retire_removed()
                     if result.transactions_removed
@@ -653,74 +657,15 @@ class SyncService:
                 )
             ):
                 raise SyncAPIError("Sync source is outside the requested scope")
-        # Validate provider payload shapes before any mutations; never expose Pydantic input dumps.
-        plaid_data: dict[tuple[int, int], PlaidSyncDataResponse] = {}
-        plaid_batch_ids: set[UUID] = set()
-        plaid_batch_digests: dict[UUID, str] = {}
-        plaid_item_ids: set[str] = set()
-        plaid_item_overlap = False
-        try:
-            for source_index, source in enumerate(data.sources):
-                if isinstance(source, PlaidSource):
-                    for batch_index, batch in enumerate(source.batches):
-                        # Plaid snapshot identity contains job and batch, not connection.
-                        if batch.batch_id in plaid_batch_ids:
-                            raise SyncAPIError(
-                                "Sync job contains duplicate Plaid batch IDs"
-                            )
-                        plaid_batch_ids.add(batch.batch_id)
-                        native = PlaidSyncDataResponse.model_validate(batch.payload)
-                        if native.metadata.job_id != job_id:
-                            raise SyncAPIError(
-                                "Sync provider job metadata does not match the accepted result"
-                            )
-                        reported_items = {
-                            inst.provider_item_id
-                            for inst in native.metadata.institutions
-                        }
-                        if plaid_item_ids & reported_items:
-                            plaid_item_overlap = True
-                        plaid_item_ids.update(reported_items)
-                        if native.removed_transactions and not reported_items:
-                            raise SyncAPIError(
-                                "Sync transaction removals require reported item scope"
-                            )
-                        if expected_item_id is not None and any(
-                            row.provider_item_id != expected_item_id
-                            for row in (
-                                *native.metadata.institutions,
-                                *native.securities,
-                                *native.investment_transactions,
-                                *native.investment_holdings,
-                            )
-                        ):
-                            raise SyncAPIError(
-                                "Sync provider item is outside the requested scope"
-                            )
-                        if any(
-                            security.provider_item_id not in reported_items
-                            for security in native.securities
-                        ):
-                            raise SyncAPIError(
-                                "Sync security item scope is not reported by its batch"
-                            )
-                        plaid_batch_digests[batch.batch_id] = sha256(
-                            json.dumps(
-                                {
-                                    "job_id": job_id,
-                                    "connection_id": str(source.connection_id),
-                                    "credential_generation": source.credential_generation,
-                                    "batch": batch.model_dump(mode="json"),
-                                },
-                                sort_keys=True,
-                                separators=(",", ":"),
-                                ensure_ascii=False,
-                                allow_nan=False,
-                            ).encode()
-                        ).hexdigest()
-                        plaid_data[source_index, batch_index] = native
-        except ValidationError:
-            raise SyncAPIError("Sync provider payload validation failed") from None
+        # Every Plaid batch is checked before any mutation.
+        plaid_job = read_plaid_job(
+            [source for source in data.sources if isinstance(source, PlaidSource)],
+            job_id,
+            expected_item_id=expected_item_id,
+        )
+        plaid_batch_digests = {
+            batch_id: batch.digest for batch_id, batch in plaid_job.batches.items()
+        }
         result = PullResult(
             job_id=job_id,
             job_status=data.status,
@@ -754,14 +699,12 @@ class SyncService:
                 raise SyncAPIError(
                     "Conflicting or unverifiable immutable Plaid batch evidence"
                 )
-        elif plaid_item_overlap:
+        elif plaid_job.items_overlap:
             raise SyncAPIError("Sync job contains overlapping Plaid item batches")
         references: list[SyncJobSource] = []
         matches_retired = 0
         with self.db.transaction():
-            for source_index, (source, source_result) in enumerate(
-                zip(data.sources, expected, strict=True)
-            ):
+            for source, source_result in zip(data.sources, expected, strict=True):
                 item_ids: set[str] = set()
                 batch_ids = [batch.batch_id for batch in source.batches]
                 if isinstance(source, SimpleFINSource):
@@ -776,125 +719,17 @@ class SyncService:
                     result.balances_loaded += loaded.balances
                     source_result.outcomes = loaded.outcomes
                 else:
-                    account_scopes: set[tuple[str, str]] = set()
-                    for batch_index, batch in enumerate(source.batches):
-                        native = plaid_data[source_index, batch_index]
-                        account_items = self.loader.build_account_to_item_map(native)
-                        item_ids.update(account_items.values())
-                        account_scopes.update(account_items.items())
-                        item_ids.update(
-                            inst.provider_item_id
-                            for inst in native.metadata.institutions
-                        )
-                        # Reapplying an older committed job would overwrite newer Raw.
-                        if not new_job:
-                            continue
-                        result.transactions_removed += (
-                            self.loader.handle_removed_transactions(
-                                native.removed_transactions,
-                                provider_item_ids={
-                                    inst.provider_item_id
-                                    for inst in native.metadata.institutions
-                                },
-                            )
-                        )
-                        loaded_plaid = self.loader.load(
-                            native,
-                            job_id,
-                            batch_id=batch.batch_id,
-                            in_outer_txn=True,
-                        )
-                        plaid_rows_written += loaded_plaid.rows_written
-                        counts[source.provider] += loaded_plaid.transactions_loaded
-                        for count_name in (
-                            "accounts_loaded",
-                            "transactions_loaded",
-                            "balances_loaded",
-                            "securities_loaded",
-                            "investment_transactions_loaded",
-                            "holdings_loaded",
-                            "holding_lots_loaded",
-                            "security_prices_loaded",
-                        ):
-                            setattr(
-                                result,
-                                count_name,
-                                getattr(result, count_name)
-                                + getattr(loaded_plaid, count_name),
-                            )
-                        result.institutions.extend(
-                            inst.model_copy(
-                                update={
-                                    "error": "Provider retrieval incomplete"
-                                    if inst.status == "failed"
-                                    else None,
-                                    "error_code": inst.error_code
-                                    if inst.error_code in _ERROR_GUIDANCE
-                                    else "provider_error"
-                                    if inst.status == "failed"
-                                    else None,
-                                }
-                            )
-                            for inst in native.metadata.institutions
-                        )
-                    reported_scopes = {
-                        (outcome.account_id, outcome.native_scope.provider_item_id)
-                        for outcome in source.outcomes
-                        if outcome.account_id is not None
-                        and isinstance(outcome.native_scope, PlaidItemScope)
-                    }
-                    source_result.outcomes.extend(
-                        ScopeOutcome(
-                            account_id=account_id,
-                            native_scope=PlaidItemScope(
-                                kind="plaid_item", provider_item_id=item_id
-                            ),
-                            window=None,
-                            status="partial",
-                            error_code="provider_error",
-                        )
-                        for account_id, item_id in sorted(
-                            account_scopes - reported_scopes
-                        )
+                    plaid = self.loader.load_source(
+                        source, plaid_job, job_id, new_job=new_job
                     )
-                    covered_item_ids = {
-                        outcome.native_scope.provider_item_id
-                        for outcome in source_result.outcomes
-                        if isinstance(outcome.native_scope, PlaidItemScope)
-                    }
-                    source_result.outcomes.extend(
-                        ScopeOutcome(
-                            account_id=None,
-                            native_scope=PlaidItemScope(
-                                kind="plaid_item", provider_item_id=item_id
-                            ),
-                            window=None,
-                            status="partial",
-                            error_code="provider_error",
-                        )
-                        for item_id in sorted(item_ids - covered_item_ids)
+                    item_ids = plaid.item_ids
+                    plaid_rows_written += plaid.counts.rows_written
+                    counts[source.provider] += plaid.counts.transactions_loaded
+                    _add_load_counts(result, plaid.counts)
+                    result.institutions.extend(
+                        _public_institution(inst) for inst in plaid.institutions
                     )
-                    # Broker credit cannot substitute for a delivered native scope.
-                    source_result.outcomes.extend(
-                        outcome.model_copy(
-                            update={
-                                "status": "partial",
-                                "error_code": "provider_error",
-                            }
-                        )
-                        for outcome in source.outcomes
-                        if outcome.status == "complete"
-                        and isinstance(outcome.native_scope, PlaidItemScope)
-                        and (
-                            outcome.native_scope.provider_item_id not in item_ids
-                            if outcome.account_id is None
-                            else (
-                                outcome.account_id,
-                                outcome.native_scope.provider_item_id,
-                            )
-                            not in account_scopes
-                        )
-                    )
+                    source_result.outcomes = plaid.outcomes
                 references.append(
                     SyncJobSource(
                         source=_SOURCE_RESULT.validate_python(
