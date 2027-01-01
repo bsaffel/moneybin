@@ -57,6 +57,8 @@ GENERATOR_WRITTEN_TABLES: tuple[str, ...] = (
     TABULAR_ACCOUNTS.full_name,
 )
 SYNTHETIC_SOURCE_PREFIX = "synthetic://"
+# Who the audit log names for the settings `moneybin demo` writes.
+DEMO_ACTOR = "demo"
 _SYNTHETIC_ROWS = f"source_file LIKE '{SYNTHETIC_SOURCE_PREFIX}%'"
 
 # Relies on `source_file` being NOT NULL in every table above (it is, in all five).
@@ -159,7 +161,10 @@ _OURS_IN_APP: dict[str, str] = {
 
 
 def _has_only_bootstrap_settings(db: Database) -> bool:
-    """Recognize reproducible UTC defaults only with matching bootstrap evidence."""
+    """Recognize settings a rebuild recreates, only with matching audit evidence.
+
+    Those are the UTC defaults, and the home currency that ``moneybin demo`` sets.
+    """
     try:
         rows = db.execute(
             f"""
@@ -184,7 +189,11 @@ def _has_only_bootstrap_settings(db: Database) -> bool:
             "display_currency_targets": [],
             "reporting_timezone": "UTC",
         }
-        if any(current[key] != value for key, value in defaults.items()):
+        if any(
+            current[key] != value
+            for key, value in defaults.items()
+            if key != "home_currency"
+        ):
             return False
         events = db.execute(
             f"""
@@ -197,20 +206,23 @@ def _has_only_bootstrap_settings(db: Database) -> bool:
         matched = False
         for actor, action, target, is_undo, before, after in events:
             if (
-                actor not in {"database.init", "profile.create"}
+                actor not in {"database.init", "profile.create", DEMO_ACTOR}
                 or action != "profile_settings.set"
                 or target != "profile"
                 or is_undo
                 or after is None
             ):
                 return False
-            for payload in (before, after):
+            for payload, is_after in ((before, False), (after, True)):
                 if payload is None:
                     continue
                 image: object = json.loads(payload)
+                # A currency from any other actor is the user's choice.
+                written = actor == DEMO_ACTOR and is_after
+                expected = {**defaults, "home_currency": home if written else None}
                 if not isinstance(image, dict) or any(
                     cast(dict[str, object], image).get(key) != value
-                    for key, value in defaults.items()
+                    for key, value in expected.items()
                 ):
                     return False
             matched = matched or json.loads(after) == current

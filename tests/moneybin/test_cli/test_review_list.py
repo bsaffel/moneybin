@@ -141,7 +141,8 @@ def test_only_copies_of_one_transaction_share_a_heading(
         ],
     )
 
-    assert output.count("Possible copies of one transaction:") == 1
+    # The heading wraps to fit 80 columns, so match its first line.
+    assert output.count("Possible copies of one") == 1
     order = ["2 matches", "m_ab", "m_bc"]
     assert sorted(order, key=output.index) == order
 

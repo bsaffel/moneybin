@@ -522,6 +522,46 @@ def _fit_columns(widths: Sequence[int], available: int) -> tuple[int, ...]:
     return (*range(head), *range(total - tail, total))
 
 
+def _word_width(cell: RenderableType) -> int:
+    """Width of the longest word in ``cell``, the narrowest it folds cleanly."""
+    from rich.cells import cell_len  # defer heavy import
+    from rich.text import Text  # defer heavy import
+
+    text = cell.plain if isinstance(cell, Text) else str(cell)
+    return max(map(cell_len, text.split()), default=0)
+
+
+def _share_width(
+    natural: Sequence[int], words: Sequence[int], budget: int
+) -> list[int] | None:
+    """Split ``budget`` between text columns without breaking words.
+
+    Rich narrows the widest column first and ignores word length, which prints
+    ``Transportati`` above ``on``. Here the widest column still gives way first,
+    but no column goes below its longest word until every one is at it; past
+    that, the longest words are the ones that break.
+    """
+    roomy = sum(words) <= budget
+    lower = list(words) if roomy else [1] * len(words)
+    upper = list(natural) if roomy else list(words)
+    if sum(lower) > budget:
+        return None
+    widths = lower
+    for level in range(1, max(upper, default=0) + 1):
+        tried = [
+            min(max(level, low), high) for low, high in zip(lower, upper, strict=True)
+        ]
+        if sum(tried) > budget:
+            break
+        widths = tried
+    spare = budget - sum(widths)
+    for at, high in enumerate(upper):
+        if spare > 0 and widths[at] < high:
+            widths[at] += 1
+            spare -= 1
+    return widths
+
+
 def _drop_optional(
     columns: Sequence[str],
     widths: Sequence[int],
@@ -865,10 +905,16 @@ def build_rows(
     )
     rendered = 0
     flagged = 0
+    # Widths of the kept columns, for sharing a narrow terminal between them.
+    full = [_cell_width(columns[i]) for i in kept]
+    words = [_word_width(columns[i]) for i in kept]
     for cells, absent in cells_source:
         row_cells = [cells[i] for i in kept]
         if gap is not None:
             row_cells.insert(gap + 1, ELISION)
+        for at, i in enumerate(kept):
+            full[at] = max(full[at], _cell_width(cells[i]))
+            words[at] = max(words[at], _word_width(cells[i]))
         table.add_row(*row_cells)
         rendered += 1
         if absent and count_absent:
@@ -881,6 +927,17 @@ def build_rows(
             column = table.columns[at + (gap is not None and at > gap)]
             column.no_wrap = True
             column.overflow = "ellipsis"
+    frame = [*full, *([len(ELISION)] if gap is not None else [])]
+    if _table_width(frame) > console.width:
+        text = [
+            at
+            for at, i in enumerate(kept)
+            if i not in date_columns and columns[i] not in unwrappable
+        ]
+        budget = console.width - (_table_width(frame) - sum(full[at] for at in text))
+        shared = _share_width([full[a] for a in text], [words[a] for a in text], budget)
+        for at, width in zip(text, shared or (), strict=False):
+            table.columns[at + (gap is not None and at > gap)].width = width
     # Rich holds every cell now, so let a buffered measurement copy go before
     # rendering allocates its own.
     del cells_source

@@ -97,7 +97,7 @@ display_currency_targets: (not set)
 
 The database is encrypted from the moment it exists. A random 256-bit key is generated and stored in the OS keychain under the service name `moneybin-personal`, so you never type it in daily use. Save a copy now with `uv run moneybin db key show`: without the key, nothing can open your data.
 
-On Linux the keychain is Secret Service (GNOME Keyring or KWallet). A headless box or container with no keyring takes the key from an environment variable instead. [Headless and cron](database-security.md#headless-and-cron-deployments) covers that setup for a NAS, a container, or cron.
+On Linux the keychain is Secret Service (GNOME Keyring or KWallet). A headless box or container with no keyring takes the key from an environment variable instead. [Linux without a keyring](database-security.md#linux-without-a-keyring) has the command that creates one.
 
 ### Where the files are
 

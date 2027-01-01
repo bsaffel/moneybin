@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -336,8 +337,8 @@ def test_list_marks_an_archived_row_it_was_asked_to_include() -> None:
     away. The rendered table must carry the distinction, not just the JSON.
     """
     entries = [
-        _catalog_entry("core:net_worth", archived=False),
-        _catalog_entry("user:put_away", archived=True),
+        _catalog_entry("core:net_worth", name="net_worth", archived=False),
+        _catalog_entry("user:put_away", name="put_away", archived=True),
     ]
     with (
         _patch_catalog_database(),
@@ -395,6 +396,28 @@ def test_list_renders_the_handle_and_not_only_the_opaque_id() -> None:
     assert result.exit_code == 0, result.output
     # Not a substring of the id, so the assertion cannot pass on the id alone.
     assert "monthly_spend" in result.output
+
+
+def test_list_is_one_line_per_report_at_eighty_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from moneybin.cli.utils import get_terminal_policy
+    from moneybin.reports.definitions import ALL_REPORTS
+
+    monkeypatch.setattr(
+        "moneybin.cli.commands.reports.user_reports.get_terminal_policy",
+        lambda no_pager=False: replace(
+            get_terminal_policy(no_pager=bool(no_pager)), width=80
+        ),
+    )
+    with _patch_catalog_database():
+        result = runner.invoke(app, ["reports", "list", "--tier", "builtin"])
+
+    assert result.exit_code == 0, result.output
+    rows = [line for line in result.output.splitlines() if line.startswith("│")]
+    assert len(rows) == len(ALL_REPORTS)
+    assert all(len(row) <= 80 for row in rows)
+    assert any(row.startswith("│ recurring_subscriptions ") for row in rows)
 
 
 # ---------------------------------------------------------------------------
@@ -1585,3 +1608,32 @@ def test_an_extension_report_that_declares_nothing_prints_as_stored() -> None:
     assert result.exit_code == 0, result.output
     assert "1234.5" in result.output
     assert "currency not selected" not in result.output
+
+
+def test_list_shows_the_id_of_a_name_two_reports_share() -> None:
+    """The shared name is refused, so the listing must show what works instead."""
+    contested = _catalog_entry("user:rab12cd34ef56", name="spending_trend")
+    entries = [
+        _catalog_entry("core:net_worth", name="net_worth"),
+        _catalog_entry("core:spending_trend", name="spending_trend"),
+    ]
+    catalog = MagicMock()
+    # The twin is outside the listed rows, as an archived one is.
+    catalog.list.return_value = [*entries, contested]
+    with (
+        _patch_catalog_database(),
+        patch(
+            "moneybin.reports._framework.catalog.get_report_catalog",
+            return_value=catalog,
+        ),
+        patch(
+            "moneybin.reports._framework.catalog.catalog_to_payload",
+            return_value=MagicMock(reports=entries),
+        ),
+    ):
+        result = runner.invoke(app, ["reports", "list", "--no-pager"])
+
+    assert result.exit_code == 0, result.output
+    assert "core:spending_trend" in result.stdout
+    assert "core:net_worth" not in result.stdout
+    assert "Where an id is shown, use it" in result.stdout

@@ -456,7 +456,7 @@ An account you keep by hand does not reach net worth until you assert its balanc
 - **A brokerage synced through Plaid** reports a balance that already is its total position value, so it counts once at that figure.
 - **A brokerage you keep by hand** has no balance until you assert one, and the report reads the assertion only after a rebuild.
 
-Until both, a hand-kept brokerage appears on `reports net-worth-accounts` with an empty balance, and `reports net-worth` prints no total. The total also needs a home currency, which the demo has not set. The [reports guide](reports.md#net-worth-needs-a-home-currency) shows how to set one.
+Until both, a hand-kept brokerage appears on `reports net-worth-accounts` with an empty balance, and `reports net-worth` prints no total. The total also needs a home currency. The demo sets USD; the [reports guide](reports.md#net-worth-needs-a-home-currency) shows how to set one elsewhere.
 
 Assert the balance and rebuild:
 
@@ -477,21 +477,19 @@ $ uv run moneybin reports net-worth-accounts
 ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━┓
 ┃ account_name              ┃ currency_code ┃ account_balance ┃ account_balance_home ┃
 ┡━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━┩
-│ Ally Bank savings …0002   │ USD           │       33,000.00 │                    - │
-│ Brokerage                 │ USD           │       17,125.00 │                    - │
-│ Chase Bank checking …0001 │ USD           │      387,080.77 │                    - │
-│ Chase Bank credit card    │ USD           │            0.00 │                    - │
-│ Citi credit card          │ USD           │            0.00 │                    - │
+│ Ally Bank savings …0002   │ USD           │       33,000.00 │            33,000.00 │
+│ Brokerage                 │ USD           │       17,125.00 │            17,125.00 │
+│ Chase Bank checking …0001 │ USD           │      387,080.77 │           387,080.77 │
+│ Chase Bank credit card    │ USD           │            0.00 │                 0.00 │
+│ Citi credit card          │ USD           │            0.00 │                 0.00 │
 └───────────────────────────┴───────────────┴─────────────────┴──────────────────────┘
 4 of 14 columns shown — --wide for all
 
 › The single home-currency total: moneybin reports net-worth
 › The currency-level breakdown: moneybin reports net-worth-currencies
-› Converted totals; this profile has no usable home currency:
-moneybin profile set home_currency '<CODE>'
 ```
 
-The brokerage row carries the asserted 17,125.00 on and after 2025-12-31. The other four rows are the demo's own accounts. Replace `<CODE>` in the hint with the home currency you choose.
+The brokerage row carries the asserted 17,125.00 on and after 2025-12-31. The other four rows are the demo's own accounts.
 
 The asserted figure is what the statement says the account is worth on that date, cash and positions together. MoneyBin does not derive it from the ledger.
 

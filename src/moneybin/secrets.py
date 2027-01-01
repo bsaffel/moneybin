@@ -102,6 +102,10 @@ class SecretStorageUnavailableError(Exception):
     """
 
 
+class NoKeychainError(SecretStorageUnavailableError):
+    """Raised when this machine has no OS keychain service to write to at all."""
+
+
 _SCHEDULED_STORES = {
     "darwin": ("keychain", "keyring.backends.macOS.Keyring"),
     "linux": ("secret-service", "keyring.backends.SecretService.Keyring"),
@@ -750,13 +754,18 @@ class SecretStore:
             (_scheduled_backend or keyring).set_password(
                 self._service, self._username_prefix + name, value
             )
-        except KeyringError:
+        except KeyringError as exc:
             guidance = (
                 f" Or supply the value via env var {self.env_var_name(name)}."
                 if self._allow_env_fallback and _scheduled_backend is None
                 else " Sync login and refresh require writable secure storage."
             )
-            raise SecretStorageUnavailableError(
+            error_type = (
+                NoKeychainError
+                if isinstance(exc, NoKeyringError)
+                else SecretStorageUnavailableError
+            )
+            raise error_type(
                 f"Unable to store secret '{name}' in the OS keychain. "
                 f"Configure or unlock a secure OS keychain and retry.{guidance}"
             ) from None

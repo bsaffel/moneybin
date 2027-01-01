@@ -18,6 +18,7 @@ import re
 import sys
 import time
 from collections.abc import Iterator, Sequence
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from itertools import product
@@ -2406,3 +2407,45 @@ def test_a_summary_groups_an_int_and_leaves_text_alone() -> None:
     )
     assert re.search(r"Rows:\s+2,886", out)
     assert re.search(r"Seed:\s+2886", out)
+
+
+@pytest.mark.parametrize(
+    ("natural", "words", "budget", "expected"),
+    [
+        # Room for every word: the widest column gives way first.
+        ([30, 14, 19], [12, 14, 8], 40, [13, 14, 13]),
+        # No room: only the longest words break.
+        ([40, 8], [40, 8], 30, [22, 8]),
+        ([10, 10], [5, 5], 1, None),
+    ],
+)
+def test_text_columns_share_a_narrow_terminal_by_word(
+    natural: list[int], words: list[int], budget: int, expected: list[int] | None
+) -> None:
+    from moneybin.cli.render import (
+        _share_width,  # pyright: ignore[reportPrivateUsage]  # the width rule under test
+    )
+
+    assert _share_width(natural, words, budget) == expected
+
+
+def test_a_narrow_table_wraps_between_words() -> None:
+    policy = replace(_ascii_terminal_policy(), width=60)
+    table = build_rows(
+        ["description", "amount", "category", "account"],
+        [
+            (
+                "TICKETMASTER #9132 SALT LAKE",
+                Decimal("-132.22"),
+                "Transportation",
+                "Example Bank Checking",
+            )
+        ],
+        money={"amount": Money("flow")},
+        terminal=policy,
+    )
+    text = render_human_text(table, terminal=policy)
+
+    for word in ("TICKETMASTER", "Transportation", "Checking", "-132.22"):
+        assert word in text
+    assert max(map(len, text.splitlines())) <= 60

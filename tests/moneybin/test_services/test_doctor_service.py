@@ -5747,3 +5747,26 @@ def test_broken_check_logs_engine_error_type_without_its_text(
     assert "SYNTHETIC CAFE" not in caplog.text
     assert "ZQ7X" not in caplog.text
     assert "Traceback" not in caplog.text
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("server_url", [None, "https://sync.example.com"])
+def test_stale_balance_suggests_a_sync_only_where_sync_is_set_up(
+    db: Database, monkeypatch: pytest.MonkeyPatch, server_url: str | None
+) -> None:
+    settings = MagicMock()
+    settings.sync.server_url = server_url
+    settings.doctor.balance_staleness_threshold_days = 30
+    monkeypatch.setattr(
+        "moneybin.services.doctor_service.get_settings", lambda: settings
+    )
+    _net_worth_guard_ddl(db)
+    _spine_row(db, "a", 45, observed=True)
+    _spine_row(db, "a", 0)
+    result = DoctorService(db)._run_net_worth_stale_balance()  # pyright: ignore[reportPrivateUsage]  # one check, without the settings every other reads
+    assert result.status == "warn"
+    assert result.detail is not None
+    assert ("sync" in result.detail) is (server_url is not None)
+    assert [a.tool for a in result.recovery_actions or []] == (
+        ["sync_pull"] if server_url else []
+    )

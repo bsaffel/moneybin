@@ -34,23 +34,21 @@ uv run moneybin reports net-worth-accounts
 ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━┓
 ┃ account_name              ┃ currency_code ┃ account_balance ┃ account_balance_home ┃
 ┡━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━┩
-│ Ally Bank savings …0002   │ USD           │       33,000.00 │                    - │
-│ Chase Bank checking …0001 │ USD           │      387,080.77 │                    - │
-│ Chase Bank credit card    │ USD           │            0.00 │                    - │
-│ Citi credit card          │ USD           │            0.00 │                    - │
+│ Ally Bank savings …0002   │ USD           │       33,000.00 │            33,000.00 │
+│ Chase Bank checking …0001 │ USD           │      387,080.77 │           387,080.77 │
+│ Chase Bank credit card    │ USD           │            0.00 │                 0.00 │
+│ Citi credit card          │ USD           │            0.00 │                 0.00 │
 └───────────────────────────┴───────────────┴─────────────────┴──────────────────────┘
 4 of 14 columns shown — --wide for all
 
 › The single home-currency total: moneybin reports net-worth
 › The currency-level breakdown: moneybin reports net-worth-currencies
-› Converted totals; this profile has no usable home currency:
-moneybin profile set home_currency '<CODE>'
 ```
 
 What to notice:
 
 - **Date.** With no range the report reads the latest balance date. `--from-date 2025-06-30 --to-date 2025-06-30` reads that day instead, carrying each balance forward from the last one on or before it.
-- **Home currency.** `account_balance_home` is empty here because this profile has no home currency yet. In the last hint, replace `<CODE>` with the home currency you choose.
+- **Home currency.** `account_balance_home` is the balance in the profile's home currency, which the demo sets to USD. On a profile with none the column is empty, and a hint names the command that sets one.
 - **Totals.** `net-worth-currencies` sums the same rows per currency, and `net-worth` into one home-currency total. None of the three takes an account filter.
 - **Holdings.** Net worth is not valued from holdings yet: an account counts through its recorded balance. Read positions with `moneybin investments holdings`.
 
@@ -84,13 +82,7 @@ To bring the total back:
 
 ### Net worth over time
 
-See how the total has moved. `net-worth` is a home-currency total, so it reports no total until the profile has a home currency. Set one first (output trimmed):
-
-```bash
-uv run moneybin profile set home_currency USD
-```
-
-Then bucket a year by month:
+See how the total has moved. `net-worth` is a total in the profile's home currency. The demo already has one; on a profile without, [set it first](#net-worth-needs-a-home-currency). Bucket a year by month:
 
 ```bash
 uv run moneybin reports net-worth --interval monthly --from-date 2025-01-01 --to-date 2025-12-31
@@ -557,7 +549,7 @@ Here EUR is neither the home currency nor a declared target, so a refresh alone 
 
 ## Run any report by id
 
-`reports list` prints the whole catalog: name, id, tier, parameters, description. `--tier` filters, and `--include-archived` adds saved reports you have archived.
+`reports list` prints one line per report: its name, its tier when any is not built in, and the start of its description. `reports explain <name>` prints the rest, with its id and parameters. When two reports share a name, the list shows the id to use instead. `--tier` filters, and `--include-archived` adds saved reports you have archived.
 
 Reports come in three tiers:
 
@@ -732,11 +724,12 @@ uv run moneybin reports list --tier user
 ```
 
 ```text
-┏━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━┳━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃ name   ┃ report_id          ┃ tier ┃ parameters ┃ description                   ┃
-┡━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━╇━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
-│ coffee │ user:r4e8db8ea2568 │ user │ category   │ Top merchants in one category │
-└────────┴────────────────────┴──────┴────────────┴───────────────────────────────┘
+┏━━━━━━━━┳━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ name   ┃ tier ┃ description                   ┃
+┡━━━━━━━━╇━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ coffee │ user │ Top merchants in one category │
+└────────┴──────┴───────────────────────────────┘
+Run 'moneybin reports explain <name>' for parameters and details
 ```
 
 Archive one to hide it from that list; `--restore` unarchives it:
@@ -758,11 +751,12 @@ uv run moneybin reports list --include-archived --tier user
 ```
 
 ```text
-┏━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃ name   ┃ report_id          ┃ tier            ┃ parameters ┃ description                   ┃
-┡━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
-│ coffee │ user:r4e8db8ea2568 │ user [archived] │ category   │ Top merchants in one category │
-└────────┴────────────────────┴─────────────────┴────────────┴───────────────────────────────┘
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ name   ┃ tier            ┃ description                   ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ coffee │ user [archived] │ Top merchants in one category │
+└────────┴─────────────────┴───────────────────────────────┘
+Run 'moneybin reports explain <name>' for parameters and details
 ```
 
 Delete one. A delete is audited, and `system audit undo` brings the report back:

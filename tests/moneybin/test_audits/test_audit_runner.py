@@ -423,3 +423,20 @@ def test_broken_audit_log_omits_engine_error_text(
     assert "'probe_audit' failed to run: ConversionException at " in caplog.text
     assert "SYNTHETIC CAFE" not in caplog.text
     assert "ZQ7X" not in caplog.text
+
+
+def test_an_audit_of_a_relation_not_built_yet_logs_no_warning(
+    db: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Every audit meets this on a profile nobody has imported into."""
+    monkeypatch.setattr(
+        "moneybin.audits.runner.load_audit_queries",
+        lambda: {"probe_audit": "SELECT * FROM core.not_built_yet"},
+    )
+
+    with caplog.at_level(logging.INFO):
+        run_standalone_audits(db)
+
+    assert "probe_audit" not in caplog.text

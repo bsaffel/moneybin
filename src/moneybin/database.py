@@ -61,6 +61,7 @@ from moneybin.errors import UserError
 # Module-level on purpose: importing it records the migrations present at startup.
 from moneybin.migrations import MigrationRunner
 from moneybin.secrets import (
+    NoKeychainError,
     SecretNotFoundError,
     SecretStorageUnavailableError,
     SecretStore,
@@ -2377,11 +2378,21 @@ def init_db(
         try:
             store.set_key(_KEY_NAME, encryption_key)
             key_was_persisted_now = True
-        except SecretStorageUnavailableError:
+        except SecretStorageUnavailableError as e:
             # Headless environment with no keyring backend. The key must
             # be supplied via env var on every run — refuse to mint a
             # fresh random key (it would be lost on the next process).
             if not key_from_env:
+                if isinstance(e, NoKeychainError):
+                    raise NoKeychainError(
+                        "This computer has no OS keychain service, so MoneyBin "
+                        "cannot store this profile's database key. To keep the key "
+                        "yourself, run this command and then try again:\n\n"
+                        f"  export {store.env_var_name(_KEY_NAME)}="
+                        f'"$(openssl rand -hex {ENCRYPTION_KEY_BYTES})"\n\n'
+                        "Save the value it sets. Every later session needs the same "
+                        "one, and nothing else can open the database."
+                    ) from None
                 raise
             logger.debug("No keyring backend; relying on env var for encryption key")
 

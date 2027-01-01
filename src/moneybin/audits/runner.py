@@ -130,15 +130,18 @@ def run_standalone_audits(
         except (
             Exception
         ) as e:  # per-audit isolation; one broken audit must not hide the rest
-            logger.warning(
+            missing_relation = isinstance(e, duckdb.CatalogException)
+            # A table not built yet is a normal first run, and the outcome says so.
+            logger.log(
+                logging.DEBUG if missing_relation else logging.WARNING,
                 f"Transform audit {name!r} failed to run: {type(e).__name__} at "
-                f"{exception_origin(e.__cause__ or e)}"
+                f"{exception_origin(e.__cause__ or e)}",
             )
             outcomes.append(
                 AuditOutcome(
                     name=name,
                     error=f"audit failed: {e}",
-                    missing_relation=isinstance(e, duckdb.CatalogException),
+                    missing_relation=missing_relation,
                 )
             )
             continue

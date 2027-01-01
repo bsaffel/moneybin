@@ -284,7 +284,7 @@ def test_unset_home_currency_names_the_setting_that_fills_the_total(
 ) -> None:
     """A NULL home-currency total with no stated cause reads as broken rates.
 
-    Every new profile — and ``moneybin demo`` — starts with no home currency, so
+    A profile created without a prompt starts with no home currency, so
     a report declaring a home-basis column answers with nothing in it. Without
     this hint the response names no setting, and a single-currency user concludes
     the FX spine failed.

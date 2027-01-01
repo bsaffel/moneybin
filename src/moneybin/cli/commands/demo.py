@@ -56,11 +56,16 @@ def _render_demo_receipt(result: DemoResult, *, quiet: bool) -> None:
         # `per_currency` always carries the one currency behind the combined
         # scalar here — `net_worth` is only ever set when there is exactly one
         # segment (`demo_service.py`) — so this is the same currency, not a
-        # guess, matching the per-currency branch's own labelling below.
-        facts.append((
-            f"Net worth ({currency_label(demo_result.per_currency[0].currency_code)})",
-            format_money(demo_result.net_worth, "balance", minus=terminal.minus),
-        ))
+        # guess, matching the per-currency branch's own labelling below. The
+        # service also made it the home currency, which the receipt has to show.
+        currency = currency_label(demo_result.per_currency[0].currency_code)
+        facts.extend([
+            ("Home currency", currency),
+            (
+                f"Net worth ({currency})",
+                format_money(demo_result.net_worth, "balance", minus=terminal.minus),
+            ),
+        ])
     else:
         facts.extend(
             (
@@ -141,15 +146,19 @@ def _next_steps(result: DemoResult, *, terminal: TerminalPolicy) -> list[object]
             " The net_worth_stale_balance warning is expected: sample balances"
             " stop on that date too."
         )
+    # Only a one-currency sample has a home currency, and so a single total.
+    net_worth = (
+        ("Net worth", ("reports", "net-worth"))
+        if result.net_worth is not None
+        else ("Net worth in each currency", ("reports", "net-worth-currencies"))
+    )
     steps = (
         (f"Spending in {month_name}", ("reports", "spending-trend", *window)),
         (
             f"Cash flow in {month_name}",
             ("reports", "cash-flow", *window, "--by", "category"),
         ),
-        # Not `reports net-worth`: the demo sets no home currency, so that report
-        # has no total to show.
-        ("Net worth in each currency", ("reports", "net-worth-currencies")),
+        net_worth,
         ("Items waiting for your review", ("review",)),
     )
     return [

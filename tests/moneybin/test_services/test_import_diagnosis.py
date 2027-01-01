@@ -58,6 +58,7 @@ _STAGES: dict[str, str | None] = {
     "metadata_incomplete": "balances",
     "no_rows": "table",
     "unsupported_number_format": "amounts",
+    "file_not_found": "text",
     "file_not_opened": "text",
     "file_unreadable": "text",
     "password_protected": "text",
@@ -69,7 +70,7 @@ _STAGES: dict[str, str | None] = {
     "import_refused": None,
     "unrecognized": None,
 }
-_NO_DOWNLOAD = {"file_not_opened", "load_failed", "import_refused"}
+_NO_DOWNLOAD = {"file_not_found", "file_not_opened", "load_failed", "import_refused"}
 
 
 def test_every_reason_has_an_expected_stage() -> None:
@@ -98,7 +99,9 @@ def test_each_reason_names_its_stage_and_only_the_choices_that_apply(
             expected.insert(0, "unlock")
         if file_type == "pdf" and reason in BRIDGE_ELIGIBLE_REASONS:
             expected.append("ai_help")
-        assert kinds == [*expected, "leave"]
+        if reason != "file_not_found":  # nothing there to leave
+            expected.append("leave")
+        assert kinds == expected
 
 
 def test_an_unknown_reason_fails_closed() -> None:
@@ -156,7 +159,9 @@ def test_a_file_with_accounts_only_does_not_claim_saved_balances() -> None:
     assert "balances" in diagnose("balances_only", balances_found=True).saved
 
 
-@pytest.mark.parametrize("reason", get_args(ReasonCode))
+@pytest.mark.parametrize(
+    "reason", [r for r in get_args(ReasonCode) if r != "file_not_found"]
+)
 def test_an_attempt_that_saved_nothing_never_claims_it_did(reason: str) -> None:
     diagnosis = dataclasses.replace(diagnose(reason), nothing_saved=True)
 
@@ -332,7 +337,7 @@ _CASES = [
     ),
     pytest.param(
         _missing,
-        "file_not_opened",
+        "file_not_found",
         "text",
         "csv",
         [],
@@ -378,7 +383,8 @@ def test_import_files_explains_every_file_that_needs_help(
     assert exit_code == 1
     assert row["outcome"] == "needs_help"
     assert (row["diagnosis"]["reason"], row["diagnosis"]["stage"]) == (reason, stage)
-    assert [c["kind"] for c in row["choices"]] == [*offers, "leave"]
+    leave = [] if reason == "file_not_found" else ["leave"]
+    assert [c["kind"] for c in row["choices"]] == [*offers, *leave]
     # Only needs_help carries them.
     assert not any("diagnosis" in r or "choices" in r for r in rest)
 

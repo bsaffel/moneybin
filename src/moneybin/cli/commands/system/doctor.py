@@ -26,6 +26,7 @@ from moneybin.database import get_database
 from moneybin.errors import RecoveryAction, UserError
 from moneybin.protocol.envelope import build_envelope, build_error_envelope
 from moneybin.services.doctor_service import DoctorService
+from moneybin.sqlmesh_registry import unbuilt_error
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +129,7 @@ def doctor_command(
     with handle_cli_errors(cli_actor="doctor_command"):
         with get_database(read_only=True) as db:
             report = DoctorService(db).run_all(verbose=verbose, full=full)
+            unbuilt = unbuilt_error(db)
 
     policy = get_terminal_policy()
     symbols = policy.symbols
@@ -166,6 +168,8 @@ def doctor_command(
     actions: list[str] = []
     if failing > 0:
         actions.append("Run with --verbose to see affected transaction IDs")
+    if unbuilt is not None and unbuilt.hint:
+        actions.append(unbuilt.hint)
     base = build_envelope(data=data, sensitivity="low", actions=actions)
     if failing > 0:
         envelope = build_error_envelope(
@@ -200,6 +204,10 @@ def doctor_command(
         # what. `--verbose` restores the whole roll (requirement 21).
         if result.status == "pass" and not verbose:
             continue
+        # Before the first refresh nearly every check skips for the one reason
+        # stated below, so naming each of them would read as a broken install.
+        if result.status == "skipped" and unbuilt is not None and not verbose:
+            continue
         icon = status_icon.get(result.status, "?")
         line = f"{icon} {result.name}"
         if result.detail:
@@ -227,6 +235,11 @@ def doctor_command(
                         indent="   ",
                     )
                 )
+
+    if unbuilt is not None:
+        lines.append(f"{symbols.attention} {unbuilt}")
+        if unbuilt.hint:
+            lines.append(f"   {unbuilt.hint}")
 
     # Ungated by `quiet`, unlike most summary lines: once requirement 20 stops
     # narrating a passing invariant, this is the only thing a clean run prints,

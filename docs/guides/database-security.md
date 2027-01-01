@@ -179,7 +179,7 @@ The examples below use the `default` profile and `MONEYBIN_PROFILE__DEFAULT__DAT
 
 Named profiles never read the old `MONEYBIN_DATABASE__ENCRYPTION_KEY` fallback or another profile's variable. Rename existing exports when upgrading. The key value does not change.
 
-- **Format.** A 64-character lowercase hex string: the *raw 256-bit key DuckDB uses*. Obtain it from a machine that already has the database initialized: `moneybin db key show`.
+- **Format.** A 64-character lowercase hex string: the *raw 256-bit key DuckDB uses*. For a new database, generate one with `openssl rand -hex 32`. For an existing one, run `moneybin db key show` on the machine that has it.
 - **Precedence.** The keychain entry takes priority. The env var is read only without one (or with no keyring backend). Setting it has no effect while the keychain entry exists.
 - **It is the key itself.** Anyone who can read your environment can read your database.
 - **Where the key leaks from.** `/proc/<pid>/environ`, a systemd unit's `Environment=` line, a `.env` file on disk, shell history. Treat those locations like the key itself: mode `0600`, dedicated user, never in source control.
@@ -187,7 +187,7 @@ Named profiles never read the old `MONEYBIN_DATABASE__ENCRYPTION_KEY` fallback o
 What `db init` does depends on the keyring:
 
 - **With a working keyring backend,** an env-supplied key is persisted to the keychain. Subsequent commands still work after the env var is unset.
-- **With *no* keyring backend,** the env var must stay set for every invocation. If it is unset, `db init` refuses to mint a fresh random key, because it would be lost on process exit.
+- **With *no* keyring backend,** the env var must stay set for every invocation. If it is unset, `db init` and `moneybin demo` refuse to mint a fresh random key, because it would be lost on process exit. They print the command that sets one.
 
 ## Headless and cron deployments
 
@@ -227,15 +227,18 @@ docker run --rm \
   <your-image> import inbox
 ```
 
-Most container images have no OS keyring running; the env var fallback is the supported path. `db init` refuses to mint a fresh key inside such a container. Instead:
-
-1. Initialize the database on a machine that does have a keyring.
-2. Capture the key with `db key show`.
-3. Move both the file and the env var to the container.
+Most container images have no OS keyring running; the env var fallback is the supported path. That command passes the key of a database you already have. To start a new one inside the container, [generate a key](#linux-without-a-keyring) and pass it the same way.
 
 ### Linux without a keyring
 
-Headless Debian, Alpine, or any Linux without GNOME Keyring / KWallet running behaves like a container. `db init` refuses to mint a fresh key, so follow the three steps under [Docker](#docker).
+Headless Debian, Alpine, or any Linux without GNOME Keyring / KWallet running behaves like a container. Generate a key before the first command that creates a database:
+
+```bash
+export MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY="$(openssl rand -hex 32)"
+echo "$MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY"
+```
+
+Save the printed value in a password manager. Every later session must set the variable to that same value, and nothing else can open the database. For `moneybin demo` the variable is `MONEYBIN_PROFILE__DEMO__DATABASE__ENCRYPTION_KEY`.
 
 There is no fallback file-store. With the env var unset and no keyring, every command fails with a clear "set `MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY`" error.
 

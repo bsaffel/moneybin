@@ -2414,6 +2414,8 @@ def _failure_diagnosis(exc: Exception, *, logged: bool) -> ImportDiagnosis:
         return known
     if logged:
         return diagnose("load_failed")
+    if isinstance(exc, FileNotFoundError):
+        return diagnose("file_not_found")
     return diagnose("file_not_opened" if isinstance(exc, OSError) else "import_refused")
 
 

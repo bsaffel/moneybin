@@ -72,6 +72,7 @@ if TYPE_CHECKING:
     from moneybin.services.import_confirmation import (
         ConfirmationRequired,
         DisclosureConsent,
+        ProposedMapping,
         SignConventionProposal,
     )
     from moneybin.services.import_diagnosis import ImportChoice, ImportDiagnosis
@@ -802,14 +803,15 @@ def import_files_command(
                 raise typer.Exit(1) from _exc
             # Text remains text under redirection. This receipt does not prompt;
             # it records the required confirmation and exits nonzero.
-            _render_confirmation_prompt(outcome, file_path_str, request)
-            if (
+            asking = (
                 len(file_paths) == 1
                 and not yes
                 and get_terminal_policy().interactive
                 and outcome.channel == "tabular"
                 and outcome.reason in ("unknown_layout", "validation_failure")
-            ):
+            )
+            _render_confirmation_prompt(outcome, file_path_str, request, asking=asking)
+            if asking:
                 reviewed_omissions = set(request.omitted_fields)
                 reviewed_mapping = _review_import_mapping(
                     outcome, overrides, reviewed_omissions
@@ -833,6 +835,7 @@ def import_files_command(
                             refresh=refresh,
                         )
                     return
+                _echo_stopped_review(file_path_str, request, outcome)
             raise typer.Exit(1) from _exc
 
         # Everything else belongs to handle_cli_errors: it classifies every
@@ -1713,7 +1716,9 @@ def _single_file_failure(
 
     # The class name, never the message: a classified message is user-safe but
     # still names the path, and logs stay PII-free.
-    logger.warning(f"Import failed for one file: {type(exc).__name__}")
+    # A mistyped path is a debug line: the receipt already says what happened.
+    level = logging.DEBUG if isinstance(exc, FileNotFoundError) else logging.WARNING
+    logger.log(level, f"Import failed for one file: {type(exc).__name__}")
     failed = failed_file_result(str(file_path), exc, logged)
     return BatchImportResult(
         per_file=[failed],
@@ -1831,7 +1836,12 @@ def _ask_account(
                 )
                 for candidate in proposal["candidates"]
             ),
-            Choice("new", "Create a separate account"),
+            Choice(
+                "new",
+                "Create a separate account"
+                if proposal["candidates"]
+                else "Create a new account",
+            ),
             Choice("cancel", "Cancel"),
         ),
         flag="--account-binding",
@@ -1940,7 +1950,7 @@ def _render_sign_convention_prompt(
     proposed: SignConventionProposal,
     file_path_str: str,
     request: ImportRequest,
-    steps: Sequence[str],
+    steps: Sequence[str] | None,
 ) -> None:
     """Print the interactive prompt for a sign-convention confirmation.
 
@@ -1984,7 +1994,79 @@ def _render_sign_convention_prompt(
         )
     if waiting := _also_waiting(file_path_str, request, proposed):
         typer.echo(f"\n   {waiting}")
-    _echo_next_steps(steps)
+    if steps is not None:
+        _echo_next_steps(steps)
+
+
+def _field_label(field: str) -> str:
+    """A mapping field as a person reads it: ``transaction_date`` → Transaction date."""
+    return field.replace("_", " ").capitalize()
+
+
+def _render_mapping_question(
+    outcome: ConfirmationRequired, proposed: ProposedMapping
+) -> None:
+    """Say how the columns were read, in plain words, before asking about them."""
+    symbols = get_terminal_policy().symbols
+    typer.echo("\nMoneyBin has not seen this file layout before.")
+    if outcome.error_message:
+        typer.echo(f"{symbols.failure} {terminal_safe_line(outcome.error_message)}")
+    typer.echo("This is how it read the columns:\n")
+    for field, column in proposed.field_mapping.items():
+        samples = ", ".join(str(s) for s in outcome.samples.get(field, [])[:3])
+        typer.echo(
+            terminal_safe_line(
+                f"  {_field_label(field)}: column {column!r}"
+                + (f" (for example {samples})" if samples else "")
+            )
+        )
+    for label, fields in (
+        ("Please check", [_field_label(f) for f in outcome.confidence.flagged]),
+        (
+            "Not found",
+            [_field_label(f) for f in outcome.confidence.missing_required],
+        ),
+        ("Columns not used", proposed.unmapped_columns),
+    ):
+        if fields:
+            typer.echo(terminal_safe_line(f"  {label}: {', '.join(fields)}"))
+
+
+def _render_account_question(outcome: ConfirmationRequired, waiting: str) -> None:
+    """Introduce the account questions; the keys tell several accounts apart."""
+    proposals = outcome.account_proposals
+    if len(proposals) > 1:
+        typer.echo(f"\nThis file has {len(proposals)} accounts:")
+        for p in proposals:
+            name = terminal_safe_line(p["suggested_name"])
+            key = terminal_safe_line(p["source_account_key"])
+            typer.echo(f"  {name} ({key} in the file)")
+    if waiting:
+        typer.echo(f"\n{waiting}")
+
+
+def _echo_stopped_review(
+    file_path_str: str,
+    request: ImportRequest,
+    outcome: ConfirmationRequired | None,
+    *,
+    bridge_response: Path | None = None,
+) -> None:
+    """Say nothing was imported and how to pick up with the answers given."""
+    from moneybin.services.import_next_steps import resume_steps
+
+    typer.echo("\nStopped. Nothing was imported.")
+    for step in resume_steps(
+        file_path_str, request, outcome, bridge_response=bridge_response
+    ):
+        typer.echo(terminal_safe_step(step.line(generated_cli_command)))
+
+
+_SIGN_LABELS = {
+    "negative_is_expense": "Negative amounts are money out",
+    "negative_is_income": "Negative amounts are money in",
+    "split_debit_credit": "Separate columns for money out and money in",
+}
 
 
 def _review_import_mapping(
@@ -2012,9 +2094,9 @@ def _review_import_mapping(
     )
     policy = get_terminal_policy()
     cancel = Choice("cancel", "Cancel")
-    actions = [Choice("edit", "Edit fields"), cancel]
+    actions = [Choice("edit", "No, change a column"), cancel]
     if outcome.confidence.tier != "low" and not initial_mapping:
-        actions.insert(0, Choice("accept", "Accept proposed mapping"))
+        actions.insert(0, Choice("accept", "Yes, use these columns"))
     action = choose_required(
         None,
         choices=actions,
@@ -2042,7 +2124,8 @@ def _review_import_mapping(
         removal_choices = [
             Choice(
                 f"remove:{field}",
-                f"Remove {'invalid ' if field not in FIELD_ALIASES else ''}mapping: {field}",
+                f"Leave out: {_field_label(field)}"
+                + ("" if field in FIELD_ALIASES else " (not a field MoneyBin knows)"),
             )
             for field in removable_destinations
         ]
@@ -2057,7 +2140,7 @@ def _review_import_mapping(
             None,
             choices=[
                 *(
-                    Choice(field, field)
+                    Choice(field, _field_label(field))
                     for field in destinations
                     if field in FIELD_ALIASES
                 ),
@@ -2087,7 +2170,7 @@ def _review_import_mapping(
                     cancel,
                 ],
                 flag="source column",
-                question=f"Which column holds {dest}?",
+                question=f"Which column holds the {_field_label(dest).lower()}?",
                 policy=policy,
             )
             if source == "cancel":
@@ -2105,7 +2188,9 @@ def _review_import_mapping(
             ]
             if owners:
                 move = Choice(
-                    "reassign", f"Move {source!r} from {', '.join(owners)} to {dest}"
+                    "reassign",
+                    f"Move {source!r} from "
+                    f"{', '.join(map(_field_label, owners))} to {_field_label(dest)}",
                 )
                 action = choose_required(
                     None,
@@ -2142,16 +2227,20 @@ def _review_import_mapping(
         except MappingValidationError as exc:
             typer.echo(f"Mapping needs correction: {exc}")
             continue
-        typer.echo("\nCorrected column mapping:")
+        typer.echo("\nCorrected columns:")
         for field, column in merged.items():
             samples = samples_by_source.get(column, [])[:3]
-            suffix = f"  (e.g. {', '.join(samples)})" if samples else ""
-            typer.echo(f"  {field} ← {column}{suffix}")
+            suffix = f" (for example {', '.join(samples)})" if samples else ""
+            typer.echo(
+                terminal_safe_line(
+                    f"  {_field_label(field)}: column {column!r}{suffix}"
+                )
+            )
         action = choose_required(
             None,
             choices=[
-                Choice("confirm", "Confirm corrected mapping"),
-                Choice("edit", "Edit another field"),
+                Choice("confirm", "Yes, use these columns"),
+                Choice("edit", "No, change another column"),
                 cancel,
             ],
             flag="mapping confirmation",
@@ -2173,8 +2262,13 @@ def _render_confirmation_prompt(
     request: ImportRequest,
     *,
     bridge_response: Path | None = None,
+    asking: bool = False,
 ) -> None:
-    """Print the proposal and explicit-flag recovery for a confirmation gate."""
+    """Print the proposal for a confirmation gate, and the commands that answer it.
+
+    ``asking`` means questions follow in this terminal, so the commands are left
+    out: a person who stops gets one that carries their answers.
+    """
     from moneybin.services.import_confirmation import (
         ProposedMapping,
         SignConventionProposal,
@@ -2187,6 +2281,25 @@ def _render_confirmation_prompt(
         outcome_phrase,
         stop_outcome,
     )
+
+    if asking:
+        if isinstance(outcome.proposed, SignConventionProposal):
+            _render_sign_convention_prompt(
+                outcome.proposed, file_path_str, request, None
+            )
+        elif outcome.reason == "account_confirmation":
+            waiting = account_question_waiting_sentence(
+                outcome, Path(file_path_str), save_format=request.save_format
+            )
+            _render_account_question(outcome, waiting)
+        elif isinstance(outcome.proposed, ProposedMapping):
+            echo_disputed_rows(
+                outcome.header_position_ambiguous_rows,
+                outcome.header_position_ambiguous_header_cells,
+                outcome.proposed.field_mapping,
+            )
+            _render_mapping_question(outcome, outcome.proposed)
+        return
 
     steps = _next_step_lines(
         outcome, file_path_str, request, bridge_response=bridge_response
@@ -2744,9 +2857,7 @@ def _complete_import_confirmation(
     def answer_accounts(outcome: ConfirmationRequired) -> None:
         """Ask about each account, keeping every answer as soon as it is given."""
         nonlocal request
-        _render_confirmation_prompt(
-            outcome, str(file_path), request, bridge_response=bridge_response
-        )
+        _render_confirmation_prompt(outcome, str(file_path), request, asking=True)
         # The answers so far, keyed by ref: a source key can be an account number.
         request = replace(request, account_bindings=dict(outcome.ratified_bindings))
         for proposal in outcome.account_proposals:
@@ -2759,13 +2870,9 @@ def _complete_import_confirmation(
 
     def stop_review(outcome: ConfirmationRequired | None) -> NoReturn:
         """Say nothing was imported and how to pick up with the answers given."""
-        from moneybin.services.import_next_steps import resume_steps
-
-        typer.echo("\nStopped. Nothing was imported.")
-        for step in resume_steps(
+        _echo_stopped_review(
             str(file_path), request, outcome, bridge_response=bridge_response
-        ):
-            typer.echo(terminal_safe_step(step.line(generated_cli_command)))
+        )
         raise typer.Exit(1)
 
     pending: ConfirmationRequired | None = None
@@ -2807,7 +2914,9 @@ def _complete_import_confirmation(
                     if pending is None:
                         break
                     if pending.reason == "sign_convention":
-                        _render_confirmation_prompt(pending, str(file_path), request)
+                        _render_confirmation_prompt(
+                            pending, str(file_path), request, asking=True
+                        )
                         selected_sign = choose_required(
                             None,
                             choices=(
@@ -2835,25 +2944,29 @@ def _complete_import_confirmation(
                         raise ImportConfirmationRequiredError(pending)
 
                 review_facts = [
-                    (f"Mapping: {destination}", source)
+                    (_field_label(destination), f"column {source!r}")
                     for destination, source in prepared_plan.field_mapping.items()
                 ]
                 if omitted_fields:
                     review_facts.append((
-                        "Omitted fields",
-                        ", ".join(sorted(omitted_fields)),
+                        "Left out",
+                        ", ".join(_field_label(f) for f in sorted(omitted_fields)),
                     ))
-                review_facts.append(("Sign convention", prepared_plan.sign_convention))
-                for ref, binding in request.bindings_by_key.items():
-                    review_facts.append((f"Account {ref}", binding))
-                for ref, fields in (request.account_metadata or {}).items():
-                    if name := fields.get("account_name"):
-                        review_facts.append((f"Name {ref}", name))
-                _confirm_receipt("Prepared import", review_facts)
+                review_facts.append((
+                    "Amounts",
+                    _SIGN_LABELS[prepared_plan.sign_convention],
+                ))
+                for binding in request.bindings_by_key.values():
+                    if binding != "new":
+                        review_facts.append(("Existing account", binding))
+                for account in (request.account_metadata or {}).values():
+                    if name := account.get("account_name"):
+                        review_facts.append(("New account", name))
+                _confirm_receipt("Ready to import", review_facts)
                 answer = choose_required(
                     None,
                     choices=(
-                        Choice("confirm", "Import this prepared file"),
+                        Choice("confirm", "Yes, import it"),
                         Choice("cancel", "Cancel"),
                     ),
                     flag="import confirmation",
@@ -3654,7 +3767,11 @@ def import_diagnose(
                 own_lines=checked.unplaced_text if own else (),
             )
             # These reasons only point at the error, so print it and its way out.
-            if row.diagnosis.reason in ("file_not_opened", "import_refused"):
+            if row.diagnosis.reason in (
+                "file_not_found",
+                "file_not_opened",
+                "import_refused",
+            ):
                 if row.error:
                     typer.echo(f"  Error: {terminal_safe_line(row.error)}")
                 if row.hint:

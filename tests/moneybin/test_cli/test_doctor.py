@@ -10,7 +10,7 @@ from typer.testing import CliRunner
 
 from moneybin.cli.main import app
 from moneybin.cli.terminal import TerminalPolicy, TerminalSymbols
-from moneybin.errors import RecoveryAction
+from moneybin.errors import RecoveryAction, UserError
 from moneybin.services.doctor_service import DoctorReport, InvariantResult
 
 runner = CliRunner()
@@ -331,6 +331,38 @@ def test_doctor_warn_only_exits_0(
     assert result.exit_code == 0
 
 
+@patch("moneybin.cli.commands.system.doctor.unbuilt_error")
+@patch("moneybin.cli.commands.system.doctor.get_database")
+@patch("moneybin.cli.commands.system.doctor.DoctorService")
+def test_a_profile_with_no_data_says_so_instead_of_listing_skips(
+    mock_svc_cls: MagicMock, mock_get_db: MagicMock, mock_unbuilt: MagicMock
+) -> None:
+    mock_get_db.return_value = MagicMock()
+    mock_unbuilt.return_value = UserError(
+        "This profile has no financial data yet.",
+        code="infra_setup_required",
+        hint="Run 'moneybin import files <path>'",
+    )
+    mock_svc_cls.return_value.run_all.return_value = DoctorReport(
+        invariants=[
+            InvariantResult("dedup_reconciliation", "skipped", "CatalogException", [])
+        ],
+        transaction_count=0,
+    )
+
+    plain = runner.invoke(app, ["system", "doctor"])
+    verbose = runner.invoke(app, ["system", "doctor", "--verbose"])
+
+    assert plain.exit_code == 0, plain.output
+    assert "no financial data yet" in plain.output
+    assert "moneybin import files <path>" in plain.output
+    assert "CatalogException" not in plain.output
+    assert "dedup_reconciliation" in verbose.output
+
+
+@patch(
+    "moneybin.cli.commands.system.doctor.unbuilt_error", MagicMock(return_value=None)
+)
 @patch("moneybin.cli.commands.system.doctor.get_database")
 @patch("moneybin.cli.commands.system.doctor.DoctorService")
 def test_doctor_renders_skipped_invariant(

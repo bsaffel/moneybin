@@ -474,6 +474,15 @@ class TestSecretFamilyClassification:
         assert result is not None
         assert result.code == error_codes.INFRA_SETUP_REQUIRED
 
+    def test_a_computer_without_a_keychain_is_told_it_can_install_one(self) -> None:
+        from moneybin.secrets import NoKeychainError
+
+        result = classify_user_error(NoKeychainError("run this command"))
+        assert result is not None
+        assert result.message == "run this command"
+        assert result.code == error_codes.INFRA_SETUP_REQUIRED
+        assert result.hint is not None and "GNOME Keyring" in result.hint
+
 
 def test_failed_keychain_deletion_hint_does_not_claim_backend_is_absent() -> None:
     from moneybin.secrets import SecretStorageUnavailableError
