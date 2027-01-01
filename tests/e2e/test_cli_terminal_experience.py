@@ -464,7 +464,7 @@ def test_native_artifact_and_callback_modes_keep_their_explicit_exceptions() -> 
     assert "--no-pager" not in preview
     assert "--output" not in _options(root, ("privacy", "redact"))
     assert "--output" not in _options(root, ("mcp", "install"))
-    assert _options(root, ("mcp", "remote", "setup")) == {"--profile", "-p"}
+    assert _options(root, ("mcp", "remote", "setup")) == {"--profile", "-p", "--live"}
     assert "--no-pager" not in _options(root, ("mcp", "serve"))
     assert "--follow" in _options(root, ("logs",))
 
