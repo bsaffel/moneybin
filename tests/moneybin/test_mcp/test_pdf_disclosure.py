@@ -418,9 +418,9 @@ async def test_batch_one_consent_only_bridge_files(
 
     _assert_no_canary(first)
     data = _wire(first)["data"]
-    statuses = {Path(f["path"]).name: f["status"] for f in data["files"]}
-    assert statuses["statement.qfx"] == "imported"
-    assert statuses[pdf.name] == statuses[twin.name] == "confirmation_required"
+    outcomes = {Path(f["path"]).name: f["outcome"] for f in data["files"]}
+    assert outcomes["statement.qfx"] == "imported"
+    assert outcomes[pdf.name] == outcomes[twin.name] == "needs_help"
     req = data["consent_request"]
     assert sorted(f["file"] for f in req["files"]) == sorted([str(pdf), str(twin)])
 
