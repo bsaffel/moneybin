@@ -6,7 +6,7 @@ import asyncio
 import os
 import threading
 from collections.abc import Awaitable, Callable, Generator
-from contextlib import contextmanager
+from contextlib import AbstractAsyncContextManager, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from urllib.parse import quote
@@ -47,7 +47,14 @@ _RECOVERY = "Local identity credentials require explicit recovery."
 _STORE_UNAVAILABLE = "Local identity credential storage is unavailable."
 
 
-EnrollmentLauncher = Callable[[SecretStr], Awaitable[None]]
+@dataclass(frozen=True)
+class BrowserEnrollment:
+    """Keep private forwarding alive until Pocket confirms registration."""
+
+    open: Callable[[SecretStr], AbstractAsyncContextManager[None]]
+
+
+EnrollmentLauncher = Callable[[SecretStr], Awaitable[None]] | BrowserEnrollment
 
 
 class IdentitySetupError(RuntimeError):
@@ -149,7 +156,7 @@ def create_identity_setup(
 
 @contextmanager
 def resume_identity_setup(
-    *, bootstrap: ProfileBootstrap
+    *, bootstrap: ProfileBootstrap, existing_authority: bool = False
 ) -> Generator[tuple[ProfileOwnership, PreparedIdentitySetup]]:
     """Open existing intentions, retaining ownership through caller child shutdown.
 
@@ -158,7 +165,11 @@ def resume_identity_setup(
     with _identity_setup_ownership(bootstrap, create=False) as (validated, ownership):
         yield (
             ownership,
-            PreparedIdentitySetup.open(bootstrap=validated, ownership=ownership),
+            PreparedIdentitySetup(
+                bootstrap=validated,
+                ownership=ownership,
+                existing_authority=existing_authority,
+            ),
         )
 
 
@@ -170,12 +181,22 @@ class PreparedIdentitySetup:
     _enrollment_write: threading.Semaphore = field(repr=False, compare=False)
     _ownership: ProfileOwnership = field(repr=False)
     _generation: str = field(repr=False)
+    _verify_only: bool = field(repr=False)
 
     def __init__(
-        self, *, bootstrap: ProfileBootstrap, ownership: ProfileOwnership
+        self,
+        *,
+        bootstrap: ProfileBootstrap,
+        ownership: ProfileOwnership,
+        existing_authority: bool = False,
     ) -> None:
         """Open the durable journal before retaining its exact ownership generation."""
-        journal = SetupJournal.open(bootstrap=bootstrap, ownership=ownership)
+        journal = SetupJournal.open(
+            bootstrap=bootstrap,
+            ownership=ownership,
+            existing_authority=existing_authority,
+        )
+        object.__setattr__(self, "_verify_only", existing_authority)
         object.__setattr__(self, "_enrollment_write", threading.Semaphore(0))
         object.__setattr__(self, "journal", journal)
         object.__setattr__(self, "_ownership", ownership)
@@ -255,6 +276,8 @@ class PreparedIdentitySetup:
         """Provision once, or check passkeys read-only against a prior receipt."""
         try:
             self._assert_owned()
+            if self._verify_only and (verify_receipt is None or enroll is not None):
+                raise IdentitySetupError(_ERROR)
             if enroll is not None and verify_receipt is None:
                 raise IdentitySetupError(_ERROR)
             self.validate_binding(owner_spec, config)
@@ -348,7 +371,15 @@ class PreparedIdentitySetup:
                         )
                         try:
                             async with asyncio.timeout(300):
-                                await enroll(link)
+                                if isinstance(enroll, BrowserEnrollment):
+                                    async with enroll.open(link):
+                                        while not await provider.owner_credential_count(
+                                            owner_spec
+                                        ):
+                                            self.require_owned_lifetime(self._ownership)
+                                            await asyncio.sleep(1)
+                                else:
+                                    await enroll(link)
                         except Exception:
                             raise IdentitySetupError(_ERROR) from None
                         self.require_owned_lifetime(self._ownership)

@@ -309,6 +309,20 @@ def test_stable_backend_collision_fails_closed(
     assert path.lstat().st_ino == inode
 
 
+def test_private_registration_retires_both_endpoints_after_shutdown(
+    tmp_path: Path,
+) -> None:
+    with ProfileOwnership(tmp_path / "registration") as owner:
+        provider = owner.backend_path("pocket.sock")
+        node = owner.endpoint_path("tailscale.sock")
+        for path in (provider, node):
+            bind_socket(path.parent, path.name)
+            owner.record_socket(path)
+        owner.retire_provider_socket()
+        assert not provider.exists() and not node.exists()
+        owner.assert_authority_bootstrap()
+
+
 def test_owned_stable_socket_is_removed_after_shutdown(tmp_path: Path) -> None:
     with ProfileOwnership(tmp_path / "alpha") as owner:
         path = owner.backend_path("mcp.sock")
