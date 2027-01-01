@@ -13,7 +13,8 @@ import pytest
 from typer.testing import CliRunner
 
 from moneybin.cli.commands.transactions.categorize import app
-from moneybin.services.categorization import CategorizationItem, CategorizationResult
+from moneybin.services.categorization._shared import CategorizationItem
+from moneybin.services.categorization.orchestrator import CategorizationResult
 
 
 @pytest.mark.unit

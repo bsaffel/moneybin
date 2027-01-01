@@ -980,8 +980,6 @@ _PROFILE_DERIVED_DEFAULTS = {
     "MONEYBIN_DATABASE__PATH": "`<profile dir>/moneybin.duckdb`",
     "MONEYBIN_DATABASE__BACKUP_PATH": "`<profile dir>/backups`",
     "MONEYBIN_DATABASE__TEMP_DIRECTORY": "`<profile dir>/temp`",
-    "MONEYBIN_DATA__RAW_DATA_PATH": "`<profile dir>/raw`",
-    "MONEYBIN_DATA__TEMP_DATA_PATH": "`<profile dir>/temp`",
     "MONEYBIN_LOGGING__LOG_FILE_PATH": "`<profile dir>/logs/moneybin.log`",
 }
 

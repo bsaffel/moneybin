@@ -34,10 +34,8 @@ from moneybin.repositories.security_link_decisions_repo import SecurityLinkDecis
 from moneybin.services.account_links_service import AccountLinksService
 from moneybin.services.account_service import AccountService
 from moneybin.services.auto_rule_service import AutoRuleService
-from moneybin.services.categorization import (
-    CategorizationRuleInput,
-    CategorizationService,
-)
+from moneybin.services.categorization import CategorizationService
+from moneybin.services.categorization._shared import CategorizationRuleInput
 from moneybin.services.refresh_outcome import StageOutcome
 from moneybin.services.review_queues import REVIEW_QUEUES
 from tests.moneybin.db_helpers import (

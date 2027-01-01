@@ -16,7 +16,7 @@ of curation operations must:
 
 The sequence below is deliberately constrained: ``edit_note`` rewrites the
 same text (a real UPDATE, emitted both runs); ``add_tags`` re-adds are the
-idempotent no-ops; ``set_splits`` declaratively clears-and-replaces, emitting
+idempotent no-ops; ``_replace_splits`` clears and re-adds, emitting
 the same per-row event count both runs. Notes are non-idempotent at creation
 (``add_note`` mints a fresh ``note_id``), so the note is created once in setup
 and only ``edit_note`` runs inside the replayed sequence.
@@ -37,6 +37,14 @@ from tests.scenarios._runner.runner import scenario_env
 from tests.scenarios._runner.steps import run_step
 
 
+def _replace_splits(svc: TransactionService, transaction_id: str) -> None:
+    svc.clear_splits(transaction_id, actor="cli")
+    svc.add_split(
+        transaction_id, Decimal("-3.00"), category="Food & Drink", actor="cli"
+    )
+    svc.add_split(transaction_id, Decimal("-1.50"), category="Services", actor="cli")
+
+
 def _curation_sequence(
     svc: TransactionService, *, transaction_id: str, note_id: str
 ) -> None:
@@ -45,7 +53,7 @@ def _curation_sequence(
     All ops in this sequence are idempotent at the row level:
     ``edit_note`` writes the same text; ``add_tags`` re-add hits the
     no-op branch on replay (no row change, no audit row — DN2);
-    ``set_splits`` clear-and-replaces, recreating the same final shape.
+    ``_replace_splits`` clears and re-adds, recreating the same final shape.
 
     ``rename_tag`` is intentionally excluded: rename is a one-shot
     operation by design (there's no idempotent re-rename — the source
@@ -59,14 +67,7 @@ def _curation_sequence(
     svc.edit_note(note_id, "checked statement, this is the fence repair", actor="cli")
     svc.add_tags(transaction_id, ["tax:business-expense"], actor="cli")
     svc.add_tags(transaction_id, ["review-later"], actor="cli")
-    svc.set_splits(
-        transaction_id,
-        [
-            {"amount": Decimal("-3.00"), "category": "Food & Drink"},
-            {"amount": Decimal("-1.50"), "category": "Services"},
-        ],
-        actor="cli",
-    )
+    _replace_splits(svc, transaction_id)
 
 
 def _state_snapshot(db: Database, *, transaction_id: str) -> dict[str, object]:
@@ -120,20 +121,13 @@ def test_audit_log_idempotency() -> None:
 
         svc = TransactionService(db)
         # Pre-create the note AND the initial splits so the replayed
-        # sequence's edit_note has a stable target and set_splits emits
+        # sequence's edit_note has a stable target and _replace_splits emits
         # the same event count on every replay (one clear + N adds,
         # versus zero-clear + N adds on a fresh row). Both setup
         # operations live OUTSIDE the replayed sequence so the
         # audit-doubling expectation is exact.
         note = svc.add_note(transaction_id, "initial note", actor="cli")
-        svc.set_splits(
-            transaction_id,
-            [
-                {"amount": Decimal("-3.00"), "category": "Food & Drink"},
-                {"amount": Decimal("-1.50"), "category": "Services"},
-            ],
-            actor="cli",
-        )
+        _replace_splits(svc, transaction_id)
 
         # Run 1
         audit_before_first = _audit_count(db)
@@ -157,7 +151,7 @@ def test_audit_log_idempotency() -> None:
         # Assertion 2: run 2 emits exactly 2 fewer events than run 1 (DN2).
         # The sequence's only ops that become no-ops on replay are the two
         # add_tags re-adds (both tags already exist from run 1); every other
-        # op (edit_note, set_splits clear+add) is a real mutation both runs.
+        # op (edit_note, split clear+add) is a real mutation both runs.
         # Hand-derived: 2 idempotent re-adds emit nothing on replay.
         assert second_run_emitted == first_run_emitted - 2, (
             f"second-run emitted {second_run_emitted} audit events vs "

@@ -785,7 +785,6 @@ class PerFileResult:
     stop: ConfirmationRequired | None = None
     """What the import stopped to ask, for a surface that says how to answer it."""
     rows_loaded: int = 0
-    rows_skipped: int = 0
     import_id: str | None = None
     error: str | None = None
     error_code: str | None = None

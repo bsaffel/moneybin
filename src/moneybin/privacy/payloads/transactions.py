@@ -16,7 +16,6 @@ Payloads with ``TXN_AMOUNT`` (HIGH) as strongest class:
 
 Payloads with ``USER_NOTE`` (MEDIUM) as strongest:
   - ``NotePayload``, ``NoteDeletePayload``, ``TagRenamePayload``
-  - ``ReviewStatusPayload`` (aggregate counts only — LOW)
 
 ``TransactionGetPayload`` contains ``TransactionRow`` which has ``account_id``
 (RECORD_ID, spec D6) and ``amount`` (TXN_AMOUNT → HIGH tier).
@@ -94,28 +93,6 @@ class TransactionAnnotationBatchPayload:
     applied_count: Annotated[int, DataClass.AGGREGATE]
     operation_id: Annotated[str, DataClass.RECORD_ID]
     outcomes: list[TransactionAnnotationOutcome]
-
-
-# ---------------------------------------------------------------------------
-# review
-# ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True, slots=True)
-class ReviewStatusPayload:
-    """Payload for `review` — aggregate queue counts only."""
-
-    matches_pending: Annotated[int, DataClass.AGGREGATE]
-    categorize_pending: Annotated[int, DataClass.AGGREGATE]
-    account_links_pending: Annotated[int, DataClass.AGGREGATE]
-    merchant_links_pending: Annotated[int, DataClass.AGGREGATE]
-    security_links_pending: Annotated[int, DataClass.AGGREGATE]
-    investment_matches_pending: Annotated[int, DataClass.AGGREGATE]
-    account_names_pending: Annotated[int, DataClass.AGGREGATE]
-    auto_rules_pending: Annotated[int, DataClass.AGGREGATE]
-    rule_conflicts_pending: Annotated[int, DataClass.AGGREGATE]
-    source_categories_pending: Annotated[int, DataClass.AGGREGATE]
-    total: Annotated[int, DataClass.AGGREGATE]
 
 
 # ---------------------------------------------------------------------------

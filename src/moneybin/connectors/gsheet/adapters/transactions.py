@@ -51,23 +51,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-# Dest fields the transform requires to produce a non-empty row. Two uses:
-# (1) connect-time mapping validation (a mapping omitting these makes every
-# pull load zero rows); (2) drift detection — these are the ONLY columns whose
-# emptiness counts as drift. Optional columns (description, notes) are routinely
-# blank in real exports and must not pin a connection in drift_detected forever.
-# Defined here (the adapter owns the requirement); imported by connection_service.
-#
-# Amount has two shapes: a single ``amount`` column OR split
-# ``debit_amount`` + ``credit_amount`` columns. ``REQUIRED_DEST_FIELDS`` lists
-# the canonical single-column form (used at connect-time when no mapping
-# exists yet); ``required_sources_for_mapping`` resolves the actual required
-# source columns for a concrete mapping so a split-column connection isn't
-# silently approved as "all required fields present" when only one of the
-# split pair is empty.
-REQUIRED_DEST_FIELDS = ("transaction_date", "amount")
-
-
 def _is_null_or_blank(value: object) -> bool:
     if value is None:
         return True
@@ -102,6 +85,9 @@ def required_sources_for_mapping(
     column_mapping: dict[str, str], *, account_source_required: bool = False
 ) -> set[str]:
     """Source columns whose emptiness counts as drift for this mapping.
+
+    Only these count: an optional column such as a description is often blank
+    in a real export and must not leave the connection in drift_detected.
 
     Always includes the source mapped to ``transaction_date``. For amount,
     accepts either a single ``amount`` mapping OR the ``debit_amount`` +

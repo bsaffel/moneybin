@@ -38,7 +38,8 @@ from moneybin.database import Database
 from moneybin.extractors.account_identity import SourceAccount
 from moneybin.extractors.plaid import PlaidExtractor
 from moneybin.services.account_resolver import AccountResolver
-from moneybin.services.categorization import CategorizationItem, CategorizationService
+from moneybin.services.categorization import CategorizationService
+from moneybin.services.categorization._shared import CategorizationItem
 from moneybin.tables import OFX_ACCOUNTS, OFX_TRANSACTIONS
 from tests.scenarios._runner.loader import Scenario, SetupSpec
 from tests.scenarios._runner.runner import scenario_env

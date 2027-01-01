@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from moneybin.services.auto_rule_service import RecordingContext, TxnRow
-from moneybin.services.categorization import Merchant
+from moneybin.services.categorization._shared import Merchant
 
 
 def _merchant(

@@ -29,9 +29,6 @@ from moneybin.extractors.tabular.formats import (
 
 logger = logging.getLogger(__name__)
 
-# Fields the transform layer understands in field_mapping
-_SIGN_FIELDS = {"amount", "debit_amount", "credit_amount"}
-
 # Optional string fields that pass through unchanged from source to raw table.
 # These are read from the DataFrame column identified by field_mapping and
 # written to the output as-is (NULL when unmapped or cell is empty).

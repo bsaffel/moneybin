@@ -66,10 +66,8 @@ from moneybin.protocol.write_contracts import (
 )
 from moneybin.services.account_links_service import AccountLinksService
 from moneybin.services.auto_rule_service import AutoRuleService
-from moneybin.services.categorization import (
-    CategorizationService,
-    ConflictDecision,
-)
+from moneybin.services.categorization import CategorizationService
+from moneybin.services.categorization.conflicts import ConflictDecision
 from moneybin.services.identity_confirmation import (
     AccountMergeFacts,
     identity_confirm_message,

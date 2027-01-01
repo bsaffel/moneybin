@@ -6,11 +6,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from moneybin.services.categorization import (
-    CategorizationItem,
-    CategorizationService,
-    validate_items,
-)
+from moneybin.services.categorization import CategorizationService
+from moneybin.services.categorization._shared import CategorizationItem, validate_items
 
 
 class TestCategorizationItem:

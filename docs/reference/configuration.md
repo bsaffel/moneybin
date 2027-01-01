@@ -24,16 +24,6 @@ Database configuration settings.
 | `MONEYBIN_DATABASE__TEMP_DIRECTORY` | Path (optional) | `<profile dir>/temp` | DuckDB temp spill directory. Defaults to data/\<profile>/temp/ |
 | `MONEYBIN_DATABASE__NO_AUTO_UPGRADE` | bool | `false` | Skip versioned migrations, SQLMesh migrate, and the rebuild of calculated tables after an update. Encryption and schema init still run. |
 
-## data
-
-Data processing and storage configuration.
-
-| Variable | Type | Default | Description |
-|---|---|---|---|
-| `MONEYBIN_DATA__RAW_DATA_PATH` | Path | `<profile dir>/raw` | Path to raw data directory |
-| `MONEYBIN_DATA__TEMP_DATA_PATH` | Path | `<profile dir>/temp` | Path to temporary data directory |
-| `MONEYBIN_DATA__INCREMENTAL_LOADING` | bool | `true` | Use incremental loading by default |
-
 ## logging
 
 Logging configuration settings.

@@ -257,10 +257,8 @@ def merchants_set(
     Transactions already matched show a new name at once. A new pattern, match
     type or category applies only to transactions categorized from now on.
     """
-    from moneybin.services.categorization import (
-        CategorizationService,
-        MerchantStateTarget,
-    )
+    from moneybin.services.categorization import CategorizationService
+    from moneybin.services.categorization.applier import MerchantStateTarget
 
     if clear_default_category and (default_category or default_subcategory):
         raise typer.BadParameter(
@@ -316,10 +314,8 @@ def merchants_delete(
     Transactions it matched keep their category and go back to showing the
     merchant name from their source.
     """
-    from moneybin.services.categorization import (
-        CategorizationService,
-        MerchantStateTarget,
-    )
+    from moneybin.services.categorization import CategorizationService
+    from moneybin.services.categorization.applier import MerchantStateTarget
 
     target = MerchantStateTarget(state="absent", merchant_id=merchant_id)
     if not yes and (

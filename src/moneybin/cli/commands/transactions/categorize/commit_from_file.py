@@ -54,10 +54,8 @@ def categorize_commit_from_file(
     Exit code is 1 if any item failed or was skipped.
     """
     from moneybin.cli.output import render_or_json
-    from moneybin.services.categorization import (
-        CategorizationResult,
-        validate_items,
-    )
+    from moneybin.services.categorization._shared import validate_items
+    from moneybin.services.categorization.orchestrator import CategorizationResult
 
     use_stdin = str(input_path) == "-"
 

@@ -27,13 +27,11 @@ from moneybin.repositories.categorization_rules_repo import CategorizationRulesR
 from moneybin.repositories.proposed_rules_repo import ProposedRulesRepo
 from moneybin.services._text import build_match_inputs, normalize_description
 from moneybin.services.audit_service import AuditService
-from moneybin.services.categorization import (
-    CategorizationService,
-    Merchant,
-    matches_pattern,
-)
+from moneybin.services.categorization import CategorizationService
 from moneybin.services.categorization._shared import (
+    Merchant,
     is_unselective_contains,
+    matches_pattern,
 )
 from moneybin.tables import (
     CATEGORIES,

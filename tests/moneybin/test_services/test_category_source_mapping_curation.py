@@ -24,8 +24,8 @@ from moneybin.repositories.transaction_categories_repo import (
     TransactionCategoriesRepo,
 )
 from moneybin.seeds import refresh_views
-from moneybin.services.categorization import (
-    CategorizationService,
+from moneybin.services.categorization import CategorizationService
+from moneybin.services.categorization.applier import (
     CategoryStateTarget,
     SourceCategoryStateTarget,
 )

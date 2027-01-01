@@ -20,17 +20,19 @@ from moneybin.repositories.categorization_rules_repo import CategorizationRulesR
 from moneybin.repositories.category_source_map_repo import CategorySourceMapRepo
 from moneybin.repositories.user_merchants_repo import UserMerchantsRepo
 from moneybin.services.audit_service import AuditService
-from moneybin.services.categorization import (
+from moneybin.services.categorization import CategorizationService
+from moneybin.services.categorization._shared import (
     CategorizationRuleInput,
-    CategorizationService,
-    CategoryStateTarget,
-    MerchantStateTarget,
-    RuleConflictsService,
-    RuleStateTarget,
+    RuleAuthor,
     validate_rule_items,
 )
-from moneybin.services.categorization._shared import RuleAuthor
-from moneybin.services.categorization.applier import MatchApplier
+from moneybin.services.categorization.applier import (
+    CategoryStateTarget,
+    MatchApplier,
+    MerchantStateTarget,
+    RuleStateTarget,
+)
+from moneybin.services.categorization.conflicts import RuleConflictsService
 from moneybin.services.undo_dispatch import repo_for
 from tests.moneybin.db_helpers import (
     add_user_categories,

@@ -20,10 +20,8 @@ from moneybin.repositories.category_source_map_repo import CategorySourceMapRepo
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
 from moneybin.seeds import refresh_views
 from moneybin.services._text import build_match_inputs, normalize_description
-from moneybin.services.categorization import (
-    CategorizationItem,
-    CategorizationService,
-)
+from moneybin.services.categorization import CategorizationService
+from moneybin.services.categorization._shared import CategorizationItem
 from moneybin.services.categorization.assist import (
     _amount_sign_label,  # pyright: ignore[reportPrivateUsage]  # tested directly
 )
@@ -1843,10 +1841,8 @@ def test_categorize_assist_returns_redacted_uncategorized(
     db_with_uncategorized_txns: Database,
 ) -> None:
     """categorize_assist should return uncategorized txns with scrubbed descriptions only."""
-    from moneybin.services.categorization import (
-        CategorizationService,
-        RedactedTransaction,
-    )
+    from moneybin.services.categorization import CategorizationService
+    from moneybin.services.categorization.assist import RedactedTransaction
 
     svc = CategorizationService(db_with_uncategorized_txns)
     result = svc.assist.categorize_assist(limit=10)
