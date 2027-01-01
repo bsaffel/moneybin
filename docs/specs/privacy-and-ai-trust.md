@@ -358,7 +358,7 @@ MCP tools prefer returning the minimum data needed to answer the query:
 - `moneybin privacy grant <category>` — grant consent (`--backend`, `--mode persistent|one-time`, `--yes`)
 - `moneybin privacy revoke <category>` — revoke a specific consent; takes effect immediately (`--backend`, `--yes`)
 - `moneybin privacy revoke-all` — revoke all consents; nuclear option (`--yes`)
-- `moneybin privacy log [--last N] [--actor NAME]` — query recent privacy-log events (see Audit Log section)
+- `moneybin privacy log [--limit N] [--actor NAME]` — query recent privacy-log events (see Audit Log section)
 
 ### MCP tools
 

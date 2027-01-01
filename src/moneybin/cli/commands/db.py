@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Annotated, Literal, cast
 
 import typer
 
+from moneybin.cli.filters import limit_option
 from moneybin.cli.output import (
     OutputFormat,
     emit_human_result,
@@ -484,12 +485,8 @@ def db_info(
     ),
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,  # db info has no info-only chatter; only data lines
-    limit: int = typer.Option(
-        _DB_INFO_TABLE_LIMIT,
-        "--limit",
-        "-n",
-        min=0,
-        help="Tables to list in text output, largest first; 0 lists every table.",
+    limit: int = limit_option(
+        _DB_INFO_TABLE_LIMIT, min=0, detail=", largest tables first; 0 lists all"
     ),
     no_pager: bool = no_pager_option,
 ) -> None:

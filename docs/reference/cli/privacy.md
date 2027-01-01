@@ -125,7 +125,7 @@ Usage: `moneybin privacy log [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--last` | int | `50` | Max events to show (capped at 1000) |
+| `--limit, -n` | int (≥ 1) | `50` | Maximum rows to return (at most 1,000) |
 | `--actor` | text |  | Filter by actor |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |

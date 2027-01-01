@@ -341,16 +341,16 @@ class TestStandardCoarseAccountReads:
         assert second.summary.has_more is False
 
     @pytest.mark.unit
-    async def test_account_list_cursor_binds_include_closed_and_action(
+    async def test_account_list_cursor_binds_include_archived_and_action(
         self, mcp_db: Path
     ) -> None:
-        first = await accounts(view="list", include_closed=True, limit=1)
+        first = await accounts(view="list", include_archived=True, limit=1)
         assert first.next_cursor is not None
         assert first.actions[-1] == NEXT_PAGE_ACTION
 
         reused = await accounts(
             view="list",
-            include_closed=False,
+            include_archived=False,
             limit=1,
             cursor=first.next_cursor,
         )
@@ -427,13 +427,13 @@ class TestStandardCoarseAccountReads:
         )
 
     @pytest.mark.unit
-    async def test_account_list_include_closed_is_strict_and_effective(
+    async def test_account_list_include_archived_is_strict_and_effective(
         self, mcp_db: Path
     ) -> None:
         _seed_named_account("CLOSED_ID", account_name="Closed", archived=True)
 
         active = await accounts(view="list")
-        all_accounts = await accounts(view="list", include_closed=True)
+        all_accounts = await accounts(view="list", include_archived=True)
 
         assert {row.account_id for row in active.data.rows} == {"ACC001", "ACC002"}
         assert {row.account_id for row in all_accounts.data.rows} == {
@@ -480,12 +480,12 @@ class TestStandardCoarseAccountReads:
                 "account_cursor_not_allowed",
             ),
             (
-                {"view": "summary", "include_closed": True},
-                "account_include_closed_not_allowed",
+                {"view": "summary", "include_archived": True},
+                "account_include_archived_not_allowed",
             ),
             (
-                {"view": "resolve", "query": "checking", "include_closed": True},
-                "account_include_closed_not_allowed",
+                {"view": "resolve", "query": "checking", "include_archived": True},
+                "account_include_archived_not_allowed",
             ),
             (
                 {"view": "detail", "account": "ACC001", "limit": 1},

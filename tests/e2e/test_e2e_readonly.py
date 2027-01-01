@@ -591,13 +591,13 @@ class TestDBReadOnlyCommands:
     def test_investments_prices_list_rejects_a_malformed_since(
         self, e2e_profile: dict[str, str]
     ) -> None:
-        """A bad --since is a usage error (exit 2), distinct from a runtime failure."""
+        """A bad --from is a usage error (exit 2), distinct from a runtime failure."""
         result = run_cli(
             "investments",
             "prices",
             "list",
             "AAPL",
-            "--since",
+            "--from",
             "last-tuesday",
             env=e2e_profile,
         )
@@ -623,9 +623,9 @@ class TestDBReadOnlyCommands:
     def test_fx_list_rejects_a_malformed_since(
         self, e2e_profile: dict[str, str]
     ) -> None:
-        """A bad --since is a usage error (exit 2), distinct from a runtime failure."""
+        """A bad --from is a usage error (exit 2), distinct from a runtime failure."""
         result = run_cli(
-            "fx", "list", "USD", "EUR", "--since", "last-tuesday", env=e2e_profile
+            "fx", "list", "USD", "EUR", "--from", "last-tuesday", env=e2e_profile
         )
         assert result.exit_code == 2
 

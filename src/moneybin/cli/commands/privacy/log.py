@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import typer
 
+from moneybin.cli.filters import limit_option
 from moneybin.cli.output import (
     OutputFormat,
     emit_human_result,
@@ -21,7 +22,7 @@ from moneybin.protocol.envelope import build_envelope
 
 
 def privacy_log(
-    last: int = typer.Option(50, "--last", help="Max events to show (capped at 1000)"),
+    limit: int = limit_option(50, detail=f" (at most {MAX_LOG_ROWS:,})"),
     actor: str | None = typer.Option(None, "--actor", help="Filter by actor"),
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,
@@ -35,7 +36,7 @@ def privacy_log(
         # Finding the log does not check the profile, so a missing one would
         # read as an empty log.
         get_current_profile()
-        page = read_privacy_events_page(filters, limit=min(max(last, 0), MAX_LOG_ROWS))
+        page = read_privacy_events_page(filters, limit=min(limit, MAX_LOG_ROWS))
     payload = PrivacyLogPayload(
         events=[PrivacyLogRow.from_event(e) for e in page.events]
     )

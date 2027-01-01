@@ -10,6 +10,7 @@ end-to-end workflow.
 from __future__ import annotations
 
 import logging
+from datetime import date
 from typing import Literal
 
 import duckdb
@@ -51,7 +52,9 @@ class AssistBridge:
 
     @staticmethod
     def _batch_filters(
-        account_filter: list[str] | None, date_range: tuple[str, str] | None
+        account_filter: list[str] | None,
+        date_from: date | None,
+        date_to: date | None,
     ) -> tuple[str, list[object]]:
         """Return the predicate ``categorize_assist`` and its count share."""
         where_clauses = ["tc.transaction_id IS NULL"]
@@ -61,16 +64,20 @@ class AssistBridge:
                 f"t.account_id IN ({','.join('?' * len(account_filter))})"
             )
             params.extend(account_filter)
-        if date_range:
-            where_clauses.append("t.transaction_date BETWEEN ? AND ?")
-            params.extend(date_range)
+        if date_from is not None:
+            where_clauses.append("t.transaction_date >= ?")
+            params.append(date_from)
+        if date_to is not None:
+            where_clauses.append("t.transaction_date <= ?")
+            params.append(date_to)
         return " AND ".join(where_clauses), params
 
     def categorize_assist(
         self,
         limit: int = 100,
         account_filter: list[str] | None = None,
-        date_range: tuple[str, str] | None = None,
+        date_from: date | None = None,
+        date_to: date | None = None,
     ) -> list[RedactedTransaction]:
         """Return uncategorized transactions as PII-scrubbed records for LLM review.
 
@@ -84,7 +91,7 @@ class AssistBridge:
         settings = get_settings().categorization
         effective_limit = min(limit, settings.assist_max_batch_size)
 
-        where_sql, params = self._batch_filters(account_filter, date_range)
+        where_sql, params = self._batch_filters(account_filter, date_from, date_to)
 
         try:
             rows = self._db.execute(
@@ -133,10 +140,11 @@ class AssistBridge:
     def count_assistable(
         self,
         account_filter: list[str] | None = None,
-        date_range: tuple[str, str] | None = None,
+        date_from: date | None = None,
+        date_to: date | None = None,
     ) -> int:
         """Count every transaction ``categorize_assist`` can return, uncapped."""
-        where_sql, params = self._batch_filters(account_filter, date_range)
+        where_sql, params = self._batch_filters(account_filter, date_from, date_to)
         try:
             row = self._db.execute(
                 f"""

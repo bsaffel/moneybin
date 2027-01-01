@@ -133,8 +133,8 @@ _REPLACED_TOOL_NAME_COHORTS = {
 _CANONICAL_CARRYING_WEIGHT_BYTES = {
     "system_status": (1_117, 2_728),
     "system_audit": (770, 1_961),
-    "accounts": (882, 2_244),
-    "accounts_balances": (1_177, 2_790),
+    "accounts": (966, 2_244),
+    "accounts_balances": (1_316, 2_790),
     # Grew 116 bytes when display conversion gave the holdings total a currency
     # to be denominated in: `data.total_market_value` is now published across
     # currencies, so the description has to say which unit it is in and when it
@@ -156,10 +156,10 @@ _CANONICAL_CARRYING_WEIGHT_BYTES = {
     # came back out when `source_overlap` left `valuation_status`: unreconciled
     # rows now publish their figures, so the description names
     # `reconciliation_status` and the three views it marks instead.
-    "investments": (1_785, 4_913),
+    "investments": (2_141, 4_913),
     # 175 bytes for several accounts and categories and the uncategorized filter,
     # which `moneybin transactions list` already offered.
-    "transactions": (1_486, 2_384),
+    "transactions": (1_750, 2_384),
     "transactions_categorize_rules": (605, 319),
     # Grew 244 bytes for the rule-conflict queue: one more `kind` enum member
     # plus the sentence saying what that queue holds. A caller who cannot read

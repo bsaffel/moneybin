@@ -23,6 +23,7 @@ import shlex
 import typer
 
 from moneybin import error_codes
+from moneybin.cli.filters import from_option, parse_date_range, to_option
 from moneybin.cli.output import (
     OutputFormat,
     emit_human_result,
@@ -162,9 +163,8 @@ def fx_rate(
 def fx_list(
     from_currency: str = typer.Argument(..., help="ISO-4217 code to price from"),
     to_currency: str = typer.Argument(..., help="ISO-4217 code to price into"),
-    since: str | None = typer.Option(
-        None, "--since", help="Only show rates from this ISO date forward"
-    ),
+    from_date: str | None = from_option,
+    to_date: str | None = to_option,
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,  # list has no informational chatter; only data
     no_pager: bool = no_pager_option,
@@ -179,7 +179,7 @@ def fx_list(
     competed for it. 'source' names the provider that supplied it, or
     'override' where your own correction won.
     """
-    start = parse_cli_date(since, "--since") if since else None
+    start, end = parse_date_range(from_date, to_date)
     with handle_cli_errors(cli_actor="fx_list", payload_type=FxRatesPayload):
         # polars is not cold-start cheap
         from moneybin.services.currency_service import (
@@ -189,7 +189,9 @@ def fx_list(
 
         with get_database(read_only=True) as db:
             service = build_currency_service(db, actor="fx_list")
-            resolved = service.list_rates(from_currency, to_currency, since=start)
+            resolved = service.list_rates(
+                from_currency, to_currency, date_from=start, date_to=end
+            )
 
     payload = FxRatesPayload(
         from_currency=canonical_currency(from_currency),
@@ -204,7 +206,11 @@ def fx_list(
         return
     policy = get_terminal_policy(no_pager=no_pager)
     pair = f"{payload.from_currency}/{payload.to_currency}"
-    scope = pair if start is None else f"{pair} since {start}"
+    dates = "".join([
+        f" from {start}" if start else "",
+        f" to {end}" if end else "",
+    ])
+    scope = f"{pair}{dates}"
     parts: list[object] = [
         build_summary(
             [
@@ -254,11 +260,7 @@ def fx_list(
                         ),
                     )
                 ],
-                title=(
-                    "No stored rates"
-                    if start is None
-                    else f"No stored rates since {start}"
-                ),
+                title=f"No stored rates{dates}",
             )
         )
     emit_human_result(

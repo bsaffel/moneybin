@@ -35,7 +35,7 @@ Usage: `moneybin accounts list [OPTIONS]`
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
 | `--wide` | flag |  | Render every column, not just the default set. |
-| `--include-archived` | flag |  | Include archived accounts in the listing |
+| `--include-archived` | flag |  | Include archived items |
 | `--type` | text |  | Filter by account_type (canonical: depository, credit, loan, investment, other) or account_subtype (source detail: checking, savings, credit card, ...); case-insensitive |
 | `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
 
@@ -153,7 +153,7 @@ Usage: `moneybin accounts resolve [OPTIONS] {query}`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--limit, -n` | int (≥ 1) | `5` | Maximum number of candidates to return |
+| `--limit, -n` | int (≥ 1) | `5` | Maximum rows to return |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
 | `--wide` | flag |  | Render every column, not just the default set. |
@@ -188,7 +188,7 @@ Usage: `moneybin accounts balance show [OPTIONS]`
 |---|---|---|---|
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
-| `--account` | text |  | Filter to one account: name, handle or id |
+| `--account` | text |  | Account name, handle or id |
 | `--as-of` | text |  | ISO date (YYYY-MM-DD); shows balance on or before |
 | `--wide` | flag |  | Render every column, not just the default set. |
 | `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
@@ -203,9 +203,9 @@ Usage: `moneybin accounts balance history [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--account` | text |  | Required. Account name, handle or id (required) |
-| `--from` | text |  |  |
-| `--to` | text |  |  |
+| `--account` | text |  | Required. Account name, handle or id |
+| `--from` | text |  | Start date YYYY-MM-DD, inclusive |
+| `--to` | text |  | End date YYYY-MM-DD, inclusive |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
 | `--wide` | flag |  | Render every column, not just the default set. |
@@ -243,7 +243,7 @@ Usage: `moneybin accounts balance list [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--account` | text |  | Filter to one account: name, handle or id |
+| `--account` | text |  | Account name, handle or id |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
 | `--wide` | flag |  | Render every column, not just the default set. |
@@ -279,7 +279,7 @@ Usage: `moneybin accounts balance reconcile [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--account` | text |  | Filter to one account: name, handle or id |
+| `--account` | text |  | Account name, handle or id |
 | `--threshold` | text | `0.01` |  |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |

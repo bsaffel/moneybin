@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Annotated, Literal, cast, get_type_hints
+from typing import Literal, cast, get_type_hints
 
 from fastmcp import FastMCP
-from pydantic import Field, JsonValue, StrictBool
+from pydantic import JsonValue, StrictBool
 
 from moneybin import error_codes
 from moneybin.config import get_settings
@@ -21,6 +21,7 @@ from moneybin.mcp.confirmation import (
 )
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.direct_input import require_no_pending_input
+from moneybin.mcp.filters import LimitFilter
 from moneybin.mcp.remote.context import confirmation_context
 from moneybin.privacy.metadata import (
     classified_value,
@@ -158,7 +159,7 @@ def taxonomy(
     view: Literal["categories", "merchants"] = "categories",
     include_inactive: StrictBool = False,
     query: str | None = None,
-    limit: Annotated[int, Field(strict=True, ge=1)] = 100,
+    limit: LimitFilter = 100,
     cursor: str | None = None,
 ) -> ResponseEnvelope[TaxonomyCoarsePayload]:
     """Read category taxonomy or merchant mappings with exact pagination."""

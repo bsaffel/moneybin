@@ -482,8 +482,7 @@ carrying-weight evidence and a dated comparison record. That is a cost to spend
 deliberately with fresh evidence, not as a side effect of a listing tweak. The
 asymmetry is bounded — an archived report still runs, exports, and explains by id
 through MCP, and `archived` is already on the entry when a widened listing
-arrives. If it does, it should be named for what a report *is* (archived, not
-closed), unlike `accounts`' older `include_closed`.
+arrives. If it does, it takes the shared name `include_archived`.
 
 **Names are unique across the whole registry, not just against built-ins.**
 `reports` resolves one `report_id` across three tiers, so two reports sharing a

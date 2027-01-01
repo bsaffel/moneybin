@@ -11,6 +11,7 @@ import logging
 
 import typer
 
+from moneybin.cli.filters import limit_option
 from moneybin.cli.output import (
     OutputFormat,
     emit_human_result,
@@ -29,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 def transactions_audit(
     transaction_id: str = typer.Argument(..., help="Transaction ID"),
-    limit: int = typer.Option(100, "--limit", help="Max events to return"),
+    limit: int = limit_option(100),
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,
     no_pager: bool = no_pager_option,

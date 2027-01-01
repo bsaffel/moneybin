@@ -228,7 +228,7 @@ Usage: `moneybin mcp remote connections [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--limit` | int (≥ 1, ≤ 5) | `5` | Recipients per page (1–5) |
+| `--limit, -n` | int (≥ 1, ≤ 5) | `5` | Maximum rows to return |
 | `--cursor` | text |  | Opaque cursor from the previous page |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |

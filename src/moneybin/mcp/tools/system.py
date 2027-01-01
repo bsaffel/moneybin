@@ -5,10 +5,9 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
-from typing import Annotated, Any, Literal, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 
 from fastmcp import FastMCP
-from pydantic import Field
 
 from moneybin import error_codes
 from moneybin.adapters import system_status_adapters as status_adapters
@@ -19,6 +18,7 @@ from moneybin.errors import (
 )
 from moneybin.mcp._registration import register
 from moneybin.mcp.decorator import mcp_tool
+from moneybin.mcp.filters import LimitFilter
 from moneybin.privacy.classification import classify
 from moneybin.privacy.payloads.categorize import (
     CategorizeStatsWithAutoPayload,
@@ -541,7 +541,7 @@ async def system_audit(
     view: Literal["events", "history", "detail"] = "events",
     operation_id: str | None = None,
     audit_id: str | None = None,
-    limit: Annotated[int, Field(strict=True, ge=1)] = 50,
+    limit: LimitFilter = 50,
     cursor: str | None = None,
 ) -> ResponseEnvelope[SystemAuditCoarsePayload]:
     """List audit events or operations, or inspect one operation/event chain."""

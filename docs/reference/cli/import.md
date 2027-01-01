@@ -165,7 +165,7 @@ Usage: `moneybin import history [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--limit, -n` | int | `20` | Max records to show |
+| `--limit, -n` | int (≥ 1) | `20` | Maximum rows to return |
 | `--import-id` | text |  | Show details for a specific import |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |

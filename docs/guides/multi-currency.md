@@ -179,9 +179,9 @@ Date:    2025-12-27
 Rate:    0.27200000
 Outcome: Recorded 1 AED = 0.27200000 USD on 2025-12-27
 
-$ uv run moneybin --profile cli-ux-international fx list AED USD --since 2025-12-27 --no-pager
+$ uv run moneybin --profile cli-ux-international fx list AED USD --from 2025-12-27 --no-pager
 Exchange rates
-Scope:        AED/USD since 2025-12-27
+Scope:        AED/USD from 2025-12-27
 Stored rates: 1
 ┏━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━┓
 ┃ date       ┃       rate ┃ source   ┃

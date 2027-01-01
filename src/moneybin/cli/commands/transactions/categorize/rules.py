@@ -7,6 +7,12 @@ from typing import TYPE_CHECKING
 
 import typer
 
+from moneybin.cli.filters import (
+    account_option,
+    max_amount_option,
+    min_amount_option,
+    parse_amount_range,
+)
 from moneybin.cli.output import (
     OutputFormat,
     emit_human_result,
@@ -26,7 +32,6 @@ from moneybin.cli.utils import (
     generated_cli_command,
     get_terminal_policy,
     handle_cli_errors,
-    parse_cli_decimal,
     require_confirmation,
 )
 from moneybin.database import get_database
@@ -218,15 +223,9 @@ def rules_create(
     priority: int | None = typer.Option(
         None, "--priority", help="Lower runs first (default: 100)"
     ),
-    min_amount: str | None = typer.Option(
-        None, "--min-amount", help="Match only amounts at or above this decimal"
-    ),
-    max_amount: str | None = typer.Option(
-        None, "--max-amount", help="Match only amounts at or below this decimal"
-    ),
-    account: str | None = typer.Option(
-        None, "--account", help="Restrict to one account: name, handle or id"
-    ),
+    min_amount: str | None = min_amount_option,
+    max_amount: str | None = max_amount_option,
+    account: str | None = account_option,
     from_file: Path | None = typer.Option(
         None, "--from-file", help="JSON file with a list of rule dicts"
     ),
@@ -322,6 +321,9 @@ def rules_create(
                 "Single-rule mode requires NAME + --pattern + --category, "
                 "or use --from-file for batch."
             )
+        lowest, highest = parse_amount_range(
+            min_amount, max_amount, cli_actor="rules_create"
+        )
         rules = [
             {
                 "name": name,
@@ -330,16 +332,8 @@ def rules_create(
                 "subcategory": subcategory,
                 "match_type": (match_type or MatchTypeChoice.CONTAINS).value,
                 "priority": priority if priority is not None else 100,
-                "min_amount": parse_cli_decimal(
-                    min_amount, "--min-amount", cli_actor="rules_create"
-                )
-                if min_amount is not None
-                else None,
-                "max_amount": parse_cli_decimal(
-                    max_amount, "--max-amount", cli_actor="rules_create"
-                )
-                if max_amount is not None
-                else None,
+                "min_amount": lowest,
+                "max_amount": highest,
                 "account": account,
             }
         ]

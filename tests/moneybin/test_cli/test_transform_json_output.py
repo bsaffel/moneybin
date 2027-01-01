@@ -186,9 +186,9 @@ def test_transform_audit_json(monkeypatch: pytest.MonkeyPatch) -> None:
         app,
         [
             "audit",
-            "--start",
+            "--from",
             "2020-01-01",
-            "--end",
+            "--to",
             "2030-12-31",
             "--output",
             "json",

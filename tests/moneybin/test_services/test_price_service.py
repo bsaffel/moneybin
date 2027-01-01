@@ -868,7 +868,7 @@ def test_since_bounds_the_requested_window(db: Database) -> None:
     _hold(db, "s1")
     tiingo = _FakeTiingo(metadata={"AAPL": TickerMetadata("Apple Inc", None)})
 
-    _service(db, tiingo).pull(since=date(2026, 1, 1))
+    _service(db, tiingo).pull(date_from=date(2026, 1, 1))
 
     # `since` moves the start only — the end stays at the last complete day, so a
     # backfill cannot reach into today's still-forming bar either.
@@ -1252,7 +1252,7 @@ def test_the_complete_day_cutoff_follows_the_utc_day_not_the_host(
         service = PriceService(db, tiingo=_FakeTiingo(), coingecko=_FakeCoinGecko())
 
         with pytest.raises(UserError) as caught:
-            service.pull(since=datetime.now(UTC).date())
+            service.pull(date_from=datetime.now(UTC).date())
 
         assert caught.value.code == error_codes.INVESTMENT_DATE_RANGE_INVALID
     finally:
@@ -1560,9 +1560,13 @@ def test_listing_prices_can_bound_the_start_date(db: Database) -> None:
         "('s1', DATE '2026-07-24', 'USD', 214.00, 'tiingo', 'raw', NOW())"
     )
 
-    result = _service(db, _FakeTiingo()).list_prices("s1", since=date(2026, 1, 1))
+    result = _service(db, _FakeTiingo()).list_prices("s1", date_from=date(2026, 1, 1))
 
     assert [r.price_date for r in result.rows] == [date(2026, 7, 24)]
+
+    result = _service(db, _FakeTiingo()).list_prices("s1", date_to=date(2020, 1, 2))
+
+    assert [r.price_date for r in result.rows] == [date(2020, 1, 2)]
 
 
 def test_every_source_the_service_writes_resolves_in_staging() -> None:
@@ -1868,7 +1872,7 @@ class TestMarkCurrencyResolution:
 def test_a_since_after_the_last_complete_day_is_refused(db: Database) -> None:
     """``start > end`` is a usage error, not a feed failure.
 
-    ``pull`` deliberately ends at yesterday, so a ``--since`` of today or later
+    ``pull`` deliberately ends at yesterday, so a ``--from`` of today or later
     inverts the range. Tiingo is handed ``start > end`` and CoinGecko simply
     matches no observation, so every held security comes back as a feed failure
     or unpriced — the user reads a provider outage where they made a typo. The
@@ -1880,7 +1884,7 @@ def test_a_since_after_the_last_complete_day_is_refused(db: Database) -> None:
     service = _service(db, tiingo)
 
     with pytest.raises(UserError) as caught:
-        service.pull(since=_TODAY)
+        service.pull(date_from=_TODAY)
 
     assert caught.value.code == error_codes.INVESTMENT_DATE_RANGE_INVALID
     assert not tiingo.fetched, "no price request may be spent on a refused window"
@@ -1900,7 +1904,7 @@ def test_a_since_on_the_last_complete_day_is_accepted(db: Database) -> None:
     service = _service(db, tiingo)
     last_complete_day = _TODAY - timedelta(days=1)
 
-    service.pull(since=last_complete_day)
+    service.pull(date_from=last_complete_day)
 
     assert tiingo.windows == [(last_complete_day, last_complete_day)]
 

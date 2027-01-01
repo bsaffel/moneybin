@@ -17,7 +17,7 @@ Usage: `moneybin transform [OPTIONS] COMMAND [ARGS]...`
 | [`moneybin transform status`](#moneybin-transform-status) | Show current model state and environment. |
 | [`moneybin transform validate`](#moneybin-transform-validate) | Check that model SQL parses and resolves without errors. |
 | [`moneybin transform audit`](#moneybin-transform-audit) | Run data quality assertions defined in transform models. |
-| [`moneybin transform restate`](#moneybin-transform-restate) | Force recompute a model for a date range. |
+| [`moneybin transform restate`](#moneybin-transform-restate) | Force recompute a model for a date range, through today unless --to is given. |
 
 ## moneybin transform plan
 
@@ -100,15 +100,15 @@ Usage: `moneybin transform audit [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--start` | text |  | Required. Start date for audit window (YYYY-MM-DD) |
-| `--end` | text |  | Required. End date for audit window (YYYY-MM-DD) |
+| `--from` | text |  | Required. Start date YYYY-MM-DD, inclusive |
+| `--to` | text |  | Required. End date YYYY-MM-DD, inclusive |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
 | `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
 
 ## moneybin transform restate
 
-Force recompute a model for a date range.
+Force recompute a model for a date range, through today unless --to is given.
 
 Usage: `moneybin transform restate [OPTIONS]`
 
@@ -117,6 +117,6 @@ Usage: `moneybin transform restate [OPTIONS]`
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `--model` | text |  | Required. Model name (e.g., core.fct_transactions) |
-| `--start` | text |  | Required. Start date for restatement (YYYY-MM-DD) |
-| `--end` | text |  | End date YYYY-MM-DD (defaults to today) |
+| `--from` | text |  | Required. Start date YYYY-MM-DD, inclusive |
+| `--to` | text |  | End date YYYY-MM-DD, inclusive |
 | `--yes, -y` | flag |  | Skip confirmation |

@@ -67,9 +67,9 @@ Access: read-only, idempotent. Sensitivity: up to `critical`.
 | Parameter | Type | Default | Notes |
 |---|---|---|---|
 | `view` | one of `list`, `detail`, `summary`, `resolve` | `list` |  |
-| `account` | string |  |  |
+| `account` | string |  | Account name, handle or id |
 | `query` | string |  |  |
-| `include_closed` | boolean | `false` |  |
+| `include_archived` | boolean | `false` | Include archived items |
 | `limit` | integer | `100` | ≥ 1 |
 | `cursor` | string |  |  |
 
@@ -97,9 +97,9 @@ Access: read-only, idempotent. Sensitivity: up to `high`.
 | Parameter | Type | Default | Notes |
 |---|---|---|---|
 | `view` | one of `latest`, `history`, `assertions`, `reconcile` | `latest` |  |
-| `account` | string |  |  |
-| `start` | string |  | format date |
-| `end` | string |  | format date |
+| `account` | string |  | Account name, handle or id |
+| `start` | string |  | format date; Start date YYYY-MM-DD, inclusive |
+| `end` | string |  | format date; End date YYYY-MM-DD, inclusive |
 | `as_of` | string |  | format date |
 | `threshold` | integer or number |  |  |
 | `limit` | integer | `100` | ≥ 1 |
@@ -438,10 +438,12 @@ Access: read-only, idempotent. Sensitivity: up to `high`.
 | Parameter | Type | Default | Notes |
 |---|---|---|---|
 | `view` | one of `events`, `holdings`, `lots`, `gains`, `securities` | `holdings` |  |
-| `account` | string |  |  |
-| `security` | string |  |  |
-| `start` | string |  | format date |
-| `end` | string |  | format date |
+| `account` | string |  | Account name, handle or id |
+| `security` | string |  | Security ticker, CUSIP, ISIN, name or id |
+| `start` | string |  | format date; Start date YYYY-MM-DD, inclusive |
+| `end` | string |  | format date; End date YYYY-MM-DD, inclusive |
+| `type` | string |  |  |
+| `term` | one of `short`, `long` |  |  |
 | `open_only` | boolean |  |  |
 | `limit` | integer | `100` | ≥ 1 |
 | `cursor` | string |  |  |
@@ -835,13 +837,13 @@ Access: read-only, idempotent. Sensitivity: at least `high`.
 
 | Parameter | Type | Default | Notes |
 |---|---|---|---|
-| `accounts` | array of string |  |  |
-| `start` | string |  | format date |
-| `end` | string |  | format date |
+| `accounts` | array of string |  | Account name, handle or id |
+| `start` | string |  | format date; Start date YYYY-MM-DD, inclusive |
+| `end` | string |  | format date; End date YYYY-MM-DD, inclusive |
 | `merchant` | string |  |  |
 | `categories` | array of string |  |  |
-| `min_amount` | integer or number |  |  |
-| `max_amount` | integer or number |  |  |
+| `min_amount` | integer or number |  | Lowest signed amount, inclusive; expenses \< 0 |
+| `max_amount` | integer or number |  | Highest signed amount, inclusive; expenses \< 0 |
 | `text` | string |  |  |
 | `uncategorized` | boolean | `false` |  |
 | `limit` | integer | `100` | ≥ 1 |
@@ -927,9 +929,10 @@ Access: read-only, idempotent. Sensitivity: at least `medium`.
 
 | Parameter | Type | Default | Notes |
 |---|---|---|---|
-| `limit` | integer |  | Max records to return. Defaults to assist_default_batch_size (100). |
-| `accounts` | array of string |  | Only transactions in these accounts, by name, handle or id. |
-| `date_range` | object of string |  | Dict with "start" and "end" keys (ISO date strings). |
+| `limit` | integer |  | ≥ 1; Max records to return. Defaults to assist_default_batch_size (100). |
+| `accounts` | array of string |  | Account name, handle or id |
+| `start` | string |  | format date; Start date YYYY-MM-DD, inclusive |
+| `end` | string |  | format date; End date YYYY-MM-DD, inclusive |
 
 ### transactions_categorize_commit
 

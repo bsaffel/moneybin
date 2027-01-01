@@ -696,6 +696,36 @@ class TestHoldingsAndGains:
         assert data["data"]["warnings"] == []
 
     @pytest.mark.unit
+    def test_holdings_filter_by_security(self, runner: CliRunner, db: Database) -> None:
+        kept = _add_security(runner, name="Kept Fund", type_="etf", ticker="KEPT")
+        other = _add_security(runner, name="Other Fund", type_="etf", ticker="OTHR")
+        db.conn.execute(
+            f"""
+            CREATE OR REPLACE VIEW core.dim_holdings AS
+            SELECT 'acct_brokerage' AS account_id, security_id,
+                   10::DECIMAL(28,10) AS quantity,
+                   1000.00::DECIMAL(18,2) AS cost_basis,
+                   100.00::DECIMAL(28,10) AS average_cost,
+                   'USD' AS currency_code,
+                   1200.00::DECIMAL(18,2) AS market_value,
+                   200.00::DECIMAL(18,2) AS unrealized_gain,
+                   DATE '2026-07-15' AS price_date, 'plaid' AS price_source,
+                   0::INT AS days_since_observed, 'valued' AS valuation_status,
+                   'reconciled' AS reconciliation_status
+            FROM (VALUES ('{kept}'), ('{other}')) AS held(security_id)
+            """  # noqa: S608  # test fixture view over ids this test created
+        )
+
+        result = runner.invoke(
+            app,
+            ["investments", "holdings", "--security", "KEPT", "--output", "json"],
+        )
+
+        assert result.exit_code == 0, result.output
+        rows = json.loads(result.stdout)["data"]["rows"]
+        assert [row["security_id"] for row in rows] == [kept]
+
+    @pytest.mark.unit
     def test_holdings_text_renders_value_and_an_unpriced_dash(
         self, runner: CliRunner, db: Database, wide_terminal: None
     ) -> None:

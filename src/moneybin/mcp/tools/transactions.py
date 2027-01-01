@@ -5,12 +5,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import date
-from decimal import Decimal
-from typing import Annotated, LiteralString, cast
+from typing import LiteralString, cast
 
 from fastmcp import FastMCP
-from pydantic import BeforeValidator, Field, JsonValue
+from pydantic import JsonValue
 
 from moneybin import error_codes
 from moneybin.config import get_settings
@@ -24,6 +22,14 @@ from moneybin.mcp.confirmation import (
 )
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.direct_input import require_no_pending_input
+from moneybin.mcp.filters import (
+    AccountsFilter,
+    EndFilter,
+    LimitFilter,
+    MaxAmountFilter,
+    MinAmountFilter,
+    StartFilter,
+)
 from moneybin.privacy.envelope_metadata import period_disclosure
 from moneybin.privacy.metadata import public_literal, sequence_value
 from moneybin.privacy.payloads.transactions import (
@@ -43,28 +49,6 @@ from moneybin.services.transaction_service import (
 logger = logging.getLogger(__name__)
 
 
-def _decimal_from_json_number(value: object) -> Decimal:
-    """Convert only real JSON numbers to an exact finite Decimal."""
-    if isinstance(value, Decimal):
-        parsed = value
-    elif isinstance(value, bool) or not isinstance(value, int | float):
-        raise ValueError("amount filters must be JSON numbers")
-    else:
-        parsed = Decimal(str(value))
-    if not parsed.is_finite():
-        raise ValueError("amount filters must be finite")
-    return parsed
-
-
-_JSONDecimal = Annotated[
-    Decimal,
-    BeforeValidator(
-        _decimal_from_json_number,
-        json_schema_input_type=int | float,
-    ),
-]
-
-
 _TRANSACTION_ACTIONS: tuple[LiteralString, ...] = (
     "Use reports(report_id='core:spending_trend') for category breakdowns",
     "Use transactions_categorize_commit to categorize uncategorized transactions",
@@ -73,16 +57,16 @@ _TRANSACTION_ACTIONS: tuple[LiteralString, ...] = (
 
 @mcp_tool(read_only=True)
 def transactions(
-    accounts: list[str] | None = None,
-    start: date | None = None,
-    end: date | None = None,
+    accounts: AccountsFilter = None,
+    start: StartFilter = None,
+    end: EndFilter = None,
     merchant: str | None = None,
     categories: list[str] | None = None,
-    min_amount: _JSONDecimal | None = None,
-    max_amount: _JSONDecimal | None = None,
+    min_amount: MinAmountFilter = None,
+    max_amount: MaxAmountFilter = None,
     text: str | None = None,
     uncategorized: bool = False,
-    limit: Annotated[int, Field(strict=True, ge=1)] = 100,
+    limit: LimitFilter = 100,
     cursor: str | None = None,
 ) -> ResponseEnvelope[TransactionGetPayload]:
     """Query operational transactions with resolved filters and exact pagination."""

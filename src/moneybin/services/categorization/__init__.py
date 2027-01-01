@@ -711,7 +711,8 @@ class CategorizationService:
         *,
         limit: int | None,
         sort: Literal["date", "impact"] = "date",
-        min_amount: Decimal = Decimal("0"),
+        min_amount: Decimal | None = None,
+        max_amount: Decimal | None = None,
         account_id: str | None = None,
         transaction_id: str | None = None,
     ) -> list[dict[str, Any]] | None:
@@ -720,6 +721,7 @@ class CategorizationService:
             limit=limit,
             sort=sort,
             min_amount=min_amount,
+            max_amount=max_amount,
             account_id=account_id,
             pending_only=True,
             transaction_id=transaction_id,

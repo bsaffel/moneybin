@@ -311,6 +311,9 @@ Reviewers verify both updates AND that the capability's user-language descriptio
 
 ## Description requirements
 
+Declare `account`, `security`, `start`/`end`, `min_amount`/`max_amount`, `limit`
+and `include_archived` on a read with the types in `mcp/filters.py`.
+
 The MCP description string passed to `register(mcp, fn, name, description)` is the only schema-attached prose the agent sees at tool-selection time. Tool descriptions MUST state, when applicable:
 
 - **Sign convention** — for tools accepting or returning amount-shaped data: "Amounts use the accounting convention: negative = expense, positive = income; transfers exempt." Tools that intentionally flip the convention (e.g., presentation aggregations that show expenses as positive values) MUST state the override explicitly.

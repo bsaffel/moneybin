@@ -185,7 +185,7 @@ def _days_to_request(start: date, today: date | None = None) -> int:
 
     Refuses rather than clamps a span the keyless tier cannot serve. Clamping
     silently substituted 365 days for whatever was asked, wrote those rows, and
-    reported an ordinary success — so a deeper `--since` came back looking
+    reported an ordinary success — so a deeper `--from` came back looking
     complete, and the only place the difference was visible was CoinGecko's
     documentation. Since the whole batch shares one window, this leaves as a
     whole-batch error and `pull` contains it per source.

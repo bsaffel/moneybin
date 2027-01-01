@@ -30,6 +30,7 @@ from moneybin.mcp.confirmation import (
     grant_confirmation_or_raise,
 )
 from moneybin.mcp.decorator import mcp_tool
+from moneybin.mcp.filters import LimitFilter
 from moneybin.mcp.sharing_consent import refuse_grant_from_network_caller
 from moneybin.privacy.consent import ConsentMode
 from moneybin.privacy.disclosure import known_host_names
@@ -113,7 +114,7 @@ def _privacy_position(cursor: str | None) -> KeysetPosition | None:
 )
 def privacy(
     view: Literal["status", "log"] = "status",
-    limit: Annotated[int, Field(strict=True, ge=1, le=MAX_LOG_ROWS)] = 100,
+    limit: Annotated[LimitFilter, Field(le=MAX_LOG_ROWS)] = 100,
     cursor: str | None = None,
 ) -> ResponseEnvelope[PrivacyCoarsePayload]:
     """Read consent status or a deterministic page of privacy-log events."""

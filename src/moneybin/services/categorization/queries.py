@@ -436,7 +436,8 @@ class CategorizationQueries:
         self,
         columns: str,
         *,
-        min_amount: Decimal,
+        min_amount: Decimal | None,
+        max_amount: Decimal | None,
         account_id: str | None,
         pending_only: bool,
         transaction_id: str | None = None,
@@ -468,10 +469,16 @@ class CategorizationQueries:
                   ON t.account_id = a.account_id
                 WHERE t.is_categorizable AND t.category IS NULL
             ) AS queue
-            WHERE ABS(amount) >= ?
+            WHERE TRUE
         """  # TableRef constants + fixed column list
         today = ProfileSettingsService(self._db).today()
-        params: list[object] = [today, today, min_amount]
+        params: list[object] = [today, today]
+        if min_amount is not None:
+            sql += " AND amount >= ?"
+            params.append(min_amount)
+        if max_amount is not None:
+            sql += " AND amount <= ?"
+            params.append(max_amount)
         if account_id is not None:
             sql += " AND account_id = ?"
             params.append(account_id)
@@ -506,7 +513,8 @@ class CategorizationQueries:
     def count_uncategorized_transactions(
         self,
         *,
-        min_amount: Decimal = Decimal("0"),
+        min_amount: Decimal | None = None,
+        max_amount: Decimal | None = None,
         account_id: str | None = None,
         pending_only: bool = False,
     ) -> int:
@@ -515,6 +523,7 @@ class CategorizationQueries:
             *self._uncategorized_queue(
                 "COUNT(*)",
                 min_amount=min_amount,
+                max_amount=max_amount,
                 account_id=account_id,
                 pending_only=pending_only,
             )
@@ -527,7 +536,8 @@ class CategorizationQueries:
         *,
         limit: int | None,
         sort: Literal["date", "impact"] = "date",
-        min_amount: Decimal = Decimal("0"),
+        min_amount: Decimal | None = None,
+        max_amount: Decimal | None = None,
         account_id: str | None = None,
         pending_only: bool = False,
         transaction_id: str | None = None,
@@ -561,6 +571,7 @@ class CategorizationQueries:
         sql, params = self._uncategorized_queue(
             columns,
             min_amount=min_amount,
+            max_amount=max_amount,
             account_id=account_id,
             pending_only=pending_only,
             transaction_id=transaction_id,

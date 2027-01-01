@@ -310,7 +310,7 @@ So it tells you *how many* rows of *what sensitivity* a past session pulled, not
 The two `--output json` reads earlier on this page wrote one privacy-log line each:
 
 ```console
-$ uv run moneybin privacy log --last 2
+$ uv run moneybin privacy log --limit 2
 Showing last 2 of 2 events (all actors)
 
 2026-12-24T20:23:14.837048+00:00

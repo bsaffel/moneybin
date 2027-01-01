@@ -43,7 +43,7 @@ _EVENT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 # Upper bound on a single privacy-log read. A read scans JSONL files
 # line-by-line into memory; cap here (one enforcement point for both the CLI
-# --last flag and the MCP last param) so an unbounded request can't pull every
+# --limit flag and the MCP limit param) so an unbounded request can't pull every
 # rotated log into a Python list.
 MAX_LOG_ROWS = 1000
 

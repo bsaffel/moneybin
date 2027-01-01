@@ -469,7 +469,7 @@ def test_run_rejects_a_limit_below_one() -> None:
     )
 
     assert result.exit_code == 2
-    assert "at least 1" in result.output
+    assert "greater than or equal to 1" in result.output
 
 
 # ---------------------------------------------------------------------------

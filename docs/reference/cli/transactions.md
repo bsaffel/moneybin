@@ -67,7 +67,7 @@ Usage: `moneybin transactions audit [OPTIONS] {transaction_id}`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--limit` | int | `100` | Max events to return |
+| `--limit, -n` | int (≥ 1) | `100` | Maximum rows to return |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
 | `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
@@ -82,16 +82,16 @@ Usage: `moneybin transactions list [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--account` | text, repeatable |  | Account name, handle or id (repeatable). |
-| `--from` | text |  | Start date YYYY-MM-DD, inclusive. |
-| `--to` | text |  | End date YYYY-MM-DD, inclusive. |
+| `--account` | text, repeatable |  | Account name, handle or id (repeatable) |
+| `--from` | text |  | Start date YYYY-MM-DD, inclusive |
+| `--to` | text |  | End date YYYY-MM-DD, inclusive |
 | `--merchant` | text |  | Merchant name or id. |
 | `--category` | text, repeatable |  | Exact top-level category name (repeatable). |
-| `--amount-min` | text |  | Minimum amount as decimal string (e.g. '-50.00'). |
-| `--amount-max` | text |  | Maximum amount as decimal string. |
+| `--min-amount` | text |  | Lowest signed amount, inclusive; expenses \< 0 |
+| `--max-amount` | text |  | Highest signed amount, inclusive; expenses \< 0 |
 | `--description` | text |  | ILIKE pattern against description and memo. |
 | `--uncategorized` | flag |  | Only transactions that still need a category: the rows `moneybin review` offers (transfers and archived accounts excluded). |
-| `--limit` | int | `50` | Maximum rows to return. |
+| `--limit, -n` | int (≥ 1) | `50` | Maximum rows to return |
 | `--cursor` | text |  | Pagination token from previous call. |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
@@ -143,8 +143,8 @@ Usage: `moneybin transactions categorize export-uncategorized [OPTIONS]`
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `--output, -o` | path |  | Write JSON to this file path instead of stdout. |
-| `--account` | text, repeatable |  | Account name, handle or id (repeatable). |
-| `--limit` | int (≥ 1) |  | Maximum transactions to export (defaults to configured assist_default_batch_size). |
+| `--account` | text, repeatable |  | Account name, handle or id (repeatable) |
+| `--limit, -n` | int (≥ 1) |  | Maximum rows to return (default: the configured assist_default_batch_size) |
 
 ## moneybin transactions categorize commit-from-file
 
@@ -196,7 +196,7 @@ Decision IDs name those attempts; `moneybin review decide` takes them.
 ```console
 moneybin transactions categorize pending
 moneybin transactions categorize pending --sort impact
-moneybin transactions categorize pending --min-amount 20 --output json
+moneybin transactions categorize pending --max-amount -20 --output json
 ```
 
 Usage: `moneybin transactions categorize pending [OPTIONS]`
@@ -205,10 +205,11 @@ Usage: `moneybin transactions categorize pending [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--limit` | int | `50` | Maximum rows (default 50, max 1000). |
+| `--limit, -n` | int (≥ 1) | `50` | Maximum rows to return (at most 1,000) |
 | `--sort` | text | `date` | Sort order: 'date' (most recent first) or 'impact' (ABS(amount)*age_days). |
-| `--min-amount` | text | `0` | Filter to ABS(amount) >= this value. |
-| `--account` | text |  | Filter to one account: name, handle or id. |
+| `--min-amount` | text |  | Lowest signed amount, inclusive; expenses \< 0 |
+| `--max-amount` | text |  | Highest signed amount, inclusive; expenses \< 0 |
+| `--account` | text |  | Account name, handle or id |
 | `--pending-only` | flag |  | Only current pending review attempts; filter before --limit |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
@@ -321,9 +322,10 @@ Usage: `moneybin transactions categorize assist [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--limit` | int | `100` | Maximum number of records to return (default 100). |
-| `--account` | text, repeatable |  | Account name, handle or id (repeatable). |
-| `--date-range` | text |  | Date range as START,END (YYYY-MM-DD, inclusive). |
+| `--limit, -n` | int (≥ 1) | `100` | Maximum rows to return |
+| `--account` | text, repeatable |  | Account name, handle or id (repeatable) |
+| `--from` | text |  | Start date YYYY-MM-DD, inclusive |
+| `--to` | text |  | End date YYYY-MM-DD, inclusive |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
 
@@ -412,9 +414,9 @@ Usage: `moneybin transactions categorize rules create [OPTIONS] [name]`
 | `--subcategory` | text |  | Optional target subcategory |
 | `--match-type` | one of `exact`, `contains`, `regex` |  | Pattern match strategy (default: contains) |
 | `--priority` | int |  | Lower runs first (default: 100) |
-| `--min-amount` | text |  | Match only amounts at or above this decimal |
-| `--max-amount` | text |  | Match only amounts at or below this decimal |
-| `--account` | text |  | Restrict to one account: name, handle or id |
+| `--min-amount` | text |  | Lowest signed amount, inclusive; expenses \< 0 |
+| `--max-amount` | text |  | Highest signed amount, inclusive; expenses \< 0 |
+| `--account` | text |  | Account name, handle or id |
 | `--from-file` | path |  | JSON file with a list of rule dicts |
 | `--reapply` | flag |  | Apply the saved rules to uncategorized rows right away |
 | `--allow-broad` | flag |  | Allow a 'contains' rule whose pattern is too short to discriminate (e.g. 'TO', which matches STORE/AUTO/TOTAL). Without this flag such rules are refused, not created. |
@@ -510,7 +512,7 @@ Usage: `moneybin transactions categorize auto rules [OPTIONS]`
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
 | `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
-| `--limit` | int (≥ 1) |  | Maximum number of auto-rules to display (defaults to configured limit) |
+| `--limit, -n` | int (≥ 1) |  | Maximum rows to return (default: the configured limit) |
 
 ## moneybin transactions matches
 

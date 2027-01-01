@@ -563,7 +563,7 @@ New tool:
 
 | Tool | Sensitivity | Inputs | Output | Consent |
 |---|---|---|---|---|
-| `transactions_categorize_assist` | `medium` | `limit: int = 100`, `account_filter: list[str] \| None`, `date_range: {start, end} \| None` | List of `RedactedTransaction` + candidate categories per item | `mcp-data-sharing` |
+| `transactions_categorize_assist` | `medium` | `limit: int = 100`, `accounts: list[str] \| None`, `start: date \| None`, `end: date \| None` | List of `RedactedTransaction` + candidate categories per item | `mcp-data-sharing` |
 
 The pending auto-rule queue is `reviews(kind="auto_rules", status="pending")`.
 Accept with `reviews_decide(decisions=[{"kind":"auto_rule","decision_id":"<id>","decision":"accept"}])`; reject with the same object using `"decision":"reject"`.

@@ -254,10 +254,10 @@ async def test_resolution_hints_have_exact_approved_metadata(
 async def test_account_continuation_preserves_exact_cursor_and_text(
     requester: Any,
 ) -> None:
-    envelope = await accounts_read(view="list", include_closed=True, limit=1)
+    envelope = await accounts_read(view="list", include_archived=True, limit=1)
     cursor = encode_keyset_cursor(
         namespace="accounts",
-        scope={"filters": {"include_closed": True}, "view": "list"},
+        scope={"filters": {"include_archived": True}, "view": "list"},
         snapshot=("account-a",),
         after=("account-a",),
         total=3,
