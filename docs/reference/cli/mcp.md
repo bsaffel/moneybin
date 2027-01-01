@@ -164,7 +164,7 @@ Usage: `moneybin mcp remote [OPTIONS] COMMAND [ARGS]...`
 
 | Command | Purpose |
 |---|---|
-| [`moneybin mcp remote setup`](#moneybin-mcp-remote-setup) | Review desktop setup or a redacted report export on this Mac. |
+| [`moneybin mcp remote setup`](#moneybin-mcp-remote-setup) | Review assistant setup on this Mac. |
 | [`moneybin mcp remote serve`](#moneybin-mcp-remote-serve) | Run this configured profile in the foreground. |
 | [`moneybin mcp remote status`](#moneybin-mcp-remote-status) | Read safe session status. |
 | [`moneybin mcp remote connections`](#moneybin-mcp-remote-connections) | Read one page of complete recipient terms. |
@@ -175,9 +175,10 @@ Usage: `moneybin mcp remote [OPTIONS] COMMAND [ARGS]...`
 
 ## moneybin mcp remote setup
 
-Review desktop setup or a redacted report export on this Mac.
+Review assistant setup on this Mac.
 
-Opens one temporary local page. No installation, export or live access.
+The temporary page offers desktop and export guidance by default.
+--live adds a connection review. It cannot start or publish the service.
 
 Usage: `moneybin mcp remote setup [OPTIONS]`
 
@@ -186,6 +187,7 @@ Usage: `moneybin mcp remote setup [OPTIONS]`
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `--profile, -p` | text |  | Existing MoneyBin profile. |
+| `--live` | flag |  | Offer live pairing for an already enabled remote profile. |
 
 ## moneybin mcp remote serve
 

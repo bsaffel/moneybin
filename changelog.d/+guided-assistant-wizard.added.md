@@ -1,0 +1,1 @@
+On a Mac with remote access already enabled, `moneybin mcp remote setup --live` offers guided assistant pairing. Review financial reports and persistent category changes together, then resume access separately.

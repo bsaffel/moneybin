@@ -3,7 +3,8 @@ const assert = require("node:assert/strict");
 const { chromium } = require("playwright");
 const [assistant, mode] = process.argv.slice(2);
 const expiry = mode === "guided-expiry";
-const session = mode === "guided-session";
+const configured = mode === "configured";
+const session = mode === "guided-session" || configured;
 const guided = mode === "guided" || expiry || session;
 const url = require("node:fs").readFileSync(0, "utf8");
 const { origin } = new URL(url);
@@ -83,28 +84,34 @@ async function exercise(browser) {
   if (guided) {
     await live.press("Space");
     await button("Check profile").press("Enter");
-    stage = "holding Enter through identity preparation";
-    await button("Prepare identity").focus();
-    await page.keyboard.down("Enter");
-    const publish = button("Simulate publication");
-    await publish.waitFor();
-    await page.keyboard.down("Enter");
-    await page.keyboard.up("Enter");
-    stage = "checking that repeated Enter did not submit publication";
-    const publications = () => requests.filter(r => r.url().endsWith("/publication-requests"));
-    assert.equal(publications().length, 0);
-    stage = "checking that publication requires fresh focus";
-    assert(await publish.evaluate(node => document.activeElement !== node));
-    await page.getByText("https://moneybin.example.invalid/mcp", {exact: true}).waitFor();
-    assert.match(await page.getByRole("status").innerText(), /example/);
-    assert(await button("Copy MCP URL").isHidden());
-    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    stage = "confirming the reviewed publication by keyboard";
-    await key("Tab");
-    assert(await publish.evaluate(node => document.activeElement === node));
-    await key("Enter");
-    await button("Check runtime").press("Enter");
-    assert.equal(publications().length, 1);
+    if (configured) {
+      await button("Pair browser").waitFor();
+      assert.doesNotMatch(await page.locator("main").innerText(), /simulat|verified passkey/i);
+      assert(!requests.some(r => /preparations|publication-requests/.test(r.url())));
+    } else {
+      stage = "holding Enter through identity preparation";
+      await button("Prepare identity").focus();
+      await page.keyboard.down("Enter");
+      const publish = button("Simulate publication");
+      await publish.waitFor();
+      await page.keyboard.down("Enter");
+      await page.keyboard.up("Enter");
+      stage = "checking that repeated Enter did not submit publication";
+      const publications = () => requests.filter(r => r.url().endsWith("/publication-requests"));
+      assert.equal(publications().length, 0);
+      stage = "checking that publication requires fresh focus";
+      assert(await publish.evaluate(node => document.activeElement !== node));
+      await page.getByText("https://moneybin.example.invalid/mcp", {exact: true}).waitFor();
+      assert.match(await page.getByRole("status").innerText(), /example/);
+      assert(await button("Copy MCP URL").isHidden());
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      stage = "confirming the reviewed publication by keyboard";
+      await key("Tab");
+      assert(await publish.evaluate(node => document.activeElement === node));
+      await key("Enter");
+      await button("Check runtime").press("Enter");
+      assert.equal(publications().length, 1);
+    }
     stage = "submitting a one-use proof from the handoff window";
     const [request] = await Promise.all([
       context.waitForEvent("request", request => request.url() === pairURL),
@@ -150,6 +157,19 @@ async function exercise(browser) {
     const terms = await dialog.innerText();
     assert(terms.includes(light ? "ChatGPT" : "Claude") && terms.includes("example"));
     assert.match(terms, /reports\.read/);
+    assert.equal(await dialog.getByRole("checkbox").count(), 0);
+    if (configured) {
+      assert.doesNotMatch(terms, /simulation|no writes or SQL/i);
+      assert.match(terms, /chat and (AI )?Data/i);
+      assert.match(terms, /create or reactivate categories/i);
+      assert.match(terms, /remain|persist/i);
+      assert.match(terms, /transaction types.*record IDs/i);
+      assert.match(terms, /cannot deactivate.*delete.*SQL.*admin/i);
+      assert.match(terms, /Decline[^.]+no writes/i);
+    } else {
+      assert.match(terms, /No writes or SQL/);
+      assert.doesNotMatch(terms, /reactivate categories/i);
+    }
     assert.match(terms, /transaction amounts/i);
     assert.match(terms, /until revoked/i);
     assert.match(terms, /Low aggregate reports/);
@@ -160,6 +180,7 @@ async function exercise(browser) {
     } else {
       assert.match(terms, /connection expires/i);
     }
+    assert.match(terms, /already unlocked.*immediately/i);
     assert.match(terms, /review expires/i);
     if (light) assert.match(terms, /signed exchange/i);
     assert(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth));
@@ -238,7 +259,7 @@ async function exercise(browser) {
       assert.equal(posts("/finish").length, 0);
     } else {
       await button("Finish").press("Enter");
-      await status.filter({hasText: /simulation complete/i}).waitFor();
+      await status.filter({hasText: configured ? /live setup complete/i : /simulation complete/i}).waitFor();
     }
     assert.equal(posts("/unlocks").length, 1);
     stage = "checking the handoff count and redirect policy";

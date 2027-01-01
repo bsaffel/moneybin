@@ -50,10 +50,15 @@
     }
     const context = await request("/context", "GET");
     if (!context.ok) return restart();
-    const { profile, launch_context, guided } = await context.json();
+    const { profile, launch_context, guided, configured } = await context.json();
+    const guideName = configured ? "Live connection" : "Offline simulation";
+    let approvedScope;
     if (guided) {
       byId("live").disabled = false;
-      byId("availability").textContent = "Offline simulation. Nothing will be published or shared.";
+      byId("review-mode").textContent = guideName;
+      byId("availability").textContent = configured
+        ? "Connect to this profile’s enabled service. Review access before sharing financial data."
+        : "Offline simulation. Nothing will be published or shared.";
     }
     byId("profile").textContent = profile;
     byId("environment").textContent = launch_context === "cli" ? "command line" : "assistant environment";
@@ -63,7 +68,7 @@
     function show(page, action, heading) {
       step = page;
       for (const id of pages) byId(id).hidden = page !== id;
-      byId("step").textContent = page === "guide" ? "Offline simulation" : `Step ${pages.indexOf(page) + 1} of 4`;
+      byId("step").textContent = page === "guide" ? guideName : `Step ${pages.indexOf(page) + 1} of 4`;
       byId("back").hidden = page !== "goal" && page !== "review";
       byId("again").hidden = page !== "checks" || revision?.phase !== "ready";
       next.textContent = action;
@@ -79,18 +84,32 @@
       byId("review-title").textContent = `Review ${terms.recipient} access to ${terms.profile}`;
       byId("verified").textContent = "Your passkey identifies you. " +
         (revision.assistant === "chatgpt" ? "The signed exchange verifies ChatGPT." : "The exchange verifies Claude.");
-      byId("operation").textContent = `${terms.purpose} · Read only (${terms.operations.join(", ")}). No writes or SQL.`;
-      const labels = {aggregate: "aggregates", balance: "balances", txn_amount: "transaction amounts", income_amount: "income amounts"};
-      byId("classes").textContent = "Allow covers " + terms.classes.map(name => labels[name]).join(", ") + ".";
+      const changes = terms.operations.includes("taxonomy.category.present");
+      const labels = {
+        aggregate: "aggregates", balance: "balances", txn_amount: "transaction amounts",
+        income_amount: "income amounts", category: "categories", txn_type: "transaction types",
+        record_id: "record IDs",
+      };
+      approvedScope = changes ? "Reports and category changes" : "Reviewed reports";
+      byId("operation").textContent = terms.purpose + ". " + (changes
+        ? "Chat and AI Data share one connection. Reports only read data."
+        : "Read only. No writes or SQL.");
+      byId("changes").hidden = !changes;
+      byId("changes").textContent = changes
+        ? `These category changes remain in ${terms.profile} after you disconnect. ${terms.recipient} cannot deactivate or delete categories, run SQL or administer MoneyBin.`
+        : "";
+      byId("classes").textContent = "On this connection, " + terms.recipient + " can receive " +
+        terms.classes.map(name => labels[name] ?? name).join(", ") + ".";
+      byId("operations").textContent = terms.operations.join(" · ");
       byId("connection-end").textContent = terms.expires_at === null
-        ? "Allow remembers report access for this connection until revoked."
+        ? "Allow remembers access for this connection until revoked."
         : `Connection expires ${localTime(terms.expires_at)}.`;
       for (const [id, date] of [["decline-end", terms.decline_expires_at ?? terms.expires_at], ["review-end", terms.review_expires_at]]) {
         byId(id).dateTime = date;
         byId(id).textContent = localTime(date);
       }
       byId("standing").textContent = (terms.standing_consent ? "Already remembered. " : "No permission saved yet. ") +
-        `Allow remembers sharing with ${terms.recipient} on the local profile ${terms.profile} until revoked. Each connection has its own limits.`;
+        `Allow remembers sharing with ${terms.recipient} on the local profile ${terms.profile} until revoked. Earlier report approvals do not gain new permissions.`;
       byId("disclosure").textContent = terms.disclosure;
       consent.showModal();
     }
@@ -105,38 +124,41 @@
         prepare_identity: ["Prepare private sign-in", "Prepare identity", "Verify Tailscale access and any required administrator approval. Set up Pocket ID privately before publication."],
         waiting_for_passkey: ["Register a passkey", "Check enrollment", "Pocket ID is configured. Register a passkey in Pocket ID before continuing."],
         review_publication: ["Review public address", "", `Publishing would expose this address for ${profile}. Protected operations still require approval.`],
-        waiting_for_runtime: ["Wait for the owner", "Check runtime", `Start or reconnect ${desktop} or the foreground command for ${profile}. Setup cannot start it.`],
+        waiting_for_runtime: ["Wait for the owner", "Check runtime", `Reconnect ${desktop} or your foreground service for ${profile}. Setup cannot start it.`],
         ready_to_pair: ["Pair this browser", "Pair browser", `The runtime is ready. Keep this tab open and use this browser for ${recipient} sign-in.`],
-        pairing_pending: ["Check pairing", "Check progress", `Exchange unverified. Use the MCP URL in ${recipient} and return here after sign-in. No access granted.`],
+        pairing_pending: ["Check pairing", "Check progress", `Exchange unverified. Paste the MCP URL into the remote connector in ${recipient} and return here after sign-in. No new access granted.`],
         review_access: ["Review access", "", "Choose Allow or Decline, or cancel without deciding."],
         decision_unconfirmed: ["Decision unconfirmed", "Check sharing status", observed
           ? `Connection approval ${observed.connection_approved ? "present" : "absent"}. Remembered sharing permission ${observed.standing_consent ? "present" : "absent"}. Cancel setup before starting a fresh review.`
           : "Check connection approval and remembered sharing permission. Setup will not repeat the decision or unlock the profile."],
         review_unlock: [`Unlock ${profile}`, "", "Resume for this Mac session, set a timer or cancel setup. Cancelling keeps the decision."],
-        unlock_confirmed: ["Verify the connection", "Verify connection", `Unlock confirmed ${leaseEnd}. Check for a nonfinancial request from ${recipient} and current report permission.`],
-        verification_pending: ["Verify the connection", "Verify connection", `Waiting for a client probe and current permission. Ask ${recipient} to check the connection without reading financial data, then verify again.`],
-        verified: ["Review the connection", "", "Connection verified. Finish checks access again and closes this simulation."],
+        unlock_confirmed: ["Verify the connection", "Verify connection", `Unlock confirmed ${leaseEnd}. Check for a nonfinancial request from ${recipient} and current permission.`],
+        verification_pending: ["Verify the connection", "Verify connection", `Waiting for a client probe and current permission. Ask ${recipient} to list MoneyBin tools without calling them or reading financial data, then verify again.`],
+        verified: ["Review the connection", "", "Connection verified. Finish checks access again and closes setup."],
         approval_expired: ["Approval expired", "", "Cancel and start a fresh review. Check the lock separately with the status command."],
         unlock_expired: ["Unlock expired", "", "Cancel and start setup again. A fresh unlock is required."],
-        ambiguous: ["Connection unclear", "", "More than one connection matches. Cancel and restart setup."],
+        ambiguous: ["Connection unclear", "", "More than one connection matches. Cancel setup and inspect connections for this profile. Disconnect unused connectors in the assistant before trying again."],
       };
       const [title, action, instruction] = steps[phase];
       byId("stage").textContent = title;
       byId("scope").textContent = `${recipient} · Checked from the ${byId("environment").textContent}` +
         (launch_context === "cli" ? ". Assistant environment unknown." : ".");
       byId("exposure").textContent = result.published
-        ? "Simulated publication only. No live access."
+        ? (configured ? "Public address enabled. Protected operations require approval." : "Simulated publication only. No live access.")
         : "Private setup. No public address enabled.";
       const findings = byId("findings");
       const unlocked = ["unlock_confirmed", "verification_pending", "verified"].includes(phase);
-      byId("sign-in").hidden = Boolean(revision.unlock_expires_at || revision.terms || revision.choice || phase === "decision_unconfirmed");
-      findings.hidden = !unlocked && byId("sign-in").hidden;
+      byId("sign-in").hidden = configured || Boolean(revision.unlock_expires_at || revision.terms || revision.choice || phase === "decision_unconfirmed");
+      findings.hidden = !unlocked && (configured ? !["waiting_for_runtime", "ready_to_pair", "pairing_pending"].includes(phase) : byId("sign-in").hidden);
       findings.replaceChildren();
       for (const [label, value] of unlocked ? [
         ["Configured", profile], ["Reachable", "Yes"], ["Signed in", recipient],
-        ["Approved", revision.choice === "allow" ? "Reviewed reports" : "Low aggregates"],
+        ["Approved", revision.choice === "allow" ? approvedScope : "Low aggregates"],
         ["Unlocked", leaseEnd],
         ["Verified", revision.verified_at ? localTime(revision.verified_at) : "Pending"],
+      ] : configured ? [
+        ["Profile", profile], ["Service", phase === "waiting_for_runtime" ? "Waiting for owner" : "Ready"],
+        ["Sign-in", "Verify with your passkey during pairing"],
       ] : [
         ["Profile", result.profile], ["Required helpers", result.helpers],
         ["Private storage", result.storage], ["Owner session", result.owner],
@@ -174,8 +196,8 @@
       }
       if (phase === "review_unlock") {
         byId("decision").textContent = revision.choice === "allow"
-          ? `Sharing permission remembered for ${recipient} on ${profile} until revoked.`
-          : "Low aggregate reports only if otherwise permitted. Existing sharing permission is unchanged.";
+          ? `${approvedScope}. Sharing permission remembered for ${recipient} on ${profile} until revoked.`
+          : "Low aggregate reports only if otherwise permitted. No writes. Existing sharing permission is unchanged.";
         seconds.max = revision.unlock_lease_seconds;
         byId("limit").textContent = `Profile maximum · ${seconds.max} seconds`;
       }
@@ -233,7 +255,9 @@
       tag = response.headers.get("ETag");
       revision = await response.json();
       if (revision.phase === "completed") {
-        return close("Offline simulation complete. No live access. You can close this tab.");
+        return close(configured
+          ? "Live setup complete. You can close this tab. Closing setup does not lock the profile."
+          : "Offline simulation complete. No live access. You can close this tab.");
       }
       guide();
     }
