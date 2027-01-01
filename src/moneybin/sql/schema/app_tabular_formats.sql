@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS app.tabular_formats (
     sheet VARCHAR,                              -- Excel sheet name to read; NULL means auto-select the sheet with the most data rows
     header_signature JSON NOT NULL,             -- Ordered list of column names that uniquely fingerprint this format for auto-detection (case-insensitive subset matching)
     field_mapping JSON NOT NULL,                -- Mapping of destination field names to source column names
-    sign_convention VARCHAR NOT NULL,           -- How amounts are represented in the source: negative_is_expense, negative_is_income, split_debit_credit
+    sign_convention VARCHAR NOT NULL,           -- How amounts are represented in the source: negative_is_expense, negative_is_income, split_debit_credit, sign_from_type
     date_format VARCHAR NOT NULL,               -- strftime format string for parsing date values (e.g. "%m/%d/%Y", "%Y-%m-%d")
     number_format VARCHAR NOT NULL DEFAULT 'us', -- Number convention: us (1,234.56), european (1.234,56), swiss_french (1 234,56), zero_decimal (1,234)
     skip_trailing_patterns JSON,                -- Regex patterns for trailing non-data rows: NULL = use default patterns, [] = no patterns, ["^Total"] = custom

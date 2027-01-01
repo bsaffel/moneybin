@@ -20,7 +20,7 @@ field_mapping:
   transaction_type: Transaction Type
   category: Category
   account_name: Account Name
-sign_convention: negative_is_expense
+sign_convention: sign_from_type
 date_format: "%m/%d/%Y"
 number_format: us
 skip_trailing_patterns: null

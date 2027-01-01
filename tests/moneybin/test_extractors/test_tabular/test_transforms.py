@@ -8,8 +8,8 @@ import polars as pl
 import pytest
 
 from moneybin.extractors.tabular.formats import (
+    FormatSignConventionType,
     NumberFormatType,
-    SignConventionType,
 )
 from moneybin.extractors.tabular.transforms import (
     transform_dataframe,
@@ -25,7 +25,7 @@ def _make_df(**columns: list[str]) -> pl.DataFrame:
 class _BaseKwargs(TypedDict):
     field_mapping: dict[str, str]
     date_format: str
-    sign_convention: SignConventionType
+    sign_convention: FormatSignConventionType
     number_format: NumberFormatType
     account_id: str | list[str]
     source_file: str
@@ -360,6 +360,28 @@ class TestSignConventionTransform:
         )
         assert result.transactions["amount"][0] == Decimal("-42.50")
         assert result.transactions["amount"][1] == Decimal("100.00")
+
+    def test_sign_from_type(self) -> None:
+        df = _make_df(
+            Date=["01/15/2026", "01/16/2026", "01/17/2026"],
+            Amount=["42.50", "100.00", "9.99"],
+            Type=["debit", "credit", ""],
+            Description=["KROGER", "DEPOSIT", "UNKNOWN"],
+        )
+        base = _base_kwargs()
+        base["field_mapping"] = {
+            **base["field_mapping"],
+            "transaction_type": "Type",
+        }
+        base["sign_convention"] = "sign_from_type"
+        result = transform_dataframe(df=df, **base)
+        assert result.transactions["amount"].to_list() == [
+            Decimal("-42.50"),
+            Decimal("100.00"),
+        ]
+        assert [d.reason for d in result.rejection_details] == [
+            "Transaction type is not debit or credit"
+        ]
 
 
 class TestRunningBalanceValidation:

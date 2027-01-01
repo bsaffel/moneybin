@@ -2347,7 +2347,7 @@
   ]
  },
  "sql/schema/app_import_log.sql": {
-  "sha256": "0512a6348c7e1c23f49d6d5abdbe920acb24b83c3564f3b20e553603e9d9e835",
+  "sha256": "ebe6f5cd5575326215c127fbc09de45918f6b950cf43e51e391801dce1e7c381",
   "plan": [
    {
     "schema_name": "app",
@@ -2421,7 +2421,7 @@
      ],
      [
       "sign_convention",
-      "Sign convention applied: negative_is_expense, negative_is_income, split_debit_credit"
+      "Sign convention applied: negative_is_expense, negative_is_income, split_debit_credit, sign_from_type"
      ],
      [
       "balance_validated",
@@ -3573,7 +3573,7 @@
   ]
  },
  "sql/schema/app_tabular_formats.sql": {
-  "sha256": "4b51baa84a350a269834069196096543dcfee2be7a729d72457dacf710e117a0",
+  "sha256": "5ff6c3f4805e3d9b88764bee3a9534dc45299ad63f8df17c63d79ca36a3af568",
   "plan": [
    {
     "schema_name": "app",
@@ -3619,7 +3619,7 @@
      ],
      [
       "sign_convention",
-      "How amounts are represented in the source: negative_is_expense, negative_is_income, split_debit_credit"
+      "How amounts are represented in the source: negative_is_expense, negative_is_income, split_debit_credit, sign_from_type"
      ],
      [
       "date_format",

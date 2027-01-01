@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS app.import_log (
     detection_confidence VARCHAR,               -- Confidence tier of the column mapping: high, medium, low (NULL if format matched)
     number_format VARCHAR,                      -- Detected number convention: us, european, swiss_french, zero_decimal
     date_format VARCHAR,                        -- Date format string used for parsing
-    sign_convention VARCHAR,                    -- Sign convention applied: negative_is_expense, negative_is_income, split_debit_credit
+    sign_convention VARCHAR,                    -- Sign convention applied: negative_is_expense, negative_is_income, split_debit_credit, sign_from_type
     balance_validated BOOLEAN,                  -- Whether running balance validation passed (NULL if no balance column)
     started_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, -- When the import batch began
     completed_at TIMESTAMPTZ,                     -- When the import batch finished (NULL if still running or failed)

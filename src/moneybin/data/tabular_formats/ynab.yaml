@@ -1,6 +1,7 @@
 name: ynab
 institution_name: YNAB
 format: csv
+multi_account: true
 header_signature:
   - Account
   - Flag
@@ -14,6 +15,7 @@ header_signature:
   - Inflow
   - Cleared
 field_mapping:
+  account_name: Account
   transaction_date: Date
   description: Payee
   category: Category Group/Category

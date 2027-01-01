@@ -105,6 +105,7 @@ from moneybin.extractors.tabular.account_label import (
 )
 from moneybin.extractors.tabular.formats import (
     EffectiveReadSettings,
+    FormatSignConventionType,
     NumberFormatType,
     SignConventionType,
     TabularFormat,
@@ -1301,7 +1302,7 @@ class ResolvedMapping:
 
     field_mapping: dict[str, str]
     date_format: str
-    sign_convention: SignConventionType
+    sign_convention: FormatSignConventionType
     number_format: NumberFormatType
     is_multi_account: bool
     confidence: str
@@ -1319,7 +1320,7 @@ class ReviewedTabularPlan:
     date_format: str | None
     """None when the detector could not read the date column. Never a
     fabricated default — that replays as a silent zero-row import."""
-    sign_convention: SignConventionType
+    sign_convention: FormatSignConventionType
     number_format: NumberFormatType
     is_multi_account: bool
     confidence: str
@@ -1354,7 +1355,7 @@ class ReviewedTabularPlan:
         *,
         field_mapping: dict[str, str],
         date_format: str | None,
-        sign_convention: SignConventionType,
+        sign_convention: FormatSignConventionType,
         number_format: NumberFormatType,
         is_multi_account: bool,
         confidence: str,
@@ -1452,7 +1453,7 @@ class TabularProposal:
     df: "pl.DataFrame"
     """The read with its date columns rendered for ``plan``."""
     samples: dict[str, list[str]]
-    detected_sign: SignConventionType
+    detected_sign: FormatSignConventionType
     """The sign before an explicit ``--sign`` replaced it."""
     format_source: str
     matched_format: TabularFormat | None = None
@@ -1472,13 +1473,13 @@ class TabularLayout:
 
     df: "pl.DataFrame"
     mapping: ResolvedMapping
-    detected_sign: SignConventionType
+    detected_sign: FormatSignConventionType
     """The sign before an explicit ``--sign`` replaced it."""
     format_source: str
     matched_format: TabularFormat | None = None
     sign_evidence_header: str | None = None
     flagged_fields: Sequence[str] = ()
-    sign_assumed: SignConventionType | None = None
+    sign_assumed: FormatSignConventionType | None = None
 
 
 @dataclass(frozen=True)
@@ -4830,7 +4831,7 @@ class ImportService:
                 cast(SignConventionType, request.sign),
             )
 
-        sign_assumed: SignConventionType | None = None
+        sign_assumed: FormatSignConventionType | None = None
         if (
             proposal.detected is not None
             and proposal.detected.sign_needs_confirmation
@@ -6347,7 +6348,7 @@ class ImportService:
     def _gate_tabular_sign_convention(
         self,
         *,
-        detected_sign: SignConventionType,
+        detected_sign: FormatSignConventionType,
         sign: str | None,
         human_sign_confirmation: bool,
         is_first_contact: bool,
