@@ -18,8 +18,10 @@ from moneybin.privacy.authorization import VerifiedConnection
 from moneybin.secrets import REMOTE_MCP_OIDC_CLIENT_SECRET, SecretUnavailableError
 from moneybin.services.assistant_setup.connection import (
     ConnectionAttempt,
+    ConnectionEvidence,
     ConnectionSession,
     ObservedConnection,
+    Preflight,
     Readiness,
     StalePreflightError,
 )
@@ -202,27 +204,52 @@ async def test_wizard_to_verified_connection(
             assert not flow.authority.status()[0]
 
 
-async def test_receipt_must_match_the_observed_recipient(
-    wizard: tuple[review.ConnectionReview, AsyncMock, Mock],
+@pytest.mark.parametrize("case", ["arrived", "mismatch", "ambiguous", "restart"])
+async def test_refresh_catalog_after_consuming_receipt(
+    wizard: tuple[review.ConnectionReview, AsyncMock, Mock], case: str
 ) -> None:
     receipt, client, _ = wizard
-    row = client.connections.return_value.items[0]
-    other = row.connection.model_copy(update={"client_id": "other"})
+    recipient = client.connections.return_value.items[0].connection
+    other = recipient.model_copy(update={"client_id": "other"})
+    if case == "ambiguous":
+        other = other.model_copy(update={"connection_id": "other"})
     binding = ConnectionAttempt("synthetic-launch", "claude", "cli", "trusted-attempt")
+    ready = Readiness(
+        recipient.resource, "pass", "pass", "pass", "pass", "pass", True, True, True
+    )
+    preflight = Preflight(binding, "version", ready, 60)
+    generation = "b" * 32 if case == "restart" else "a" * 32
+    matched = ObservedConnection(
+        binding, generation, recipient.connection_id, recipient=recipient
+    )
+    unrelated = ObservedConnection(
+        binding, generation, other.connection_id, recipient=other
+    )
+    # The first catalog read can precede OAuth completion or become stale.
     session = ConnectionSession(
         binding,
         phase="pairing_pending",
         generation="a" * 32,
-        active_connection=ObservedConnection(
-            binding, "a" * 32, other.connection_id, recipient=other
-        ),
+        preflight=preflight,
+        active_connection=None if case == "arrived" else matched,
+    )
+    rows = {"mismatch": (unrelated,), "ambiguous": (matched, unrelated)}.get(
+        case, (matched,)
     )
     setup = AsyncMock()
     setup.from_pairing.return_value = receipt
-    with pytest.raises(review.ReviewUnavailableError):
-        await session.receive_review(
-            setup, datetime.now(UTC) + timedelta(minutes=5), lambda: None
-        )
+    setup.runtime.return_value = ConnectionEvidence(
+        binding, generation, True, True, rows, recipient.resource
+    )
+    deadline = datetime.now(UTC) + timedelta(minutes=5)
+    if case == "arrived":
+        checked = await session.receive_review(setup, deadline, lambda: None)
+        assert checked.phase == "review_access" and checked.active_connection == matched
+        assert checked.revision == session.revision
+    else:
+        with pytest.raises(review.ReviewUnavailableError):
+            await session.receive_review(setup, deadline, lambda: None)
+    setup.from_pairing.assert_awaited_once()
     client.approve.assert_not_awaited()
 
 

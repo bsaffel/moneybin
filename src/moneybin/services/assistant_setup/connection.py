@@ -354,10 +354,18 @@ class ConnectionSession:
             return self
         try:
             check_active()
+            # OAuth can finish between the initial catalog read and receipt pickup.
+            runtime = await setup.runtime(self.binding)
+            observed = self.checked(runtime)
+            current = observed.active_connection
+            check_active()
             if (
-                self.active_connection is None
-                or self.active_connection.recipient is None
-                or not review.matches_recipient(self.active_connection.recipient)
+                current is None
+                or current.recipient is None
+                or runtime.generation != self.generation
+                or self.preflight is None
+                or runtime.resource_url != self.preflight.readiness.address
+                or not review.matches_recipient(current.recipient)
             ):
                 raise ReviewUnavailableError
             terms = await review.review()
@@ -376,7 +384,13 @@ class ConnectionSession:
                 or now >= min(terms.review_expires_at, decline_end)
             ):
                 raise ReviewUnavailableError
-            return replace(self, phase="review_access", review=review, terms=terms)
+            return replace(
+                observed,
+                revision=self.revision,
+                phase="review_access",
+                review=review,
+                terms=terms,
+            )
         except BaseException:
             review.close()
             raise
