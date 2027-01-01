@@ -448,7 +448,7 @@ def test_demo_suggestions_open_the_demo_at_its_last_month(
         " --from-month 2025-12 --to-month 2025-12",
         f"{launcher} --profile demo reports cash-flow"
         " --from-month 2025-12 --to-month 2025-12 --by category",
-        f"{launcher} --profile demo reports net-worth-currencies",
+        f"{launcher} --profile demo reports net-worth",
         f"{launcher} --profile demo review",
     ]
 

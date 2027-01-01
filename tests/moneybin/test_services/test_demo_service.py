@@ -106,7 +106,7 @@ def _mock_pipeline(
 
     engine = mocker.patch("moneybin.synthetic.engine.GeneratorEngine")
     engine.return_value.generate.return_value = SimpleNamespace(
-        accounts=[object(), object()],
+        accounts=[SimpleNamespace(currency_code="USD") for _ in range(2)],
         transactions=[object() for _ in range(5)],
         merchant_seeds=[],
         start_date=datetime.date(2024, 1, 1),
@@ -443,6 +443,29 @@ def test_demo_net_worth_covers_every_account(
         assert row is not None
         # Every generated account contributes on the latest date — none aged out.
         assert row[0] == result.account_count
+
+
+@pytest.mark.integration
+def test_demo_has_a_net_worth_total_only_where_one_currency_makes_it_plain(
+    built_demo_profile: DemoResult,
+) -> None:
+    from moneybin.database import get_database
+    from moneybin.repositories.profile_settings_repo import ProfileSettingsRepo
+
+    currencies = {segment.currency_code for segment in built_demo_profile.per_currency}
+    with get_database(read_only=True) as db:
+        home = ProfileSettingsRepo(db).get_home_currency()
+        row = db.execute(
+            "SELECT net_worth FROM reports.net_worth ORDER BY balance_date DESC LIMIT 1"
+        ).fetchone()
+
+    assert row is not None
+    if len(currencies) == 1:
+        assert {home} == currencies
+        assert row[0] == built_demo_profile.net_worth
+    else:
+        assert home is None
+        assert row[0] is None
 
 
 @pytest.mark.integration

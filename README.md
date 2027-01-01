@@ -37,6 +37,8 @@ macOS and Linux are supported; Windows is untested.
 ## Try it
 
 Requires Python 3.12+, [uv](https://docs.astral.sh/uv/), Git, and GNU Make.
+On Linux, it also needs a running keychain such as GNOME Keyring or KWallet, or
+[one command that sets a key](docs/guides/database-security.md#linux-without-a-keyring).
 
 ```bash
 git clone https://github.com/bsaffel/moneybin.git

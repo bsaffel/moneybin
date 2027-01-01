@@ -530,14 +530,16 @@ class DoctorService:
                 affected_ids=[],
             )
         if rows:
+            sync_configured = bool(get_settings().sync.server_url)
             return InvariantResult(
                 name=name,
                 status="warn",
                 detail=(
                     f"{len(rows)} included accounts have balance observations "
                     f"older than {threshold} days; their values remain in totals. "
-                    "Import a recent statement, sync, or record one with "
-                    "`moneybin accounts balance assert` and run `moneybin refresh`."
+                    f"Import a recent statement{', sync,' if sync_configured else ''} "
+                    "or record one with `moneybin accounts balance assert` and run "
+                    "`moneybin refresh`."
                 ),
                 affected_ids=[],
                 recovery_actions=[
@@ -548,7 +550,9 @@ class DoctorService:
                         confidence="suggested",
                         idempotent=False,
                     )
-                ],
+                ]
+                if sync_configured
+                else None,
             )
         return _passed(name)
 

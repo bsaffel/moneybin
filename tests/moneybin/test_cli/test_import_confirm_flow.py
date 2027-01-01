@@ -948,6 +948,11 @@ class TestImportFilesConfirmFlow:
         mocker.patch(f"{module}.typer.prompt", side_effect=name)
 
         result = runner.invoke(app, ["files", str(path), "--no-refresh"])
+        # The questions come in plain words; a command appears only after a stop.
+        questions = re.split("Stopped.|Ready to import", result.output)[0]
+        assert "Transaction date: column 'Date'" in questions
+        for jargon in ("To proceed", "needs_decision", "unknown_layout", "@0", "--"):
+            assert jargon not in questions
         if stop_at != "nothing":
             assert result.exit_code == 1, result.output
             assert "Stopped. Nothing was imported." in result.output
@@ -1241,10 +1246,8 @@ class TestImportFilesConfirmFlow:
         reviewed = _review_import_mapping(outcome)
         assert reviewed is not None
         assert reviewed["memo"] == "Memo"
-        corrected_preview = capsys.readouterr().out.split("Corrected column mapping:")[
-            -1
-        ]
-        assert "memo ← Memo  (e.g. Coffee, Paycheck)" in corrected_preview
+        corrected_preview = capsys.readouterr().out.split("Corrected columns:")[-1]
+        assert "Memo: column 'Memo' (for example Coffee, Paycheck)" in corrected_preview
 
     def test_interactive_invalid_nonlow_overrides_offer_edit_instead_of_accept(
         self,
@@ -2212,7 +2215,7 @@ class TestImportFilesConfirmFlow:
                 "description": "Notes",
                 "memo": "Memo",
             }
-            assert "Coffee" not in result.output.split("Corrected column mapping:")[-1]
+            assert "Coffee" not in result.output.split("Corrected columns:")[-1]
         else:
             assert kwargs["reviewed_plan"].field_mapping == {
                 "transaction_date": "Date",

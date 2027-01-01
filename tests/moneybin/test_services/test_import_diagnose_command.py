@@ -122,7 +122,8 @@ def test_diagnose_gives_the_reason_an_import_would_and_writes_nothing(
     data = _data(result)
     assert data["outcome"] == "needs_help"
     assert (data["diagnosis"]["reason"], data["diagnosis"]["stage"]) == (reason, stage)
-    assert [c["kind"] for c in data["choices"]] == [*offers, "leave"]
+    leave = [] if reason == "file_not_found" else ["leave"]
+    assert [c["kind"] for c in data["choices"]] == [*offers, *leave]
     assert _row_counts() == rows_before
     assert _listing(profile) == files_before
     # A diagnosis is not an import result.
@@ -316,7 +317,7 @@ def test_text_output_says_why_a_file_was_not_opened(profile: Path) -> None:
     result = _diagnose(missing)
     data = _data(_diagnose(missing, "-o", "json"))
 
-    assert data["diagnosis"]["reason"] == "file_not_opened"
+    assert data["diagnosis"]["reason"] == "file_not_found"
     assert f"Error: {data['error']}" in result.stdout
 
 

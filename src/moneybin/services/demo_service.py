@@ -358,6 +358,17 @@ class DemoService:
             ):
                 raise DemoRefreshFailedError("generated rows were not all saved")
 
+            # One currency throughout is a fact about the sample, not a guess about
+            # the user, so it is safe to set. Several currencies leave it unset:
+            # those totals stay separate (multi-currency.md Requirement 5).
+            from moneybin.synthetic.reset import DEMO_ACTOR
+
+            currencies = {account.currency_code for account in result.accounts}
+            if len(currencies) == 1:
+                ProfileSettingsRepo(db).set_home_currency(
+                    currencies.pop(), actor=DEMO_ACTOR
+                )
+
             # 5. Transform FIRST, on its own. `refresh()` always runs its steps in
             #    canonical order (gsheet → match → transform → categorize), so a
             #    single call would run `match` before `transform` — and demo always
@@ -388,8 +399,8 @@ class DemoService:
             failing_names = [r.name for r in report.invariants if r.status == "fail"]
             warning_names = [r.name for r in report.invariants if r.status == "warn"]
             # Unranged (no from_date/to_date) resolves to the latest available
-            # day. No display or home currency: demo wants each currency's own
-            # totals, not a converted one (multi-currency.md Requirement 5).
+            # day. No display or home currency: the receipt wants each currency's
+            # own totals, not a converted one (multi-currency.md Requirement 5).
             net_worth_result = get_report_catalog().execute(
                 db,
                 report_id="core:net_worth_currencies",

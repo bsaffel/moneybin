@@ -7,6 +7,7 @@ from moneybin.repositories.account_name_reviews_repo import AccountNameReviewsRe
 from moneybin.repositories.account_names_repo import AccountNamesRepo
 from moneybin.repositories.profile_settings_repo import ProfileSettingsRepo
 from moneybin.synthetic.reset import (
+    DEMO_ACTOR,
     GENERATOR_WRITTEN_TABLES,
     RESET_DELETIONS,
     has_any_user_content,
@@ -76,6 +77,17 @@ def test_profile_settings_user_choices_block_both_reset_guards(
         repo.set_display_currency_targets(["EUR"], actor="cli")
     else:
         repo.set_reporting_timezone("UTC", actor="cli")
+    assert has_any_user_content(db) is True
+    assert has_non_synthetic_data(db) is True
+
+
+def test_the_home_currency_the_demo_sets_is_not_the_users(db: Database) -> None:
+    repo = ProfileSettingsRepo(db)
+    repo.set_home_currency("USD", actor=DEMO_ACTOR)
+    assert has_any_user_content(db) is False
+    assert has_non_synthetic_data(db) is False
+
+    repo.set_home_currency("EUR", actor="cli")
     assert has_any_user_content(db) is True
     assert has_non_synthetic_data(db) is True
 

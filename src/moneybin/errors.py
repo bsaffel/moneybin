@@ -373,6 +373,7 @@ def classify_user_error(exc: BaseException) -> UserError | None:
         UnsupportedDatabaseError,
     )
     from moneybin.secrets import (  # keeps errors.py import-light
+        NoKeychainError,
         SecretNotFoundError,
         SecretStorageUnavailableError,
         SecretUnavailableError,
@@ -526,6 +527,15 @@ def classify_user_error(exc: BaseException) -> UserError | None:
                 "💡 The message names the missing secret — store it with the "
                 "command that owns it. For the database encryption key, unlock "
                 "the OS keychain or set the profile's key variable."
+            ),
+        )
+    if isinstance(exc, NoKeychainError):
+        return UserError(
+            str(exc),
+            code=error_codes.INFRA_SETUP_REQUIRED,
+            hint=(
+                "💡 On a desktop you can install a keychain service instead "
+                "(GNOME Keyring or KWallet)."
             ),
         )
     if isinstance(exc, SecretStorageUnavailableError):

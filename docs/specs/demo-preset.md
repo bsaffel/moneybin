@@ -323,8 +323,8 @@ On success the CLI prints:
    warning is expected. History is whole calendar years ending last December, so
    the same seed gives the same figures all year; the warning is the honest cost
    of keeping it deterministic (MB-285).
-3. A short **next-steps menu** — commands for spending, cash flow, net worth per
-   currency, and the review queue, plus two example questions for an AI
+3. A short **next-steps menu** — commands for spending, cash flow, net worth, and
+   the review queue, plus two example questions for an AI
    assistant.
 
 Every suggested command must run as printed in the shell that launched the demo
@@ -335,8 +335,10 @@ and return an answer:
 - It names the sample's last month, because a report's default window is the last
   12 months, which holds no sample data by December.
 - It starts with `uv run` when `uv run` launched the demo.
-- Net worth uses `reports net-worth-currencies`. The demo sets no home currency
-  and never guesses one, so `reports net-worth` has no total to show.
+- Net worth uses `reports net-worth` when every account shares one currency:
+  the demo sets that currency as the profile's home currency and prints it in the
+  receipt. A persona with several currencies gets no home currency, because none
+  is the obvious one, and its menu uses `reports net-worth-currencies`.
 
 The numbers and dates come from the service; the wording is presentation in the
 CLI layer. `--output json` routes the `DemoResult` through

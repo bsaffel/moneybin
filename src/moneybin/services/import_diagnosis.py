@@ -30,6 +30,7 @@ ReasonCode = Literal[
     "no_rows",
     "unsupported_number_format",
     # Every file type
+    "file_not_found",
     "file_not_opened",
     "file_unreadable",
     "password_protected",
@@ -69,6 +70,10 @@ _REASONS: dict[ReasonCode, tuple[Stage | None, str]] = {
     "unsupported_number_format": (
         "amounts",
         "The amounts use a number format MoneyBin does not read yet",
+    ),
+    "file_not_found": (
+        "text",
+        "There is no file at this path. Check the spelling, then try again",
     ),
     "file_not_opened": ("text", "The file could not be opened"),
     "file_unreadable": ("text", "The file is damaged or not in the format it claims"),
@@ -115,6 +120,7 @@ BRIDGE_ELIGIBLE_REASONS: frozenset[str] = frozenset({
 
 # Another copy of the file would stop at the same place.
 _NO_DOWNLOAD: frozenset[ReasonCode] = frozenset({
+    "file_not_found",
     "file_not_opened",
     "load_failed",
     "import_refused",
@@ -230,6 +236,8 @@ def choices_for(
     ``attempted`` is False for a diagnosis alone, which saved nothing.
     ``ai_layout_rejected`` keeps AI help on offer: a revised layout can fix it.
     """
+    if diagnosis.reason == "file_not_found":
+        return ()
     choices: list[ImportChoice] = []
     if diagnosis.reason == "password_protected":
         choices.append(

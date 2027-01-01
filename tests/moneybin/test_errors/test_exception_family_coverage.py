@@ -48,6 +48,7 @@ FAMILY_CONSTRUCTORS: dict[str, Callable[[], BaseException]] = {
     ),
     "UnsupportedDatabaseError": lambda: migrations.UnsupportedDatabaseError("too old"),
     "SecretNotFoundError": lambda: secrets.SecretNotFoundError("no such secret"),
+    "NoKeychainError": lambda: secrets.NoKeychainError("no keychain"),
     "SecretStorageUnavailableError": lambda: secrets.SecretStorageUnavailableError(
         "no keyring backend"
     ),

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -336,8 +337,8 @@ def test_list_marks_an_archived_row_it_was_asked_to_include() -> None:
     away. The rendered table must carry the distinction, not just the JSON.
     """
     entries = [
-        _catalog_entry("core:net_worth", archived=False),
-        _catalog_entry("user:put_away", archived=True),
+        _catalog_entry("core:net_worth", name="net_worth", archived=False),
+        _catalog_entry("user:put_away", name="put_away", archived=True),
     ]
     with (
         _patch_catalog_database(),
@@ -395,6 +396,28 @@ def test_list_renders_the_handle_and_not_only_the_opaque_id() -> None:
     assert result.exit_code == 0, result.output
     # Not a substring of the id, so the assertion cannot pass on the id alone.
     assert "monthly_spend" in result.output
+
+
+def test_list_is_one_line_per_report_at_eighty_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from moneybin.cli.utils import get_terminal_policy
+    from moneybin.reports.definitions import ALL_REPORTS
+
+    monkeypatch.setattr(
+        "moneybin.cli.commands.reports.user_reports.get_terminal_policy",
+        lambda no_pager=False: replace(
+            get_terminal_policy(no_pager=bool(no_pager)), width=80
+        ),
+    )
+    with _patch_catalog_database():
+        result = runner.invoke(app, ["reports", "list", "--tier", "builtin"])
+
+    assert result.exit_code == 0, result.output
+    rows = [line for line in result.output.splitlines() if line.startswith("│")]
+    assert len(rows) == len(ALL_REPORTS)
+    assert all(len(row) <= 80 for row in rows)
+    assert any(row.startswith("│ recurring_subscriptions ") for row in rows)
 
 
 # ---------------------------------------------------------------------------

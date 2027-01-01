@@ -6,7 +6,7 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import duckdb
 import pytest
@@ -1237,3 +1237,28 @@ class TestDatabaseIntegration:
         assert not db_path.exists()
         with pytest.raises(DatabaseNotInitializedError):
             Database(db_path, read_only=True, secret_store=mock_secret_store)
+
+
+def test_init_db_without_a_keychain_prints_the_command_that_sets_a_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from keyring.errors import NoKeyringError
+
+    from moneybin.database import init_db
+    from moneybin.secrets import NoKeychainError, SecretStore
+
+    monkeypatch.delenv(
+        "MONEYBIN_PROFILE__ALICE__DATABASE__ENCRYPTION_KEY", raising=False
+    )
+    path = tmp_path / "moneybin.duckdb"
+    with patch("moneybin.secrets.keyring") as keyring:
+        keyring.get_password.side_effect = NoKeyringError("no backend")
+        keyring.set_password.side_effect = NoKeyringError("no backend")
+        with pytest.raises(NoKeychainError) as refused:
+            init_db(path, secret_store=SecretStore(profile="alice"))
+
+    assert (
+        "export MONEYBIN_PROFILE__ALICE__DATABASE__ENCRYPTION_KEY="
+        '"$(openssl rand -hex 32)"'
+    ) in str(refused.value)
+    assert not path.exists()
