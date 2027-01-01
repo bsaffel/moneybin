@@ -191,3 +191,32 @@ def test_insert_rolls_back_when_audit_raises(db: Database) -> None:
         "SELECT 1 FROM app.match_decisions WHERE match_id = ?", ["ghost_match"]
     ).fetchall()
     assert rows == []
+
+
+def test_undoing_an_automatic_merge_keeps_its_row_as_reversed(db: Database) -> None:
+    """The row is the only record that the pair was taken apart; redo restores it."""
+    repo = MatchDecisionsRepo(db)
+    inserted = _insert(repo, match_status="accepted")
+
+    undone = repo.undo_event(inserted, actor="mcp")
+
+    assert undone is not None and undone.after_value is not None
+    assert undone.after_value["match_status"] == "reversed"
+    assert undone.after_value["reversed_by"] == "user"
+    assert _status(db) == [("reversed", True)]
+
+    repo.undo_event(undone, actor="mcp")
+    assert _status(db) == [("accepted", False)]
+
+
+def test_undoing_a_proposal_removes_it(db: Database) -> None:
+    """Nobody decided it, so there is nothing to remember."""
+    repo = MatchDecisionsRepo(db)
+    repo.undo_event(_insert(repo, match_status="pending"), actor="mcp")
+    assert _status(db) == []
+
+
+def _status(db: Database) -> list[tuple[str, bool]]:
+    return db.execute(
+        "SELECT match_status, reversed_at IS NOT NULL FROM app.match_decisions"
+    ).fetchall()

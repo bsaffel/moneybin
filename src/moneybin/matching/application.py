@@ -177,7 +177,7 @@ class MatchDecisionApplication:
         # After the reconciliation, not before: it can reverse a row this
         # application just accepted, and aliasing a merge that did not survive
         # the transaction would append a forwarding pointer to an id that never
-        # went away — and the alias map is append-only, so it could not be taken
+        # went away — and an alias row is never deleted, so it could not be taken
         # back.
         alias_forwarding = (
             forward_rekeyed_transaction_ids(

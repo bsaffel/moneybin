@@ -238,7 +238,7 @@ class TestEndToEndDedup:
         # Re-run: should re-propose
         matcher2 = TransactionMatcher(db, settings, table="main._test_unioned")
         result2 = matcher2.run()
-        assert result2.auto_merged >= 1
+        assert (result2.auto_merged, result2.pending_review) == (0, 1)
 
     def test_gold_key_consistency(self, db: Database) -> None:
         """Python and SQL gold key generation must produce identical results."""

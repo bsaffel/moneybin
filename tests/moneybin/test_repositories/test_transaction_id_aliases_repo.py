@@ -1,8 +1,8 @@
 """Tests for ``TransactionIdAliasesRepo``.
 
-The alias map is append-only old_id -> new_id forwarding (M1S Decision 4 /
-ADR-015). Each insert pairs with an ``app.audit_log`` row, and the append-only
-guard rejects re-aliasing an ``old_transaction_id`` that already forwards.
+The alias map is old_id -> new_id forwarding (M1S Decision 4 / ADR-015). Each
+write pairs with an ``app.audit_log`` row, no row is deleted, and ``insert``
+rejects an ``old_transaction_id`` that already forwards.
 """
 
 from __future__ import annotations
@@ -61,22 +61,38 @@ def test_insert_writes_row_and_audit_row(db: Database) -> None:
 
 
 def test_insert_rejects_duplicate_old_id(db: Database) -> None:
-    """Append-only: an old_transaction_id forwards to exactly one new id."""
+    """An old_transaction_id forwards to exactly one new id."""
     repo = TransactionIdAliasesRepo(db)
     _insert(repo)
     with pytest.raises(ValueError, match="already aliased"):
         _insert(repo, new_transaction_id="newtxn0002")
 
 
+def test_redirect_points_an_existing_alias_elsewhere(db: Database) -> None:
+    repo = TransactionIdAliasesRepo(db)
+    _insert(repo)
+
+    event = repo.redirect(
+        old_transaction_id="oldtxn0001", new_transaction_id="newtxn0002", actor="cli"
+    )
+
+    assert event.before_value is not None and event.after_value is not None
+    assert event.before_value["new_transaction_id"] == "newtxn0001"
+    assert event.after_value["new_transaction_id"] == "newtxn0002"
+    assert db.execute(
+        "SELECT old_transaction_id, new_transaction_id FROM app.transaction_id_aliases"
+    ).fetchall() == [("oldtxn0001", "newtxn0002")]
+
+
 def test_alias_insert_is_not_undoable(db: Database) -> None:
-    """Append-only: undoing an alias insert orphans its forward pointer.
+    """Undoing an alias insert orphans its forward pointer.
 
     BaseRepo.undo_event reverses an INSERT with a DELETE, so the repo refuses the
     undo instead of silently orphaning old_transaction_id.
     """
     repo = TransactionIdAliasesRepo(db)
     event = _insert(repo)
-    with pytest.raises(ValueError, match="append-only"):
+    with pytest.raises(ValueError, match="not individually undoable"):
         repo.undo_event(event, actor="system")
     row = db.conn.execute(
         "SELECT COUNT(*) FROM app.transaction_id_aliases WHERE old_transaction_id = ?",

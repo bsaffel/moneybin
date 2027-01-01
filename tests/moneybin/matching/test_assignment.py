@@ -1,11 +1,13 @@
 """Tests for 1:1 greedy assignment."""
 
+from dataclasses import replace
 from decimal import Decimal
 
 from moneybin.matching.assignment import (
     _claim_key,  # pyright: ignore[reportPrivateUsage]
     assign_components,
     assign_greedy,
+    remerged_pairs,
 )
 from moneybin.matching.scoring import CandidatePair
 from moneybin.matching.transfer import TransferCandidatePair
@@ -428,3 +430,33 @@ class TestAssignComponents:
 
     def test_empty(self) -> None:
         assert assign_components([], seed_edges=[]) == []
+
+
+class TestRemergedPairs:
+    """An undone pair is held for review however the matcher would rejoin it."""
+
+    _X = ("csv", "x", "acct1")
+    _Y = ("ofx", "y", "acct1")
+
+    def test_only_the_edge_that_completes_the_path_is_held(self) -> None:
+        """x-z merges freely; z2-y, joined to z by a seed, would reach y."""
+        joins_x = _pair("x", "z", 0.99)
+        joins_y = _pair("z2", "y", 0.98)
+        unrelated = _pair("p", "q", 0.97)
+        held = remerged_pairs(
+            [joins_x, joins_y, unrelated],
+            seed_edges=[(("ofx", "z", "acct1"), ("csv", "z2", "acct1"))],
+            undone=[(self._X, self._Y)],
+        )
+        assert held == [joins_y]
+
+    def test_a_row_stored_twice_is_held_too(self) -> None:
+        """Both ends are one node, which a component test alone never catches."""
+        repeat = replace(_pair("x", "x", 1.0), source_type_b="csv")
+        assert remerged_pairs([repeat], seed_edges=[], undone=[(self._X, self._X)]) == [
+            repeat
+        ]
+
+    def test_another_account_is_untouched(self) -> None:
+        pair = _pair("x", "y", 0.99, acct="acct2")
+        assert remerged_pairs([pair], seed_edges=[], undone=[(self._X, self._Y)]) == []
