@@ -126,8 +126,8 @@ content, or a note pointing to its replacement.
 
 | Spec | Type | Status | Summary |
 |---|---|---|---|
-| [Authenticated Remote MCP](authenticated-remote-mcp.md) | Feature | in-progress | Self-hosted HTTPS access for remote AI apps: identity, session lifecycle, authorization and revocation. |
-| [Claude Dashboard Integration](claude-dashboard-integration.md) | Feature | draft | Live and snapshot contracts for showing MoneyBin data in Claude's native dashboards. |
+| [Authenticated Remote MCP](authenticated-remote-mcp.md) | Feature | in-progress | One self-hosted HTTPS connection per assistant and profile, with identity, session controls, authorization and revocation. |
+| [AI Data Integration](claude-dashboard-integration.md) | Feature | draft | Live analysis through the approved assistant connection and independent snapshots in Claude Data, OpenAI Data and compatible clients. |
 | [Architecture & Design](mcp-architecture.md) | Architecture | in-progress | MCP v1 design philosophy, tool taxonomy, privacy integration, CLI symmetry, Apps readiness. Supersedes archived `mcp-read-tools` and `mcp-write-tools` specs. |
 | [MoneyBin MCP](moneybin-mcp.md) | Architecture | in-progress | The 50-tool standard registry, response contract, prompts and schema resource. |
 | [MCP Tool Surface Scaling](mcp-tool-surface-scaling.md) | Architecture | in-progress | M3K.2. How the tool registry stays bounded and what a new tool must show to be admitted. Governed by proposed [ADR-016](../decisions/016-bounded-mcp-tool-registry.md). |

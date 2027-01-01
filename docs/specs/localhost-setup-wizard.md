@@ -142,7 +142,11 @@ and owner shutdown request cancellation of only that pairing. A 204,
 redirect or catalog match leaves the exchange unverified. Ambiguity requires
 a new launch.
 
-### Offline review and timed unlock
+### Offline review and Mac-session access
+
+This section describes the existing reports-only simulation. The live
+connection design below requires a new review before adding any writes.
+The installed launcher still does not enable live access.
 
 After pairing, POST to `/checks` to ask the injected deployment for the exact
 exchange through the `ConnectionReview.from_pairing` contract. The server
@@ -227,7 +231,7 @@ An owner connects one existing self-hosted profile to an assistant from a
 temporary page on their Mac. They can tell who receives what, what remains
 available after quitting, and how to stop access. The wizard guides setup and
 verifies outcomes. The remote MCP runtime owns HTTPS, identity, authorization,
-profile isolation and shutdown. The dashboard integration owns capture,
+profile isolation and shutdown. [AI Data integration](claude-dashboard-integration.md) owns capture,
 persistence and refresh. A successful connection proves neither dashboard
 creation nor refresh.
 
@@ -279,12 +283,15 @@ Use plain language first, with redacted technical details on demand.
    verified public MCP URL and host-specific guidance. Keep this page open
    through OAuth. Verify the resulting connection against this attempt,
    profile and expected client. If attribution is ambiguous, stop and explain.
-5. **Review access.** Show the actual recipient, purpose, read-only operations,
-   data classes, exclusions and expiry. Start with summaries. Never promise
-   restrictions the backend cannot enforce. Keep provider sign-in separate.
-   Use one local Allow or Decline decision for the verified connection and
-   remembered sharing permission. Explain the Low aggregate limit on decline.
-   Offer Resume for this Mac session or an optional shorter limit. Never auto-renew.
+5. **Review access.** Show the verified assistant, named profile, purpose,
+   data shared, supported changes that persist, exclusions and duration.
+   Explain that chat and Data share the connection. A dashboard refresh uses
+   reads, but the credential can also authorize changes. Show only capabilities
+   the backend supports. Use one Allow or Decline decision without permission
+   toggles or a second approval step. Never upgrade an existing report grant
+   silently. Decline retains time-limited Low aggregate reads and no writes.
+   Keep local Resume separate. Offer this Mac session or a shorter limit.
+   Retain confirmation for individual high-impact actions. Never auto-renew.
 6. **Verify and finish.** Distinguish configured, reachable, signed in,
    approved, unlocked and verified. Confirm a harmless authenticated probe
    from the intended client and evaluate current permissions without fetching
