@@ -331,6 +331,9 @@ async def run_worker(
                 database_path=spec.database_path,
                 session_healthy=session_healthy,
                 verified_connection=proxy.is_known_connection,
+                verified_assistant=lambda connection: proxy.is_known_connection(
+                    connection, require_verified_host=True
+                ),
                 generation=ownership.generation,
                 connection_catalog=proxy.connections,
                 begin_pairing=proxy.begin_pairing,

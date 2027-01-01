@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import pytest
 from cryptography.fernet import Fernet
+from pydantic import ValidationError
 
 from moneybin.privacy.authorization import VerifiedConnection
 from moneybin.privacy.taxonomy import DataClass
@@ -67,6 +68,7 @@ async def test_revoke_connection_covers_expired_grants_without_other_connections
         deployment, secrets, max_size_bytes=_LIMIT
     )
     first = make_approval(deployment)
+    assert first.expires_at is not None
     other_connection = first.connection.model_copy(
         update={"connection_id": "other-connection"}
     )
@@ -792,3 +794,74 @@ async def test_restrictive_umask_keeps_private_authority_readable(
     reopened = await RemoteStateStore.open(deployment, secrets, max_size_bytes=_LIMIT)
     assert await reopened.get_grant(make_connection(deployment)) == grant
     await reopened.close()
+
+
+def make_remembered_approval(deployment: ProfileDeployment) -> GrantApproval:
+    return GrantApproval(
+        connection=make_connection(deployment),
+        operations=frozenset({"reports.read"}),
+        classes=frozenset({
+            DataClass.AGGREGATE,
+            DataClass.BALANCE,
+            DataClass.TXN_AMOUNT,
+            DataClass.INCOME_AMOUNT,
+        }),
+        purpose="Read financial reports",
+        expires_at=None,
+        remembered=True,
+        policy_version="remote-disclosure-v1",
+    )
+
+
+def test_remembering_requires_explicit_exact_report_terms(tmp_path: Path) -> None:
+    deployment = make_deployment(tmp_path)
+    bounded = make_approval(deployment)
+    legacy = bounded.model_dump(exclude={"remembered"})
+    assert not GrantApproval.model_validate(legacy).remembered
+    with pytest.raises(ValidationError):
+        GrantApproval.model_validate({**legacy, "expires_at": None})
+    remembered = make_remembered_approval(deployment).model_dump()
+    for changes in (
+        {"expires_at": bounded.expires_at},
+        {"remembered": False},
+        {"remembered": "true"},
+        {"operations": ["reports.read", "sql.read"]},
+        {"classes": [DataClass.DESCRIPTION]},
+    ):
+        with pytest.raises(ValidationError):
+            GrantApproval.model_validate({**remembered, **changes})
+    del remembered["expires_at"]
+    with pytest.raises(ValidationError):
+        GrantApproval.model_validate(remembered)
+
+
+async def test_remembered_report_survives_restart_until_revoked(tmp_path: Path) -> None:
+    deployment = make_deployment(tmp_path)
+    secrets = MemorySecrets()
+    store = await RemoteStateStore.initialize(
+        deployment, secrets, max_size_bytes=_LIMIT
+    )
+    approval = make_remembered_approval(deployment)
+    grant = await store.put_grant(approval)
+    await store.close()
+    reopened = await RemoteStateStore.open(deployment, secrets, max_size_bytes=_LIMIT)
+    with patch("moneybin.services.remote_access.state.datetime") as clock:
+        clock.now.return_value = datetime.now(UTC) + timedelta(days=365)
+        assert await reopened.get_grant(approval.connection) == grant
+        other = approval.connection.model_copy(update={"connection_id": "another"})
+        assert await reopened.get_grant(other) is None
+        assert await reopened.revoke(grant.id) == 1
+        assert await reopened.get_grant(approval.connection) is None
+    await reopened.close()
+
+
+async def test_remembering_cannot_extend_prior_grant(tmp_path: Path) -> None:
+    deployment = make_deployment(tmp_path)
+    store = await RemoteStateStore.initialize(
+        deployment, MemorySecrets(), max_size_bytes=_LIMIT
+    )
+    bounded = await store.put_grant(make_approval(deployment))
+    with pytest.raises(RemoteStateError):
+        await store.put_grant(make_remembered_approval(deployment))
+    assert await store.get_grant(bounded.approval.connection) == bounded
+    await store.close()

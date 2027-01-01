@@ -44,6 +44,7 @@ async def test_known_connection_requires_durable_exact_verified_binding(
     proxy, _, issue, _, state, *_ = harness
     connection = await identity(proxy, (await issue()).access_token)
     assert await proxy.is_known_connection(connection)
+    assert not await proxy.is_known_connection(connection, require_verified_host=True)
     for field, value in [
         ("connection_id", "fabricated"),
         ("client_id", "fabricated"),
@@ -290,3 +291,41 @@ async def test_owner_refuses_catalog_from_another_deployment(
         await owner.handle(
             ConnectionsRequest(deployment_digest=state.deployment.identity_digest)
         )
+
+
+async def test_remembered_report_permission_follows_refresh_not_new_login(
+    harness: tuple[Any, ...],
+) -> None:
+    from pydantic import AnyUrl
+
+    from tests.moneybin.test_mcp.remote.test_auth import CLAUDE_CALLBACK
+    from tests.moneybin.test_mcp.remote.test_state import make_remembered_approval
+
+    proxy, client, issue, _, state, authority, *_ = harness
+    registered = client.model_copy(
+        update={"client_id": "app-client", "redirect_uris": [AnyUrl(CLAUDE_CALLBACK)]}
+    )
+    await proxy.register_client(registered)
+    first = await issue(registered, redirect=CLAUDE_CALLBACK)
+    connection = await identity(proxy, first.access_token)
+    assert await proxy.is_known_connection(connection, require_verified_host=True)
+    terms = make_remembered_approval(state.deployment).model_copy(
+        update={"connection": connection}
+    )
+    grant = await authority.approve(terms, require_unapproved=True)
+    refresh = await proxy.load_refresh_token(registered, first.refresh_token)
+    assert refresh is not None
+    renewed = await proxy.exchange_refresh_token(registered, refresh, ["openid"])
+    assert await identity(proxy, renewed.access_token) == connection
+    assert await state.get_grant(connection) == grant
+    row = (await proxy.connections()).items[0]
+    assert row.verified_host == "claude-ai" and row.approval == terms
+    assert not row.expired and not row.revoked
+
+    fresh = await issue(registered, redirect=CLAUDE_CALLBACK)
+    different = await identity(proxy, fresh.access_token)
+    assert different != connection
+    assert await state.get_grant(different) is None
+    await authority.revoke(grant.id)
+    assert await proxy.load_access_token(renewed.access_token) is None
+    assert not await proxy.is_known_connection(connection, require_verified_host=True)

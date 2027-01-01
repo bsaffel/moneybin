@@ -357,13 +357,13 @@ class RemoteMCPConfig(BaseModel):
         default=3600,
         gt=0,
         le=MAX_REMOTE_UNLOCK_LEASE_SECONDS,
-        description="Locally approved unlock lease duration in seconds; never renewed automatically.",
+        description="Maximum duration in seconds for an optional timed unlock. Session access ends on Mac lock or session loss.",
     )
     grant_seconds: int = Field(
         default=86400,
         gt=0,
         le=MAX_REMOTE_GRANT_SECONDS,
-        description="Connection and disclosure approval duration in seconds.",
+        description="Duration in seconds for time-limited grants. Remembered report approvals last until revoked.",
     )
     access_token_seconds: int = Field(
         default=300,

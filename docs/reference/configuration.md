@@ -64,8 +64,8 @@ MCP server runtime configuration.
 | `MONEYBIN_MCP__REMOTE__UPSTREAM_CLIENT_ID` | text (optional) (min length 1, max length 2048) | unset | Provisioned Pocket ID application ID; distinct from the downstream MCP client. |
 | `MONEYBIN_MCP__REMOTE__OWNER_SUBJECT` | text (optional) (min length 1, max length 1024) | unset | Verified owner subject pinned within the configured identity issuer. |
 | `MONEYBIN_MCP__REMOTE__STATE_DIR` | Path (optional) | unset | Absolute profile-owned directory for encrypted remote authentication state. |
-| `MONEYBIN_MCP__REMOTE__UNLOCK_LEASE_SECONDS` | int (> 0, ≤ 28800) | `3600` | Locally approved unlock lease duration in seconds; never renewed automatically. |
-| `MONEYBIN_MCP__REMOTE__GRANT_SECONDS` | int (> 0, ≤ 604800) | `86400` | Connection and disclosure approval duration in seconds. |
+| `MONEYBIN_MCP__REMOTE__UNLOCK_LEASE_SECONDS` | int (> 0, ≤ 28800) | `3600` | Maximum duration in seconds for an optional timed unlock. Session access ends on Mac lock or session loss. |
+| `MONEYBIN_MCP__REMOTE__GRANT_SECONDS` | int (> 0, ≤ 604800) | `86400` | Duration in seconds for time-limited grants. Remembered report approvals last until revoked. |
 | `MONEYBIN_MCP__REMOTE__ACCESS_TOKEN_SECONDS` | int (> 0, ≤ 300) | `300` | Downstream access token lifetime in seconds; cannot extend grant authority. |
 | `MONEYBIN_MCP__REMOTE__AUTHORIZATION_SECONDS` | int (> 0, ≤ 300) | `300` | Pending browser authorization transaction lifetime in seconds. |
 | `MONEYBIN_MCP__REMOTE__MAX_PENDING_AUTHORIZATIONS` | int (> 0, ≤ 100) | `100` | Maximum simultaneous pending authorization transactions per profile. |

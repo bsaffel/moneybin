@@ -570,7 +570,9 @@ class RemoteOIDCProxy(OIDCProxy):
             and connection.resource == self._deployment.resource_url
         )
 
-    async def is_known_connection(self, connection: VerifiedConnection) -> bool:
+    async def is_known_connection(
+        self, connection: VerifiedConnection, *, require_verified_host: bool = False
+    ) -> bool:
         """Admit approval only for an exact durable, still eligible OAuth identity."""
         try:
             if not self._state.is_available or not self._owned_connection(connection):
@@ -584,6 +586,7 @@ class RemoteOIDCProxy(OIDCProxy):
             record = await self._state.get_grant_record(connection)
             return (
                 binding.connection == connection
+                and (not require_verified_host or binding.verified_host is not None)
                 and not binding.revoked
                 and (record is None or not record.revoked)
             )
@@ -618,7 +621,7 @@ class RemoteOIDCProxy(OIDCProxy):
                     grant_id=None if grant is None else grant.id,
                     revoked=binding.revoked or (grant is not None and grant.revoked),
                     expired=grant is not None
-                    and grant.approval.expires_at <= datetime.now(UTC),
+                    and grant.approval.is_expired_at(datetime.now(UTC)),
                 )
                 candidate = rows + [row]
                 cursor = (

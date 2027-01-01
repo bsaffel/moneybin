@@ -152,13 +152,13 @@ owner. ChatGPT requires a signed exchange to verify the assistant.
 
 Only after `review()` verifies the recipient does the browser show the
 profile, purpose, report operation, data classes, disclosure, remembered
-permission and both expiry times. GET reads this revision without consuming
+permission, duration for each choice and review expiry. GET reads this revision without consuming
 another receipt. The local server keeps the review and connection private.
 
 POST the review `revision` and one `choice` to `/decisions`. The
 [remote consent gate](remote-consent-gate.md) defines both choices.
 
-- `allow` approves this expiring report connection and remembers sharing
+- `allow` remembers this verified report connection and sharing
   permission for this assistant on this local profile until revoked.
 - `decline` limits this connection to Low aggregate reports if otherwise
   permitted. It preserves any existing sharing permission.
@@ -169,14 +169,17 @@ launch. After an unconfirmed decision, POST to `/checks` to inspect connection
 approval and remembered permission on that same review. Neither observation
 authorizes another decision or an unlock.
 
-Only a confirmed choice permits a separate POST to `/unlocks`. Send a positive
-integer `duration_seconds` within the effective profile limit. The unlock
+Only a confirmed choice permits a separate POST to `/unlocks`. Send
+`session_bound: true` for Resume or a positive integer `duration_seconds`
+within the effective profile limit. Never infer Resume from an omitted
+duration. Mac lock, sleep, session switch, logout, monitor loss or worker
+exit ends access. Returning to the Mac requires a local Resume. The unlock
 applies to the whole running service for that profile, including other
 approved connections. It replaces any existing lease and never renews
 automatically. Before unlocking, the server checks that the same connection
 is still the only active match for this attempt and generation and remains
 approved. The server requires an unlocked, available acknowledgement
-from the same generation with a bounded expiry. A lost reply proves nothing.
+from the same generation with explicit session binding or a bounded expiry. A lost reply proves nothing.
 Successful decision and unlock requests reject replay with 409.
 
 ### Offline verification and recovery
@@ -279,9 +282,9 @@ Use plain language first, with redacted technical details on demand.
 5. **Review access.** Show the actual recipient, purpose, read-only operations,
    data classes, exclusions and expiry. Start with summaries. Never promise
    restrictions the backend cannot enforce. Keep provider sign-in separate.
-   Use one local Allow or Decline decision for the expiring connection and
+   Use one local Allow or Decline decision for the verified connection and
    remembered sharing permission. Explain the Low aggregate limit on decline.
-   Require a separate request for a bounded unlock. Never auto-renew.
+   Offer Resume for this Mac session or an optional shorter limit. Never auto-renew.
 6. **Verify and finish.** Distinguish configured, reachable, signed in,
    approved, unlocked and verified. Confirm a harmless authenticated probe
    from the intended client and evaluate current permissions without fetching
@@ -333,7 +336,7 @@ authentication, authorization and exposure review.
 | POST `/api/v1/admin/setup-sessions/{id}/preparations` | Start or reconcile only the reviewed preparation. Return 202 and a status location while pending. |
 | POST `/api/v1/admin/setup-sessions/{id}/publication-requests` | Prompt the owner to confirm the exact profile and address in the trusted local review. Return 202. Only the owner may enable that configuration. The owning runtime controls exposure. |
 | POST `/api/v1/admin/setup-sessions/{id}/decisions` | Submit one Allow or Decline decision against the displayed review revision. |
-| POST `/api/v1/admin/setup-sessions/{id}/unlocks` | Request a bounded unlock separately after a confirmed decision. |
+| POST `/api/v1/admin/setup-sessions/{id}/unlocks` | Resume for this Mac session or a shorter time after a confirmed decision. |
 | POST `/api/v1/admin/setup-sessions/{id}/verifications` | Check evidence after an external action. Never infer success from a browser redirect. |
 | POST `/api/v1/admin/setup-sessions/{id}/finish` | Confirm the branch-specific result and close the wizard after acknowledgement. |
 | DELETE `/api/v1/admin/setup-sessions/{id}` | Cancel this attempt. Preserve existing connections, grants, profile and runtime. |

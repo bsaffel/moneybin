@@ -1,4 +1,4 @@
-"""Transport-neutral recipient identity and bounded disclosure authorization."""
+"""Transport-neutral recipient identity and disclosure authorization."""
 
 from datetime import datetime
 from typing import Protocol
@@ -30,7 +30,7 @@ class VerifiedConnection(BaseModel):
 
 
 class DisclosureApproval(Protocol):
-    """Current bounded terms supplied by the consent authority."""
+    """Current terms supplied by the consent authority."""
 
     @property
     def connection(self) -> VerifiedConnection:
@@ -48,8 +48,13 @@ class DisclosureApproval(Protocol):
         ...
 
     @property
-    def expires_at(self) -> datetime:
-        """The aware approval expiry instant."""
+    def expires_at(self) -> datetime | None:
+        """The aware deadline for finite approvals."""
+        ...
+
+    @property
+    def remembered(self) -> bool:
+        """True only for an explicit approval until revocation."""
         ...
 
     @property
@@ -77,12 +82,18 @@ def authorize_disclosure(
         or not purpose.strip()
         or now.tzinfo is None
         or now.utcoffset() is None
-        or approval.expires_at.tzinfo is None
-        or approval.expires_at.utcoffset() is None
+        or approval.remembered is not (approval.expires_at is None)
+        or (
+            approval.expires_at is not None
+            and (
+                approval.expires_at.tzinfo is None
+                or approval.expires_at.utcoffset() is None
+                or now >= approval.expires_at
+            )
+        )
         or approval.connection != connection
         or approval.purpose != purpose
         or approval.policy_version != DISCLOSURE_POLICY_VERSION
-        or now >= approval.expires_at
         or not frozenset(
             item for item in classes if item.tier in (Tier.MEDIUM, Tier.HIGH)
         ).issubset(approval.classes)

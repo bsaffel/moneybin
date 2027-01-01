@@ -58,13 +58,13 @@
           <h3>Report connection</h3>
           <p id="operation"></p>
           <p id="classes"></p>
-          <p>Connection expires <time id="connection-end"></time><br>
+          <p><span id="connection-end"></span><br>
             Review expires <time id="review-end"></time></p>
           <h3>Remembered sharing permission</h3>
           <p id="standing"></p>
           <p id="disclosure"></p>
           <p>Revoking this permission withdraws all remote access for this profile.</p>
-          <p>Decline limits this connection to Low aggregate reports if otherwise permitted.
+          <p>Decline limits this connection to Low aggregate reports until <time id="decline-end"></time> if otherwise permitted.
             It keeps any existing sharing permission. Neither choice unlocks the profile.</p>
           <nav aria-label="Sharing decision">
             <button id="allow">Allow</button>
@@ -75,10 +75,19 @@
           <p id="decision"></p>
           <p>Unlocking applies to this profile’s entire running service, including other approved connections.
             It replaces any current unlock and never renews automatically.</p>
-          <label>Duration in seconds
-            <input id="seconds" type="number" min="1" required aria-describedby="limit">
-          </label>
-          <small id="limit"></small>
+          <p>Access stops when this Mac locks, sleeps, switches users or signs out,
+            or when MoneyBin stops or loses track of the session. Resume locally to restore access.</p>
+          <fieldset>
+            <legend>How long should access last?</legend>
+            <label><input type="radio" name="duration" value="session" checked>This Mac session</label>
+            <label><input type="radio" name="duration" value="timer">Set a timer</label>
+            <div id="timer" hidden>
+              <label>Duration in seconds
+                <input id="seconds" type="number" min="1" required aria-describedby="limit">
+              </label>
+              <small id="limit"></small>
+            </div>
+          </fieldset>
         </div>
       </section>
       <section id="checks" hidden>
@@ -110,8 +119,8 @@
     <section id="recovery" hidden aria-labelledby="after-setup">
       <h2 id="after-setup">After closing setup</h2>
       <p>In this simulation, closing the page keeps configured sign-in, publication,
-        approvals and any remaining unlock time. The owner can stop the service.
-        A new session needs a fresh unlock.</p>
+        approvals and any active unlock. The owner can stop the service.
+        A new Mac session requires a local Resume.</p>
       <p>For a configured service, use <code id="operator"></code> in the same terminal
         with the original home option, followed by one of these commands.</p>
       <ul>
@@ -126,7 +135,7 @@
       <button id="again" hidden>Check again</button>
       <button id="next"></button>
       <button id="publish" aria-describedby="status address" hidden>Simulate publication</button>
-      <button id="unlock" hidden>Unlock for this duration</button>
+      <button id="unlock" hidden>Resume for this Mac session</button>
       <button id="finish" hidden>Finish</button>
       <button id="cancel">Cancel setup</button>
     </nav>

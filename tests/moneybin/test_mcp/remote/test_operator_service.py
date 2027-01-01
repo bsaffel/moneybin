@@ -158,6 +158,7 @@ async def test_safe_commands_never_verify_key_or_unlock(
     )
     grant = await store.get_grant(approval.connection)
     assert grant is not None
+    assert approval.expires_at is not None
     assert approved == {
         "deployment_digest": digest,
         "grant_id": grant.id,
@@ -200,6 +201,47 @@ async def test_wrong_deployment_has_no_effect(
     authority.check(request)
     assert await store.get_grant(approval.connection) == grant
     await authority.finish_request(request)
+
+
+async def test_known_oauth_connection_without_assistant_proof_cannot_be_remembered(
+    store: RemoteStateStore,
+) -> None:
+    from tests.moneybin.test_mcp.remote.test_state import make_remembered_approval
+
+    _, owner = service(store, generation="a" * 32)
+    approval = make_remembered_approval(store.deployment)
+    with pytest.raises(LocalControlError):
+        await owner.handle(
+            ApproveRequest(
+                deployment_digest=store.deployment.identity_digest,
+                approval=approval,
+                expected_generation="a" * 32,
+                require_unapproved=True,
+            )
+        )
+    assert await store.get_grant_record(approval.connection) is None
+
+
+async def test_resume_verifies_key_and_generation(store: RemoteStateStore) -> None:
+    from moneybin.services.remote_access.control import ResumeRequest
+
+    calls: list[Path] = []
+    authority, owner = service(
+        store, lambda path, _: calls.append(path), generation="a" * 32
+    )
+    digest = store.deployment.identity_digest
+    with pytest.raises(LocalControlError):
+        await owner.handle(
+            ResumeRequest(deployment_digest=digest, expected_generation="b" * 32)
+        )
+    assert not calls
+    reply = await owner.handle(
+        ResumeRequest(deployment_digest=digest, expected_generation="a" * 32)
+    )
+    assert calls == [store.deployment.state_dir.parent / "synthetic.duckdb"]
+    assert reply["generation"] == "a" * 32
+    assert reply["session_bound"] is True
+    assert authority.status() == (False, None, True)
 
 
 async def test_only_explicit_unlock_verifies_pinned_key_off_event_loop(

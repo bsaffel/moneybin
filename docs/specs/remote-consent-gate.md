@@ -163,14 +163,16 @@ The local wizard owns browser authentication, CSRF protection and cancellation.
 No public MCP method or generic control proxy may create a review.
 
 - `review()` returns the recipient, profile, read operations, classes, purpose,
-  expiry, standing disclosure and opaque revision. Display these together in
+  duration for each choice, review expiry, standing disclosure and opaque revision. Display these together in
   the connection flow. The existing disclosure applies to the host across the
   profile. Each connection has its own narrower limits.
 - `decide(attempt=…, revision=…, choice=…)` takes the attempt from the trusted
   session. The browser supplies only the revision and `allow` or `decline`.
   Both choices keep the device locked if it was locked. Allow enables report
   reads covering amounts, balances and income and records any missing standing
-  disclosure. Decline permits Low report reads only, preserving any existing
+  disclosure. MoneyBin remembers Allow until revoked for this verified
+  connection only. Previously timed approvals still expire. Decline permits
+  time-limited Low report reads only, preserving any existing
   app consent. Neither action grants writes or SQL access. A report filter must
   also stay within the connection's approved input classes.
 - `close()` cancels a pending review. For a stale review, start a new review.

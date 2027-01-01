@@ -30,6 +30,8 @@ from moneybin.services.remote_access.control import (
 from moneybin.services.remote_access.control_client import RemoteOperatorClient
 from moneybin.services.remote_access.launch_gate import persisted_disabled
 from moneybin.services.remote_access.models import (
+    REPORT_CLASSES,
+    REPORT_OPERATIONS,
     ConnectionSummary,
     GrantApproval,
     ProfileDeployment,
@@ -68,8 +70,9 @@ class ReviewTerms:
     classes: tuple[DataClass, ...]
     disclosure: str
     standing_consent: bool
-    expires_at: datetime
+    expires_at: datetime | None
     review_expires_at: datetime
+    decline_expires_at: datetime | None = None
 
 
 class ConnectionReview:
@@ -309,16 +312,12 @@ class ConnectionReview:
                 recipient=host.display_name,
                 profile=self._deployment.profile_id,
                 purpose="Read financial reports",
-                operations=("reports.read",),
-                classes=(
-                    DataClass.AGGREGATE,
-                    DataClass.BALANCE,
-                    DataClass.TXN_AMOUNT,
-                    DataClass.INCOME_AMOUNT,
-                ),
+                operations=REPORT_OPERATIONS,
+                classes=REPORT_CLASSES,
                 disclosure=ConsentService.host_statement(host, SHARING_CATEGORY),
                 standing_consent=self._standing is not None,
-                expires_at=_now()
+                expires_at=None,
+                decline_expires_at=_now()
                 + timedelta(seconds=self._settings.mcp.remote.grant_seconds),
                 review_expires_at=self._expires_at,
             )
@@ -359,7 +358,16 @@ class ConnectionReview:
                     or ConsentService.host_statement(host, SHARING_CATEGORY)
                     != terms.disclosure
                     or await self._ledger() != self._standing
-                    or _now() >= terms.expires_at
+                    or _now() >= self._expires_at
+                ):
+                    raise ReviewUnavailableError
+                expires_at = (
+                    terms.expires_at
+                    if choice == "allow"
+                    else terms.decline_expires_at or terms.expires_at
+                )
+                if (expires_at is None and choice != "allow") or (
+                    expires_at is not None and _now() >= expires_at
                 ):
                     raise ReviewUnavailableError
                 approval = GrantApproval(
@@ -369,7 +377,8 @@ class ConnectionReview:
                         terms.classes if choice == "allow" else (DataClass.AGGREGATE,)
                     ),
                     purpose=terms.purpose,
-                    expires_at=terms.expires_at,
+                    expires_at=expires_at,
+                    remembered=expires_at is None,
                     policy_version=DISCLOSURE_POLICY_VERSION,
                 )
                 try:

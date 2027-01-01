@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, RootModel, field_validator
 
 from moneybin.config import MAX_REMOTE_UNLOCK_LEASE_SECONDS
 from moneybin.services.assistant_setup.connection import (
@@ -88,6 +88,7 @@ class ConnectionSessionStatus(CreateConnectionSession, frozen=True):
     choice: Literal["allow", "decline"] | None = None
     unlock_lease_seconds: int | None = None
     unlock_expires_at: datetime | None = None
+    session_bound: bool = False
     approval_expires_at: datetime | None = None
     verified_at: datetime | None = None
     next_action: ConnectionAction
@@ -108,10 +109,27 @@ class Decision(BaseModel, extra="forbid", frozen=True):
     choice: Literal["allow", "decline"]
 
 
-class Unlock(BaseModel, extra="forbid", frozen=True, strict=True):
+class TimedUnlock(BaseModel, extra="forbid", frozen=True, strict=True):
     """The server also enforces the effective profile limit."""
 
     duration_seconds: int = Field(gt=0, le=MAX_REMOTE_UNLOCK_LEASE_SECONDS)
+
+
+class Resume(BaseModel, extra="forbid", frozen=True, strict=True):
+    """Only an explicit JSON true requests access for this Mac session."""
+
+    session_bound: Literal[True]
+
+    @field_validator("session_bound", mode="before")
+    @classmethod
+    def _explicit(cls, value: object) -> bool:
+        if value is not True:
+            raise ValueError("Session access requires an explicit choice.")
+        return True
+
+
+class Unlock(RootModel[TimedUnlock | Resume]):
+    """Choose one explicit duration or the current Mac session."""
 
 
 class PairingProof(BaseModel, extra="forbid"):

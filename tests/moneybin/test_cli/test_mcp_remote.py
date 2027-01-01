@@ -208,6 +208,25 @@ def _interactive(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+def test_session_resume_needs_local_confirmation(
+    operator: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _interactive(monkeypatch)
+    operator["result"] = {
+        "locked": False,
+        "available": True,
+        "session_bound": True,
+        "expires_at": None,
+    }
+    result = runner.invoke(app, ["remote", "unlock"], input="n\n")
+    assert result.exit_code == 0 and not operator["requests"]
+    result = runner.invoke(app, ["remote", "unlock"], input="y\n")
+    assert result.exit_code == 0, result.output
+    assert "Mac locks" in result.output
+    assert operator["requests"][0]["command"] == "resume"
+    assert "duration_seconds" not in operator["requests"][0]
+
+
 def test_unlock_confirmation_converts_duration_and_binds_profile(
     operator: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

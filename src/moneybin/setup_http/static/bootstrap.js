@@ -82,12 +82,15 @@
       byId("operation").textContent = `${terms.purpose} · Read only (${terms.operations.join(", ")}). No writes or SQL.`;
       const labels = {aggregate: "aggregates", balance: "balances", txn_amount: "transaction amounts", income_amount: "income amounts"};
       byId("classes").textContent = "Allow covers " + terms.classes.map(name => labels[name]).join(", ") + ".";
-      for (const [id, date] of [["connection-end", terms.expires_at], ["review-end", terms.review_expires_at]]) {
+      byId("connection-end").textContent = terms.expires_at === null
+        ? "Allow remembers report access for this connection until revoked."
+        : `Connection expires ${localTime(terms.expires_at)}.`;
+      for (const [id, date] of [["decline-end", terms.decline_expires_at ?? terms.expires_at], ["review-end", terms.review_expires_at]]) {
         byId(id).dateTime = date;
         byId(id).textContent = localTime(date);
       }
       byId("standing").textContent = (terms.standing_consent ? "Already remembered. " : "No permission saved yet. ") +
-        `Allow remembers sharing with ${terms.recipient} on the local profile ${terms.profile} until revoked, even after this connection expires. Each connection has its own limits.`;
+        `Allow remembers sharing with ${terms.recipient} on the local profile ${terms.profile} until revoked. Each connection has its own limits.`;
       byId("disclosure").textContent = terms.disclosure;
       consent.showModal();
     }
@@ -96,7 +99,7 @@
       const { phase, preflight: result, decision_status: observed } = revision;
       const recipient = byId("recipient").textContent;
       const desktop = recipient === "Claude" ? "Claude Desktop" : "ChatGPT desktop";
-      const leaseEnd = localTime(revision.unlock_expires_at);
+      const leaseEnd = revision.session_bound ? "for this Mac session" : `until ${localTime(revision.unlock_expires_at)}`;
       const steps = {
         blocked: ["Check this Mac", "Retry check", "Resolve the blocked or unknown checks in the selected environment, then retry."],
         prepare_identity: ["Prepare private sign-in", "Prepare identity", "Verify Tailscale access and any required administrator approval. Set up Pocket ID privately before publication."],
@@ -109,8 +112,8 @@
         decision_unconfirmed: ["Decision unconfirmed", "Check sharing status", observed
           ? `Connection approval ${observed.connection_approved ? "present" : "absent"}. Remembered sharing permission ${observed.standing_consent ? "present" : "absent"}. Cancel setup before starting a fresh review.`
           : "Check connection approval and remembered sharing permission. Setup will not repeat the decision or unlock the profile."],
-        review_unlock: [`Unlock ${profile}`, "", "Choose a duration or cancel setup. Cancelling keeps the decision."],
-        unlock_confirmed: ["Verify the connection", "Verify connection", `Unlock confirmed until ${leaseEnd}. Check for a nonfinancial request from ${recipient} and current report permission.`],
+        review_unlock: [`Unlock ${profile}`, "", "Resume for this Mac session, set a timer or cancel setup. Cancelling keeps the decision."],
+        unlock_confirmed: ["Verify the connection", "Verify connection", `Unlock confirmed ${leaseEnd}. Check for a nonfinancial request from ${recipient} and current report permission.`],
         verification_pending: ["Verify the connection", "Verify connection", `Waiting for a client probe and current permission. Ask ${recipient} to check the connection without reading financial data, then verify again.`],
         verified: ["Review the connection", "", "Connection verified. Finish checks access again and closes this simulation."],
         approval_expired: ["Approval expired", "", "Cancel and start a fresh review. Check the lock separately with the status command."],
@@ -132,7 +135,7 @@
       for (const [label, value] of unlocked ? [
         ["Configured", profile], ["Reachable", "Yes"], ["Signed in", recipient],
         ["Approved", revision.choice === "allow" ? "Reviewed reports" : "Low aggregates"],
-        ["Unlocked", "Until " + leaseEnd],
+        ["Unlocked", leaseEnd],
         ["Verified", revision.verified_at ? localTime(revision.verified_at) : "Pending"],
       ] : [
         ["Profile", result.profile], ["Required helpers", result.helpers],
@@ -161,9 +164,9 @@
       clearTimeout(expiryTimer);
       if (unlocked || phase === "review_unlock") {
         if (unlocked) byId("exposure").textContent += " Dashboard creation and refresh remain unverified.";
-        const grant = Date.parse(revision.approval_expires_at);
-        const lease = unlocked ? Date.parse(revision.unlock_expires_at) : Infinity;
-        expiryTimer = setTimeout(() => {
+        const grant = revision.approval_expires_at === null ? Infinity : Date.parse(revision.approval_expires_at);
+        const lease = unlocked && !revision.session_bound ? Date.parse(revision.unlock_expires_at) : Infinity;
+        if (Number.isFinite(Math.min(grant, lease))) expiryTimer = setTimeout(() => {
           revision.phase = grant < lease ? "approval_expired" : "unlock_expired";
           revision.next_action = "restart_setup";
           guide();
@@ -326,10 +329,17 @@
         await postStep("/decisions", {revision: revision.terms.revision, choice});
       });
     }
+    byId("lease").addEventListener("change", () => {
+      const session = choice("duration") === "session";
+      byId("timer").hidden = session;
+      byId("unlock").textContent = session ? "Resume for this Mac session" : "Unlock for this duration";
+    });
     onClick("unlock", async () => {
-      if (revision?.next_action !== "unlock" || !seconds.reportValidity()) return;
+      if (revision?.next_action !== "unlock") return;
+      const session = choice("duration") === "session";
+      if (!session && !seconds.reportValidity()) return;
       try {
-        await postStep("/unlocks", {duration_seconds: seconds.valueAsNumber});
+        await postStep("/unlocks", session ? {session_bound: true} : {duration_seconds: seconds.valueAsNumber});
       } catch {
         close("Unlock unconfirmed. Check the profile’s lock status before starting setup again.");
       }

@@ -1,4 +1,4 @@
-"""Immutable deployment identity and bounded connection approval."""
+"""Immutable deployment identity and connection approval."""
 
 import hashlib
 import json
@@ -95,6 +95,15 @@ class ProfileDeployment(BaseModel):
         return store.get_remote_key(name, profile=self.profile_id)
 
 
+REPORT_OPERATIONS = ("reports.read",)
+REPORT_CLASSES = (
+    DataClass.AGGREGATE,
+    DataClass.BALANCE,
+    DataClass.TXN_AMOUNT,
+    DataClass.INCOME_AMOUNT,
+)
+
+
 class GrantApproval(BaseModel):
     """Owner-approved delegation; database unlock remains a separate gate."""
 
@@ -104,7 +113,8 @@ class GrantApproval(BaseModel):
     operations: frozenset[str]
     classes: frozenset[DataClass]
     purpose: str = Field(min_length=1, max_length=1024)
-    expires_at: AwareDatetime
+    expires_at: AwareDatetime | None
+    remembered: bool = Field(default=False, strict=True)
     policy_version: str = Field(min_length=1, max_length=128)
 
     @field_validator("purpose", "policy_version")
@@ -116,8 +126,25 @@ class GrantApproval(BaseModel):
 
     @field_validator("expires_at")
     @classmethod
-    def _utc_expiry(cls, value: datetime) -> datetime:
-        return value.astimezone(UTC)
+    def _utc_expiry(cls, value: datetime | None) -> datetime | None:
+        return value.astimezone(UTC) if value is not None else None
+
+    @model_validator(mode="after")
+    def _valid_duration(self) -> "GrantApproval":
+        if self.remembered != (self.expires_at is None):
+            raise ValueError("Only remembered approvals may omit an expiry")
+        if self.remembered and (
+            self.operations != frozenset(REPORT_OPERATIONS)
+            or self.classes != frozenset(REPORT_CLASSES)
+        ):
+            raise ValueError("Only the reviewed report permissions can be remembered")
+        return self
+
+    def is_expired_at(self, now: datetime) -> bool:
+        """Keep existing finite approvals bounded at their original deadline."""
+        if self.expires_at is None:
+            return self.remembered is not True
+        return now >= self.expires_at
 
 
 CONNECTION_PAGE_MAX_BYTES = 12 * 1024

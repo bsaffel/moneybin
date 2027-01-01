@@ -40,6 +40,7 @@ from moneybin.setup_http.schemas import (
     PageRequest,
     PairingProof,
     Publication,
+    Resume,
     RuntimeStatus,
     SessionStatus,
     Unlock,
@@ -136,9 +137,8 @@ def _status(
                 else None
             ),
             unlock_expires_at=session.unlock_expires_at,
-            approval_expires_at=(
-                session.terms.expires_at if session.terms and session.choice else None
-            ),
+            session_bound=session.session_bound,
+            approval_expires_at=session.approval_expires_at,
             verified_at=session.verified_at,
             next_action=_NEXT_ACTION.get(session.phase, "run_checks"),
         )
@@ -410,8 +410,10 @@ class Sessions:
                 self.guided, intent.revision, intent.choice, check_active
             ), None
         if isinstance(intent, Unlock):
+            if isinstance(intent.root, Resume):
+                return await session.unlock(self.guided, "session", check_active), None
             return await session.unlock(
-                self.guided, intent.duration_seconds, check_active
+                self.guided, intent.root.duration_seconds, check_active
             ), None
         if action == "checks":
             if session.phase == "decision_unconfirmed" and session.review:

@@ -91,7 +91,7 @@ def confirmation_context() -> str:
             sorted(approval.operations),
             sorted(approval.classes),
             approval.purpose,
-            approval.expires_at.isoformat(),
+            approval.expires_at.isoformat() if approval.expires_at else None,
             approval.policy_version,
         ],
         sort_keys=True,

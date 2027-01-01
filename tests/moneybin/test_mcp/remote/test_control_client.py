@@ -301,6 +301,32 @@ async def test_review_approval_serializes_both_guards_for_the_deployment(
     )
 
 
+@pytest.mark.parametrize(
+    "field", ["session_bound", "locked", "available", "expires_at", "generation"]
+)
+async def test_resume_rejects_partial_acknowledgement(
+    deployment: ProfileDeployment, field: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = client(deployment)
+
+    async def partial(request: ControlRequest) -> dict[str, JsonValue]:
+        assert request.command == "resume"
+        assert request.expected_generation == "a" * 32
+        reply: dict[str, JsonValue] = {
+            "session_bound": True,
+            "locked": False,
+            "available": True,
+            "expires_at": None,
+            "generation": "a" * 32,
+        }
+        del reply[field]
+        return reply
+
+    monkeypatch.setattr(owner, "request", partial)
+    with pytest.raises(LocalControlError):
+        await owner.resume(expected_generation="a" * 32)
+
+
 async def test_every_typed_method_uses_the_same_bound_channel(
     deployment: ProfileDeployment,
 ) -> None:
@@ -311,6 +337,14 @@ async def test_every_typed_method_uses_the_same_bound_channel(
     async def handler(request: ControlRequest) -> dict[str, JsonValue]:
         assert request.deployment_digest == deployment.identity_digest
         seen.append(request.command)
+        if request.command == "resume":
+            return {
+                "deployment_digest": deployment.identity_digest,
+                "session_bound": True,
+                "locked": False,
+                "available": True,
+                "expires_at": None,
+            }
         return {"deployment_digest": deployment.identity_digest}
 
     with ProfileOwnership(deployment.state_dir) as ownership:
@@ -318,10 +352,11 @@ async def test_every_typed_method_uses_the_same_bound_channel(
             owner = client(deployment)
             await owner.lock()
             await owner.unlock(60)
+            await owner.resume()
             await owner.revoke("synthetic-grant")
             await owner.approve(make_approval(deployment))
             await owner.stop()
-    assert seen == ["lock", "unlock", "revoke", "approve", "stop"]
+    assert seen == ["lock", "unlock", "resume", "revoke", "approve", "stop"]
 
 
 async def test_connections_client_validates_bound_page_without_financial_database(
