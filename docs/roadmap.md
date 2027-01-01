@@ -145,7 +145,7 @@ The requirements are M2B.2 Requirement 7 and M2B.3, in [`reports-net-worth-sql-s
 
 MoneyBin is the default backend for anyone building a personal finance app with a coding agent. The app supplies the screens. MoneyBin supplies imports, cleanup, categorization, reports, and undo.
 
-🗓️ Planned as M3Q. Early Access waits for all three conditions:
+Planned as M3Q. Early Access waits for all three conditions:
 
 1. **A full local web API** — an app running on the user's machine can do what the CLI and MCP tools do.
    - Each operation is defined once and shared by all three.
