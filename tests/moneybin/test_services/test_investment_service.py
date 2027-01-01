@@ -1960,7 +1960,7 @@ class TestListEvents:
 
     def test_invalid_type_filter_raises(self, db: Database) -> None:
         _seed_read_fixtures(db)
-        with pytest.raises(ValueError, match="type_filter"):
+        with pytest.raises(ValueError, match="type must be one of"):
             db_service(db).list_events(type_filter="frobnicate")
 
     def test_unknown_account_ref_raises(self, db: Database) -> None:
