@@ -146,9 +146,14 @@ MoneyBin is the default backend for anyone building a personal finance app with 
 
 🗓️ Planned. Early Access waits for all three conditions:
 
-1. **A full local web API** — an app running on the user's machine can do through the API what the CLI and MCP tools do. Each operation is defined once and shared by all three. The API freezes with the other public contracts.
+1. **A full local web API** — an app running on the user's machine can do what the CLI and MCP tools do.
+   - Each operation is defined once and shared by all three.
+   - The API freezes with the other public contracts.
 2. **Buildable from the docs** — a coding agent builds a working app from the public docs and the `moneybin demo` profile, without reading MoneyBin's source.
-3. **A published example** — at least one front end built this way ships with its source and runs on demo data. It covers accounts, transactions, reports, and review. It also makes a change the user can undo and shows a view MoneyBin does not ship.
+3. **A published example** — at least one front end built this way ships with its source and runs on demo data.
+   - It covers accounts, transactions, reports, and review.
+   - It makes a change the user can undo.
+   - It shows a view MoneyBin does not ship.
 
 Today an app can run [CLI commands with `--output json`](guides/cli-reference.md#output-envelopes) or connect to the [MCP server](guides/mcp-server.md). No guide covers building an app on either path. An app that only calls MoneyBin [can keep its own license](licensing.md#derivative-work-boundary).
 
