@@ -4,6 +4,7 @@ import asyncio
 import io
 import json
 import os
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -25,7 +26,12 @@ class IngressStatusError(RuntimeError):
     """The configured ingress could not be verified without repair."""
 
 
-async def _read(argv: tuple[str, ...], cwd: Path) -> dict[str, Any]:
+async def run_profile_cli[T](
+    argv: tuple[str, ...],
+    cwd: Path,
+    consume: Callable[[asyncio.StreamReader], Awaitable[T]],
+) -> T:
+    """Run one profile command under the caller's deadline and reap it on every exit."""
     # A separate pipe keeps process.wait() independent of backpressure or an
     # inherited writer. SessionGuardian bounds both probes with one deadline.
     reader, writer = os.pipe()
@@ -46,19 +52,26 @@ async def _read(argv: tuple[str, ...], cwd: Path) -> dict[str, Any]:
             )
             sink.close()
             try:
-                try:
-                    await stream.readexactly(_MAX_BYTES + 1)
-                except asyncio.IncompleteReadError as eof:
-                    raw = eof.partial
-                else:
-                    raise ValueError
+                result = await consume(stream)
                 if await process.wait() != 0:
                     raise ValueError
+                return result
             finally:
                 await _finish(asyncio.create_task(_reap(process, transport)))
         finally:
             transport.close()
 
+
+async def _bounded_output(stream: asyncio.StreamReader) -> bytes:
+    try:
+        await stream.readexactly(_MAX_BYTES + 1)
+    except asyncio.IncompleteReadError as eof:
+        return eof.partial
+    raise ValueError
+
+
+async def _read(argv: tuple[str, ...], cwd: Path) -> dict[str, Any]:
+    raw = await run_profile_cli(argv, cwd, _bounded_output)
     value = json.loads(
         raw.decode("utf-8"),
         object_pairs_hook=_unique_object,

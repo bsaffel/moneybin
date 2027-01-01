@@ -26,7 +26,6 @@ from pydantic import SecretStr
 
 from moneybin.config import RemoteMCPConfig
 from moneybin.mcp.remote.auth import (
-    RemoteOAuthClient,
     RemoteOIDCProxy,
     create_remote_auth,
 )
@@ -36,6 +35,7 @@ from moneybin.mcp.remote.protocol_guard import ExactResourceGuard
 from moneybin.privacy.authorization import VerifiedConnection
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
+from moneybin.secrets import SecretStore
 from moneybin.services.remote_access.credentials import (
     RemoteOIDCCredential,
     save_remote_oidc_credential,
@@ -86,12 +86,14 @@ class _JSONStream(httpx2.AsyncByteStream):
 class _Flow:
     deployment: ProfileDeployment
     config: RemoteMCPConfig
-    secrets: MemorySecrets
+    secrets: SecretStore
     state: RemoteStateStore
     authority: RemoteAuthority
     metadata: BoundedMetadataClient
     key: RSAKey
     monkeypatch: pytest.MonkeyPatch
+    upstream_id: str
+    upstream_secret: SecretStr
     token_forms: list[dict[str, list[str]]] = field(default_factory=list)
     codes: dict[str, dict[str, list[str]]] = field(default_factory=dict)
 
@@ -100,7 +102,7 @@ class _Flow:
         issuer = self.deployment.identity_issuer
         if str(request.url).startswith(issuer + "/authorize?"):
             fields = parse_qs(request.url.query.decode())
-            assert fields["client_id"] == ["synthetic-upstream"]
+            assert fields["client_id"] == [self.upstream_id]
             assert fields["response_type"] == ["code"]
             assert fields["redirect_uri"] == [
                 self.deployment.resource_url.removesuffix("/mcp") + "/auth/callback"
@@ -120,7 +122,7 @@ class _Flow:
         assert str(request.url) == issuer + "/token"
         assert request.method == "POST"
         expected_basic = base64.b64encode(
-            b"synthetic-upstream:synthetic-client-secret"
+            f"{self.upstream_id}:{self.upstream_secret.get_secret_value()}".encode()
         ).decode()
         assert request.headers["authorization"] == "Basic " + expected_basic
         form = parse_qs(request.content.decode())
@@ -143,7 +145,7 @@ class _Flow:
             {
                 "iss": issuer,
                 "sub": self.deployment.owner_subject,
-                "aud": "synthetic-upstream",
+                "aud": self.upstream_id,
                 "iat": now,
                 "exp": now + 3600,
             },
@@ -176,19 +178,7 @@ class _Flow:
             approved_redirect_uris=(_CALLBACK,),
             signed_chatgpt=signed_chatgpt,
             metadata_client=self.metadata,
-        )
-
-        def upstream_client() -> RemoteOAuthClient:
-            return RemoteOAuthClient(
-                client_id="synthetic-upstream",
-                client_secret="synthetic-client-secret",  # noqa: S106  # fixture only
-                token_endpoint_auth_method="client_secret_basic",  # noqa: S106  # method
-                config=self.config,
-                transport=httpx2.MockTransport(self.upstream),
-            )
-
-        self.monkeypatch.setattr(
-            proxy, "_create_upstream_oauth_client", upstream_client
+            upstream_transport_factory=lambda: httpx2.MockTransport(self.upstream),
         )
         server = FastMCP("Synthetic OAuth protocol acceptance", auth=proxy)
 
@@ -239,6 +229,30 @@ async def profile_flow(
     state = await RemoteStateStore.initialize(
         deployment, store, max_size_bytes=config.max_auth_storage_bytes
     )
+    async with oauth_flow(
+        deployment,
+        config,
+        store,
+        state,
+        monkeypatch,
+        upstream_id="synthetic-upstream",
+        upstream_secret=SecretStr("synthetic-client-secret"),
+    ) as harness:
+        yield harness
+
+
+@asynccontextmanager
+async def oauth_flow(
+    deployment: ProfileDeployment,
+    config: RemoteMCPConfig,
+    store: SecretStore,
+    state: RemoteStateStore,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    upstream_id: str,
+    upstream_secret: SecretStr,
+) -> AsyncGenerator[_Flow]:
+    """Exercise OAuth against the given authority and expected provider credentials."""
     key = RSAKey.generate_key(2048, parameters={"kid": "synthetic-key"})
     issuer = deployment.identity_issuer
     discovery = issuer + "/.well-known/openid-configuration"
@@ -277,6 +291,8 @@ async def profile_flow(
         http,
         key,
         monkeypatch,
+        upstream_id,
+        upstream_secret,
     )
     try:
         yield harness
