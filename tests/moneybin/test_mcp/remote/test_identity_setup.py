@@ -689,6 +689,7 @@ async def test_duplicate_provider_problem_cannot_mutate_setup_or_store(
     "key",
     [
         "appName",
+        "appearance",
         "assetEnvFiles",
         "webauthnUserVerification",
         "allowUserSignups",

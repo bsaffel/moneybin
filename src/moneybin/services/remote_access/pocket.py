@@ -32,6 +32,8 @@ from moneybin.services.remote_access.supervisor import (
 
 _ERROR = "Private identity provisioning is unavailable."
 POCKET_UNIX_SOCKET_MAX_BYTES = 103
+# Pocket ID uses one primary for both button fills and focus rings.
+POCKET_APPEARANCE = {"primary": "#2E7D74"}  # --accent-verdigris on light
 POCKET_BRANDING_FILES = {
     "LOGO_LIGHT_PATH": "moneybin-logo-on-light.svg",
     "LOGO_DARK_PATH": "moneybin-logo-on-dark.svg",
@@ -323,11 +325,15 @@ class PocketProvisioner:
                 if admin.get(key, (None, None))[1] != expected:
                     raise PocketProvisioningError(_ERROR)
             # Pocket ID reports environment variable names and basenames only.
-            files = json.loads(
-                admin["assetEnvFiles"][1], object_pairs_hook=_json_object
-            )
-            if files != POCKET_BRANDING_FILES:
-                raise PocketProvisioningError(_ERROR)
+            for key, branding in {
+                "appearance": POCKET_APPEARANCE,
+                "assetEnvFiles": POCKET_BRANDING_FILES,
+            }.items():
+                if (
+                    json.loads(admin[key][1], object_pairs_hook=_json_object)
+                    != branding
+                ):
+                    raise PocketProvisioningError(_ERROR)
             public = _configuration_rows(
                 await self._request("GET", "/api/application-configuration")
             )

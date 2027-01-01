@@ -262,8 +262,9 @@ def provider(intent: PrivateSetup, monkeypatch: pytest.MonkeyPatch) -> Any:
     return backend
 
 
+@pytest.mark.parametrize("field", ["assetEnvFiles", "appearance"])
 async def test_interrupted_branding_readback_retries_without_reprovisioning(
-    intent: PrivateSetup, provider: Any
+    intent: PrivateSetup, provider: Any, field: str
 ) -> None:
     from tests.moneybin.test_mcp.remote.test_pocket import application_configuration
 
@@ -271,7 +272,7 @@ async def test_interrupted_branding_readback_retries_without_reprovisioning(
     await intent.prepare_node(node.session)
     key = ("GET", "/api/admin/application-configuration")
     rows = application_configuration()
-    next(row for row in rows if row["key"] == "assetEnvFiles")["value"] = "{}"
+    next(row for row in rows if row["key"] == field)["value"] = "{}"
     provider.overrides[key] = 200, rows
     with pytest.raises(IdentitySetupError):
         await intent.provision()

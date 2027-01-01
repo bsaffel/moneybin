@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess  # noqa: S404  # DEVNULL only; this module executes no processes.
 from dataclasses import dataclass, replace
@@ -14,7 +15,10 @@ from pydantic import SecretStr
 from moneybin.mcp.remote.ingress import TailscaleIngress
 from moneybin.services.remote_access.identity_setup import pocket_bootstrap
 from moneybin.services.remote_access.models import ProfileBootstrap
-from moneybin.services.remote_access.pocket import POCKET_BRANDING_FILES
+from moneybin.services.remote_access.pocket import (
+    POCKET_APPEARANCE,
+    POCKET_BRANDING_FILES,
+)
 
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 _ASSET = re.compile(r"/_app/immutable/[A-Za-z0-9._/-]{1,480}\Z")
@@ -32,8 +36,8 @@ _GET = frozenset({
     "/api/users/me",
     "/api/webauthn/login/start",
     "/api/application-images/background",
-    "/api/application-images/logo",
-    "/api/application-images/favicon",
+    "/api/application-assets/logo",
+    "/api/application-assets/favicon",
     "/fonts/Gloock-Regular.woff",
     "/app.webmanifest",
     "/img/static-logo-512.png",
@@ -150,6 +154,7 @@ class NativeIdentityRecipe:
         return {
             "APP_ENV": "production",
             "APP_NAME": "MoneyBin",
+            "APPEARANCE": json.dumps(POCKET_APPEARANCE),
             **{
                 key: str(branding / name) for key, name in POCKET_BRANDING_FILES.items()
             },

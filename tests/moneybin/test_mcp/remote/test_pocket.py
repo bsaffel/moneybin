@@ -44,6 +44,7 @@ def application_configuration(*, public: bool = False) -> list[dict[str, Any]]:
         return [{"key": "uiConfigDisabled", "type": "boolean", "value": "true"}]
     return [
         {"key": "appName", "type": "", "value": "MoneyBin"},
+        {"key": "appearance", "type": "", "value": '{"primary":"#2E7D74"}'},
         {
             "key": "assetEnvFiles",
             "type": "",
@@ -955,6 +956,7 @@ async def test_effective_application_configuration_uses_two_private_gets(
     "key",
     [
         "appName",
+        "appearance",
         "assetEnvFiles",
         "webauthnUserVerification",
         "allowUserSignups",

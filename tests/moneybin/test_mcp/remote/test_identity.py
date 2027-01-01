@@ -110,6 +110,7 @@ def test_pocket_uses_packaged_branding_on_bootstrap_and_restart(tmp_path: Path) 
     assert setup == {**ordinary, "STATIC_API_KEY": "synthetic-api-key"}
     assert ordinary == _recipe(tmp_path).pocket_environment(key)
     assert ordinary["UI_CONFIG_DISABLED"] == "true"
+    assert json.loads(ordinary["APPEARANCE"]) == {"primary": "#2E7D74"}
     root = Path(__file__).resolve().parents[4]
     for mode in ("light", "dark"):
         path = Path(ordinary[f"LOGO_{mode.upper()}_PATH"])
@@ -248,6 +249,15 @@ def test_rejects_unsafe_native_configuration(
             True,
         ),
         ("HEAD", "/api/application-images/background", True),
+        ("GET", "/api/application-assets/logo?default=false", True),
+        ("GET", "/api/application-assets/logo?light=false&default=false", True),
+        ("GET", "/api/application-assets/favicon", True),
+        ("GET", "/api/application-images/logo", False),
+        ("GET", "/api/application-images/favicon", False),
+        ("GET", "/api/application-assets/email", False),
+        ("GET", "/api/admin/application-assets/logo", False),
+        ("PUT", "/api/admin/application-assets/favicon", False),
+        ("POST", "/api/application-assets/logo", False),
         ("GET", "/_app/immutable/entry/start.synthetic.js", True),
         ("GET", "/_app/immutable/unknown.js", False),
         ("HEAD", "/api/webauthn/register/start", False),
