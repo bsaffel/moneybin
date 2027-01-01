@@ -89,7 +89,7 @@ surface needs an explicit amendment with its data, auth, size, and expiry contra
 
 Use the [existing authenticated connection](authenticated-remote-mcp.md)
 for the verified assistant and selected profile. Chat and Data share one
-MCP resource and one trust decision. There is no Dashboard connector, second
+MCP resource and one trust decision. There is no separate dashboard connector, second
 OAuth enrollment or separate read-only grant. A different assistant or profile
 needs its own approval. Verify that the Data surface can actually use the
 approved connection before offering live mode.
@@ -258,7 +258,7 @@ untested combinations unverified and failed combinations unsupported.
 | Read-only workflow | Inspect calls during analysis and refresh. Verify no mutations and test refusal outside the grant. |
 | Availability and revocation | Locked, stopped, expired, and revoked source states fail honestly; stale chart values cannot masquerade as a current successful refresh. |
 | CLI-only live source | Foreground CLI serving supports native live queries from each supported web client with Desktop closed; stopping the CLI ends live access but preserves saved snapshots. |
-| Concurrent profile sessions | Independent HTTP/identity deployments expose distinct profiles in harness and CLI modes; stopping or failing one makes only its live Dashboard unavailable, while the other's refresh and both saved snapshots remain usable. |
+| Concurrent profile sessions | Independent HTTP/identity deployments expose distinct profiles in harness and CLI modes; stopping or failing one makes only its live analysis unavailable, while the other's refresh and both saved snapshots remain usable. |
 | Numerical correctness | Known decimal totals, mixed currencies, transfers, null/partial results, and date boundaries agree with deterministic source expectations. |
 | Data size and privacy | Near-limit/over-limit data has explicit outcomes; no silent truncation, public publication, shared-storage workaround, or embedded credentials. |
 

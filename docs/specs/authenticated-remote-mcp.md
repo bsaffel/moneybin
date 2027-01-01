@@ -417,14 +417,14 @@ with Claude Desktop. Initial installation may require reloading or restarting
 Desktop. The local stdio connection and the account's remote connector are
 separate mechanisms: remote connector requests originate in Anthropic's cloud,
 including when the user is working in Desktop. A successful connection does not
-establish native Dashboard compatibility; the companion spec owns that gate.
+establish native Claude Data compatibility; the companion spec owns that gate.
 
 ```mermaid
 flowchart TD
     A["Claude Desktop is open"] --> B["Desktop starts MoneyBin MCP<br/>for the configured profile"]
     B --> C{"What does the user need?"}
     C -->|"Local MCP tools only"| L["Use local stdio connection<br/>No Pocket ID or public endpoint<br/>Local permissions still apply"]
-    C -->|"Live Dashboard or cloud connector"| D{"Remote access configured<br/>for this profile?"}
+    C -->|"Live analysis in Claude Data or cloud connector"| D{"Remote access configured<br/>for this profile?"}
 
     subgraph Setup["One-time setup for this profile"]
         E["User opens trusted local setup<br/>and enables remote access"]
@@ -455,7 +455,7 @@ flowchart TD
     S --> T["Claude cloud sends authenticated HTTPS requests"]
     Q --> T
     T --> U["MoneyBin checks identity, profile, grant,<br/>disclosure policy, and unlock lease"]
-    U -->|"Allowed"| V["Return approved data<br/>Live Dashboard can query or refresh<br/>once native compatibility is verified"]
+    U -->|"Allowed"| V["Return approved data<br/>Claude Data can query or refresh<br/>once native compatibility is verified"]
     U -->|"Denied"| Z["No financial data or mutation<br/>Show safe owner action"]
     V --> W["Owning MoneyBin MCP session ends"]
     W --> X["Stop only this profile's deployment<br/>Invalidate unlock lease<br/>Saved snapshots remain usable"]
