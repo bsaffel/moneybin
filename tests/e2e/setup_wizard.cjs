@@ -3,7 +3,8 @@ const assert = require("node:assert/strict");
 const { chromium } = require("playwright");
 const [assistant, mode] = process.argv.slice(2);
 const expiry = mode === "guided-expiry";
-const guided = mode === "guided" || expiry;
+const session = mode === "guided-session";
+const guided = mode === "guided" || expiry || session;
 const url = require("node:fs").readFileSync(0, "utf8");
 const { origin } = new URL(url);
 const pairURL = "https://moneybin.example.invalid/setup/pair";
@@ -152,7 +153,13 @@ async function exercise(browser) {
     assert.match(terms, /transaction amounts/i);
     assert.match(terms, /until revoked/i);
     assert.match(terms, /Low aggregate reports/);
-    assert.match(terms, /connection expires/i);
+    if (session) {
+      assert.match(terms, /this connection until revoked/i);
+      assert.match(terms, /Low aggregate reports until/i);
+      assert.doesNotMatch(terms, /1970|invalid date/i);
+    } else {
+      assert.match(terms, /connection expires/i);
+    }
     assert.match(terms, /review expires/i);
     if (light) assert.match(terms, /signed exchange/i);
     assert(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth));
@@ -160,7 +167,7 @@ async function exercise(browser) {
     const choice = light ? "Decline" : "Allow";
     await button(choice).focus();
     await page.keyboard.down("Enter");
-    const unlock = button("Unlock for this duration");
+    const unlock = button("Resume for this Mac session");
     await unlock.waitFor();
     await page.keyboard.down("Enter");
     await page.keyboard.up("Enter");
@@ -169,18 +176,26 @@ async function exercise(browser) {
     assert.equal(posts("/unlocks").length, 0);
     assert(await unlock.evaluate(node => document.activeElement !== node));
     assert.match(await page.locator("main").innerText(), /other approved connections/i);
-    stage = "requesting a bounded unlock";
     const duration = page.getByRole("spinbutton");
-    await duration.fill("60");
-    await key("Enter");
-    assert.equal(posts("/unlocks").length, 0);
-    await key("Tab");
-    assert(await unlock.evaluate(node => document.activeElement === node));
+    assert(await duration.isHidden());
+    if (session) {
+      stage = "resuming explicitly for this Mac session";
+      await unlock.focus();
+    } else {
+      stage = "requesting a bounded unlock";
+      await page.getByRole("radio", {name: "Set a timer"}).check();
+      await duration.fill("60");
+      await key("Enter");
+      assert.equal(posts("/unlocks").length, 0);
+      await key("Tab");
+      assert(await button("Unlock for this duration").evaluate(node => document.activeElement === node));
+    }
     await key("Enter");
     await page.getByRole("status").filter({hasText: /unlock confirmed/i}).waitFor();
     assert.equal(posts("/unlocks").length, 1);
-    assert.deepEqual(posts("/unlocks")[0].postDataJSON(), {duration_seconds: 60});
-    assert(await unlock.isHidden() && await button("Finish").isHidden());
+    assert.deepEqual(posts("/unlocks")[0].postDataJSON(), session ? {session_bound: true} : {duration_seconds: 60});
+    if (session) assert.match(await page.getByRole("status").innerText(), /Mac session/i);
+    assert(await page.locator("#unlock").isHidden() && await button("Finish").isHidden());
     stage = "checking the client without requesting financial rows";
     const verify = button("Verify connection");
     const status = page.getByRole("status");

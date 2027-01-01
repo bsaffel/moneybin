@@ -23,6 +23,7 @@ from moneybin.services.remote_access.control import (
     ControlRequest,
     LocalControlError,
     LockRequest,
+    ResumeRequest,
     ReviewReceiptRequest,
     RevokeRequest,
     StatusRequest,
@@ -268,6 +269,27 @@ class RemoteOperatorClient:
     async def lock(self) -> dict[str, JsonValue]:
         """Deny the lease and drain admitted publication."""
         return await self.request(LockRequest())
+
+    async def resume(
+        self, *, expected_generation: str | None = None
+    ) -> dict[str, JsonValue]:
+        """Require an explicit acknowledgement from the monitored worker."""
+        result = await self.request(
+            ResumeRequest(expected_generation=expected_generation)
+        )
+        if (
+            result.get("session_bound") is not True
+            or result.get("locked") is not False
+            or result.get("available") is not True
+            or "expires_at" not in result
+            or result["expires_at"] is not None
+            or (
+                expected_generation is not None
+                and result.get("generation") != expected_generation
+            )
+        ):
+            raise LocalControlError("Local resume acknowledgement is unavailable.")
+        return result
 
     async def unlock(
         self, duration_seconds: float, *, expected_generation: str | None = None

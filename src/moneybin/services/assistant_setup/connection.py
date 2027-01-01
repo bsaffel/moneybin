@@ -18,7 +18,11 @@ from moneybin.privacy.authorization import (
 from moneybin.privacy.disclosure import remote_host_for_recipient_name
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.services.assistant_setup.models import Assistant, LaunchContext
-from moneybin.services.remote_access.models import GrantApproval
+from moneybin.services.remote_access.models import (
+    REPORT_CLASSES,
+    REPORT_OPERATIONS,
+    GrantApproval,
+)
 from moneybin.services.remote_access.review import (
     ConnectionReview,
     DecisionStatus,
@@ -97,6 +101,7 @@ class ConnectionEvidence:
     connections: tuple[ObservedConnection, ...] = ()
     resource_url: str | None = None
     unlock_expires_at: datetime | None = None
+    session_bound: bool = False
 
 
 ConnectionCheck = Callable[[ConnectionAttempt], Coroutine[Any, Any, ConnectionEvidence]]
@@ -184,6 +189,10 @@ class GuidedSetup(Protocol):
         """Mirror ConnectionReview.from_pairing with the deployment already bound."""
         ...
 
+    async def resume(self, *, expected_generation: str) -> dict[str, JsonValue]:
+        """Resume the current Mac session only on an explicit local request."""
+        ...
+
     async def unlock(
         self, duration_seconds: float, *, expected_generation: str
     ) -> dict[str, JsonValue]:
@@ -237,6 +246,7 @@ class ConnectionSession:
     choice: Literal["allow", "decline"] | None = None
     unlocked_at: datetime | None = None
     unlock_expires_at: datetime | None = None
+    session_bound: bool = False
     verified_at: datetime | None = None
 
     async def _inspect(self, setup: GuidedSetup) -> Preflight:
@@ -342,18 +352,32 @@ class ConnectionSession:
             terms = await review.review()
             check_active()
             host = remote_host_for_recipient_name(expected)
+            now = datetime.now(UTC)
+            decline_end = terms.decline_expires_at or terms.expires_at
             if (
                 host is None
                 or terms.recipient != host.display_name
                 or terms.profile != self.binding.profile
-                or terms.operations != ("reports.read",)
-                or datetime.now(UTC) >= min(terms.review_expires_at, terms.expires_at)
+                or terms.operations != REPORT_OPERATIONS
+                or (terms.expires_at is None and terms.classes != REPORT_CLASSES)
+                or (terms.expires_at is not None and now >= terms.expires_at)
+                or decline_end is None
+                or now >= min(terms.review_expires_at, decline_end)
             ):
                 raise ReviewUnavailableError
             return replace(self, phase="review_access", review=review, terms=terms)
         except BaseException:
             review.close()
             raise
+
+    @property
+    def approval_expires_at(self) -> datetime | None:
+        """Decline always has a deadline, even when Allow would be remembered."""
+        if not self.terms or not self.choice:
+            return None
+        if self.choice == "decline":
+            return self.terms.decline_expires_at or self.terms.expires_at
+        return self.terms.expires_at
 
     async def _revalidate(self, setup: GuidedSetup) -> "ConnectionSession":
         if self.generation is None or self.preflight != await self._inspect(setup):
@@ -374,14 +398,18 @@ class ConnectionSession:
                 )
             )
             or (
-                self.unlock_expires_at is not None
+                self.unlocked_at is not None
                 and (
                     runtime.locked is not False
+                    or runtime.session_bound is not self.session_bound
                     or runtime.unlock_expires_at != self.unlock_expires_at
                 )
             )
             or self.terms is None
-            or datetime.now(UTC) >= self.terms.expires_at
+            or (
+                self.approval_expires_at is not None
+                and datetime.now(UTC) >= self.approval_expires_at
+            )
         ):
             raise ReviewUnavailableError
         return observed
@@ -399,6 +427,12 @@ class ConnectionSession:
         if revision != self.terms.revision:
             raise ReviewUnavailableError
         observed = await self._revalidate(setup)
+        expiry = replace(self, choice=choice).approval_expires_at
+        now = datetime.now(UTC)
+        if now >= self.terms.review_expires_at or (
+            expiry is not None and now >= expiry
+        ):
+            raise ReviewUnavailableError
         check_active()
         try:
             await self.review.decide(
@@ -431,13 +465,19 @@ class ConnectionSession:
         )
 
     async def unlock(
-        self, setup: GuidedSetup, seconds: int, check_active: Callable[[], None]
+        self,
+        setup: GuidedSetup,
+        duration: int | Literal["session"],
+        check_active: Callable[[], None],
     ) -> "ConnectionSession":
         """Require an explicit, generation-bound acknowledgement before advancing."""
         if (
             self.phase != "review_unlock"
             or not self.preflight
-            or seconds > self.preflight.unlock_lease_seconds
+            or (
+                duration != "session"
+                and not 0 < duration <= self.preflight.unlock_lease_seconds
+            )
         ):
             raise GuidedStepError
         observed = await self._revalidate(setup)
@@ -445,25 +485,39 @@ class ConnectionSession:
             raise ReviewUnavailableError
         generation = observed.active_connection.generation
         check_active()
-        ack = await setup.unlock(seconds, expected_generation=generation)
+        if duration == "session":
+            ack = await setup.resume(expected_generation=generation)
+        else:
+            ack = await setup.unlock(duration, expected_generation=generation)
         expiry = ack.get("expires_at")
         if (
             ack.get("generation") != generation
             or ack.get("available") is not True
             or ack.get("locked") is not False
-            or not isinstance(expiry, str)
+            or "expires_at" not in ack
         ):
             raise ReviewUnavailableError
-        end = parse_utc(expiry)
         now = datetime.now(UTC)
-        if not now < end <= now + timedelta(seconds=seconds):
-            raise ReviewUnavailableError
+        if duration == "session":
+            if ack.get("session_bound") is not True or expiry is not None:
+                raise ReviewUnavailableError
+            end = None
+        else:
+            if (
+                not isinstance(expiry, str)
+                or ack.get("session_bound", False) is not False
+            ):
+                raise ReviewUnavailableError
+            end = parse_utc(expiry)
+            if not now < end <= now + timedelta(seconds=duration):
+                raise ReviewUnavailableError
         return replace(
             observed,
             phase="unlock_confirmed",
             locked=False,
             unlocked_at=now,
             unlock_expires_at=end,
+            session_bound=duration == "session",
         )
 
     def current(self) -> "ConnectionSession":
@@ -471,7 +525,8 @@ class ConnectionSession:
         if not self.choice or not self.terms:
             return self
         now = datetime.now(UTC)
-        approval_expired = now >= self.terms.expires_at
+        expiry = self.approval_expires_at
+        approval_expired = expiry is not None and now >= expiry
         phase: ConnectionPhase
         if self.unlock_expires_at and now >= self.unlock_expires_at:
             phase = "unlock_expired"
@@ -527,7 +582,8 @@ class ConnectionSession:
             or not self.unlocked_at <= probe.observed_at <= now
             or not probe.approval
             or probe.approval.operations != frozenset(self.terms.operations)
-            or probe.approval.expires_at != self.terms.expires_at
+            or probe.approval.expires_at != self.approval_expires_at
+            or probe.approval.remembered is not (self.approval_expires_at is None)
             or (self.choice == "allow" and not probe.standing_consent)
         ):
             return pending.current()

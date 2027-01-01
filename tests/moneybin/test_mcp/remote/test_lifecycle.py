@@ -32,6 +32,7 @@ from tests.moneybin.test_mcp.remote.test_authority import (
 )
 
 
+@pytest.mark.parametrize("session_bound", [False, True])
 @pytest.mark.parametrize(
     "reason",
     [
@@ -47,6 +48,7 @@ async def test_lifecycle_event_cancels_dispatch_commit_and_send_until_local_unlo
     authority: RemoteAuthority,
     connection: VerifiedConnection,
     reason: str,
+    session_bound: bool,
 ) -> None:
     monitor = LifecycleMonitor(authority, RemoteMCPConfig())
     now = time.monotonic()
@@ -56,7 +58,10 @@ async def test_lifecycle_event_cancels_dispatch_commit_and_send_until_local_unlo
     )
     with pytest.raises(RemoteAccessDeniedError):
         await authority.register_request(connection, "reports.read")
-    authority.unlock(timedelta(minutes=1))
+    if session_bound:
+        authority.resume(intent=authority.begin_unlock())
+    else:
+        authority.unlock(timedelta(minutes=1))
     request = await authority.register_request(connection, "reports.read")
     monitor.observe(
         json.dumps({"event": "invalidate", "reason": reason, "monotonic": now}).encode()

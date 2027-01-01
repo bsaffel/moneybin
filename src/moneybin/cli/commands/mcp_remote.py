@@ -278,34 +278,46 @@ def remote_connections(
 
 @app.command("unlock")
 def remote_unlock(
-    duration: str = typer.Option(
-        ...,
+    duration: str | None = typer.Option(
+        None,
         "--duration",
         help="Positive integer with s, m, or h (e.g. 1h); bounded by profile maximum",
     ),
     output: OutputFormat = output_option,
 ) -> None:
-    """Approve a finite unlock lease at a local interactive terminal."""
-    match = re.fullmatch(r"([1-9][0-9]{0,8})([smh])", duration)
-    if match is None:
+    """Resume access for this Mac session or specify a shorter time limit."""
+    match = re.fullmatch(r"([1-9][0-9]{0,8})([smh])", duration or "")
+    if duration is not None and match is None:
         raise typer.BadParameter("Invalid unlock duration.", param_hint="--duration")
-    seconds = int(match[1]) * {"s": 1, "m": 60, "h": 3600}[match[2]]
+    seconds = (
+        None
+        if match is None
+        else int(match[1]) * {"s": 1, "m": 60, "h": 3600}[match[2]]
+    )
     with _control_errors(output):
         client, settings = _operator()
-        if seconds > settings.mcp.remote.unlock_lease_seconds:
+        if seconds is not None and seconds > settings.mcp.remote.unlock_lease_seconds:
             raise typer.BadParameter(
                 "Unlock duration exceeds this profile's maximum.",
                 param_hint="--duration",
             )
         if not _confirm(
-            prompt=f"Unlock remote access for {seconds} seconds?",
+            prompt=(
+                f"Resume remote access for {settings.profile} until this Mac locks, sleeps or MoneyBin stops?"
+                if seconds is None
+                else f"Unlock remote access for {seconds} seconds?"
+            ),
             yes=False,
             output=output,
             settings=settings,
         ):
             _render({"cancelled": True}, output, settings)
             return
-        _render(_request(client.unlock(seconds)), output, settings)
+        _render(
+            _request(client.resume() if seconds is None else client.unlock(seconds)),
+            output,
+            settings,
+        )
 
 
 @app.command("lock")

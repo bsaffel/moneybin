@@ -81,6 +81,7 @@ class OfflineSetup:
         self.pending = 1
         self.pending_probes = 1
         self.grant_seconds = 3600
+        self.remember = False
         self.standing = False
         self.approval: GrantApproval | None = None
         self.recipient = VerifiedConnection(
@@ -101,6 +102,16 @@ class OfflineSetup:
                 "expires_at": (datetime.now(UTC) + timedelta(seconds=60)).isoformat(),
             }
         )
+        self.resume = AsyncMock(
+            return_value={
+                "generation": GENERATION,
+                "available": True,
+                "locked": False,
+                "expires_at": None,
+                "session_bound": True,
+            }
+        )
+        self.session_active = True
         self.cap = 120
 
     @contextmanager
@@ -161,7 +172,14 @@ class OfflineSetup:
             else None
         )
         return ConnectionEvidence(
-            binding, self.generation, self.running, expiry is None, rows, URL, expiry
+            binding,
+            self.generation,
+            self.running,
+            expiry is None and not self.resume.await_count,
+            rows,
+            URL,
+            expiry,
+            session_bound=bool(self.resume.await_count and self.session_active),
         )
 
     async def approve(self, *, attempt: str, revision: str, choice: str) -> None:
@@ -174,7 +192,10 @@ class OfflineSetup:
                 terms.classes if choice == "allow" else [DataClass.AGGREGATE]
             ),
             purpose=terms.purpose,
-            expires_at=terms.expires_at,
+            expires_at=terms.decline_expires_at
+            if choice == "decline" and self.remember
+            else terms.expires_at,
+            remembered=self.remember and choice == "allow",
             policy_version=DISCLOSURE_POLICY_VERSION,
         )
         self.approved = True
@@ -232,6 +253,12 @@ class OfflineSetup:
             expires_at=datetime.now(UTC) + timedelta(seconds=self.grant_seconds),
             review_expires_at=expires_at,
         )
+        if self.remember:
+            self.review.review.return_value = replace(
+                self.review.review.return_value,
+                decline_expires_at=self.review.review.return_value.expires_at,
+                expires_at=None,
+            )
         return self.review
 
     def routes(self) -> list[Route]:
@@ -341,6 +368,144 @@ async def test_one_bound_decision_and_separate_unlock(
 
 
 DECISION = {"revision": "review-token", "choice": "allow"}
+
+
+async def request_resume(
+    tab: Browser, setup: OfflineSetup, choice: str = "allow"
+) -> str:
+    path = await paired(tab, setup)
+    client = tab.client
+    review = await client.post(path + "/checks", headers=headers(3, "review"))
+    assert review.json()["phase"] == "review_access"
+    accepted = await client.post(
+        path + "/decisions",
+        headers=headers(4, "choose"),
+        json={**DECISION, "choice": choice},
+    )
+    assert accepted.json()["phase"] == "review_unlock"
+    setup.resume.assert_not_awaited()
+    setup.unlock.assert_not_awaited()
+    return path
+
+
+@pytest.mark.parametrize("choice", ["allow", "decline"])
+async def test_expired_choice_is_rejected_before_decision(choice: str) -> None:
+    setup = OfflineSetup()
+    setup.remember = choice == "decline"
+    setup.grant_seconds = 30
+    async with open_tab(setup.routes()) as tab:
+        path = await paired(tab, setup)
+        review = await tab.client.post(path + "/checks", headers=headers(3, "review"))
+        assert review.json()["phase"] == "review_access"
+        with time_machine.travel(datetime.now(UTC) + timedelta(seconds=31)):
+            result = await tab.client.post(
+                path + "/decisions",
+                headers=headers(4, "choose"),
+                json={**DECISION, "choice": choice},
+            )
+        assert result.status_code == 403
+        setup.review.decide.assert_not_awaited()
+
+
+@pytest.mark.parametrize("choice", ["allow", "decline"])
+async def test_remembered_reports_never_extend_low_decline(choice: str) -> None:
+    setup = OfflineSetup()
+    setup.remember = True
+    setup.grant_seconds = 30
+    setup.pending_probes = 0
+    async with open_tab(setup.routes()) as tab:
+        path = await request_resume(tab, setup, choice)
+        client = tab.client
+        result = await client.post(
+            path + "/unlocks",
+            headers=headers(5, "resume"),
+            json={"session_bound": True},
+        )
+        assert result.json()["phase"] == "unlock_confirmed"
+        assert (result.json()["approval_expires_at"] is None) == (choice == "allow")
+        checked = await client.post(
+            path + "/verifications", headers=headers(6, "probe")
+        )
+        assert checked.json()["phase"] == "verified"
+        with time_machine.travel(datetime.now(UTC) + timedelta(seconds=31)):
+            assert (await client.get(path)).json()["phase"] == (
+                "verified" if choice == "allow" else "approval_expired"
+            )
+        assert setup.review.decide.await_count == 1
+
+
+async def test_session_resume_requires_explicit_choice_and_independent_probe() -> None:
+    setup = OfflineSetup()
+    async with open_tab(setup.routes()) as tab:
+        path = await request_resume(tab, setup)
+        client = tab.client
+        for i, body in enumerate((
+            {},
+            {"duration_seconds": None},
+            {"session_bound": False},
+            {"session_bound": 1},
+            {"session_bound": "true"},
+            {"session_bound": True, "duration_seconds": 60},
+            {"session_bound": True, "duration_seconds": None},
+        )):
+            assert (
+                await client.post(
+                    path + "/unlocks", headers=headers(5, f"invalid-{i}"), json=body
+                )
+            ).status_code == 400
+        setup.resume.assert_not_awaited()
+        result = await client.post(
+            path + "/unlocks",
+            headers=headers(5, "resume"),
+            json={"session_bound": True},
+        )
+        assert result.json()["phase"] == "unlock_confirmed"
+        assert result.json()["session_bound"] is True
+        assert result.json()["unlock_expires_at"] is None
+        verify = path + "/verifications"
+        assert (await client.post(verify, headers=headers(6, "missing"))).json()[
+            "phase"
+        ] == "verification_pending"
+        assert (await client.post(verify, headers=headers(7, "probe"))).json()[
+            "phase"
+        ] == "verified"
+        setup.session_active = False
+        assert (
+            await client.post(path + "/finish", headers=headers(8, "finish"))
+        ).is_error
+        setup.resume.assert_awaited_once_with(expected_generation=GENERATION)
+        setup.unlock.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("field", "wrong"),
+    [
+        ("session_bound", 1),
+        ("expires_at", "2030-01-01T00:00:00Z"),
+        ("generation", "stale"),
+        ("available", 1),
+        ("locked", 0),
+    ],
+)
+@pytest.mark.parametrize("missing", [True, False])
+async def test_resume_requires_positive_session_ack(
+    field: str, wrong: object, missing: bool
+) -> None:
+    setup = OfflineSetup()
+    async with open_tab(setup.routes()) as tab:
+        path = await request_resume(tab, setup)
+        if missing:
+            setup.resume.return_value.pop(field)
+        else:
+            setup.resume.return_value[field] = wrong
+        result = await tab.client.post(
+            path + "/unlocks",
+            headers=headers(5, "resume"),
+            json={"session_bound": True},
+        )
+        assert result.is_error
+        setup.resume.assert_awaited_once()
+        setup.unlock.assert_not_awaited()
 
 
 async def unlocked(tab: Browser, setup: OfflineSetup) -> str:
@@ -737,12 +902,31 @@ async def test_unlock_requires_the_same_active_approval(
         assert tab.launch.outcome == "blocked"
 
 
-@pytest.mark.parametrize("mismatch", ["recipient", "review_expires_at", "expires_at"])
+@pytest.mark.parametrize(
+    "mismatch",
+    [
+        "recipient",
+        "review_expires_at",
+        "expires_at",
+        "missing_decline",
+        "decline_expires_at",
+        "classes",
+    ],
+)
 async def test_unverified_terms_never_reach_the_browser(mismatch: str) -> None:
     setup = OfflineSetup()
 
     def changed_terms() -> ReviewTerms:
         terms = setup.review.review.return_value
+        if mismatch == "missing_decline":
+            return replace(terms, expires_at=None)
+        if mismatch == "classes":
+            return replace(
+                terms,
+                expires_at=None,
+                decline_expires_at=terms.expires_at,
+                classes=(DataClass.AGGREGATE,),
+            )
         if mismatch == "recipient":
             return replace(terms, recipient="ChatGPT")
         return replace(terms, **{mismatch: datetime.now(UTC)})

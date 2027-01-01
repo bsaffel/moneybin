@@ -170,7 +170,7 @@ permits. The effective request context contains:
 | Resource and profile | Exact protected resource and the one profile bound to its process. |
 | Operation permission | Read access, or explicitly approved mutation operations; no implicit elevation. |
 | Disclosure permission | Approved recipient, categories/classes, purpose/scope, and consent-policy version. |
-| Lifetime | Grant expiry, revocation revision, and current unlock-lease identity. |
+| Lifetime | Remembered approval or grant expiry, revocation revision, and current unlock-lease identity. |
 
 These are semantic requirements, not a new public table or token format.
 Transport middleware builds the context from validated evidence. Tool arguments,
@@ -205,8 +205,9 @@ categories, intended scope/purpose, duration, and the fact that the cloud servic
 can retain results. Critical fields remain masked. Authentication and a generic
 "connect" approval do not substitute for this disclosure decision.
 
-The owner can approve an expiring read grant through a trusted local or
-authenticated browser interaction. Calls within that grant do not need a fresh
+The local browser remembers Allow for the verified assistant's exact report
+connection until revoked. New sign-ins need their own connection approval.
+Existing timed grants keep their original expiry. Calls within a grant do not need a fresh
 prompt each time. An agent cannot create a remembered grant by reporting that
 the owner agreed. Scope expansion or an incompatible consent-policy change
 requires renewed owner approval. Revocation is available locally at all times.
@@ -231,7 +232,11 @@ contract. Shared policy changes must state and test their local effect.
 ## 5. Unlock, revocation, and confirmation lifecycle
 
 Identity login does not decrypt the database. The local operator unlocks the
-profile and explicitly enables a bounded remote unlock lease. A cached key or
+profile and chooses Resume for the monitored Mac session. An optional
+time limit can end access earlier. Lock, sleep, logout, user switch, loss
+of the session monitor or worker exit ends access. Returning to the Mac
+requires a fresh local Resume. The assistant approval survives this pause.
+A cached key or
 an available OS secret store does not itself authorize a remote request.
 
 | State/event | Required behavior |
@@ -410,7 +415,7 @@ flowchart TD
         N["Claude starts OAuth authorization<br/>Browser opens this profile's Pocket ID"]
         O["Sign in with passkey / Touch ID<br/>Existing valid login may be reused"]
         P["Complete OAuth consent and MoneyBin approval<br/>Review profile, data scope, and access duration"]
-        Q["Local owner unlocks the profile<br/>and enables a bounded remote unlock lease"]
+        Q["Local owner resumes access<br/>for this Mac session or a shorter time"]
         M --> N --> O --> P --> Q
     end
 
@@ -742,7 +747,8 @@ the actual ingress recipe with two profiles; distinct local ports alone do not
 establish collision-free remote access.
 These are spec refinements; implementation tasks and file-by-file plans are not
 part of this document. Numeric abuse/lifetime defaults must be recorded with
-their rationale before release; no unbounded default is permitted.
+their rationale before release. Remembered report approval never extends
+OAuth credentials or substitutes for an active local session.
 
 This spec replaces the older hosted-only/provider-proxy recommendation and
 blanket live-local tunnel prohibition in [AI client compatibility](ai-client-compatibility.md).

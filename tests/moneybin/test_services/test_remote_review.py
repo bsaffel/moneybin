@@ -143,7 +143,9 @@ async def test_one_browser_decision_no_automatic_unlock(
     assert terms.recipient == "Claude" and terms.operations == ("reports.read",)
     assert terms.profile == operator.deployment.profile_id
     assert terms.purpose == "Read financial reports"
-    assert terms.expires_at > datetime.now(UTC)
+    assert terms.expires_at is None
+    assert terms.decline_expires_at is not None
+    assert terms.decline_expires_at > datetime.now(UTC)
     assert not terms.standing_consent
     assert terms.disclosure == "Cloud disclosure"
     assert operator.deployment.owner_subject not in repr(terms)
@@ -167,6 +169,11 @@ async def test_one_browser_decision_no_automatic_unlock(
         == 1
     )
     operator.approve.assert_awaited_once()
+    approval = operator.approve.await_args.args[0]
+    assert approval.remembered and approval.expires_at is None
+    assert approval.connection == operator.connections.return_value.items[0].connection
+    assert approval.operations == frozenset(terms.operations)
+    assert approval.classes == frozenset(terms.classes)
     assert operator.approve.await_args.kwargs == {
         "expected_generation": "a" * 32,
         "require_unapproved": True,
@@ -186,6 +193,10 @@ async def test_decline_does_not_touch_other_connections(
     await session.decide(
         attempt="trusted-attempt", revision=terms.revision, choice="decline"
     )
+    approval = operator.approve.await_args.args[0]
+    assert not approval.remembered
+    assert approval.expires_at == terms.decline_expires_at
+    assert approval.expires_at > datetime.now(UTC)
     assert all(
         item.tier == Tier.LOW for item in operator.approve.await_args.args[0].classes
     )

@@ -35,7 +35,7 @@ def test_setup_refuses_unregistered_profile(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("assistant", ["claude", "chatgpt"])
 @pytest.mark.parametrize(
-    "mode", ["local", "snapshot", "live", "guided", "guided-expiry"]
+    "mode", ["local", "snapshot", "live", "guided", "guided-expiry", "guided-session"]
 )
 def test_browser_setup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, assistant: str, mode: str
@@ -68,12 +68,15 @@ def test_browser_setup(
         finished.set_result(result.returncode)
         return result.returncode == 0
 
-    if mode in ("guided", "guided-expiry"):
+    if mode in ("guided", "guided-expiry", "guided-session"):
         setup = OfflineSetup()
         setup.enrolled = setup.running = True
+        setup.remember = mode == "guided-session"
         outcome = asyncio.run(launch_setup(setup.routes(), open_browser=browser))
         assert outcome == ("cancelled" if mode == "guided-expiry" else "completed")
-        assert setup.running and setup.approved and setup.unlock.await_count == 1
+        assert setup.running and setup.approved
+        assert setup.unlock.await_count == int(not setup.remember)
+        assert setup.resume.await_count == int(setup.remember)
         assert setup.pair is not None
         assert setup.cancelled == [setup.pair[:2]]
     else:

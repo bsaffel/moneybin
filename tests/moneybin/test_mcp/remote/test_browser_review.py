@@ -82,6 +82,13 @@ async def test_browser_choice_does_not_unlock_or_replace_a_grant(
             )
         )
 
+    async def verified_assistant(candidate: Any) -> bool:
+        page = await catalog(limit=1, after=None)
+        return any(
+            item.connection == candidate and item.verified_host == "claude-ai"
+            for item in page.items
+        )
+
     attempt = "x" * 43
     receipt = Mock(side_effect=[None, connection])
     operator = LocalOperator(
@@ -90,6 +97,7 @@ async def test_browser_choice_does_not_unlock_or_replace_a_grant(
         database_path=path,
         session_healthy=lambda: True,
         verified_connection=known,
+        verified_assistant=verified_assistant,
         connection_catalog=catalog,
         generation=generation,
         take_review_connection=receipt,
@@ -131,6 +139,10 @@ async def test_browser_choice_does_not_unlock_or_replace_a_grant(
         grant = await state.get_grant(connection)
         assert grant is not None and grant.approval.operations == {"reports.read"}
         assert (DataClass.BALANCE in grant.approval.classes) == (choice == "allow")
+        assert grant.approval.remembered is (choice == "allow")
+        assert grant.approval.expires_at == (
+            terms.expires_at if choice == "allow" else terms.decline_expires_at
+        )
         assert authority.status()[0] is True
         with database.Database(path, read_only=True, secret_store=store) as db:
             assert (

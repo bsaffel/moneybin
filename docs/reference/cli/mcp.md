@@ -168,7 +168,7 @@ Usage: `moneybin mcp remote [OPTIONS] COMMAND [ARGS]...`
 | [`moneybin mcp remote serve`](#moneybin-mcp-remote-serve) | Run this configured profile in the foreground. |
 | [`moneybin mcp remote status`](#moneybin-mcp-remote-status) | Read safe session status. |
 | [`moneybin mcp remote connections`](#moneybin-mcp-remote-connections) | Read one page of complete recipient terms. |
-| [`moneybin mcp remote unlock`](#moneybin-mcp-remote-unlock) | Approve a finite unlock lease at a local interactive terminal. |
+| [`moneybin mcp remote unlock`](#moneybin-mcp-remote-unlock) | Resume access for this Mac session or specify a shorter time limit. |
 | [`moneybin mcp remote lock`](#moneybin-mcp-remote-lock) | Withdraw unlock authority and drain admitted work. |
 | [`moneybin mcp remote disable`](#moneybin-mcp-remote-disable) | Stop this profile's deployment and keep remote access disabled on restart. |
 | [`moneybin mcp remote revoke`](#moneybin-mcp-remote-revoke) | Withdraw one grant or all grants after explicit confirmation. |
@@ -237,7 +237,7 @@ Usage: `moneybin mcp remote connections [OPTIONS]`
 
 ## moneybin mcp remote unlock
 
-Approve a finite unlock lease at a local interactive terminal.
+Resume access for this Mac session or specify a shorter time limit.
 
 Usage: `moneybin mcp remote unlock [OPTIONS]`
 
@@ -245,7 +245,7 @@ Usage: `moneybin mcp remote unlock [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--duration` | text |  | Required. Positive integer with s, m, or h (e.g. 1h); bounded by profile maximum |
+| `--duration` | text |  | Positive integer with s, m, or h (e.g. 1h); bounded by profile maximum |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 
 ## moneybin mcp remote lock

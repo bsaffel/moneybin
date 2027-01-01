@@ -96,7 +96,8 @@ def record_approval(deployment: ProfileDeployment, grant: RemoteGrant) -> None:
         "operation_count": len(operations),
         "classes": classes,
         "class_count": len(classes),
-        "expires_at": approval.expires_at.isoformat(),
+        "expires_at": approval.expires_at.isoformat() if approval.expires_at else None,
+        "remembered": approval.remembered,
     })
     write_privacy_event(event)
 

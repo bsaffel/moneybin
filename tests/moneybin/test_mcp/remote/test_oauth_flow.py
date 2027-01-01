@@ -692,9 +692,16 @@ async def test_browser_pkce_wrong_verifier_code_reuse_and_wrong_resource_are_den
         assert wrong_resource.json()["error"] == "invalid_target"
 
 
+@pytest.mark.parametrize("remembered", [False, True])
 async def test_browser_tokens_and_client_survive_restart_but_local_unlock_does_not(
-    flow: _Flow,
+    flow: _Flow, remembered: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from tests.moneybin.test_mcp.remote.test_state import make_remembered_approval
+
+    if remembered:
+        monkeypatch.setitem(
+            globals(), "_CALLBACK", "https://claude.ai/api/mcp/auth_callback"
+        )
     async with flow.browser() as (proxy, browser):
         client_id = await _register(browser)
         code = await _callback(flow, browser, client_id)
@@ -702,7 +709,18 @@ async def test_browser_tokens_and_client_survive_restart_but_local_unlock_does_n
         assert response.status_code == 200, response.text
         token = response.json()
         connection = await _connection(proxy, token["access_token"])
-        await _approve(flow, connection)
+        if remembered:
+            assert await proxy.is_known_connection(
+                connection, require_verified_host=True
+            )
+            terms = make_remembered_approval(flow.deployment).model_copy(
+                update={"connection": connection}
+            )
+            await flow.authority.approve(terms, require_unapproved=True)
+            flow.authority.heartbeat()
+            flow.authority.unlock(timedelta(minutes=5))
+        else:
+            await _approve(flow, connection)
     await flow.authority.lock()
     await flow.state.close()
     flow.state = await RemoteStateStore.open(
@@ -714,13 +732,19 @@ async def test_browser_tokens_and_client_survive_restart_but_local_unlock_does_n
         assert (await _probe(browser, token["access_token"])).status_code == 200
         with pytest.raises(RemoteAccessDeniedError):
             await flow.authority.register_request(connection, "reports.read")
-        assert await flow.state.get_grant(connection) is not None
+        grant = await flow.state.get_grant(connection)
+        assert grant is not None and grant.approval.remembered is remembered
         refreshed = await _refresh(flow, browser, client_id, token["refresh_token"])
         assert refreshed.status_code == 200, refreshed.text
         flow.authority.heartbeat()
         flow.authority.unlock(timedelta(minutes=5))
         request = await flow.authority.register_request(connection, "reports.read")
+        assert request.grant == grant
         await flow.authority.finish_request(request)
+        await flow.authority.revoke(grant.id)
+        assert await proxy.load_access_token(refreshed.json()["access_token"]) is None
+        with pytest.raises(RemoteAccessDeniedError):
+            await flow.authority.register_request(connection, "reports.read")
 
 
 async def test_browser_callback_expires_at_the_original_transaction_deadline(
@@ -994,6 +1018,9 @@ async def test_bound_review_receipt_is_private_generation_scoped_and_one_use(
             database_path=tmp_path / "unused.duckdb",
             session_healthy=lambda: healthy,
             verified_connection=proxy.is_known_connection,
+            verified_assistant=lambda connection: proxy.is_known_connection(
+                connection, require_verified_host=True
+            ),
             generation=generation,
             take_review_connection=proxy.take_review_connection,
             begin_pairing=proxy.begin_pairing,

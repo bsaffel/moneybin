@@ -102,6 +102,7 @@ def test_missing_or_stale_disclosure_terms_deny(change: str) -> None:
     purpose = "Personal analysis"
     classes: frozenset[DataClass] = frozenset({DataClass.BALANCE})
     if change == "expired":
+        assert grant.expires_at is not None
         now = grant.expires_at
     elif change == "purpose":
         purpose = "Another purpose"
@@ -136,3 +137,34 @@ def test_refusal_contains_no_recipient_or_purpose_values() -> None:
             approval=approval(DataClass.BALANCE),
         )
     assert "private-" not in str(error.value)
+
+
+def test_disclosure_requires_explicit_remembered_approval_for_no_expiry() -> None:
+    grant = approval(
+        DataClass.AGGREGATE,
+        DataClass.BALANCE,
+        DataClass.TXN_AMOUNT,
+        DataClass.INCOME_AMOUNT,
+    )
+    classes = frozenset({DataClass.BALANCE})
+    later = _NOW + timedelta(days=365)
+    invalid = grant.model_copy(update={"expires_at": None})
+    with pytest.raises(DisclosureDeniedError):
+        authorize_disclosure(
+            connection(), classes, grant.purpose, later, approval=invalid
+        )
+    remembered = GrantApproval.model_validate({
+        **invalid.model_dump(),
+        "remembered": True,
+    })
+    authorize_disclosure(
+        connection(), classes, grant.purpose, later, approval=remembered
+    )
+    with pytest.raises(DisclosureDeniedError):
+        authorize_disclosure(
+            connection(client_id="other"),
+            classes,
+            grant.purpose,
+            later,
+            approval=remembered,
+        )

@@ -78,6 +78,7 @@ def grant(connection: VerifiedConnection, clock: Clock) -> RemoteGrant:
 @pytest.fixture
 def state(grant: RemoteGrant, tmp_path: Path) -> RemoteStateStore:
     store = create_autospec(RemoteStateStore, instance=True)
+    store.is_available = True
     store.deployment = ProfileDeployment(
         profile_id="synthetic-profile",
         resource_url=grant.approval.connection.resource,
@@ -103,6 +104,29 @@ def authority(state: RemoteStateStore, clock: Clock) -> RemoteAuthority:
 def activate(authority: RemoteAuthority) -> str:
     authority.heartbeat()
     return authority.unlock(timedelta(minutes=10))
+
+
+async def test_mac_session_requires_fresh_intent_and_keeps_grant_expiry(
+    authority: RemoteAuthority, clock: Clock, connection: VerifiedConnection
+) -> None:
+    authority.heartbeat()
+    intent = authority.begin_unlock()
+    authority.resume(intent=intent)
+    for _ in range(3601):
+        clock.advance(1)
+        authority.heartbeat()
+    assert authority.status() == (False, None, True)
+    with pytest.raises(RemoteAccessDeniedError):
+        await authority.register_request(connection, "reports.read")
+    authority.monitor_failed()
+    authority.heartbeat()
+    assert authority.status() == (True, None, True)
+    with pytest.raises(RemoteAccessDeniedError):
+        authority.resume(intent=intent)
+    authority.resume(intent=authority.begin_unlock())
+    await authority.lock()
+    authority.heartbeat()
+    assert authority.status()[0]
 
 
 async def test_restart_requires_explicit_local_unlock(

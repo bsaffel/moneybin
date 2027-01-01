@@ -51,6 +51,7 @@ def test_approval_audit_records_safe_references_and_complete_permission_metadata
     assert event["operations"] == ["accounts.read", "reports.read"]
     assert event["classes"] == sorted(item.value for item in approval.classes)
     assert event["operation_count"] == event["class_count"] == 2
+    assert approval.expires_at is not None
     assert event["expires_at"] == approval.expires_at.isoformat()
     for field in ("profile_ref", "client_ref", "grant_ref"):
         assert len(event[field]) == 64
@@ -71,3 +72,23 @@ def test_local_lock_and_unlock_decisions_are_not_coalesced() -> None:
         "remote.locked",
     ]
     assert all(event["reason"] == "owner" for event in events)
+
+
+def test_remembered_disclosure_audit_has_no_expiration(tmp_path: Path) -> None:
+    from tests.moneybin.test_mcp.remote.test_state import (
+        make_deployment,
+        make_remembered_approval,
+    )
+
+    deployment = make_deployment(tmp_path)
+    grant = RemoteGrant(
+        id="grant",
+        approval=make_remembered_approval(deployment),
+        revision=1,
+        revoked=False,
+        epoch="epoch",
+    )
+    observability.record_approval(deployment, grant)
+    event = read_privacy_events_page({}, limit=10).events[0]
+    assert event["expires_at"] is None
+    assert event["remembered"] is True

@@ -131,6 +131,13 @@ class RevokeRequest(_Request):
     grant_id: str | None = Field(default=None, min_length=1, max_length=256)
 
 
+class ResumeRequest(_Request):
+    """Explicitly resume for this monitored Mac session."""
+
+    command: Literal["resume"] = "resume"
+    expected_generation: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+
+
 class UnlockRequest(_Request):
     """Request a finite lease after the handler verifies local key access."""
 
@@ -166,6 +173,7 @@ ControlRequest = Annotated[
     | StopRequest
     | RevokeRequest
     | UnlockRequest
+    | ResumeRequest
     | ApproveRequest,
     Field(discriminator="command"),
 ]

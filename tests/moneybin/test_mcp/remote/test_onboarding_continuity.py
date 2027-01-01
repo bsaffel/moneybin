@@ -93,6 +93,9 @@ async def _runtime(
                 generation=generation,
                 session_healthy=lambda: True,
                 verified_connection=proxy.is_known_connection,
+                verified_assistant=lambda connection: proxy.is_known_connection(
+                    connection, require_verified_host=True
+                ),
                 connection_catalog=proxy.connections,
                 begin_pairing=proxy.begin_pairing,
                 take_review_connection=proxy.take_review_connection,
@@ -213,6 +216,7 @@ async def test_saved_profile_to_reports_only_then_revoked_after_restart(
         await session.decide(attempt=attempt, revision=terms.revision, choice="allow")
         grant = await flow.state.get_grant(connection)
         assert grant is not None and grant.approval.operations == {"reports.read"}
+        assert grant.approval.remembered and grant.approval.expires_at is None
         assert flow.authority.status()[0]
         locked = await _report(browser, access)
         assert locked.status_code == 403
@@ -223,6 +227,11 @@ async def test_saved_profile_to_reports_only_then_revoked_after_restart(
         assert allowed.status_code == 200
         result = allowed.json()["result"]["structuredContent"]
         assert result["data"]["rows"] == [{"total": 12345.67}]
+        await client.lock()
+        assert (await _report(browser, access)).status_code == 403
+        resumed = await client.resume(expected_generation=generation)
+        assert resumed["session_bound"] is True and resumed["expires_at"] is None
+        assert (await _report(browser, access)).status_code == 200
         assert (await client.revoke(grant.id))["withdrawn"]
         assert await proxy.load_access_token(access) is None
 

@@ -398,7 +398,7 @@ class RemoteStateStore:
                     for grant in reversed(document.grants)
                     if grant.approval.connection == connection
                     and not grant.revoked
-                    and grant.approval.expires_at > datetime.now(UTC)
+                    and not grant.approval.is_expired_at(datetime.now(UTC))
                 ),
                 None,
             )
@@ -447,12 +447,18 @@ class RemoteStateStore:
         """Persist one current approval only after durable encrypted readback."""
         async with self._lock:
             document = await self._load()
-            remaining = (approval.expires_at - datetime.now(UTC)).total_seconds()
-            if (
-                not self._matches_deployment(approval.connection)
-                or not 0 < remaining <= MAX_REMOTE_GRANT_SECONDS
-            ):
+            if not self._matches_deployment(approval.connection):
                 raise RemoteStateError(_ERROR)
+            if approval.expires_at is None:
+                if approval.remembered is not True or any(
+                    old.approval.connection == approval.connection
+                    for old in document.grants
+                ):
+                    raise RemoteStateError(_ERROR)
+            else:
+                remaining = (approval.expires_at - datetime.now(UTC)).total_seconds()
+                if not 0 < remaining <= MAX_REMOTE_GRANT_SECONDS:
+                    raise RemoteStateError(_ERROR)
             revision = document.revision + 1
             grant = RemoteGrant(
                 id=uuid4().hex,
